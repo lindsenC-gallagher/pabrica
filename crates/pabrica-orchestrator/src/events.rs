@@ -723,9 +723,9 @@ fn untrusted_may_run(tool: &str, input: &serde_json::Value) -> bool {
         && crate::chat::api_call(command)
             .or_else(|| crate::chat::heredoc_api_call(command))
             .is_some_and(|(m, _)| {
-            !crate::chat::ALWAYS_ASK.contains(&m.as_str())
-                && Command::info(&m).is_some_and(|i| !i.writes)
-        })
+                !crate::chat::ALWAYS_ASK.contains(&m.as_str())
+                    && Command::info(&m).is_some_and(|i| !i.writes)
+            })
 }
 
 /// A task agent reporting on its own task or reading, including the heredoc form the CLI always asks about.
