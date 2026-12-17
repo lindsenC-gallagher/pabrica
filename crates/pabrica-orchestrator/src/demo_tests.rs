@@ -237,7 +237,12 @@ async fn simulated_agents_on_a_yolo_row_decide_for_me_until_the_signoff() {
     };
     // Every agent phase is done, so the Signoff is what is left.
     let ready = || async {
-        let ts: Vec<Task> = h.tasks().await.into_iter().filter(|t| t.row_id == row).collect();
+        let ts: Vec<Task> = h
+            .tasks()
+            .await
+            .into_iter()
+            .filter(|t| t.row_id == row)
+            .collect();
         ts.iter().any(|t| t.kind == TaskKind::Signoff)
             && ts
                 .iter()
@@ -250,14 +255,21 @@ async fn simulated_agents_on_a_yolo_row_decide_for_me_until_the_signoff() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(ready().await, "the row reaches its Signoff: {:?}", h.tasks().await);
+    assert!(
+        ready().await,
+        "the row reaches its Signoff: {:?}",
+        h.tasks().await
+    );
     assert_eq!(h.driver.count(), 0, "no real claude ran");
     let Reply::Decisions(ds) = h.call(Command::DecisionList { row: row.clone() }).await else {
         panic!("no decisions")
     };
     assert!(ds.iter().all(|d| d.yolo.on_behalf_of_user), "{ds:?}");
     for sig in [Significance::High, Significance::Medium, Significance::Low] {
-        assert!(ds.iter().any(|d| d.yolo.significance == Some(sig)), "{sig:?}");
+        assert!(
+            ds.iter().any(|d| d.yolo.significance == Some(sig)),
+            "{sig:?}"
+        );
     }
     assert!(
         ds.iter().any(|d| d.made_by.as_str() == "pabrica"),

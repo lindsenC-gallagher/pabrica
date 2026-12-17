@@ -451,8 +451,7 @@ async fn a_restart_never_allows_a_second_auto_answer() {
         store
             .snapshot()
             .kv
-            .get(crate::state::kv::YOLO_NUDGED)
-            .is_some()
+            .contains_key(crate::state::kv::YOLO_NUDGED)
     })
     .await;
     drop(h);
