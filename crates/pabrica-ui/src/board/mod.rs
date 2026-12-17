@@ -63,6 +63,11 @@ pub struct BoardView {
     _watch: Task<()>,
 }
 
+/// The board opened its detail pane.
+pub struct DetailOpened;
+
+impl gpui::EventEmitter<DetailOpened> for BoardView {}
+
 impl Focusable for BoardView {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
         self.focus.clone()
@@ -356,6 +361,8 @@ impl BoardView {
                 self.detail = Some(pane);
             }
         }
+        // U8: the shell closes the chat and feed, so one right-side panel shows at a time.
+        cx.emit(DetailOpened);
         if let (Some(tab), Some(d)) = (tab, &self.detail) {
             d.update(cx, |d, cx| d.set_tab(tab, cx));
         }
@@ -364,6 +371,13 @@ impl BoardView {
 
     pub fn has_detail(&self) -> bool {
         self.detail.is_some()
+    }
+
+    /// Closes the pane without taking focus, for another right-side panel opening (U8).
+    pub(crate) fn drop_detail(&mut self, cx: &mut Context<Self>) {
+        if self.detail.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn close_detail(&mut self, cx: &mut Context<Self>) {

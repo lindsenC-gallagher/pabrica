@@ -157,6 +157,9 @@ impl Workspace {
         let subs = vec![
             // The board opening or closing its detail pane changes how side panels fit.
             cx.observe(&board, |_, _, cx| cx.notify()),
+            cx.subscribe(&board, |this, _, _: &crate::board::DetailOpened, cx| {
+                this.close_right_except(RightPanel::Detail, cx)
+            }),
             cx.subscribe_in(&todo, window, |this, _, ev: &OpenEntity, window, cx| {
                 this.go(Route::Entity(ev.0.clone()), window, cx)
             }),
@@ -305,6 +308,9 @@ impl Workspace {
             window.focus(&pane.focus_handle(cx), cx);
             (pane, sub)
         });
+        if self.detail.is_some() {
+            self.close_right_except(RightPanel::Detail, cx);
+        }
         match (&route, self.page) {
             (Route::Entity(EntityRef::Todo(id)), _) => {
                 let id = id.clone();
@@ -381,6 +387,7 @@ impl Workspace {
         } else if is(&OpenFeed) {
             self.feed_open = !self.feed_open;
             if self.feed_open {
+                self.close_right_except(RightPanel::Feed, cx);
                 self.feed.update(cx, |f, cx| f.refresh(cx));
                 window.focus(&self.feed.focus_handle(cx), cx);
             } else {
@@ -638,7 +645,23 @@ impl Workspace {
         self.call(Command::AppScreenSet { context: ctx }, cx);
     }
 
+    /// U8: the right side shows one panel at a time; opening `keep` closes the others.
+    fn close_right_except(&mut self, keep: RightPanel, cx: &mut Context<Self>) {
+        for p in keep.others() {
+            match p {
+                RightPanel::Detail => {
+                    self.detail = None;
+                    self.board.update(cx, |b, cx| b.drop_detail(cx));
+                }
+                RightPanel::Chat => self.chat_open = false,
+                RightPanel::Feed => self.feed_open = false,
+            }
+        }
+        cx.notify();
+    }
+
     fn open_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_right_except(RightPanel::Chat, cx);
         self.chat_open = true;
         let ctx = self.screen(cx);
         self.chat_panel.update(cx, |c, cx| {
@@ -797,10 +820,25 @@ fn detail_target(e: Option<&EntityRef>) -> Option<DetailTarget> {
     }
 }
 
+/// The panels that share the right side; one shows at a time (U8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RightPanel {
+    Detail,
+    Chat,
+    Feed,
+}
+
+impl RightPanel {
+    const ALL: [Self; 3] = [Self::Detail, Self::Chat, Self::Feed];
+
+    /// The panels opening `self` closes.
+    pub fn others(self) -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(move |p| *p != self)
+    }
+}
+
 /// Narrowest the page may get: side panels overlay it rather than squeeze it below this.
 pub const PAGE_MIN_W: f32 = 480.0;
-const FEED_W: f32 = 380.0;
-const CHAT_W: f32 = 420.0;
 
 /// Which side panels (in order, by width) dock beside the page; the rest overlay it from the
 /// right. One docks only while the page keeps `PAGE_MIN_W` and `detail_min` (an open detail
@@ -821,7 +859,8 @@ pub fn docked(avail: f32, detail_min: f32, panels: &[f32]) -> Vec<bool> {
 
 fn side_panel(w: f32, cx: &Context<Workspace>) -> gpui::Div {
     let theme = cx.theme();
-    v_flex()
+    let el = v_flex().relative().child(panel::handle(Side::Detail, cx));
+    panel::on_resize(el, Side::Detail)
         .w(px(w))
         .flex_none()
         .h_full()
@@ -859,18 +898,22 @@ impl Render for Workspace {
             EDGE_W
         };
         let avail = f32::from(window.viewport_size().width) - sidebar_w;
+        // Chat and feed take the detail pane's width and pin mode: they share the right side (U8).
+        let right_w = layout.width(Side::Detail, f32::from(window.viewport_size().width));
         let mut panels: Vec<(f32, gpui::AnyElement)> = Vec::new();
         if self.feed_open {
-            panels.push((FEED_W, self.feed.clone().into_any_element()));
+            panels.push((right_w, self.feed.clone().into_any_element()));
         }
         if self.chat_open {
-            panels.push((CHAT_W, self.chat_panel.clone().into_any_element()));
+            panels.push((right_w, self.chat_panel.clone().into_any_element()));
         }
         let dock = docked(
             avail,
             detail_min,
             &panels.iter().map(|p| p.0).collect::<Vec<_>>(),
-        );
+        )
+        .into_iter()
+        .map(|d| d && detail_pinned);
         let mut row = h_flex().size_full().child(
             div()
                 .flex_1()
@@ -1040,21 +1083,25 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_right_panel_closes_the_other_two() {
+        let others: Vec<_> = RightPanel::Chat.others().collect();
+        assert_eq!(others, [RightPanel::Detail, RightPanel::Feed]);
+        assert!(RightPanel::ALL.iter().all(|p| p.others().count() == 2));
+    }
+
+    #[test]
     fn side_panels_overlay_rather_than_squeeze_the_board() {
         // 1400 px window, sidebar open: 1148 px for the page and panels.
         let avail = 1148.0;
-        assert_eq!(docked(avail, 0.0, &[CHAT_W]), [true], "chat alone docks");
+        assert_eq!(docked(avail, 0.0, &[420.0]), [true], "chat alone docks");
         assert_eq!(
-            docked(avail, DETAIL_MIN_W, &[CHAT_W]),
+            docked(avail, DETAIL_MIN_W, &[420.0]),
             [false],
             "chat overlays the detail pane"
         );
-        assert_eq!(docked(avail, 0.0, &[FEED_W, CHAT_W]), [true, false]);
+        assert_eq!(docked(avail, 0.0, &[380.0, 420.0]), [true, false]);
         // On a wide screen both fit beside a detail pane and the board keeps its minimum.
-        assert_eq!(
-            docked(2400.0, DETAIL_MIN_W, &[FEED_W, CHAT_W]),
-            [true, true]
-        );
+        assert_eq!(docked(2400.0, DETAIL_MIN_W, &[380.0, 420.0]), [true, true]);
     }
 
     #[test]
