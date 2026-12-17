@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    # Doc-only pushes (the log, specs) would otherwise cancel the code run in progress.
+    paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
 
 # A newer push to the same branch replaces a run still in progress.
