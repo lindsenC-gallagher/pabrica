@@ -1,14 +1,16 @@
 //! Demo controls (U6): the scripted agent driver and what the demo window reaches in the engine.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use pabrica_agents::{
     AgentControl, AgentDriver, AgentError, AgentEvent, SessionHandle, SessionSpec,
 };
-use pabrica_core::{Command, DemoAct, EngineHandle, SessionId, TaskId};
+use pabrica_core::{
+    Command, DemoAct, EngineHandle, NewDecision, OnBehalf, RowId, SessionId, Significance, TaskId,
+};
 
 /// Who "me" is on every demo provider; the sample board mentions `@octo-me`.
 pub const DEMO_LOGIN: &str = "octo-me";
@@ -35,6 +37,8 @@ pub struct SimAgents {
     autoplay: Mutex<Option<u32>>,
     engine: OnceLock<EngineHandle>,
     live: Mutex<HashMap<TaskId, SimSession>>,
+    /// Sessions started on YOLO rows, to vary what each one decides.
+    yolo_sessions: AtomicU64,
     me: Weak<SimAgents>,
 }
 
@@ -47,6 +51,7 @@ impl SimAgents {
             autoplay: Mutex::new(None),
             engine: OnceLock::new(),
             live: Mutex::new(HashMap::new()),
+            yolo_sessions: AtomicU64::new(0),
             me: me.clone(),
         })
     }
@@ -137,6 +142,40 @@ impl SimAgents {
                 tracing::warn!("simulated agent report refused: {e}");
             }
         });
+    }
+
+    /// On a YOLO row the agent decides for me: two calls from [`YOLO_CALLS`], and every other
+    /// session first asks a question, which pabrica answers for me.
+    fn decide_for_me(&self, s: &SimSession, row: &RowId) {
+        let n = self.yolo_sessions.fetch_add(1, Ordering::SeqCst) as usize;
+        if n % 2 == 1 {
+            let text = "(simulated) Should the new endpoint be public or behind a feature flag?";
+            let _ = s.events.send(AgentEvent::Question {
+                request_id: format!("ask-{}", uuid::Uuid::new_v4()),
+                text: text.into(),
+                input: serde_json::json!({ "questions": [{ "question": text }] }),
+            });
+        }
+        for i in 0..2 {
+            let (question, choice, why, significance, alt, reverse) =
+                YOLO_CALLS[(n * 2 + i) % YOLO_CALLS.len()];
+            let decision = NewDecision {
+                row_id: row.clone(),
+                question: question.into(),
+                choice: choice.into(),
+                why: why.into(),
+                made_by: None,
+                task_id: None,
+                yolo: OnBehalf {
+                    on_behalf_of_user: true,
+                    significance: Some(significance),
+                    alternatives: vec![alt.into()],
+                    how_to_reverse: reverse.into(),
+                    review: None,
+                },
+            };
+            self.report(s, Command::DecisionAdd(decision));
+        }
     }
 
     fn script(
@@ -237,6 +276,12 @@ impl AgentDriver for SimAgents {
             started: Instant::now(),
         };
         lock(&self.live).insert(task.clone(), s.clone());
+        // The task prompt carries the YOLO brief only on a YOLO row.
+        if let Some(row) = env_of(&spec, "PABRICA_ROW_ID").map(RowId::from)
+            && spec.prompt.contains(&pabrica_agents::yolo_brief(&row))
+        {
+            self.decide_for_me(&s, &row);
+        }
         // The script task needs an owned handle; the engine only lends `&self`.
         if let Some(me) = self.me.upgrade() {
             me.script(task, s, controls);
@@ -249,3 +294,55 @@ impl AgentDriver for SimAgents {
         })
     }
 }
+
+/// Calls a simulated agent on a YOLO row makes for me, in turn: (question, choice, why, significance, alternatives, how to reverse).
+const YOLO_CALLS: [(&str, &str, &str, Significance, &str, &str); 6] = [
+    (
+        "Store recurring slots as an RRULE or as expanded rows?",
+        "RRULE string on the schedule",
+        "One row per schedule keeps edits simple; expansion happens on read.",
+        Significance::High,
+        "Expanded rows per slot",
+        "Migrate the column to expanded rows and backfill.",
+    ),
+    (
+        "Name of the new settings section",
+        "Schedules",
+        "Matches the menu label users already see.",
+        Significance::Low,
+        "Timetables",
+        "Rename the section and its route.",
+    ),
+    (
+        "Retry a failed sync with backoff or fail fast?",
+        "Three retries with exponential backoff",
+        "Flaky networks are the common failure; the cap keeps it bounded.",
+        Significance::Medium,
+        "Fail fast and show an error",
+        "Set the retry count to zero in sync.rs.",
+    ),
+    (
+        "Return 404 or an empty list for a site with no schedules?",
+        "Empty list with 200",
+        "The site exists; no schedules is not an error.",
+        Significance::High,
+        "404 Not Found",
+        "Change the handler and the OpenAPI response.",
+    ),
+    (
+        "Split the long form into steps?",
+        "Keep one form with sections",
+        "Fewer clicks; the sections keep it readable.",
+        Significance::Medium,
+        "A three-step wizard",
+        "Wrap the sections in the wizard component.",
+    ),
+    (
+        "Test file layout",
+        "One test file per module",
+        "Matches the rest of the repo.",
+        Significance::Low,
+        "One file for the feature",
+        "Move the tests.",
+    ),
+];

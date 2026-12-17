@@ -336,6 +336,53 @@ impl DemoControls {
     }
 }
 
+impl DemoControls {
+    /// Scenario: a new YOLO feature row runs to its Signoff with simulated agents on auto-play.
+    fn yolo_to_signoff(&mut self, cx: &mut Context<Self>) {
+        self.note("Scenario: YOLO feature to signoff");
+        let engine = self.engine.clone();
+        self.scenario = Some(cx.spawn(async move |this, cx| {
+            for (what, cmd) in yolo_scenario() {
+                let r = engine.call(cmd).await;
+                let failed = r.as_ref().err().map(|e| e.message.clone());
+                let _ = this.update(cx, |this, cx| {
+                    match failed {
+                        Some(e) => this.note(format!("{what}: {e}")),
+                        None => this.note(what),
+                    }
+                    this.refresh(cx);
+                });
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.note("Open the row's Signoff when its phases finish");
+                cx.notify();
+            });
+        }));
+    }
+}
+
+/// What "YOLO feature to signoff" sends, in order.
+fn yolo_scenario() -> Vec<(&'static str, Command)> {
+    let mut row = pabrica_core::NewRow::new(
+        pabrica_core::RowKind::Feature,
+        "(demo) YOLO: recurring door schedules",
+    );
+    row.body_md = "Simulated agents decide for you and record each call for the Signoff.".into();
+    row.yolo = true;
+    vec![
+        (
+            "Agents simulated",
+            Command::Demo(DemoCommand::Agents { simulated: true }),
+        ),
+        (
+            "Auto-play 2 s",
+            Command::Demo(DemoCommand::AutoPlay { secs: Some(2) }),
+        ),
+        ("Queue resumed", Command::OrchestratorResume),
+        ("YOLO feature row created", Command::RowCreate(row)),
+    ]
+}
+
 fn section(title: &'static str, cx: &App) -> gpui::Div {
     v_flex().gap_1p5().pt_3().child(
         div()
@@ -672,6 +719,13 @@ impl Render for DemoControls {
             .small()
             .outline()
             .on_click(cx.listener(|this, _, _, cx| this.claude_round_trip(cx)));
+        let scenarios = h_flex().gap_1().flex_wrap().child(scenarios).child(
+            Button::new("yolo-signoff")
+                .label("YOLO feature to signoff")
+                .small()
+                .outline()
+                .on_click(cx.listener(|this, _, _, cx| this.yolo_to_signoff(cx))),
+        );
         v_flex()
             .id("demo-controls")
             .size_full()
@@ -691,5 +745,26 @@ impl Render for DemoControls {
             .child(section("TIME AND NOTIFICATIONS", cx).child(self.time_el(cx)))
             .child(section("SCENARIOS", cx).child(scenarios))
             .child(section("LOG", cx).child(self.log_el(cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_yolo_scenario_makes_a_yolo_feature_with_simulated_agents_running() {
+        let cmds: Vec<Command> = yolo_scenario().into_iter().map(|(_, c)| c).collect();
+        assert!(cmds.contains(&Command::Demo(DemoCommand::Agents { simulated: true })));
+        assert!(cmds.contains(&Command::OrchestratorResume));
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Command::Demo(DemoCommand::AutoPlay { secs: Some(_) })))
+        );
+        // The row comes last, so its first task already runs simulated.
+        assert!(matches!(
+            cmds.last(),
+            Some(Command::RowCreate(r)) if r.yolo && r.kind == pabrica_core::RowKind::Feature
+        ));
     }
 }
