@@ -107,7 +107,7 @@ This provider comes after GitHub. It reuses `provider.rs`, `http.rs` and `poller
 
 - **Paging, issues and refresh (2026-12-17)**: see the bullets above. History found on first sight is now marked sent for MRs too. Tests: `discussions_past_the_first_page_are_read`, `my_claude_mentions_on_issues_then_the_bot_reply_become_events`, `issue_urls_parse_with_sub_paths_and_anchors`, `refresh_pr_polls_only_that_mr_now`.
 - **Review fix (2026-12-17):** one MR that fails (other than sign-in or rate limit) is skipped and logged; the rest of the round goes on.
-- **Inline images (2026-12-17):** relative `/uploads/<secret>/<file>` links in descriptions and notes become absolute project URLs (`rest::absolute_uploads`). `fetch_image` reads them through `GET /api/v4/projects/:id/uploads/:secret/:file` (`rest::upload_api_url`), which takes the token. Only the instance host gets the token. A redirect to object storage (GitLab.com sends signed Google Cloud Storage URLs) is followed without the token, over https to a public address only (see `integrations-github.md`). Test: `uploads_become_absolute_then_api_urls`.
+- **Inline images (2026-12-17):** relative `/uploads/<secret>/<file>` links in descriptions and notes become absolute project URLs (`rest::absolute_uploads`). `fetch_image` reads them through `GET /api/v4/projects/:id/uploads/:secret/:file` (`rest::upload_api_url`), which takes the token. Only the instance host gets the token. A redirect to object storage (GitLab.com sends signed Google Cloud Storage URLs) is followed without the token, over https to a public address only, or through the proxy when one applies (see `integrations-github.md`). Test: `uploads_become_absolute_then_api_urls`.
 
 **Left**
 

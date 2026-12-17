@@ -50,6 +50,8 @@ pub struct AdoConfig {
     pub api_version: String,
     /// Extra PEM roots for a private certificate authority.
     pub tls_ca_file: Option<PathBuf>,
+    /// `network.proxy`; unset means the env, then the OS settings.
+    pub proxy: Option<String>,
     /// How often the assigned / followed / mentioned queries run.
     pub discovery_interval: Duration,
     pub batch_size: usize,
@@ -63,6 +65,7 @@ impl AdoConfig {
             project: project.to_owned(),
             api_version: "7.0".into(),
             tls_ca_file: None,
+            proxy: None,
             discovery_interval: Duration::from_secs(10 * 60),
             batch_size: MAX_BATCH,
         }
@@ -189,6 +192,7 @@ impl AdoProvider {
     ) -> Result<Self, ProviderError> {
         let opts = TransportOptions {
             ca_file: cfg.tls_ca_file.clone(),
+            proxy: cfg.proxy.clone(),
             ..TransportOptions::default()
         };
         let transport = ReqwestTransport::new(&opts)?;

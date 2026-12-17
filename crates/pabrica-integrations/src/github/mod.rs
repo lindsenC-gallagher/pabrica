@@ -50,6 +50,8 @@ pub struct GithubConfig {
     pub batch_size: usize,
     /// The Claude app's login; its reply after my `@claude` comment answers it.
     pub claude_bot: String,
+    /// `network.proxy`; unset means the env, then the OS settings.
+    pub proxy: Option<String>,
     /// The browser root, e.g. `https://github.com`; issue URLs on the board start with it.
     pub web_base: String,
     /// Watch issues I commented on for my `@claude` mentions and the bot's answers.
@@ -91,6 +93,7 @@ impl GithubConfig {
             discovery_interval: Duration::from_secs(5 * 60),
             batch_size: 50,
             claude_bot: "claude[bot]".into(),
+            proxy: None,
         }
     }
 }
@@ -145,7 +148,11 @@ impl GithubProvider {
         cache: Arc<dyn HttpCache>,
         snapshots: Arc<dyn SnapshotStore>,
     ) -> Result<Self, ProviderError> {
-        let transport = ReqwestTransport::new(&TransportOptions::default())?;
+        let opts = TransportOptions {
+            proxy: cfg.proxy.clone(),
+            ..TransportOptions::default()
+        };
+        let transport = ReqwestTransport::new(&opts)?;
         let client = Self::client(&cfg, Arc::new(transport), token, cache);
         Ok(Self::new(cfg, client, snapshots))
     }

@@ -25,6 +25,7 @@ pub struct Config {
     pub keymap: BTreeMap<String, String>,
     pub notifications: NotifyPrefs,
     pub data: DataConfig,
+    pub network: NetworkConfig,
     /// UI state kept between runs, such as the board filters.
     pub ui: UiConfig,
 }
@@ -215,6 +216,18 @@ impl Config {
                     "URL is empty".into(),
                 );
             }
+        }
+        if self
+            .network
+            .proxy
+            .as_deref()
+            .is_some_and(|p| !is_proxy_url(p))
+        {
+            bad(
+                "network.proxy".into(),
+                "must be an http:// or https:// URL with a host, e.g. http://proxy.corp:8080"
+                    .into(),
+            );
         }
         out
     }
@@ -510,6 +523,28 @@ fn gitlab_claude_bot() -> String {
     "claude".into()
 }
 
+/// `http://` or `https://` with a host; userinfo and a port are allowed.
+fn is_proxy_url(p: &str) -> bool {
+    let Some(rest) = p
+        .strip_prefix("http://")
+        .or_else(|| p.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.rsplit('@').next().unwrap_or_default().is_empty()
+}
+
+/// How pabrica reaches the network.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkConfig {
+    /// One proxy URL for every provider request, e.g. `http://proxy.corp:8080`. Unset means
+    /// `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`, then the OS proxy settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+}
+
 /// Retention limits for the data folder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -707,6 +742,33 @@ mod tests {
         ] {
             assert!(keys.iter().any(|x| x == k), "missing {k} in {keys:?}");
         }
+    }
+
+    #[test]
+    fn network_proxy_must_be_an_http_url_with_a_host() {
+        let problem = |p: &str| {
+            let mut c = Config::default();
+            c.network.proxy = Some(p.into());
+            c.validate()
+                .iter()
+                .any(|x| x.key.as_deref() == Some("network.proxy"))
+        };
+        for ok in [
+            "http://proxy.corp:8080",
+            "https://proxy.corp",
+            "http://me:pw@10.0.0.1:3128/",
+        ] {
+            assert!(!problem(ok), "{ok}");
+        }
+        for bad in [
+            "proxy.corp:8080",
+            "socks5://proxy:1080",
+            "http://",
+            "http://me@/",
+        ] {
+            assert!(problem(bad), "{bad}");
+        }
+        assert!(Config::default().validate().is_empty());
     }
 
     #[test]

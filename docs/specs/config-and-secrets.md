@@ -50,6 +50,8 @@ integrations:
   ado:
     - { id: "ado:work", base_url: "https://tfs.example.com/tfs/DefaultCollection", project: MyProject, api_version: "6.0" }
   gitlab: []
+network:
+  proxy: "http://proxy.corp:8080"   # leave out to use HTTPS_PROXY/HTTP_PROXY/NO_PROXY, then the OS proxy
 pipelines: {}        # override the default task list per row kind
 keymap: {}           # override shortcuts: action -> keystroke
 ```
@@ -116,4 +118,5 @@ pub struct SecretKey(pub String);   // the integration id, e.g. "github:github.c
 **Left:** dotted `set` cannot address map keys that contain dots (use `patch`). Comments inside a section are not kept after a rewrite; section comments come back from the template.
 
 - **Allowed tools (2026-12-17):** `agents.allowed_tools` (all repos) and `repos[].allowed_tools` (one repo) are Claude Code permission rules, such as `Bash(npm test *)`. `Config::allowed_tools(repo)` joins them, global first, without repeats or blanks. The engine passes them as `--allowedTools` to task sessions on my own code, after the reporting rules. Sessions on untrusted rows (PR reviews, PRs by others) never get them. Both lists are empty by default: which test and build commands run unasked is your call.
+- **Network proxy (2026-12-17):** `network.proxy` (`NetworkConfig`) is one `http://` or `https://` proxy URL, credentials allowed, for every provider request. It replaces `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and the OS proxy settings. Unset by default; the default file has a commented `network: {}` section. Validation refuses other schemes and a missing host. Test: `network_proxy_must_be_an_http_url_with_a_host`.
 - **Roster count (review 2 finding 12):** `count` is capped at `MAX_AGENT_COUNT` (10), and an extra agent such as "Developer 2" may not clash with another entry. Test: `roster_count_is_capped_and_its_names_may_not_clash`.

@@ -12,6 +12,9 @@ async-trait.workspace = true
 chrono.workspace = true
 flume.workspace = true
 htmd.workspace = true
+# The proxy rules reqwest uses (env, then the OS settings), to route off-host image hops.
+http = "1.4"
+hyper-util = { version = "0.1.22", default-features = false, features = ["client-proxy", "client-proxy-system"] }
 regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true

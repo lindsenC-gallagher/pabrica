@@ -96,3 +96,9 @@ data:
   history_retention_days: 180
   http_cache_days: 30
   session_events_days: 90
+
+# Network.
+#   proxy: one proxy URL for every provider request, e.g. http://proxy.corp:8080
+#     (http://user:pass@host:port works too). Leave out to use HTTPS_PROXY, HTTP_PROXY
+#     and NO_PROXY, then the OS proxy settings (Windows: Internet Options).
+network: {}

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
+use hyper_util::client::proxy::matcher::Matcher;
 use pabrica_core::{RateState, Timestamp};
 use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
@@ -121,6 +122,30 @@ pub trait HttpTransport: Send + Sync {
     ) -> Result<HttpResponse, HttpError> {
         self.send_raw(req, max_bytes).await
     }
+
+    /// Whether requests to `url` go through a proxy. Fakes override this.
+    fn uses_proxy(&self, _url: &url::Url) -> bool {
+        false
+    }
+
+    /// Like `send_raw`, but always through the proxy for this URL (a CONNECT tunnel for
+    /// https). No cookies or redirects.
+    async fn send_proxied(
+        &self,
+        req: HttpRequest,
+        max_bytes: usize,
+    ) -> Result<HttpResponse, HttpError> {
+        self.send_raw(req, max_bytes).await
+    }
+}
+
+/// The proxy rules: `configured` (`network.proxy`) wins over `system`, which reads
+/// `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` and then the OS settings.
+fn proxy_matcher(configured: Option<&str>, system: impl FnOnce() -> Matcher) -> Matcher {
+    match configured {
+        Some(p) => Matcher::builder().all(p.to_owned()).build(),
+        None => system(),
+    }
 }
 
 fn too_large(max_bytes: usize) -> HttpError {
@@ -133,6 +158,9 @@ pub struct TransportOptions {
     pub timeout: Duration,
     /// Extra PEM roots for a private certificate authority (on-prem ADO, self-hosted GitLab).
     pub ca_file: Option<PathBuf>,
+    /// `network.proxy`: one proxy URL for every request. Unset means the environment
+    /// variables, then the OS proxy settings.
+    pub proxy: Option<String>,
 }
 
 impl Default for TransportOptions {
@@ -141,6 +169,7 @@ impl Default for TransportOptions {
             user_agent: concat!("pabrica/", env!("CARGO_PKG_VERSION")).into(),
             timeout: Duration::from_secs(30),
             ca_file: None,
+            proxy: None,
         }
     }
 }
@@ -151,6 +180,8 @@ pub struct ReqwestTransport {
     raw: reqwest::Client,
     opts: TransportOptions,
     certs: Vec<reqwest::Certificate>,
+    /// The same proxy rules the clients above follow.
+    proxies: Matcher,
 }
 
 impl ReqwestTransport {
@@ -164,16 +195,29 @@ impl ReqwestTransport {
                 .map_err(|e| HttpError::Setup(format!("{}: {e}", path.display())))?,
             None => Vec::new(),
         };
+        let proxy = match &opts.proxy {
+            Some(p) => Some(
+                reqwest::Proxy::all(p)
+                    .map_err(|e| HttpError::Setup(format!("network.proxy: {e}")))?,
+            ),
+            None => None,
+        };
         let build = |redirects| {
-            Self::builder(opts, &certs, redirects)
-                .build()
-                .map_err(|e| HttpError::Setup(e.to_string()))
+            let b = Self::builder(opts, &certs, redirects);
+            // With no proxy set, reqwest reads the env and the OS settings itself.
+            match &proxy {
+                Some(p) => b.proxy(p.clone()),
+                None => b,
+            }
+            .build()
+            .map_err(|e| HttpError::Setup(e.to_string()))
         };
         Ok(Self {
             client: build(reqwest::redirect::Policy::default())?,
             raw: build(reqwest::redirect::Policy::none())?,
             opts: opts.clone(),
             certs,
+            proxies: proxy_matcher(opts.proxy.as_deref(), Matcher::from_system),
         })
     }
 
@@ -274,6 +318,39 @@ impl HttpTransport for ReqwestTransport {
             .build()
             .map_err(|e| HttpError::Setup(e.to_string()))?;
         Self::exchange(&client, req, Some(max_bytes)).await
+    }
+
+    fn uses_proxy(&self, url: &url::Url) -> bool {
+        self.intercept(url).is_some()
+    }
+
+    async fn send_proxied(
+        &self,
+        req: HttpRequest,
+        max_bytes: usize,
+    ) -> Result<HttpResponse, HttpError> {
+        let url = url::Url::parse(&req.url).map_err(|e| HttpError::Setup(e.to_string()))?;
+        let hop = self
+            .intercept(&url)
+            .ok_or_else(|| HttpError::Setup(format!("{url}: no proxy for this address")))?;
+        let mut proxy = reqwest::Proxy::all(hop.uri().to_string())
+            .map_err(|e| HttpError::Setup(format!("proxy: {e}")))?;
+        if let Some(auth) = hop.basic_auth() {
+            proxy = proxy.custom_http_auth(auth.clone());
+        }
+        // Only this proxy: never a direct connection that would skip the address checks.
+        let client = Self::builder(&self.opts, &self.certs, reqwest::redirect::Policy::none())
+            .proxy(proxy)
+            .build()
+            .map_err(|e| HttpError::Setup(e.to_string()))?;
+        Self::exchange(&client, req, Some(max_bytes)).await
+    }
+}
+
+impl ReqwestTransport {
+    fn intercept(&self, url: &url::Url) -> Option<hyper_util::client::proxy::matcher::Intercept> {
+        self.proxies
+            .intercept(&url.as_str().parse::<http::Uri>().ok()?)
     }
 }
 
@@ -640,13 +717,18 @@ impl CachedClient {
                 return Err(HttpError::Setup(format!("{next}: not a web address")));
             }
             let resp = if hosts.allows(&next) {
-                self.image_hop(next.as_str(), hosts.signs(&next), None)
+                self.image_hop(next.as_str(), hosts.signs(&next), Route::Direct)
                     .await?
             } else {
-                // Object storage (GCS, S3, Azure Blob) on another host: https to a public
-                // address only, pinned, and never with the token.
-                let addr = self.public_addr(&next).await?;
-                self.image_hop(next.as_str(), false, Some(addr)).await?
+                // Object storage (GCS, S3, Azure Blob) on another host: https only, never with
+                // the token. Behind a proxy the proxy resolves the name, so only a literal
+                // address can be checked; otherwise the checked public address is pinned.
+                let route = match off_host(&next)? {
+                    _ if self.transport.uses_proxy(&next) => Route::Proxied,
+                    OffHost::Ip(ip) => Route::Pinned(SocketAddr::new(ip, port(&next))),
+                    OffHost::Name(name) => Route::Pinned(self.public_addr(&next, &name).await?),
+                };
+                self.image_hop(next.as_str(), false, route).await?
             };
             if (300..400).contains(&resp.status)
                 && let Some(loc) = resp.header("location")
@@ -674,28 +756,15 @@ impl CachedClient {
         Err(HttpError::Transport(format!("{url}: too many redirects")))
     }
 
-    /// The address to pin an off-host hop to: `https` only, and every address public.
-    async fn public_addr(&self, url: &url::Url) -> Result<SocketAddr, HttpError> {
-        let refuse = |why: &str| HttpError::Setup(format!("{url}: redirect refused: {why}"));
-        if url.scheme() != "https" {
-            return Err(refuse("not https"));
-        }
-        let port = url.port_or_known_default().unwrap_or(443);
-        let ips = match url.host() {
-            Some(url::Host::Ipv4(ip)) => vec![IpAddr::V4(ip)],
-            Some(url::Host::Ipv6(ip)) => vec![IpAddr::V6(ip)],
-            Some(url::Host::Domain(d)) => {
-                let d = d.trim_end_matches('.').to_ascii_lowercase();
-                if d == "localhost" || d.ends_with(".localhost") {
-                    return Err(refuse("localhost"));
-                }
-                self.transport.resolve(&d, port).await?
-            }
-            None => return Err(refuse("no host")),
-        };
+    /// The public address `name` resolves to, to pin the hop to. Every address must be public.
+    async fn public_addr(&self, url: &url::Url, name: &str) -> Result<SocketAddr, HttpError> {
+        let port = port(url);
+        let ips = self.transport.resolve(name, port).await?;
         match ips.first() {
-            None => Err(refuse("the name has no address")),
-            Some(_) if !ips.iter().all(|ip| is_public(*ip)) => Err(refuse("not a public address")),
+            None => Err(refused(url, "the name has no address")),
+            Some(_) if !ips.iter().all(|ip| is_public(*ip)) => {
+                Err(refused(url, "not a public address"))
+            }
             Some(ip) => Ok(SocketAddr::new(*ip, port)),
         }
     }
@@ -704,7 +773,7 @@ impl CachedClient {
         &self,
         url: &str,
         sign: bool,
-        pin: Option<SocketAddr>,
+        route: Route,
     ) -> Result<HttpResponse, HttpError> {
         if let Some(until) = self.paused() {
             return Err(HttpError::RateLimited { until: Some(until) });
@@ -727,13 +796,11 @@ impl CachedClient {
             headers,
             body: None,
         };
-        let resp = match pin {
-            Some(addr) => {
-                self.transport
-                    .send_pinned(req, MAX_IMAGE_BYTES, addr)
-                    .await?
-            }
-            None => self.transport.send_raw(req, MAX_IMAGE_BYTES).await?,
+        let t = &self.transport;
+        let resp = match route {
+            Route::Direct => t.send_raw(req, MAX_IMAGE_BYTES).await?,
+            Route::Pinned(addr) => t.send_pinned(req, MAX_IMAGE_BYTES, addr).await?,
+            Route::Proxied => t.send_proxied(req, MAX_IMAGE_BYTES).await?,
         };
         if sign { self.observe(&resp) } else { Ok(resp) }
     }
@@ -782,6 +849,54 @@ impl CachedClient {
         }
         Ok(resp.clone())
     }
+}
+
+/// How an image hop reaches its host.
+enum Route {
+    /// The provider's own host, through any configured proxy.
+    Direct,
+    /// Straight to this checked public address.
+    Pinned(SocketAddr),
+    /// Through the proxy, which resolves the name.
+    Proxied,
+}
+
+/// An off-host hop's host after the checks that need no DNS.
+enum OffHost {
+    Ip(IpAddr),
+    Name(String),
+}
+
+/// Refuses an off-host hop that is not https, has no host, names `localhost`, or is a
+/// literal address that is not public.
+fn off_host(url: &url::Url) -> Result<OffHost, HttpError> {
+    if url.scheme() != "https" {
+        return Err(refused(url, "not https"));
+    }
+    let ip = match url.host() {
+        Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip),
+        Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip),
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            if d == "localhost" || d.ends_with(".localhost") {
+                return Err(refused(url, "localhost"));
+            }
+            return Ok(OffHost::Name(d));
+        }
+        None => return Err(refused(url, "no host")),
+    };
+    if !is_public(ip) {
+        return Err(refused(url, "not a public address"));
+    }
+    Ok(OffHost::Ip(ip))
+}
+
+fn port(url: &url::Url) -> u16 {
+    url.port_or_known_default().unwrap_or(443)
+}
+
+fn refused(url: &url::Url, why: &str) -> HttpError {
+    HttpError::Setup(format!("{url}: redirect refused: {why}"))
 }
 
 /// Images larger than this are refused (10 MB).
@@ -1135,6 +1250,8 @@ pub(crate) mod testing {
         log: Mutex<Vec<HttpRequest>>,
         dns: Mutex<HashMap<String, Vec<IpAddr>>>,
         pins: Mutex<Vec<(String, SocketAddr)>>,
+        proxy: Mutex<bool>,
+        proxied: Mutex<Vec<String>>,
     }
 
     impl FakeTransport {
@@ -1168,6 +1285,17 @@ pub(crate) mod testing {
                 .or_default()
                 .push(ip);
             self
+        }
+
+        /// Sends every request through a pretend proxy.
+        pub fn behind_proxy(&self) -> &Self {
+            *self.proxy.lock().unwrap() = true;
+            self
+        }
+
+        /// The URLs sent through the proxy.
+        pub fn proxied(&self) -> Vec<String> {
+            self.proxied.lock().unwrap().clone()
         }
 
         /// The URLs sent with a pinned address, and that address.
@@ -1221,6 +1349,19 @@ pub(crate) mod testing {
             addr: SocketAddr,
         ) -> Result<HttpResponse, HttpError> {
             self.pins.lock().unwrap().push((req.url.clone(), addr));
+            self.send_raw(req, max_bytes).await
+        }
+
+        fn uses_proxy(&self, _url: &url::Url) -> bool {
+            *self.proxy.lock().unwrap()
+        }
+
+        async fn send_proxied(
+            &self,
+            req: HttpRequest,
+            max_bytes: usize,
+        ) -> Result<HttpResponse, HttpError> {
+            self.proxied.lock().unwrap().push(req.url.clone());
             self.send_raw(req, max_bytes).await
         }
     }
@@ -1619,6 +1760,77 @@ mod tests {
             assert!(c.get_image(start, &hosts).await.is_err(), "{loc}");
             assert_eq!(fake.requests().len(), 1, "{loc} was not followed");
         }
+    }
+
+    #[tokio::test]
+    async fn behind_a_proxy_an_off_host_hop_goes_through_it_without_the_token() {
+        let fake = FakeTransport::new();
+        let start = "https://gitlab.example.com/api/v4/projects/7/uploads/abc123/a.png";
+        let signed = "https://storage.example-cloud.com/bucket/a.png?X-Goog-Signature=s1g";
+        // No fake DNS: the proxy resolves the name, so a local lookup would fail the test.
+        fake.on(Method::Get, start, with(raw(302, b""), "Location", signed))
+            .on(Method::Get, signed, raw(200, PNG))
+            .behind_proxy();
+        let c = client(fake.clone());
+        let hosts = ImageHosts::roots(&["https://gitlab.example.com"]).routes(ImageRoutes::GitLab);
+        assert_eq!(c.get_image(start, &hosts).await.unwrap().bytes, PNG);
+        assert_eq!(fake.proxied(), [signed]);
+        assert!(fake.pins().is_empty());
+        assert_eq!(fake.requests()[1].header("authorization"), None);
+    }
+
+    #[tokio::test]
+    async fn behind_a_proxy_literal_private_addresses_and_localhost_are_still_refused() {
+        for loc in [
+            "http://storage.example-cloud.com/a.png",
+            "https://10.1.2.3/a.png",
+            "https://127.0.0.1/a.png",
+            "https://[::1]/a.png",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://localhost/a.png",
+            "https://x.localhost/a.png",
+        ] {
+            let fake = FakeTransport::new();
+            let start = "https://git.example.com/user-attachments/assets/a1";
+            fake.on(Method::Get, start, with(raw(302, b""), "Location", loc))
+                .on(Method::Get, loc, raw(200, PNG))
+                .behind_proxy();
+            let c = client(fake.clone());
+            let hosts = ImageHosts::roots(&["https://git.example.com"]);
+            assert!(c.get_image(start, &hosts).await.is_err(), "{loc}");
+            assert!(fake.proxied().is_empty(), "{loc} was not followed");
+        }
+    }
+
+    #[test]
+    fn network_proxy_overrides_the_environment() {
+        let env = || Matcher::builder().https("http://env-proxy:3128").build();
+        let dst: http::Uri = "https://storage.example-cloud.com/a.png".parse().unwrap();
+        let via = |m: Matcher| m.intercept(&dst).map(|i| i.uri().to_string());
+        assert_eq!(
+            via(proxy_matcher(Some("http://corp-proxy:8080"), env)).as_deref(),
+            Some("http://corp-proxy:8080/")
+        );
+        assert_eq!(
+            via(proxy_matcher(None, env)).as_deref(),
+            Some("http://env-proxy:3128/")
+        );
+        assert_eq!(
+            via(proxy_matcher(None, || Matcher::builder().build())),
+            None
+        );
+    }
+
+    #[test]
+    fn a_bad_network_proxy_is_a_setup_error() {
+        let opts = TransportOptions {
+            proxy: Some("not a url".into()),
+            ..TransportOptions::default()
+        };
+        assert!(matches!(
+            ReqwestTransport::new(&opts),
+            Err(HttpError::Setup(_))
+        ));
     }
 
     #[test]

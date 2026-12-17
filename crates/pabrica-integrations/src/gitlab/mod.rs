@@ -51,6 +51,8 @@ pub struct GitlabConfig {
     pub base_url: String,
     /// Extra PEM roots for a private certificate authority.
     pub tls_ca_file: Option<PathBuf>,
+    /// `network.proxy`; unset means the env, then the OS settings.
+    pub proxy: Option<String>,
     /// A failed job whose name matches is a test failure.
     pub test_check_pattern: Regex,
     /// Emit `ReviewRequested` for MRs that ask for your review.
@@ -78,6 +80,7 @@ impl GitlabConfig {
             id: id.into(),
             base_url,
             tls_ca_file: None,
+            proxy: None,
             test_check_pattern: default_test_pattern(),
             track_review_requests: true,
             cold_interval: Duration::from_secs(5 * 60),
@@ -157,6 +160,7 @@ impl GitlabProvider {
     ) -> Result<Self, ProviderError> {
         let opts = TransportOptions {
             ca_file: cfg.tls_ca_file.clone(),
+            proxy: cfg.proxy.clone(),
             ..TransportOptions::default()
         };
         let transport = ReqwestTransport::new(&opts)?;

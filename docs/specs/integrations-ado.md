@@ -98,7 +98,7 @@ pub struct WorkItemDetail {
 
 - **2026-12-17**: area and links on the core detail, 5.0 comments, work item search. Tests: `api_5_0_reads_the_revision_keyed_comments`, `comments_preview_follows_the_api_version`, `search_uses_the_work_item_search_api_when_there_is_one`, `search_falls_back_to_wiql_while_the_index_builds`, `search_url_on_the_cloud_and_old_servers`.
 
-- **Inline images (2026-12-17)**: `Provider::fetch_image(url)` reads `_apis/wit/attachments/...` with the PAT through `CachedClient::get_image`. Only the collection's host gets the PAT; other hosts are refused before any request. A redirect to blob storage is followed without the PAT, over https to a public address only (see `integrations-github.md`). The UI loads them through the `image.get` command (see `integrations-github.md`). Test: `attachment_images_are_fetched_with_the_pat_from_the_collection_host_only`.
+- **Inline images (2026-12-17)**: `Provider::fetch_image(url)` reads `_apis/wit/attachments/...` with the PAT through `CachedClient::get_image`. Only the collection's host gets the PAT; other hosts are refused before any request. A redirect to blob storage is followed without the PAT, over https to a public address only, or through the proxy when one applies (see `integrations-github.md`). The UI loads them through the `image.get` command (see `integrations-github.md`). Test: `attachment_images_are_fetched_with_the_pat_from_the_collection_host_only`.
 - **Fake engine**: `workitem.get` answers from `fixtures::sample::work_item_detail` (area path, four links, an inline image served by `image.get`). `PABRICA_UI_DEMO=workitem:1234` opens it in the detail pane.
 
 **Left**: the engine (S8) must answer `image.get` (see `integrations-github.md`).
