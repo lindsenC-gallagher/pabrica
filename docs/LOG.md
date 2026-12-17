@@ -364,3 +364,6 @@ Append-only. Newest entry at the bottom. Times are local (NZ).
 ## 2026-12-17 — U5: repo moved to the work account; CI on
 - User: "push to lindsenc-gallagher for now", then chose a new repo under the work account (the work account has the `workflow` scope but only read access to `ccldd/pabrica`).
 - Created public `lindsenC-gallagher/pabrica`, added it as remote `work`, moved `.github/ci.yml.pending` → `.github/workflows/ci.yml`, pushed `main` with the work account's token per command (no `gh auth switch`). `ccldd/pabrica` stays at 320d413. Push rule in `docs/AGENTS.md` updated; U5 in DECISIONS.
+
+## 2026-12-17 — Batch 7 started
+- User: "keep going". Spawned (opus): **proxy** (honour HTTPS_PROXY/system proxy + `network.proxy`; off-host image hops via proxy CONNECT, no token) and **Linux containment** (child subreaper so orphans re-parent to pabrica; kill the tree on session end; macOS gap documented; also fixes first-CI-run failures in its crates).
