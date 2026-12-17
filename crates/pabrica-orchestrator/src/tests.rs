@@ -367,6 +367,8 @@ struct H {
     config: Arc<TestConfig>,
     factory: FakeFactory,
     usage: flume::Sender<pabrica_agents::TurnUsage>,
+    /// Set by `H::demo` only.
+    kit: Option<Arc<crate::sim::DemoKit>>,
 }
 
 /// Records the tokens and proxy it is given; "bad" is refused at sign-in.
@@ -465,6 +467,30 @@ impl H {
         provider: FakeProvider,
         poll_every: Option<Duration>,
     ) -> Self {
+        Self::build_with(store, driver, cfg, provider, poll_every, false)
+    }
+
+    /// A demo-profile engine: scripted agents in front of `driver` and a clock that can jump.
+    fn demo(cfg: Config) -> Self {
+        let store = Arc::new(MemoryStore::new());
+        Self::build_with(
+            store,
+            LiveDriver::default(),
+            cfg,
+            FakeProvider::default(),
+            None,
+            true,
+        )
+    }
+
+    fn build_with(
+        store: Arc<MemoryStore>,
+        driver: LiveDriver,
+        cfg: Config,
+        provider: FakeProvider,
+        poll_every: Option<Duration>,
+        demo: bool,
+    ) -> Self {
         let ws = Arc::new(FakeWorkspaces::default());
         let notifier = Arc::new(RecordingNotifier::default());
         let clock = Arc::new(FakeClock::new(t0()));
@@ -474,14 +500,28 @@ impl H {
         let config = Arc::new(TestConfig::new(cfg));
         let factory = FakeFactory::default();
         let (usage, usage_rx) = flume::unbounded();
+        let kit = demo.then(|| {
+            Arc::new(crate::sim::DemoKit {
+                agents: crate::sim::SimAgents::new(Arc::new(driver.clone())),
+                clock: Arc::new(crate::OffsetClock::new(clock.clone())),
+            })
+        });
+        let engine_driver: Arc<dyn AgentDriver> = match &kit {
+            Some(k) => k.agents.clone(),
+            None => Arc::new(driver.clone()),
+        };
+        let engine_clock: Arc<dyn Clock> = match &kit {
+            Some(k) => k.clock.clone(),
+            None => clock.clone(),
+        };
         let running = Engine::spawn(EngineDeps {
             store: store.clone(),
             config: config.clone(),
             providers: vec![Arc::new(provider.clone())],
             accounts: Some(Arc::new(factory.clone())),
-            driver: Arc::new(driver.clone()),
+            driver: engine_driver,
             workspaces: Arc::new(ws.clone()),
-            clock: clock.clone(),
+            clock: engine_clock,
             notifier: notifier.clone(),
             autostart: Arc::new(MemoryAutostart::default()),
             secrets: Some(secrets.clone()),
@@ -495,7 +535,11 @@ impl H {
                 data_dir: std::env::temp_dir(),
                 agent_env: vec![("PABRICA_SOCKET".into(), "test-socket".into())],
             },
+            demo: kit.clone(),
         });
+        if let Some(k) = &kit {
+            k.agents.attach(running.handle.clone());
+        }
         let events = running.handle.subscribe(Topics::all());
         Self {
             engine: running.handle,
@@ -512,6 +556,7 @@ impl H {
             config,
             factory,
             usage,
+            kit,
         }
     }
 
@@ -3568,3 +3613,6 @@ async fn a_card_pass_fits_only_that_call_and_ends_with_the_turn() {
     h.deltas_until(is_done).await;
     assert!(from_chat.call(todo("eggs")).await.is_err());
 }
+
+#[path = "demo_tests.rs"]
+mod demo_tests;

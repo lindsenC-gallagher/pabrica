@@ -41,6 +41,8 @@ pub struct EngineDeps {
     /// Per-turn token use from the driver (U3). `None` records nothing.
     pub usage: Option<flume::Receiver<pabrica_agents::TurnUsage>>,
     pub options: EngineOptions,
+    /// The demo window's reach into the engine (U6); `None` refuses every `demo` command.
+    pub demo: Option<Arc<crate::sim::DemoKit>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1094,6 +1096,128 @@ impl Core {
         });
     }
 
+    /// The demo window's commands (U6). Refused unless this engine runs the demo profile.
+    fn demo(&mut self, cmd: DemoCommand, now: Timestamp) -> Result<Reply, EngineError> {
+        let Some(kit) = self.deps.demo.clone() else {
+            return Err(EngineError::new(
+                ErrorCode::Forbidden,
+                "demo only works in the --demo profile",
+            ));
+        };
+        match cmd {
+            DemoCommand::Event { row, kind } => {
+                let row = self.state.row(&row)?.clone();
+                let target = match (&kind, &row.pr, &row.work_item) {
+                    (EventKind::WorkItemChanged { .. }, _, Some(wi)) | (_, None, Some(wi)) => {
+                        EntityRef::WorkItem(wi.clone())
+                    }
+                    (_, Some(pr), _) => EntityRef::Pr(pr.clone()),
+                    _ => {
+                        return Err(EngineError::new(
+                            ErrorCode::InvalidParams,
+                            format!("\"{}\" has no PR or work item", row.title),
+                        ));
+                    }
+                };
+                let provider = match &target {
+                    EntityRef::WorkItem(wi) => wi.provider.clone(),
+                    EntityRef::Pr(pr) => pr.provider.clone(),
+                    _ => unreachable!("the target is a PR or a work item"),
+                };
+                // The demo has no accounts, so it says who "me" is, as a provider would.
+                if !self.knows_me_on(&provider) {
+                    self.internal(Internal::Identity(Identity {
+                        provider,
+                        login: crate::sim::DEMO_LOGIN.into(),
+                        display_name: Some("Me (demo)".into()),
+                    }));
+                }
+                self.integration(vec![IntegrationEvent::new(target, kind, now)]);
+                Ok(Reply::Ok)
+            }
+            DemoCommand::Agents { simulated } => {
+                kit.agents.set_simulated(simulated);
+                Ok(Reply::Ok)
+            }
+            DemoCommand::Agent { task, act } => kit
+                .agents
+                .act(&task, act)
+                .map(|()| Reply::Ok)
+                .map_err(|e| EngineError::new(ErrorCode::NotFound, e)),
+            DemoCommand::AutoPlay { secs } => {
+                kit.agents.set_autoplay(secs);
+                Ok(Reply::Ok)
+            }
+            // The loop schedules after every command, so this one only has to arrive.
+            DemoCommand::Tick => Ok(Reply::Ok),
+            DemoCommand::FireDue => {
+                if let Some(at) = self.next_due(now) {
+                    kit.clock.jump_to(at + chrono::Duration::seconds(1));
+                }
+                Ok(Reply::Ok)
+            }
+            DemoCommand::Status => Ok(Reply::Demo(Box::new(self.demo_status(&kit)))),
+        }
+    }
+
+    /// The next reminder, snoozed task or snoozed notification after `now`.
+    fn next_due(&self, now: Timestamp) -> Option<Timestamp> {
+        let s = &self.state;
+        let reminders = s
+            .reminders
+            .iter()
+            .filter(|r| r.fired_at.is_none())
+            .filter_map(|r| {
+                r.snoozed_until.or(match r.when {
+                    ReminderWhen::At { at } => Some(at),
+                    ReminderWhen::BeforeDue { minutes } => {
+                        let todo = s.todos.iter().find(|t| t.id == r.todo_id)?;
+                        Some(todo.due_at? - chrono::Duration::minutes(minutes.into()))
+                    }
+                })
+            });
+        s.task_snoozes
+            .values()
+            .chain(s.snoozed.values())
+            .copied()
+            .chain(reminders)
+            .filter(|t| *t > now)
+            .min()
+    }
+
+    fn demo_status(&self, kit: &crate::sim::DemoKit) -> DemoStatus {
+        let o = self.state.orchestrator();
+        let running = self
+            .state
+            .live
+            .iter()
+            .filter_map(|id| self.state.session(id))
+            .filter_map(|s| {
+                let task = self.state.task(s.task_id.as_ref()?).ok()?;
+                let agent = self.state.agents.iter().find(|a| a.id == s.agent_id);
+                Some(DemoRunning {
+                    agent: agent.map_or_else(|| s.agent_id.0.clone(), |a| a.name.clone()),
+                    task: task.id.clone(),
+                    task_title: task.title.clone(),
+                    row_title: self
+                        .state
+                        .row(&task.row_id)
+                        .map(|r| r.title.clone())
+                        .unwrap_or_default(),
+                    simulated: kit.agents.runs(&task.id),
+                })
+            })
+            .collect();
+        DemoStatus {
+            simulated: kit.agents.simulated(),
+            autoplay_secs: kit.agents.autoplay(),
+            clock_offset_secs: kit.clock.offset().num_seconds(),
+            paused: o.paused,
+            max_parallel_agents: o.max_parallel_agents,
+            running,
+        }
+    }
+
     /// Why a socket client may not send `command`, if it may not (review finding 3).
     fn ui_only(&self, command: &Command) -> Option<String> {
         if command.ui_only() {
@@ -1258,6 +1382,7 @@ impl Core {
         let now = self.now();
         use Command::*;
         let result: Result<Reply, EngineError> = match command {
+            Demo(cmd) => self.demo(cmd, now),
             Search(q) => match self.deps.store.search(&q).await {
                 Ok(Some(hits)) => Ok(Reply::SearchHits(hits)),
                 _ => Ok(Reply::SearchHits(self.state.search_local(&q))),

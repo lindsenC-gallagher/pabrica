@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 use crate::board::*;
+use crate::demo::*;
 use crate::history::*;
 use crate::ids::*;
 use crate::integration::*;
@@ -385,6 +386,10 @@ pub enum Command {
     },
     #[serde(rename = "version")]
     Version,
+
+    // ---- demo profile only (U6) ----
+    #[serde(rename = "demo")]
+    Demo(DemoCommand),
 }
 
 fn yes() -> bool {
@@ -667,6 +672,11 @@ impl Command {
             false,
         ),
         m("version", "pabrica's version", false),
+        m(
+            "demo",
+            "Demo profile window only: inject events and drive simulated agents",
+            true,
+        ),
     ];
 
     /// The API method name. Matches the serde tag.
@@ -768,6 +778,7 @@ impl Command {
             AppConfirm { .. } => "app.confirm",
             EventsSubscribe { .. } => "events.subscribe",
             Version => "version",
+            Demo(_) => "demo",
         }
     }
 
@@ -781,11 +792,12 @@ impl Command {
     }
 
     /// Methods only the app window may call: "only I merge" (D11) and my own approvals.
-    pub const UI_ONLY: [&'static str; 4] = [
+    pub const UI_ONLY: [&'static str; 5] = [
         "pr.merge",
         "pr.mark_ready",
         "app.confirm",
         "session.permission",
+        "demo",
     ];
 
     pub fn ui_only(&self) -> bool {
@@ -889,6 +901,7 @@ pub enum Reply {
     },
     Screen(Box<ScreenContext>),
     Version(VersionInfo),
+    Demo(Box<DemoStatus>),
 }
 
 impl Reply {

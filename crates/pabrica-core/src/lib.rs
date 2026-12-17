@@ -5,6 +5,7 @@
 pub mod agent_procs;
 pub mod base64;
 pub mod board;
+pub mod demo;
 pub mod history;
 pub mod ids;
 pub mod integration;
@@ -24,6 +25,7 @@ pub mod fixtures;
 
 pub use agent_procs::*;
 pub use board::*;
+pub use demo::*;
 pub use history::*;
 pub use ids::*;
 pub use integration::*;

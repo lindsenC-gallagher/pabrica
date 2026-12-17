@@ -16,6 +16,7 @@ mod persist;
 mod providers;
 mod scheduler;
 mod shell;
+pub mod sim;
 mod sqlite;
 mod state;
 mod terminal;

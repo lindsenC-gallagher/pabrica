@@ -939,4 +939,14 @@ pabrica's version. Read-only.
 pabrica api version
 ```
 
+### demo
+
+#### `demo`
+
+Demo profile window only: inject events and drive simulated agents. Changes state.
+
+```sh
+pabrica api demo '{"action":"event","kind":{"checks":["build"],"head_sha":"demo1","type":"ci_failed"},"row":"row_feature"}'
+```
+
 <!-- methods:end -->

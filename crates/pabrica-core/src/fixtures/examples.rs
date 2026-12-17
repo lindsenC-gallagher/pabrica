@@ -352,5 +352,12 @@ pub fn examples() -> Vec<Command> {
             topics: Topics::of(&[Topic::Board]),
         },
         Version,
+        Demo(crate::demo::DemoCommand::Event {
+            row: RowId::from("row_feature"),
+            kind: EventKind::CiFailed {
+                head_sha: "demo1".into(),
+                checks: vec!["build".into()],
+            },
+        }),
     ]
 }

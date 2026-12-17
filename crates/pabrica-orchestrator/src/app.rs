@@ -66,6 +66,17 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
             Arc::new(MemoryAutostart::default())
         }
     };
+    // The demo profile starts on scripted agents and a clock the demo window can move (U6).
+    let kit = demo.then(|| {
+        Arc::new(crate::sim::DemoKit {
+            agents: crate::sim::SimAgents::new(driver.clone()),
+            clock: Arc::new(OffsetClock::new(clock.clone())),
+        })
+    });
+    let (driver, clock): (Arc<dyn AgentDriver>, Arc<dyn Clock>) = match &kit {
+        Some(k) => (k.agents.clone(), k.clock.clone()),
+        None => (driver, clock),
+    };
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -94,8 +105,12 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
             data_dir: paths.data_dir.clone(),
             agent_env: vec![("PABRICA_SOCKET".into(), paths.socket.clone())],
         },
+        demo: kit.clone(),
     };
     let handle = runtime.block_on(async { Engine::start(deps) });
+    if let Some(k) = &kit {
+        k.agents.attach(handle.clone());
+    }
     Ok(App {
         handle,
         _runtime: runtime,
