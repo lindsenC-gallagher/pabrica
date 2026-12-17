@@ -211,10 +211,13 @@ struct Core {
     approved: Vec<(Command, ReplyTx)>,
 }
 
+/// The account, token hash and `network.proxy` a provider was built from; a change rebuilds it.
+type BuiltFrom = (crate::Account, u64, Option<String>);
+
 struct LiveProvider {
     provider: Arc<dyn Provider>,
-    /// The account and token hash it was built from; `None` for a fixed provider.
-    built_from: Option<(crate::Account, u64)>,
+    /// What it was built from; `None` for a fixed provider.
+    built_from: Option<BuiltFrom>,
     /// Dropping it stops the poller.
     _poll: Option<PollerHandle>,
 }
@@ -389,7 +392,7 @@ impl Core {
     }
 
     /// Starts a provider (identity, then polling), replacing one with the same id.
-    fn add_provider(&mut self, p: Arc<dyn Provider>, built_from: Option<(crate::Account, u64)>) {
+    fn add_provider(&mut self, p: Arc<dyn Provider>, built_from: Option<BuiltFrom>) {
         let id = p.id();
         self.remove_provider(&id);
         let poll = self.start_provider(p.clone());
@@ -419,7 +422,8 @@ impl Core {
         let Some(factory) = self.deps.accounts.clone() else {
             return;
         };
-        let accounts = crate::accounts(&self.deps.config.current());
+        let cfg = self.deps.config.current();
+        let accounts = crate::accounts(&cfg);
         let gone: Vec<ProviderId> = self
             .providers
             .iter()
@@ -454,13 +458,17 @@ impl Core {
                     continue;
                 }
             };
-            let from = (acct, crate::providers::token_hash(&token));
+            let from = (
+                acct,
+                crate::providers::token_hash(&token),
+                cfg.network.proxy.clone(),
+            );
             match self.providers.get(&id).map(|l| &l.built_from) {
                 Some(None) => continue,
                 Some(Some(have)) if have == &from => continue,
                 _ => {}
             }
-            match factory.build(&from.0, &token) {
+            match factory.build(&cfg, &from.0, &token) {
                 Ok(p) => self.add_provider(p, Some(from)),
                 Err(e) => {
                     tracing::warn!("{id} is off: {e}");

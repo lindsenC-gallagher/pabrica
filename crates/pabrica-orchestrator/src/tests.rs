@@ -369,9 +369,10 @@ struct H {
     usage: flume::Sender<pabrica_agents::TurnUsage>,
 }
 
-/// Records the tokens it is given; "bad" is refused at sign-in.
+/// Records the tokens and proxy it is given; "bad" is refused at sign-in.
 #[derive(Clone, Default)]
-struct FakeConnector(Arc<Mutex<Vec<(ProviderId, String)>>>);
+#[allow(clippy::type_complexity)]
+struct FakeConnector(Arc<Mutex<Vec<(ProviderId, String, Option<String>)>>>);
 
 impl Connector for FakeConnector {
     fn connect(
@@ -379,8 +380,10 @@ impl Connector for FakeConnector {
         id: ProviderId,
         _draft: &IntegrationDraft,
         token: &str,
+        proxy: Option<&str>,
     ) -> Result<Arc<dyn Provider>, ProviderError> {
-        self.0.lock().unwrap().push((id, token.to_owned()));
+        let proxy = proxy.map(str::to_owned);
+        self.0.lock().unwrap().push((id, token.to_owned(), proxy));
         Ok(Arc::new(FakeProvider {
             refuse: token == "bad",
             ..FakeProvider::default()
@@ -388,26 +391,41 @@ impl Connector for FakeConnector {
     }
 }
 
-/// Records each provider it builds for an account, with the token.
+/// Records each provider it builds for an account, with the token and proxy.
 #[derive(Clone, Default)]
-struct FakeFactory(Arc<Mutex<Vec<(ProviderId, String)>>>);
+#[allow(clippy::type_complexity)]
+struct FakeFactory(Arc<Mutex<Vec<(ProviderId, String, Option<String>)>>>);
 
 impl FakeFactory {
     fn built(&self, id: &str) -> Vec<String> {
         let all = self.0.lock().unwrap();
         all.iter()
-            .filter(|(p, _)| p.0 == id)
-            .map(|(_, t)| t.clone())
+            .filter(|(p, ..)| p.0 == id)
+            .map(|(_, t, _)| t.clone())
+            .collect()
+    }
+
+    fn proxies(&self, id: &str) -> Vec<Option<String>> {
+        let all = self.0.lock().unwrap();
+        all.iter()
+            .filter(|(p, ..)| p.0 == id)
+            .map(|(.., x)| x.clone())
             .collect()
     }
 }
 
 impl ProviderFactory for FakeFactory {
-    fn build(&self, account: &Account, token: &str) -> Result<Arc<dyn Provider>, ProviderError> {
+    fn build(
+        &self,
+        cfg: &Config,
+        account: &Account,
+        token: &str,
+    ) -> Result<Arc<dyn Provider>, ProviderError> {
+        let proxy = cfg.network.proxy.clone();
         self.0
             .lock()
             .unwrap()
-            .push((account.id(), token.to_owned()));
+            .push((account.id(), token.to_owned(), proxy));
         Ok(Arc::new(FakeProvider {
             id: Some(account.id()),
             ..FakeProvider::default()
@@ -1700,11 +1718,9 @@ fn github_draft(token: &str) -> IntegrationDraft {
 
 #[tokio::test]
 async fn integration_test_uses_the_typed_token_then_the_saved_one() {
-    let h = H::with(
-        Arc::new(MemoryStore::new()),
-        LiveDriver::default(),
-        with_github_account(),
-    );
+    let mut cfg = with_github_account();
+    cfg.network.proxy = Some("http://proxy.corp:8080".into());
+    let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
     let test = |t: &str| {
         h.engine.call(Command::IntegrationTest {
             draft: github_draft(t),
@@ -1726,9 +1742,10 @@ async fn integration_test_uses_the_typed_token_then_the_saved_one() {
     assert!(err.message.contains("refused the token"), "{}", err.message);
 
     let seen = h.connector.0.lock().unwrap().clone();
-    let tokens: Vec<&str> = seen.iter().map(|(_, t)| t.as_str()).collect();
+    let tokens: Vec<&str> = seen.iter().map(|(_, t, _)| t.as_str()).collect();
     assert_eq!(tokens, ["typed", "saved", "bad"]);
-    assert!(seen.iter().all(|(id, _)| id.0 == "github:work"));
+    assert!(seen.iter().all(|(id, _, proxy)| id.0 == "github:work"
+        && proxy.as_deref() == Some("http://proxy.corp:8080")));
 }
 
 #[tokio::test]
@@ -1813,6 +1830,25 @@ async fn tokens_and_accounts_apply_without_a_restart() {
     let key = SecretKey("gitlab:lab".into());
     assert_eq!(h.call(Command::SecretDelete { key }).await, Reply::Ok);
     assert!(h.status().await["gitlab:lab"].contains("save a token"));
+}
+
+#[tokio::test]
+async fn a_new_network_proxy_rebuilds_every_provider_with_it() {
+    let mut cfg = with_github_account();
+    let h = H::with(
+        Arc::new(MemoryStore::new()),
+        LiveDriver::default(),
+        cfg.clone(),
+    );
+    h.set_token("github:work", "t1").await;
+    assert_eq!(h.factory.proxies("github:work"), [None]);
+
+    cfg.network.proxy = Some("http://proxy.corp:8080".into());
+    h.config.set(cfg.clone());
+    h.until(|| async { h.factory.built("github:work").len() == 2 })
+        .await;
+    let want = Some("http://proxy.corp:8080".to_owned());
+    assert_eq!(h.factory.proxies("github:work"), [None, want]);
 }
 
 #[tokio::test]

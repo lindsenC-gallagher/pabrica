@@ -9,13 +9,14 @@ use pabrica_integrations::github::{GithubConfig, GithubProvider};
 use pabrica_integrations::gitlab::{GitlabConfig, GitlabProvider};
 use pabrica_integrations::{MemoryCache, MemorySnapshots, Provider, ProviderError};
 
-/// Makes a throwaway provider for a draft. Tests swap in a fake.
+/// Makes a throwaway provider for a draft. `proxy` is `network.proxy`. Tests swap in a fake.
 pub trait Connector: Send + Sync {
     fn connect(
         &self,
         id: ProviderId,
         draft: &IntegrationDraft,
         token: &str,
+        proxy: Option<&str>,
     ) -> Result<Arc<dyn Provider>, ProviderError>;
 }
 
@@ -28,22 +29,22 @@ impl Connector for HttpConnector {
         id: ProviderId,
         draft: &IntegrationDraft,
         token: &str,
+        proxy: Option<&str>,
     ) -> Result<Arc<dyn Provider>, ProviderError> {
         let cache = Arc::new(MemoryCache::new());
         let snaps = Arc::new(MemorySnapshots::default());
+        let proxy = proxy.map(str::to_owned);
         Ok(match draft {
-            IntegrationDraft::Github { host, .. } => Arc::new(GithubProvider::connect(
-                GithubConfig::new(id, host),
-                token,
-                cache,
-                snaps,
-            )?),
-            IntegrationDraft::Gitlab { base_url, .. } => Arc::new(GitlabProvider::connect(
-                GitlabConfig::new(id, base_url),
-                token,
-                cache,
-                snaps,
-            )?),
+            IntegrationDraft::Github { host, .. } => {
+                let mut cfg = GithubConfig::new(id, host);
+                cfg.proxy = proxy;
+                Arc::new(GithubProvider::connect(cfg, token, cache, snaps)?)
+            }
+            IntegrationDraft::Gitlab { base_url, .. } => {
+                let mut cfg = GitlabConfig::new(id, base_url);
+                cfg.proxy = proxy;
+                Arc::new(GitlabProvider::connect(cfg, token, cache, snaps)?)
+            }
             IntegrationDraft::Ado {
                 base_url,
                 project,
@@ -51,6 +52,7 @@ impl Connector for HttpConnector {
                 ..
             } => {
                 let mut cfg = AdoConfig::new(id, base_url, project);
+                cfg.proxy = proxy;
                 if !api_version.trim().is_empty() {
                     cfg.api_version = api_version.clone();
                 }
@@ -134,7 +136,7 @@ pub(crate) async fn test_draft(
         t => t.to_owned(),
     };
     let provider = connector
-        .connect(id, draft, &token)
+        .connect(id, draft, &token, cfg.network.proxy.as_deref())
         .map_err(|e| format!("Could not set up the connection: {e}"))?;
     provider.identity().await.map_err(|e| match e {
         ProviderError::Auth => "The server refused the token. Check it and its scopes.".to_owned(),

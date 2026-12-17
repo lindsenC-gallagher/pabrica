@@ -51,21 +51,34 @@ pub(crate) fn token_hash(token: &str) -> u64 {
 
 /// Makes the live provider for an account. Tests swap in a fake.
 pub trait ProviderFactory: Send + Sync {
-    fn build(&self, account: &Account, token: &str) -> Result<Arc<dyn Provider>, ProviderError>;
+    /// `cfg` supplies the settings every account shares, such as `network.proxy`.
+    fn build(
+        &self,
+        cfg: &Config,
+        account: &Account,
+        token: &str,
+    ) -> Result<Arc<dyn Provider>, ProviderError>;
 }
 
 /// The real providers, cached and snapshotted in the store.
 pub struct StoreProviders(pub Store);
 
 impl ProviderFactory for StoreProviders {
-    fn build(&self, account: &Account, token: &str) -> Result<Arc<dyn Provider>, ProviderError> {
+    fn build(
+        &self,
+        cfg: &Config,
+        account: &Account,
+        token: &str,
+    ) -> Result<Arc<dyn Provider>, ProviderError> {
         let store = &self.0;
         let cache = Arc::new(store.clone());
+        let proxy = cfg.network.proxy.clone();
         Ok(match account {
             Account::Github(a) => {
                 let mut gc = GithubConfig::new(a.id.clone(), &a.host);
                 gc.track_review_requests = a.auto_track_review_requests;
                 gc.claude_bot = a.claude_bot.clone();
+                gc.proxy = proxy;
                 if let Ok(re) = regex::Regex::new(&a.test_check_pattern) {
                     gc.test_check_pattern = re;
                 }
@@ -76,17 +89,15 @@ impl ProviderFactory for StoreProviders {
                 let mut gc = GitlabConfig::new(a.id.clone(), &a.base_url);
                 gc.tls_ca_file = a.tls_ca_file.clone();
                 gc.claude_bot = a.claude_bot.clone();
+                gc.proxy = proxy;
                 let snaps = Arc::new(StoreSnapshots(store.clone()));
                 Arc::new(GitlabProvider::connect(gc, token, cache, snaps)?)
             }
             Account::Ado(a) => {
                 let seen = Arc::new(StoreWorkItems(store.clone()));
-                Arc::new(AdoProvider::connect(
-                    AdoConfig::from_account(a),
-                    token,
-                    cache,
-                    seen,
-                )?)
+                let mut ac = AdoConfig::from_account(a);
+                ac.proxy = proxy;
+                Arc::new(AdoProvider::connect(ac, token, cache, seen)?)
             }
         })
     }
