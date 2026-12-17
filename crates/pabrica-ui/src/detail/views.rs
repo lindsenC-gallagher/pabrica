@@ -92,6 +92,27 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
             ),
         ),
     };
+    // The row pane's YOLO chip toggles like the board's (U9).
+    let yolo = match (&pane.target, &pane.row) {
+        (DetailTarget::Row(_), Some(r)) if r.view.row.kind.takes_yolo() => {
+            let on = r.view.row.yolo;
+            let (text, color) = crate::board::yolo_chip(on, theme);
+            let fill = if on {
+                color.opacity(0.15)
+            } else {
+                gpui::transparent_black()
+            };
+            Some(
+                chip(text, color)
+                    .bg(fill)
+                    .mt_1()
+                    .id("detail-yolo")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_yolo(cx))),
+            )
+        }
+        _ => None,
+    };
     h_flex()
         .p_3()
         .gap_2()
@@ -114,6 +135,7 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
                         .child(title.unwrap_or_else(|| "Loading...".into())),
                 ),
         )
+        .children(yolo)
         .child(open_button(pane, cx))
         .child(crate::panel::pin_button(crate::panel::Side::Detail, cx))
         .child(

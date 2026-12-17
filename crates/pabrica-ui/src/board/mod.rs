@@ -4,6 +4,8 @@ mod keys;
 mod nav;
 mod view;
 
+pub(crate) use view::yolo_chip;
+
 use std::collections::HashSet;
 use std::time::Duration;
 
