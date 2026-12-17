@@ -23,7 +23,15 @@ pub enum WorkspaceError {
 pub struct Workspace {
     pub path: PathBuf,
     pub branch: Option<String>,
+    /// What the session must know about its folder, such as where a review's diff is.
+    pub brief: Option<String>,
 }
+
+/// Where a review's diff and file list go, ignored by git so the checkout stays clean.
+pub const REVIEW_DIR: &str = ".pabrica-review";
+
+/// The PR's code is fetched by a stranger's rules only up to this long.
+const FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 #[async_trait]
 pub trait Workspaces: Send + Sync {
@@ -129,11 +137,32 @@ fn sandboxed(row: &Row, repo: Option<&RepoConfig>) -> Option<RepoConfig> {
 }
 
 async fn git(cwd: &Path, args: &[&str]) -> Result<String, WorkspaceError> {
-    let out = Command::new("git")
+    run_git(cwd, args, false).await
+}
+
+/// Git on someone else's code: no hooks (a repo's `core.hooksPath` may point into the PR), no submodules, no LFS downloads.
+async fn git_untrusted(cwd: &Path, args: &[&str]) -> Result<String, WorkspaceError> {
+    run_git(cwd, args, true).await
+}
+
+async fn run_git(cwd: &Path, args: &[&str], untrusted: bool) -> Result<String, WorkspaceError> {
+    let mut cmd = Command::new("git");
+    if untrusted {
+        cmd.args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "submodule.recurse=false",
+        ])
+        .env("GIT_LFS_SKIP_SMUDGE", "1");
+    }
+    let out = cmd
         .args(args)
         .current_dir(cwd)
         // A credential prompt would hang the engine; fail instead.
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .kill_on_drop(true)
         .output()
         .await?;
     if out.status.success() {
@@ -156,6 +185,101 @@ fn pr_head_ref(row: &Row) -> Option<String> {
         Some(format!("pull/{}/head", pr.number))
     }
 }
+
+/// `https://<host>/<repo>.git` for a GitHub or GitLab PR; `None` for other hosts or odd names.
+fn pr_clone_url(pr: &pabrica_core::PrRef) -> Option<String> {
+    let (kind, host) = pr.provider.as_str().split_once(':')?;
+    let plain = |s: &str, extra: char| {
+        !s.is_empty()
+            && !s.starts_with(['-', '.', '/'])
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c) || c == extra)
+    };
+    (matches!(kind, "github" | "gitlab") && plain(host, ':') && plain(&pr.repo, '/'))
+        .then(|| format!("https://{host}/{}.git", pr.repo))
+}
+
+/// Writes the PR's diff against `base` and its changed files under [`REVIEW_DIR`], and says where they are.
+async fn write_review_files(path: &Path, base: &str, head: &str) -> Option<String> {
+    let range = format!("{base}...{head}");
+    // No external diff tools or textconv drivers: the PR's `.gitattributes` could pick them.
+    let diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"];
+    let patch = git_untrusted(path, &[&diff[..], &[range.as_str()]].concat()).await;
+    let files = git_untrusted(
+        path,
+        &[&diff[..], &["--name-status", range.as_str()]].concat(),
+    )
+    .await;
+    let (Ok(patch), Ok(files)) = (patch, files) else {
+        return None;
+    };
+    let dir = path.join(REVIEW_DIR);
+    let written = async {
+        tokio::fs::create_dir_all(&dir).await?;
+        tokio::fs::write(dir.join(".gitignore"), "*\n").await?;
+        tokio::fs::write(dir.join("pr.diff"), patch + "\n").await?;
+        tokio::fs::write(dir.join("files.txt"), files + "\n").await
+    };
+    written.await.ok()?;
+    review_brief(path)
+}
+
+/// The brief for a review folder that already has its diff.
+fn review_brief(path: &Path) -> Option<String> {
+    path.join(REVIEW_DIR).join("pr.diff").exists().then(|| {
+        format!(
+            "The folder is the PR's code at its head commit. The PR's diff against its base is in \
+             `{REVIEW_DIR}/pr.diff` and the changed files are in `{REVIEW_DIR}/files.txt`. Read those first."
+        )
+    })
+}
+
+/// Why a review has no code, for the session: it should block and say so rather than hunt for it.
+fn unreachable_brief(pr: Option<&pabrica_core::PrRef>, why: &str) -> String {
+    let what = pr.map_or_else(|| "this row".to_owned(), |p| format!("PR {p}"));
+    format!(
+        "pabrica could not get the code of {what}: {why}. The working folder has no checkout and \
+         no diff. Do not try other ways to fetch it. Call `task.block` at once and say that the \
+         PR's code is not reachable, so I can add its repo to pabrica's config or check access."
+    )
+}
+
+/// A review with no repo in config: fetch the PR head and the host's default branch straight from the host.
+async fn fetch_review(
+    path: &Path,
+    url: &str,
+    head_ref: &str,
+) -> Result<Option<String>, WorkspaceError> {
+    let head = "refs/pabrica/head";
+    let base = "refs/pabrica/base";
+    if git(path, &["rev-parse", "--verify", "--quiet", head])
+        .await
+        .is_err()
+    {
+        git(path, &["init", "-q"]).await?;
+        let head_spec = format!("+{head_ref}:{head}");
+        let base_spec = format!("+HEAD:{base}");
+        let fetch = async {
+            let both = ["fetch", "-q", "--no-tags", url, &head_spec, &base_spec];
+            if git_untrusted(path, &both).await.is_err() {
+                git_untrusted(path, &["fetch", "-q", "--no-tags", url, &head_spec]).await?;
+            }
+            git_untrusted(path, &["checkout", "-q", "--detach", head]).await
+        };
+        match tokio::time::timeout(FETCH_LIMIT, fetch).await {
+            Ok(r) => r?,
+            Err(_) => return Err(WorkspaceError::Git(format!("fetching {url} took too long"))),
+        };
+    }
+    Ok(Some(
+        write_review_files(path, base, head)
+            .await
+            .unwrap_or_else(|| HEAD_ONLY.to_owned()),
+    ))
+}
+
+const HEAD_ONLY: &str = "The folder is the PR's code at its head commit. pabrica could not work out \
+     its base, so there is no diff: say so in your review.";
 
 /// Why deleting `path` would lose work: uncommitted changes, or (when `pushed` names the base
 /// branch) commits on no remote and not on the base.
@@ -190,7 +314,11 @@ async fn check_out_in_place(
     let path = repo.path.clone();
     let current = git(&path, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
     if branch.as_ref().is_some_and(|b| *b == current) {
-        return Ok(Workspace { path, branch });
+        return Ok(Workspace {
+            path,
+            branch,
+            brief: None,
+        });
     }
     // Switching would carry someone else's half-done work onto this row's branch.
     if !git(&path, &["status", "--porcelain"]).await?.is_empty() {
@@ -228,7 +356,11 @@ async fn check_out_in_place(
         }
         (None, None) => {}
     }
-    Ok(Workspace { path, branch })
+    Ok(Workspace {
+        path,
+        branch,
+        brief: None,
+    })
 }
 
 #[async_trait]
@@ -241,11 +373,38 @@ impl Workspaces for GitWorkspaces {
         let repo = sandboxed(row, repo);
         let repo = repo.as_ref();
         let path = self.place(row, repo);
+        let review = row.kind == pabrica_core::RowKind::PrReview;
         let Some(repo) = repo else {
             tokio::fs::create_dir_all(&path).await?;
-            return Ok(Workspace { path, branch: None });
+            let brief = if review {
+                Some(match (row.pr.as_ref(), pr_head_ref(row)) {
+                    (Some(pr), Some(head_ref)) => match pr_clone_url(pr) {
+                        Some(url) => match fetch_review(&path, &url, &head_ref).await {
+                            Ok(b) => b.unwrap_or_else(|| HEAD_ONLY.to_owned()),
+                            Err(e) => {
+                                tracing::warn!("review of {pr}: {e}");
+                                unreachable_brief(
+                                    Some(pr),
+                                    &format!("fetching it from {url} failed"),
+                                )
+                            }
+                        },
+                        None => unreachable_brief(
+                            Some(pr),
+                            "its host can only be reached through a repo in pabrica's config",
+                        ),
+                    },
+                    _ => unreachable_brief(None, "the row has no PR"),
+                })
+            } else {
+                None
+            };
+            return Ok(Workspace {
+                path,
+                branch: None,
+                brief,
+            });
         };
-        let review = row.kind == pabrica_core::RowKind::PrReview;
         let branch = (!review).then(|| {
             row.branch
                 .clone()
@@ -255,7 +414,12 @@ impl Workspaces for GitWorkspaces {
             return check_out_in_place(row, repo, branch).await;
         }
         if path.exists() {
-            return Ok(Workspace { path, branch });
+            let brief = review_brief(&path);
+            return Ok(Workspace {
+                path,
+                branch,
+                brief,
+            });
         }
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -280,16 +444,47 @@ impl Workspaces for GitWorkspaces {
                 };
                 git(&path, &["checkout", "-B", b, start]).await?;
             }
-            return Ok(Workspace { path, branch });
+            let mut brief = None;
+            if let (true, Some(head)) = (review, pr_head_ref(row)) {
+                let base_sha = git(&path, &["rev-parse", "HEAD"]).await?;
+                git(&path, &["fetch", "origin", &head]).await?;
+                git_untrusted(&path, &["checkout", "-q", "--detach", "FETCH_HEAD"]).await?;
+                brief = Some(
+                    write_review_files(&path, &base_sha, "HEAD")
+                        .await
+                        .unwrap_or_else(|| HEAD_ONLY.to_owned()),
+                );
+            }
+            return Ok(Workspace {
+                path,
+                branch,
+                brief,
+            });
         }
         match (&branch, pr_head_ref(row)) {
             (None, Some(head)) => {
                 git(&repo.path, &["fetch", "origin", &head]).await?;
-                git(
+                let sha = git(&repo.path, &["rev-parse", "FETCH_HEAD"]).await?;
+                git_untrusted(&repo.path, &["worktree", "add", "--detach", &p, &sha]).await?;
+                // The PR's base is unknown here; the default branch on origin is the usual one.
+                let on_origin = format!("origin/{base}");
+                let from = match git(
                     &repo.path,
-                    &["worktree", "add", "--detach", &p, "FETCH_HEAD"],
+                    &["rev-parse", "--verify", "--quiet", &on_origin],
                 )
-                .await?;
+                .await
+                {
+                    Ok(_) => on_origin,
+                    Err(_) => base.clone(),
+                };
+                let brief = write_review_files(&path, &from, "HEAD")
+                    .await
+                    .unwrap_or_else(|| HEAD_ONLY.to_owned());
+                return Ok(Workspace {
+                    path,
+                    branch,
+                    brief: Some(brief),
+                });
             }
             (None, None) => {
                 git(&repo.path, &["worktree", "add", "--detach", &p, &base]).await?;
@@ -318,7 +513,11 @@ impl Workspaces for GitWorkspaces {
                 }
             }
         }
-        Ok(Workspace { path, branch })
+        Ok(Workspace {
+            path,
+            branch,
+            brief: None,
+        })
     }
 
     async fn remove(
@@ -800,6 +999,211 @@ mod tests {
         let w = ws.ensure(&r, Some(&repo)).await.unwrap();
         assert_ne!(w.path, repo_path);
         assert!(w.path.join(".git").exists());
+        ws.remove(&r, Some(&repo), false).await.unwrap();
+        assert!(!w.path.exists());
+    }
+
+    #[test]
+    fn only_plain_github_and_gitlab_prs_get_a_clone_url() {
+        let pr = |provider: &str, repo: &str| PrRef {
+            provider: provider.into(),
+            repo: repo.into(),
+            number: 57,
+        };
+        let url = |p: &str, r: &str| pr_clone_url(&pr(p, r));
+        assert_eq!(
+            url("github:github.com", "example/doors").as_deref(),
+            Some("https://github.com/example/doors.git")
+        );
+        assert_eq!(
+            url("gitlab:git.example.org", "team/sub/app").as_deref(),
+            Some("https://git.example.org/team/sub/app.git")
+        );
+        for (p, r) in [
+            ("ado:dev.azure.com", "org/proj"),
+            ("github:github.com", "-upload-pack=evil/x"),
+            ("github:github.com", "../x"),
+            ("github:github.com", "a b/c"),
+            ("github:evil.com/x?", "a/b"),
+            ("github", "a/b"),
+        ] {
+            assert_eq!(url(p, r), None, "{p} {r}");
+        }
+    }
+
+    /// A bare "host" with `main` and a PR at `refs/pull/57/head` that ships a `post-checkout` hook.
+    async fn host_with_pr(dir: &Path) -> (PathBuf, PathBuf) {
+        let (src, host) = (dir.join("src"), dir.join("host.git"));
+        std::fs::create_dir_all(&src).unwrap();
+        let h = host.to_string_lossy().to_string();
+        git(dir, &["init", "-q", "--bare", "-b", "main", &h])
+            .await
+            .unwrap();
+        let commit = ["-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q"];
+        let with = |m: &'static str| {
+            let mut a = commit.to_vec();
+            a.extend(["-m", m]);
+            a
+        };
+        git(&src, &["init", "-q", "-b", "main"]).await.unwrap();
+        std::fs::write(src.join("retry.rs"), "fn retry() {}\n").unwrap();
+        for args in [
+            vec!["add", "."],
+            with("base"),
+            vec!["push", "-q", &h, "main"],
+        ] {
+            git(&src, &args).await.unwrap();
+        }
+        std::fs::create_dir_all(src.join(".githooks")).unwrap();
+        std::fs::write(
+            src.join(".githooks/post-checkout"),
+            "#!/bin/sh\necho ran > hook-ran.txt\n",
+        )
+        .unwrap();
+        std::fs::write(src.join("retry.rs"), "fn retry() { backoff(3) }\n").unwrap();
+        for args in [
+            vec!["add", "."],
+            with("pr"),
+            vec!["push", "-q", &h, "HEAD:refs/pull/57/head"],
+        ] {
+            git(&src, &args).await.unwrap();
+        }
+        (src, host)
+    }
+
+    #[tokio::test]
+    async fn a_review_with_no_repo_fetches_the_pr_head_and_its_diff() {
+        if !have_git() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (_, host) = host_with_pr(dir.path()).await;
+        let folder = dir.path().join("scratch");
+        std::fs::create_dir_all(&folder).unwrap();
+        let url = host.to_string_lossy().to_string();
+        let brief = fetch_review(&folder, &url, "pull/57/head")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(brief.contains(".pabrica-review/pr.diff"), "{brief}");
+        let code = std::fs::read_to_string(folder.join("retry.rs")).unwrap();
+        assert!(code.contains("backoff(3)"));
+        let diff = std::fs::read_to_string(folder.join(".pabrica-review/pr.diff")).unwrap();
+        assert!(diff.contains("+fn retry() { backoff(3) }"), "{diff}");
+        let files = std::fs::read_to_string(folder.join(".pabrica-review/files.txt")).unwrap();
+        assert!(files.contains("M\tretry.rs"), "{files}");
+        // The review files never make the checkout look changed.
+        assert_eq!(git(&folder, &["status", "--porcelain"]).await.unwrap(), "");
+        // A second launch reuses the checkout.
+        assert_eq!(
+            fetch_review(&folder, "/nowhere", "pull/57/head")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(brief.as_str())
+        );
+        // An unreachable host fails, and the session is told to say so.
+        let empty = dir.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let missing = dir.path().join("missing.git").to_string_lossy().to_string();
+        assert!(
+            fetch_review(&empty, &missing, "pull/57/head")
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_review_the_host_cannot_serve_gets_a_note_not_an_empty_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = GitWorkspaces::new(dir.path());
+        let mut r = row("Review: add retry policy (#57)");
+        r.kind = RowKind::PrReview;
+        r.repo = None;
+        r.pr = Some(PrRef {
+            provider: "ado:dev.azure.com".into(),
+            repo: "org/proj".into(),
+            number: 57,
+        });
+        let w = ws.ensure(&r, None).await.unwrap();
+        let brief = w.brief.unwrap();
+        assert!(brief.contains("could not get the code of PR"), "{brief}");
+        assert!(brief.contains("task.block"), "{brief}");
+        r.pr = None;
+        let brief = ws.ensure(&r, None).await.unwrap().brief.unwrap();
+        assert!(brief.contains("the row has no PR"), "{brief}");
+        // Rows of my own get no note.
+        r.kind = RowKind::Feature;
+        assert_eq!(ws.ensure(&r, None).await.unwrap().brief, None);
+    }
+
+    #[tokio::test]
+    async fn a_review_worktree_never_runs_the_prs_hooks() {
+        if !have_git() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (_, host) = host_with_pr(dir.path()).await;
+        let repo_path = dir.path().join("repo");
+        let (h, p) = (
+            host.to_string_lossy().to_string(),
+            repo_path.to_string_lossy().to_string(),
+        );
+        git(dir.path(), &["clone", "-q", &h, &p]).await.unwrap();
+        // Like husky, the repo runs hooks from a folder a PR can change; no hook may run on its code.
+        let hooks = dir.path().join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(
+            hooks.join("post-checkout"),
+            "#!/bin/sh\necho ran > hook-ran.txt\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let exec = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(hooks.join("post-checkout"), exec).unwrap();
+        }
+        let hooks = hooks.to_string_lossy().replace('\\', "/");
+        git(&repo_path, &["config", "core.hooksPath", &hooks])
+            .await
+            .unwrap();
+        // Proof the hook would run: a plain checkout of the PR head runs it.
+        let control = dir.path().join("control").to_string_lossy().to_string();
+        git(&repo_path, &["fetch", "-q", "origin", "pull/57/head"])
+            .await
+            .unwrap();
+        git(
+            &repo_path,
+            &["worktree", "add", "--detach", &control, "FETCH_HEAD"],
+        )
+        .await
+        .unwrap();
+        assert!(Path::new(&control).join("hook-ran.txt").exists());
+
+        let repo = RepoConfig {
+            id: "app".into(),
+            path: repo_path.clone(),
+            default_branch: Some("main".into()),
+            isolation: Isolation::Worktree,
+            allowed_tools: Vec::new(),
+        };
+        let ws = GitWorkspaces::new(&dir.path().join("data"));
+        let mut r = row("Their PR");
+        r.kind = RowKind::PrReview;
+        r.pr = Some(PrRef {
+            provider: "github:github.com".into(),
+            repo: "example/doors".into(),
+            number: 57,
+        });
+        let w = ws.ensure(&r, Some(&repo)).await.unwrap();
+        assert!(w.path.join("retry.rs").exists());
+        assert!(!w.path.join("hook-ran.txt").exists(), "the PR's hook ran");
+        let diff = std::fs::read_to_string(w.path.join(".pabrica-review/pr.diff")).unwrap();
+        assert!(diff.contains("backoff(3)"), "{diff}");
+        assert!(w.brief.unwrap().contains("pr.diff"));
+        // Ensuring again keeps the brief, and the review files never block removal.
+        assert!(ws.ensure(&r, Some(&repo)).await.unwrap().brief.is_some());
         ws.remove(&r, Some(&repo), false).await.unwrap();
         assert!(!w.path.exists());
     }

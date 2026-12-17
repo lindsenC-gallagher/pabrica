@@ -874,7 +874,10 @@ impl Core {
                 cwd: workspace.path.clone(),
                 model: l.session.model.clone(),
                 prompt: l.prompt.clone(),
-                system_append: pabrica_agents::system_rules(&l.task),
+                system_append: match &workspace.brief {
+                    Some(b) => format!("{}\n\n{b}", pabrica_agents::system_rules(&l.task)),
+                    None => pabrica_agents::system_rules(&l.task),
+                },
                 permission_mode: permission_mode(&cfg.agents.permission_mode),
                 untrusted,
                 allowed_tools: [

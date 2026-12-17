@@ -145,6 +145,8 @@ struct FakeWorkspaces {
     branches: Mutex<Vec<Option<String>>>,
     /// Makes `push` fail with this error.
     push_error: Mutex<Option<String>>,
+    /// What `ensure` tells the session about its folder.
+    brief: Mutex<Option<String>>,
 }
 
 #[async_trait]
@@ -160,6 +162,7 @@ impl Workspaces for Arc<FakeWorkspaces> {
         Ok(Workspace {
             path: format!("/ws/{}", row_slug(row)).into(),
             branch: repo.map(|_| format!("pabrica/{}", row_slug(row))),
+            brief: self.brief.lock().unwrap().clone(),
         })
     }
     async fn remove(
@@ -1426,6 +1429,8 @@ async fn review_requests_become_pr_review_rows_that_close_on_merge() {
 #[tokio::test]
 async fn someone_elses_pr_is_reviewed_read_only_after_i_release_it() {
     let h = H::new();
+    // The workspace's note on where the PR's diff is reaches the reviewer.
+    *h.ws.brief.lock().unwrap() = Some("The diff is in .pabrica-review/pr.diff".into());
     h.provider
         .details
         .lock()
@@ -1447,6 +1452,12 @@ async fn someone_elses_pr_is_reviewed_read_only_after_i_release_it() {
     .await;
     h.sessions(1).await;
     assert!(h.driver.spec(0).untrusted);
+    assert!(
+        h.driver
+            .spec(0)
+            .system_append
+            .ends_with("\n\nThe diff is in .pabrica-review/pr.diff")
+    );
     let id = h.driver.task_of(0);
     h.driver.emit(0, bash("r1", "npm install"));
     h.driver.emit(0, bash("r2", "pabrica api task.get '{}'"));
