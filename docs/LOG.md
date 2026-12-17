@@ -377,3 +377,7 @@ Append-only. Newest entry at the bottom. Times are local (NZ).
 - **Linux containment (opus) done**, 3ac6253: agents run in their own session (`setsid`); pabrica is a child subreaper, so orphans re-parent to it; a caller whose walk reaches pabrica through a child outside pabrica's session is `Unknown` (token required); dropping the last `Tree` SIGTERMs, then SIGKILLs after 2 s, and reaps. Inherited `PABRICA_SESSION_ID` (via `/proc/<pid>/environ`) only ties a process to a session, never frees one. Linux-only test (orphan escapes, is refused, killed at session end) passed on ubuntu CI; macOS dead-code fixed. Terminals registered in `AgentProcesses` as exempt.
   - Left: an orphan that escapes and clears its env is refused but survives session end; macOS has no subreaper or cleanup (documented).
 - **CI run 49967006845** red on all three only on `every_config_key_has_a_control` (`network` parent key unmatched by `network.**`); forwarded to the proxy wiring agent, which is adding Settings → Network.
+
+## 2026-12-17 — Proxy wiring done; CI queue
+- **Proxy wiring (opus) done**, ad8c429, 15586ab, 6b8d037: providers built with `network.proxy` and rebuilt when it changes; Settings → Network (Proxy field; blank = environment then system proxy; PAC/WPAD not read); `every_config_key_has_a_control` covers `network` and `network.proxy`. Screenshot checked by me.
+- CI had five runs queued or running behind each other. Added a `concurrency` group to the workflow (newer push cancels an older run on the same branch) and cancelled the superseded runs.
