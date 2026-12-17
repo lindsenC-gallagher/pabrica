@@ -367,3 +367,8 @@ Append-only. Newest entry at the bottom. Times are local (NZ).
 
 ## 2026-12-17 — Batch 7 started
 - User: "keep going". Spawned (opus): **proxy** (honour HTTPS_PROXY/system proxy + `network.proxy`; off-host image hops via proxy CONNECT, no token) and **Linux containment** (child subreaper so orphans re-parent to pabrica; kill the tree on session end; macOS gap documented; also fixes first-CI-run failures in its crates).
+
+## 2026-12-17 — First CI run; proxy done
+- **First CI run** (49964712181): fmt passed; Windows and Ubuntu passed clippy + tests but failed the release build (two demo-only palette methods are dead code without `debug_assertions`); macOS failed clippy on a test-only `spawn` in `contain.rs`. I fixed the palette (e895958); the macOS one went to the Linux containment agent.
+- **Proxy (opus) done**, 226ff43 + 4b24f5c: provider calls already honour `HTTPS_PROXY`/`NO_PROXY` and the Windows Internet Options proxy (reqwest `system-proxy`; no PAC/WPAD). New `network.proxy` overrides them. Off-host image hops go through a CONNECT tunnel when a proxy applies (https, no token, literal private IPs and `localhost` refused).
+- Spawned **proxy wiring (opus)**: pass `network.proxy` into provider builds and rebuild on change; Settings → Network.
