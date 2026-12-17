@@ -209,28 +209,27 @@ pub fn pin_button(side: Side, cx: &App) -> gpui_component::button::Button {
     let keys = crate::keymap::ActiveKeys::get(cx)
         .label(action)
         .unwrap_or_default();
-    let tip = if pinned {
-        "Float over the board"
-    } else {
-        "Pin beside the board"
-    };
-    // Only the default icon set is bundled, so panel icons stand in for a pin.
-    use gpui_component::IconName;
-    let icon = match (side, pinned) {
-        (Side::Sidebar, true) => IconName::PanelLeftClose,
-        (Side::Sidebar, false) => IconName::PanelLeft,
-        (Side::Detail, true) => IconName::PanelRightClose,
-        (Side::Detail, false) => IconName::PanelRight,
-    };
+    let (icon, tip) = pin_look(pinned);
     Button::new(match side {
         Side::Sidebar => "sidebar-pin",
         Side::Detail => "detail-pin",
     })
     .icon(icon)
     .ghost()
-    .xsmall()
+    // 28 px button, 21 px glyph: the size of the other header buttons.
+    .with_size(px(28.0))
     .tooltip(format!("{tip}  {keys}"))
     .on_click(move |_, window, cx| toggle_pin(side, window, cx))
+}
+
+/// The pin button's icon and tooltip: a pinned panel offers to unpin.
+fn pin_look(pinned: bool) -> (gpui_kit_assets::IconName, &'static str) {
+    use gpui_kit_assets::IconName;
+    if pinned {
+        (IconName::PinOff, "Unpin")
+    } else {
+        (IconName::Pin, "Pin")
+    }
 }
 
 /// What a resize drag carries; draws nothing.
@@ -320,6 +319,13 @@ mod tests {
         s.engine = Some(EngineHandle::channel().0);
         let (_, patch) = s.save_patch().unwrap();
         assert_eq!(patch["ui"]["sidebar"]["pinned"], false);
+    }
+
+    #[test]
+    fn pin_button_offers_the_opposite_of_the_current_mode() {
+        use gpui_kit_assets::IconName;
+        assert!(matches!(pin_look(true), (IconName::PinOff, "Unpin")));
+        assert!(matches!(pin_look(false), (IconName::Pin, "Pin")));
     }
 
     #[test]

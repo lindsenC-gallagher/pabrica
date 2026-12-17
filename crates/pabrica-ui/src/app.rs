@@ -20,7 +20,7 @@ pub fn window_title() -> &'static str {
 /// Opens the main window and blocks until the app quits.
 pub fn run(engine: EngineHandle) {
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(crate::assets::Assets)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
             // Paint the built-in theme at once; the engine's active theme follows when it answers.
