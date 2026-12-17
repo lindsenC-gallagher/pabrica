@@ -477,6 +477,25 @@ fn task_actions(
                         .on_click(cx.listener(|this, _, _, cx| this.send_back(cx))),
                 );
         }
+        // A person's comment, judged by an agent: I decide (U23).
+        (TaskKind::TriageComment, true) if task.status == TaskStatus::Blocked => {
+            row = row
+                .child(
+                    Button::new("triage-fix")
+                        .label("Fix it")
+                        .small()
+                        .primary()
+                        .tooltip("An agent applies the verdict's fix, replies and resolves the thread; the reply box adds a note")
+                        .on_click(cx.listener(|this, _, _, cx| this.triage(true, cx))),
+                )
+                .child(
+                    Button::new("triage-dismiss")
+                        .label("Dismiss")
+                        .small()
+                        .tooltip("Closes the task and leaves the thread on the PR as it is")
+                        .on_click(cx.listener(|this, _, _, cx| this.triage(false, cx))),
+                );
+        }
         (TaskKind::Signoff, true) => {
             row = row.child(
                 Button::new("approve-all")

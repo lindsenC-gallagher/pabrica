@@ -47,6 +47,7 @@ The board is the main page. It shows every open row as a lane and every task as 
 - **Row detail** tabs: Overview (markdown body, links), Tasks, Artifacts, Decisions, PR, Work item, Timeline.
 - **Assignee** (U14): the task Overview's "Assignee" button opens a menu: Let pabrica pick, each enabled agent, and Me (no agent picks it up). Human review, Signoff and Merge offer only Me. It sends `task.assign`.
 - **Waits on** (U20): the chip counts the open tasks this one depends on. Hover lists each with its status; click opens a menu to open one.
+- **Triage comment** (U23): a blocked one shows **Fix it** (an agent applies the verdict; the reply box text goes along as a note) and **Dismiss** (closes it, nothing posted on the PR).
 - **Task detail** tabs: Overview, Session (transcript, reply box, Allow / Deny, "Take over in terminal"), Terminal.
 - **PR tab** is native: title, body as markdown, checks, review state, comment threads, and "Open in browser" (`o`). The work item tab is the same idea for ADO.
 - **Human review task**: "Approve and mark ready" closes it and marks the PR ready for review. "Send back" reopens Develop with your note.

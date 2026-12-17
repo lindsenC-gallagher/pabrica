@@ -431,6 +431,7 @@ fn agent_may_not(command: &Command) -> bool {
     method == "config.patch"
         || method == "task.assign"
         || method == "task.move"
+        || method == "task.triage"
         || method.starts_with("terminal.")
         || (method.starts_with("secret.") && command.writes())
         // Who does a task is my call, so an agent may not reassign even its own.
@@ -1477,7 +1478,8 @@ impl Core {
             | Command::TaskReopen { id, .. }
             | Command::TaskSnooze { id, .. }
             | Command::TaskAssign { id, .. }
-            | Command::TaskMove { id, .. } => self.state.task(id).ok()?,
+            | Command::TaskMove { id, .. }
+            | Command::TaskTriage { id, .. } => self.state.task(id).ok()?,
             _ => return None,
         };
         matches!(

@@ -284,6 +284,14 @@ Move a task to waiting, in_progress (mine, now) or closed, stopping its agent. C
 pabrica api task.move '{"id":"task_3","to":"waiting"}'
 ```
 
+#### `task.triage`
+
+Decide a triaged review comment: fix it (an agent applies the verdict) or dismiss it. Changes state.
+
+```sh
+pabrica api task.triage '{"fix":true,"id":"task_3","note":"Keep the 404"}'
+```
+
 ### agent
 
 #### `agent.list`

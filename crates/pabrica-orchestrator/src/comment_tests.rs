@@ -212,3 +212,65 @@ async fn a_persons_comment_is_triaged_read_only_then_blocked_on_me_with_the_verd
     );
     assert!(h.resolves().is_empty(), "triage never replies on the PR");
 }
+
+/// Blocks the first triage task with `verdict`, as its agent would.
+async fn triaged(h: &H, verdict: &str) -> (usize, TaskId) {
+    h.threads_on_pr(&[thread("PRRT_s1", "sam", false)]).await;
+    let n = h.session_for(TaskKind::TriageComment).await;
+    let id = h.driver.task_of(n);
+    h.call(Command::TaskBlock {
+        id: id.clone(),
+        question: verdict.into(),
+    })
+    .await;
+    (n, id)
+}
+
+#[tokio::test]
+async fn fix_it_hands_the_verdict_to_an_agent_as_an_address_comment_task() {
+    let h = H::new();
+    let (n, id) = triaged(&h, "2. Agree? Yes.\n3. Fix: drop the second redirect.").await;
+    h.call(Command::TaskTriage {
+        id: id.clone(),
+        fix: true,
+        note: Some("Keep the log line".into()),
+    })
+    .await;
+    let t = h.task(&id).await;
+    assert_eq!(t.kind, TaskKind::AddressComment);
+    assert!(!t.is_assigned_to_me(), "any agent may pick it up now");
+    let next = || (n + 1..h.driver.count()).find(|m| h.driver.task_of(*m) == id);
+    h.until(|| async { next().is_some() }).await;
+    let prompt = h.driver.spec(next().unwrap()).prompt;
+    assert!(prompt.contains("drop the second redirect"), "{prompt}");
+    assert!(prompt.contains("Keep the log line"), "{prompt}");
+}
+
+#[tokio::test]
+async fn dismiss_closes_the_triage_task_and_says_nothing_on_the_pr() {
+    let h = H::new();
+    let (_, id) = triaged(&h, "2. Agree? No.").await;
+    h.call(Command::TaskTriage {
+        id: id.clone(),
+        fix: false,
+        note: None,
+    })
+    .await;
+    assert_eq!(h.task(&id).await.status, TaskStatus::Closed);
+    assert!(h.resolves().is_empty());
+}
+
+#[tokio::test]
+async fn a_reply_to_a_blocked_triage_points_at_the_buttons_instead_of_vanishing() {
+    let h = H::new();
+    let (_, id) = triaged(&h, "2. Agree? Partly.").await;
+    let r = h
+        .engine
+        .call(Command::TaskReply {
+            id: id.clone(),
+            text: "why?".into(),
+        })
+        .await;
+    assert!(matches!(r, Err(e) if e.code == ErrorCode::Rule));
+    assert_eq!(h.task(&id).await.status, TaskStatus::Blocked);
+}

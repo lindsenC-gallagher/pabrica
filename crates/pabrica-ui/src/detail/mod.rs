@@ -690,6 +690,27 @@ impl DetailPane {
         self.run(vec![cmd], "Snoozed", cx);
     }
 
+    /// A blocked Triage comment: fix it (with the reply box as a note) or dismiss it.
+    fn triage(&mut self, fix: bool, cx: &mut Context<Self>) {
+        let Some(t) = &self.task else { return };
+        let note = self
+            .reply
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let cmd = Command::TaskTriage {
+            id: t.view.task.id.clone(),
+            fix,
+            note,
+        };
+        let msg = if fix {
+            "Sent to an agent to fix"
+        } else {
+            "Dismissed"
+        };
+        self.run(vec![cmd], msg, cx);
+    }
+
     /// `task.assign` from the Assignee menu: an agent, me, or `None` to let pabrica pick.
     fn assign(&mut self, agent: Option<pabrica_core::AgentId>, cx: &mut Context<Self>) {
         let Some(t) = &self.task else { return };

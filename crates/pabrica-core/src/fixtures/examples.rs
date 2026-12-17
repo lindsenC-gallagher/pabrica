@@ -106,6 +106,11 @@ pub fn examples() -> Vec<Command> {
             id: task(),
             to: TaskStatus::Waiting,
         },
+        TaskTriage {
+            id: task(),
+            fix: true,
+            note: Some("Keep the 404".into()),
+        },
         AgentList,
         SessionList { task: Some(task()) },
         SessionTranscript {

@@ -106,6 +106,16 @@ pub enum Command {
     /// `in_progress` (I work on it now) or `closed` (done).
     #[serde(rename = "task.move")]
     TaskMove { id: TaskId, to: TaskStatus },
+    /// The human decides a blocked Triage comment task: `fix` hands the agent's verdict back as
+    /// an Address comment task, which fixes, replies and resolves; otherwise it is dismissed.
+    /// Agents may not call it.
+    #[serde(rename = "task.triage")]
+    TaskTriage {
+        id: TaskId,
+        fix: bool,
+        #[serde(default)]
+        note: Option<String>,
+    },
 
     // ---- agent / session ----
     #[serde(rename = "agent.list")]
@@ -513,6 +523,11 @@ impl Command {
             "Move a task to waiting, in_progress (mine, now) or closed, stopping its agent",
             true,
         ),
+        m(
+            "task.triage",
+            "Decide a triaged review comment: fix it (an agent applies the verdict) or dismiss it",
+            true,
+        ),
         m("agent.list", "The agent roster", false),
         m(
             "session.list",
@@ -737,6 +752,7 @@ impl Command {
             TaskSnooze { .. } => "task.snooze",
             TaskAssign { .. } => "task.assign",
             TaskMove { .. } => "task.move",
+            TaskTriage { .. } => "task.triage",
             TaskStart { .. } => "task.start",
             AgentList => "agent.list",
             SessionList { .. } => "session.list",

@@ -55,7 +55,7 @@ pub fn kind_brief(kind: TaskKind) -> Option<&'static str> {
              Add any missing test and commit it. Report the results."
         }
         TaskKind::AddressComment => {
-            "A bot left this review comment. Read the whole thread with `pabrica api pr.get` first. \
+            "A review comment needs addressing: a bot's, or a person's the human agreed should be fixed. Read the whole thread with `pabrica api pr.get` first. \
              If the comment is right, fix it with a test, run the tests and commit to your branch, then call \
              `task.complete`: pabrica posts your summary as the reply on the thread and resolves it. \
              If the comment is wrong, or you cannot fix it, call `task.block` saying why; it then goes to the human."

@@ -719,6 +719,51 @@ impl State {
         }
     }
 
+    /// `task.triage`: my call on a person's review comment once an agent has judged it (U23).
+    /// Fix turns it into an Address comment task with the verdict as the agent's first prompt;
+    /// dismiss closes it and leaves the thread on the PR as it is.
+    fn triage(
+        &mut self,
+        id: &TaskId,
+        fix: bool,
+        note: Option<String>,
+        now: Timestamp,
+    ) -> Result<(), EngineError> {
+        let task = self.task(id)?.clone();
+        if task.kind != TaskKind::TriageComment || task.status != TaskStatus::Blocked {
+            return Err(EngineError::new(
+                ErrorCode::Rule,
+                "only a blocked Triage comment task can be decided",
+            ));
+        }
+        if !fix {
+            let resolution = Resolution::Cancelled;
+            return self.move_task(
+                id,
+                TaskStatus::Closed,
+                TransitionCause::Close { resolution },
+                now,
+            );
+        }
+        let verdict = match &task.block {
+            Some(BlockReason::Question { text }) => text.clone(),
+            _ => String::new(),
+        };
+        let mut prompt = format!(
+            "The human read your verdict on this comment and wants it fixed.\n\nYour verdict:\n{verdict}"
+        );
+        if let Some(n) = note.filter(|n| !n.trim().is_empty()) {
+            prompt.push_str(&format!("\n\nTheir note: {n}"));
+        }
+        let i = self.task_index(id)?;
+        self.tasks[i].kind = TaskKind::AddressComment;
+        // Back to the queue for any agent: it was mine only to decide.
+        self.tasks[i].assignee = None;
+        self.save_task(i);
+        self.pending_prompt.insert(id.clone(), prompt);
+        self.move_task(id, TaskStatus::Waiting, TransitionCause::Requeue, now)
+    }
+
     /// `task.assign`: my pick of who does a task. The scheduler starts it only on that agent.
     fn assign_task(&mut self, id: &TaskId, agent: Option<AgentId>) -> Result<(), EngineError> {
         let task = self.task(id)?.clone();
@@ -1371,6 +1416,11 @@ impl State {
                 self.settle_all(now);
                 Reply::Ok
             }
+            TaskTriage { id, fix, note } => {
+                self.triage(&id, fix, note, now)?;
+                self.settle_all(now);
+                Reply::Ok
+            }
             TaskStart { id } => {
                 self.move_task(
                     &id,
@@ -1927,6 +1977,13 @@ impl State {
         now: Timestamp,
     ) -> Result<(), EngineError> {
         let task = self.task(id)?.clone();
+        // Its agent has finished, so a reply would reach no one.
+        if task.kind == TaskKind::TriageComment && task.status == TaskStatus::Blocked {
+            return Err(EngineError::new(
+                ErrorCode::Rule,
+                "choose Fix it or Dismiss; the reply box text goes with Fix it as a note",
+            ));
+        }
         if task.is_assigned_to_me() {
             return self.move_task(id, TaskStatus::Waiting, TransitionCause::Requeue, now);
         }
