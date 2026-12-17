@@ -773,7 +773,7 @@ fn context_label(c: &ScreenContext) -> String {
     }
 }
 
-/// `pabrica api <method> ['<json>']` as method and params, only when the command is exactly that.
+/// `pabrica api <method> ['<json>'] [--pretty]` as method and params, only when the command is exactly that.
 ///
 /// Approval depends on this, so it never parses shell: anything outside the plain form is `None`.
 pub fn api_call(command: &str) -> Option<(String, Value)> {
@@ -785,6 +785,8 @@ pub fn api_call(command: &str) -> Option<(String, Value)> {
         return None;
     }
     let rest = command.trim().strip_prefix("pabrica api ")?;
+    // Agents add `--pretty` often; it only formats the output.
+    let rest = rest.strip_suffix(" --pretty").unwrap_or(rest);
     let (method, arg) = rest.split_once(' ').unwrap_or((rest, ""));
     let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_';
     if method.is_empty() || !method.chars().all(plain) {
@@ -832,7 +834,9 @@ pub fn heredoc_api_call(command: &str) -> Option<(String, Value)> {
     if body.iter().any(|l| l.trim() == word) {
         return None;
     }
-    let (method, _) = api_call(call.trim().strip_suffix(" -")?)?;
+    let call = call.trim();
+    let call = call.strip_suffix(" --pretty").unwrap_or(call);
+    let (method, _) = api_call(call.strip_suffix(" -")?)?;
     let params = serde_json::from_str(&body.join("\n")).ok()?;
     Some((method, params))
 }

@@ -716,11 +716,13 @@ impl State {
 
 const UNTRUSTED_NOTE: &str = "This is a review of someone else's code. You may only read files, run read-only `pabrica api` calls and report on your own task.";
 
-/// In someone else's code, only a plain `pabrica api` read that never needs me may run.
+/// In someone else's code, only a plain or heredoc `pabrica api` read that never needs me may run.
 fn untrusted_may_run(tool: &str, input: &serde_json::Value) -> bool {
     let command = input.get("command").and_then(|c| c.as_str()).unwrap_or("");
     tool == "Bash"
-        && crate::chat::api_call(command).is_some_and(|(m, _)| {
+        && crate::chat::api_call(command)
+            .or_else(|| crate::chat::heredoc_api_call(command))
+            .is_some_and(|(m, _)| {
             !crate::chat::ALWAYS_ASK.contains(&m.as_str())
                 && Command::info(&m).is_some_and(|i| !i.writes)
         })
@@ -984,6 +986,32 @@ mod tests {
             assert!(!trusted_read("Bash", &input), "read: {c}");
             assert!(!task_agent_may_run("Bash", &input, &task), "task: {c}");
             assert!(!untrusted_may_run("Bash", &input), "untrusted: {c}");
+        }
+    }
+
+    #[test]
+    fn an_untrusted_review_may_read_with_pretty_or_a_heredoc() {
+        // The exact commands a live opus reviewer was refused (demo, 2026-12-17).
+        for c in [
+            r#"pabrica api task.get '{"id":"task_14"}' --pretty"#,
+            r#"pabrica api pr.get '{"pr":{"number":57,"provider":"github:github.com","repo":"example/doors"}}' --pretty"#,
+            "pabrica api pr.get - <<'EOF'\n{\"pr\":{\"number\":57,\"provider\":\"github:github.com\",\"repo\":\"example/doors\"}}\nEOF",
+            "pabrica api pr.get - --pretty <<'EOF'\n{\"pr\":{\"number\":57,\"provider\":\"github:github.com\",\"repo\":\"example/doors\"}}\nEOF",
+            "pabrica api row.get - <<'EOF'\n{\"id\":\"row_review\"}\nEOF",
+        ] {
+            let input = serde_json::json!({ "command": c });
+            assert!(untrusted_may_run("Bash", &input), "{c}");
+        }
+        for c in [
+            r#"pabrica api row.update '{"id":"row_review","title":"x"}' --pretty"#,
+            "pabrica api row.update - <<'EOF'\n{\"id\":\"row_review\"}\nEOF",
+            "pabrica api pr.merge - <<'EOF'\n{}\nEOF",
+            "pabrica api pr.get '{}' --pretty; rm -rf /",
+            "pabrica api pr.get '{}' --pretty --pretty",
+            "gh pr diff 57",
+        ] {
+            let input = serde_json::json!({ "command": c });
+            assert!(!untrusted_may_run("Bash", &input), "{c}");
         }
     }
 }
