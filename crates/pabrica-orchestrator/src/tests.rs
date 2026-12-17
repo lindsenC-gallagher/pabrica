@@ -3627,3 +3627,6 @@ async fn a_card_pass_fits_only_that_call_and_ends_with_the_turn() {
 
 #[path = "demo_tests.rs"]
 mod demo_tests;
+
+#[path = "yolo_tests.rs"]
+mod yolo_tests;

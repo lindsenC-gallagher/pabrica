@@ -22,6 +22,9 @@ pub struct Row {
     /// Agents must not start work on a held row.
     #[serde(default)]
     pub hold: bool,
+    /// YOLO mode (U9): agents decide for me and record it; a Signoff replaces Human review.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub yolo: bool,
     #[serde(default)]
     pub parent: Option<RowId>,
     #[serde(default)]
@@ -72,6 +75,11 @@ impl RowKind {
             RowKind::WorkItem => "Work item",
             RowKind::Personal => "Personal",
         }
+    }
+
+    /// Only my own feature and bug rows can run in YOLO mode (U9).
+    pub fn takes_yolo(self) -> bool {
+        matches!(self, RowKind::Feature | RowKind::Bug)
     }
 }
 
@@ -176,6 +184,8 @@ pub enum TaskKind {
     Review,
     Test,
     HumanReview,
+    /// Human review of a YOLO row: I accept or reject each decision made on my behalf (U9).
+    Signoff,
     // Bug pipeline
     Investigate,
     Fix,
@@ -209,6 +219,7 @@ impl TaskKind {
             TaskKind::Review => "Review",
             TaskKind::Test => "Test",
             TaskKind::HumanReview => "Human review",
+            TaskKind::Signoff => "Signoff",
             TaskKind::Investigate => "Investigate",
             TaskKind::Fix => "Fix",
             TaskKind::Split => "Split",
@@ -252,12 +263,23 @@ impl TaskKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BlockReason {
-    PermissionRequest { tool: String, detail: String },
-    Question { text: String },
+    PermissionRequest {
+        tool: String,
+        detail: String,
+    },
+    Question {
+        text: String,
+    },
     HumanReview,
+    /// A YOLO row's decisions wait for my Signoff.
+    Signoff,
     MergeDecision,
-    Mention { url: String },
-    AgentFailed { error: String },
+    Mention {
+        url: String,
+    },
+    AgentFailed {
+        error: String,
+    },
     Manual,
 }
 
@@ -270,6 +292,7 @@ impl BlockReason {
             }
             BlockReason::Question { text } => text.clone(),
             BlockReason::HumanReview => "Ready for your review".into(),
+            BlockReason::Signoff => "Ready for your signoff".into(),
             BlockReason::MergeDecision => "Ready to merge".into(),
             BlockReason::Mention { .. } => "You were mentioned".into(),
             BlockReason::AgentFailed { error } => format!("Agent failed: {error}"),
@@ -497,9 +520,76 @@ pub struct Decision {
     pub row_id: RowId,
     pub question: String,
     pub choice: String,
-    #[serde(default)]
+    #[serde(default, alias = "reason")]
     pub why: String,
     pub made_by: AgentId,
+    pub at: Timestamp,
+    /// The task whose agent made it; rejecting a YOLO decision sends that task back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<TaskId>,
+    #[serde(default, flatten)]
+    pub yolo: OnBehalf,
+}
+
+impl Decision {
+    /// Signoff order: most significant first, then oldest first.
+    pub fn signoff_key(&self) -> (std::cmp::Reverse<u8>, Timestamp) {
+        let rank = self.yolo.significance.map_or(0, Significance::rank);
+        (std::cmp::Reverse(rank), self.at)
+    }
+
+    /// Made on my behalf in a YOLO row and not yet accepted or rejected.
+    pub fn awaits_signoff(&self) -> bool {
+        self.yolo.on_behalf_of_user && self.yolo.review.is_none()
+    }
+}
+
+/// What a decision made on my behalf in a YOLO row carries for the Signoff (U9).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OnBehalf {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_behalf_of_user: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub significance: Option<Significance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub how_to_reverse: String,
+    /// My verdict from the Signoff; `None` while it waits for me.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<DecisionReview>,
+}
+
+/// How much a decision made on my behalf matters. The Signoff lists high first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Significance {
+    Low,
+    Medium,
+    High,
+}
+
+impl Significance {
+    /// Numeric sort rank: high 3, medium 2, low 1 (no significance sorts last, as 0).
+    pub fn rank(self) -> u8 {
+        self as u8 + 1
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Significance::Low => "Low",
+            Significance::Medium => "Medium",
+            Significance::High => "High",
+        }
+    }
+}
+
+/// My Accept or Reject of one decision on the Signoff.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionReview {
+    pub accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub at: Timestamp,
 }
 
@@ -567,6 +657,9 @@ pub struct NewRow {
     pub url: Option<String>,
     #[serde(default)]
     pub hold: bool,
+    /// Start in YOLO mode (U9). Only feature and bug rows take it.
+    #[serde(default)]
+    pub yolo: bool,
     /// Insert before this row; default is the bottom of the board.
     #[serde(default)]
     pub before: Option<RowId>,
@@ -585,6 +678,7 @@ impl NewRow {
             work_item: None,
             url: None,
             hold: false,
+            yolo: false,
             before: None,
         }
     }
@@ -640,6 +734,9 @@ pub struct RowPatch {
     pub body_md: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<bool>,
+    /// Feature and bug rows only; never from an agent session (U9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yolo: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -681,6 +778,9 @@ impl RowPatch {
         }
         if let Some(v) = &self.body_md {
             row.body_md = v.clone();
+        }
+        if let Some(v) = self.yolo {
+            row.yolo = v;
         }
         if let Some(v) = self.hold {
             row.hold = v;
@@ -767,11 +867,17 @@ pub struct NewDecision {
     pub row_id: RowId,
     pub question: String,
     pub choice: String,
-    #[serde(default)]
+    #[serde(default, alias = "reason")]
     pub why: String,
     /// Defaults to the calling session's agent, else me.
     #[serde(default)]
     pub made_by: Option<AgentId>,
+    /// Defaults to the calling session's task.
+    #[serde(default)]
+    pub task_id: Option<TaskId>,
+    /// `on_behalf_of_user`, `significance`, `alternatives`, `how_to_reverse` (U9). `review` is ignored.
+    #[serde(default, flatten)]
+    pub yolo: OnBehalf,
 }
 
 /// Default task lists per row kind, overridable from `config.yaml` (`pipelines`).

@@ -43,18 +43,33 @@ pub fn pipeline_for(row: &Row, templates: &PipelineTemplates) -> Vec<NewTask> {
     steps
         .into_iter()
         .enumerate()
-        .map(|(i, step)| NewTask {
-            row_id: row.id.clone(),
-            kind: step.kind,
-            title: step.title.unwrap_or_else(|| step.kind.label().to_owned()),
-            body_md: String::new(),
-            assignee: (role_for(step.kind) == AgentRole::Human).then(AgentId::me),
-            depends_on: Vec::new(),
-            after_previous: i > 0 && !step.parallel,
-            origin: TaskOrigin::Pipeline,
-            url: None,
+        .map(|(i, step)| {
+            let kind = review_kind(step.kind, row.yolo);
+            NewTask {
+                row_id: row.id.clone(),
+                kind,
+                title: match step.title {
+                    Some(t) if kind == step.kind => t,
+                    _ => kind.label().to_owned(),
+                },
+                body_md: String::new(),
+                assignee: (role_for(kind) == AgentRole::Human).then(AgentId::me),
+                depends_on: Vec::new(),
+                after_previous: i > 0 && !step.parallel,
+                origin: TaskOrigin::Pipeline,
+                url: None,
+            }
         })
         .collect()
+}
+
+/// A YOLO row's Human review is a Signoff, and back again when YOLO is switched off (U9).
+pub fn review_kind(kind: TaskKind, yolo: bool) -> TaskKind {
+    match (kind, yolo) {
+        (TaskKind::HumanReview, true) => TaskKind::Signoff,
+        (TaskKind::Signoff, false) => TaskKind::HumanReview,
+        (k, _) => k,
+    }
 }
 
 /// Turns new tasks into stored tasks: ids, order after existing ones, `after_previous` resolved.
@@ -125,6 +140,7 @@ pub fn needs_me(task: &Task, all: &[Task]) -> Option<BlockReason> {
     }
     match task.kind {
         TaskKind::HumanReview => Some(BlockReason::HumanReview),
+        TaskKind::Signoff => Some(BlockReason::Signoff),
         TaskKind::Merge => Some(BlockReason::MergeDecision),
         TaskKind::Mention => Some(BlockReason::Mention {
             url: task.url.clone().unwrap_or_default(),
@@ -169,7 +185,7 @@ pub fn phase_of(kind: TaskKind) -> Phase {
         Plan => Phase::Plan,
         Review | CodeReview | PrSummary => Phase::Review,
         Test => Phase::Test,
-        HumanReview | Merge => Phase::HumanReview,
+        HumanReview | Signoff | Merge => Phase::HumanReview,
         Develop | Fix | AddressComment | FixCi | FixTests | ResolveConflict | UpdateBranch
         | Mention | ClaudeMention | CleanupReady | CleanupMerged | Manual => Phase::Development,
     }
@@ -492,7 +508,7 @@ pub fn role_for(kind: TaskKind) -> AgentRole {
         | CleanupMerged => AgentRole::Developer,
         Review | CodeReview | PrSummary => AgentRole::Reviewer,
         Test | FixTests => AgentRole::Tester,
-        HumanReview | Mention | Merge | ClaudeMention => AgentRole::Human,
+        HumanReview | Signoff | Mention | Merge | ClaudeMention => AgentRole::Human,
         Manual => AgentRole::Dynamic,
     }
 }
@@ -551,6 +567,7 @@ mod tests {
             state: RowState::Open,
             rank: 1,
             hold: false,
+            yolo: false,
             parent: None,
             depends_on: vec![],
             repo: None,

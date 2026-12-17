@@ -22,6 +22,7 @@ mod state;
 mod terminal;
 mod usage;
 mod workspace;
+mod yolo;
 
 pub use app::{App, start as start_app, start_from_system};
 pub use autostart::*;

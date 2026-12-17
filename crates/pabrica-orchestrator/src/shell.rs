@@ -13,7 +13,7 @@ pub fn is_read_only(command: &str) -> bool {
 }
 
 /// Splits on chain operators outside quotes into the words of each command.
-fn segments(command: &str) -> Option<Vec<Vec<String>>> {
+pub(crate) fn segments(command: &str) -> Option<Vec<Vec<String>>> {
     let mut out = vec![Vec::new()];
     let mut word = String::new();
     let mut quote = None;

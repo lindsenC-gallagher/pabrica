@@ -1237,7 +1237,11 @@ impl Core {
             | Command::TaskSnooze { id, .. } => self.state.task(id).ok()?,
             _ => return None,
         };
-        matches!(task.kind, TaskKind::HumanReview | TaskKind::Merge).then(|| {
+        matches!(
+            task.kind,
+            TaskKind::HumanReview | TaskKind::Signoff | TaskKind::Merge
+        )
+        .then(|| {
             format!(
                 "{} on a {} task only works from the pabrica window",
                 command.method(),
@@ -1268,6 +1272,20 @@ impl Core {
                 task.id
             )
         })
+    }
+
+    /// `decision.add` from a task session defaults `made_by` and `task_id` to that session's.
+    fn decision_defaults(&self, command: Command, session: Option<&SessionId>) -> Command {
+        let Command::DecisionAdd(mut d) = command else {
+            return command;
+        };
+        if let Some(s) = session.and_then(|s| self.state.session(s)) {
+            d.made_by.get_or_insert_with(|| s.agent_id.clone());
+            if d.task_id.is_none() {
+                d.task_id = s.task_id.clone();
+            }
+        }
+        Command::DecisionAdd(d)
     }
 
     async fn command(&mut self, env: Envelope) {
@@ -1301,11 +1319,22 @@ impl Core {
             .or_else(|| {
                 let s = session.as_ref()?;
                 self.chats.refuses(s, &command)
+            })
+            .or_else(|| {
+                // Only I switch YOLO on or off, never an agent or a chat (U9).
+                let sets = match &command {
+                    Command::RowUpdate { patch, .. } => patch.yolo.is_some(),
+                    Command::RowCreate(new) => new.yolo,
+                    _ => false,
+                };
+                (session.is_some() && sets)
+                    .then(|| "an agent session may not switch YOLO mode".to_owned())
             });
         if let Some(why) = refused {
             let _ = reply.send(Err(EngineError::new(ErrorCode::Forbidden, why)));
             return;
         }
+        let command = self.decision_defaults(command, session.as_ref());
         let now = self.now();
         // A socket client without a session token may be an agent's escaped child (WMI, Task
         // Scheduler, COM), so trust-sensitive writes wait for my OK in the window (DECISIONS C7).

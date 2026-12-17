@@ -21,6 +21,10 @@ impl State {
         dedupe_key: String,
         now: Timestamp,
     ) -> Option<NotificationId> {
+        // A running YOLO row only speaks up for a task that waits on me (U9).
+        if self.yolo_quiet(kind, target.as_ref()) {
+            return None;
+        }
         // A task that waits on me again (after a send-back rerun) shows its cleared notification again.
         let needs_me = matches!(
             kind,
@@ -210,6 +214,22 @@ impl State {
                     Some(target),
                     actions,
                     key,
+                    now,
+                );
+            }
+            TaskKind::Signoff => {
+                let n = self
+                    .signoff_decisions(&row.id)
+                    .iter()
+                    .filter(|d| d.awaits_signoff())
+                    .count();
+                self.notify(
+                    NotificationKind::HumanReviewReady,
+                    format!("Signoff ready: {} ({n} decisions to check)", row.title),
+                    String::new(),
+                    Some(target),
+                    vec![open],
+                    format!("signoff:{}", t.id),
                     now,
                 );
             }

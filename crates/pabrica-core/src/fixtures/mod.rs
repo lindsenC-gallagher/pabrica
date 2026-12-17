@@ -157,6 +157,7 @@ impl FakeState {
             state: RowState::Open,
             rank,
             hold: new.hold,
+            yolo: new.yolo,
             parent: new.parent,
             depends_on: new.depends_on,
             repo: new.repo,
@@ -453,6 +454,8 @@ impl FakeState {
                     why: d.why,
                     made_by: d.made_by.unwrap_or_else(AgentId::me),
                     at: now,
+                    task_id: d.task_id,
+                    yolo: d.yolo,
                 });
                 (
                     Reply::Created { id: id.0 },
@@ -469,6 +472,20 @@ impl FakeState {
                 ),
                 vec![],
             ),
+            DecisionReview { id, accept, note } => {
+                let d = self
+                    .decisions
+                    .iter_mut()
+                    .find(|d| d.id == id)
+                    .ok_or_else(|| EngineError::not_found(id.0.clone()))?;
+                d.yolo.review = Some(crate::DecisionReview {
+                    accepted: accept,
+                    note,
+                    at: now,
+                });
+                let row = d.row_id.clone();
+                (Reply::Ok, board(vec![EntityRef::Row(row)]))
+            }
             TodoList { filter } => {
                 let mut todos: Vec<&Todo> = self
                     .todos

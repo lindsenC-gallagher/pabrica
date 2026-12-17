@@ -125,8 +125,15 @@ pub fn examples() -> Vec<Command> {
             choice: "Slots".into(),
             why: "Firmware".into(),
             made_by: None,
+            task_id: None,
+            yolo: OnBehalf::default(),
         }),
         DecisionList { row: row() },
+        DecisionReview {
+            id: DecisionId::from("dec_1"),
+            accept: false,
+            note: Some("Use RRULE after all".into()),
+        },
         TodoList {
             filter: TodoFilter::default(),
         },

@@ -312,6 +312,7 @@ mod tests {
                 state: RowState::Open,
                 rank,
                 hold: false,
+                yolo: false,
                 parent: None,
                 depends_on: vec![],
                 repo: None,

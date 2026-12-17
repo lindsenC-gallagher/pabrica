@@ -619,6 +619,7 @@ mod tests {
             state: RowState::Open,
             rank: 1,
             hold: false,
+            yolo: false,
             parent: None,
             depends_on: vec![],
             repo: Some("app".into()),

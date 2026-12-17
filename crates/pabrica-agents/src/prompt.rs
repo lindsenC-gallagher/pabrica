@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use pabrica_core::{Artifact, Decision, Row, Task, TaskKind};
+use pabrica_core::{Artifact, Decision, Row, RowId, Task, TaskKind};
 
 /// The rules every agent gets, appended to Claude Code's system prompt.
 pub fn system_rules(task: &Task) -> String {
@@ -56,6 +56,24 @@ pub fn kind_brief(kind: TaskKind) -> Option<&'static str> {
         }
         _ => return None,
     })
+}
+
+/// What an agent in a YOLO row (U9) does instead of asking the human.
+pub fn yolo_brief(row: &RowId) -> String {
+    format!(
+        "## YOLO mode\n\n\
+         This row runs in YOLO mode. The human is away until the Signoff at the end, so do not ask questions \
+         and do not call `task.block` for a choice. When something could go more than one way:\n\n\
+         1. Pick the most reasonable option, preferring the one that is easiest to reverse.\n\
+         2. Record it: `pabrica api decision.add - <<'EOF'` then \
+         `{{\"row_id\":\"{row}\",\"question\":\"...\",\"choice\":\"...\",\"reason\":\"...\",\"alternatives\":[\"...\"],\"significance\":\"high\",\"how_to_reverse\":\"...\",\"on_behalf_of_user\":true}}` then `EOF`.\n\
+         3. Carry on with the task.\n\n\
+         Significance: `high` changes what users see, a public API, stored data or security; \
+         `medium` is a design choice inside the change; `low` is naming, style or a small detail.\n\n\
+         Some things stay with the human even now: merging, marking the PR ready, force pushing or pushing \
+         the default branch, secrets, config, deleting branches or worktrees, network installs, and anything \
+         outside your folder. pabrica asks the human for those; do not try another way round."
+    )
 }
 
 /// The first user turn: the row, the task, and what earlier phases left behind.
@@ -112,8 +130,19 @@ pub fn task_prompt(
             } else {
                 format!(" Why: {}", d.why)
             };
-            let _ = writeln!(p, "- {} {}.{why}", d.question, d.choice);
+            let verdict = match &d.yolo.review {
+                Some(r) if !r.accepted => format!(
+                    " The human rejected this: {}",
+                    r.note.as_deref().unwrap_or("")
+                ),
+                _ => String::new(),
+            };
+            let _ = writeln!(p, "- {} {}.{why}{verdict}", d.question, d.choice);
         }
+    }
+
+    if row.yolo {
+        let _ = writeln!(p, "\n{}", yolo_brief(&row.id));
     }
 
     let _ = writeln!(
@@ -141,6 +170,7 @@ mod tests {
             state: RowState::Open,
             rank: 0,
             hold: false,
+            yolo: false,
             parent: None,
             depends_on: vec![],
             repo: None,
@@ -225,6 +255,8 @@ mod tests {
             why: "Hot reload".into(),
             made_by: AgentId::from("architect"),
             at: now(),
+            task_id: None,
+            yolo: OnBehalf::default(),
         };
         let p = task_prompt(&row(), &task(), &[art], &[dec]);
         for s in [
@@ -235,6 +267,26 @@ mod tests {
             "Research notes",
             "Themes live in YAML.",
             "Where do colours live? Theme files. Why: Hot reload",
+        ] {
+            assert!(p.contains(s), "missing {s:?} in\n{p}");
+        }
+    }
+
+    #[test]
+    fn a_yolo_row_tells_the_agent_to_decide_and_record() {
+        let plain = task_prompt(&row(), &task(), &[], &[]);
+        assert!(!plain.contains("YOLO"));
+        let mut r = row();
+        r.yolo = true;
+        let p = task_prompt(&r, &task(), &[], &[]);
+        for s in [
+            "## YOLO mode",
+            "do not call `task.block` for a choice",
+            "easiest to reverse",
+            r#""on_behalf_of_user":true"#,
+            r#""row_id":"row_1""#,
+            "\"significance\"",
+            "force pushing",
         ] {
             assert!(p.contains(s), "missing {s:?} in\n{p}");
         }

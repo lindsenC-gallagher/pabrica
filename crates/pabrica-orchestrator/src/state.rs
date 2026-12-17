@@ -115,6 +115,8 @@ pub struct State {
     /// Repos checked out in place, from config.
     pub in_place: HashSet<RepoId>,
     pub last_toast: HashMap<RowId, Timestamp>,
+    /// YOLO rows: questions already answered for me, and answers waiting for a turn end (U9).
+    pub yolo: crate::yolo::YoloState,
     /// The secret each agent session was given (`PABRICA_SESSION_TOKEN`); never stored or shown.
     tokens: HashMap<SessionId, String>,
     next_seq: u64,
@@ -208,6 +210,7 @@ impl State {
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default(),
             last_toast: HashMap::new(),
+            yolo: Default::default(),
             tokens: HashMap::new(),
             // Transcript sequence numbers stay increasing across restarts.
             next_seq: now.timestamp_micros().max(0) as u64,
@@ -456,7 +459,7 @@ impl State {
         self.board_changed(EntityRef::Row(self.rows[i].id.clone()));
     }
 
-    fn save_task(&mut self, i: usize) {
+    pub(crate) fn save_task(&mut self, i: usize) {
         self.out.changes.push(Change::Task(self.tasks[i].clone()));
         self.board_changed(EntityRef::Task(self.tasks[i].id.clone()));
     }
@@ -588,7 +591,7 @@ impl State {
     }
 
     /// Send back: the phases after `id` (review, test, human review) run again once it is done.
-    fn requeue_after(&mut self, id: &TaskId, now: Timestamp) {
+    pub(crate) fn requeue_after(&mut self, id: &TaskId, now: Timestamp) {
         let mut after: Vec<TaskId> = vec![id.clone()];
         let mut k = 0;
         while k < after.len() {
@@ -636,6 +639,10 @@ impl State {
             // settle only promotes Waiting tasks.
             self.record_status(i, TaskStatus::Waiting, "pabrica".into(), now);
             self.save_task(i);
+            if self.tasks[i].kind == TaskKind::Signoff {
+                let row = self.tasks[i].row_id.clone();
+                self.refresh_signoff(&row);
+            }
             self.notify_needs_me(i, now);
         }
     }
@@ -755,6 +762,7 @@ impl State {
             state: RowState::Open,
             rank,
             hold: new.hold,
+            yolo: new.yolo && new.kind.takes_yolo(),
             parent: new.parent,
             depends_on: new.depends_on,
             repo: new.repo,
@@ -1030,7 +1038,16 @@ impl State {
             },
             RowUpdate { id, patch } => {
                 let i = self.row_index(&id)?;
+                if patch.yolo == Some(true)
+                    && (!self.rows[i].kind.takes_yolo() || self.untrusted(&self.rows[i]))
+                {
+                    return Err(EngineError::new(
+                        ErrorCode::InvalidParams,
+                        "only my own feature and bug rows can run in YOLO mode",
+                    ));
+                }
                 let old_pr = self.rows[i].pr.clone();
+                let old_yolo = self.rows[i].yolo;
                 patch.apply(&mut self.rows[i]);
                 if let Some(p) = &self.rows[i].pr
                     && old_pr.as_ref() != Some(p)
@@ -1038,6 +1055,9 @@ impl State {
                     self.out.effects.push(Effect::FetchPr(p.clone()));
                 }
                 self.save_row(i);
+                if self.rows[i].yolo != old_yolo {
+                    self.yolo_switched(&id);
+                }
                 Reply::Ok
             }
             RowMove { id, before } => {
@@ -1124,7 +1144,13 @@ impl State {
                     TransitionCause::Close { resolution },
                     now,
                 )?;
-                if task.kind == TaskKind::HumanReview && resolution == Resolution::Done {
+                if matches!(task.kind, TaskKind::HumanReview | TaskKind::Signoff)
+                    && resolution == Resolution::Done
+                {
+                    // "Approve all" on a Signoff accepts what I did not reject.
+                    if task.kind == TaskKind::Signoff {
+                        self.accept_all(&task.row_id, now);
+                    }
                     self.mark_ready(&task.row_id);
                 }
                 Reply::Ok
@@ -1249,23 +1275,9 @@ impl State {
                     .cloned()
                     .collect(),
             ),
-            DecisionAdd(d) => {
-                self.row(&d.row_id)?;
-                let dec = Decision {
-                    id: DecisionId::new(),
-                    row_id: d.row_id.clone(),
-                    question: d.question,
-                    choice: d.choice,
-                    why: d.why,
-                    made_by: d.made_by.unwrap_or_else(AgentId::me),
-                    at: now,
-                };
-                let id = dec.id.0.clone();
-                self.out.changes.push(Change::Decision(dec.clone()));
-                self.decisions.push(dec);
-                self.board_changed(EntityRef::Row(d.row_id));
-                Reply::Created { id }
-            }
+            DecisionAdd(d) => Reply::Created {
+                id: self.add_decision(d, now)?.0,
+            },
             DecisionList { row } => Reply::Decisions(
                 self.decisions
                     .iter()
@@ -1273,6 +1285,10 @@ impl State {
                     .cloned()
                     .collect(),
             ),
+            DecisionReview { id, accept, note } => {
+                self.review_decision(&id, accept, note, now)?;
+                Reply::Ok
+            }
             TodoList { filter } => Reply::Todos(self.todo_list(&filter)),
             TodoCreate(new) => {
                 let id = TodoId::new();
@@ -1710,6 +1726,9 @@ impl State {
         question: String,
         now: Timestamp,
     ) -> Result<(), EngineError> {
+        if self.yolo_answer(id, &question, now)? {
+            return Ok(());
+        }
         let task = self.task(id)?.clone();
         self.move_task(
             id,
@@ -1741,7 +1760,12 @@ impl State {
     }
 
     /// The human answers a blocked task.
-    fn reply(&mut self, id: &TaskId, text: String, now: Timestamp) -> Result<(), EngineError> {
+    pub(crate) fn reply(
+        &mut self,
+        id: &TaskId,
+        text: String,
+        now: Timestamp,
+    ) -> Result<(), EngineError> {
         let task = self.task(id)?.clone();
         if task.is_assigned_to_me() {
             return self.move_task(id, TaskStatus::Waiting, TransitionCause::Requeue, now);

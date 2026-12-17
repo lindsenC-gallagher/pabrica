@@ -129,6 +129,14 @@ pub enum Command {
     DecisionAdd(NewDecision),
     #[serde(rename = "decision.list")]
     DecisionList { row: RowId },
+    /// My verdict on one decision of a YOLO row's Signoff (U9). A reject sends its task back.
+    #[serde(rename = "decision.review")]
+    DecisionReview {
+        id: DecisionId,
+        accept: bool,
+        #[serde(default)]
+        note: Option<String>,
+    },
 
     // ---- todo ----
     #[serde(rename = "todo.list")]
@@ -499,6 +507,11 @@ impl Command {
         m("artifact.list", "A row's artifacts", false),
         m("decision.add", "Record a decision on a row", true),
         m("decision.list", "A row's decisions", false),
+        m(
+            "decision.review",
+            "App window only: accept or reject a decision on a YOLO row's Signoff",
+            true,
+        ),
         m("todo.list", "Your todos with their reminders", false),
         m(
             "todo.create",
@@ -709,6 +722,7 @@ impl Command {
             ArtifactList { .. } => "artifact.list",
             DecisionAdd(_) => "decision.add",
             DecisionList { .. } => "decision.list",
+            DecisionReview { .. } => "decision.review",
             TodoList { .. } => "todo.list",
             TodoCreate(_) => "todo.create",
             TodoUpdate { .. } => "todo.update",
@@ -792,11 +806,12 @@ impl Command {
     }
 
     /// Methods only the app window may call: "only I merge" (D11) and my own approvals.
-    pub const UI_ONLY: [&'static str; 5] = [
+    pub const UI_ONLY: [&'static str; 6] = [
         "pr.merge",
         "pr.mark_ready",
         "app.confirm",
         "session.permission",
+        "decision.review",
         "demo",
     ];
 

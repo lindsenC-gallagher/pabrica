@@ -339,6 +339,14 @@ A row's decisions. Read-only.
 pabrica api decision.list '{"row":"row_feature"}'
 ```
 
+#### `decision.review`
+
+App window only: accept or reject a decision on a YOLO row's Signoff. Changes state.
+
+```sh
+pabrica api decision.review '{"accept":false,"id":"dec_1","note":"Use RRULE after all"}'
+```
+
 ### todo
 
 #### `todo.list`

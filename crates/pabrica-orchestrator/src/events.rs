@@ -576,8 +576,17 @@ impl State {
                     task_agent_may_run(&tool, &input, t)
                         || (!untrusted && trusted_read(&tool, &input))
                 });
-                if (untrusted || reports) && self.live.contains(id) {
-                    let allow = reports || untrusted_may_run(&tool, &input);
+                // A YOLO row allows what stays inside its worktree and off the hard-limit list (U9).
+                let yolo = !untrusted
+                    && !reports
+                    && task
+                        .as_ref()
+                        .is_some_and(|t| self.yolo_allows(t, id, &tool, &input));
+                if (untrusted || reports || yolo) && self.live.contains(id) {
+                    let allow = reports || yolo || untrusted_may_run(&tool, &input);
+                    if let Some(t) = task.as_ref().filter(|_| yolo) {
+                        self.record_auto_allow(t, &tool, &input_summary(&input), now);
+                    }
                     let note = (!allow).then(|| UNTRUSTED_NOTE.to_owned());
                     self.transcript(
                         id,
@@ -651,11 +660,14 @@ impl State {
                             self.session_failed(id, last_text, now);
                         } else {
                             // D9: a turn that ends without a report is a question for me.
+                            // The turn is over, so a YOLO answer may go out at once.
+                            self.set_session_state(id, SessionState::WaitingHuman, now);
                             let _ = self.ask(&t, last_text, now);
                         }
                     }
                     Some(t) if t.status == TaskStatus::Blocked => {
                         self.set_session_state(id, SessionState::WaitingHuman, now);
+                        self.yolo_turn_ended(&t.id, now);
                     }
                     _ => {
                         if self.live.contains(id) {
@@ -742,7 +754,12 @@ fn task_agent_may_run(tool: &str, input: &serde_json::Value, task: &Task) -> boo
 
 /// Every task or row the params name is the session's own.
 pub(crate) fn own_target(params: &serde_json::Value, task: &Task) -> bool {
-    let is = |key: &str, want: &str| params.get(key).is_none_or(|v| v.as_str() == Some(want));
+    let is = |key: &str, want: &str| {
+        params
+            .get(key)
+            .filter(|v| !v.is_null())
+            .is_none_or(|v| v.as_str() == Some(want))
+    };
     is("id", &task.id.0) && is("task_id", &task.id.0) && is("row_id", &task.row_id.0)
 }
 
