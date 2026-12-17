@@ -58,6 +58,11 @@ The page has a section list on the left and a form on the right. `Ctrl+4` opens 
 - **An invalid value** shows an inline error and is not written.
 - **External edits** to `config.yaml` update the open form within a second. If the file is broken, a banner shows the line and error, and the form shows the last good values.
 
+**Appearance (U7)**
+
+- **Text size**: A- and A+ buttons, 12 to 24 px, and Reset to 16. Writes `appearance.font_size`; the same as `Ctrl+=`, `Ctrl+-` and `Ctrl+Shift+0`.
+- **Open code links in pabrica**: the `ui.webview` switch, on by default.
+
 **Launch at login**
 
 - On: pabrica registers itself to start when you sign in (Run key on Windows, a login item on macOS, an XDG autostart file on Linux). It starts minimised to the tray if `app.start_minimised` is on.
@@ -150,3 +155,4 @@ pub trait Autostart: Send + Sync {
 - Usage wiring is done: the engine records each turn from the driver's sink and answers `usage.summary` (handoff `docs/handoff/usage-wiring.md`, applied 2026-12-17).
 - No confirm-before-remove check for running sessions or tracked PRs; removal always asks.
 - AC2, AC5 and AC6 need the real engine.
+- **Appearance additions (U7, 2026-12-17):** Text size (`appearance.font_size`, validated 12 to 24 by `Config::validate`) and the `ui.webview` switch. AC1 counts both.

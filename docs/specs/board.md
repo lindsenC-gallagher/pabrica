@@ -56,6 +56,23 @@ The board is the main page. It shows every open row as a lane and every task as 
 - **Resize** by dragging the panel's inner edge (the cursor changes on hover). The sidebar takes 180 to 480 px, the detail pane 320 px to 60% of the window. Double-click the edge to reset.
 - **Saved** in config `ui.sidebar` and `ui.detail` (`pinned`, `width`), 500 ms after the last change.
 - `Ctrl+B` still collapses a pinned sidebar to icons.
+- **The pin button** (U7) is a Lucide pin icon, 28 px with a 21 px glyph: `pin` while floating (tooltip "Pin"), `pin-off` while pinned ("Unpin").
+
+**One right-side panel at a time (U8)**
+
+- The detail pane, Ask Claude and notifications share the right side. Opening one closes the others; closing it does not bring the last one back.
+- `Ctrl+J`, `Ctrl+Shift+N` and `Enter` switch the right side to that panel.
+- Chat and notifications use the detail pane's width, pin mode and resize edge.
+
+**Text size (U7)**
+
+- Default 16 px. `Ctrl+=`, `Ctrl+-` and `Ctrl+Shift+0` (reset) change it, 12 to 24 px, saved as `appearance.font_size`.
+- Column minimums are in rems and the sidebar's width grows with the text, so cards and labels still fit; the board scrolls sideways sooner at large sizes.
+
+**Links (U7)**
+
+- GitHub, GitLab and Azure DevOps links open in pabrica's web view window; other links open in the browser. The detail header's button reads **Open** for those.
+- Right-click a link (detail header button, task Source and answer links, work item links, timeline lines) for **Open here**, **Open in browser** and **Copy link**.
 
 Opening any detail records a history entry.
 
@@ -150,3 +167,5 @@ S11, 2026-12-16. Built in `pabrica-ui/src/board/**` and `pabrica-ui/src/detail/*
 - **Engine side of "Not yet" (S8):** handle `task.snooze`: keep the task out of the queue, toasts and the "blocked on me" count until `until`, then bring it back.
 - The Terminal tab waits for S7; "Take over in terminal" is disabled.
 - **Timeline history (2026-12-17):** `row.get` carries `RowDetail::history`, every task status change with from, to, time and who (agent id, `me`, `pabrica`, or the Claude answer's author). The Timeline tab shows each one instead of the current status. Tests: `row_get_carries_each_task_status_change_and_who_made_it`, `status_changes_show_from_to_and_who`.
+
+- **U7 and U8 (2026-12-17):** pin icons from `gpui_kit_assets::icon_assets!` in `pabrica-ui/src/assets.rs` (ISC licence in `crates/pabrica-ui/LICENSE-LUCIDE`). Text size in `pabrica-ui/src/zoom.rs`; `panel::text_scale` grows the sidebar and `COL_MINS` are applied as rems. Right side: `shell::RightPanel` and `Workspace::close_right_except`; the board emits `board::DetailOpened`. Web view in `pabrica-ui/src/webview.rs` (`LinkPolicy`, `open`, `link_menu`, `link`) and `webview/window.rs`. Markdown body links open through the same rule on click but have no right-click menu: the kit's markdown view has no hook for one. Tests: `pin_button_offers_the_opposite_of_the_current_mode`, `steps_stay_in_range_and_reset_to_the_default`, `opening_a_right_panel_closes_the_other_two`, `code_links_are_known_hosts_and_configured_accounts`, `other_links_get_browser_and_copy_only`. Screenshots: 16 and 24 px board, 24 px with detail, chat replacing detail and back, a GitHub page in the web view.

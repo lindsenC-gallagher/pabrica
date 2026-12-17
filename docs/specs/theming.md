@@ -12,6 +12,7 @@ pabrica's look comes from theme files. Each theme is one YAML file in `~/.config
 - **Live reload**: saving a theme file repaints the open window. A new file appears in the picker without a restart.
 - **A bad theme does no harm.** Missing colours fall back to the base theme. A file that does not parse is listed with its error and cannot be selected.
 - **Follow the system**: set `app.theme` to `{ light: pabrica-light, dark: pabrica-dark }` and the app follows the OS appearance.
+- **Text size is yours, not the theme's** (U7): `appearance.font_size` in config (default 16, 12 to 24) sets the UI text size for every theme. A theme file's `font.size` is no longer used for UI text. Code text is 13/16 of it.
 
 ## Theme file
 
@@ -117,3 +118,5 @@ Protocol commands: `ThemeList`, `ThemeGet { name }`, `ThemeSet { name }`, `Theme
 **Done (S10, apply side):** `apply_theme` maps a `Theme` onto gpui-component in one function (`kit_config`), deriving hover, active and on-fill text shades, and sets `PabricaColors` (status, PR, terminal) as a global. `status_color` and `remote_state_color` read it. A font family is set only when installed, so `.SystemUIFont` and `default` fall back to gpui-component defaults. The shell applies the built-in dark theme at start, then `theme.get`, and re-applies on `Event::ThemeChanged`. Palette "Theme: X" calls `theme.set`. Tests cover the mapping, bad colours and on-fill contrast.
 
 **Left:** `theme.set` wiring (S8), criteria 3, 6 and 8.
+
+**Done (U7, 2026-12-17):** `zoom::apply` runs after every `apply_theme`, so `appearance.font_size` wins over a theme's `font.size`. The kit's rem is that size, so every rem-based size scales.
