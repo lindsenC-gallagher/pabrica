@@ -601,6 +601,7 @@ impl AdoProvider {
         if !fresh && let Some(c) = self.client.cached_json::<AdoWorkItem>(&key) {
             let mut v = c.value;
             v.detail.from_cache = true;
+            v.detail.fetched_at = Some(c.fetched_at);
             return Ok(v);
         }
         let item: WorkItem = self
@@ -654,6 +655,7 @@ impl AdoProvider {
                 .next(),
             children: related("System.LinkTypes.Hierarchy-Forward"),
             from_cache: false,
+            fetched_at: Some(chrono::Utc::now()),
             area: item.str("System.AreaPath").map(str::to_owned),
             links: links.clone(),
         };

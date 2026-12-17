@@ -275,9 +275,12 @@ pub struct PrDetail {
     pub comments: Vec<Comment>,
     #[serde(default)]
     pub labels: Vec<String>,
-    /// True when served from cache and a refresh is pending.
+    /// True when served from cache without asking the host.
     #[serde(default)]
     pub from_cache: bool,
+    /// When the host last gave this detail; `None` from an older cache, so it counts as stale.
+    #[serde(default)]
+    pub fetched_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -308,6 +311,9 @@ pub struct WorkItemDetail {
     pub children: Vec<WorkItemRef>,
     #[serde(default)]
     pub from_cache: bool,
+    /// When the host last gave this detail; `None` from an older cache, so it counts as stale.
+    #[serde(default)]
+    pub fetched_at: Option<Timestamp>,
     /// The area path, e.g. `Door Works\Locks`.
     #[serde(default)]
     pub area: Option<String>,

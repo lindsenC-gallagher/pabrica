@@ -514,6 +514,7 @@ fn remote_snapshots_and_details_round_trip() {
         comments: vec![],
         labels: vec!["infra".into()],
         from_cache: false,
+        fetched_at: None,
     };
     s.put_pr_detail(&pr, now()).unwrap();
     assert_eq!(s.pr_detail(&pr.snapshot.pr).unwrap(), Some(pr.clone()));
@@ -528,6 +529,7 @@ fn remote_snapshots_and_details_round_trip() {
         parent: None,
         children: vec![],
         from_cache: false,
+        fetched_at: None,
         area: None,
         links: vec![],
     };

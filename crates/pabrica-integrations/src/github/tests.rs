@@ -535,6 +535,7 @@ async fn pr_detail_has_everything_the_pane_needs_and_caches() {
     let cached = gh.pr_detail(&p, false).await.unwrap();
     assert!(cached.from_cache);
     assert_eq!(cached.snapshot, d.snapshot);
+    assert!(d.fetched_at.is_some() && cached.fetched_at >= d.fetched_at);
     assert_eq!(fake.count(Method::Post, GQL), 1);
     let fresh = gh.pr_detail(&p, true).await.unwrap();
     assert!(!fresh.from_cache);

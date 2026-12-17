@@ -6,7 +6,9 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
-use pabrica_core::{CheckRollup, Comment, EntityRef, PrRef, PrSnapshot, RemoteState, WorkItemLink};
+use pabrica_core::{
+    CheckRollup, Comment, EntityRef, PrRef, PrSnapshot, RemoteState, Timestamp, WorkItemLink,
+};
 
 use super::views::{chip, markdown_with, muted, section};
 use super::{DetailPane, DetailTarget};
@@ -65,7 +67,25 @@ pub(super) fn wi_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEle
     wi_view(pane, cx).into_any_element()
 }
 
-fn refresh_bar(pane: &DetailPane, from_cache: bool, cx: &mut Context<DetailPane>) -> Div {
+/// "Fetched 3 min ago" under the Refresh button for a detail served from cache.
+pub(super) fn cache_note(fetched_at: Option<Timestamp>, now: Timestamp) -> String {
+    let Some(at) = fetched_at else {
+        return "From cache".into();
+    };
+    match (now - at).num_minutes() {
+        m if m < 1 => "Fetched just now".into(),
+        m if m < 60 => format!("Fetched {m} min ago"),
+        m if m < 48 * 60 => format!("Fetched {} h ago", m / 60),
+        m => format!("Fetched {} days ago", m / (24 * 60)),
+    }
+}
+
+/// `cached` is `Some(fetched_at)` when the detail came from cache.
+fn refresh_bar(
+    pane: &DetailPane,
+    cached: Option<Option<Timestamp>>,
+    cx: &mut Context<DetailPane>,
+) -> Div {
     let theme = cx.theme().clone();
     let mut bar = h_flex().gap_2().items_center().child(
         Button::new("remote-refresh")
@@ -75,12 +95,12 @@ fn refresh_bar(pane: &DetailPane, from_cache: bool, cx: &mut Context<DetailPane>
             .tooltip("r")
             .on_click(cx.listener(|this, _, _, cx| this.refresh_remote(cx))),
     );
-    if from_cache {
+    if let Some(at) = cached {
         bar = bar.child(
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("From cache, refreshing..."),
+                .child(cache_note(at, chrono::Utc::now())),
         );
     }
     if let Some(n) = &pane.remote_note {
@@ -96,8 +116,12 @@ fn refresh_bar(pane: &DetailPane, from_cache: bool, cx: &mut Context<DetailPane>
 
 pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoElement {
     let theme = cx.theme().clone();
-    let from_cache = pane.pr.as_ref().is_some_and(|p| p.from_cache);
-    let mut body = v_flex().gap_1().child(refresh_bar(pane, from_cache, cx));
+    let cached = pane
+        .pr
+        .as_ref()
+        .filter(|p| p.from_cache)
+        .map(|p| p.fetched_at);
+    let mut body = v_flex().gap_1().child(refresh_bar(pane, cached, cx));
     let Some(snap) = &pane.pr_snap else {
         return body.child(muted("Loading the pull request...", cx));
     };
@@ -224,8 +248,12 @@ fn comment(
 
 pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoElement {
     let theme = cx.theme().clone();
-    let from_cache = pane.wi.as_ref().is_some_and(|w| w.from_cache);
-    let mut body = v_flex().gap_1().child(refresh_bar(pane, from_cache, cx));
+    let cached = pane
+        .wi
+        .as_ref()
+        .filter(|w| w.from_cache)
+        .map(|w| w.fetched_at);
+    let mut body = v_flex().gap_1().child(refresh_bar(pane, cached, cx));
     let Some(snap) = &pane.wi_snap else {
         return body.child(muted("Loading the work item...", cx));
     };
@@ -329,6 +357,17 @@ fn link_line(i: usize, l: &WorkItemLink, cx: &mut Context<DetailPane>) -> impl I
 mod tests {
     use super::*;
     use pabrica_core::fixtures::sample;
+
+    #[test]
+    fn cache_note_says_how_old_the_copy_is() {
+        let now = chrono::Utc::now();
+        let ago = |m| Some(now - chrono::Duration::minutes(m));
+        assert_eq!(cache_note(None, now), "From cache");
+        assert_eq!(cache_note(ago(0), now), "Fetched just now");
+        assert_eq!(cache_note(ago(5), now), "Fetched 5 min ago");
+        assert_eq!(cache_note(ago(180), now), "Fetched 3 h ago");
+        assert_eq!(cache_note(ago(3 * 24 * 60), now), "Fetched 3 days ago");
+    }
 
     #[test]
     fn pr_and_work_item_links_open_in_the_pane() {

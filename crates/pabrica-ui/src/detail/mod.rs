@@ -135,7 +135,7 @@ impl DetailPane {
                     .timer(Duration::from_millis(100))
                     .await;
                 while events.try_recv().is_ok() {}
-                if this.update(cx, |this, cx| this.load(false, cx)).is_err() {
+                if this.update(cx, |this, cx| this.load(cx)).is_err() {
                     break;
                 }
             }
@@ -197,13 +197,13 @@ impl DetailPane {
             let _ = engine.call(Command::HistoryRecord { target: entity }).await;
         })
         .detach();
-        self.load(true, cx);
+        self.load(cx);
         cx.notify();
     }
 
     pub fn set_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
         self.tab = tab.min(self.target.tabs().len() - 1);
-        self.load_remote_for_tab(false, cx);
+        self.load_remote_for_tab(cx);
         cx.notify();
     }
 
@@ -217,7 +217,7 @@ impl DetailPane {
         self.set_tab(tab, cx);
     }
 
-    fn load(&mut self, first: bool, cx: &mut Context<Self>) {
+    fn load(&mut self, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         match self.target.clone() {
             DetailTarget::Task(id) => {
@@ -264,7 +264,7 @@ impl DetailPane {
                                 this.wi_snap = r.view.work_item.clone();
                                 this.row = Some(*r);
                                 this.error = None;
-                                this.load_remote_for_tab(false, cx);
+                                this.load_remote_for_tab(cx);
                             }
                             other => this.error = Some(describe(other)),
                         }
@@ -274,11 +274,8 @@ impl DetailPane {
                 .detach();
             }
             DetailTarget::Pr(_) | DetailTarget::WorkItem(_) => {
-                // Cached first so the pane fills at once, then a fresh fetch.
+                // From cache at once; the engine refreshes a stale copy in the background.
                 self.load_remote(false, cx);
-                if first {
-                    self.load_remote(true, cx);
-                }
             }
         }
     }
@@ -305,22 +302,19 @@ impl DetailPane {
         .detach();
     }
 
-    fn load_remote_for_tab(&mut self, fresh: bool, cx: &mut Context<Self>) {
+    /// Reads the tab's detail from cache on every board change; the engine refreshes a stale
+    /// copy in the background and the board change that follows brings it here.
+    fn load_remote_for_tab(&mut self, cx: &mut Context<Self>) {
         let wanted = match (&self.target, self.tab) {
-            (DetailTarget::Row(_), ROW_TAB_PR) => self.pr.is_none() || fresh,
+            (DetailTarget::Row(_), ROW_TAB_PR | ROW_TAB_WI) => true,
             (DetailTarget::Row(_), ROW_TAB_TIMELINE) => {
                 self.load_sessions(cx);
                 self.row.as_ref().is_some_and(|r| r.view.row.pr.is_some())
-                    && (self.pr.is_none() || fresh)
             }
-            (DetailTarget::Row(_), ROW_TAB_WI) => self.wi.is_none() || fresh,
             _ => false,
         };
         if wanted {
-            self.load_remote(fresh, cx);
-            if !fresh {
-                self.load_remote(true, cx);
-            }
+            self.load_remote(false, cx);
         }
     }
 
@@ -404,7 +398,7 @@ impl DetailPane {
                         this.status = Some(done.into());
                     }
                 }
-                this.load(false, cx);
+                this.load(cx);
                 cx.notify();
             });
         })

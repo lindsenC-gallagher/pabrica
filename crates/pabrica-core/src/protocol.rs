@@ -569,7 +569,7 @@ impl Command {
         m("history.clear", "Clear history, keeping pinned items", true),
         m(
             "pr.get",
-            "A pull request's detail, from cache unless fresh",
+            "A pull request's detail from cache, refreshed in the background when over 60 s old; fresh asks the host now",
             false,
         ),
         m("pr.refresh", "Poll one pull request now", false),
@@ -585,7 +585,7 @@ impl Command {
         ),
         m(
             "workitem.get",
-            "A work item's detail, from cache unless fresh",
+            "A work item's detail from cache, refreshed in the background when over 2 min old; fresh asks the host now",
             false,
         ),
         m(

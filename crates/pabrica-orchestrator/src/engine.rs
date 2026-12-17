@@ -123,6 +123,13 @@ enum Internal {
     Identity(Identity),
     PrDetail(Box<PrDetail>),
     WorkItemDetail(Box<WorkItemDetail>),
+    /// A detail was answered from cache; a stale one is refreshed in the background.
+    CacheServed {
+        target: EntityRef,
+        fetched_at: Option<Timestamp>,
+    },
+    /// A background refresh ended, either way.
+    Revalidated(EntityRef),
     TerminalGone(TerminalId),
     Usage(pabrica_agents::TurnUsage),
     ShellReady {
@@ -220,6 +227,46 @@ struct Core {
     approved: Vec<(Command, ReplyTx)>,
     /// Background work in flight, by key, for `Event::Activity`.
     activities: std::collections::BTreeMap<String, String>,
+    /// Details being refreshed from their host in the background.
+    revalidating: std::collections::BTreeSet<EntityRef>,
+    /// When each detail was last refreshed in the background, so a failing host is tried once a window.
+    revalidated_at: HashMap<EntityRef, Timestamp>,
+}
+
+/// How long a cached PR detail is served without asking the host: one hot poll interval.
+pub(crate) const PR_DETAIL_FRESH: chrono::Duration = chrono::Duration::seconds(60);
+/// Work items change more slowly and cost two calls each.
+pub(crate) const WORK_ITEM_DETAIL_FRESH: chrono::Duration = chrono::Duration::seconds(120);
+
+fn detail_max_age(target: &EntityRef) -> chrono::Duration {
+    match target {
+        EntityRef::WorkItem(_) => WORK_ITEM_DETAIL_FRESH,
+        _ => PR_DETAIL_FRESH,
+    }
+}
+
+/// True when a copy fetched at `fetched_at` is older than `max_age`; an unknown age is stale.
+pub(crate) fn is_stale(
+    fetched_at: Option<Timestamp>,
+    now: Timestamp,
+    max_age: chrono::Duration,
+) -> bool {
+    fetched_at.is_none_or(|t| now - t > max_age)
+}
+
+fn cache_served(d: &WorkItemDetail, wi: WorkItemRef) -> Option<Internal> {
+    d.from_cache.then(|| Internal::CacheServed {
+        target: EntityRef::WorkItem(wi),
+        fetched_at: d.fetched_at,
+    })
+}
+
+fn provider_of(target: &EntityRef) -> Option<&ProviderId> {
+    match target {
+        EntityRef::Pr(pr) => Some(&pr.provider),
+        EntityRef::WorkItem(wi) => Some(&wi.provider),
+        _ => None,
+    }
 }
 
 /// The account, token hash and `network.proxy` a provider was built from; a change rebuilds it.
@@ -231,6 +278,11 @@ fn poll_key(id: &ProviderId) -> String {
 
 /// "Syncing 3 PRs, 1 work item from GitHub", for the board's busy line.
 pub(crate) fn poll_label(id: &ProviderId, round: &Tracked) -> String {
+    activity_label("Syncing", id, round)
+}
+
+/// "{verb} 3 PRs, 1 work item from GitHub".
+fn activity_label(verb: &str, id: &ProviderId, round: &Tracked) -> String {
     let host = match id.0.split(':').next() {
         Some("github") => "GitHub",
         Some("gitlab") => "GitLab",
@@ -253,7 +305,7 @@ pub(crate) fn poll_label(id: &ProviderId, round: &Tracked) -> String {
     if parts.is_empty() {
         format!("Checking {host}")
     } else {
-        format!("Syncing {} from {host}", parts.join(", "))
+        format!("{verb} {} from {host}", parts.join(", "))
     }
 }
 
@@ -308,6 +360,8 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
         allowed: HashMap::new(),
         approved: Vec::new(),
         activities: Default::default(),
+        revalidating: Default::default(),
+        revalidated_at: HashMap::new(),
     };
     for l in core.state.recover(now) {
         core.launch(l);
@@ -478,6 +532,68 @@ impl Core {
                 .collect();
             self.bus.publish(Event::Activity { activities });
         }
+    }
+
+    /// Refreshes a detail served stale from cache, once per freshness window, in the background
+    /// (stale-while-revalidate). The fresh copy lands as `PrDetail` / `WorkItemDetail`.
+    fn revalidate(&mut self, target: EntityRef, fetched_at: Option<Timestamp>, now: Timestamp) {
+        let max_age = detail_max_age(&target);
+        let tried = self.revalidated_at.get(&target).copied();
+        if !is_stale(fetched_at, now, max_age)
+            || !is_stale(tried, now, max_age)
+            || self.revalidating.contains(&target)
+        {
+            return;
+        }
+        let Some(p) = provider_of(&target).and_then(|id| self.provider(id)) else {
+            return;
+        };
+        self.revalidated_at
+            .retain(|_, t| now - *t < chrono::Duration::minutes(10));
+        self.revalidated_at.insert(target.clone(), now);
+        self.revalidating.insert(target.clone());
+        self.refresh_activity(&p.id());
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let msg = match &target {
+                EntityRef::Pr(pr) => p
+                    .pr_detail(pr, true)
+                    .await
+                    .map(|d| Internal::PrDetail(Box::new(d))),
+                EntityRef::WorkItem(wi) => p
+                    .work_item_detail(wi, true)
+                    .await
+                    .map(|d| Internal::WorkItemDetail(Box::new(d))),
+                _ => Err(ProviderError::Unsupported),
+            };
+            match msg {
+                Ok(m) => {
+                    let _ = tx.send(m);
+                }
+                // The cached copy stays; the next try waits out the window.
+                Err(e) => tracing::debug!("background refresh of {}: {e}", target.key()),
+            }
+            let _ = tx.send(Internal::Revalidated(target));
+        });
+    }
+
+    /// "Refreshing 2 PRs from GitHub" while any of that host's details refresh in the background.
+    fn refresh_activity(&mut self, id: &ProviderId) {
+        let mut round = Tracked::default();
+        for t in self
+            .revalidating
+            .iter()
+            .filter(|t| provider_of(t) == Some(id))
+        {
+            match t {
+                EntityRef::Pr(pr) => round.hot_prs.push(pr.clone()),
+                EntityRef::WorkItem(wi) => round.work_items.push(wi.clone()),
+                _ => {}
+            }
+        }
+        let busy = !round.hot_prs.is_empty() || !round.work_items.is_empty();
+        let label = busy.then(|| activity_label("Refreshing", id, &round));
+        self.set_activity(format!("refresh:{id}"), label);
     }
 
     /// Stops a provider's poller and forgets its health.
@@ -789,6 +905,15 @@ impl Core {
             }
             Internal::PrDetail(d) => self.state.on_pr_detail(*d, now),
             Internal::WorkItemDetail(d) => self.state.on_work_item_detail(*d),
+            Internal::CacheServed { target, fetched_at } => {
+                self.revalidate(target, fetched_at, now)
+            }
+            Internal::Revalidated(target) => {
+                self.revalidating.remove(&target);
+                if let Some(id) = provider_of(&target).cloned() {
+                    self.refresh_activity(&id);
+                }
+            }
             Internal::MarkReadyFailed { pr, error, notify } => {
                 self.state.mark_ready_failed(&pr, error, notify, now);
             }
@@ -1148,7 +1273,11 @@ impl Core {
                     let tx = self.tx.clone();
                     tokio::spawn(async move {
                         if let Ok(d) = p.work_item_detail(&wi, false).await {
+                            let served = cache_served(&d, wi);
                             let _ = tx.send(Internal::WorkItemDetail(Box::new(d)));
+                            if let Some(m) = served {
+                                let _ = tx.send(m);
+                            }
                         }
                     });
                 }
@@ -1190,9 +1319,16 @@ impl Core {
         tokio::spawn(async move {
             match p.pr_detail(&pr, fresh).await {
                 Ok(d) => {
+                    let served = d.from_cache.then(|| Internal::CacheServed {
+                        target: EntityRef::Pr(pr.clone()),
+                        fetched_at: d.fetched_at,
+                    });
                     let _ = tx.send(Internal::PrDetail(Box::new(d.clone())));
                     if let Some(r) = reply {
                         let _ = r.send(Ok(Reply::Pr(Box::new(d))));
+                    }
+                    if let Some(m) = served {
+                        let _ = tx.send(m);
                     }
                 }
                 Err(e) => {
@@ -1648,10 +1784,14 @@ impl Core {
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
                     let r = p.work_item_detail(&wi, fresh).await.map_err(remote);
+                    let served = r.as_ref().ok().and_then(|d| cache_served(d, wi));
                     if let Ok(d) = &r {
                         let _ = tx.send(Internal::WorkItemDetail(Box::new(d.clone())));
                     }
                     let _ = reply.send(r.map(|d| Reply::WorkItem(Box::new(d))));
+                    if let Some(m) = served {
+                        let _ = tx.send(m);
+                    }
                 });
                 return;
             }

@@ -514,7 +514,7 @@ pabrica api history.clear '{"before":"2026-12-18T15:00:00Z"}'
 
 #### `pr.get`
 
-A pull request's detail, from cache unless fresh. Read-only.
+A pull request's detail from cache, refreshed in the background when over 60 s old; fresh asks the host now. Read-only.
 
 ```sh
 pabrica api pr.get '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"}}'
@@ -548,7 +548,7 @@ pabrica api pr.merge '{"pr":{"number":42,"provider":"github:github.com","repo":"
 
 #### `workitem.get`
 
-A work item's detail, from cache unless fresh. Read-only.
+A work item's detail from cache, refreshed in the background when over 2 min old; fresh asks the host now. Read-only.
 
 ```sh
 pabrica api workitem.get '{"fresh":true,"wi":{"id":1234,"project":"Doors","provider":"ado:work"}}'

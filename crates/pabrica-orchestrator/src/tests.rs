@@ -212,6 +212,10 @@ struct FakeProvider {
     polls: Arc<Mutex<u32>>,
     /// What the next `refresh_pr` returns.
     refreshed: Arc<Mutex<Vec<IntegrationEvent>>>,
+    /// The `fresh` flag of every `pr_detail` call.
+    detail_reads: Arc<Mutex<Vec<bool>>>,
+    /// When set, a non-fresh `pr_detail` answers from a cache fetched at this time.
+    cached_at: Arc<Mutex<Option<Timestamp>>>,
 }
 
 #[async_trait]
@@ -244,13 +248,24 @@ impl Provider for FakeProvider {
         }
         Ok(vec![])
     }
-    async fn pr_detail(&self, pr: &PrRef, _fresh: bool) -> Result<PrDetail, ProviderError> {
-        self.details
+    async fn pr_detail(&self, pr: &PrRef, fresh: bool) -> Result<PrDetail, ProviderError> {
+        self.detail_reads.lock().unwrap().push(fresh);
+        let mut d = self
+            .details
             .lock()
             .unwrap()
             .get(pr)
             .cloned()
-            .ok_or_else(|| ProviderError::NotFound(pr.to_string()))
+            .ok_or_else(|| ProviderError::NotFound(pr.to_string()))?;
+        match (*self.cached_at.lock().unwrap(), fresh) {
+            (Some(at), false) => {
+                d.from_cache = true;
+                d.fetched_at = Some(at);
+            }
+            (Some(_), true) => d.body_md = "fresh".into(),
+            (None, _) => {}
+        }
+        Ok(d)
     }
     async fn refresh_pr(&self, _pr: &PrRef) -> Result<Vec<IntegrationEvent>, ProviderError> {
         Ok(std::mem::take(&mut *self.refreshed.lock().unwrap()))
@@ -327,6 +342,7 @@ fn detail(state: PrState, branch: &str, body: &str) -> PrDetail {
         comments: vec![],
         labels: vec![],
         from_cache: false,
+        fetched_at: None,
     }
 }
 
@@ -3812,4 +3828,79 @@ fn a_poll_round_is_labelled_by_what_it_syncs() {
         poll_label(&ProviderId::from("ado:work"), &Tracked::default()),
         "Checking Azure DevOps"
     );
+}
+
+fn fresh_reads(h: &H) -> usize {
+    let reads = h.provider.detail_reads.lock().unwrap();
+    reads.iter().filter(|f| **f).count()
+}
+
+#[tokio::test]
+async fn a_stale_cached_detail_answers_at_once_then_refreshes_once() {
+    let h = H::new();
+    let d = detail(PrState::Open, "fix", "old");
+    h.provider.details.lock().unwrap().insert(pr_ref(), d);
+    *h.provider.cached_at.lock().unwrap() = Some(t0() - chrono::Duration::minutes(10));
+    let get = || {
+        h.call(Command::PrGet {
+            pr: pr_ref(),
+            fresh: false,
+        })
+    };
+
+    let Reply::Pr(d) = get().await else { panic!() };
+    assert!(d.from_cache);
+    assert_eq!(
+        d.body_md, "old",
+        "the stale copy comes back without waiting"
+    );
+    h.until(|| async { fresh_reads(&h) == 1 }).await;
+    let mut labels = Vec::new();
+    while let Ok(ev) = h.events.try_recv() {
+        if let Event::Activity { activities } = ev {
+            labels.extend(activities.into_iter().map(|a| a.label));
+        }
+    }
+    assert!(
+        labels.contains(&"Refreshing 1 PR from GitHub".to_owned()),
+        "{labels:?}"
+    );
+
+    // The fake's cache never catches up, like a failing host: one try per window, no loop.
+    get().await;
+    get().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(fresh_reads(&h), 1);
+}
+
+#[tokio::test]
+async fn a_cached_detail_inside_its_window_costs_no_call() {
+    let h = H::new();
+    let d = detail(PrState::Open, "fix", "cached");
+    h.provider.details.lock().unwrap().insert(pr_ref(), d);
+    *h.provider.cached_at.lock().unwrap() = Some(t0() - chrono::Duration::seconds(10));
+    for _ in 0..3 {
+        let Reply::Pr(d) = h
+            .call(Command::PrGet {
+                pr: pr_ref(),
+                fresh: false,
+            })
+            .await
+        else {
+            panic!()
+        };
+        assert_eq!(d.body_md, "cached");
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(fresh_reads(&h), 0);
+}
+
+#[test]
+fn details_go_stale_after_their_window() {
+    use crate::engine::{PR_DETAIL_FRESH, WORK_ITEM_DETAIL_FRESH, is_stale};
+    let ago = |s| Some(t0() - chrono::Duration::seconds(s));
+    assert!(is_stale(None, t0(), PR_DETAIL_FRESH), "unknown age");
+    assert!(!is_stale(ago(59), t0(), PR_DETAIL_FRESH));
+    assert!(is_stale(ago(61), t0(), PR_DETAIL_FRESH));
+    assert!(!is_stale(ago(119), t0(), WORK_ITEM_DETAIL_FRESH));
 }

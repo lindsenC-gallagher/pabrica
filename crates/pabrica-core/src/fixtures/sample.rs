@@ -202,6 +202,7 @@ pub fn work_item_detail(snapshot: WorkItemSnapshot, now: Timestamp) -> WorkItemD
         parent: Some(parent.clone()),
         children: vec![],
         from_cache: false,
+        fetched_at: Some(now),
         area: Some("Doors\\Schedules".into()),
         links: vec![
             WorkItemLink {

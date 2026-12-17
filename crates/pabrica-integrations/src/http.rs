@@ -441,6 +441,8 @@ impl<T> Cached<T> {
 struct RateBook {
     buckets: HashMap<String, RateState>,
     paused_until: Option<Timestamp>,
+    /// Throttles in a row; a pause with no server hint doubles with each (GitHub's advice).
+    strikes: u32,
 }
 
 impl RateBook {
@@ -818,13 +820,21 @@ impl CachedClient {
     }
 
     /// Records rate headers; turns a throttling response into `RateLimited` and a pause.
+    /// A success that says to slow down (`Retry-After` on a 2xx, as ADO sends, or no quota
+    /// left) still returns its body, but pauses the requests after it.
     fn observe(&self, resp: &HttpResponse) -> Result<HttpResponse, HttpError> {
         let now = Utc::now();
         let seen = parse_rate(resp);
+        let exhausted = seen.as_ref().and_then(|r| r.remaining) == Some(0);
         let throttled = resp.status == 429
             || (resp.status == 403
-                && (resp.header("retry-after").is_some()
-                    || seen.as_ref().and_then(|r| r.remaining) == Some(0)));
+                && (resp.header("retry-after").is_some() || exhausted || mentions_limit(resp)))
+            || (resp.is_success() && graphql_rate_limited(resp));
+        // `Retry-After` first; the quota reset only when the quota is spent (a secondary limit
+        // with quota left waits the fallback instead).
+        let hinted = retry_after(resp, now)
+            .or_else(|| seen.as_ref().and_then(|r| r.reset_at).filter(|_| exhausted))
+            .filter(|t| *t > now);
         let mut until = None;
         if let Ok(mut book) = self.rate.lock() {
             if let Some(state) = seen.clone() {
@@ -835,12 +845,16 @@ impl CachedClient {
                 book.buckets.insert(resource, state);
             }
             if throttled {
-                let t = retry_after(resp, now)
-                    .or_else(|| seen.as_ref().and_then(|r| r.reset_at))
-                    .filter(|t| *t > now)
-                    .unwrap_or(now + chrono::Duration::seconds(60));
+                let t = hinted.unwrap_or_else(|| now + fallback_pause(book.strikes));
+                book.strikes = book.strikes.saturating_add(1);
                 book.paused_until = Some(t);
                 until = Some(t);
+            } else if resp.is_success() {
+                book.strikes = 0;
+                if let Some(t) = hinted {
+                    tracing::info!(?t, "server asked to slow down; pausing after this reply");
+                    book.paused_until = Some(book.paused_until.map_or(t, |p| p.max(t)));
+                }
             }
         }
         if throttled {
@@ -849,6 +863,39 @@ impl CachedClient {
         }
         Ok(resp.clone())
     }
+}
+
+/// The pause when the server names no time: a minute, doubling per throttle in a row, at most 15.
+fn fallback_pause(strikes: u32) -> chrono::Duration {
+    chrono::Duration::seconds((60i64 << strikes.min(4)).min(15 * 60))
+}
+
+/// GitHub's secondary limit can come as a 403 with only a message.
+fn mentions_limit(resp: &HttpResponse) -> bool {
+    resp.body.len() <= 4096
+        && String::from_utf8_lossy(&resp.body)
+            .to_ascii_lowercase()
+            .contains("rate limit")
+}
+
+/// GraphQL reports both limits as a 200 with no data and a rate-limit error.
+fn graphql_rate_limited(resp: &HttpResponse) -> bool {
+    if resp.body.len() > 4096 || !resp.body.starts_with(b"{") {
+        return false;
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&resp.body) else {
+        return false;
+    };
+    let limited = |e: &serde_json::Value| {
+        e.get("type").and_then(|t| t.as_str()) == Some("RATE_LIMITED")
+            || e.get("message")
+                .and_then(|m| m.as_str())
+                .is_some_and(|m| m.to_ascii_lowercase().contains("rate limit"))
+    };
+    v.get("data").is_none_or(serde_json::Value::is_null)
+        && v.get("errors")
+            .and_then(|e| e.as_array())
+            .is_some_and(|es| es.iter().any(limited))
 }
 
 /// How an image hop reaches its host.
@@ -1557,6 +1604,96 @@ mod tests {
             .await;
         assert!(matches!(err, Err(HttpError::RateLimited { .. })));
         assert_eq!(c.rate().paused_until.map(|t| t.timestamp()), Some(reset));
+    }
+
+    #[tokio::test]
+    async fn not_modified_keeps_the_body_and_moves_fetched_at() {
+        let fake = FakeTransport::new();
+        fake.on(Method::Get, URL, with(json(200, "[7]"), "ETag", "\"a\""))
+            .on(Method::Get, URL, not_modified());
+        let cache = Arc::new(MemoryCache::new());
+        let c = CachedClient::new(fake, cache.clone(), Auth::None, "t");
+        let _: Cached<Vec<u8>> = c.get_json(CachedRequest::new(URL)).await.unwrap();
+        let key = format!("t {URL}");
+        let mut old = cache.get(&key).unwrap();
+        old.fetched_at = Utc::now() - chrono::Duration::hours(1);
+        cache.put(&key, old);
+
+        let again: Cached<Vec<u8>> = c.get_json(CachedRequest::new(URL)).await.unwrap();
+        assert!(again.from_cache);
+        assert_eq!(again.value, vec![7]);
+        let stored = cache.get(&key).unwrap();
+        assert!(stored.fetched_at > Utc::now() - chrono::Duration::minutes(1));
+        assert_eq!(stored.etag.as_deref(), Some("\"a\""));
+    }
+
+    #[tokio::test]
+    async fn graphql_rate_limit_on_a_200_pauses_until_reset() {
+        let fake = FakeTransport::new();
+        let reset = (Utc::now() + chrono::Duration::seconds(900)).timestamp();
+        let body = r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#;
+        let r = with(json(200, body), "x-ratelimit-remaining", "0");
+        let r = with(r, "x-ratelimit-reset", &reset.to_string());
+        fake.on(Method::Post, URL, r);
+        let c = client(fake.clone());
+        let err = c.send(Method::Post, URL, None).await;
+        assert!(matches!(err, Err(HttpError::RateLimited { .. })));
+        assert_eq!(c.rate().paused_until.map(|t| t.timestamp()), Some(reset));
+        assert!(c.send(Method::Post, URL, None).await.is_err());
+        assert_eq!(fake.requests().len(), 1, "no request while paused");
+    }
+
+    #[tokio::test]
+    async fn secondary_limit_without_a_time_waits_a_minute_not_the_hour() {
+        let fake = FakeTransport::new();
+        let reset = (Utc::now() + chrono::Duration::seconds(3000)).timestamp();
+        let body = r#"{"message":"You have exceeded a secondary rate limit."}"#;
+        let r = with(json(403, body), "x-ratelimit-remaining", "4000");
+        let r = with(r, "x-ratelimit-reset", &reset.to_string());
+        fake.on(Method::Get, URL, r);
+        let c = client(fake);
+        let err = c
+            .get_json::<serde_json::Value>(CachedRequest::new(URL))
+            .await;
+        assert!(matches!(err, Err(HttpError::RateLimited { .. })));
+        let wait = c.rate().paused_until.unwrap() - Utc::now();
+        assert!(wait > chrono::Duration::seconds(55) && wait <= chrono::Duration::seconds(60));
+    }
+
+    #[test]
+    fn fallback_pause_doubles_up_to_fifteen_minutes() {
+        let mins: Vec<i64> = (0..6).map(|s| fallback_pause(s).num_seconds()).collect();
+        assert_eq!(mins, vec![60, 120, 240, 480, 900, 900]);
+    }
+
+    #[tokio::test]
+    async fn retry_after_on_a_success_keeps_the_body_then_pauses() {
+        let fake = FakeTransport::new();
+        fake.on(
+            Method::Get,
+            URL,
+            with(json(200, r#"{"n":2}"#), "Retry-After", "30"),
+        );
+        let c = client(fake.clone());
+        let got: Cached<serde_json::Value> = c.get_json(CachedRequest::new(URL)).await.unwrap();
+        assert_eq!(got.value, serde_json::json!({"n": 2}));
+        assert!(c.rate().paused_until.unwrap() > Utc::now() + chrono::Duration::seconds(25));
+        let again = c
+            .get_json::<serde_json::Value>(CachedRequest::new(URL))
+            .await;
+        assert!(matches!(again, Err(HttpError::RateLimited { .. })));
+        assert_eq!(fake.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_reply_with_data_that_mentions_rate_limits_is_not_a_throttle() {
+        let fake = FakeTransport::new();
+        let text = "rate limit ".repeat(10);
+        let body = format!(r#"{{"data":{{"body":"{text}"}}}}"#);
+        fake.on(Method::Post, URL, json(200, &body));
+        let c = client(fake);
+        assert!(c.send(Method::Post, URL, None).await.is_ok());
+        assert!(c.rate().paused_until.is_none());
     }
 
     #[tokio::test]

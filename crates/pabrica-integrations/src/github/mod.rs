@@ -686,6 +686,7 @@ impl Provider for GithubProvider {
         if !fresh && let Some(c) = self.client.cached_json::<PrDetail>(&key) {
             return Ok(PrDetail {
                 from_cache: true,
+                fetched_at: Some(c.fetched_at),
                 ..c.value
             });
         }
@@ -707,6 +708,7 @@ impl Provider for GithubProvider {
             comments: node.comments(),
             labels: node.labels.iter().map(|l| l.name.clone()).collect(),
             from_cache: false,
+            fetched_at: Some(chrono::Utc::now()),
         };
         self.client.remember(&key, &detail);
         Ok(detail)
