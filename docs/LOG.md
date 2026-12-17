@@ -394,3 +394,8 @@ Append-only. Newest entry at the bottom. Times are local (NZ).
 
 ## 2026-12-17 — U7 requested
 - User: "pin icon is too small"; "i want webview if i open github links or tfs links with an option to right click open in my browser"; "make the font bigger". Spawned **UI U7 (opus)**: bundled pin/pin-off icons; bigger default font + `appearance.font_size` + Ctrl+= / Ctrl+- / Ctrl+Shift+0; in-app web view (wry: WebView2/WKWebView/WebKitGTK) for GitHub/GitLab/ADO links with a persistent per-profile browser profile, right-click Open in browser / Copy link / Open here, toolbar, `ui.webview` switch, never injects stored tokens. Works alongside the demo agent without touching its uncommitted files.
+
+## 2026-12-17 — U8; live review bug
+- **U8 (user):** "side bar only one should be open not multiple" → clarified: the right-side panels (detail pane, Ask Claude chat, web view) share the right side, one at a time. Sent to the U7 agent.
+- **Live bug in the user's demo:** the user un-paused the queue; a real opus untrusted reviewer on "Review: add retry policy (#57)" blocked: empty working folder, and "a hook blocks `pabrica api pr.get` and `task.get`" (reads should be auto-approved for untrusted sessions). Spawned **review-session bug (opus)**: find why reads are refused, give untrusted reviewers a read-only PR checkout or diff (no hooks/LFS/submodules), and a clear note when the PR isn't reachable.
+- CI runs keep being cancelled by newer code pushes from the parallel agents; check once pushes quiet down.
