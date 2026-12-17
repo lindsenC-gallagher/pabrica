@@ -147,6 +147,8 @@ struct FakeWorkspaces {
     push_error: Mutex<Option<String>>,
     /// What `ensure` tells the session about its folder.
     brief: Mutex<Option<String>>,
+    /// Whether each `ensure` was told the row holds someone else's code.
+    untrusted: Mutex<Vec<bool>>,
 }
 
 #[async_trait]
@@ -155,14 +157,17 @@ impl Workspaces for Arc<FakeWorkspaces> {
         &self,
         row: &Row,
         repo: Option<&RepoConfig>,
+        untrusted: bool,
     ) -> Result<Workspace, WorkspaceError> {
         self.branches.lock().unwrap().push(row.branch.clone());
+        self.untrusted.lock().unwrap().push(untrusted);
         let delay = *self.delay.lock().unwrap();
         tokio::time::sleep(delay).await;
         Ok(Workspace {
             path: format!("/ws/{}", row_slug(row)).into(),
             branch: repo.map(|_| format!("pabrica/{}", row_slug(row))),
             brief: self.brief.lock().unwrap().clone(),
+            env: Vec::new(),
         })
     }
     async fn remove(
@@ -170,6 +175,7 @@ impl Workspaces for Arc<FakeWorkspaces> {
         row: &Row,
         _repo: Option<&RepoConfig>,
         _merged: bool,
+        _untrusted: bool,
     ) -> Result<(), WorkspaceError> {
         self.removed.lock().unwrap().push(row.id.clone());
         Ok(())
@@ -178,6 +184,7 @@ impl Workspaces for Arc<FakeWorkspaces> {
         &self,
         row: &Row,
         _repo: Option<&RepoConfig>,
+        _untrusted: bool,
     ) -> Result<PushOutcome, WorkspaceError> {
         self.pushed.lock().unwrap().push(row.id.clone());
         match self.push_error.lock().unwrap().clone() {
@@ -3196,6 +3203,9 @@ async fn a_task_that_starts_before_the_pr_detail_still_uses_the_pr_branch() {
             .as_deref(),
         Some("feat-x")
     );
+    // Sam wrote the PR: its first checkout and session are already the safe ones.
+    assert_eq!(*h.ws.untrusted.lock().unwrap(), [true]);
+    assert!(h.driver.spec(0).untrusted);
     h.until(|| async { h.board().await.rows[0].row.branch.as_deref() == Some("feat-x") })
         .await;
 }

@@ -207,6 +207,8 @@ struct Core {
     held: Vec<IntegrationEvent>,
     /// The epoch of each task session's newest process.
     launches: HashMap<SessionId, u64>,
+    /// The git env of a session on someone else's code, for "Take over in terminal".
+    git_envs: HashMap<SessionId, crate::workspace::GitEnv>,
     next_launch: u64,
     /// API calls waiting for my OK (DECISIONS C7), by confirm id.
     approvals: HashMap<String, Approval>,
@@ -264,6 +266,7 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
         providers: HashMap::new(),
         held: Vec::new(),
         launches: HashMap::new(),
+        git_envs: HashMap::new(),
         next_launch: 0,
         approvals: HashMap::new(),
         allowed: HashMap::new(),
@@ -727,6 +730,7 @@ impl Core {
                     .and_then(|ws| {
                         let mut spec = PtySpec::shell(ws.path, size);
                         spec.env = vec![("PABRICA_ROW_ID".into(), row.to_string())];
+                        spec.env.extend(ws.env);
                         self.start_terminal(spec, None, now)
                     });
                 let _ = reply.send(r);
@@ -793,6 +797,9 @@ impl Core {
         self.next_launch += 1;
         let epoch = self.next_launch;
         self.launches.insert(session.clone(), epoch);
+        if !workspace.env.is_empty() {
+            self.git_envs.insert(session.clone(), workspace.env.clone());
+        }
         self.controls.insert(session.clone(), handle.control);
         let task = self.state.session_mut(&session).and_then(|s| {
             s.cwd = workspace.path.clone();
@@ -831,7 +838,7 @@ impl Core {
         let deps = self.deps.clone();
         let tx = self.tx.clone();
         let lock = self.setup_lock.clone();
-        let untrusted = self.state.untrusted(&l.row);
+        let mut untrusted = self.state.untrusted(&l.row);
         let token = self.state.session_token(&l.session.id);
         // A row with a PR works on its head branch, even when the PR's detail has not arrived yet (review 2, finding 4).
         let pr_source = l
@@ -839,23 +846,30 @@ impl Core {
             .pr
             .clone()
             .filter(|_| l.row.branch.is_none() && l.row.kind != RowKind::PrReview)
-            .and_then(|pr| Some((self.provider(&pr.provider)?, pr)));
+            .and_then(|pr| {
+                let me = self.state.me_on(&pr.provider).login;
+                Some((self.provider(&pr.provider)?, pr, me))
+            });
         tokio::spawn(async move {
             let cfg = deps.config.current();
             let repo = l.row.repo.as_ref().and_then(|r| cfg.repo(r)).cloned();
             let ws = {
                 // Two tasks of one row must not race to create its worktree.
                 let _g = lock.lock().await;
-                if let Some((p, pr)) = pr_source {
+                if let Some((p, pr, me)) = pr_source {
                     match p.pr_detail(&pr, false).await {
                         Ok(d) => {
+                            // A PR first seen here may be someone else's: its checkout must be safe already.
+                            untrusted |= !me.is_empty() && !me.eq_ignore_ascii_case(&d.author);
                             l.row.branch = crate::state::pr_branch(l.row.kind, Some(&d.snapshot));
                             let _ = tx.send(Internal::PrDetail(Box::new(d)));
                         }
                         Err(e) => tracing::warn!("PR {pr} detail before launch: {e}"),
                     }
                 }
-                deps.workspaces.ensure(&l.row, repo.as_ref()).await
+                deps.workspaces
+                    .ensure(&l.row, repo.as_ref(), untrusted)
+                    .await
             };
             let fail = |error: String| Internal::LaunchFailed {
                 session: l.session.id.clone(),
@@ -892,6 +906,7 @@ impl Core {
                     ("PABRICA_SESSION_TOKEN".into(), token),
                 ]
                 .into_iter()
+                .chain(workspace.env.iter().cloned())
                 .chain(deps.options.agent_env.iter().cloned())
                 .collect(),
             };
@@ -972,6 +987,7 @@ impl Core {
             }
             Effect::RemoveWorkspace(row) => {
                 let (deps, tx) = (self.deps.clone(), self.tx.clone());
+                let untrusted = self.state.untrusted(&row);
                 let merged = row
                     .pr
                     .as_ref()
@@ -980,7 +996,11 @@ impl Core {
                 tokio::spawn(async move {
                     let cfg = deps.config.current();
                     let repo = row.repo.as_ref().and_then(|r| cfg.repo(r)).cloned();
-                    match deps.workspaces.remove(&row, repo.as_ref(), merged).await {
+                    match deps
+                        .workspaces
+                        .remove(&row, repo.as_ref(), merged, untrusted)
+                        .await
+                    {
                         Ok(()) => {}
                         Err(crate::WorkspaceError::Kept { path, why }) => {
                             let row = Box::new(row);
@@ -994,10 +1014,11 @@ impl Core {
             }
             Effect::PushBranch(row) => {
                 let (deps, tx) = (self.deps.clone(), self.tx.clone());
+                let untrusted = self.state.untrusted(&row);
                 tokio::spawn(async move {
                     let cfg = deps.config.current();
                     let repo = row.repo.as_ref().and_then(|r| cfg.repo(r)).cloned();
-                    let result = deps.workspaces.push(&row, repo.as_ref()).await;
+                    let result = deps.workspaces.push(&row, repo.as_ref(), untrusted).await;
                     let result = result.map_err(|e| e.to_string());
                     let _ = tx.send(Internal::Pushed {
                         row: row.id,
@@ -1920,13 +1941,14 @@ impl Core {
 
     /// A shell in the row's folder. Preparing it may fetch, so it runs off the engine loop.
     fn open_shell(&self, row: Row, size: PtySize, reply: ReplyTx) {
+        let untrusted = self.state.untrusted(&row);
         let (deps, tx, lock) = (self.deps.clone(), self.tx.clone(), self.setup_lock.clone());
         tokio::spawn(async move {
             let cfg = deps.config.current();
             let repo = row.repo.as_ref().and_then(|id| cfg.repo(id)).cloned();
             let ws = {
                 let _g = lock.lock().await;
-                deps.workspaces.ensure(&row, repo.as_ref()).await
+                deps.workspaces.ensure(&row, repo.as_ref(), untrusted).await
             };
             let _ = tx.send(Internal::ShellReady {
                 row: row.id,
@@ -1958,6 +1980,8 @@ impl Core {
                 .extend(pabrica_agents::UNTRUSTED_ARGS.map(String::from));
         }
         spec.env = t.env;
+        spec.env
+            .extend(self.git_envs.get(&id).into_iter().flatten().cloned());
         self.start_terminal(spec, Some(id), now)
     }
 

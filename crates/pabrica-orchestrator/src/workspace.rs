@@ -25,6 +25,8 @@ pub struct Workspace {
     pub branch: Option<String>,
     /// What the session must know about its folder, such as where a review's diff is.
     pub brief: Option<String>,
+    /// Env that every git run in the folder needs: [`safe_env`] on someone else's code.
+    pub env: GitEnv,
 }
 
 /// Where a review's diff and file list go, ignored by git so the checkout stays clean.
@@ -35,11 +37,12 @@ const FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 #[async_trait]
 pub trait Workspaces: Send + Sync {
-    /// The row's folder. With no repo, a scratch folder.
+    /// The row's folder. With no repo, a scratch folder. `untrusted`: it holds someone else's code.
     async fn ensure(
         &self,
         row: &Row,
         repo: Option<&RepoConfig>,
+        untrusted: bool,
     ) -> Result<Workspace, WorkspaceError>;
     /// Deletes the folder, unless it holds uncommitted work, or commits that are not pushed
     /// and not `merged`.
@@ -48,12 +51,14 @@ pub trait Workspaces: Send + Sync {
         row: &Row,
         repo: Option<&RepoConfig>,
         merged: bool,
+        untrusted: bool,
     ) -> Result<(), WorkspaceError>;
     /// Pushes the row's branch to `origin`: never forced, never the default branch.
     async fn push(
         &self,
         _row: &Row,
         _repo: Option<&RepoConfig>,
+        _untrusted: bool,
     ) -> Result<PushOutcome, WorkspaceError> {
         Ok(PushOutcome::Skipped("pushing is not supported here".into()))
     }
@@ -108,17 +113,43 @@ impl GitWorkspaces {
             None => self.root.join("scratch").join(row_slug(row)),
         }
     }
+
+    /// [`safe_env`] for an untrusted row, naming every filter driver git config knows; else empty.
+    async fn git_env(
+        &self,
+        repo: Option<&RepoConfig>,
+        untrusted: bool,
+    ) -> Result<GitEnv, WorkspaceError> {
+        if !untrusted {
+            return Ok(Vec::new());
+        }
+        let hooks = self.root.join("no-hooks");
+        tokio::fs::create_dir_all(&hooks).await?;
+        let cwd = repo.map_or(self.root.as_path(), |r| r.path.as_path());
+        // Exit 1 means no filters at all.
+        let keys = git(
+            cwd,
+            &["config", "--name-only", "--get-regexp", r"^filter\."],
+        )
+        .await
+        .unwrap_or_default();
+        Ok(safe_env(&hooks, keys.lines().filter_map(filter_name)))
+    }
 }
 
 /// The repo's default branch: config, then `origin/HEAD`, then what origin says. Never a guess.
-async fn default_branch(repo: &RepoConfig, path: &Path) -> Option<String> {
+async fn default_branch(g: Git<'_>, repo: &RepoConfig, path: &Path) -> Option<String> {
     if let Some(b) = &repo.default_branch {
         return Some(b.clone());
     }
-    if let Ok(b) = git(path, &["rev-parse", "--abbrev-ref", "origin/HEAD"]).await {
+    if let Ok(b) = g
+        .run(path, &["rev-parse", "--abbrev-ref", "origin/HEAD"])
+        .await
+    {
         return Some(b.trim_start_matches("origin/").to_owned());
     }
-    let out = git(path, &["ls-remote", "--symref", "origin", "HEAD"])
+    let out = g
+        .run(path, &["ls-remote", "--symref", "origin", "HEAD"])
         .await
         .ok()?;
     out.lines()
@@ -127,41 +158,81 @@ async fn default_branch(repo: &RepoConfig, path: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Someone else's PR never runs in my own checkout: an `in_place` repo gives a review row a worktree.
-fn sandboxed(row: &Row, repo: Option<&RepoConfig>) -> Option<RepoConfig> {
+/// Someone else's code never runs in my own checkout: an `in_place` repo gives an untrusted row a worktree.
+fn sandboxed(repo: Option<&RepoConfig>, untrusted: bool) -> Option<RepoConfig> {
     let mut r = repo?.clone();
-    if row.kind == pabrica_core::RowKind::PrReview && r.isolation == Isolation::InPlace {
+    if untrusted && r.isolation == Isolation::InPlace {
         r.isolation = Isolation::Worktree;
     }
     Some(r)
 }
 
-async fn git(cwd: &Path, args: &[&str]) -> Result<String, WorkspaceError> {
-    run_git(cwd, args, false).await
-}
+/// Env for git, a session or a shell in a folder: empty for my own code.
+pub type GitEnv = Vec<(String, String)>;
 
-/// Git on someone else's code: no hooks (a repo's `core.hooksPath` may point into the PR), no submodules, no LFS downloads.
-async fn git_untrusted(cwd: &Path, args: &[&str]) -> Result<String, WorkspaceError> {
-    run_git(cwd, args, true).await
-}
+/// Git with an env: plain for my own code, [`safe_env`] for someone else's.
+#[derive(Clone, Copy)]
+struct Git<'a>(&'a [(String, String)]);
 
-async fn run_git(cwd: &Path, args: &[&str], untrusted: bool) -> Result<String, WorkspaceError> {
-    let mut cmd = Command::new("git");
-    if untrusted {
-        cmd.args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "submodule.recurse=false",
-        ])
-        .env("GIT_LFS_SKIP_SMUDGE", "1");
+impl Git<'_> {
+    async fn run(self, cwd: &Path, args: &[&str]) -> Result<String, WorkspaceError> {
+        run_git(cwd, args, self.0).await
     }
-    let out = cmd
+}
+
+async fn git(cwd: &Path, args: &[&str]) -> Result<String, WorkspaceError> {
+    run_git(cwd, args, &[]).await
+}
+
+/// Config that keeps someone else's code from running anything through git: no hooks (a repo's
+/// `core.hooksPath` may point into the PR), no filter drivers its `.gitattributes` picks, no
+/// fsmonitor, no submodules, no LFS downloads. Passed as `GIT_CONFIG_*` so it wins over every file.
+fn safe_env<'a>(hooks: &Path, filters: impl IntoIterator<Item = &'a str>) -> GitEnv {
+    let mut cfg: Vec<(String, String)> = vec![
+        (
+            "core.hooksPath".into(),
+            hooks.to_string_lossy().into_owned(),
+        ),
+        ("core.fsmonitor".into(), "false".into()),
+        ("submodule.recurse".into(), "false".into()),
+    ];
+    let names: std::collections::BTreeSet<&str> = filters.into_iter().collect();
+    for name in names {
+        // An empty command is no filter; `required` would otherwise fail the checkout.
+        for key in ["smudge", "clean", "process"] {
+            cfg.push((format!("filter.{name}.{key}"), String::new()));
+        }
+        cfg.push((format!("filter.{name}.required"), "false".into()));
+    }
+    let mut env: GitEnv = vec![
+        ("GIT_CONFIG_COUNT".into(), cfg.len().to_string()),
+        ("GIT_LFS_SKIP_SMUDGE".into(), "1".into()),
+    ];
+    for (i, (k, v)) in cfg.into_iter().enumerate() {
+        env.push((format!("GIT_CONFIG_KEY_{i}"), k));
+        env.push((format!("GIT_CONFIG_VALUE_{i}"), v));
+    }
+    env
+}
+
+/// `lfs` from `filter.lfs.smudge`; a driver name may hold dots.
+fn filter_name(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix("filter.")?;
+    rest.rsplit_once('.').map(|(name, _)| name)
+}
+
+async fn run_git(
+    cwd: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+) -> Result<String, WorkspaceError> {
+    let out = Command::new("git")
         .args(args)
         .current_dir(cwd)
         // A credential prompt would hang the engine; fail instead.
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .kill_on_drop(true)
         .output()
         .await?;
@@ -200,16 +271,17 @@ fn pr_clone_url(pr: &pabrica_core::PrRef) -> Option<String> {
 }
 
 /// Writes the PR's diff against `base` and its changed files under [`REVIEW_DIR`], and says where they are.
-async fn write_review_files(path: &Path, base: &str, head: &str) -> Option<String> {
+async fn write_review_files(g: Git<'_>, path: &Path, base: &str, head: &str) -> Option<String> {
     let range = format!("{base}...{head}");
     // No external diff tools or textconv drivers: the PR's `.gitattributes` could pick them.
     let diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"];
-    let patch = git_untrusted(path, &[&diff[..], &[range.as_str()]].concat()).await;
-    let files = git_untrusted(
-        path,
-        &[&diff[..], &["--name-status", range.as_str()]].concat(),
-    )
-    .await;
+    let patch = g.run(path, &[&diff[..], &[range.as_str()]].concat()).await;
+    let files = g
+        .run(
+            path,
+            &[&diff[..], &["--name-status", range.as_str()]].concat(),
+        )
+        .await;
     let (Ok(patch), Ok(files)) = (patch, files) else {
         return None;
     };
@@ -246,25 +318,27 @@ fn unreachable_brief(pr: Option<&pabrica_core::PrRef>, why: &str) -> String {
 
 /// A review with no repo in config: fetch the PR head and the host's default branch straight from the host.
 async fn fetch_review(
+    g: Git<'_>,
     path: &Path,
     url: &str,
     head_ref: &str,
 ) -> Result<Option<String>, WorkspaceError> {
     let head = "refs/pabrica/head";
     let base = "refs/pabrica/base";
-    if git(path, &["rev-parse", "--verify", "--quiet", head])
+    if g.run(path, &["rev-parse", "--verify", "--quiet", head])
         .await
         .is_err()
     {
-        git(path, &["init", "-q"]).await?;
+        g.run(path, &["init", "-q"]).await?;
         let head_spec = format!("+{head_ref}:{head}");
         let base_spec = format!("+HEAD:{base}");
         let fetch = async {
             let both = ["fetch", "-q", "--no-tags", url, &head_spec, &base_spec];
-            if git_untrusted(path, &both).await.is_err() {
-                git_untrusted(path, &["fetch", "-q", "--no-tags", url, &head_spec]).await?;
+            if g.run(path, &both).await.is_err() {
+                g.run(path, &["fetch", "-q", "--no-tags", url, &head_spec])
+                    .await?;
             }
-            git_untrusted(path, &["checkout", "-q", "--detach", head]).await
+            g.run(path, &["checkout", "-q", "--detach", head]).await
         };
         match tokio::time::timeout(FETCH_LIMIT, fetch).await {
             Ok(r) => r?,
@@ -272,7 +346,7 @@ async fn fetch_review(
         };
     }
     Ok(Some(
-        write_review_files(path, base, head)
+        write_review_files(g, path, base, head)
             .await
             .unwrap_or_else(|| HEAD_ONLY.to_owned()),
     ))
@@ -283,16 +357,21 @@ const HEAD_ONLY: &str = "The folder is the PR's code at its head commit. pabrica
 
 /// Why deleting `path` would lose work: uncommitted changes, or (when `pushed` names the base
 /// branch) commits on no remote and not on the base.
-async fn unsaved_work(path: &Path, pushed: Option<&str>) -> Result<Option<String>, WorkspaceError> {
-    if !git(path, &["status", "--porcelain"]).await?.is_empty() {
+async fn unsaved_work(
+    g: Git<'_>,
+    path: &Path,
+    pushed: Option<&str>,
+) -> Result<Option<String>, WorkspaceError> {
+    if !g.run(path, &["status", "--porcelain"]).await?.is_empty() {
         return Ok(Some("it has uncommitted changes".into()));
     }
     if let Some(base) = pushed {
-        let ahead = git(
-            path,
-            &["rev-list", "--count", "HEAD", "--not", "--remotes", base],
-        )
-        .await?;
+        let ahead = g
+            .run(
+                path,
+                &["rev-list", "--count", "HEAD", "--not", "--remotes", base],
+            )
+            .await?;
         if ahead != "0" {
             let s = if ahead == "1" {
                 "commit that is"
@@ -318,6 +397,7 @@ async fn check_out_in_place(
             path,
             branch,
             brief: None,
+            env: Vec::new(),
         });
     }
     // Switching would carry someone else's half-done work onto this row's branch.
@@ -360,6 +440,7 @@ async fn check_out_in_place(
         path,
         branch,
         brief: None,
+        env: Vec::new(),
     })
 }
 
@@ -369,17 +450,21 @@ impl Workspaces for GitWorkspaces {
         &self,
         row: &Row,
         repo: Option<&RepoConfig>,
+        untrusted: bool,
     ) -> Result<Workspace, WorkspaceError> {
-        let repo = sandboxed(row, repo);
+        let review = row.kind == pabrica_core::RowKind::PrReview;
+        let untrusted = untrusted || review;
+        let repo = sandboxed(repo, untrusted);
         let repo = repo.as_ref();
         let path = self.place(row, repo);
-        let review = row.kind == pabrica_core::RowKind::PrReview;
+        let env = self.git_env(repo, untrusted).await?;
+        let g = Git(&env);
         let Some(repo) = repo else {
             tokio::fs::create_dir_all(&path).await?;
             let brief = if review {
                 Some(match (row.pr.as_ref(), pr_head_ref(row)) {
                     (Some(pr), Some(head_ref)) => match pr_clone_url(pr) {
-                        Some(url) => match fetch_review(&path, &url, &head_ref).await {
+                        Some(url) => match fetch_review(g, &path, &url, &head_ref).await {
                             Ok(b) => b.unwrap_or_else(|| HEAD_ONLY.to_owned()),
                             Err(e) => {
                                 tracing::warn!("review of {pr}: {e}");
@@ -403,6 +488,7 @@ impl Workspaces for GitWorkspaces {
                 path,
                 branch: None,
                 brief,
+                env,
             });
         };
         let branch = (!review).then(|| {
@@ -419,6 +505,7 @@ impl Workspaces for GitWorkspaces {
                 path,
                 branch,
                 brief,
+                env,
             });
         }
         if let Some(parent) = path.parent() {
@@ -427,30 +514,35 @@ impl Workspaces for GitWorkspaces {
         let p = path.to_string_lossy().to_string();
         let base = match &repo.default_branch {
             Some(b) => b.clone(),
-            None => git(&repo.path, &["rev-parse", "--abbrev-ref", "HEAD"]).await?,
+            None => {
+                g.run(&repo.path, &["rev-parse", "--abbrev-ref", "HEAD"])
+                    .await?
+            }
         };
         if repo.isolation == Isolation::Clone {
             let src = repo.path.to_string_lossy().to_string();
-            git(&self.root, &["clone", "--branch", &base, &src, &p]).await?;
+            g.run(&self.root, &["clone", "--branch", &base, &src, &p])
+                .await?;
             // Pushes go where the source repo pushes, never back into the local folder.
-            match git(&repo.path, &["remote", "get-url", "origin"]).await {
-                Ok(url) => git(&path, &["remote", "set-url", "origin", &url]).await?,
-                Err(_) => git(&path, &["remote", "remove", "origin"]).await?,
+            match g.run(&repo.path, &["remote", "get-url", "origin"]).await {
+                Ok(url) => g.run(&path, &["remote", "set-url", "origin", &url]).await?,
+                Err(_) => g.run(&path, &["remote", "remove", "origin"]).await?,
             };
             if let Some(b) = &branch {
-                let start = match git(&path, &["fetch", "origin", b]).await {
+                let start = match g.run(&path, &["fetch", "origin", b]).await {
                     Ok(_) => "FETCH_HEAD",
                     Err(_) => "HEAD",
                 };
-                git(&path, &["checkout", "-B", b, start]).await?;
+                g.run(&path, &["checkout", "-B", b, start]).await?;
             }
             let mut brief = None;
             if let (true, Some(head)) = (review, pr_head_ref(row)) {
-                let base_sha = git(&path, &["rev-parse", "HEAD"]).await?;
-                git(&path, &["fetch", "origin", &head]).await?;
-                git_untrusted(&path, &["checkout", "-q", "--detach", "FETCH_HEAD"]).await?;
+                let base_sha = g.run(&path, &["rev-parse", "HEAD"]).await?;
+                g.run(&path, &["fetch", "origin", &head]).await?;
+                g.run(&path, &["checkout", "-q", "--detach", "FETCH_HEAD"])
+                    .await?;
                 brief = Some(
-                    write_review_files(&path, &base_sha, "HEAD")
+                    write_review_files(g, &path, &base_sha, "HEAD")
                         .await
                         .unwrap_or_else(|| HEAD_ONLY.to_owned()),
                 );
@@ -459,57 +551,64 @@ impl Workspaces for GitWorkspaces {
                 path,
                 branch,
                 brief,
+                env,
             });
         }
         match (&branch, pr_head_ref(row)) {
             (None, Some(head)) => {
-                git(&repo.path, &["fetch", "origin", &head]).await?;
-                let sha = git(&repo.path, &["rev-parse", "FETCH_HEAD"]).await?;
-                git_untrusted(&repo.path, &["worktree", "add", "--detach", &p, &sha]).await?;
+                g.run(&repo.path, &["fetch", "origin", &head]).await?;
+                let sha = g.run(&repo.path, &["rev-parse", "FETCH_HEAD"]).await?;
+                g.run(&repo.path, &["worktree", "add", "--detach", &p, &sha])
+                    .await?;
                 // The PR's base is unknown here; the default branch on origin is the usual one.
                 let on_origin = format!("origin/{base}");
-                let from = match git(
-                    &repo.path,
-                    &["rev-parse", "--verify", "--quiet", &on_origin],
-                )
-                .await
+                let from = match g
+                    .run(
+                        &repo.path,
+                        &["rev-parse", "--verify", "--quiet", &on_origin],
+                    )
+                    .await
                 {
                     Ok(_) => on_origin,
                     Err(_) => base.clone(),
                 };
-                let brief = write_review_files(&path, &from, "HEAD")
+                let brief = write_review_files(g, &path, &from, "HEAD")
                     .await
                     .unwrap_or_else(|| HEAD_ONLY.to_owned());
                 return Ok(Workspace {
                     path,
                     branch,
                     brief: Some(brief),
+                    env,
                 });
             }
             (None, None) => {
-                git(&repo.path, &["worktree", "add", "--detach", &p, &base]).await?;
+                g.run(&repo.path, &["worktree", "add", "--detach", &p, &base])
+                    .await?;
             }
             (Some(b), _) => {
-                let exists = git(
-                    &repo.path,
-                    &[
-                        "rev-parse",
-                        "--verify",
-                        "--quiet",
-                        &format!("refs/heads/{b}"),
-                    ],
-                )
-                .await
-                .is_ok();
+                let exists = g
+                    .run(
+                        &repo.path,
+                        &[
+                            "rev-parse",
+                            "--verify",
+                            "--quiet",
+                            &format!("refs/heads/{b}"),
+                        ],
+                    )
+                    .await
+                    .is_ok();
                 if exists {
-                    git(&repo.path, &["worktree", "add", &p, b]).await?;
+                    g.run(&repo.path, &["worktree", "add", &p, b]).await?;
                 } else {
                     // A PR's branch lives on origin: start from its head, not the default branch.
-                    let start = match git(&repo.path, &["fetch", "origin", b]).await {
+                    let start = match g.run(&repo.path, &["fetch", "origin", b]).await {
                         Ok(_) => "FETCH_HEAD",
                         Err(_) => base.as_str(),
                     };
-                    git(&repo.path, &["worktree", "add", "-b", b, &p, start]).await?;
+                    g.run(&repo.path, &["worktree", "add", "-b", b, &p, start])
+                        .await?;
                 }
             }
         }
@@ -517,6 +616,7 @@ impl Workspaces for GitWorkspaces {
             path,
             branch,
             brief: None,
+            env,
         })
     }
 
@@ -525,10 +625,14 @@ impl Workspaces for GitWorkspaces {
         row: &Row,
         repo: Option<&RepoConfig>,
         merged: bool,
+        untrusted: bool,
     ) -> Result<(), WorkspaceError> {
-        let repo = sandboxed(row, repo);
+        let untrusted = untrusted || row.kind == pabrica_core::RowKind::PrReview;
+        let repo = sandboxed(repo, untrusted);
         let repo = repo.as_ref();
         let path = self.place(row, repo);
+        let env = self.git_env(repo, untrusted).await?;
+        let g = Git(&env);
         if !path.exists() {
             return Ok(());
         }
@@ -536,12 +640,13 @@ impl Workspaces for GitWorkspaces {
             let review = row.kind == pabrica_core::RowKind::PrReview;
             let base = match repo.and_then(|r| r.default_branch.clone()) {
                 Some(b) => b,
-                None => git(&path, &["rev-parse", "--abbrev-ref", "origin/HEAD"])
+                None => g
+                    .run(&path, &["rev-parse", "--abbrev-ref", "origin/HEAD"])
                     .await
                     .unwrap_or_else(|_| "main".into()),
             };
             let pushed = (!review && !merged).then_some(base.as_str());
-            if let Some(why) = unsaved_work(&path, pushed).await? {
+            if let Some(why) = unsaved_work(g, &path, pushed).await? {
                 let path = path.display().to_string();
                 return Err(WorkspaceError::Kept { path, why });
             }
@@ -549,7 +654,8 @@ impl Workspaces for GitWorkspaces {
         match repo {
             Some(r) if r.isolation == Isolation::Worktree => {
                 let p = path.to_string_lossy().to_string();
-                git(&r.path, &["worktree", "remove", "--force", &p]).await?;
+                g.run(&r.path, &["worktree", "remove", "--force", &p])
+                    .await?;
             }
             Some(r) if r.isolation == Isolation::InPlace => {}
             _ => tokio::fs::remove_dir_all(&path).await?,
@@ -561,11 +667,13 @@ impl Workspaces for GitWorkspaces {
         &self,
         row: &Row,
         repo: Option<&RepoConfig>,
+        untrusted: bool,
     ) -> Result<PushOutcome, WorkspaceError> {
         let skip = |why: &str| Ok(PushOutcome::Skipped(why.into()));
-        let Some(repo) = repo else {
+        let Some(repo) = sandboxed(repo, untrusted) else {
             return skip("the row has no repo");
         };
+        let repo = &repo;
         if row.kind == pabrica_core::RowKind::PrReview {
             return skip("a PR review has no branch of its own");
         }
@@ -576,31 +684,40 @@ impl Workspaces for GitWorkspaces {
         if !path.exists() {
             return skip("the row has no folder yet");
         }
-        if git(&path, &["remote", "get-url", "origin"]).await.is_err() {
+        let env = self.git_env(Some(repo), untrusted).await?;
+        let g = Git(&env);
+        if g.run(&path, &["remote", "get-url", "origin"])
+            .await
+            .is_err()
+        {
             return skip("the repo has no origin");
         }
         let branch = row
             .branch
             .clone()
             .unwrap_or_else(|| format!("pabrica/{}", row_slug(row)));
-        let Some(default) = default_branch(repo, &path).await else {
+        let Some(default) = default_branch(g, repo, &path).await else {
             return skip("the default branch is unknown");
         };
         if branch == default {
             return skip("it is the default branch");
         }
-        let commit = git(&path, &["rev-parse", &format!("refs/heads/{branch}")]).await?;
-        let ahead = git(
-            &path,
-            &["rev-list", "--count", &format!("{default}..{commit}")],
-        )
-        .await;
+        let commit = g
+            .run(&path, &["rev-parse", &format!("refs/heads/{branch}")])
+            .await?;
+        let ahead = g
+            .run(
+                &path,
+                &["rev-list", "--count", &format!("{default}..{commit}")],
+            )
+            .await;
         if ahead.is_ok_and(|n| n == "0") {
             return skip("the branch has no new commits");
         }
         // No `--force` and no `+` refspec: a diverged remote branch fails instead.
         let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
-        git(&path, &["push", "--porcelain", "-u", "origin", &spec]).await?;
+        g.run(&path, &["push", "--porcelain", "-u", "origin", &spec])
+            .await?;
         Ok(PushOutcome::Pushed { branch, commit })
     }
 }
@@ -680,8 +797,8 @@ mod tests {
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let (a, b) = (row("First"), row("Second"));
-        let wa = ws.ensure(&a, Some(&repo)).await.unwrap();
-        let wb = ws.ensure(&b, Some(&repo)).await.unwrap();
+        let wa = ws.ensure(&a, Some(&repo), false).await.unwrap();
+        let wb = ws.ensure(&b, Some(&repo), false).await.unwrap();
         assert_ne!(wa.path, wb.path);
         assert_ne!(wa.branch, wb.branch);
         assert!(wa.path.join(".git").exists());
@@ -690,8 +807,8 @@ mod tests {
             .unwrap();
         assert_eq!(Some(head), wb.branch);
         // Ensuring again is a no-op.
-        assert_eq!(ws.ensure(&a, Some(&repo)).await.unwrap(), wa);
-        ws.remove(&a, Some(&repo), false).await.unwrap();
+        assert_eq!(ws.ensure(&a, Some(&repo), false).await.unwrap(), wa);
+        ws.remove(&a, Some(&repo), false, false).await.unwrap();
         assert!(!wa.path.exists());
     }
 
@@ -731,7 +848,7 @@ mod tests {
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let (a, b) = (row("First"), row("Second"));
-        let wa = ws.ensure(&a, Some(&repo)).await.unwrap();
+        let wa = ws.ensure(&a, Some(&repo), false).await.unwrap();
         assert_eq!(wa.path, repo_path);
         let head = git(&repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])
             .await
@@ -739,8 +856,8 @@ mod tests {
         assert_eq!(Some(head), wa.branch);
         std::fs::write(repo_path.join("wip.txt"), "half done").unwrap();
         // Same row: stays put. Another row: refused, the work stays on the first branch.
-        assert_eq!(ws.ensure(&a, Some(&repo)).await.unwrap(), wa);
-        let err = ws.ensure(&b, Some(&repo)).await.unwrap_err();
+        assert_eq!(ws.ensure(&a, Some(&repo), false).await.unwrap(), wa);
+        let err = ws.ensure(&b, Some(&repo), false).await.unwrap_err();
         assert!(err.to_string().contains("uncommitted"), "{err}");
         let head = git(&repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])
             .await
@@ -772,22 +889,22 @@ mod tests {
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let a = row("Keep me");
-        let w = ws.ensure(&a, Some(&repo)).await.unwrap();
+        let w = ws.ensure(&a, Some(&repo), false).await.unwrap();
         std::fs::write(w.path.join("wip.txt"), "half done").unwrap();
-        let kept = ws.remove(&a, Some(&repo), false).await.unwrap_err();
+        let kept = ws.remove(&a, Some(&repo), false, false).await.unwrap_err();
         assert!(kept.to_string().contains("uncommitted"), "{kept}");
         git(&w.path, &["add", "."]).await.unwrap();
         let mut args = commit.to_vec();
         args.extend(["-m", "wip"]);
         git(&w.path, &args).await.unwrap();
-        let kept = ws.remove(&a, Some(&repo), false).await.unwrap_err();
+        let kept = ws.remove(&a, Some(&repo), false, false).await.unwrap_err();
         assert!(
             kept.to_string().contains("1 commit that is not pushed"),
             "{kept}"
         );
         assert!(w.path.exists());
         // A merged PR's squashed commits are safe on the host.
-        ws.remove(&a, Some(&repo), true).await.unwrap();
+        ws.remove(&a, Some(&repo), true, false).await.unwrap();
         assert!(!w.path.exists());
     }
 
@@ -815,11 +932,11 @@ mod tests {
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let a = row("Push me");
-        let w = ws.ensure(&a, Some(&repo)).await.unwrap();
+        let w = ws.ensure(&a, Some(&repo), false).await.unwrap();
         let mut args = commit.to_vec();
         args.extend(["--allow-empty", "-m", "work"]);
         git(&w.path, &args).await.unwrap();
-        let skipped = ws.push(&a, Some(&repo)).await.unwrap();
+        let skipped = ws.push(&a, Some(&repo), false).await.unwrap();
         assert_eq!(
             skipped,
             PushOutcome::Skipped("the repo has no origin".into())
@@ -835,7 +952,7 @@ mod tests {
         let PushOutcome::Pushed {
             branch,
             commit: sha,
-        } = ws.push(&a, Some(&repo)).await.unwrap()
+        } = ws.push(&a, Some(&repo), false).await.unwrap()
         else {
             panic!("not pushed")
         };
@@ -845,7 +962,7 @@ mod tests {
             .unwrap();
         assert_eq!(remote, sha);
         // With the commit on origin, the folder is safe to delete.
-        ws.remove(&a, Some(&repo), false).await.unwrap();
+        ws.remove(&a, Some(&repo), false, false).await.unwrap();
 
         // The default branch is never pushed, even when a row names it.
         let mut main_row = row("On main");
@@ -854,7 +971,7 @@ mod tests {
             isolation: Isolation::InPlace,
             ..repo.clone()
         };
-        let p = ws.push(&main_row, Some(&in_place)).await.unwrap();
+        let p = ws.push(&main_row, Some(&in_place), false).await.unwrap();
         assert_eq!(p, PushOutcome::Skipped("it is the default branch".into()));
     }
 
@@ -901,7 +1018,7 @@ mod tests {
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let mut r = row("My PR");
         r.branch = Some("feat-x".into());
-        let w = ws.ensure(&r, Some(&repo)).await.unwrap();
+        let w = ws.ensure(&r, Some(&repo), false).await.unwrap();
         assert_eq!(git(&w.path, &["rev-parse", "HEAD"]).await.unwrap(), head);
     }
 
@@ -941,7 +1058,10 @@ mod tests {
             allowed_tools: Vec::new(),
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
-        let lone = ws.ensure(&row("No origin"), Some(&repo)).await.unwrap();
+        let lone = ws
+            .ensure(&row("No origin"), Some(&repo), false)
+            .await
+            .unwrap();
         assert!(
             git(&lone.path, &["remote", "get-url", "origin"])
                 .await
@@ -950,7 +1070,7 @@ mod tests {
         git(&repo_path, &["remote", "add", "origin", &o])
             .await
             .unwrap();
-        let w = ws.ensure(&row("Cloned"), Some(&repo)).await.unwrap();
+        let w = ws.ensure(&row("Cloned"), Some(&repo), false).await.unwrap();
         let url = git(&w.path, &["remote", "get-url", "origin"])
             .await
             .unwrap();
@@ -997,10 +1117,10 @@ mod tests {
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let mut r = row("Their PR");
         r.kind = RowKind::PrReview;
-        let w = ws.ensure(&r, Some(&repo)).await.unwrap();
+        let w = ws.ensure(&r, Some(&repo), false).await.unwrap();
         assert_ne!(w.path, repo_path);
         assert!(w.path.join(".git").exists());
-        ws.remove(&r, Some(&repo), false).await.unwrap();
+        ws.remove(&r, Some(&repo), false, false).await.unwrap();
         assert!(!w.path.exists());
     }
 
@@ -1082,7 +1202,7 @@ mod tests {
         let folder = dir.path().join("scratch");
         std::fs::create_dir_all(&folder).unwrap();
         let url = host.to_string_lossy().to_string();
-        let brief = fetch_review(&folder, &url, "pull/57/head")
+        let brief = fetch_review(Git(&[]), &folder, &url, "pull/57/head")
             .await
             .unwrap()
             .unwrap();
@@ -1097,7 +1217,7 @@ mod tests {
         assert_eq!(git(&folder, &["status", "--porcelain"]).await.unwrap(), "");
         // A second launch reuses the checkout.
         assert_eq!(
-            fetch_review(&folder, "/nowhere", "pull/57/head")
+            fetch_review(Git(&[]), &folder, "/nowhere", "pull/57/head")
                 .await
                 .unwrap()
                 .as_deref(),
@@ -1108,7 +1228,7 @@ mod tests {
         std::fs::create_dir_all(&empty).unwrap();
         let missing = dir.path().join("missing.git").to_string_lossy().to_string();
         assert!(
-            fetch_review(&empty, &missing, "pull/57/head")
+            fetch_review(Git(&[]), &empty, &missing, "pull/57/head")
                 .await
                 .is_err()
         );
@@ -1126,16 +1246,16 @@ mod tests {
             repo: "org/proj".into(),
             number: 57,
         });
-        let w = ws.ensure(&r, None).await.unwrap();
+        let w = ws.ensure(&r, None, false).await.unwrap();
         let brief = w.brief.unwrap();
         assert!(brief.contains("could not get the code of PR"), "{brief}");
         assert!(brief.contains("task.block"), "{brief}");
         r.pr = None;
-        let brief = ws.ensure(&r, None).await.unwrap().brief.unwrap();
+        let brief = ws.ensure(&r, None, false).await.unwrap().brief.unwrap();
         assert!(brief.contains("the row has no PR"), "{brief}");
         // Rows of my own get no note.
         r.kind = RowKind::Feature;
-        assert_eq!(ws.ensure(&r, None).await.unwrap().brief, None);
+        assert_eq!(ws.ensure(&r, None, false).await.unwrap().brief, None);
     }
 
     #[tokio::test]
@@ -1197,16 +1317,154 @@ mod tests {
             repo: "example/doors".into(),
             number: 57,
         });
-        let w = ws.ensure(&r, Some(&repo)).await.unwrap();
+        let w = ws.ensure(&r, Some(&repo), false).await.unwrap();
         assert!(w.path.join("retry.rs").exists());
         assert!(!w.path.join("hook-ran.txt").exists(), "the PR's hook ran");
         let diff = std::fs::read_to_string(w.path.join(".pabrica-review/pr.diff")).unwrap();
         assert!(diff.contains("backoff(3)"), "{diff}");
         assert!(w.brief.unwrap().contains("pr.diff"));
         // Ensuring again keeps the brief, and the review files never block removal.
-        assert!(ws.ensure(&r, Some(&repo)).await.unwrap().brief.is_some());
-        ws.remove(&r, Some(&repo), false).await.unwrap();
+        assert!(
+            ws.ensure(&r, Some(&repo), false)
+                .await
+                .unwrap()
+                .brief
+                .is_some()
+        );
+        ws.remove(&r, Some(&repo), false, false).await.unwrap();
         assert!(!w.path.exists());
+    }
+
+    #[test]
+    fn safe_env_turns_off_every_filter_git_config_names() {
+        let keys = "filter.lfs.smudge\nfilter.lfs.process\nfilter.a.b.clean\ncore.x";
+        let env = safe_env(Path::new("/h"), keys.lines().filter_map(filter_name));
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        let cfg: Vec<(&str, &str)> = (0..get("GIT_CONFIG_COUNT").unwrap().parse().unwrap())
+            .map(|i| {
+                let k = get(&format!("GIT_CONFIG_KEY_{i}")).unwrap();
+                (k, get(&format!("GIT_CONFIG_VALUE_{i}")).unwrap())
+            })
+            .collect();
+        for want in [
+            ("core.hooksPath", "/h"),
+            ("core.fsmonitor", "false"),
+            ("submodule.recurse", "false"),
+            ("filter.lfs.smudge", ""),
+            ("filter.lfs.process", ""),
+            ("filter.lfs.required", "false"),
+            ("filter.a.b.clean", ""),
+        ] {
+            assert!(cfg.contains(&want), "{want:?} in {cfg:?}");
+        }
+        assert_eq!(get("GIT_LFS_SKIP_SMUDGE"), Some("1"));
+    }
+
+    /// A row on someone else's PR: neither the checkout nor later commits and pushes run its hooks or filters.
+    #[tokio::test]
+    async fn an_untrusted_row_never_runs_the_repos_hooks_or_filters() {
+        if !have_git() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let marks = dir.path().join("marks");
+        std::fs::create_dir_all(&marks).unwrap();
+        let m = marks.to_string_lossy().replace('\\', "/");
+        let (repo_path, origin) = (dir.path().join("repo"), dir.path().join("origin.git"));
+        std::fs::create_dir_all(repo_path.join("hooks")).unwrap();
+        for hook in ["post-checkout", "pre-commit", "pre-push"] {
+            let p = repo_path.join("hooks").join(hook);
+            std::fs::write(&p, format!("#!/bin/sh\necho ran > \"{m}/{hook}\"\n")).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        std::fs::write(repo_path.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+        std::fs::write(repo_path.join("a.txt"), "a\n").unwrap();
+        let commit = ["-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q"];
+        git(&repo_path, &["init", "-q", "-b", "main"])
+            .await
+            .unwrap();
+        git(&repo_path, &["add", "."]).await.unwrap();
+        git(&repo_path, &[&commit[..], &["-m", "i"]].concat())
+            .await
+            .unwrap();
+        // Like husky, hooks live in the tree; a filter my tooling defines runs on what the tree names.
+        let set = |k: &'static str, v: String| {
+            let repo_path = repo_path.clone();
+            async move { git(&repo_path, &["config", k, &v]).await.unwrap() }
+        };
+        set("core.hooksPath", "hooks".into()).await;
+        for (k, which) in [
+            ("filter.evil.smudge", "smudge"),
+            ("filter.evil.clean", "clean"),
+        ] {
+            set(k, format!("sh -c 'echo ran > \"{m}/{which}\"; cat'")).await;
+        }
+        set("filter.evil.required", "true".into()).await;
+        let o = origin.to_string_lossy().to_string();
+        git(dir.path(), &["init", "-q", "--bare", &o])
+            .await
+            .unwrap();
+        git(&repo_path, &["remote", "add", "origin", &o])
+            .await
+            .unwrap();
+        let ran = || {
+            std::fs::read_dir(&marks)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        // Proof they would run: a plain worktree runs the checkout hook and the smudge filter.
+        let control = dir.path().join("control").to_string_lossy().to_string();
+        git(&repo_path, &["worktree", "add", "-q", "-b", "c", &control])
+            .await
+            .unwrap();
+        assert!(ran().contains(&"post-checkout".to_owned()), "{:?}", ran());
+        assert!(ran().contains(&"smudge".to_owned()), "{:?}", ran());
+        std::fs::remove_dir_all(&marks).unwrap();
+        std::fs::create_dir_all(&marks).unwrap();
+
+        // `in_place` would be my own checkout: an untrusted row gets a worktree.
+        let repo = RepoConfig {
+            id: "app".into(),
+            path: repo_path.clone(),
+            default_branch: Some("main".into()),
+            isolation: Isolation::InPlace,
+            allowed_tools: Vec::new(),
+        };
+        let ws = GitWorkspaces::new(&dir.path().join("data"));
+        let mut r = row("Their PR");
+        r.branch = Some("their-fix".into());
+        let w = ws.ensure(&r, Some(&repo), true).await.unwrap();
+        assert_ne!(w.path, repo_path);
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("a.txt"))
+                .unwrap()
+                .trim(),
+            "a"
+        );
+        assert!(!w.env.is_empty());
+        // A later commit in the folder, with the env the session and shell get.
+        std::fs::write(w.path.join("b.txt"), "b\n").unwrap();
+        run_git(&w.path, &["add", "."], &w.env).await.unwrap();
+        run_git(&w.path, &[&commit[..], &["-m", "b"]].concat(), &w.env)
+            .await
+            .unwrap();
+        let pushed = ws.push(&r, Some(&repo), true).await.unwrap();
+        assert!(matches!(pushed, PushOutcome::Pushed { .. }), "{pushed:?}");
+        ws.remove(&r, Some(&repo), false, true).await.unwrap();
+        assert!(ran().is_empty(), "ran: {:?}", ran());
+        // My own row still runs my hooks.
+        assert!(
+            ws.ensure(&row("Mine"), Some(&repo), false)
+                .await
+                .unwrap()
+                .env
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -1249,7 +1507,7 @@ mod tests {
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let mut r = row("On master");
         r.branch = Some("master".into());
-        let p = ws.push(&r, Some(&repo)).await.unwrap();
+        let p = ws.push(&r, Some(&repo), false).await.unwrap();
         assert_eq!(p, PushOutcome::Skipped("it is the default branch".into()));
     }
     #[tokio::test]
@@ -1286,7 +1544,7 @@ mod tests {
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let a = row("Diverge");
-        let w = ws.ensure(&a, Some(&repo)).await.unwrap();
+        let w = ws.ensure(&a, Some(&repo), false).await.unwrap();
         let b = w.branch.clone().unwrap();
         // Someone else put a different commit on origin's copy of the branch.
         git(&repo_path, &["branch", "other", "main"]).await.unwrap();
@@ -1297,7 +1555,7 @@ mod tests {
             .await
             .unwrap();
         git(&w.path, &with("mine")).await.unwrap();
-        let err = ws.push(&a, Some(&repo)).await.unwrap_err();
+        let err = ws.push(&a, Some(&repo), false).await.unwrap_err();
         assert!(err.to_string().contains("git push"), "{err}");
     }
 }

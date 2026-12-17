@@ -9,7 +9,7 @@ use crate::persist::Change;
 use crate::state::{Effect, IntegrationPrefs, State, open_action};
 
 impl State {
-    fn me_on(&self, provider: &ProviderId) -> Identity {
+    pub(crate) fn me_on(&self, provider: &ProviderId) -> Identity {
         self.identities
             .iter()
             .find(|i| &i.provider == provider)
