@@ -1,6 +1,7 @@
 //! Puts each agent process in a group that everything it starts stays in: a job object on
-//! Windows, a process group on Linux. The API server asks the group who is calling, because the
-//! parent chain breaks when an in-between process exits (Git Bash forks, see `agents-claude.md`).
+//! Windows, a session of its own on Linux. The API server asks the group who is calling, because
+//! the parent chain breaks when an in-between process exits (Git Bash forks, see
+//! `agents-claude.md`).
 
 use std::io;
 use std::sync::Arc;
@@ -8,7 +9,7 @@ use std::sync::Arc;
 use pabrica_core::ProcessGroup;
 
 /// Sets `cmd` up to be contained by [`contain`]. On Windows the process starts suspended, with
-/// no console window; on Unix it leads a new process group.
+/// no console window; on Linux it leads a new session, on macOS a new process group.
 pub fn prepare_contained(cmd: &mut std::process::Command) {
     #[cfg(windows)]
     {
@@ -16,7 +17,19 @@ pub fn prepare_contained(cmd: &mut std::process::Command) {
         use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // Out of pabrica's session, so nothing it starts can join pabrica's session again.
+        // SAFETY: `setsid` is async-signal-safe and touches no memory.
+        unsafe {
+            cmd.pre_exec(|| match libc::setsid() {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
@@ -219,31 +232,153 @@ mod imp {
 #[cfg(target_os = "linux")]
 mod imp {
     use super::*;
+    use std::time::{Duration, Instant};
 
-    /// The process group an agent leads. Linux keeps a group's id from reuse while it has members.
+    use pabrica_core::AgentProcesses;
+
+    /// An agent's session (it leads one, see [`prepare_contained`]) and the id it was started
+    /// for. Dropping the last handle ends whatever the session left running.
     #[derive(Debug)]
-    pub struct Pgid(pub u32);
+    pub struct Tree {
+        root: Stat,
+        marker: Option<String>,
+    }
 
-    impl ProcessGroup for Pgid {
+    impl ProcessGroup for Tree {
+        /// Its session or group, or an inherited `PABRICA_SESSION_ID` of this session. The id is
+        /// forgeable, so it only ever ties a process to a session, never frees one.
         fn contains(&self, pid: u32) -> bool {
-            std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .ok()
-                .and_then(|s| super::pgrp_of_stat(&s))
-                == Some(self.0)
+            read_stat(pid).is_some_and(|s| s.sid == self.root.pid || s.pgrp == self.root.pid)
+                || self.marker.is_some() && marker_of(pid) == self.marker
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            end_tree(self.root, self.marker.take());
         }
     }
 
     pub fn contain(pid: u32) -> io::Result<Option<Arc<dyn ProcessGroup>>> {
-        Ok(Some(Arc::new(Pgid(pid))))
+        become_subreaper();
+        let root = read_stat(pid).ok_or_else(|| io::Error::other(format!("no process {pid}")))?;
+        Ok(Some(Arc::new(Tree {
+            root,
+            marker: marker_of(pid),
+        })))
     }
 
     /// Unix processes are not started suspended.
     pub fn resume(_pid: u32) -> io::Result<()> {
         Ok(())
     }
+
+    /// Orphans of agents come to pabrica instead of init, so their parent walk ends here, and
+    /// their exit can be reaped here.
+    fn become_subreaper() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            // SAFETY: plain call with integer arguments.
+            if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
+                tracing::warn!(
+                    "could not become a child subreaper: {}",
+                    io::Error::last_os_error()
+                );
+            }
+        });
+    }
+
+    fn read_stat(pid: u32) -> Option<Stat> {
+        parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+    }
+
+    fn marker_of(pid: u32) -> Option<String> {
+        let env = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        env.split(|b| *b == 0).find_map(|kv| {
+            kv.strip_prefix(b"PABRICA_SESSION_ID=")
+                .map(|v| String::from_utf8_lossy(v).into_owned())
+        })
+    }
+
+    fn scan() -> Vec<Stat> {
+        let Ok(dir) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+            .filter_map(read_stat)
+            .collect()
+    }
+
+    /// Sends `sig` to `p` unless its pid now names another process.
+    fn signal(p: &Stat, sig: i32) {
+        if read_stat(p.pid).is_some_and(|s| s.start == p.start && !s.zombie)
+            && let Ok(pid) = i32::try_from(p.pid)
+        {
+            // SAFETY: plain call; the pid was checked just above.
+            unsafe { libc::kill(pid, sig) };
+        }
+    }
+
+    /// Reaps `pid` if it is my exited child. Never called for the agent, which tokio waits on.
+    fn reap(pid: u32) {
+        if let Ok(pid) = i32::try_from(pid) {
+            let mut status = 0;
+            // SAFETY: `status` is a valid out-pointer for the call.
+            unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        }
+    }
+
+    /// SIGTERM to what the session left, SIGKILL to what stays, then reaps those that came to me.
+    fn end_tree(root: Stat, marker: Option<String>) {
+        let me = std::process::id();
+        let terminals = AgentProcesses::shared();
+        let targets = leftovers(&scan(), root, me, |pid| {
+            marker.is_some() && !terminals.is_terminal(pid) && marker_of(pid) == marker
+        });
+        for t in &targets {
+            signal(t, libc::SIGTERM);
+        }
+        let work = move || {
+            let alive = |ts: &[Stat]| {
+                ts.iter()
+                    .filter(|t| read_stat(t.pid).is_some_and(|s| s.start == t.start && !s.zombie))
+                    .count()
+            };
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while alive(&targets) > 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            for t in &targets {
+                signal(t, libc::SIGKILL);
+            }
+            // Killed parents hand their children to me, so sweep a few times.
+            for _ in 0..20 {
+                let table = scan();
+                let mine: Vec<u32> = table
+                    .iter()
+                    .filter(|s| s.zombie && s.ppid == me && s.pid != root.pid)
+                    .filter(|s| targets.iter().any(|t| t.pid == s.pid && t.start == s.start))
+                    .map(|s| s.pid)
+                    .chain(adopted_zombies(&table, me))
+                    .collect();
+                mine.iter().for_each(|p| reap(*p));
+                if mine.is_empty() && alive(&targets) == 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        // A drop may run on an async worker: wait for the grace period elsewhere.
+        if let Err(e) = std::thread::Builder::new()
+            .name("pabrica-end-tree".into())
+            .spawn(work)
+        {
+            tracing::warn!("could not wait for an agent's leftovers to exit: {e}");
+        }
+    }
 }
 
-/// macOS and the rest: no group check, only the parent walk (a documented gap).
+/// macOS and the rest: no group check, only the parent walk, and no cleanup (a documented gap).
 #[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
     use super::*;
@@ -257,29 +392,144 @@ mod imp {
     }
 }
 
-/// The process group id from a `/proc/<pid>/stat` line. The name may hold spaces and `)`.
+/// One row of `/proc/<pid>/stat`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn pgrp_of_stat(line: &str) -> Option<u32> {
-    // After the name: state, ppid, pgrp.
-    line.get(line.rfind(')')? + 1..)?
-        .split_whitespace()
-        .nth(2)?
-        .parse()
-        .ok()
+struct Stat {
+    pid: u32,
+    ppid: u32,
+    pgrp: u32,
+    sid: u32,
+    /// Clock ticks since boot: tells a reused pid apart.
+    start: u64,
+    zombie: bool,
+}
+
+/// Parses a `/proc/<pid>/stat` line. The name may hold spaces and `)`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_stat(line: &str) -> Option<Stat> {
+    let (head, tail) = line.split_at(line.rfind(')')?);
+    let pid = head.split_whitespace().next()?.parse().ok()?;
+    // After the name: state, ppid, pgrp, session, then starttime is the 20th.
+    let f: Vec<&str> = tail[1..].split_whitespace().collect();
+    Some(Stat {
+        pid,
+        zombie: matches!(*f.first()?, "Z" | "X"),
+        ppid: f.get(1)?.parse().ok()?,
+        pgrp: f.get(2)?.parse().ok()?,
+        sid: f.get(3)?.parse().ok()?,
+        start: f.get(19)?.parse().ok()?,
+    })
+}
+
+/// What an agent's session left running: its session and group, the orphans I adopted that carry
+/// its id (`marked`), and everything below those. Never me or a process of my own session.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn leftovers(table: &[Stat], root: Stat, me: u32, marked: impl Fn(u32) -> bool) -> Vec<Stat> {
+    let my_sid = table.iter().find(|s| s.pid == me).map(|s| s.sid);
+    let mine = |s: &Stat| s.pid == me || Some(s.sid) == my_sid;
+    let mut out: Vec<Stat> = table
+        .iter()
+        .filter(|s| !mine(s))
+        .filter(|s| {
+            *s == &root || s.sid == root.pid || s.pgrp == root.pid || s.ppid == me && marked(s.pid)
+        })
+        .copied()
+        .collect();
+    loop {
+        let more: Vec<Stat> = table
+            .iter()
+            .filter(|s| !mine(s) && !out.contains(s) && out.iter().any(|o| o.pid == s.ppid))
+            .copied()
+            .collect();
+        if more.is_empty() {
+            return out;
+        }
+        out.extend(more);
+    }
+}
+
+/// Exited orphans I adopted from agents: outside my session and not leading one. My own children
+/// (tokio's, a PTY's, the agents themselves) are in my session or lead their own, so their
+/// waiters keep them.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn adopted_zombies(table: &[Stat], me: u32) -> Vec<u32> {
+    let Some(my_sid) = table.iter().find(|s| s.pid == me).map(|s| s.sid) else {
+        return Vec::new();
+    };
+    table
+        .iter()
+        .filter(|s| s.zombie && s.ppid == me && s.sid != my_sid && s.pid != s.sid)
+        .map(|s| s.pid)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn st(pid: u32, ppid: u32, pgrp: u32, sid: u32) -> Stat {
+        Stat {
+            pid,
+            ppid,
+            pgrp,
+            sid,
+            start: u64::from(pid),
+            zombie: false,
+        }
+    }
+
     #[test]
-    fn reads_the_process_group_from_proc_stat() {
-        let line = "1234 (a b) c) S 77 900 1234 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654";
-        assert_eq!(pgrp_of_stat(line), Some(900));
-        assert_eq!(pgrp_of_stat("garbage"), None);
+    fn parses_proc_stat_with_a_tricky_name() {
+        let line = "1234 (a b) c) S 77 900 901 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1";
+        let s = parse_stat(line).unwrap();
+        assert_eq!((s.pid, s.ppid, s.pgrp, s.sid), (1234, 77, 900, 901));
+        assert_eq!((s.start, s.zombie), (987654, false));
+        assert!(parse_stat(&line.replace(") S ", ") Z ")).unwrap().zombie);
+        assert_eq!(parse_stat("garbage"), None);
+    }
+
+    #[test]
+    fn a_session_leaves_its_tree_and_its_marked_orphans_behind() {
+        // pabrica(10, session 1) runs agent 20 (session 20) and a terminal 60 (session 60).
+        let me = 10;
+        let table = [
+            st(1, 0, 1, 1),
+            st(10, 1, 10, 1),
+            st(20, 10, 20, 20),
+            st(21, 20, 21, 20), // moved to its own group, still in the session
+            st(30, 10, 30, 30), // setsid + double fork, adopted by me, carries the id
+            st(31, 30, 30, 30),
+            st(40, 10, 40, 40), // the same, with a cleared environment: a gap
+            st(50, 10, 10, 1),  // my own child, e.g. git
+            st(60, 10, 60, 60),
+            st(61, 60, 61, 60),
+        ];
+        let marked = |pid| pid == 30 || pid == 60;
+        let mut got: Vec<u32> = leftovers(&table, table[2], me, |p| marked(p) && p != 60)
+            .iter()
+            .map(|s| s.pid)
+            .collect();
+        got.sort();
+        assert_eq!(got, [20, 21, 30, 31]);
+    }
+
+    #[test]
+    fn only_adopted_orphans_are_reaped_by_me() {
+        let z = |s: Stat| Stat { zombie: true, ..s };
+        let table = [
+            st(10, 1, 10, 1),
+            z(st(20, 10, 20, 20)), // an agent: tokio waits on it
+            z(st(31, 10, 30, 30)), // adopted from an agent
+            z(st(50, 10, 10, 1)),  // my own child: its Child waits on it
+            z(st(61, 60, 60, 60)), // not mine to reap
+        ];
+        assert_eq!(adopted_zombies(&table, 10), [31]);
+        assert!(adopted_zombies(&table, 99).is_empty());
     }
 
     /// Starts `cmd` contained, as the launcher does.
+    #[cfg(any(windows, target_os = "linux"))]
     fn spawn(mut cmd: std::process::Command) -> (std::process::Child, Arc<dyn ProcessGroup>) {
         prepare_contained(&mut cmd);
         let child = cmd.spawn().unwrap();

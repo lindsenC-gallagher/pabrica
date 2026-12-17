@@ -96,10 +96,16 @@ async fn handle_conn(conn: Stream, engine: EngineHandle) {
     // Worked out at accept, before any request is read: a client that writes and exits, or
     // hides its process, is `Unknown` rather than plain (review 3, finding 3). An agent's
     // process is registered before it runs, so none can connect before it is known.
-    let standing = if agents.is_empty() {
+    // On Linux an adopted orphan can outlive its session, so it is checked with no agents left.
+    let standing = if agents.is_empty() && !cfg!(target_os = "linux") {
         Standing::Plain
     } else {
-        Standing::of(caller_of(&conn, &agents).await.as_ref(), &agents)
+        let caller = caller_of(&conn, &agents).await;
+        if agents.is_empty() && !caller.as_ref().is_some_and(|c| c.adopted) {
+            Standing::Plain
+        } else {
+            Standing::of(caller.as_ref(), &agents)
+        }
     };
     let mut lines = BufReader::new(&conn).lines();
     let mut out = &conn;

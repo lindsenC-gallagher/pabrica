@@ -15,6 +15,10 @@ pub struct Proc {
 pub trait ProcessTable {
     fn parent(&self, pid: u32) -> Option<u32>;
     fn started(&self, pid: u32) -> Option<u64>;
+    /// The session id, where the OS keeps one (Linux).
+    fn session(&self, _pid: u32) -> Option<u32> {
+        None
+    }
 }
 
 /// Deeper chains are cut here: real ones are far shorter.
@@ -29,6 +33,9 @@ pub struct Caller {
     /// The client is not in the live process table: it has exited, though a handle may keep it
     /// openable.
     pub gone: bool,
+    /// The chain reaches the server through a child of it outside its session that is not one of
+    /// its terminals: an orphan an agent left, adopted by the server (a Linux subreaper).
+    pub adopted: bool,
 }
 
 impl Caller {
@@ -62,6 +69,7 @@ impl Caller {
             gone: table.parent(pid).is_none(),
             chain,
             group: None,
+            adopted: false,
         }
     }
 
@@ -73,10 +81,33 @@ impl Caller {
     /// The chain of client `pid`, and the agent group it runs in. Asks the OS, so call it off
     /// async code, while the client is connected.
     pub fn of_client(pid: u32, agents: &AgentProcesses) -> Caller {
+        let table = os::Table::snapshot();
         Caller {
             group: agents.session_containing(pid),
-            ..Caller::of_pid(pid)
+            ..Caller::walk(&table, pid)
         }
+        .adopted_by(&table, std::process::id(), |p| agents.is_terminal(p))
+    }
+
+    /// Sets [`Caller::adopted`]: an agent's descendant can leave its session but never join the
+    /// server's again, so a way up to the server from outside that session is not the server's.
+    pub fn adopted_by(
+        mut self,
+        table: &impl ProcessTable,
+        server: u32,
+        is_terminal: impl Fn(u32) -> bool,
+    ) -> Caller {
+        let below = self
+            .chain
+            .iter()
+            .position(|p| p.pid == server)
+            .and_then(|i| i.checked_sub(1))
+            .map(|i| self.chain[i].pid);
+        self.adopted = below.is_some_and(|c| {
+            !is_terminal(c)
+                && matches!((table.session(c), table.session(server)), (Some(a), Some(b)) if a != b)
+        });
+        self
     }
 
     /// The agent session this caller runs under: its group's, else the nearest in its chain.
@@ -105,7 +136,10 @@ impl Standing {
             None => Standing::Unknown,
             Some(c) => match c.agent_session(agents) {
                 Some(s) => Standing::Agent(s),
-                None if c.gone || c.chain.first().is_some_and(|p| p.started.is_none()) => {
+                None if c.gone
+                    || c.adopted
+                    || c.chain.first().is_some_and(|p| p.started.is_none()) =>
+                {
                     Standing::Unknown
                 }
                 None => Standing::Plain,
@@ -236,6 +270,10 @@ mod os {
         fn started(&self, pid: u32) -> Option<u64> {
             stat(pid).map(|s| s.1)
         }
+
+        fn session(&self, pid: u32) -> Option<u32> {
+            super::session_of_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+        }
     }
 }
 
@@ -259,6 +297,14 @@ mod os {
             None
         }
     }
+}
+
+/// The session id from a `/proc/<pid>/stat` line.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn session_of_stat(line: &str) -> Option<u32> {
+    // After the name: state, ppid, pgrp, session.
+    let mut f = line.get(line.rfind(')')? + 1..)?.split_whitespace();
+    f.nth(3)?.parse().ok()
 }
 
 /// `(ppid, starttime)` from a `/proc/<pid>/stat` line. The name may hold spaces and `)`.
@@ -370,6 +416,53 @@ mod tests {
         assert_eq!(Standing::of(Some(&exited), &agents), Standing::Unknown);
     }
 
+    /// A [`Fake`] with Linux session ids.
+    struct Sessions(Fake, HashMap<u32, u32>);
+
+    impl ProcessTable for Sessions {
+        fn parent(&self, pid: u32) -> Option<u32> {
+            self.0.parent(pid)
+        }
+        fn started(&self, pid: u32) -> Option<u64> {
+            self.0.started(pid)
+        }
+        fn session(&self, pid: u32) -> Option<u32> {
+            self.1.get(&pid).copied()
+        }
+    }
+
+    #[test]
+    fn an_orphan_that_reaches_the_server_from_outside_its_session_is_unknown() {
+        // pabrica(10, session 1) is a subreaper. 40 left agent 20's session with setsid and was
+        // adopted when its parent exited; 50 is pabrica's own child (git); 60 is its terminal.
+        let t = Sessions(
+            Fake::new(&[
+                (40, 10, Some(400)),
+                (20, 10, Some(200)),
+                (50, 10, Some(500)),
+                (61, 60, Some(610)),
+                (60, 10, Some(600)),
+                (10, 1, Some(100)),
+            ]),
+            HashMap::from([(40, 40), (20, 20), (50, 1), (61, 60), (60, 60), (10, 1)]),
+        );
+        let agents = AgentProcesses::default();
+        agents.insert("ses_a".into(), 20);
+        agents.insert_terminal(60);
+        let of = |pid| {
+            let c = Caller::walk(&t, pid).adopted_by(&t, 10, |p| agents.is_terminal(p));
+            Standing::of(Some(&c), &agents)
+        };
+        assert_eq!(of(40), Standing::Unknown);
+        assert_eq!(of(50), Standing::Plain);
+        assert_eq!(of(61), Standing::Plain);
+        assert_eq!(of(20), Standing::Agent("ses_a".into()));
+        // The server itself, and a table without sessions (Windows, macOS), are never adopted.
+        assert_eq!(of(10), Standing::Plain);
+        let c = Caller::walk(&t.0, 40).adopted_by(&t.0, 10, |_| false);
+        assert!(!c.adopted);
+    }
+
     #[test]
     fn the_agent_group_counts_even_when_the_chain_is_broken() {
         // The client's parent exited (a Git Bash fork), so the walk stops at the client.
@@ -412,6 +505,7 @@ mod tests {
         let line = "1234 (a b) c) S 77 1234 1234 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 \
                     1000 100 18446744073709551615";
         assert_eq!(parse_stat(line), Some((77, 987654)));
+        assert_eq!(session_of_stat(line), Some(1234));
         assert_eq!(parse_stat("garbage"), None);
         assert_eq!(parse_stat(&line.replace(") S ", ") Z ")), None, "a zombie");
     }

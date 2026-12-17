@@ -116,6 +116,11 @@ pub fn spawn_pty(spec: PtySpec) -> Result<PtyHandle, PtyError> {
     let killer = child.clone_killer();
     let reader = master.try_clone_reader().map_err(open_err)?;
     let writer = master.take_writer().map_err(open_err)?;
+    // It runs in a session of its own, so the API server must know it is mine (see `contain`).
+    let terminals = pabrica_core::AgentProcesses::shared();
+    if let Some(p) = pid {
+        terminals.insert_terminal(p);
+    }
 
     let (out_tx, out_rx) = flume::unbounded();
     let (in_tx, in_rx) = flume::unbounded();
@@ -134,6 +139,9 @@ pub fn spawn_pty(spec: PtySpec) -> Result<PtyHandle, PtyError> {
             .wait()
             .ok()
             .map(|s| i32::try_from(s.exit_code()).unwrap_or(i32::MAX));
+        if let Some(p) = pid {
+            terminals.remove_terminal(p);
+        }
         // Closing the master makes ConPTY close its output pipe so the reader sees EOF.
         drop(child_done_tx);
         let _ = read_done_rx.recv_timeout(DRAIN_TIMEOUT);

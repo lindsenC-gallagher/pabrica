@@ -1,7 +1,7 @@
 //! The processes the engine runs for agent sessions. The API server refuses token-less calls
 //! from their descendants (see `docs/specs/agents-claude.md`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::ids::SessionId;
@@ -18,7 +18,10 @@ type Group = Option<Arc<dyn ProcessGroup>>;
 /// Agent processes by session and pid: a resumed session runs a new process under the same id,
 /// and the old one's late exit must not drop it (review 3, finding 6). Clones share one table.
 #[derive(Clone, Debug, Default)]
-pub struct AgentProcesses(Arc<Mutex<HashMap<(SessionId, u32), Group>>>);
+pub struct AgentProcesses(
+    Arc<Mutex<HashMap<(SessionId, u32), Group>>>,
+    Arc<Mutex<HashSet<u32>>>,
+);
 
 static SHARED: LazyLock<AgentProcesses> = LazyLock::new(AgentProcesses::default);
 
@@ -76,6 +79,24 @@ impl AgentProcesses {
         self.lock().is_empty()
     }
 
+    /// Records a terminal pabrica opened in a session of its own (a PTY): what runs in it is
+    /// mine, not an orphan an agent left behind.
+    pub fn insert_terminal(&self, pid: u32) {
+        self.terminals().insert(pid);
+    }
+
+    pub fn remove_terminal(&self, pid: u32) {
+        self.terminals().remove(&pid);
+    }
+
+    pub fn is_terminal(&self, pid: u32) -> bool {
+        self.terminals().contains(&pid)
+    }
+
+    fn terminals(&self) -> std::sync::MutexGuard<'_, HashSet<u32>> {
+        self.1.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(SessionId, u32), Group>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -105,6 +126,10 @@ mod tests {
         assert_eq!(b.session_of(7), None);
         b.remove(&"ses_1".into());
         assert!(a.is_empty());
+        a.insert_terminal(9);
+        assert!(b.is_terminal(9));
+        b.remove_terminal(9);
+        assert!(!a.is_terminal(9));
     }
 
     #[derive(Debug)]
