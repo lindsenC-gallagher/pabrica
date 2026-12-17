@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use pabrica_core::{
-    Agent, AgentId, BoardFilter, BoardSnapshot, NewRow, NewTask, RepoId, RowId, RowKind, RowView,
-    TaskId, TaskPatch, TaskStatus, TaskView,
+    Activity, Agent, AgentId, BoardFilter, BoardSnapshot, NewRow, NewTask, RepoId, RowId, RowKind,
+    RowView, SessionState, TaskId, TaskPatch, TaskStatus, TaskView,
 };
 
 /// What the keyboard cursor is on: a row header or a card.
@@ -30,7 +30,7 @@ enum Pos {
 
 struct Lane {
     id: RowId,
-    cols: [Vec<TaskId>; 3],
+    cols: [Vec<TaskId>; 4],
 }
 
 /// The visible cards in board order. Closed cards count only for expanded rows.
@@ -41,32 +41,50 @@ pub struct Grid {
 }
 
 /// A board column. Blocked and Answered tasks have none of their own: they sit in In progress,
-/// in red and in green.
+/// in red and in green. Waiting and Available split the Waiting status by `TaskView::available`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Column {
     Waiting,
+    Available,
     InProgress,
     Closed,
 }
 
 impl Column {
-    pub const ALL: [Column; 3] = [Column::Waiting, Column::InProgress, Column::Closed];
+    pub const ALL: [Column; 4] = [
+        Column::Waiting,
+        Column::Available,
+        Column::InProgress,
+        Column::Closed,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Column::Waiting => "Waiting",
+            Column::Available => "Available",
             Column::InProgress => "In progress",
             Column::Closed => "Closed",
         }
     }
 
-    pub fn of(status: TaskStatus) -> Self {
-        match status {
+    pub fn of(t: &TaskView) -> Self {
+        match t.task.status {
+            TaskStatus::Waiting if t.available => Column::Available,
             TaskStatus::Waiting => Column::Waiting,
             TaskStatus::InProgress | TaskStatus::Blocked | TaskStatus::Answered => {
                 Column::InProgress
             }
             TaskStatus::Closed => Column::Closed,
+        }
+    }
+
+    /// The status `task.move` gives a card dropped here. Waiting and Available both mean "back
+    /// to the queue"; which of the two it shows in follows from its dependencies.
+    pub fn drop_status(self) -> TaskStatus {
+        match self {
+            Column::Waiting | Column::Available => TaskStatus::Waiting,
+            Column::InProgress => TaskStatus::InProgress,
+            Column::Closed => TaskStatus::Closed,
         }
     }
 
@@ -77,11 +95,7 @@ impl Column {
     /// The row's cards in this column in board order: blocked first, then answered, then by
     /// task order.
     pub fn tasks(self, row: &RowView) -> Vec<&TaskView> {
-        let mut out: Vec<&TaskView> = row
-            .tasks
-            .iter()
-            .filter(|t| Column::of(t.task.status) == self)
-            .collect();
+        let mut out: Vec<&TaskView> = row.tasks.iter().filter(|t| Column::of(t) == self).collect();
         out.sort_by_key(|t| match t.task.status {
             TaskStatus::Blocked => 0,
             TaskStatus::Answered => 1,
@@ -91,22 +105,27 @@ impl Column {
     }
 }
 
+/// Grid columns: Work, then one per status column.
+pub const COLS: usize = Column::ALL.len() + 1;
 /// Flex weight of the Work column, then of each status column.
-pub const COL_WEIGHTS: [f32; 4] = [1.2, 1.0, 1.0, 1.0];
+pub const COL_WEIGHTS: [f32; COLS] = [1.2, 1.0, 1.0, 1.0, 1.0];
 /// Narrowest each column gets; below their sum the board scrolls sideways.
-pub const COL_MINS: [f32; 4] = [180.0, 140.0, 140.0, 140.0];
+pub const COL_MINS: [f32; COLS] = [180.0, 110.0, 110.0, 110.0, 110.0];
 
 /// Each column's width in a board `avail` wide, as flex lays them out: shared by weight, never
 /// below its minimum.
-pub fn column_widths(avail: f32) -> [f32; 4] {
-    let mut out = [0.0; 4];
-    let mut frozen = [false; 4];
+pub fn column_widths(avail: f32) -> [f32; COLS] {
+    let mut out = [0.0; COLS];
+    let mut frozen = [false; COLS];
     loop {
-        let used: f32 = (0..4).filter(|&i| frozen[i]).map(|i| out[i]).sum();
-        let weight: f32 = (0..4).filter(|&i| !frozen[i]).map(|i| COL_WEIGHTS[i]).sum();
+        let used: f32 = (0..COLS).filter(|&i| frozen[i]).map(|i| out[i]).sum();
+        let weight: f32 = (0..COLS)
+            .filter(|&i| !frozen[i])
+            .map(|i| COL_WEIGHTS[i])
+            .sum();
         let free = (avail - used).max(0.0);
         let mut changed = false;
-        let open: Vec<usize> = (0..4).filter(|&i| !frozen[i]).collect();
+        let open: Vec<usize> = (0..COLS).filter(|&i| !frozen[i]).collect();
         for i in open {
             out[i] = free * COL_WEIGHTS[i] / weight;
             if out[i] < COL_MINS[i] {
@@ -149,7 +168,7 @@ impl Grid {
             .iter()
             .enumerate()
             .map(|(i, rv)| {
-                let mut cols: [Vec<TaskId>; 3] = Default::default();
+                let mut cols: [Vec<TaskId>; 4] = Default::default();
                 for t in &rv.tasks {
                     task_row.insert(t.task.id.clone(), i);
                 }
@@ -472,6 +491,42 @@ pub fn next_assignee(agents: &[Agent], current: Option<&AgentId>) -> Option<Agen
     Some(enabled[i].id.clone())
 }
 
+/// An agent session is running the task now: the card's spinner.
+pub fn agent_working(t: &TaskView) -> bool {
+    t.session
+        .as_ref()
+        .is_some_and(|s| matches!(s.state, SessionState::Running | SessionState::Starting))
+}
+
+/// How many avatars a row header shows before a "+N" badge.
+pub const AVATARS_SHOWN: usize = 4;
+
+/// The "+N" badge for avatars past `AVATARS_SHOWN`, if any.
+pub fn avatar_overflow(n: usize) -> Option<String> {
+    (n > AVATARS_SHOWN).then(|| format!("+{}", n - AVATARS_SHOWN))
+}
+
+/// Work shorter than this never shows the busy line, so quick refreshes do not flicker.
+pub const BUSY_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The busy line: the engine's work first, else the board's own refetch; nothing when idle or
+/// before `BUSY_DELAY`.
+pub fn busy_text(
+    activities: &[Activity],
+    fetching: bool,
+    elapsed: std::time::Duration,
+) -> Option<String> {
+    if elapsed < BUSY_DELAY {
+        return None;
+    }
+    match activities {
+        [] if fetching => Some("Refreshing board…".into()),
+        [] => None,
+        [one] => Some(format!("{}…", one.label)),
+        [first, rest @ ..] => Some(format!("{}… (+{} more)", first.label, rest.len())),
+    }
+}
+
 /// Badge text for an agent: "Me", "A1" for "Agent 1", "D" for "Developer".
 pub fn initials(name: &str) -> String {
     if name.eq_ignore_ascii_case("me") {
@@ -586,14 +641,21 @@ mod tests {
 
     #[test]
     fn blocked_then_answered_tasks_sit_first_in_in_progress() {
-        assert_eq!(Column::of(TaskStatus::Blocked), Column::InProgress);
-        assert_eq!(Column::of(TaskStatus::Answered), Column::InProgress);
-        assert_eq!(Column::of(TaskStatus::InProgress), Column::InProgress);
-        assert_eq!(Column::of(TaskStatus::Waiting), Column::Waiting);
-        assert_eq!(Column::of(TaskStatus::Closed), Column::Closed);
+        let col = |status, available| {
+            let mut t = board().rows[0].tasks[0].clone();
+            t.task.status = status;
+            t.available = available;
+            Column::of(&t)
+        };
+        assert_eq!(col(TaskStatus::Blocked, false), Column::InProgress);
+        assert_eq!(col(TaskStatus::Answered, false), Column::InProgress);
+        assert_eq!(col(TaskStatus::InProgress, false), Column::InProgress);
+        assert_eq!(col(TaskStatus::Waiting, false), Column::Waiting);
+        assert_eq!(col(TaskStatus::Waiting, true), Column::Available);
+        assert_eq!(col(TaskStatus::Closed, false), Column::Closed);
         assert_eq!(
             Column::ALL.map(Column::label),
-            ["Waiting", "In progress", "Closed"]
+            ["Waiting", "Available", "In progress", "Closed"]
         );
         let snap = board();
         let feature = &snap.rows[0];
@@ -803,14 +865,73 @@ mod tests {
     }
 
     #[test]
+    fn available_holds_what_the_engine_says_an_agent_can_start_now() {
+        let snap = board();
+        let feature = &snap.rows[0];
+        let ids = |c: Column| {
+            c.tasks(feature)
+                .iter()
+                .map(|t| t.task.id.0.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(ids(Column::Available).is_empty(), "Review waits on Develop");
+        assert_eq!(ids(Column::Waiting), ["task_4", "task_5", "task_6"]);
+    }
+
+    #[test]
+    fn the_busy_line_waits_200_ms_then_names_the_work() {
+        let ms = std::time::Duration::from_millis;
+        let act = |label: &str| Activity {
+            key: label.into(),
+            label: label.into(),
+        };
+        assert_eq!(busy_text(&[], false, ms(900)), None, "idle");
+        assert_eq!(busy_text(&[], true, ms(150)), None, "too quick to show");
+        assert_eq!(
+            busy_text(&[], true, ms(250)).as_deref(),
+            Some("Refreshing board…")
+        );
+        let one = [act("Syncing 3 PRs from GitHub")];
+        assert_eq!(
+            busy_text(&one, true, ms(250)).as_deref(),
+            Some("Syncing 3 PRs from GitHub…")
+        );
+        let two = [
+            act("Syncing 3 PRs from GitHub"),
+            act("Checking Azure DevOps"),
+        ];
+        assert_eq!(
+            busy_text(&two, false, ms(250)).as_deref(),
+            Some("Syncing 3 PRs from GitHub… (+1 more)")
+        );
+    }
+
+    #[test]
+    fn avatars_past_four_fold_into_a_count() {
+        assert_eq!(avatar_overflow(4), None);
+        assert_eq!(avatar_overflow(6).as_deref(), Some("+2"));
+    }
+
+    #[test]
+    fn a_drop_moves_to_the_column_status() {
+        let mut t = board().rows[0].tasks[0].clone();
+        t.session = None;
+        assert!(!agent_working(&t), "no session, nobody to ask");
+        assert_eq!(Column::Waiting.drop_status(), TaskStatus::Waiting);
+        assert_eq!(Column::Available.drop_status(), TaskStatus::Waiting);
+        assert_eq!(Column::InProgress.drop_status(), TaskStatus::InProgress);
+        assert_eq!(Column::Closed.drop_status(), TaskStatus::Closed);
+    }
+
+    #[test]
     fn columns_share_the_width_by_weight_when_they_fit() {
-        let w = column_widths(840.0);
-        let want = [240.0, 200.0, 200.0, 200.0];
+        let w = column_widths(1040.0);
+        let want = [240.0, 200.0, 200.0, 200.0, 200.0];
         assert!(
             w.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01),
             "{w:?}"
         );
-        // Both side panels pinned at the default window size: all four still fit.
+        // Both side panels pinned at the default window size: all five still fit.
         let w = column_widths(628.0);
         assert!(w.iter().zip(COL_MINS).all(|(w, min)| *w >= min), "{w:?}");
         assert!((w.iter().sum::<f32>() - 628.0).abs() < 0.01);
@@ -820,9 +941,9 @@ mod tests {
     fn columns_stop_at_their_minimum_and_the_board_scrolls() {
         assert_eq!(column_widths(300.0), COL_MINS);
         // Work hits its minimum first; the status columns share what is left.
-        let w = column_widths(610.0);
+        let w = column_widths(700.0);
         assert_eq!(w[0], 180.0);
-        assert!((w[1] - 430.0 / 3.0).abs() < 0.01, "{w:?}");
+        assert!((w[1] - 130.0).abs() < 0.01, "{w:?}");
     }
 
     #[test]

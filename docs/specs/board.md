@@ -2,16 +2,16 @@
 
 ## What it does
 
-The board is the main page. It shows every open row as a lane and every task as a card in one of three columns. You see what agents are doing and what waits on you, and you unblock it from the task detail pane.
+The board is the main page. It shows every open row as a lane and every task as a card in one of four columns. You see what agents are doing and what waits on you, and you unblock it from the task detail pane.
 
 ## Behaviour the user sees
 
 **Layout**
 
 - **Rows** run top to bottom in priority order. Drag a row, or press `Alt+Up` / `Alt+Down`, to change its rank.
-- **Columns**: Waiting, In progress, Closed. There is no Blocked column: a blocked task sits in In progress as a red card, and blocked cards sort first there. An **Answered** Claude mention (U2) sits there too as a green card (the theme's success colour), sorted right after the red ones. A Claude mention still in progress shows "Claude app" where the assignee goes, because the Claude GitHub app does the work.
-- **Row header** shows: kind icon, title, phase stepper, PR chip (draft / open / approved / merged, check status), work item chip, hold toggle, YOLO toggle on feature and bug rows (a filled magenta "YOLO" chip when on, a muted "YOLO off" when not; U9; the row pane's header has the same chip and toggle), and avatars of agents working on it.
-- **Cards** show: task title, kind, assignee avatar, a spinner while a session runs, context size as a thin bar, and the block reason when blocked, and "Claude answered" when answered.
+- **Columns** (U13): Waiting, Available, In progress, Closed. **Waiting** holds tasks that wait on another task or row, sit in a row on hold, or are snoozed. **Available** holds waiting tasks nothing holds back, so an agent (or I, for my own tasks) can start them now. The engine sets `TaskView::available` with `rules::is_available`, the same rule the orchestrator starts work by, so the two never disagree. There is no Blocked column: a blocked task sits in In progress as a red card, and blocked cards sort first there. An **Answered** Claude mention (U2) sits there too as a green card (the theme's success colour), sorted right after the red ones. A Claude mention still in progress shows "Claude app" where the assignee goes, because the Claude GitHub app does the work.
+- **Row header** shows: kind icon, title, phase stepper, PR chip (draft / open / approved / merged, check status), work item chip, hold toggle, YOLO toggle on feature and bug rows (a filled magenta "YOLO" chip when on, a muted "YOLO off" when not; U9; the row pane's header has the same chip and toggle), and avatars of everyone on its open tasks (U15): each assignee, and the agent running a task nobody assigned. Up to four overlap; more fold into a "+N" badge; hover lists every name. The kind chip and the header's left edge take the row kind's colour (U18): Feature blue, Bug amber, PR review magenta, Work item cyan, Personal the plain text colour. They come from the theme's base colours, so light and dark both work; red and green stay for blocked and answered.
+- **Cards** show: task title, kind, assignee avatar (the assignee, else the agent of its live session, so a card with a spinner never says "Unassigned"; U15), a spinner while a session runs, context size as a thin bar, and the block reason when blocked, and "Claude answered" when answered.
 - **Closed column** collapses to a count per row. Click to expand.
 - **Backlog**: rows with nothing started carry a "proposed" stepper and sit in rank order with the rest. A row on hold is dimmed.
 
@@ -35,12 +35,18 @@ The board is the main page. It shows every open row as a lane and every task as 
 - **New task** (`t`) on the selected row: title, assignee (any agent or me).
 - **Split** on a feature row: queues a Split task for the architect, which creates child rows.
 - **Open** (`Enter`) a card or row: the detail pane slides in on the right.
-- **Close task** (`c`) (also how you clear an Answered card once you have read it), **reassign** (`a`), **hold row** (`h`), **reopen**.
+- **Close task** (`c`) (also how you clear an Answered card once you have read it), **reassign** (`a`, cycles the roster through `task.assign`), **hold row** (`h`), **reopen**.
 - Arrow keys or `h j k l` move the selection between cards and rows.
+
+- **Click again to close** (U16): a click on the row header or card the detail pane already shows closes the pane. A click on another one switches to it. `Enter` still only opens.
+- **Drag a card to any column** (U17): the column lights up, and the drop sends `task.move`. Waiting or Available puts it back in the queue (which of the two it shows in follows from its dependencies), In progress means I work on it now (it becomes mine), Closed closes it as done. Human review, Signoff, Merge and Claude mention tasks keep their own buttons and refuse a drag. If an agent is working on the card (its spinner shows), a dialog asks "Move it to X and stop the agent?" first; Cancel leaves it as it was. A drop on a card in the same column still swaps their order.
+- **Busy line** (U19): while the board refetches or the engine polls a provider, the footer shows a spinner and what it is doing ("Syncing 3 PRs from GitHub…", "Refreshing board…"). It appears only after 200 ms, so quick refreshes do not flicker. The engine sends `Event::Activity` with every piece of work in flight.
 
 **Detail pane**
 
 - **Row detail** tabs: Overview (markdown body, links), Tasks, Artifacts, Decisions, PR, Work item, Timeline.
+- **Assignee** (U14): the task Overview's "Assignee" button opens a menu: Let pabrica pick, each enabled agent, and Me (no agent picks it up). Human review, Signoff and Merge offer only Me. It sends `task.assign`.
+- **Waits on** (U20): the chip counts the open tasks this one depends on. Hover lists each with its status; click opens a menu to open one.
 - **Task detail** tabs: Overview, Session (transcript, reply box, Allow / Deny, "Take over in terminal"), Terminal.
 - **PR tab** is native: title, body as markdown, checks, review state, comment threads, and "Open in browser" (`o`). The work item tab is the same idea for ADO.
 - **Human review task**: "Approve and mark ready" closes it and marks the PR ready for review. "Send back" reopens Develop with your note.
@@ -49,31 +55,35 @@ The board is the main page. It shows every open row as a lane and every task as 
 - **Claude mention task**: the Mention section shows my `@claude` comment. Once answered, a green "Claude's answer" box shows the reply's author, excerpt and link, and "Open in browser" (`o`) opens the reply instead of the mention.
 - **Sidebar**: the Board entry shows the red blocked count and, next to it, a green Answered count.
 
-**Side panels: pinned or floating, and resizable (U4)**
+**Side panels (U4, U11)**
 
-- **Pinned** (the default for both): the sidebar and the detail pane dock beside the board. The board narrows to the space left and scrolls sideways when its columns do not fit, so no column sits under a panel.
-- **Floating**: the panel overlays the board. The sidebar shows from a thin strip on the left edge (hover or click), `Ctrl+B` or `Ctrl+0`. The detail pane opens over the board's right side. Each hides on `Esc`, a click outside it, or focus going back to the board.
-- **Switch mode** with the button in the panel's header, `Ctrl+Shift+B` (sidebar) or `Ctrl+Shift+D` (detail pane). Both are in the `?` list and the palette.
+- **Sidebar**: always docked. The header button or `Ctrl+B` collapses it to a 52 px icon rail, or expands it again. Collapsed, each icon shows its label on hover and a badge colours its icon. `Ctrl+0` expands it and focuses the list.
+- **Detail pane**: pinned (the default) docks beside the board, which narrows and scrolls sideways when its columns do not fit. Floating opens it over the board's right side; it hides on `Esc`, a click outside it, or focus going back to the board. Switch with its header pin button or `Ctrl+Shift+D`.
 - **Resize** by dragging the panel's inner edge (the cursor changes on hover). The sidebar takes 180 to 480 px, the detail pane 320 px to 60% of the window. Double-click the edge to reset.
-- **Saved** in config `ui.sidebar` and `ui.detail` (`pinned`, `width`), 500 ms after the last change.
-- `Ctrl+B` still collapses a pinned sidebar to icons.
+- **Saved** in config `ui.sidebar` (`collapsed`, `width`) and `ui.detail` (`pinned`, `width`), 500 ms after the last change.
 - **The pin button** (U7) is a Lucide pin icon, 28 px with a 21 px glyph: `pin` while floating (tooltip "Pin"), `pin-off` while pinned ("Unpin").
+- **Recent** (U12): `Alt+1` to `Alt+9` open the first nine items, and each row shows its key.
 
 **One right-side panel at a time (U8)**
 
 - The detail pane, Ask Claude and notifications share the right side. Opening one closes the others; closing it does not bring the last one back.
 - `Ctrl+J`, `Ctrl+Shift+N` and `Enter` switch the right side to that panel.
 - Chat and notifications use the detail pane's width, pin mode and resize edge.
+- Only one detail pane shows: one opened from search or history replaces the board's own, and the board's replaces it.
 
 **Text size (U7)**
 
 - Default 16 px. `Ctrl+=`, `Ctrl+-` and `Ctrl+Shift+0` (reset) change it, 12 to 24 px, saved as `appearance.font_size`.
 - Column minimums are in rems and the sidebar's width grows with the text, so cards and labels still fit; the board scrolls sideways sooner at large sizes.
 
-**Links (U7)**
+**Links and web tabs (U7, U10)**
 
-- GitHub, GitLab and Azure DevOps links open in pabrica's web view window; other links open in the browser. The detail header's button reads **Open** for those.
+- GitHub, GitLab and Azure DevOps links open in a **web tab** in the main window, in place of the page; other links open in the browser. The detail header's button reads **Open** for those.
+- The tab strip shows the app first as a factory icon (tooltip "pabrica"; it cannot be closed), then one tab per page with its title and a close button. The sidebar and any navigation show the app; web tabs stay loaded in the background.
+- A web tab's toolbar has back, forward, reload, the URL and **Open in browser**. A link that asks for a new window opens a new tab; a link already open switches to its tab.
+- The page hides while a dialog or an overlaid right panel shows, because the native view would cover it.
 - Right-click a link (detail header button, task Source and answer links, work item links, timeline lines) for **Open here**, **Open in browser** and **Copy link**.
+- **Open** on a notification (toast or feed) shows the item in a **temporary tab** at the right end of the strip, titled in italics. Switching to any other tab, the app or a page closes it, and a second notification replaces it.
 
 Opening any detail records a history entry.
 
@@ -86,6 +96,7 @@ pub enum Command {
     RowCreate(NewRow), RowUpdate { id: RowId, patch: RowPatch },
     RowMove { id: RowId, before: Option<RowId> }, RowClose { id: RowId },
     TaskCreate(NewTask), TaskUpdate { id: TaskId, patch: TaskPatch },
+    TaskAssign { id: TaskId, agent: Option<AgentId> }, TaskMove { id: TaskId, to: TaskStatus },
     TaskClose { id: TaskId, resolution: Resolution, note: Option<String> },
     TaskReopen { id: TaskId, note: Option<String> },
     RowDetailGet { id: RowId }, TaskDetailGet { id: TaskId },
@@ -105,7 +116,10 @@ pub struct RowView {
     pub pr: Option<PrSnapshot>, pub work_item: Option<WorkItemSnapshot>,
     pub agents: Vec<AgentId>,
 }
-pub struct TaskView { pub task: Task, pub assignee_name: Option<String>, pub session: Option<SessionSummary> }
+pub struct TaskView {
+    pub task: Task, pub assignee_name: Option<String>, pub session: Option<SessionSummary>,
+    pub available: bool, // Waiting and nothing holds it back: the Available column
+}
 ```
 
 ```rust
@@ -119,7 +133,7 @@ The view subscribes to `Topics::BOARD`. On `Event::Changed` it refetches `BoardG
 
 ## Acceptance criteria
 
-1. With `FakeEngine`, the board renders five rows and three columns (Waiting, In progress, Closed), and blocked cards are red and first in In progress.
+1. With `FakeEngine`, the board renders five rows and four columns (Waiting, Available, In progress, Closed), and blocked cards are red and first in In progress.
 2. Each filter narrows the rows as in the table, and filters combine with AND.
 3. Reordering a row persists and changes what the orchestrator picks next.
 4. Every action above has a keyboard shortcut and works without a mouse.
@@ -157,7 +171,7 @@ S11, 2026-12-16. Built in `pabrica-ui/src/board/**` and `pabrica-ui/src/detail/*
 
 - **Work item area and links (2026-12-17):** the work item pane shows the area path and a Links list. A PR or work item link opens in the same pane; any other link opens in the browser (`remote::link_target`).
 
-- **Pinned, floating and resizable side panels (U4, 2026-12-17):** `pabrica-ui/src/panel.rs` holds the layout (`Panels`, a gpui global) with `Side::range` / `Side::clamp`, the drag handle (`panel::handle`, `panel::on_resize`) and the header button (`panel::pin_button`). The shell draws a floating sidebar over the page from an edge strip; the board and the shell draw a floating detail pane over the page. Actions `pabrica::TogglePinSidebar` (`Ctrl+Shift+B`) and `pabrica::TogglePinDetail` (`Ctrl+Shift+D`). Saved in config `ui.sidebar` / `ui.detail` (`PanelUiConfig`) through `config.patch`. Tests: `widths_clamp_to_each_panels_range`, `pinning_toggles_one_panel`, `layout_round_trips_through_config`, `side_panel_layout_reads_from_ui`. Screenshots checked: both pinned, detail floating, both resized, sidebar floating, and a width restored on restart with the real engine.
+- **Pinned, floating and resizable side panels (U4, 2026-12-17):** `pabrica-ui/src/panel.rs` holds the layout (`Panels`, a gpui global) with `Side::range` / `Side::clamp`, the drag handle (`panel::handle`, `panel::on_resize`) and the header button (`panel::pin_button`). The shell draws a floating sidebar over the page from an edge strip; the board and the shell draw a floating detail pane over the page. Actions `pabrica::TogglePinSidebar` (`Ctrl+Shift+B`) and `pabrica::TogglePinDetail` (`Ctrl+Shift+D`). Saved in config `ui.sidebar` / `ui.detail` (`PanelUiConfig`) through `config.patch`. Tests: `widths_clamp_to_each_panels_range`, `pinning_toggles_one_panel`, `layout_round_trips_through_config`, `side_panel_layout_reads_from_ui`. Screenshots checked: both pinned, detail floating, both resized, sidebar floating, and a width restored on restart with the real engine. The sidebar's pin and floating mode were replaced by collapse in U11.
 
 - **Columns fit the board (U4 follow-up, 2026-12-17):** Work and the three status columns share the board's width by flex weight (Work 1.2, each status column 1) with a minimum of 180 px for Work and 140 px for each status column (`nav::COL_WEIGHTS`, `nav::COL_MINS`, `nav::column_widths`). Card titles wrap and names and chips end in an ellipsis inside their column. Only below 600 px does the board scroll sideways, with an always-visible horizontal scrollbar, and `h`/`l` scroll the selected column into view (`nav::scroll_to_show`, `BoardView::reveal_column`). Esc on the board with no detail pane open now reaches the workspace, so it hides a floating sidebar without moving focus off the board. Tests: `columns_share_the_width_by_weight_when_they_fit`, `columns_stop_at_their_minimum_and_the_board_scrolls`, `scrolling_shows_a_column_with_the_least_movement`, `the_grid_column_follows_the_selection`. Screenshots at 1400 x 860: both pinned (all four columns visible), detail at its widest (scrollbar), `l` into Closed (scrolled), detail floating.
 
@@ -171,3 +185,5 @@ S11, 2026-12-16. Built in `pabrica-ui/src/board/**` and `pabrica-ui/src/detail/*
 
 - **U7 and U8 (2026-12-17):** pin icons from `gpui_kit_assets::icon_assets!` in `pabrica-ui/src/assets.rs` (ISC licence in `crates/pabrica-ui/LICENSE-LUCIDE`). Text size in `pabrica-ui/src/zoom.rs`; `panel::text_scale` grows the sidebar and `COL_MINS` are applied as rems. Right side: `shell::RightPanel` and `Workspace::close_right_except`; the board emits `board::DetailOpened`. Web view in `pabrica-ui/src/webview.rs` (`LinkPolicy`, `open`, `link_menu`, `link`) and `webview/window.rs`. Markdown body links open through the same rule on click but have no right-click menu: the kit's markdown view has no hook for one. Tests: `pin_button_offers_the_opposite_of_the_current_mode`, `steps_stay_in_range_and_reset_to_the_default`, `opening_a_right_panel_closes_the_other_two`, `code_links_are_known_hosts_and_configured_accounts`, `other_links_get_browser_and_copy_only`. Screenshots: 16 and 24 px board, 24 px with detail, chat replacing detail and back, a GitHub page in the web view.
 - **YOLO rows (U9, 2026-12-17):** `board/view.rs` draws the YOLO chip (`yolo_chip`) and the form button; `BoardView::toggle_yolo` sends `row.update {yolo}`. The detail pane's row header draws the same chip (`detail/views.rs::header`) and `DetailPane::toggle_yolo` sends the same patch (`yolo_toggle`, test `the_row_pane_yolo_chip_flips_feature_and_bug_rows_only`). `detail/signoff.rs` holds the Signoff view: it loads `decision.list` and the row's task titles, sorts by `Decision::signoff_key` (test `the_signoff_lists_my_decisions_high_first_then_oldest_first`), and sends `decision.review`. Approve all reuses the Human review approve (close, then `pr.mark_ready`). Demo: simulated agents on a YOLO row record decisions and get a question auto-answered; the Demo controls scenario "YOLO feature to signoff" runs a new YOLO row to its Signoff (tests `simulated_agents_on_a_yolo_row_decide_for_me_until_the_signoff`, `the_yolo_scenario_makes_a_yolo_feature_with_simulated_agents_running`).
+- **Web tabs, temporary tabs, sidebar rail, Recent keys (U10 to U12, 2026-12-17):** `pabrica-ui/src/webview/pane.rs` holds `WebPane` (toolbar plus the native view, `set_shown`, `NewTab`). `shell.rs` keeps `Workspace::tabs` and `active_tab`, draws `tab_strip`, hides the native view while `covered`, and opens notifications in a temporary tab with `Workspace::open_preview` (a `DetailPane` with `fill`). `webview::set_host` lets any view reach the shell's `open_web`. The sidebar's `collapse_button` and `panel::set_sidebar_collapsed`; `keymap::open_recent` and `recent_index`. The palette's rows keep clear of the list's scrollbar. Tests: `closing_a_web_tab_picks_the_next_like_a_browser`, `layout_round_trips_through_config`.
+- **Available column, manual assignment and board follow-ups (U13 to U20, 2026-12-17):** `rules::is_available` decides Available for the board (`BoardSource::task_view`) and the scheduler (`scheduler::is_ready` adds "not mine"); snoozes moved into `SchedInput::snoozed`. `BoardCounts::available` counts it. `nav::Column` has four status columns; `COL_MINS` are now 180 for Work and 110 for each status column (740 px before, 620 px now), so all five still fit with both panels pinned. `task.assign` and `task.move` are engine commands; agents may not call either. `TaskView::worker` feeds the card name and `RowView::agents`. `TaskDetail` carries `deps` and `roster`. `theme::kind_slot` / `kind_color` map row kinds. The poller's `spawn_reporting` says when a round starts, and the engine publishes `Event::Activity`. Tests: `available_means_waiting_with_nothing_holding_it_back`, `available_holds_what_the_engine_says_an_agent_can_start_now`, `blocked_then_answered_tasks_sit_first_in_in_progress`, `a_drop_moves_to_the_column_status`, `clicking_what_the_pane_shows_closes_it`, `the_busy_line_waits_200_ms_then_names_the_work`, `avatars_past_four_fold_into_a_count`, `the_assignee_menu_offers_pabrica_then_each_agent_and_approvals_only_to_me`, `waits_on_lists_each_open_task_with_its_status`, `every_row_kind_has_its_own_readable_colour_apart_from_red_and_green`, `task_assign_is_kept_by_the_orchestrator_and_checked`, `task_move_drags_a_task_to_a_column_as_me`, `a_poll_round_is_labelled_by_what_it_syncs`.

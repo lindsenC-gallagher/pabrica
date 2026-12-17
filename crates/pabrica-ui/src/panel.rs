@@ -1,6 +1,6 @@
-//! Side panels (U4): the sidebar and the detail pane are each pinned beside the page or float
-//! over it, and you drag their inner edge to resize them. The layout is saved in config
-//! `ui.sidebar` / `ui.detail`.
+//! Side panels (U4, U11): the detail pane is pinned beside the page or floats over it; the
+//! sidebar is always docked and expands or collapses to an icon rail. Drag either's inner
+//! edge to resize it. The layout is saved in config `ui.sidebar` / `ui.detail`.
 
 use std::time::Duration;
 
@@ -49,13 +49,16 @@ impl Side {
 }
 
 pub const DETAIL_MIN: f32 = 320.0;
-/// Width of the edge strip that shows a floating sidebar on hover.
+/// Width of the grab strip on a panel's inner edge.
 pub const EDGE_W: f32 = 6.0;
 
 /// One panel's layout.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Panel {
+    /// The detail pane only: the sidebar is always docked.
     pub pinned: bool,
+    /// The sidebar only: shown as an icon rail.
+    pub collapsed: bool,
     pub width: f32,
 }
 
@@ -69,6 +72,7 @@ impl Default for Panels {
     fn default() -> Self {
         let p = |side: Side| Panel {
             pinned: true,
+            collapsed: false,
             width: side.default_width(),
         };
         Self {
@@ -122,6 +126,9 @@ impl Panels {
             if let Some(b) = v.get("pinned").and_then(Value::as_bool) {
                 p.pinned = b;
             }
+            if let Some(b) = v.get("collapsed").and_then(Value::as_bool) {
+                p.collapsed = b;
+            }
             if let Some(w) = v.get("width").and_then(Value::as_f64) {
                 let (min, _) = side.range(f32::MAX);
                 p.width = (w as f32).max(min);
@@ -132,8 +139,11 @@ impl Panels {
 
     /// The `config.patch` that saves both panels.
     pub fn patch(&self) -> Value {
-        let p = |p: Panel| json!({ "pinned": p.pinned, "width": p.width.round() });
-        json!({ "ui": { "sidebar": p(self.sidebar), "detail": p(self.detail) } })
+        let (s, d) = (self.sidebar, self.detail);
+        json!({ "ui": {
+            "sidebar": { "collapsed": s.collapsed, "width": s.width.round() },
+            "detail": { "pinned": d.pinned, "width": d.width.round() },
+        } })
     }
 }
 
@@ -203,13 +213,20 @@ pub fn toggle_pin(side: Side, window: &mut Window, cx: &mut App) {
     window.refresh();
 }
 
+/// Collapses the sidebar to an icon rail, or expands it, and redraws.
+pub fn set_sidebar_collapsed(collapsed: bool, window: &mut Window, cx: &mut App) {
+    update(cx, |p| p.sidebar.collapsed = collapsed);
+    window.refresh();
+}
+
 /// The header button that pins or floats `side`.
 pub fn pin_button(side: Side, cx: &App) -> gpui_component::button::Button {
     use gpui_component::Sizable;
     use gpui_component::button::{Button, ButtonVariants};
     let pinned = panels(cx).get(side).pinned;
     let action: &dyn gpui::Action = match side {
-        Side::Sidebar => &crate::keymap::TogglePinSidebar,
+        // The sidebar has no pin: it is always docked (U11).
+        Side::Sidebar => &crate::keymap::ToggleSidebar,
         Side::Detail => &crate::keymap::TogglePinDetail,
     };
     let keys = crate::keymap::ActiveKeys::get(cx)
@@ -320,11 +337,11 @@ mod tests {
     #[test]
     fn layout_is_not_saved_before_the_config_has_loaded() {
         let mut s = Store::default();
-        s.panels.toggle_pin(Side::Sidebar);
+        s.panels.toggle_pin(Side::Detail);
         assert!(s.save_patch().is_none());
         s.engine = Some(EngineHandle::channel().0);
         let (_, patch) = s.save_patch().unwrap();
-        assert_eq!(patch["ui"]["sidebar"]["pinned"], false);
+        assert_eq!(patch["ui"]["detail"]["pinned"], false);
     }
 
     #[test]
@@ -348,16 +365,16 @@ mod tests {
     #[test]
     fn layout_round_trips_through_config() {
         let mut p = Panels::default();
-        p.toggle_pin(Side::Sidebar);
+        p.sidebar.collapsed = true;
         p.resize(Side::Sidebar, 300.4, 1600.0);
         p.resize(Side::Detail, 700.0, 1600.0);
         let config = p.patch();
         assert_eq!(
             config["ui"]["sidebar"],
-            json!({ "pinned": false, "width": 300.0 })
+            json!({ "collapsed": true, "width": 300.0 })
         );
         let back = Panels::from_config(&config);
-        assert!(!back.sidebar.pinned);
+        assert!(back.sidebar.collapsed);
         assert_eq!(back.sidebar.width, 300.0);
         assert_eq!(back.detail.width, 700.0);
         assert_eq!(Panels::from_config(&json!({})), Panels::default());

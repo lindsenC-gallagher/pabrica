@@ -884,6 +884,9 @@ impl Default for AppearanceConfig {
 pub struct PanelUiConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
+    /// The sidebar only: shown as an icon rail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collapsed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<f32>,
 }

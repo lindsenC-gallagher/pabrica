@@ -3640,3 +3640,176 @@ mod demo_tests;
 
 #[path = "yolo_tests.rs"]
 mod yolo_tests;
+
+#[path = "comment_tests.rs"]
+mod comment_tests;
+
+#[tokio::test]
+async fn task_assign_is_kept_by_the_orchestrator_and_checked() {
+    let h = H::new();
+    h.feature("Assign by hand").await;
+    h.sessions(1).await;
+    let tasks = h.tasks().await;
+    let of = |k: TaskKind| tasks.iter().find(|t| t.kind == k).unwrap().id.clone();
+    let (research, plan, develop) = (
+        of(TaskKind::Research),
+        of(TaskKind::Plan),
+        of(TaskKind::Develop),
+    );
+    let assign = |id: &TaskId, agent: Option<&str>| Command::TaskAssign {
+        id: id.clone(),
+        agent: agent.map(AgentId::from),
+    };
+    // Nobody picked Research by hand, yet its card and the row avatars name the agent running it.
+    let b = h.board().await;
+    let running = b.rows[0]
+        .tasks
+        .iter()
+        .find(|t| t.task.id == research)
+        .unwrap();
+    assert_eq!(running.task.assignee, None);
+    assert_eq!(running.assignee_name.as_deref(), Some("Architect"));
+    assert_eq!(
+        b.rows[0].agents,
+        [AgentId::from("architect"), AgentId::me()]
+    );
+    // Plan goes to the Developer, not the Architect its role would pick.
+    h.call(assign(&plan, Some("developer"))).await;
+    // Develop is mine: no agent may pick it up.
+    h.call(assign(&develop, Some("me"))).await;
+
+    let err = |c: Command| async { h.engine.call(c).await.unwrap_err().code };
+    assert_eq!(
+        err(assign(&plan, Some("nobody"))).await,
+        ErrorCode::NotFound
+    );
+    let human = of(TaskKind::HumanReview);
+    assert_eq!(
+        err(assign(&human, Some("developer"))).await,
+        ErrorCode::Rule
+    );
+    assert_eq!(
+        err(assign(&research, Some("reviewer"))).await,
+        ErrorCode::Conflict,
+        "running"
+    );
+    let agent = h
+        .engine
+        .for_socket()
+        .with_token(Some(h.driver.env_of(0, "PABRICA_SESSION_TOKEN")));
+    let e = agent.call(assign(&research, None)).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden, "agents never assign");
+
+    h.finish(0).await;
+    h.sessions(2).await;
+    assert_eq!(h.driver.task_of(1), plan);
+    let sessions = match h
+        .call(Command::SessionList {
+            task: Some(plan.clone()),
+        })
+        .await
+    {
+        Reply::Sessions(s) => s,
+        r => panic!("{r:?}"),
+    };
+    assert_eq!(sessions[0].agent_id, AgentId::from("developer"));
+    h.finish(1).await;
+    h.status_is(&plan, TaskStatus::Closed).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        h.driver.count(),
+        2,
+        "my Develop task is not started by an agent"
+    );
+    let b = h.board().await;
+    let dev = b.rows[0]
+        .tasks
+        .iter()
+        .find(|t| t.task.id == develop)
+        .unwrap();
+    assert!(dev.available, "ready for me: Available, not Waiting");
+    assert_eq!(dev.assignee_name.as_deref(), Some("Me"));
+}
+
+#[tokio::test]
+async fn task_move_drags_a_task_to_a_column_as_me() {
+    let h = H::new();
+    let row = h.feature("Drag me").await;
+    h.sessions(1).await;
+    let tasks = h.tasks().await;
+    let of = |k: TaskKind| tasks.iter().find(|t| t.kind == k).unwrap().id.clone();
+    let (research, develop) = (of(TaskKind::Research), of(TaskKind::Develop));
+    let to = |id: &TaskId, to: TaskStatus| Command::TaskMove { id: id.clone(), to };
+
+    // Out of In progress: the agent is stopped and the task goes back to the queue.
+    h.call(to(&research, TaskStatus::Waiting)).await;
+    assert!(h.driver.controls(0).contains(&AgentControl::Stop));
+    h.sessions(2).await;
+    assert_eq!(
+        h.driver.task_of(1),
+        research,
+        "available again, so it runs again"
+    );
+
+    // Into In progress: I work on it now, whatever it waited on.
+    h.call(to(&develop, TaskStatus::InProgress)).await;
+    let d = h.task(&develop).await;
+    assert_eq!(
+        (d.status, d.assignee),
+        (TaskStatus::InProgress, Some(AgentId::me()))
+    );
+    h.call(to(&develop, TaskStatus::Closed)).await;
+    assert_eq!(h.task(&develop).await.status, TaskStatus::Closed);
+
+    let err = |c: Command| async { h.engine.call(c).await.unwrap_err().code };
+    let human = of(TaskKind::HumanReview);
+    assert_eq!(
+        err(to(&human, TaskStatus::Closed)).await,
+        ErrorCode::Rule,
+        "approve has its own button"
+    );
+    assert_eq!(
+        err(to(&develop, TaskStatus::Blocked)).await,
+        ErrorCode::Rule
+    );
+
+    let Reply::Row(detail) = h.call(Command::RowGet { id: row }).await else {
+        panic!()
+    };
+    let mine: Vec<_> = detail
+        .history
+        .iter()
+        .filter(|c| c.task_id == develop || (c.task_id == research && c.to == TaskStatus::Waiting))
+        .map(|c| (c.to, c.by.as_str()))
+        .collect();
+    assert_eq!(
+        mine,
+        [
+            (TaskStatus::Waiting, "me"),
+            (TaskStatus::InProgress, "me"),
+            (TaskStatus::Closed, "me")
+        ]
+    );
+}
+
+#[test]
+fn a_poll_round_is_labelled_by_what_it_syncs() {
+    use crate::engine::poll_label;
+    let github = ProviderId::from("github:github.com");
+    let mut round = Tracked::default();
+    assert_eq!(poll_label(&github, &round), "Checking GitHub");
+    round.hot_prs = vec![pr_ref()];
+    round.cold_prs = vec![pr_ref(), pr_ref()];
+    assert_eq!(poll_label(&github, &round), "Syncing 3 PRs from GitHub");
+    round.hot_prs.clear();
+    round.cold_prs.truncate(1);
+    round.issues = vec!["https://example.com/i/1".into()];
+    assert_eq!(
+        poll_label(&github, &round),
+        "Syncing 1 PR, 1 issue from GitHub"
+    );
+    assert_eq!(
+        poll_label(&ProviderId::from("ado:work"), &Tracked::default()),
+        "Checking Azure DevOps"
+    );
+}

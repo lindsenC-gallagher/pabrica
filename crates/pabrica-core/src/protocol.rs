@@ -94,6 +94,18 @@ pub enum Command {
     /// "Not yet" on a Merge task: hide it from the queue and notifications until `until`.
     #[serde(rename = "task.snooze")]
     TaskSnooze { id: TaskId, until: Timestamp },
+    /// The human picks who does a task: an agent id, `me` (no agent picks it up), or `null`
+    /// to let the orchestrator choose. Agents may not call it.
+    #[serde(rename = "task.assign")]
+    TaskAssign {
+        id: TaskId,
+        #[serde(default)]
+        agent: Option<AgentId>,
+    },
+    /// The human drags a task to a column: `waiting` (back to the queue, stopping its agent),
+    /// `in_progress` (I work on it now) or `closed` (done).
+    #[serde(rename = "task.move")]
+    TaskMove { id: TaskId, to: TaskStatus },
 
     // ---- agent / session ----
     #[serde(rename = "agent.list")]
@@ -491,6 +503,16 @@ impl Command {
         m("task.reply", "Answer a blocked task", true),
         m("task.start", "Start a task assigned to you", true),
         m("task.snooze", "Snooze a task until a time", true),
+        m(
+            "task.assign",
+            "Assign a task to an agent or me, or null to let the orchestrator pick",
+            true,
+        ),
+        m(
+            "task.move",
+            "Move a task to waiting, in_progress (mine, now) or closed, stopping its agent",
+            true,
+        ),
         m("agent.list", "The agent roster", false),
         m(
             "session.list",
@@ -713,6 +735,8 @@ impl Command {
             TaskBlock { .. } => "task.block",
             TaskReply { .. } => "task.reply",
             TaskSnooze { .. } => "task.snooze",
+            TaskAssign { .. } => "task.assign",
+            TaskMove { .. } => "task.move",
             TaskStart { .. } => "task.start",
             AgentList => "agent.list",
             SessionList { .. } => "session.list",
@@ -1036,6 +1060,18 @@ pub enum Event {
     OrchestratorChanged {
         state: OrchestratorState,
     },
+    /// Background work in flight now, all of it; empty when idle. For the board's busy line.
+    Activity {
+        activities: Vec<Activity>,
+    },
+}
+
+/// One piece of background work, such as a provider poll.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activity {
+    pub key: String,
+    /// What it is doing, for people: "Syncing 3 PRs from GitHub".
+    pub label: String,
 }
 
 impl Event {
@@ -1052,6 +1088,7 @@ impl Event {
             }
             Event::Navigate { .. } | Event::Focus | Event::ConfirmRequest { .. } => Topic::App,
             Event::OrchestratorChanged { .. } => Topic::Orchestrator,
+            Event::Activity { .. } => Topic::Board,
         }
     }
 

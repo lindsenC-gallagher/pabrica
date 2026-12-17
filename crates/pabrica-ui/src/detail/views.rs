@@ -9,7 +9,9 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
-use pabrica_core::{BlockReason, SessionState, TaskKind, TaskStatus};
+use pabrica_core::{
+    Agent, AgentId, AgentRole, BlockReason, SessionState, Task, TaskKind, TaskStatus, role_for,
+};
 
 use super::session::{LineKind, lines};
 use super::{
@@ -27,6 +29,35 @@ pub(super) fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
         .text_xs()
         .text_color(color)
         .child(text.into())
+}
+
+/// The Assignee menu: who a task can go to. Approvals and merges are only ever mine.
+pub(super) fn assign_choices(roster: &[Agent], kind: TaskKind) -> Vec<(String, Option<AgentId>)> {
+    if kind.runs_remotely() {
+        return Vec::new();
+    }
+    if role_for(kind) == AgentRole::Human {
+        return vec![("Me".into(), Some(AgentId::me()))];
+    }
+    let agents = roster.iter().filter(|a| a.enabled).map(|a| {
+        let label = if a.id.is_me() {
+            "Me (no agent picks it up)".to_owned()
+        } else {
+            a.name.clone()
+        };
+        (label, Some(a.id.clone()))
+    });
+    std::iter::once(("Let pabrica pick".to_owned(), None))
+        .chain(agents)
+        .collect()
+}
+
+/// The open tasks a task waits on, as "Title (Status)", for the "Waits on" chip.
+pub(super) fn waits_on(deps: &[Task]) -> Vec<(pabrica_core::TaskId, String)> {
+    deps.iter()
+        .filter(|t| t.is_open())
+        .map(|t| (t.id.clone(), format!("{} ({})", t.title, t.status.label())))
+        .collect()
 }
 
 pub(super) fn section(title: &'static str, cx: &Context<DetailPane>) -> Div {
@@ -67,31 +98,38 @@ pub(super) fn markdown_with(
     }
 }
 
+impl DetailPane {
+    /// The kind and title the header shows; the title is `None` until a task or row loads.
+    pub fn heading(&self) -> (&'static str, Option<String>) {
+        match &self.target {
+            DetailTarget::Task(_) => (
+                "Task",
+                self.task.as_ref().map(|t| t.view.task.title.clone()),
+            ),
+            DetailTarget::Row(_) => ("Row", self.row.as_ref().map(|r| r.view.row.title.clone())),
+            DetailTarget::Pr(pr) => (
+                "Pull request",
+                Some(
+                    self.pr_snap
+                        .as_ref()
+                        .map_or_else(|| format!("#{}", pr.number), |p| p.title.clone()),
+                ),
+            ),
+            DetailTarget::WorkItem(wi) => (
+                "Work item",
+                Some(
+                    self.wi_snap
+                        .as_ref()
+                        .map_or_else(|| format!("AB#{}", wi.id), |w| w.title.clone()),
+                ),
+            ),
+        }
+    }
+}
+
 pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoElement {
     let theme = cx.theme();
-    let (kind, title) = match &pane.target {
-        DetailTarget::Task(_) => (
-            "Task",
-            pane.task.as_ref().map(|t| t.view.task.title.clone()),
-        ),
-        DetailTarget::Row(_) => ("Row", pane.row.as_ref().map(|r| r.view.row.title.clone())),
-        DetailTarget::Pr(pr) => (
-            "Pull request",
-            Some(
-                pane.pr_snap
-                    .as_ref()
-                    .map_or_else(|| format!("#{}", pr.number), |p| p.title.clone()),
-            ),
-        ),
-        DetailTarget::WorkItem(wi) => (
-            "Work item",
-            Some(
-                pane.wi_snap
-                    .as_ref()
-                    .map_or_else(|| format!("AB#{}", wi.id), |w| w.title.clone()),
-            ),
-        ),
-    };
+    let (kind, title) = pane.heading();
     // The row pane's YOLO chip toggles like the board's (U9).
     let yolo = match (&pane.target, &pane.row) {
         (DetailTarget::Row(_), Some(r)) if r.view.row.kind.takes_yolo() => {
@@ -263,6 +301,42 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
         .into_any_element()
 }
 
+/// "Assignee: X" with a menu to pick someone else (`task.assign`).
+fn assignee_menu(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement {
+    let Some(t) = &pane.task else {
+        return div().into_any_element();
+    };
+    let label = format!(
+        "Assignee: {}",
+        t.view.assignee_name.as_deref().unwrap_or("nobody yet")
+    );
+    let choices = assign_choices(&t.roster, t.view.task.kind);
+    if choices.is_empty() || !t.view.task.is_open() {
+        return chip(label, cx.theme().muted_foreground).into_any_element();
+    }
+    let current = t.view.task.assignee.clone();
+    let entity = cx.entity().downgrade();
+    Button::new("assignee")
+        .label(label)
+        .xsmall()
+        .ghost()
+        .tooltip("Assign to someone (a)")
+        .dropdown_menu(move |mut menu, _, _| {
+            for (name, who) in &choices {
+                let (pane, who) = (entity.clone(), who.clone());
+                let item = PopupMenuItem::new(name.clone())
+                    .checked(who == current)
+                    .on_click(move |_, _, cx| {
+                        let who = who.clone();
+                        let _ = pane.update(cx, |p, cx| p.assign(who, cx));
+                    });
+                menu = menu.item(item);
+            }
+            menu
+        })
+        .into_any_element()
+}
+
 fn task_overview(
     pane: &DetailPane,
     reply: Option<Entity<InputState>>,
@@ -278,22 +352,39 @@ fn task_overview(
         .flex_wrap()
         .child(chip(task.status.label(), status_color(task.status, cx)))
         .child(chip(task.kind.label(), theme.muted_foreground))
-        .child(chip(
-            format!(
-                "Assignee: {}",
-                t.view.assignee_name.as_deref().unwrap_or("nobody yet")
-            ),
-            theme.muted_foreground,
-        ))
+        .child(assignee_menu(pane, cx))
         .child(chip(
             format!("Row: {}", t.row.title),
             theme.muted_foreground,
         ));
-    if !task.depends_on.is_empty() {
-        meta = meta.child(chip(
-            format!("Waits on {} task(s)", task.depends_on.len()),
-            theme.warning,
-        ));
+    let open_deps = waits_on(&t.deps);
+    if !open_deps.is_empty() {
+        let tip: SharedString = open_deps
+            .iter()
+            .map(|(_, line)| line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into();
+        let pane_entity = cx.entity().downgrade();
+        meta = meta.child(
+            Button::new("waits-on")
+                .label(format!("Waits on {} task(s)", open_deps.len()))
+                .xsmall()
+                .ghost()
+                .tooltip(tip)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (id, line) in &open_deps {
+                        let (pane, id) = (pane_entity.clone(), id.clone());
+                        menu = menu.item(PopupMenuItem::new(line.clone()).on_click(
+                            move |_, _, cx| {
+                                let target = DetailTarget::Task(id.clone());
+                                let _ = pane.update(cx, |p, cx| p.open(target, cx));
+                            },
+                        ));
+                    }
+                    menu
+                }),
+        );
     }
     let mut body = v_flex().gap_1().child(meta);
 
@@ -921,5 +1012,52 @@ fn open_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> gpui::AnyElem
     match url {
         Some(url) => crate::webview::with_link_menu(div().child(button), url).into_any_element(),
         None => button.into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod assign_tests {
+    use super::*;
+    use pabrica_core::fixtures::{FakeState, sample};
+
+    #[test]
+    fn the_assignee_menu_offers_pabrica_then_each_agent_and_approvals_only_to_me() {
+        let roster = sample::agents();
+        let names: Vec<String> = assign_choices(&roster, TaskKind::Develop)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Let pabrica pick",
+                "Architect",
+                "Developer",
+                "Reviewer",
+                "Me (no agent picks it up)"
+            ]
+        );
+        assert_eq!(
+            assign_choices(&roster, TaskKind::Merge),
+            [("Me".to_owned(), Some(AgentId::me()))]
+        );
+        assert!(assign_choices(&roster, TaskKind::ClaudeMention).is_empty());
+    }
+
+    #[test]
+    fn waits_on_lists_each_open_task_with_its_status() {
+        let tasks = FakeState::sample().tasks;
+        let deps: Vec<Task> = tasks.iter().take(4).cloned().collect();
+        let lines: Vec<String> = waits_on(&deps).into_iter().map(|(_, l)| l).collect();
+        let want: Vec<String> = deps
+            .iter()
+            .filter(|t| t.is_open())
+            .map(|t| format!("{} ({})", t.title, t.status.label()))
+            .collect();
+        assert_eq!(lines, want);
+        assert!(
+            !lines.is_empty() && lines.len() < deps.len(),
+            "closed ones are left out"
+        );
     }
 }

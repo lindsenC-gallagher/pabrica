@@ -1093,3 +1093,32 @@ async fn an_issue_i_cannot_read_never_fails_the_round() {
     let evs = gl.poll(&Tracked::default()).await.unwrap();
     assert!(evs.is_empty(), "{evs:?}");
 }
+
+#[tokio::test]
+async fn resolve_thread_adds_a_note_then_resolves_the_discussion() {
+    let fake = FakeTransport::new();
+    let d = format!("{P42}/discussions/6a9c1750");
+    fake.on(
+        Method::Post,
+        &format!("{d}/notes"),
+        json(201, r#"{"id":1}"#),
+    )
+    .on(
+        Method::Put,
+        &format!("{d}?resolved=true"),
+        json(200, r#"{"id":"6a9c1750"}"#),
+    );
+    provider(&fake)
+        .act(ProviderAction::ResolveThread {
+            pr: web42(),
+            thread_id: "6a9c1750".into(),
+            body: "Fixed.".into(),
+        })
+        .await
+        .unwrap();
+    let reqs = fake.requests();
+    assert_eq!(reqs.len(), 2);
+    let body: serde_json::Value = serde_json::from_slice(reqs[0].body.as_ref().unwrap()).unwrap();
+    assert_eq!(body, serde_json::json!({ "body": "Fixed." }));
+    assert_eq!(reqs[1].url, format!("{d}?resolved=true"));
+}

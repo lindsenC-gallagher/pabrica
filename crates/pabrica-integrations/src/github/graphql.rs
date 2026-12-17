@@ -44,6 +44,13 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 "#;
 
+pub const REPLY_AND_RESOLVE: &str = r#"
+mutation($thread: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { id } }
+  resolveReviewThread(input: { threadId: $thread }) { thread { isResolved } }
+}
+"#;
+
 pub const MARK_READY: &str = r#"
 mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }
 "#;

@@ -56,7 +56,7 @@ pub enum TaskKind {
     Research, Plan, Develop, Review, Test, HumanReview,   // feature pipeline
     Investigate, Fix,                                     // bug pipeline
     Split, PrSummary, CodeReview,
-    AddressComment, FixCi, FixTests, ResolveConflict, UpdateBranch,
+    AddressComment, TriageComment, FixCi, FixTests, ResolveConflict, UpdateBranch,   // TriageComment: a person's review thread, judged read-only then Blocked (U21)
     Mention, Merge, ClaudeMention, CleanupReady, CleanupMerged,
     Manual,
 }

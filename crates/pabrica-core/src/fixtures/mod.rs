@@ -84,6 +84,7 @@ impl FakeState {
             sessions: &self.sessions,
             prs: &self.prs,
             work_items: &self.work_items,
+            snoozed: Default::default(),
         }
     }
 
@@ -293,11 +294,19 @@ impl FakeState {
                     .filter(|a| a.task_id.as_ref() == Some(&id))
                     .cloned()
                     .collect();
+                let deps = self
+                    .tasks
+                    .iter()
+                    .filter(|t| task.depends_on.contains(&t.id))
+                    .cloned()
+                    .collect();
                 let detail = TaskDetail {
                     view: self.source().task_view(task),
                     row,
                     session,
                     artifacts,
+                    deps,
+                    roster: self.agents.clone(),
                 };
                 (Reply::Task(Box::new(detail)), vec![])
             }
@@ -315,6 +324,12 @@ impl FakeState {
             TaskUpdate { id, patch } => {
                 let i = self.task_index(&id)?;
                 patch.apply(&mut self.tasks[i]);
+                settle(&mut self.tasks);
+                (Reply::Ok, board(vec![EntityRef::Task(id)]))
+            }
+            TaskAssign { id, agent } => {
+                let i = self.task_index(&id)?;
+                self.tasks[i].assignee = agent;
                 settle(&mut self.tasks);
                 (Reply::Ok, board(vec![EntityRef::Task(id)]))
             }

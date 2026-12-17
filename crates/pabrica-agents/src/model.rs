@@ -34,7 +34,7 @@ pub fn pick_model(agent: &Agent, kind: TaskKind, table: &ModelTable) -> String {
 
 /// Task kinds a local Claude session works on, in pipeline order. Human and remote kinds
 /// are left out.
-pub const CLAUDE_KINDS: [TaskKind; 18] = [
+pub const CLAUDE_KINDS: [TaskKind; 19] = [
     TaskKind::Research,
     TaskKind::Plan,
     TaskKind::Develop,
@@ -46,6 +46,7 @@ pub const CLAUDE_KINDS: [TaskKind; 18] = [
     TaskKind::PrSummary,
     TaskKind::CodeReview,
     TaskKind::AddressComment,
+    TaskKind::TriageComment,
     TaskKind::FixCi,
     TaskKind::FixTests,
     TaskKind::ResolveConflict,

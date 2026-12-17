@@ -107,6 +107,8 @@ pub struct DetailPane {
     shell: bool,
     /// The Signoff view of a YOLO row (U9).
     signoff: signoff::SignoffState,
+    /// Shown in a tab: fills the page area, no resize edge.
+    pub fill: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _watch: Task<()>,
@@ -157,6 +159,7 @@ impl DetailPane {
             terminal: None,
             shell: false,
             signoff: Default::default(),
+            fill: false,
             focus: cx.focus_handle(),
             _subs: Vec::new(),
             _watch: watch,
@@ -693,6 +696,16 @@ impl DetailPane {
         self.run(vec![cmd], "Snoozed", cx);
     }
 
+    /// `task.assign` from the Assignee menu: an agent, me, or `None` to let pabrica pick.
+    fn assign(&mut self, agent: Option<pabrica_core::AgentId>, cx: &mut Context<Self>) {
+        let Some(t) = &self.task else { return };
+        let cmd = Command::TaskAssign {
+            id: t.view.task.id.clone(),
+            agent,
+        };
+        self.run(vec![cmd], "Assigned", cx);
+    }
+
     /// Merge task: merge the PR. The engine closes the task when the merge lands.
     fn merge(&mut self, cx: &mut Context<Self>) {
         let Some(t) = &self.task else { return };
@@ -767,19 +780,23 @@ impl Render for DetailPane {
             .relative()
             .track_focus(&self.focus)
             .key_context("Detail")
-            // Pinned, it narrows before the board does; see the layout notes in docs/specs/board.md.
-            .w(px(w))
-            .min_w(px(DETAIL_MIN_W))
-            .flex_shrink(if layout.detail.pinned { 1. } else { 0. })
             .h_full()
             .overflow_hidden()
-            .border_l_1()
-            .border_color(theme.border)
             .bg(theme.background)
             .child(views::header(self, cx))
             .child(views::tab_bar(self, cx))
             .child(body)
-            .child(footer.pb_2())
+            .child(footer.pb_2());
+        if self.fill {
+            return pane.size_full();
+        }
+        let pane = pane
+            // Pinned, it narrows before the board does; see the layout notes in docs/specs/board.md.
+            .w(px(w))
+            .min_w(px(DETAIL_MIN_W))
+            .flex_shrink(if layout.detail.pinned { 1. } else { 0. })
+            .border_l_1()
+            .border_color(theme.border)
             .child(panel::handle(Side::Detail, cx));
         panel::on_resize(pane, Side::Detail)
     }

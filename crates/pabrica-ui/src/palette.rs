@@ -512,8 +512,10 @@ fn item(e: &Entry, cx: &App) -> CommandItem {
             .w_full()
             .justify_between()
             .gap_3()
-            .child(div().truncate().child(title.clone()))
-            .child(right)
+            // The list's scrollbar overlays its right edge; keep text clear of it.
+            .pr_4()
+            .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+            .child(div().flex_none().child(right))
     })
 }
 

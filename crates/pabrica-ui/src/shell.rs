@@ -13,10 +13,11 @@ use gpui::{
     Window, div, px,
 };
 use gpui_component::{
-    ActiveTheme, IconName, Sizable, WindowExt,
+    ActiveTheme, Icon, IconName, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
     kbd::Kbd,
+    tooltip::Tooltip,
     v_flex,
 };
 use pabrica_core::{
@@ -30,16 +31,16 @@ use crate::history::{HistoryPage, OpenEntity};
 use crate::keymap::{
     self, ActiveKeys, AskClaude, Dismiss, FocusSidebar, GoBack, GoForward, NewChat, OpenFeed,
     OpenPalette, Quit, SHORTCUTS, ShowBoard, ShowHistory, ShowSettings, ShowTodo, ToggleKeyHints,
-    TogglePinDetail, TogglePinSidebar, ToggleQueue, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset,
-    display_keys,
+    TogglePinDetail, ToggleQueue, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset, display_keys,
 };
 use crate::palette::{Palette, PaletteEvent, Run, kind_label};
-use crate::panel::{self, EDGE_W, Panels, Side};
+use crate::panel::{self, Panels, Side};
 use crate::settings::SettingsPage;
 use crate::sidebar::{self, Sidebar, SidebarEvent};
 use crate::theme::{apply_theme, builtin};
 use crate::toast::{self, Feed, FeedEvent};
 use crate::todo::TodoPage;
+use crate::webview::{NewTab, WebPane};
 
 /// In-memory back/forward stack for this run.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -111,6 +112,12 @@ pub fn screen_context(page: Page, open: Option<&EntityRef>) -> ScreenContext {
     ctx
 }
 
+/// A temporary tab (U10): a detail pane opened from a notification.
+struct Preview {
+    pane: Entity<DetailPane>,
+    _sub: Subscription,
+}
+
 pub struct Workspace {
     engine: EngineHandle,
     page: Page,
@@ -123,14 +130,17 @@ pub struct Workspace {
     settings: Entity<SettingsPage>,
     /// Detail of the entity opened from search, history or a toast.
     detail: Option<(Entity<DetailPane>, Subscription)>,
+    /// Web view tabs, like a browser's; hidden ones stay loaded.
+    tabs: Vec<(Entity<WebPane>, Subscription)>,
+    /// The tab showing in place of the page; `None` shows the app.
+    active_tab: Option<usize>,
+    /// A temporary tab, shown over the others while it lasts.
+    preview: Option<Preview>,
     chat_panel: Entity<ChatPanel>,
     palette: Entity<Palette>,
     feed: Entity<Feed>,
     feed_open: bool,
     chat_open: bool,
-    /// A floating sidebar is showing over the page.
-    sidebar_peek: bool,
-    focus_sidebar_on_draw: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _events: Task<()>,
@@ -158,6 +168,8 @@ impl Workspace {
             // The board opening or closing its detail pane changes how side panels fit.
             cx.observe(&board, |_, _, cx| cx.notify()),
             cx.subscribe(&board, |this, _, _: &crate::board::DetailOpened, cx| {
+                // The board's pane replaces one opened from search, history or a toast.
+                this.detail = None;
                 this.close_right_except(RightPanel::Detail, cx)
             }),
             cx.subscribe_in(&todo, window, |this, _, ev: &OpenEntity, window, cx| {
@@ -181,10 +193,7 @@ impl Workspace {
                 &sidebar,
                 window,
                 |this, _, ev: &SidebarEvent, window, cx| match ev {
-                    SidebarEvent::Go(r) => {
-                        this.sidebar_peek = false;
-                        this.go(r.clone(), window, cx)
-                    }
+                    SidebarEvent::Go(r) => this.go(r.clone(), window, cx),
                     SidebarEvent::AskClaude => this.run_action(&AskClaude, window, cx),
                     SidebarEvent::Search => this.run_action(&OpenPalette, window, cx),
                     SidebarEvent::Feed => this.run_action(&OpenFeed, window, cx),
@@ -209,14 +218,9 @@ impl Workspace {
                 &feed,
                 window,
                 |this, _, ev: &FeedEvent, window, cx| match ev {
-                    FeedEvent::Open(e) => this.go(Route::Entity(e.clone()), window, cx),
+                    FeedEvent::Open(e) => this.open_preview(e.clone(), window, cx),
                 },
             ),
-            // A floating sidebar hides once focus leaves it.
-            cx.on_focus_out(&sidebar.focus_handle(cx), window, |this, _, _, cx| {
-                this.sidebar_peek = false;
-                cx.notify();
-            }),
         ];
         let events = engine.subscribe(Topics::of(&[
             Topic::Theme,
@@ -245,18 +249,32 @@ impl Workspace {
             history,
             settings,
             detail: None,
+            tabs: Vec::new(),
+            active_tab: None,
+            preview: None,
             chat_panel,
             palette,
             feed,
             feed_open: false,
             chat_open: false,
-            sidebar_peek: false,
-            focus_sidebar_on_draw: false,
             focus,
             _subs: subs,
             _events: watch,
         };
         ws.nav = NavStack::start();
+        let (this, handle) = (cx.entity().downgrade(), window.window_handle());
+        crate::webview::set_host(
+            move |url, cx| {
+                let this = this.clone();
+                // Deferred: callers are often inside this window's own update.
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        this.update(cx, |ws, cx| ws.open_web(url, window, cx))
+                    });
+                });
+            },
+            cx,
+        );
         ws.load_config(true, window, cx);
         ws.load_theme(cx);
         ws.report_screen(cx);
@@ -273,7 +291,11 @@ impl Workspace {
                 Route::Settings(Some("agents".into()))
             }
             Route::Entity(EntityRef::Url(u)) => {
-                crate::webview::open(&u, cx);
+                if crate::webview::policy(cx).opens_here(&u) {
+                    self.open_web(u, window, cx);
+                } else {
+                    cx.open_url(&u);
+                }
                 return;
             }
             r => r,
@@ -285,7 +307,153 @@ impl Workspace {
         self.show(route, window, cx);
     }
 
+    /// Shows `url` in a web view tab, switching to its tab if one has it open already.
+    /// Opens the browser instead if the web view cannot start.
+    fn open_web(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.tabs.iter().position(|(p, _)| p.read(cx).url() == url) {
+            return self.switch_tab(Some(i), cx);
+        }
+        let pane = cx.new(|cx| WebPane::new(url.clone(), window, cx));
+        if !pane.read(cx).started() {
+            return cx.open_url(&url);
+        }
+        let sub = cx.subscribe_in(&pane, window, |ws, _, ev: &NewTab, window, cx| {
+            ws.open_web(ev.0.clone(), window, cx)
+        });
+        self.tabs.push((pane, sub));
+        self.switch_tab(Some(self.tabs.len() - 1), cx);
+    }
+
+    /// Opens `e` in a temporary tab at the right end of the strip, as a notification's Open
+    /// does. It replaces any other temporary tab and closes once you switch away (U10).
+    /// Links and items with no detail pane (todos) open as usual.
+    fn open_preview(&mut self, e: EntityRef, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = detail_target(Some(&e)) else {
+            return self.go(Route::Entity(e), window, cx);
+        };
+        self.call(Command::HistoryRecord { target: e.clone() }, cx);
+        let pane = cx.new(|cx| {
+            let mut p = DetailPane::new(self.engine.clone(), target, cx);
+            p.fill = true;
+            p
+        });
+        let sub = cx.subscribe_in(&pane, window, |ws, _, ev: &DetailEvent, window, cx| {
+            if *ev == DetailEvent::Close {
+                ws.close_preview(cx);
+            }
+            window.focus(&ws.focus, cx);
+        });
+        window.focus(&pane.focus_handle(cx), cx);
+        self.preview = Some(Preview { pane, _sub: sub });
+        cx.notify();
+    }
+
+    fn close_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview = None;
+        cx.notify();
+    }
+
+    /// Shows tab `i`, or the app for `None`; a temporary tab closes as you leave it.
+    fn switch_tab(&mut self, i: Option<usize>, cx: &mut Context<Self>) {
+        self.preview = None;
+        self.active_tab = i;
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, i: usize, cx: &mut Context<Self>) {
+        drop(self.tabs.remove(i));
+        self.active_tab = after_close(self.active_tab, i, self.tabs.len());
+        cx.notify();
+    }
+
+    /// The tab strip: the app first, then one tab per web page, then any temporary tab.
+    fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let tab = |id: gpui::ElementId, label: gpui::AnyElement, active: bool| {
+            h_flex()
+                .id(id)
+                .h_full()
+                .max_w(px(220.0))
+                .min_w_0()
+                .px_3()
+                .gap_1()
+                .items_center()
+                .text_sm()
+                .cursor_pointer()
+                .border_r_1()
+                .border_color(theme.border)
+                .when(active, |t| t.bg(theme.background))
+                .when(!active, |t| t.text_color(theme.muted_foreground))
+                .child(label)
+        };
+        let mut strip = h_flex()
+            .id("web-tabs")
+            .h(px(34.0))
+            .flex_none()
+            .overflow_x_scroll()
+            .bg(theme.title_bar)
+            .border_b_1()
+            .border_color(theme.title_bar_border)
+            .child(
+                tab(
+                    "tab-app".into(),
+                    Icon::new(gpui_kit_assets::IconName::Factory).into_any_element(),
+                    self.preview.is_none() && self.active_tab.is_none(),
+                )
+                .tooltip(|window, cx| Tooltip::new("pabrica").build(window, cx))
+                .on_click(cx.listener(|ws, _, _, cx| ws.switch_tab(None, cx))),
+            );
+        for (i, (pane, _)) in self.tabs.iter().enumerate() {
+            let title = pane.read(cx).title().to_owned();
+            strip = strip.child(
+                tab(
+                    ("tab-web", i).into(),
+                    div().min_w_0().truncate().child(title).into_any_element(),
+                    self.preview.is_none() && self.active_tab == Some(i),
+                )
+                .on_click(cx.listener(move |ws, _, _, cx| ws.switch_tab(Some(i), cx)))
+                .child(
+                    Button::new(("tab-close", i))
+                        .icon(IconName::Close)
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            cx.stop_propagation();
+                            ws.close_tab(i, cx)
+                        })),
+                ),
+            );
+        }
+        if let Some(p) = &self.preview {
+            let (kind, title) = p.pane.read(cx).heading();
+            // Italic, like a preview tab in VS Code: it closes when you switch away.
+            strip = strip.child(
+                tab(
+                    "tab-preview".into(),
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .italic()
+                        .child(title.unwrap_or_else(|| kind.to_owned()))
+                        .into_any_element(),
+                    true,
+                )
+                .child(
+                    Button::new("tab-preview-close")
+                        .icon(IconName::Close)
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(|ws, _, _, cx| ws.close_preview(cx))),
+                ),
+            );
+        }
+        strip
+    }
+
     fn show(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        // Any page change shows the app; the tabs stay open.
+        self.active_tab = None;
+        self.preview = None;
         self.page = page_of(&route);
         self.open = match &route {
             Route::Entity(e) => Some(e.clone()),
@@ -309,6 +477,8 @@ impl Workspace {
             (pane, sub)
         });
         if self.detail.is_some() {
+            // Only one detail pane: this one replaces the board's own.
+            self.board.update(cx, |b, cx| b.drop_detail(cx));
             self.close_right_except(RightPanel::Detail, cx);
         }
         match (&route, self.page) {
@@ -348,22 +518,8 @@ impl Workspace {
         } else if is(&FocusSidebar) {
             self.focus_sidebar(window, cx);
         } else if is(&ToggleSidebar) {
-            if panel::panels(cx).sidebar.pinned {
-                self.sidebar.update(cx, |s, cx| {
-                    s.collapsed = !s.collapsed;
-                    cx.notify();
-                });
-            } else if self.sidebar_peek {
-                // Floating, Ctrl+B shows or hides it instead of collapsing it.
-                self.sidebar_peek = false;
-                window.focus(&self.focus, cx);
-                cx.notify();
-            } else {
-                self.focus_sidebar(window, cx);
-            }
-        } else if is(&TogglePinSidebar) {
-            self.sidebar_peek = false;
-            panel::toggle_pin(Side::Sidebar, window, cx);
+            let collapsed = panel::panels(cx).sidebar.collapsed;
+            panel::set_sidebar_collapsed(!collapsed, window, cx);
         } else if is(&TogglePinDetail) {
             panel::toggle_pin(Side::Detail, window, cx);
         } else if let Some(step) = [(&ZoomIn as &dyn Action, 1), (&ZoomOut, -1), (&ZoomReset, 0)]
@@ -397,12 +553,10 @@ impl Workspace {
         } else if is(&ToggleQueue) {
             self.sidebar.update(cx, |s, cx| s.toggle_queue(cx));
         } else if is(&Dismiss) {
-            // Hiding only a floating sidebar leaves focus where it is, e.g. on the board.
             let had_panel = self.feed_open
                 || self.chat_open
                 || self.detail.is_some()
                 || self.sidebar.focus_handle(cx).contains_focused(window, cx);
-            self.sidebar_peek = false;
             self.feed_open = false;
             self.chat_open = false;
             self.detail = None;
@@ -410,6 +564,10 @@ impl Workspace {
                 window.focus(&self.focus, cx);
             }
             cx.notify();
+        } else if let Some(j) = keymap::recent_index(a) {
+            if let Some(r) = self.sidebar.read(cx).recent_route(j) {
+                self.go(r, window, cx);
+            }
         } else if is(&Quit) {
             cx.quit();
         }
@@ -421,7 +579,7 @@ impl Workspace {
     /// in it, `notify:<title>` to raise a notification, `settings:<section>` to open Settings, or
     /// `board::SelectDown*40` to send a page action to the focused view, or
     /// `lightbox:<mermaid>` to open the diagram viewer, or `workitem:<id>` to open a sample
-    /// work item's detail, or `width:sidebar=320` / `width:detail=700` to size a side panel.
+    /// work item's detail, or `preview:<id>` to open it as a notification does, or `width:sidebar=320` / `width:detail=700` to size a side panel.
     #[cfg(debug_assertions)]
     fn run_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(steps) = std::env::var("PABRICA_UI_DEMO") else {
@@ -454,6 +612,10 @@ impl Workspace {
                         window.refresh();
                     }
                     Some(("web", url)) => crate::webview::open_here(url, cx),
+                    Some(("preview", id)) => {
+                        let wi = pabrica_core::fixtures::sample::work_item(id.parse().unwrap_or(0));
+                        ws.open_preview(EntityRef::WorkItem(wi), window, cx)
+                    }
                     Some(("workitem", id)) => {
                         let wi = pabrica_core::fixtures::sample::work_item(id.parse().unwrap_or(0));
                         ws.go(Route::Entity(EntityRef::WorkItem(wi)), window, cx)
@@ -487,16 +649,9 @@ impl Workspace {
         .detach();
     }
 
-    /// Moves focus to the sidebar list, showing it first when it floats.
+    /// Moves focus to the sidebar list, expanding it first.
     fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if panel::panels(cx).sidebar.pinned {
-            self.sidebar.update(cx, |s, cx| s.focus_list(window, cx));
-            return;
-        }
-        // A hidden sidebar is not drawn, so focus it in the frame that draws it.
-        self.sidebar_peek = true;
-        self.focus_sidebar_on_draw = true;
-        cx.notify();
+        self.sidebar.update(cx, |s, cx| s.focus_list(window, cx));
     }
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -562,7 +717,7 @@ impl Workspace {
                 if delivery.in_app {
                     let this = cx.entity().downgrade();
                     let open: toast::OpenFn = Rc::new(move |e, window, cx| {
-                        let _ = this.update(cx, |ws, cx| ws.go(Route::Entity(e), window, cx));
+                        let _ = this.update(cx, |ws, cx| ws.open_preview(e, window, cx));
                     });
                     toast::show(&notification, &self.engine, open, window, cx);
                 }
@@ -873,6 +1028,17 @@ fn side_panel(w: f32, cx: &Context<Workspace>) -> gpui::Div {
         .border_color(theme.border)
 }
 
+/// The tab to show after closing tab `closed`, leaving `left` tabs: closing the shown tab shows
+/// the one now in its place, else the one before it, else the app; the others keep their tab.
+pub fn after_close(active: Option<usize>, closed: usize, left: usize) -> Option<usize> {
+    match active? {
+        a if a > closed => Some(a - 1),
+        a if a < closed => Some(a),
+        _ if left == 0 => None,
+        _ => Some(closed.min(left - 1)),
+    }
+}
+
 fn send(engine: &EngineHandle, cmd: Command, cx: &mut gpui::App) {
     let engine = engine.clone();
     cx.background_spawn(async move {
@@ -894,11 +1060,7 @@ impl Render for Workspace {
         };
         // The page slot holds the board's own detail pane, so it needs room for both.
         let page_min = PAGE_MIN_W + if board_detail { DETAIL_MIN_W } else { 0.0 };
-        let sidebar_w = if layout.sidebar.pinned {
-            self.sidebar.read(cx).width(cx)
-        } else {
-            EDGE_W
-        };
+        let sidebar_w = self.sidebar.read(cx).width(cx);
         let avail = f32::from(window.viewport_size().width) - sidebar_w;
         // Chat and feed take the detail pane's width and pin mode: they share the right side (U8).
         let right_w = layout.width(Side::Detail, f32::from(window.viewport_size().width));
@@ -916,17 +1078,30 @@ impl Render for Workspace {
         )
         .into_iter()
         .map(|d| d && detail_pinned);
-        let mut row = h_flex().size_full().child(
-            div()
-                .flex_1()
-                .h_full()
-                .min_w(px(page_min))
-                .child(self.page_view()),
-        );
+        let web = self
+            .active_tab
+            .filter(|_| self.preview.is_none())
+            .and_then(|i| self.tabs.get(i))
+            .map(|(p, _)| p.clone());
+        // A tab, web or temporary, shows in place of the page and its top bar.
+        let in_tab = web.is_some() || self.preview.is_some();
+        let mut row =
+            h_flex()
+                .size_full()
+                .child(div().flex_1().h_full().min_w(px(page_min)).child(
+                    match (&self.preview, &web) {
+                        (Some(p), _) => p.pane.clone().into_any_element(),
+                        (None, Some(pane)) => pane.clone().into_any_element(),
+                        (None, None) => self.page_view(),
+                    },
+                ));
         let mut overlay = h_flex().absolute().top_0().bottom_0().right_0();
-        match &self.detail {
+        // The native web view draws over GPUI, so anything overlaying it hides it.
+        let mut covered = window.has_active_dialog(cx);
+        match self.detail.as_ref().filter(|_| !in_tab) {
             Some((pane, _)) if detail_pinned => row = row.child(pane.clone()),
             Some((pane, _)) => {
+                covered = true;
                 overlay = overlay.child(
                     div()
                         .h_full()
@@ -946,8 +1121,13 @@ impl Render for Workspace {
             if docks {
                 row = row.child(panel);
             } else {
+                covered = true;
                 overlay = overlay.child(panel.shadow_lg());
             }
+        }
+        for (i, (pane, _)) in self.tabs.iter().enumerate() {
+            pane.read(cx)
+                .set_shown(self.preview.is_none() && self.active_tab == Some(i) && !covered);
         }
         let main = div()
             .relative()
@@ -976,63 +1156,15 @@ impl Render for Workspace {
             .flex_1()
             .h_full()
             .min_w(px(0.0))
-            .child(self.top_bar(cx))
+            .when(!self.tabs.is_empty() || self.preview.is_some(), |p| {
+                p.child(self.tab_strip(cx))
+            })
+            // A web tab has its own toolbar in place of the top bar.
+            .when(!in_tab, |p| p.child(self.top_bar(cx)))
             .child(main);
         let theme = cx.theme();
         let root = root.bg(theme.background).text_color(theme.foreground);
-        if layout.sidebar.pinned {
-            return root.child(self.sidebar.clone()).child(page);
-        }
-        // Floating: a thin edge strip shows the sidebar on hover or click.
-        let edge = div()
-            .id("sidebar-edge")
-            .flex_none()
-            .w(px(EDGE_W))
-            .h_full()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
-            .on_hover(cx.listener(|ws, hovered: &bool, _, cx| {
-                if *hovered {
-                    ws.sidebar_peek = true;
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(|ws, _, _, cx| {
-                ws.sidebar_peek = true;
-                cx.notify();
-            }));
-        let mut root = root.child(edge).child(page);
-        if self.sidebar_peek {
-            let sidebar_focus = self.sidebar.focus_handle(cx);
-            if std::mem::take(&mut self.focus_sidebar_on_draw) {
-                self.sidebar.update(cx, |s, cx| s.focus_list(window, cx));
-            }
-            root = root.child(
-                div()
-                    .id("sidebar-float")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .shadow_lg()
-                    .on_hover(cx.listener(move |ws, hovered: &bool, window, cx| {
-                        // Opened by hover, it hides when the pointer leaves; opened by keys, on blur.
-                        let keep =
-                            sidebar_focus.contains_focused(window, cx) || cx.has_active_drag();
-                        if !*hovered && !keep {
-                            ws.sidebar_peek = false;
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_down_out(cx.listener(|ws, _, _, cx| {
-                        ws.sidebar_peek = false;
-                        cx.notify();
-                    }))
-                    .child(self.sidebar.clone()),
-            );
-        }
-        root
+        root.child(self.sidebar.clone()).child(page)
     }
 }
 
@@ -1104,6 +1236,19 @@ mod tests {
         assert_eq!(docked(avail, 0.0, &[380.0, 420.0]), [true, false]);
         // On a wide screen both fit beside a detail pane and the board keeps its minimum.
         assert_eq!(docked(2400.0, DETAIL_MIN_W, &[380.0, 420.0]), [true, true]);
+    }
+
+    #[test]
+    fn closing_a_web_tab_picks_the_next_like_a_browser() {
+        // Closing the shown tab shows its right neighbour, or the left one at the end.
+        assert_eq!(after_close(Some(1), 1, 2), Some(1));
+        assert_eq!(after_close(Some(2), 2, 2), Some(1));
+        // Closing the last tab shows the app.
+        assert_eq!(after_close(Some(0), 0, 0), None);
+        // Closing another tab keeps the shown one.
+        assert_eq!(after_close(Some(2), 0, 2), Some(1));
+        assert_eq!(after_close(Some(0), 1, 1), Some(0));
+        assert_eq!(after_close(None, 0, 1), None);
     }
 
     #[test]

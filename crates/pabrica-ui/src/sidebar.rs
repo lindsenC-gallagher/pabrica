@@ -1,7 +1,7 @@
 //! The left sidebar: pages with badges, recent items, agents and queue state. Owned by S10.
 //!
 //! Modelled on the cc-workspaces sidebar. `Ctrl+0` focuses it, arrows move, Enter opens,
-//! `p` pins, `Ctrl+B` collapses it to icons.
+//! `p` pins, `Ctrl+B` or the header button collapses it to icons, labelled on hover.
 
 use gpui::{
     Action, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
@@ -44,7 +44,6 @@ pub struct ActiveAgent {
 pub struct Sidebar {
     engine: EngineHandle,
     pub page: Page,
-    pub collapsed: bool,
     cursor: usize,
     focus: FocusHandle,
     recent: Vec<RecentItem>,
@@ -89,7 +88,6 @@ impl Sidebar {
         let mut s = Self {
             engine,
             page: Page::Board,
-            collapsed: false,
             cursor: 0,
             focus: cx.focus_handle(),
             recent: Vec::new(),
@@ -154,14 +152,13 @@ impl Sidebar {
     }
 
     pub fn focus_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.collapsed = false;
+        panel::set_sidebar_collapsed(false, window, cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    /// Collapsing to icons applies only while pinned; a floating sidebar shows in full.
     pub fn is_collapsed(&self, cx: &App) -> bool {
-        self.collapsed && panel::panels(cx).sidebar.pinned
+        panel::panels(cx).sidebar.collapsed
     }
 
     pub fn width(&self, cx: &App) -> f32 {
@@ -199,6 +196,11 @@ impl Sidebar {
     /// Pages, then recent items.
     fn len(&self) -> usize {
         Page::ALL.len() + self.recent.len()
+    }
+
+    /// Where recent item `j` (0-based) goes, for `Alt+1` to `Alt+9`.
+    pub fn recent_route(&self, j: usize) -> Option<Route> {
+        self.route_at(Page::ALL.len() + j)
     }
 
     fn route_at(&self, ix: usize) -> Option<Route> {
@@ -326,6 +328,22 @@ fn badge(n: u32, bg: Hsla, fg: Hsla) -> impl IntoElement {
         .child(n.to_string())
 }
 
+/// The header button that collapses the sidebar to icons, or expands it again.
+fn collapse_button(collapsed: bool, cx: &App) -> Button {
+    let keys = keys_of(&keymap::ToggleSidebar, cx).unwrap_or_default();
+    let (icon, tip) = if collapsed {
+        (IconName::PanelLeftOpen, "Expand")
+    } else {
+        (IconName::PanelLeftClose, "Collapse")
+    };
+    Button::new("sidebar-collapse")
+        .icon(icon)
+        .ghost()
+        .with_size(px(28.0))
+        .tooltip(format!("{tip}  {keys}"))
+        .on_click(move |_, window, cx| panel::set_sidebar_collapsed(!collapsed, window, cx))
+}
+
 fn section(label: &'static str, cx: &App) -> impl IntoElement {
     div()
         .px_2()
@@ -403,6 +421,9 @@ impl Render for Sidebar {
                             .bg(remote_state_color(state, cx)),
                     );
                 }
+                if let Some(keys) = keymap::open_recent(j).and_then(|a| keys_of(a.as_ref(), cx)) {
+                    right = right.child(div().text_xs().text_color(muted).child(keys));
+                }
                 let icon = Icon::new(entity_icon(&item.target))
                     .small()
                     .text_color(muted)
@@ -422,7 +443,10 @@ impl Render for Sidebar {
             .child(
                 h_flex()
                     .gap_1p5()
-                    .child(if collapsed { "p" } else { "pabrica" })
+                    .when(!collapsed, |t| {
+                        t.child(Icon::new(gpui_kit_assets::IconName::Factory))
+                            .child("pabrica")
+                    })
                     .when(!collapsed && pabrica_config::profile().is_demo(), |t| {
                         t.child(
                             div()
@@ -437,8 +461,9 @@ impl Render for Sidebar {
                         )
                     }),
             );
-        if !collapsed {
-            title = title.child(panel::pin_button(Side::Sidebar, cx));
+        title = title.child(collapse_button(collapsed, cx));
+        if collapsed {
+            title = title.justify_center().px_0();
         }
         let root = v_flex()
             .relative()
@@ -504,7 +529,11 @@ impl Sidebar {
             .hover(|s| s.bg(theme.sidebar_accent.opacity(0.4)))
             .on_click(cx.listener(move |s, _, _, cx| s.open(i, cx)))
             .child(icon);
-        if !self.is_collapsed(cx) {
+        if self.is_collapsed(cx) {
+            row = row.justify_center().tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(label.clone()).build(window, cx)
+            });
+        } else {
             row = row
                 .child(div().flex_1().truncate().child(label))
                 .child(right);

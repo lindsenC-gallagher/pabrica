@@ -6,8 +6,8 @@ use std::rc::Rc;
 use gpui::{App, Global, Hsla, rgba};
 use gpui_component::{ActiveTheme, Theme as KitTheme, ThemeConfig};
 use pabrica_core::{
-    Appearance, BaseColors, Color, FontSpec, PrColors, RemoteState, StatusColors, TaskStatus,
-    TerminalColors, Theme,
+    Appearance, BaseColors, Color, FontSpec, PrColors, RemoteState, RowKind, StatusColors,
+    TaskStatus, TerminalColors, Theme,
 };
 use serde_json::{Map, Value, json};
 
@@ -85,6 +85,53 @@ pub fn status_color(status: TaskStatus, cx: &App) -> Hsla {
         TaskStatus::InProgress => t.info,
         TaskStatus::Blocked => t.danger,
         TaskStatus::Closed | TaskStatus::Answered => t.success,
+    }
+}
+
+/// Which base colour marks a row kind on the board. Red and green stay for blocked and answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KindSlot {
+    Blue,
+    Yellow,
+    Magenta,
+    Cyan,
+    /// Plain text colour: the theme has no fifth hue that is not red or green.
+    Foreground,
+}
+
+impl KindSlot {
+    /// The terminal palette entry the kit's base colour comes from (see `kit_config`).
+    #[cfg(test)]
+    fn ansi(self) -> Option<usize> {
+        match self {
+            KindSlot::Yellow => Some(3),
+            KindSlot::Blue => Some(4),
+            KindSlot::Magenta => Some(5),
+            KindSlot::Cyan => Some(6),
+            KindSlot::Foreground => None,
+        }
+    }
+}
+
+pub fn kind_slot(kind: RowKind) -> KindSlot {
+    match kind {
+        RowKind::Feature => KindSlot::Blue,
+        RowKind::Bug => KindSlot::Yellow,
+        RowKind::PrReview => KindSlot::Magenta,
+        RowKind::WorkItem => KindSlot::Cyan,
+        RowKind::Personal => KindSlot::Foreground,
+    }
+}
+
+/// The colour of a row kind: its chip and the row header's left edge.
+pub fn kind_color(kind: RowKind, cx: &App) -> Hsla {
+    let t = cx.theme();
+    match kind_slot(kind) {
+        KindSlot::Blue => t.blue,
+        KindSlot::Yellow => t.yellow,
+        KindSlot::Magenta => t.magenta,
+        KindSlot::Cyan => t.cyan,
+        KindSlot::Foreground => t.foreground,
     }
 }
 
@@ -510,6 +557,28 @@ mod tests {
             status_slot(TaskStatus::InProgress),
             StatusSlot::Status(TaskStatus::InProgress)
         );
+    }
+
+    #[test]
+    fn every_row_kind_has_its_own_readable_colour_apart_from_red_and_green() {
+        let slots: std::collections::HashSet<KindSlot> =
+            RowKind::ALL.into_iter().map(kind_slot).collect();
+        assert_eq!(slots.len(), RowKind::ALL.len(), "one colour per kind");
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let t = builtin(appearance);
+            let bg = parts(&t.colors.background).unwrap();
+            for kind in RowKind::ALL {
+                let c = match kind_slot(kind).ansi() {
+                    Some(i) => &t.terminal.ansi[i],
+                    None => &t.colors.text,
+                };
+                let ratio = contrast(parts(c).unwrap(), bg);
+                assert!(ratio >= 3.0, "{} {kind:?} is {ratio}", t.name);
+                for status in [&t.status.blocked, &t.status.closed] {
+                    assert_ne!(c, status, "{kind:?} looks like a status");
+                }
+            }
+        }
     }
 
     #[test]

@@ -135,8 +135,19 @@ pub fn spawn(
     tracked: watch::Receiver<Tracked>,
     out: flume::Sender<PollUpdate>,
 ) -> PollerHandle {
+    spawn_reporting(provider, cfg, tracked, out, None)
+}
+
+/// As [`spawn`], and also says what each round polls as it starts; its `PollUpdate` ends it.
+pub fn spawn_reporting(
+    provider: Arc<dyn Provider>,
+    cfg: PollerConfig,
+    tracked: watch::Receiver<Tracked>,
+    out: flume::Sender<PollUpdate>,
+    started: Option<flume::Sender<(ProviderId, Tracked)>>,
+) -> PollerHandle {
     let kick = Arc::new(Notify::new());
-    let task = tokio::spawn(run(provider, cfg, tracked, out, kick.clone()));
+    let task = tokio::spawn(run(provider, cfg, tracked, out, started, kick.clone()));
     PollerHandle { kick, task }
 }
 
@@ -145,6 +156,7 @@ async fn run(
     cfg: PollerConfig,
     tracked: watch::Receiver<Tracked>,
     out: flume::Sender<PollUpdate>,
+    started: Option<flume::Sender<(ProviderId, Tracked)>>,
     kick: Arc<Notify>,
 ) {
     let id = provider.id();
@@ -152,6 +164,9 @@ async fn run(
     let mut rng = Jitter::seeded(&id);
     loop {
         let round = scope(&tracked.borrow(), &provider.rate());
+        if let Some(tx) = &started {
+            let _ = tx.send((id.clone(), round.clone()));
+        }
         let result = provider.poll(&round).await;
         let rate = provider.rate();
         let now = Utc::now();

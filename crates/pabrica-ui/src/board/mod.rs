@@ -1,4 +1,4 @@
-//! The board: rows as lanes, tasks as cards in three status columns. Owned by stream S11.
+//! The board: rows as lanes, tasks as cards in four status columns. Owned by stream S11.
 
 mod keys;
 mod nav;
@@ -7,20 +7,24 @@ mod view;
 pub(crate) use view::yolo_chip;
 
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ListAlignment, ListState,
-    Render, ScrollHandle, Subscription, Task, Window, px,
+    ParentElement, Render, ScrollHandle, Styled, Subscription, Task, Window, px,
 };
+use gpui_component::WindowExt;
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::h_flex;
 use gpui_component::input::{InputEvent, InputState};
 use pabrica_core::{
-    Agent, BoardFilter, BoardSnapshot, Command, EngineHandle, NewRow, Reply, RepoId, Resolution,
-    RowId, RowKind, RowPatch, RowView, TaskId, TaskPatch, TaskStatus, TaskView, Topics,
+    Activity, Agent, BoardFilter, BoardSnapshot, Command, EngineHandle, Event, NewRow, Reply,
+    RepoId, Resolution, RowId, RowKind, RowPatch, RowView, TaskId, TaskPatch, TaskStatus, TaskView,
+    Topics,
 };
 
 use crate::detail::{DetailEvent, DetailPane, DetailTarget, ROW_TAB_PR, ROW_TAB_WI};
-use nav::{Chip, Dir, Grid, Sel, column_widths, scroll_to_show};
+use nav::{Chip, Column, Dir, Grid, Sel, column_widths, scroll_to_show};
 
 /// What the quick-add bar is creating.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +67,11 @@ pub struct BoardView {
     focus: FocusHandle,
     /// Take keyboard focus on the next render.
     refocus: bool,
+    /// Background work the engine reports, and whether a `board.get` is in flight.
+    activities: Vec<Activity>,
+    fetching: bool,
+    /// When the busy line's work began; it shows only after `nav::BUSY_DELAY`.
+    busy_since: Option<Instant>,
     _subs: Vec<Subscription>,
     _watch: Task<()>,
 }
@@ -83,7 +92,17 @@ impl BoardView {
         keys::bind(cx);
         let events = engine.subscribe(Topics::board());
         let watch = cx.spawn(async move |this, cx| {
-            while events.recv_async().await.is_ok() {
+            while let Ok(ev) = events.recv_async().await {
+                if let Event::Activity { activities } = ev {
+                    let gone = this.update(cx, |this, cx| {
+                        this.activities = activities;
+                        this.busy_changed(cx);
+                    });
+                    if gone.is_err() {
+                        break;
+                    }
+                    continue;
+                }
                 // Coalesce a burst of events into one refetch, as the spec's 100 ms debounce.
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
@@ -116,6 +135,9 @@ impl BoardView {
             save_filter: None,
             focus: cx.focus_handle(),
             refocus: true,
+            activities: Vec::new(),
+            fetching: false,
+            busy_since: None,
             _subs: Vec::new(),
             _watch: watch,
         };
@@ -128,9 +150,13 @@ impl BoardView {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         let filter = self.filter.clone();
+        self.fetching = true;
+        self.busy_changed(cx);
         cx.spawn(async move |this, cx| {
             let result = engine.call(Command::BoardGet { filter }).await;
             let _ = this.update(cx, |this, cx| {
+                this.fetching = false;
+                this.busy_changed(cx);
                 match result {
                     Ok(Reply::Board(b)) => {
                         this.sel = Grid::build(&b, &this.expanded).normalize(this.sel.as_ref());
@@ -145,6 +171,32 @@ impl BoardView {
             });
         })
         .detach();
+    }
+
+    /// Starts or stops the busy clock, and redraws once the line is due so short work never flickers.
+    fn busy_changed(&mut self, cx: &mut Context<Self>) {
+        let busy = self.fetching || !self.activities.is_empty();
+        match (busy, self.busy_since) {
+            (true, None) => {
+                self.busy_since = Some(Instant::now());
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(nav::BUSY_DELAY).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
+            (false, Some(_)) => {
+                self.busy_since = None;
+                cx.notify();
+            }
+            _ => cx.notify(),
+        }
+    }
+
+    /// The busy line's text, once the work has run long enough to show.
+    pub(crate) fn busy_line(&self) -> Option<String> {
+        let since = self.busy_since?;
+        nav::busy_text(&self.activities, self.fetching, since.elapsed())
     }
 
     /// Keeps the lane list in step with the snapshot without losing the scroll position.
@@ -333,6 +385,22 @@ impl BoardView {
         }
     }
 
+    /// Whether the pane already shows `sel`, so a click on it closes the pane.
+    fn shows(open: Option<&DetailTarget>, sel: &Sel) -> bool {
+        open == Some(&Self::target_of(sel))
+    }
+
+    /// A click on a row header or card opens it; a click on the one the pane shows closes the pane.
+    pub(crate) fn click(&mut self, sel: Sel, cx: &mut Context<Self>) {
+        let open = self.detail.as_ref().map(|d| d.read(cx).target().clone());
+        if Self::shows(open.as_ref(), &sel) {
+            self.close_detail(cx);
+            return;
+        }
+        self.select(sel, cx);
+        self.open_selected(cx);
+    }
+
     fn open_selected(&mut self, cx: &mut Context<Self>) {
         if let Some(sel) = self.sel.clone() {
             self.open_detail(Self::target_of(&sel), None, cx);
@@ -507,15 +575,90 @@ impl BoardView {
             .iter()
             .find(|a| a.id == next)
             .map_or_else(|| next.0.clone(), |a| a.name.clone());
-        let patch = TaskPatch {
-            assignee: Some(Some(next)),
-            ..Default::default()
+        let cmd = Command::TaskAssign {
+            id,
+            agent: Some(next),
         };
-        self.send(
-            vec![Command::TaskUpdate { id, patch }],
-            format!("Assigned to {name}"),
-            cx,
+        self.send(vec![cmd], format!("Assigned to {name}"), cx);
+    }
+
+    /// A card dropped on a card: the same column reorders, another column moves it there.
+    pub(crate) fn drop_on_card(
+        &mut self,
+        a: TaskId,
+        b: TaskId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some((_, ta)), Some((_, tb))) = (self.task_view(&a), self.task_view(&b)) else {
+            return;
+        };
+        let to = Column::of(tb);
+        if Column::of(ta) == to {
+            self.swap_tasks(a, b, cx);
+        } else {
+            self.drop_on_column(a, to, window, cx);
+        }
+    }
+
+    /// A card dropped on a column: `task.move` to its status, asking first if an agent is on it.
+    pub(crate) fn drop_on_column(
+        &mut self,
+        id: TaskId,
+        col: Column,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, t)) = self.task_view(&id) else {
+            return;
+        };
+        let from = Column::of(t);
+        let to = col.drop_status();
+        if from == col {
+            return;
+        }
+        if t.task.status == to {
+            self.status = Some(format!(
+                "Waiting and Available follow the task's dependencies, so it stays in {}",
+                from.label()
+            ));
+            cx.notify();
+            return;
+        }
+        let cmd = Command::TaskMove { id, to };
+        let done = format!("Moved to {}", col.label());
+        if !nav::agent_working(t) {
+            self.send(vec![cmd], done, cx);
+            return;
+        }
+        let title = format!(
+            "{} is working on this task",
+            t.assignee_name.as_deref().unwrap_or("An agent")
         );
+        let description = format!("Move it to {} and stop the agent?", col.label());
+        let board = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (board, cmd, done) = (board.clone(), cmd.clone(), done.clone());
+            let buttons = h_flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    Button::new("drag-cancel")
+                        .label("Cancel")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .child(Button::new("drag-move").label("Move").primary().on_click(
+                    move |_, window, cx| {
+                        let (cmd, done) = (cmd.clone(), done.clone());
+                        let _ = board.update(cx, |b, cx| b.send(vec![cmd], done, cx));
+                        window.close_dialog(cx);
+                    },
+                ));
+            alert
+                .title(title.clone())
+                .description(description.clone())
+                .footer(buttons)
+        });
     }
 
     fn toggle_hold(&mut self, row: Option<RowId>, cx: &mut Context<Self>) {
@@ -738,5 +881,23 @@ impl Render for BoardView {
             search.update(cx, |s, cx| s.set_value(text, window, cx));
         }
         view::render(self, search, window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clicking_what_the_pane_shows_closes_it() {
+        let row = Sel::Row("row_feature".into());
+        let task = Sel::Task("task_3".into());
+        let showing = DetailTarget::Task("task_3".into());
+        assert!(BoardView::shows(Some(&showing), &task), "same card: close");
+        assert!(
+            !BoardView::shows(Some(&showing), &row),
+            "another one: switch"
+        );
+        assert!(!BoardView::shows(None, &task), "nothing open: open");
     }
 }

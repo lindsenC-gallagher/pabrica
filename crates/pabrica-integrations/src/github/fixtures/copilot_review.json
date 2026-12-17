@@ -1,0 +1,15 @@
+{
+  "reviewThreads": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": [
+    {"id": "PRRT_kwDOcop1", "isResolved": false, "path": "src/login.ts", "line": 8,
+     "comments": {"nodes": [{"id": "PRRC_kwDOcop1", "author": {"login": "copilot-pull-request-reviewer", "__typename": "Bot"}, "body": "This namespace import makes `process.exitCode = 2` throw in native ESM. Use the global `process` object.", "url": "https://github.com/acme/web/pull/12#discussion_r4958270146", "createdAt": "2026-12-17T06:42:05Z"}]}},
+    {"id": "PRRT_kwDOcop2", "isResolved": false, "path": "src/login.ts", "line": 324,
+     "comments": {"nodes": [{"id": "PRRC_kwDOcop2", "author": {"login": "copilot-pull-request-reviewer", "__typename": "Bot"}, "body": "The outer rejection handler calls `process.exit(1)`, overriding the exit status set here.", "url": "https://github.com/acme/web/pull/12#discussion_r4958270181", "createdAt": "2026-12-17T06:42:05Z"}]}},
+    {"id": "PRRT_kwDOcop3", "isResolved": true, "path": "src/a.ts", "line": 3,
+     "comments": {"nodes": [{"id": "PRRC_kwDOcop3", "author": {"login": "copilot-pull-request-reviewer", "__typename": "Bot"}, "body": "Typo in the variable name.", "url": "https://github.com/acme/web/pull/12#discussion_r4958270200", "createdAt": "2026-12-17T06:42:05Z"}]}},
+    {"id": "PRRT_sam1", "isResolved": false, "path": "src/login.ts", "line": 52,
+     "comments": {"nodes": [{"id": "PRRC_2", "author": {"login": "sam", "__typename": "User"}, "body": "Why redirect twice?", "url": "https://github.com/acme/web/pull/12#discussion_r2", "createdAt": "2026-12-16T09:10:00Z"}]}}
+  ]},
+  "reviews": {"nodes": [
+    {"id": "PRR_kwDOcop0", "author": {"login": "copilot-pull-request-reviewer", "__typename": "Bot"}, "body": "<!-- ccr-overview-v2 -->\n\n### Changes recommended\n\n<details open>\n<summary><strong>2 open issues</strong></summary>\n\n- [Use the global process object to set exitCode](https://github.com/acme/web/pull/12#discussion_r4958270146) · New\n- [Preserve exit status 2](https://github.com/acme/web/pull/12#discussion_r4958270181) · New\n</details>", "url": "https://github.com/acme/web/pull/12#pullrequestreview-1", "createdAt": "2026-12-17T06:42:05Z"}
+  ]}
+}

@@ -130,6 +130,32 @@ pub fn deps_closed(task: &Task, all: &[Task]) -> bool {
     })
 }
 
+/// A waiting task nothing holds back: every task and row it depends on is closed, its row is
+/// open and not on hold, and it is not snoozed. The board's Available column and the scheduler
+/// both use this, so they always agree; the scheduler also skips tasks assigned to me.
+pub fn is_available(
+    task: &Task,
+    rows: &[Row],
+    tasks: &[Task],
+    snoozed: &std::collections::HashSet<TaskId>,
+) -> bool {
+    if task.status != TaskStatus::Waiting {
+        return false;
+    }
+    let find = |id: &RowId| rows.iter().find(|r| &r.id == id);
+    let Some(row) = find(&task.row_id) else {
+        return false;
+    };
+    !snoozed.contains(&task.id)
+        && deps_closed(task, tasks)
+        && row.is_open()
+        && !row.hold
+        && row
+            .depends_on
+            .iter()
+            .all(|d| find(d).is_none_or(|r| !r.is_open()))
+}
+
 /// Why a waiting task needs me now, if it does.
 ///
 /// Blocked means "needs you": a ready `HumanReview`, `Merge` or `Mention` assigned to me.
@@ -187,7 +213,9 @@ pub fn phase_of(kind: TaskKind) -> Phase {
         Test => Phase::Test,
         HumanReview | Signoff | Merge => Phase::HumanReview,
         Develop | Fix | AddressComment | FixCi | FixTests | ResolveConflict | UpdateBranch
-        | Mention | ClaudeMention | CleanupReady | CleanupMerged | Manual => Phase::Development,
+        | Mention | ClaudeMention | CleanupReady | CleanupMerged | Manual | TriageComment => {
+            Phase::Development
+        }
     }
 }
 
@@ -349,17 +377,25 @@ pub fn tasks_for_event(
     }
     let owns_pr = matches!(row.kind, RowKind::Feature | RowKind::Bug);
     let plan: Option<(TaskKind, String, String, Option<String>)> = match &ev.kind {
+        // A bot's thread is fixed and resolved by an agent; a person's is judged, then I decide.
         EventKind::ReviewThread {
             author,
+            is_bot,
             excerpt,
             url,
             ..
-        } if owns_pr && !me.is(author) => Some((
-            TaskKind::AddressComment,
-            format!("Address comment from {author}: {}", short(excerpt)),
-            excerpt.clone(),
-            Some(url.clone()),
-        )),
+        } if owns_pr && !me.is(author) => {
+            let (kind, verb, account) = match is_bot {
+                true => (TaskKind::AddressComment, "Address", "bot account"),
+                false => (TaskKind::TriageComment, "Triage", "user account"),
+            };
+            Some((
+                kind,
+                format!("{verb} comment from {author}: {}", short(excerpt)),
+                format!("{excerpt}\n\nAuthor: {author} ({account})"),
+                Some(url.clone()),
+            ))
+        }
         EventKind::CiFailed { checks, .. } if owns_pr => Some((
             TaskKind::FixCi,
             format!("Fix CI: {}", checks.join(", ")),
@@ -506,7 +542,7 @@ pub fn role_for(kind: TaskKind) -> AgentRole {
         Research | Plan | Split | Investigate => AgentRole::Architect,
         Develop | Fix | AddressComment | FixCi | ResolveConflict | UpdateBranch | CleanupReady
         | CleanupMerged => AgentRole::Developer,
-        Review | CodeReview | PrSummary => AgentRole::Reviewer,
+        Review | CodeReview | PrSummary | TriageComment => AgentRole::Reviewer,
         Test | FixTests => AgentRole::Tester,
         HumanReview | Signoff | Mention | Merge | ClaudeMention => AgentRole::Human,
         Manual => AgentRole::Dynamic,
@@ -627,6 +663,47 @@ mod tests {
 
     fn ev(kind: EventKind) -> IntegrationEvent {
         IntegrationEvent::new(EntityRef::Pr(pr_ref()), kind, now())
+    }
+
+    #[test]
+    fn available_means_waiting_with_nothing_holding_it_back() {
+        let r = row(RowKind::Feature);
+        let mut tasks = start(&r);
+        let none = std::collections::HashSet::new();
+        let avail = |tasks: &[Task], rows: &[Row], snoozed: &std::collections::HashSet<TaskId>| {
+            tasks
+                .iter()
+                .filter(|t| is_available(t, rows, tasks, snoozed))
+                .map(|t| t.kind)
+                .collect::<Vec<_>>()
+        };
+        let rows = vec![r.clone()];
+        assert_eq!(
+            avail(&tasks, &rows, &none),
+            [TaskKind::Research],
+            "Plan waits on Research"
+        );
+        close(&mut tasks, 0);
+        assert_eq!(avail(&tasks, &rows, &none), [TaskKind::Plan]);
+        let snoozed = [tasks[1].id.clone()].into_iter().collect();
+        assert!(avail(&tasks, &rows, &snoozed).is_empty(), "snoozed");
+        let mut held = r.clone();
+        held.hold = true;
+        assert!(avail(&tasks, &[held], &none).is_empty(), "row on hold");
+        let mut first = r.clone();
+        first.id = RowId::from("row_first");
+        let mut after = r.clone();
+        after.depends_on = vec![first.id.clone()];
+        assert!(
+            avail(&tasks, &[after.clone(), first.clone()], &none).is_empty(),
+            "row dep open"
+        );
+        first.state = RowState::Closed;
+        assert_eq!(
+            avail(&tasks, &[after, first], &none),
+            [TaskKind::Plan],
+            "row dep closed"
+        );
     }
 
     // ---- pipelines ----
@@ -934,7 +1011,7 @@ mod tests {
                     excerpt: "Rename this".into(),
                     url: "u".into(),
                 },
-                AddressComment,
+                TriageComment,
                 None,
             ),
             (
@@ -1074,6 +1151,31 @@ mod tests {
         assert_eq!(apply(&r, &mut t, &thread("A")).len(), 1);
         assert_eq!(apply(&r, &mut t, &thread("B")).len(), 1);
         assert!(apply(&r, &mut t, &thread("A")).is_empty());
+    }
+
+    #[test]
+    fn a_persons_thread_is_triaged_and_a_bots_is_addressed() {
+        let r = row(RowKind::Feature);
+        let t = start(&r);
+        let thread = |id: &str, author: &str, is_bot| {
+            ev(EventKind::ReviewThread {
+                thread_id: id.into(),
+                author: author.into(),
+                is_bot,
+                excerpt: "Why redirect twice?".into(),
+                url: "u".into(),
+            })
+        };
+        let sam = tasks_for_event(&r, &t, &thread("S", "sam", false), &me());
+        assert_eq!(sam[0].kind, TaskKind::TriageComment);
+        assert_eq!(sam[0].title, "Triage comment from sam: Why redirect twice?");
+        assert!(sam[0].body_md.ends_with("Author: sam (user account)"));
+        assert!(!writes_worktree(TaskKind::TriageComment));
+        assert_eq!(role_for(TaskKind::TriageComment), AgentRole::Reviewer);
+        let bot = thread("C", "copilot-pull-request-reviewer", true);
+        let bot = tasks_for_event(&r, &t, &bot, &me());
+        assert_eq!(bot[0].kind, TaskKind::AddressComment);
+        assert!(bot[0].body_md.ends_with("(bot account)"));
     }
 
     #[test]

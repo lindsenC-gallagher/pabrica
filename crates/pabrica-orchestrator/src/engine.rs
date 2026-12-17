@@ -118,6 +118,8 @@ enum Internal {
     },
     Integration(Vec<IntegrationEvent>),
     Polled(IntegrationHealth),
+    /// A poll round began; its `Polled` ends it.
+    PollStarted(ProviderId, Tracked),
     Identity(Identity),
     PrDetail(Box<PrDetail>),
     WorkItemDetail(Box<WorkItemDetail>),
@@ -216,10 +218,44 @@ struct Core {
     allowed: HashMap<u64, Timestamp>,
     /// Calls I allowed, run after the current message.
     approved: Vec<(Command, ReplyTx)>,
+    /// Background work in flight, by key, for `Event::Activity`.
+    activities: std::collections::BTreeMap<String, String>,
 }
 
 /// The account, token hash and `network.proxy` a provider was built from; a change rebuilds it.
 type BuiltFrom = (crate::Account, u64, Option<String>);
+
+fn poll_key(id: &ProviderId) -> String {
+    format!("poll:{id}")
+}
+
+/// "Syncing 3 PRs, 1 work item from GitHub", for the board's busy line.
+pub(crate) fn poll_label(id: &ProviderId, round: &Tracked) -> String {
+    let host = match id.0.split(':').next() {
+        Some("github") => "GitHub",
+        Some("gitlab") => "GitLab",
+        Some("ado") => "Azure DevOps",
+        _ => id.0.as_str(),
+    };
+    let count = |n: usize, what: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {what}")),
+        n => Some(format!("{n} {what}s")),
+    };
+    let parts: Vec<String> = [
+        count(round.hot_prs.len() + round.cold_prs.len(), "PR"),
+        count(round.work_items.len(), "work item"),
+        count(round.issues.len(), "issue"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if parts.is_empty() {
+        format!("Checking {host}")
+    } else {
+        format!("Syncing {} from {host}", parts.join(", "))
+    }
+}
 
 struct LiveProvider {
     provider: Arc<dyn Provider>,
@@ -271,6 +307,7 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
         approvals: HashMap::new(),
         allowed: HashMap::new(),
         approved: Vec::new(),
+        activities: Default::default(),
     };
     for l in core.state.recover(now) {
         core.launch(l);
@@ -332,6 +369,18 @@ fn forget_process(session: &SessionId, pid: Option<u32>) {
     if let Some(pid) = pid {
         pabrica_core::AgentProcesses::shared().remove_process(session, pid);
     }
+}
+
+/// Commands an agent session may not send at all, even about its own task.
+fn agent_may_not(command: &Command) -> bool {
+    let method = command.method();
+    method == "config.patch"
+        || method == "task.assign"
+        || method == "task.move"
+        || method.starts_with("terminal.")
+        || (method.starts_with("secret.") && command.writes())
+        // Who does a task is my call, so an agent may not reassign even its own.
+        || matches!(command, Command::TaskUpdate { patch, .. } if patch.assignee.is_some())
 }
 
 /// Debug builds only: lets an end-to-end run answer window-only prompts over the socket.
@@ -412,10 +461,30 @@ impl Core {
         self.providers.insert(id, live);
     }
 
+    /// Adds, changes or ends one piece of background work, and tells the board when that changes.
+    fn set_activity(&mut self, key: String, label: Option<String>) {
+        let changed = match label {
+            Some(l) => self.activities.insert(key, l.clone()) != Some(l),
+            None => self.activities.remove(&key).is_some(),
+        };
+        if changed {
+            let activities = self
+                .activities
+                .iter()
+                .map(|(key, label)| Activity {
+                    key: key.clone(),
+                    label: label.clone(),
+                })
+                .collect();
+            self.bus.publish(Event::Activity { activities });
+        }
+    }
+
     /// Stops a provider's poller and forgets its health.
     fn remove_provider(&mut self, id: &ProviderId) {
         // Dropping the entry drops its poller handle, which stops the loop.
         self.providers.remove(id);
+        self.set_activity(poll_key(id), None);
         if self.state.health.remove(id).is_some() {
             self.state
                 .out
@@ -499,7 +568,16 @@ impl Core {
             interval: every,
             ..PollerConfig::default()
         };
-        let handle = poller::spawn(p, cfg, mine_rx, out_tx);
+        let (started_tx, started_rx) = flume::unbounded();
+        let handle = poller::spawn_reporting(p, cfg, mine_rx, out_tx, Some(started_tx));
+        let started = self.tx.clone();
+        tokio::spawn(async move {
+            while let Ok((id, round)) = started_rx.recv_async().await {
+                if started.send(Internal::PollStarted(id, round)).is_err() {
+                    break;
+                }
+            }
+        });
         // Hands this provider its share of what is tracked, until the poller stops.
         tokio::spawn(async move {
             loop {
@@ -677,8 +755,15 @@ impl Core {
             }
             Internal::Integration(evs) => self.integration(evs),
             // A poll that finished as its provider was stopped is stale.
-            Internal::Polled(h) if !self.providers.contains_key(&h.id) => {}
+            Internal::PollStarted(id, round) if self.providers.contains_key(&id) => {
+                self.set_activity(poll_key(&id), Some(poll_label(&id, &round)));
+            }
+            Internal::PollStarted(..) => {}
+            Internal::Polled(h) if !self.providers.contains_key(&h.id) => {
+                self.set_activity(poll_key(&h.id), None)
+            }
             Internal::Polled(mut h) => {
+                self.set_activity(poll_key(&h.id), None);
                 h.identity = self
                     .state
                     .identities
@@ -893,7 +978,8 @@ impl Core {
                     None => pabrica_agents::system_rules(&l.task),
                 },
                 permission_mode: permission_mode(&cfg.agents.permission_mode),
-                untrusted,
+                // Triage only reads: the untrusted flags give it read tools and never acceptEdits.
+                untrusted: untrusted || l.task.kind == TaskKind::TriageComment,
                 allowed_tools: [
                     pabrica_agents::task_agent_tools(),
                     cfg.allowed_tools(l.row.repo.as_ref()),
@@ -1035,9 +1121,7 @@ impl Core {
                 });
             }
             Effect::Provider(action) => {
-                let pr = match &action {
-                    ProviderAction::MarkReady(pr) | ProviderAction::Merge { pr, .. } => pr.clone(),
-                };
+                let pr = action.pr().clone();
                 if let Some(p) = self.provider(&pr.provider) {
                     let tx = self.tx.clone();
                     let ready = matches!(action, ProviderAction::MarkReady(_));
@@ -1255,7 +1339,9 @@ impl Core {
             | Command::TaskComplete { id, .. }
             | Command::TaskUpdate { id, .. }
             | Command::TaskReopen { id, .. }
-            | Command::TaskSnooze { id, .. } => self.state.task(id).ok()?,
+            | Command::TaskSnooze { id, .. }
+            | Command::TaskAssign { id, .. }
+            | Command::TaskMove { id, .. } => self.state.task(id).ok()?,
             _ => return None,
         };
         matches!(
@@ -1280,10 +1366,7 @@ impl Core {
         let params = serde_json::to_value(command).ok()?.get("params").cloned();
         let own = params.is_none_or(|p| crate::events::own_target(&p, task));
         let method = command.method();
-        if method == "config.patch"
-            || method.starts_with("terminal.")
-            || (method.starts_with("secret.") && command.writes())
-        {
+        if agent_may_not(command) {
             return Some(format!("{method} does not work from an agent session"));
         }
         (command.writes() && !own).then(|| {
@@ -1735,9 +1818,7 @@ impl Core {
 
     /// Runs a provider action off the loop; `then` is fed back in when it succeeds.
     fn act(&self, action: ProviderAction, reply: ReplyTx, then: Option<IntegrationEvent>) {
-        let pr = match &action {
-            ProviderAction::MarkReady(pr) | ProviderAction::Merge { pr, .. } => pr.clone(),
-        };
+        let pr = action.pr().clone();
         let Some(p) = self.provider(&pr.provider) else {
             let _ = reply.send(Err(EngineError::not_found(format!(
                 "provider {}",
@@ -2179,5 +2260,33 @@ mod hold_tests {
         }
         assert_eq!(buf, [b"bbbb".to_vec(), b"cccc".to_vec()]);
         assert_eq!(held, 8);
+    }
+}
+
+#[cfg(test)]
+mod agent_tests {
+    use pabrica_core::{Command, TaskId, TaskPatch};
+
+    #[test]
+    fn an_agent_may_edit_its_task_but_not_reassign_it() {
+        let update = |patch| Command::TaskUpdate {
+            id: TaskId::from("t1"),
+            patch,
+        };
+        let retitle = TaskPatch {
+            title: Some("New title".into()),
+            ..Default::default()
+        };
+        assert!(!super::agent_may_not(&update(retitle)));
+        let reassign = TaskPatch {
+            assignee: Some(None),
+            ..Default::default()
+        };
+        assert!(super::agent_may_not(&update(reassign)));
+        let assign = Command::TaskAssign {
+            id: TaskId::from("t1"),
+            agent: None,
+        };
+        assert!(super::agent_may_not(&assign));
     }
 }

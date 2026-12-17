@@ -77,6 +77,7 @@ impl ProviderFactory for StoreProviders {
             Account::Github(a) => {
                 let mut gc = GithubConfig::new(a.id.clone(), &a.host);
                 gc.track_review_requests = a.auto_track_review_requests;
+                gc.ignore_bot_comments = a.ignore_bot_comments;
                 gc.claude_bot = a.claude_bot.clone();
                 gc.proxy = proxy;
                 if let Ok(re) = regex::Regex::new(&a.test_check_pattern) {

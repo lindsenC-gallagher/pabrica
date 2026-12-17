@@ -4,6 +4,7 @@ use pabrica_agents::{
     AgentControl, AgentEvent, COMPACT_COMMAND, ContextAction, ContextMonitor, handoff_request,
 };
 use pabrica_core::*;
+use pabrica_integrations::ProviderAction;
 
 use crate::persist::Change;
 use crate::state::{Effect, IntegrationPrefs, State, open_action};
@@ -576,13 +577,18 @@ impl State {
                     task_agent_may_run(&tool, &input, t)
                         || (!untrusted && trusted_read(&tool, &input))
                 });
+                // Triage only reads: anything else is refused, never asked.
+                let triage = task
+                    .as_ref()
+                    .is_some_and(|t| t.kind == TaskKind::TriageComment);
                 // A YOLO row allows what stays inside its worktree and off the hard-limit list (U9).
                 let yolo = !untrusted
+                    && !triage
                     && !reports
                     && task
                         .as_ref()
                         .is_some_and(|t| self.yolo_allows(t, id, &tool, &input));
-                if (untrusted || reports || yolo) && self.live.contains(id) {
+                if (untrusted || triage || reports || yolo) && self.live.contains(id) {
                     let allow = reports || yolo || untrusted_may_run(&tool, &input);
                     if let Some(t) = task.as_ref().filter(|_| yolo) {
                         self.record_auto_allow(t, &tool, &input_summary(&input), now);
@@ -723,6 +729,77 @@ impl State {
             s.updated_at = now;
         }
         self.save_session(id);
+    }
+}
+
+impl State {
+    /// A bot thread's task is done: reply with the summary and resolve, after the push if one runs.
+    pub(crate) fn resolve_thread_later(&mut self, task: &Task, summary: &str, pushes: bool) {
+        let Some(action) = self.thread_reply(task, summary) else {
+            return;
+        };
+        if pushes {
+            let row = task.row_id.clone();
+            self.thread_replies.entry(row).or_default().push(action);
+        } else {
+            self.out.effects.push(Effect::Provider(action));
+        }
+    }
+
+    /// The push ended. A failed push leaves the threads open: the code they ask for is not on origin.
+    pub(crate) fn send_thread_replies(&mut self, row: &RowId, pushed: bool) {
+        let waiting = self.thread_replies.remove(row).unwrap_or_default();
+        if pushed {
+            self.out
+                .effects
+                .extend(waiting.into_iter().map(Effect::Provider));
+        }
+    }
+
+    fn thread_reply(&self, task: &Task, summary: &str) -> Option<ProviderAction> {
+        if task.kind != TaskKind::AddressComment {
+            return None;
+        }
+        let TaskOrigin::Event { key } = &task.origin else {
+            return None;
+        };
+        let (_, thread_id) = key.rsplit_once(":thread:")?;
+        let pr = self.row(&task.row_id).ok()?.pr.clone()?;
+        let model = task
+            .session
+            .as_ref()
+            .and_then(|s| self.session(s))
+            .map_or_else(|| "Claude".to_owned(), |s| s.model.clone());
+        let text = match summary.trim() {
+            "" => "Fixed.",
+            s => s,
+        };
+        Some(ProviderAction::ResolveThread {
+            pr,
+            thread_id: thread_id.to_owned(),
+            body: format!("{text}\n\n*🤖 Addressed by a pabrica agent ({model})*"),
+        })
+    }
+
+    /// A comment task the agent could not resolve, or a triage verdict: mine to decide.
+    pub(crate) fn comment_to_me(&mut self, task: &Task, text: &str, now: Timestamp) {
+        let Ok(i) = self.task_index(&task.id) else {
+            return;
+        };
+        self.tasks[i].assignee = Some(AgentId::me());
+        self.save_task(i);
+        if task.kind == TaskKind::TriageComment {
+            let verdict = NewArtifact {
+                row_id: None,
+                task_id: None,
+                kind: ArtifactKind::ReviewReport,
+                title: "Comment verdict".into(),
+                content_md: text.to_owned(),
+                path: None,
+            };
+            self.put_artifact(task.row_id.clone(), Some(task.id.clone()), verdict, now);
+        }
+        self.board_changed(EntityRef::Row(task.row_id.clone()));
     }
 }
 

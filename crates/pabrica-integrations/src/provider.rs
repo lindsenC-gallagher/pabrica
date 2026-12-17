@@ -28,6 +28,22 @@ pub enum ProviderAction {
         method: MergeMethod,
         sha: Option<String>,
     },
+    /// Replies `body` on the review thread `thread_id`, then resolves it.
+    ResolveThread {
+        pr: PrRef,
+        thread_id: String,
+        body: String,
+    },
+}
+
+impl ProviderAction {
+    pub fn pr(&self) -> &PrRef {
+        match self {
+            ProviderAction::MarkReady(pr)
+            | ProviderAction::Merge { pr, .. }
+            | ProviderAction::ResolveThread { pr, .. } => pr,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

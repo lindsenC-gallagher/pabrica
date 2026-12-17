@@ -56,6 +56,8 @@ pub struct GithubConfig {
     pub web_base: String,
     /// Watch issues I commented on for my `@claude` mentions and the bot's answers.
     pub track_claude_issues: bool,
+    /// Bot review threads (Copilot and the like) raise no events (D12).
+    pub ignore_bot_comments: bool,
 }
 
 impl GithubConfig {
@@ -87,6 +89,7 @@ impl GithubConfig {
             graphql_url,
             web_base,
             track_claude_issues: true,
+            ignore_bot_comments: false,
             test_check_pattern: default_test_pattern(),
             track_review_requests: true,
             cold_interval: Duration::from_secs(5 * 60),
@@ -304,6 +307,7 @@ impl GithubProvider {
                 .filter(|t| !t.is_resolved)
                 .filter_map(|t| Some((t, t.comments.iter().next()?)))
                 .filter(|(_, c)| !me.is(&c.author_login()))
+                .filter(|(_, c)| !(self.cfg.ignore_bot_comments && c.is_bot()))
                 .map(|(t, c)| {
                     let kind = EventKind::ReviewThread {
                         thread_id: t.id.clone(),
@@ -781,6 +785,19 @@ impl Provider for GithubProvider {
                         "merge refused: the PR head changed since you approved it".into(),
                     )),
                     Err(e) => Err(e.into()),
+                }
+            }
+            ProviderAction::ResolveThread {
+                thread_id, body, ..
+            } => {
+                let req = serde_json::json!({
+                    "query": graphql::REPLY_AND_RESOLVE,
+                    "variables": { "thread": thread_id, "body": body },
+                });
+                let resp: Response<serde_json::Value> = self.graphql(&req).await?;
+                match resp.errors.first() {
+                    Some(e) => Err(ProviderError::Other(e.message.clone())),
+                    None => Ok(()),
                 }
             }
         }

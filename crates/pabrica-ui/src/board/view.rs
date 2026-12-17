@@ -9,14 +9,18 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::spinner::Spinner;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
-use pabrica_core::{AgentId, Phase, RowView, SessionState, TaskId, TaskStatus, TaskView};
+use pabrica_core::{AgentId, Phase, RowView, TaskId, TaskStatus, TaskView};
 
 use super::keys::{self, *};
-use super::nav::{COL_MINS, COL_WEIGHTS, Chip, Column, Dir, Sel, initials};
+use super::nav::{
+    AVATARS_SHOWN, COL_MINS, COL_WEIGHTS, Chip, Column, Dir, Sel, agent_working, avatar_overflow,
+    initials,
+};
 use super::{BoardView, FormKind};
 use crate::detail::remote_chip_text;
-use crate::theme::status_color;
+use crate::theme::{kind_color, status_color};
 
 /// Pipeline phases shown on the stepper; Proposed and Complete are its ends.
 const STEPS: [Phase; 6] = [
@@ -108,9 +112,10 @@ fn toolbar(
     }
     let counts = this.snapshot.as_ref().map(|s| {
         format!(
-            "{} rows · {} waiting · {} in progress · {} blocked · {} answered",
+            "{} rows · {} waiting · {} available · {} in progress · {} blocked · {} answered",
             s.counts.rows,
             s.counts.waiting,
+            s.counts.available,
             s.counts.in_progress,
             s.counts.blocked,
             s.counts.answered
@@ -290,6 +295,16 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
     };
 
     let mut footer = h_flex().px_3().py_1().gap_3().text_xs();
+    if let Some(busy) = this.busy_line() {
+        footer = footer.child(
+            h_flex()
+                .gap_1()
+                .items_center()
+                .text_color(theme.muted_foreground)
+                .child(Spinner::new().xsmall().color(theme.info))
+                .child(busy),
+        );
+    }
     if let (Some(e), Some(_)) = (&this.error, &this.snapshot) {
         footer = footer.child(div().text_color(theme.danger).child(e.clone()));
     }
@@ -478,7 +493,14 @@ fn lane(this: &BoardView, index: usize, view: &RowView, cx: &mut Context<BoardVi
         }))
         .child(row_header(this, index, view, cx));
     for (i, col) in Column::ALL.into_iter().enumerate() {
-        let mut cell = column(i + 1, v_flex()).p_1().gap_1();
+        let mut cell = column(i + 1, v_flex())
+            .p_1()
+            .gap_1()
+            .min_h(px(48.0))
+            .drag_over::<DragTask>(|s, _, _, cx| s.bg(cx.theme().primary.opacity(0.10)))
+            .on_drop(cx.listener(move |this, d: &DragTask, window, cx| {
+                this.drop_on_column(d.0.clone(), col, window, cx)
+            }));
         let tasks = col.tasks(view);
         if col == Column::Closed && !this.expanded.contains(&id) {
             let n = tasks.len();
@@ -525,6 +547,42 @@ fn lane(this: &BoardView, index: usize, view: &RowView, cx: &mut Context<BoardVi
     } else {
         line.into_any_element()
     }
+}
+
+/// Everyone on the row, as overlapping avatars with a "+N" past four; hover lists their names.
+fn avatars(this: &BoardView, index: usize, view: &RowView, cx: &Context<BoardView>) -> AnyElement {
+    if view.agents.is_empty() {
+        return div().into_any_element();
+    }
+    let ring = cx.theme().background;
+    let names: Vec<String> = view.agents.iter().map(|a| agent_name(this, a)).collect();
+    let mut stack = h_flex().id(("avatars", index)).flex_none();
+    for (i, (a, name)) in view
+        .agents
+        .iter()
+        .zip(&names)
+        .take(AVATARS_SHOWN)
+        .enumerate()
+    {
+        let b = badge(name, a.is_me(), cx).border_1().border_color(ring);
+        stack = stack.child(if i == 0 { b } else { b.ml(px(-6.0)) });
+    }
+    if let Some(more) = avatar_overflow(names.len()) {
+        let theme = cx.theme();
+        stack = stack.child(
+            badge("", false, cx)
+                .ml(px(-6.0))
+                .border_1()
+                .border_color(ring)
+                .bg(theme.muted)
+                .text_color(theme.muted_foreground)
+                .child(more),
+        );
+    }
+    let tip: SharedString = names.join(", ").into();
+    stack
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .into_any_element()
 }
 
 /// A small round badge with an agent's initials, like an avatar.
@@ -578,10 +636,11 @@ fn row_header(
     let theme = cx.theme().clone();
     let id = view.row.id.clone();
     let selected = is_selected(this, &Sel::Row(id.clone()));
+    let kind = kind_color(view.row.kind, cx);
     let mut chips = h_flex()
         .gap_1()
         .flex_wrap()
-        .child(chip(view.row.kind.label(), theme.muted_foreground));
+        .child(chip(view.row.kind.label(), kind).bg(kind.opacity(0.12)));
     if let Some(pr) = &view.pr {
         let (text, color) = remote_chip_text(pr);
         let color = match color {
@@ -652,10 +711,7 @@ fn row_header(
         );
     }
 
-    let mut avatars = h_flex().gap_1();
-    for a in &view.agents {
-        avatars = avatars.child(badge(&agent_name(this, a), a.is_me(), cx));
-    }
+    let avatars = avatars(this, index, view, cx);
 
     let click_id = id.clone();
     let title: SharedString = view.row.title.clone().into();
@@ -664,11 +720,7 @@ fn row_header(
         .p_2()
         .gap_1()
         .border_l_4()
-        .border_color(if selected {
-            theme.primary
-        } else {
-            gpui::transparent_black()
-        })
+        .border_color(if selected { theme.primary } else { kind })
         .bg(if selected {
             theme.primary.opacity(0.08)
         } else {
@@ -678,10 +730,7 @@ fn row_header(
         .on_drag(DragRow(id.clone(), title.clone()), |d, _, _, cx| {
             cx.new(|_| Ghost(d.1.clone()))
         })
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.select(Sel::Row(click_id.clone()), cx);
-            this.open_selected(cx);
-        }))
+        .on_click(cx.listener(move |this, _, _, cx| this.click(Sel::Row(click_id.clone()), cx)))
         .child(
             h_flex()
                 .gap_2()
@@ -742,11 +791,7 @@ fn card(
                 d.child(t.task.kind.label())
             }),
     );
-    let running = t
-        .session
-        .as_ref()
-        .is_some_and(|s| matches!(s.state, SessionState::Running | SessionState::Starting));
-    if running {
+    if agent_working(t) {
         meta = meta.child(Spinner::new().xsmall().color(theme.info));
     }
     match &who {
@@ -795,13 +840,10 @@ fn card(
             cx.new(|_| Ghost(d.1.clone()))
         })
         .drag_over::<DragTask>(|s, _, _, cx| s.border_color(cx.theme().primary))
-        .on_drop(cx.listener(move |this, d: &DragTask, _, cx| {
-            this.swap_tasks(d.0.clone(), drop_id.clone(), cx)
+        .on_drop(cx.listener(move |this, d: &DragTask, window, cx| {
+            this.drop_on_card(d.0.clone(), drop_id.clone(), window, cx)
         }))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.select(Sel::Task(click_id.clone()), cx);
-            this.open_selected(cx);
-        }))
+        .on_click(cx.listener(move |this, _, _, cx| this.click(Sel::Task(click_id.clone()), cx)))
         .child(div().text_sm().child(title))
         .child(meta);
     if let Some(s) = &t.session {
@@ -822,7 +864,7 @@ fn card(
     for dep in &t.task.depends_on {
         if let Some(d) = row.tasks.iter().find(|x| &x.task.id == dep)
             && d.task.is_open()
-            && Column::of(t.task.status) == Column::Waiting
+            && Column::of(t) == Column::Waiting
         {
             card = card.child(chip(
                 format!("after {}", d.task.title),

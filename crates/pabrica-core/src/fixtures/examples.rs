@@ -98,6 +98,14 @@ pub fn examples() -> Vec<Command> {
             id: task(),
             until: chrono::DateTime::UNIX_EPOCH,
         },
+        TaskAssign {
+            id: task(),
+            agent: Some("developer".into()),
+        },
+        TaskMove {
+            id: task(),
+            to: TaskStatus::Waiting,
+        },
         AgentList,
         SessionList { task: Some(task()) },
         SessionTranscript {

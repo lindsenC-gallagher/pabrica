@@ -107,7 +107,7 @@ fn url(id: &str) -> String {
     format!("https://github.com/example/demo/pull/1#issuecomment-{id}")
 }
 
-const EVENTS: [(&str, Make); 16] = [
+const EVENTS: [(&str, Make); 17] = [
     ("@claude mention (me)", |ids, text| {
         let id = ids.next();
         ids.mention = Some(id.clone());
@@ -141,6 +141,16 @@ const EVENTS: [(&str, Make); 16] = [
             thread_id: format!("PRRT_{id}"),
             author: "sam".into(),
             is_bot: false,
+            excerpt: text.into(),
+            url: url(&id),
+        }
+    }),
+    ("Copilot comment", |ids, text| {
+        let id = ids.next();
+        EventKind::ReviewThread {
+            thread_id: format!("PRRT_{id}"),
+            author: "copilot-pull-request-reviewer".into(),
+            is_bot: true,
             excerpt: text.into(),
             url: url(&id),
         }

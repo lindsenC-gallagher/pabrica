@@ -208,6 +208,8 @@ pub enum TaskKind {
     CleanupReady,
     CleanupMerged,
     Manual,
+    /// A person's review thread: an agent judges it (AI-written? agree?) without changing code, then I decide.
+    TriageComment,
 }
 
 impl TaskKind {
@@ -236,6 +238,7 @@ impl TaskKind {
             TaskKind::CleanupReady => "Ready-for-review cleanup",
             TaskKind::CleanupMerged => "Post-merge cleanup",
             TaskKind::Manual => "Task",
+            TaskKind::TriageComment => "Triage comment",
         }
     }
 
@@ -249,6 +252,7 @@ impl TaskKind {
         matches!(
             self,
             TaskKind::AddressComment
+                | TaskKind::TriageComment
                 | TaskKind::FixCi
                 | TaskKind::FixTests
                 | TaskKind::ResolveConflict

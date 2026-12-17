@@ -777,6 +777,19 @@ impl Provider for GitlabProvider {
                     Err(e) => Err(e.into()),
                 }
             }
+            ProviderAction::ResolveThread {
+                pr,
+                thread_id,
+                body,
+            } => {
+                let d = format!("/discussions/{thread_id}");
+                let note = serde_json::json!({ "body": body });
+                let url = self.mr_api(&pr, &format!("{d}/notes"));
+                self.client.send(Method::Post, &url, Some(&note)).await?;
+                let url = self.mr_api(&pr, &format!("{d}?resolved=true"));
+                self.client.send(Method::Put, &url, None).await?;
+                Ok(())
+            }
         }
     }
 

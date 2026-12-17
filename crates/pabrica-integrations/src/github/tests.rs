@@ -35,6 +35,8 @@ fn fixture(name: &str) -> &'static str {
         "pull_draft" => include_str!("fixtures/pull_draft.json"),
         "mark_ready" => include_str!("fixtures/mark_ready.json"),
         "merge" => include_str!("fixtures/merge.json"),
+        "copilot_review" => include_str!("fixtures/copilot_review.json"),
+        "resolve_thread" => include_str!("fixtures/resolve_thread.json"),
         other => panic!("no fixture {other}"),
     }
 }
@@ -882,4 +884,117 @@ async fn an_unreadable_issue_is_skipped_and_not_marked_seen() {
         gh.state.lock().unwrap().issue_updates.is_empty(),
         "a failed read is retried at the next search"
     );
+}
+
+/// One PR whose threads and reviews are a Copilot review shaped like GitHub's real response.
+fn copilot_poll() -> crate::http::HttpResponse {
+    let review: Value = serde_json::from_str(fixture("copilot_review")).unwrap();
+    p0_with(|p| {
+        p["reviewThreads"] = review["reviewThreads"].clone();
+        p["reviews"] = review["reviews"].clone();
+    })
+}
+
+fn one_pr() -> Tracked {
+    Tracked {
+        hot_prs: vec![pr("acme/web", 12)],
+        ..Tracked::default()
+    }
+}
+
+fn thread_ids(evs: &[IntegrationEvent]) -> Vec<(String, bool)> {
+    evs.iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::ReviewThread {
+                thread_id, is_bot, ..
+            } => Some((thread_id.clone(), *is_bot)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn each_open_copilot_comment_is_its_own_thread_event_and_the_summary_is_not() {
+    let fake = FakeTransport::new();
+    quiet(&fake);
+    fake.on(Method::Post, GQL, copilot_poll());
+    let gh = provider(&fake);
+    let evs = gh.poll(&one_pr()).await.unwrap();
+    assert_eq!(
+        thread_ids(&evs),
+        vec![
+            ("PRRT_kwDOcop1".into(), true),
+            ("PRRT_kwDOcop2".into(), true),
+            ("PRRT_sam1".into(), false),
+        ],
+        "one per open thread; the resolved one and the review summary raise nothing"
+    );
+    let copilot = evs.iter().find_map(|e| match &e.kind {
+        EventKind::ReviewThread { author, url, .. } => Some((author.clone(), url.clone())),
+        _ => None,
+    });
+    assert_eq!(
+        copilot,
+        Some((
+            "copilot-pull-request-reviewer".into(),
+            "https://github.com/acme/web/pull/12#discussion_r4958270146".into()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn ignore_bot_comments_drops_copilot_threads_only() {
+    let fake = FakeTransport::new();
+    quiet(&fake);
+    fake.on(Method::Post, GQL, copilot_poll());
+    let mut cfg = GithubConfig::new("github:github.com", "github.com");
+    cfg.ignore_bot_comments = true;
+    let client =
+        GithubProvider::client(&cfg, fake.clone(), "ghp_test", Arc::new(MemoryCache::new()));
+    let gh = GithubProvider::new(cfg, client, Arc::new(MemorySnapshots::default()));
+    let evs = gh.poll(&one_pr()).await.unwrap();
+    assert_eq!(thread_ids(&evs), vec![("PRRT_sam1".into(), false)]);
+}
+
+#[tokio::test]
+async fn resolve_thread_replies_then_resolves_in_one_mutation() {
+    let fake = FakeTransport::new();
+    fake.on(Method::Post, GQL, ok("resolve_thread"));
+    let gh = provider(&fake);
+    gh.act(ProviderAction::ResolveThread {
+        pr: pr("acme/web", 12),
+        thread_id: "PRRT_kwDOcop1".into(),
+        body: "Fixed: uses the global process.".into(),
+    })
+    .await
+    .unwrap();
+    let reqs = fake.requests();
+    assert_eq!(reqs.len(), 1);
+    let body: Value = serde_json::from_slice(reqs[0].body.as_ref().unwrap()).unwrap();
+    let q = body["query"].as_str().unwrap();
+    assert!(
+        q.contains("addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread")
+    );
+    assert!(q.contains("resolveReviewThread(input: { threadId: $thread })"));
+    assert_eq!(body["variables"]["thread"], "PRRT_kwDOcop1");
+    assert_eq!(body["variables"]["body"], "Fixed: uses the global process.");
+
+    let refused = FakeTransport::new();
+    refused.on(
+        Method::Post,
+        GQL,
+        json(
+            200,
+            r#"{"data":{"addPullRequestReviewThreadReply":null,"resolveReviewThread":null},"errors":[{"message":"Resource not accessible by integration"}]}"#,
+        ),
+    );
+    let err = provider(&refused)
+        .act(ProviderAction::ResolveThread {
+            pr: pr("acme/web", 12),
+            thread_id: "PRRT_x".into(),
+            body: "x".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not accessible"), "{err}");
 }

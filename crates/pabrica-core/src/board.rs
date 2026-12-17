@@ -1,11 +1,13 @@
 //! Board snapshots and filters. Filtering runs in the engine so the API sees the same board.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ids::*;
 use crate::integration::{PrSnapshot, WorkItemSnapshot};
 use crate::model::*;
-use crate::rules::derive_phase;
+use crate::rules::{derive_phase, is_available};
 use crate::todo::Todo;
 
 /// Toolbar filter chips. They combine with AND.
@@ -62,10 +64,13 @@ pub struct BoardSnapshot {
 }
 
 /// Task counts over the rows in the snapshot. Blocked always means blocked on me.
+/// `waiting` and `available` split the Waiting status the way the board's columns do.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardCounts {
     pub rows: u32,
     pub waiting: u32,
+    #[serde(default)]
+    pub available: u32,
     pub in_progress: u32,
     pub blocked: u32,
     pub closed: u32,
@@ -83,7 +88,7 @@ pub struct RowView {
     pub pr: Option<PrSnapshot>,
     #[serde(default)]
     pub work_item: Option<WorkItemSnapshot>,
-    /// Assignees of open tasks, for the avatars.
+    /// Everyone on the row's open tasks, for the avatars: each task's `worker`, in task order.
     pub agents: Vec<AgentId>,
 }
 
@@ -96,16 +101,34 @@ impl RowView {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskView {
     pub task: Task,
+    /// The name of `worker`.
     #[serde(default)]
     pub assignee_name: Option<String>,
     #[serde(default)]
     pub session: Option<SessionSummary>,
+    /// Waiting and nothing holds it back (`rules::is_available`): the Available column.
+    #[serde(default)]
+    pub available: bool,
+}
+
+impl TaskView {
+    /// Who the task is on: its assignee, else the agent of its live session (the one the card's
+    /// spinner shows), so a running card never reads "Unassigned".
+    pub fn worker(&self) -> Option<&AgentId> {
+        self.task.assignee.as_ref().or_else(|| {
+            self.session
+                .as_ref()
+                .filter(|s| s.state.is_live())
+                .map(|s| &s.agent_id)
+        })
+    }
 }
 
 /// What a card shows about a running session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub id: SessionId,
+    pub agent_id: AgentId,
     pub state: SessionState,
     pub context_tokens: u64,
     pub context_limit: u64,
@@ -117,6 +140,7 @@ impl From<&Session> for SessionSummary {
     fn from(s: &Session) -> Self {
         Self {
             id: s.id.clone(),
+            agent_id: s.agent_id.clone(),
             state: s.state,
             context_tokens: s.context_tokens,
             context_limit: s.context_limit,
@@ -160,6 +184,12 @@ pub struct TaskDetail {
     #[serde(default)]
     pub session: Option<Session>,
     pub artifacts: Vec<Artifact>,
+    /// The tasks this one depends on, for the "Waits on" chip.
+    #[serde(default)]
+    pub deps: Vec<Task>,
+    /// Who it can be assigned to.
+    #[serde(default)]
+    pub roster: Vec<Agent>,
 }
 
 /// Everything needed to draw one row.
@@ -170,6 +200,8 @@ pub struct BoardSource<'a> {
     pub sessions: &'a [Session],
     pub prs: &'a [PrSnapshot],
     pub work_items: &'a [WorkItemSnapshot],
+    /// Snoozed tasks: they wait, but are not available.
+    pub snoozed: HashSet<TaskId>,
 }
 
 impl BoardSource<'_> {
@@ -178,9 +210,10 @@ impl BoardSource<'_> {
         tasks.sort_by_key(|t| (t.order, t.created_at));
         let owned: Vec<Task> = tasks.iter().map(|t| (*t).clone()).collect();
         let phase = derive_phase(row, &owned);
+        let tasks: Vec<TaskView> = owned.into_iter().map(|t| self.task_view(t)).collect();
         let mut agents: Vec<AgentId> = Vec::new();
-        for t in tasks.iter().filter(|t| t.is_open()) {
-            if let Some(a) = &t.assignee
+        for t in tasks.iter().filter(|t| t.task.is_open()) {
+            if let Some(a) = t.worker()
                 && !agents.contains(a)
             {
                 agents.push(a.clone());
@@ -189,7 +222,7 @@ impl BoardSource<'_> {
         RowView {
             row: row.clone(),
             phase,
-            tasks: owned.into_iter().map(|t| self.task_view(t)).collect(),
+            tasks,
             pr: row
                 .pr
                 .as_ref()
@@ -203,21 +236,25 @@ impl BoardSource<'_> {
     }
 
     pub fn task_view(&self, task: Task) -> TaskView {
-        let assignee_name = task
-            .assignee
-            .as_ref()
-            .and_then(|id| self.agents.iter().find(|a| &a.id == id))
-            .map(|a| a.name.clone());
         let session = task
             .session
             .as_ref()
             .and_then(|id| self.sessions.iter().find(|s| &s.id == id))
             .map(SessionSummary::from);
-        TaskView {
+        let available = is_available(&task, self.rows, self.tasks, &self.snoozed);
+        let mut view = TaskView {
             task,
-            assignee_name,
+            assignee_name: None,
             session,
-        }
+            available,
+        };
+        view.assignee_name = view.worker().map(|id| {
+            self.agents
+                .iter()
+                .find(|a| &a.id == id)
+                .map_or_else(|| id.0.clone(), |a| a.name.clone())
+        });
+        view
     }
 
     /// Rows in rank order, filtered, with counts over what is shown.
@@ -235,6 +272,7 @@ impl BoardSource<'_> {
         };
         for t in rows.iter().flat_map(|r| &r.tasks) {
             match t.task.status {
+                TaskStatus::Waiting if t.available => counts.available += 1,
                 TaskStatus::Waiting => counts.waiting += 1,
                 TaskStatus::InProgress => counts.in_progress += 1,
                 TaskStatus::Blocked => counts.blocked += 1,

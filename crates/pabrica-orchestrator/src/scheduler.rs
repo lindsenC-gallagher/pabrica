@@ -17,6 +17,8 @@ pub struct SchedInput<'a> {
     pub live: &'a HashSet<SessionId>,
     /// Processes told to finish after their task closed; each holds a slot until it exits.
     pub finishing: usize,
+    /// Snoozed tasks stay off the queue until they wake.
+    pub snoozed: &'a HashSet<TaskId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,19 +72,9 @@ pub fn in_flight_rows(tasks: &[Task]) -> HashSet<RowId> {
         .collect()
 }
 
-fn is_ready(t: &Task, rows: &HashMap<&RowId, &Row>, input: &SchedInput) -> bool {
-    let Some(row) = rows.get(&t.row_id) else {
-        return false;
-    };
-    t.status == TaskStatus::Waiting
-        && !t.is_assigned_to_me()
-        && deps_closed(t, input.tasks)
-        && row.is_open()
-        && !row.hold
-        && row
-            .depends_on
-            .iter()
-            .all(|d| rows.get(d).is_none_or(|r| !r.is_open()))
+/// The board's Available rule, minus my own tasks: those wait for me, not an agent.
+fn is_ready(t: &Task, input: &SchedInput) -> bool {
+    !t.is_assigned_to_me() && is_available(t, input.rows, input.tasks, input.snoozed)
 }
 
 /// Decides which waiting tasks start now, on which agent, model and session.
@@ -98,11 +90,7 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
         .map(|t| &t.row_id)
         .collect();
 
-    let mut ready: Vec<&Task> = input
-        .tasks
-        .iter()
-        .filter(|t| is_ready(t, &rows, input))
-        .collect();
+    let mut ready: Vec<&Task> = input.tasks.iter().filter(|t| is_ready(t, input)).collect();
     ready.sort_by_key(|t| {
         (
             !started.contains(&t.row_id),
@@ -269,6 +257,7 @@ mod tests {
         in_place: HashSet<RepoId>,
         live: HashSet<SessionId>,
         finishing: usize,
+        snoozed: HashSet<TaskId>,
     }
 
     fn agent(id: &str, role: AgentRole, model: &str) -> Agent {
@@ -299,6 +288,7 @@ mod tests {
                 in_place: HashSet::new(),
                 live: HashSet::new(),
                 finishing: 0,
+                snoozed: HashSet::new(),
             }
         }
 
@@ -377,6 +367,7 @@ mod tests {
                 in_place: &self.in_place,
                 live: &self.live,
                 finishing: self.finishing,
+                snoozed: &self.snoozed,
             })
         }
 

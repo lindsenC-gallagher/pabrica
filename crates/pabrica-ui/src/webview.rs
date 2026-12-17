@@ -1,4 +1,5 @@
-//! Links to GitHub, GitLab and Azure DevOps open in pabrica's own web view (U7); other links,
+//! Links to GitHub, GitLab and Azure DevOps open in pabrica's own web view, a pane that takes
+//! the main window's page area (U7, U10); other links,
 //! and every link when `ui.webview` is off, open in the browser. Right-click a code link for
 //! Open here, Open in browser and Copy link.
 
@@ -6,7 +7,9 @@ use gpui::{App, ClipboardItem, Global, InteractiveElement, ParentElement, Styled
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use serde_json::Value;
 
-mod window;
+mod pane;
+
+pub use pane::{NewTab, WebPane};
 
 /// Hosts that are always code hosts, with or without an account for them.
 const KNOWN: &[&str] = &["github.com", "gitlab.com", "dev.azure.com"];
@@ -116,9 +119,24 @@ pub fn open(url: &str, cx: &mut App) {
     }
 }
 
-/// Opens `url` in the web view window, whatever the policy says.
+/// Where "Open here" sends a URL: the main window's shell registers itself at start.
+struct Host(std::rc::Rc<HostFn>);
+
+type HostFn = dyn Fn(String, &mut App);
+
+impl Global for Host {}
+
+/// Registers the function that shows a URL in the main window's web view pane.
+pub fn set_host(f: impl Fn(String, &mut App) + 'static, cx: &mut App) {
+    cx.set_global(Host(std::rc::Rc::new(f)));
+}
+
+/// Opens `url` in the main window's web view pane, whatever the policy says.
 pub fn open_here(url: &str, cx: &mut App) {
-    window::show(url, cx);
+    match cx.try_global::<Host>().map(|h| h.0.clone()) {
+        Some(host) => host(url.to_owned(), cx),
+        None => cx.open_url(url),
+    }
 }
 
 /// The right-click menu items for a link.

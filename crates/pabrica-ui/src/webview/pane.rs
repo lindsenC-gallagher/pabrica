@@ -1,117 +1,43 @@
-//! The web view window: a GPUI window with a toolbar, and the platform web view as a child
-//! of it below the toolbar. It is its own window, not a pane in the main one, because a native
-//! child view always draws on top: it would cover the palette, menus and toasts there.
+//! One web view tab: a toolbar over the platform web view, shown in the main window in place
+//! of the page, beside the sidebar. A native child view always draws on top of GPUI, so the
+//! shell hides it while a dialog, the floating sidebar or an overlaid panel shows.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, point, px,
-    size,
+    App, Bounds, Context, EventEmitter, IntoElement, ParentElement, Render, Styled, Window, canvas,
+    div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, IconName, Root, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
-/// What the web view reports back to the window.
+/// What the web view reports back to the pane.
 enum Report {
     Title(String),
     Url(String),
-    /// A link asked for a new window; it opens in this one instead.
+    /// A link asked for a new window.
     Open(String),
 }
 
-/// The one web view window, reused by every "Open here".
-struct Open(WindowHandle<Root>, Entity<WebViewWindow>);
+/// A link in the page asked for a new window: the shell opens it in a new tab.
+pub struct NewTab(pub String);
 
-impl gpui::Global for Open {}
-
-pub struct WebViewWindow {
+pub struct WebPane {
     url: String,
     title: String,
     view: Rc<RefCell<Option<WebView>>>,
+    /// Whether the native view is showing; tracked so each frame does not call the platform.
+    shown: Cell<bool>,
     /// Kept alive as long as the web view; it names the profile folder.
     _context: WebContext,
     _pump: gpui::Task<()>,
 }
 
-/// Opens `url` in the web view window, opening the window beside the main one if needed.
-/// If the platform web view cannot start, the page opens in the browser instead.
-pub fn show(url: &str, cx: &mut App) {
-    if let Some(Open(handle, view)) = cx.try_global::<Open>() {
-        let (handle, view) = (*handle, view.clone());
-        let shown = handle.update(cx, |_, window, cx| {
-            view.update(cx, |v, cx| v.load(url, cx));
-            window.activate_window();
-        });
-        if shown.is_ok() {
-            return;
-        }
-    }
-    let bounds = beside_main(cx);
-    let url = url.to_owned();
-    let made: Rc<RefCell<Option<Entity<WebViewWindow>>>> = Rc::default();
-    let task = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(480.0), px(360.0))),
-            titlebar: Some(TitlebarOptions {
-                title: Some(url.clone().into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-        {
-            let (made, url) = (made.clone(), url.clone());
-            move |window, cx| {
-                let v = cx.new(|cx| WebViewWindow::new(url, window, cx));
-                *made.borrow_mut() = Some(v.clone());
-                cx.new(|cx| Root::new(v, window, cx))
-            }
-        },
-    );
-    cx.spawn(async move |cx| {
-        let handle = task.await;
-        cx.update(|cx| {
-            let view = made.borrow_mut().take();
-            match (handle, view) {
-                (Ok(handle), Some(view)) if view.read(cx).view.borrow().is_some() => {
-                    cx.set_global(Open(handle, view));
-                }
-                (handle, _) => {
-                    eprintln!("pabrica: the web view could not start; opening the browser");
-                    if let Ok(h) = handle {
-                        let _ = h.update(cx, |_, window, _| window.remove_window());
-                    }
-                    cx.open_url(&url);
-                }
-            }
-        });
-    })
-    .detach();
-}
-
-/// To the right of the main window when the screen has room, else over its right half.
-fn beside_main(cx: &mut App) -> Bounds<gpui::Pixels> {
-    let w = px(960.0);
-    let main = cx.active_window().and_then(|h| {
-        h.update(cx, |_, window, cx| (window.bounds(), window.display(cx)))
-            .ok()
-    });
-    let Some((main, display)) = main else {
-        return Bounds::centered(None, size(w, px(860.0)), cx);
-    };
-    let screen = display.map(|d| d.bounds()).unwrap_or(main);
-    let x = if main.right() + w <= screen.right() {
-        main.right()
-    } else {
-        (main.right() - w).max(screen.left())
-    };
-    Bounds::new(point(x, main.top()), size(w, main.size.height))
-}
+impl EventEmitter<NewTab> for WebPane {}
 
 /// The profile folder: one per pabrica profile, so `--demo` signs in separately.
 fn data_dir() -> PathBuf {
@@ -120,8 +46,9 @@ fn data_dir() -> PathBuf {
         .join("webview")
 }
 
-impl WebViewWindow {
-    fn new(url: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+impl WebPane {
+    /// Creates the web view as a child of `window`. Check [`WebPane::started`] afterwards.
+    pub fn new(url: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = flume::unbounded::<Report>();
         let mut context = WebContext::new(Some(data_dir()));
         let view = match build(&url, window, &mut context, tx, cx) {
@@ -143,7 +70,7 @@ impl WebViewWindow {
                         this.url = u;
                         cx.notify();
                     }
-                    Report::Open(u) => this.load(&u, cx),
+                    Report::Open(u) => cx.emit(NewTab(u)),
                 });
                 if done.is_err() {
                     break;
@@ -155,9 +82,24 @@ impl WebViewWindow {
             title: url.clone(),
             url,
             view,
+            shown: Cell::new(true),
             _context: context,
             _pump: pump,
         }
+    }
+
+    /// The page title, for the tab.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Whether the platform web view started; if not, the caller opens the browser instead.
+    pub fn started(&self) -> bool {
+        self.view.borrow().is_some()
     }
 
     fn with_view(&self, f: impl FnOnce(&WebView) -> wry::Result<()>) {
@@ -168,10 +110,11 @@ impl WebViewWindow {
         }
     }
 
-    pub fn load(&mut self, url: &str, cx: &mut Context<Self>) {
-        self.url = url.to_owned();
-        self.with_view(|v| v.load_url(url));
-        cx.notify();
+    /// Shows or hides the native view.
+    pub fn set_shown(&self, on: bool) {
+        if self.shown.replace(on) != on {
+            self.with_view(|v| v.set_visible(on));
+        }
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -184,7 +127,7 @@ impl WebViewWindow {
             .gap_1()
             .items_center()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(theme.title_bar_border)
             .bg(theme.title_bar)
             .child(
                 Button::new("web-back")
@@ -231,33 +174,22 @@ impl WebViewWindow {
     }
 }
 
-impl Render for WebViewWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.set_window_title(&self.title);
+impl Render for WebPane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.view.clone();
-        let theme = cx.theme();
-        let body = if view.borrow().is_some() {
-            // Keeps the native view over this area as the window resizes.
-            canvas(
-                move |bounds, _, _| {
-                    if let Some(v) = view.borrow().as_ref() {
-                        let _ = v.set_bounds(rect(bounds));
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .size_full()
-            .into_any_element()
-        } else {
-            div()
-                .p_4()
-                .text_color(theme.danger)
-                .child("The web view could not start. Use Open in browser.")
-                .into_any_element()
-        };
+        // Keeps the native view over this area as the window and panels resize.
+        let body = canvas(
+            move |bounds, _, _| {
+                if let Some(v) = view.borrow().as_ref() {
+                    let _ = v.set_bounds(rect(bounds));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .size_full();
         v_flex()
             .size_full()
-            .bg(theme.background)
+            .bg(cx.theme().background)
             .child(self.toolbar(cx))
             .child(div().flex_1().min_h_0().child(body))
     }
@@ -270,7 +202,7 @@ fn rect(b: Bounds<gpui::Pixels>) -> Rect {
     }
 }
 
-/// Creates the platform web view as a child of `window`, below the toolbar.
+/// Creates the platform web view as a child of `window`; the first paint sizes it.
 fn build(
     url: &str,
     window: &mut Window,
@@ -279,15 +211,10 @@ fn build(
     cx: &App,
 ) -> anyhow::Result<WebView> {
     platform::init()?;
-    let vp = window.viewport_size();
-    let initial = Bounds::new(
-        point(px(0.0), px(44.0)),
-        size(vp.width, (vp.height - px(44.0)).max(px(0.0))),
-    );
     let (title, nav, open) = (tx.clone(), tx.clone(), tx);
     let builder = WebViewBuilder::new_with_web_context(context)
         .with_url(url)
-        .with_bounds(rect(initial))
+        .with_bounds(rect(Bounds::default()))
         .with_document_title_changed_handler(move |t| {
             let _ = title.send(Report::Title(t));
         })
@@ -403,7 +330,7 @@ mod platform {
         builder.build_as_child(&Xlib(raw))
     }
 
-    /// Runs gtk's events alongside GPUI's while the web view window is open.
+    /// Runs gtk's events alongside GPUI's while a web view is open.
     pub fn start_pump<T: 'static>(cx: &mut gpui::Context<T>) {
         static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {

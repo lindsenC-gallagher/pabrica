@@ -54,6 +54,21 @@ pub fn kind_brief(kind: TaskKind) -> Option<&'static str> {
             "Run the project's tests and check the change does what the row asks. \
              Add any missing test and commit it. Report the results."
         }
+        TaskKind::AddressComment => {
+            "A bot left this review comment. Read the whole thread with `pabrica api pr.get` first. \
+             If the comment is right, fix it with a test, run the tests and commit to your branch, then call \
+             `task.complete`: pabrica posts your summary as the reply on the thread and resolves it. \
+             If the comment is wrong, or you cannot fix it, call `task.block` saying why; it then goes to the human."
+        }
+        TaskKind::TriageComment => {
+            "A person left this review comment. Judge it; do not change, create or commit any files, and do not reply on the PR. \
+             Read the whole thread with `pabrica api pr.get` and the code it points at. Then call `task.block` with your verdict, \
+             which the human decides on:\n\
+             1. AI-written? Yes, no or unsure, and the signals you used. A bot account is a strong yes; for a person, \
+             weigh the wording, generic advice, and boilerplate like summaries or severity badges.\n\
+             2. Do you agree? Yes, partly or no, and why.\n\
+             3. If you agree: the fix you propose, with the files to change."
+        }
         _ => return None,
     })
 }
@@ -216,6 +231,18 @@ mod tests {
         }
         t.kind = TaskKind::Develop;
         assert!(task_prompt(&row(), &t, &[], &[]).contains("commit to your branch"));
+    }
+
+    #[test]
+    fn comment_tasks_say_who_resolves_and_who_decides() {
+        let mut t = task();
+        t.kind = TaskKind::TriageComment;
+        let p = task_prompt(&row(), &t, &[], &[]);
+        assert!(p.contains("do not change, create or commit any files"));
+        assert!(p.contains("AI-written?") && p.contains("Do you agree?"));
+        t.kind = TaskKind::AddressComment;
+        let p = task_prompt(&row(), &t, &[], &[]);
+        assert!(p.contains("posts your summary as the reply on the thread and resolves it"));
     }
 
     #[test]

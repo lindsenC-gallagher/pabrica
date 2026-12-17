@@ -31,6 +31,7 @@ impl BoardData {
             sessions: &self.sessions,
             prs: &self.prs,
             work_items: &self.work_items,
+            snoozed: Default::default(),
         }
     }
 }

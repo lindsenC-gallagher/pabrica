@@ -1,0 +1,214 @@
+//! Review threads (D12): a bot's is fixed and resolved by an agent, a person's is triaged for me.
+
+use super::*;
+
+fn thread(id: &str, author: &str, is_bot: bool) -> EventKind {
+    EventKind::ReviewThread {
+        thread_id: id.into(),
+        author: author.into(),
+        is_bot,
+        excerpt: "Use the global process object.".into(),
+        url: format!("https://github.com/o/app/pull/7#discussion_{id}"),
+    }
+}
+
+impl H {
+    /// A paused feature row on the PR, with one task per thread raised, then the queue resumed.
+    async fn threads_on_pr(&self, threads: &[EventKind]) -> RowId {
+        self.call(Command::OrchestratorPause).await;
+        let row = self.feature("Exit codes").await;
+        self.call(Command::RowUpdate {
+            id: row.clone(),
+            patch: RowPatch {
+                pr: Some(Some(pr_ref())),
+                ..Default::default()
+            },
+        })
+        .await;
+        for t in threads {
+            self.integrate(t.clone());
+        }
+        let raised =
+            |t: &Task| matches!(t.kind, TaskKind::AddressComment | TaskKind::TriageComment);
+        let n = threads.len();
+        self.until(|| async { self.tasks().await.iter().filter(|t| raised(t)).count() == n })
+            .await;
+        self.call(Command::OrchestratorResume).await;
+        row
+    }
+
+    /// The session that picked up the task of `kind`, once one has.
+    async fn session_for(&self, kind: TaskKind) -> usize {
+        let find = || async {
+            for n in 0..self.driver.count() {
+                if self.task(&self.driver.task_of(n)).await.kind == kind {
+                    return Some(n);
+                }
+            }
+            None
+        };
+        self.until(|| async { find().await.is_some() }).await;
+        find().await.unwrap()
+    }
+
+    fn resolves(&self) -> Vec<ProviderAction> {
+        let all = self.provider.actions.lock().unwrap();
+        all.iter()
+            .filter(|a| matches!(a, ProviderAction::ResolveThread { .. }))
+            .cloned()
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn each_copilot_comment_is_picked_up_fixed_and_its_thread_resolved_after_the_push() {
+    let h = H::new();
+    let bot = "copilot-pull-request-reviewer";
+    let row = h
+        .threads_on_pr(&[thread("PRRT_1", bot, true), thread("PRRT_2", bot, true)])
+        .await;
+    let comments: Vec<Task> = h
+        .tasks()
+        .await
+        .into_iter()
+        .filter(|t| t.kind == TaskKind::AddressComment)
+        .collect();
+    assert_eq!(comments.len(), 2, "one task per comment");
+    let n = h.session_for(TaskKind::AddressComment).await;
+    assert!(!h.driver.spec(n).untrusted, "a fix may edit my code");
+    h.driver.emit(
+        n,
+        AgentEvent::Started {
+            claude_session_id: "c".into(),
+        },
+    );
+    h.call(Command::TaskComplete {
+        id: h.driver.task_of(n),
+        summary: "Uses the global `process` now, with a test.".into(),
+        artifacts: vec![],
+    })
+    .await;
+    h.until(|| async { h.resolves().len() == 1 }).await;
+    assert!(h.ws.pushed.lock().unwrap().contains(&row), "pushed first");
+    let ProviderAction::ResolveThread {
+        pr,
+        thread_id,
+        body,
+    } = h.resolves()[0].clone()
+    else {
+        unreachable!()
+    };
+    assert_eq!(pr, pr_ref());
+    let first = h.task(&h.driver.task_of(n)).await;
+    let TaskOrigin::Event { key } = &first.origin else {
+        panic!("{:?}", first.origin)
+    };
+    assert!(key.ends_with(&format!(":thread:{thread_id}")), "{key}");
+    assert!(body.starts_with("Uses the global `process` now, with a test."));
+    assert!(
+        body.contains("pabrica agent"),
+        "the reply says an agent wrote it"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_push_leaves_the_thread_open() {
+    let h = H::new();
+    *h.ws.push_error.lock().unwrap() = Some("rejected".into());
+    let row = h
+        .threads_on_pr(&[thread("PRRT_1", "copilot-pull-request-reviewer", true)])
+        .await;
+    let n = h.session_for(TaskKind::AddressComment).await;
+    h.complete(n).await;
+    h.until(|| async { h.ws.pushed.lock().unwrap().contains(&row) })
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(h.resolves().is_empty());
+}
+
+#[tokio::test]
+async fn a_comment_the_agent_cannot_resolve_is_blocked_and_mine() {
+    let h = H::new();
+    h.threads_on_pr(&[thread("PRRT_1", "copilot-pull-request-reviewer", true)])
+        .await;
+    let n = h.session_for(TaskKind::AddressComment).await;
+    let id = h.driver.task_of(n);
+    h.call(Command::TaskBlock {
+        id: id.clone(),
+        question: "Copilot is wrong: exitCode is set on the global, not the import.".into(),
+    })
+    .await;
+    let t = h.task(&id).await;
+    assert_eq!(t.status, TaskStatus::Blocked);
+    assert!(t.is_assigned_to_me());
+    assert!(h.driver.controls(n).contains(&AgentControl::Finish));
+    assert!(h.resolves().is_empty(), "nothing is said on the PR");
+}
+
+#[tokio::test]
+async fn a_persons_comment_is_triaged_read_only_then_blocked_on_me_with_the_verdict() {
+    let h = H::new();
+    let row = h
+        .threads_on_pr(&[
+            thread("PRRT_s1", "sam", false),
+            thread("PRRT_s2", "sam", false),
+        ])
+        .await;
+    let triage: Vec<Task> = h
+        .tasks()
+        .await
+        .into_iter()
+        .filter(|t| t.kind == TaskKind::TriageComment)
+        .collect();
+    assert_eq!(triage.len(), 2, "one task per comment");
+    assert!(triage[0].body_md.contains("Author: sam (user account)"));
+    let n = h.session_for(TaskKind::TriageComment).await;
+    assert!(
+        h.driver.spec(n).untrusted,
+        "read-only tools, never acceptEdits"
+    );
+    h.driver.emit(
+        n,
+        AgentEvent::Started {
+            claude_session_id: "c".into(),
+        },
+    );
+    // A write is refused without asking me.
+    h.driver.emit(
+        n,
+        AgentEvent::PermissionRequest {
+            request_id: "w1".into(),
+            tool: "Edit".into(),
+            input: serde_json::json!({ "file_path": "src/login.ts" }),
+        },
+    );
+    let refused = || {
+        h.driver.controls(n).into_iter().any(|c| {
+            matches!(c, AgentControl::PermissionReply { ref request_id, allow: false, .. } if request_id == "w1")
+        })
+    };
+    h.until(|| async { refused() }).await;
+    let id = h.driver.task_of(n);
+    let verdict = "1. AI-written? No: terse, names our own helper.\n2. Agree? Yes.\n3. Fix: drop the second redirect in src/login.ts.";
+    h.call(Command::TaskBlock {
+        id: id.clone(),
+        question: verdict.into(),
+    })
+    .await;
+    let t = h.task(&id).await;
+    assert_eq!(t.status, TaskStatus::Blocked);
+    assert!(t.is_assigned_to_me());
+    let arts = match h.call(Command::ArtifactList { row }).await {
+        Reply::Artifacts(a) => a,
+        r => panic!("{r:?}"),
+    };
+    let v = arts
+        .iter()
+        .find(|a| a.title == "Comment verdict")
+        .expect("verdict attached");
+    assert_eq!(
+        (v.task_id.as_ref(), v.content_md.as_str()),
+        (Some(&id), verdict)
+    );
+    assert!(h.resolves().is_empty(), "triage never replies on the PR");
+}

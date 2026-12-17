@@ -22,7 +22,6 @@ gpui::actions!(
         OpenPalette,
         ToggleKeyHints,
         ToggleSidebar,
-        TogglePinSidebar,
         TogglePinDetail,
         FocusSidebar,
         AskClaude,
@@ -36,8 +35,38 @@ gpui::actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
+        OpenRecent1,
+        OpenRecent2,
+        OpenRecent3,
+        OpenRecent4,
+        OpenRecent5,
+        OpenRecent6,
+        OpenRecent7,
+        OpenRecent8,
+        OpenRecent9,
     ]
 );
+
+/// The action that opens recent item `j` (0-based); the first nine have one.
+pub fn open_recent(j: usize) -> Option<Box<dyn Action>> {
+    let all: [fn() -> Box<dyn Action>; 9] = [
+        || Box::new(OpenRecent1),
+        || Box::new(OpenRecent2),
+        || Box::new(OpenRecent3),
+        || Box::new(OpenRecent4),
+        || Box::new(OpenRecent5),
+        || Box::new(OpenRecent6),
+        || Box::new(OpenRecent7),
+        || Box::new(OpenRecent8),
+        || Box::new(OpenRecent9),
+    ];
+    all.get(j).map(|f| f())
+}
+
+/// Which recent item `a` opens, if it is an `OpenRecentN`.
+pub fn recent_index(a: &dyn Action) -> Option<usize> {
+    (0..9).find(|j| open_recent(*j).is_some_and(|r| a.partial_eq(r.as_ref())))
+}
 
 gpui::actions!(
     list,
@@ -146,19 +175,83 @@ pub static SHORTCUTS: &[Shortcut] = &[
         true,
     ),
     s(
+        "alt-1",
+        None,
+        || Box::new(OpenRecent1),
+        NAV,
+        "Open recent item 1",
+        false,
+    ),
+    s(
+        "alt-2",
+        None,
+        || Box::new(OpenRecent2),
+        NAV,
+        "Open recent item 2",
+        false,
+    ),
+    s(
+        "alt-3",
+        None,
+        || Box::new(OpenRecent3),
+        NAV,
+        "Open recent item 3",
+        false,
+    ),
+    s(
+        "alt-4",
+        None,
+        || Box::new(OpenRecent4),
+        NAV,
+        "Open recent item 4",
+        false,
+    ),
+    s(
+        "alt-5",
+        None,
+        || Box::new(OpenRecent5),
+        NAV,
+        "Open recent item 5",
+        false,
+    ),
+    s(
+        "alt-6",
+        None,
+        || Box::new(OpenRecent6),
+        NAV,
+        "Open recent item 6",
+        false,
+    ),
+    s(
+        "alt-7",
+        None,
+        || Box::new(OpenRecent7),
+        NAV,
+        "Open recent item 7",
+        false,
+    ),
+    s(
+        "alt-8",
+        None,
+        || Box::new(OpenRecent8),
+        NAV,
+        "Open recent item 8",
+        false,
+    ),
+    s(
+        "alt-9",
+        None,
+        || Box::new(OpenRecent9),
+        NAV,
+        "Open recent item 9",
+        false,
+    ),
+    s(
         "ctrl-b",
         None,
         || Box::new(ToggleSidebar),
         NAV,
         "Collapse or expand the sidebar",
-        true,
-    ),
-    s(
-        "ctrl-shift-b",
-        None,
-        || Box::new(TogglePinSidebar),
-        NAV,
-        "Pin or float the sidebar",
         true,
     ),
     s(

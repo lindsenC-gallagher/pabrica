@@ -98,6 +98,8 @@ pub struct State {
     pub retries: HashMap<TaskId, u32>,
     /// Integration events waiting for a PR's detail before they can be placed.
     pub unlinked: HashMap<PrRef, Vec<IntegrationEvent>>,
+    /// Review-thread replies waiting for the row's branch push. Lost on restart: the thread stays open.
+    pub thread_replies: HashMap<RowId, Vec<ProviderAction>>,
     pub snoozed: HashMap<NotificationId, Timestamp>,
     /// Model per task kind for dynamic agents, from config `agents.models`.
     pub models: ModelTable,
@@ -193,6 +195,7 @@ impl State {
             pending_questions: HashMap::new(),
             retries: HashMap::new(),
             unlinked: HashMap::new(),
+            thread_replies: HashMap::new(),
             snoozed: HashMap::new(),
             models: ModelTable::default(),
             context_policy: ContextPolicy::default(),
@@ -385,6 +388,7 @@ impl State {
             sessions: &self.sessions,
             prs: &self.prs,
             work_items: &self.work_items,
+            snoozed: self.task_snoozes.keys().cloned().collect(),
         }
     }
 
@@ -526,9 +530,20 @@ impl State {
         why: TransitionCause,
         now: Timestamp,
     ) -> Result<(), EngineError> {
+        self.move_task_as(id, to, why, None, now)
+    }
+
+    fn move_task_as(
+        &mut self,
+        id: &TaskId,
+        to: TaskStatus,
+        why: TransitionCause,
+        by: Option<String>,
+        now: Timestamp,
+    ) -> Result<(), EngineError> {
         let i = self.task_index(id)?;
         let from = self.tasks[i].status;
-        let by = self.changed_by(&self.tasks[i], &why);
+        let by = by.unwrap_or_else(|| self.changed_by(&self.tasks[i], &why));
         self.tasks[i] = transition(&self.tasks[i], to, why)?;
         self.save_task(i);
         if from != to {
@@ -654,6 +669,101 @@ impl State {
             }
             self.notify_needs_me(i, now);
         }
+    }
+
+    /// `task.move`: I dragged a task to another column. History records it as mine.
+    fn move_by_me(
+        &mut self,
+        id: &TaskId,
+        to: TaskStatus,
+        now: Timestamp,
+    ) -> Result<(), EngineError> {
+        use TaskStatus::*;
+        let task = self.task(id)?.clone();
+        let rule = |m: &str| Err(EngineError::new(ErrorCode::Rule, m));
+        if task.kind.runs_remotely()
+            || matches!(
+                task.kind,
+                TaskKind::HumanReview | TaskKind::Signoff | TaskKind::Merge
+            )
+        {
+            return rule("use the buttons in the task's detail pane for this task");
+        }
+        let me = || Some("me".to_owned());
+        match (task.status, to) {
+            (from, to) if from == to => Ok(()),
+            (_, Closed) => {
+                let why = TransitionCause::Close {
+                    resolution: Resolution::Done,
+                };
+                self.move_task_as(id, Closed, why, me(), now)
+            }
+            (Closed, Waiting) => self.move_task_as(id, Waiting, TransitionCause::Reopen, me(), now),
+            (InProgress | Blocked, Waiting) => {
+                if let Some(s) = &task.session {
+                    self.stop_session(s, now);
+                }
+                self.move_task_as(id, Waiting, TransitionCause::Requeue, me(), now)
+            }
+            (Waiting | Closed, InProgress) => {
+                if task.status == Closed {
+                    self.move_task_as(id, Waiting, TransitionCause::Reopen, me(), now)?;
+                }
+                let i = self.task_index(id)?;
+                self.tasks[i].assignee = Some(AgentId::me());
+                let why = TransitionCause::Start { session: None };
+                self.move_task_as(id, InProgress, why, me(), now)
+            }
+            (Blocked, InProgress) => rule("answer it in the task's detail pane"),
+            _ => rule("a task can be moved to waiting, in_progress or closed"),
+        }
+    }
+
+    /// `task.assign`: my pick of who does a task. The scheduler starts it only on that agent.
+    fn assign_task(&mut self, id: &TaskId, agent: Option<AgentId>) -> Result<(), EngineError> {
+        let task = self.task(id)?.clone();
+        let rule = |m: String| Err(EngineError::new(ErrorCode::Rule, m));
+        if !task.is_open() {
+            return rule("the task is closed".into());
+        }
+        if task.kind.runs_remotely() {
+            return rule("the Claude app answers this task".into());
+        }
+        if let Some(a) = &agent {
+            let Some(found) = self.agents.iter().find(|x| &x.id == a) else {
+                return Err(EngineError::new(
+                    ErrorCode::NotFound,
+                    format!("no agent {a}"),
+                ));
+            };
+            if !found.enabled {
+                return rule(format!("{} is disabled", found.name));
+            }
+        }
+        // Approvals and merges stay mine (D11).
+        if role_for(task.kind) == AgentRole::Human && !agent.as_ref().is_some_and(AgentId::is_me) {
+            return rule(format!(
+                "a {} task can only be assigned to me",
+                task.kind.label()
+            ));
+        }
+        let running = task.status == TaskStatus::InProgress
+            && task
+                .session
+                .as_ref()
+                .and_then(|s| self.session(s))
+                .is_some_and(|s| s.state.is_live() && Some(&s.agent_id) != agent.as_ref());
+        if running {
+            return Err(EngineError::new(
+                ErrorCode::Conflict,
+                "the task is running; reassign it once it stops",
+            ));
+        }
+        let i = self.task_index(id)?;
+        self.tasks[i].assignee = agent;
+        self.save_task(i);
+        self.board_changed(EntityRef::Row(task.row_id));
+        Ok(())
     }
 
     /// "Not yet": takes the task off the queue and out of "blocked on me" until `until`.
@@ -848,6 +958,17 @@ impl State {
 
     // ---- sessions ----
 
+    /// A session I took the task away from: stop the process now and free its slot when it exits.
+    fn stop_session(&mut self, id: &SessionId, now: Timestamp) {
+        if self.live.contains(id) {
+            self.finishing.insert(id.clone());
+            self.out
+                .effects
+                .push(Effect::Control(id.clone(), AgentControl::Stop));
+        }
+        self.end_session(id, now);
+    }
+
     /// A session whose task is done: free its slot, and end the process after its turn.
     fn finish_session(&mut self, id: &SessionId, now: Timestamp) {
         if self.live.contains(id) {
@@ -883,6 +1004,7 @@ impl State {
     }
 
     pub fn plan(&self) -> Vec<Assignment> {
+        let snoozed: HashSet<TaskId> = self.task_snoozes.keys().cloned().collect();
         crate::scheduler::plan(&SchedInput {
             rows: &self.rows,
             tasks: &self.tasks,
@@ -893,9 +1015,9 @@ impl State {
             in_place: &self.in_place,
             live: &self.live,
             finishing: self.finishing.len(),
+            snoozed: &snoozed,
         })
         .into_iter()
-        .filter(|a| !self.task_snoozes.contains_key(&a.task))
         .map(|mut a| {
             let agent = self.agents.iter().find(|x| x.id == a.agent);
             if let (Some(agent), Ok(task)) = (agent, self.task(&a.task)) {
@@ -1120,11 +1242,19 @@ impl State {
                     .filter(|a| a.task_id.as_ref() == Some(&id))
                     .cloned()
                     .collect();
+                let deps = self
+                    .tasks
+                    .iter()
+                    .filter(|t| task.depends_on.contains(&t.id))
+                    .cloned()
+                    .collect();
                 Reply::Task(Box::new(TaskDetail {
                     view: self.source().task_view(task),
                     row,
                     session,
                     artifacts,
+                    deps,
+                    roster: self.agents.clone(),
                 }))
             }
             TaskCreate(new) => {
@@ -1193,12 +1323,12 @@ impl State {
                 transition(&task, TaskStatus::Closed, done.clone())?;
                 let row_id = task.row_id.clone();
                 // Every phase that may commit pushes, so the branch on origin stays current.
-                if pushes_after(task.kind)
-                    && let Ok(row) = self.row(&row_id)
-                    && row.repo.is_some()
-                {
+                let pushes =
+                    pushes_after(task.kind) && self.row(&row_id).is_ok_and(|r| r.repo.is_some());
+                if pushes && let Ok(row) = self.row(&row_id) {
                     self.out.effects.push(Effect::PushBranch(row.clone()));
                 }
+                self.resolve_thread_later(&task, &summary, pushes);
                 let summary = NewArtifact {
                     row_id: None,
                     task_id: None,
@@ -1230,6 +1360,15 @@ impl State {
             }
             TaskSnooze { id, until } => {
                 self.snooze_task(&id, until, now)?;
+                Reply::Ok
+            }
+            TaskMove { id, to } => {
+                self.move_by_me(&id, to, now)?;
+                Reply::Ok
+            }
+            TaskAssign { id, agent } => {
+                self.assign_task(&id, agent)?;
+                self.settle_all(now);
                 Reply::Ok
             }
             TaskStart { id } => {
@@ -1599,7 +1738,7 @@ impl State {
     }
 
     /// Like `add_artifact`, but replaces one with the same row, task, kind and title.
-    fn put_artifact(
+    pub(crate) fn put_artifact(
         &mut self,
         row_id: RowId,
         task_id: Option<TaskId>,
@@ -1629,6 +1768,7 @@ impl State {
         result: Result<crate::PushOutcome, String>,
         now: Timestamp,
     ) {
+        self.send_thread_replies(row_id, result.is_ok());
         let Ok(row) = self.row(row_id).cloned() else {
             return;
         };
@@ -1735,7 +1875,9 @@ impl State {
         question: String,
         now: Timestamp,
     ) -> Result<(), EngineError> {
-        if self.yolo_answer(id, &question, now)? {
+        // A triage verdict is always mine to decide, even in YOLO.
+        let triage = self.task(id)?.kind == TaskKind::TriageComment;
+        if !triage && self.yolo_answer(id, &question, now)? {
             return Ok(());
         }
         let task = self.task(id)?.clone();
@@ -1765,6 +1907,15 @@ impl State {
             format!("question:{}:{}", id, now.timestamp_micros()),
             now,
         );
+        if matches!(
+            task.kind,
+            TaskKind::AddressComment | TaskKind::TriageComment
+        ) {
+            self.comment_to_me(&task, &question, now);
+            if let Some(s) = &task.session {
+                self.finish_session(s, now);
+            }
+        }
         Ok(())
     }
 

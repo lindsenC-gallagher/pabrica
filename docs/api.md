@@ -45,7 +45,7 @@ pabrica api events.subscribe '{"topics":["todo"]}'   # the same thing, long form
 ```
 
 - **Topics**: `board`, `sessions`, `todo`, `history`, `notifications`, `config`, `theme`, `chat`, `integrations`, `orchestrator`, `app`, `usage`. Terminal output is only sent for `{"terminal": <id>}`.
-- **Events** have a `type`: `changed` (with `topic` and `refs`), `session_progress`, `notified`, `notifications_changed`, `theme_changed`, `config_changed`, `chat_delta`, `terminal_output`, `terminal_exited`, `navigate`, `focus`, `confirm_request`, `orchestrator_changed`.
+- **Events** have a `type`: `changed` (with `topic` and `refs`), `session_progress`, `notified`, `notifications_changed`, `theme_changed`, `config_changed`, `chat_delta`, `terminal_output`, `terminal_exited`, `navigate`, `focus`, `confirm_request`, `orchestrator_changed`, `activity` (topic `board`: every piece of background work in flight now, such as a provider poll, as `{key, label}`; empty when idle).
 - **On `changed`**, refetch what you care about, for example `board.get` or `row.get` with an id from `refs`.
 - **A slow reader** misses events rather than slowing the app down. Refetch after a gap.
 
@@ -73,7 +73,8 @@ A bad line gets an error response with the same `id` (or 0 if it has none), and 
 3. **What is assigned to me?** `pabrica api board.get '{"filter":{"assigned_to_me":true}}'`.
 4. **Add a todo with a reminder an hour before it is due.** `pabrica api todo.create '{"title":"Send KPIs","due_at":"2026-12-18T15:00:00Z","reminders":[{"type":"before_due","minutes":60}]}'`. Check the exact shape with `pabrica api help todo.create`.
 5. **Queue a bug for the agents.** `pabrica api row.create '{"kind":"bug","title":"Crash on empty config"}'`. It joins the bottom of the board. Use `row.move` to raise its priority.
-6. **Show something to the user.** `pabrica api app.navigate '{"route":{"type":"entity","target":{"kind":"row","ref":"row_feature"}}}'` opens it in the window, and `pabrica api notify '{"title":"Done"}'` raises a notification.
+6. **Hand a task to someone.** `pabrica api task.assign '{"id":"task_3","agent":"reviewer"}'`. The orchestrator starts it only on that agent. Use `"me"` to keep agents off it, or `null` to let pabrica pick again. Each task in `board.get` has `available: true` when nothing holds it back, the same rule the orchestrator starts work by.
+7. **Show something to the user.** `pabrica api app.navigate '{"route":{"type":"entity","target":{"kind":"row","ref":"row_feature"}}}'` opens it in the window, and `pabrica api notify '{"title":"Done"}'` raises a notification.
 
 ### For agents that pabrica runs
 
@@ -265,6 +266,22 @@ Snooze a task until a time. Changes state.
 
 ```sh
 pabrica api task.snooze '{"id":"task_3","until":"1970-01-01T00:00:00Z"}'
+```
+
+#### `task.assign`
+
+Assign a task to an agent or me, or null to let the orchestrator pick. Changes state.
+
+```sh
+pabrica api task.assign '{"agent":"developer","id":"task_3"}'
+```
+
+#### `task.move`
+
+Move a task to waiting, in_progress (mine, now) or closed, stopping its agent. Changes state.
+
+```sh
+pabrica api task.move '{"id":"task_3","to":"waiting"}'
 ```
 
 ### agent
