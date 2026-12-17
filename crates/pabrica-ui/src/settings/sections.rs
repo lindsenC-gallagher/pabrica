@@ -77,8 +77,10 @@ impl SettingsPage {
         cx: &Context<Self>,
     ) -> gpui::Div {
         let theme = cx.theme();
+        // min_w_0 lets long help wrap instead of pushing the control off the page.
         let mut left = v_flex()
             .flex_1()
+            .min_w_0()
             .gap_0p5()
             .child(div().text_sm().child(title.to_owned()));
         if !help.is_empty() {
