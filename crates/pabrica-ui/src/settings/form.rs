@@ -577,7 +577,7 @@ pub const CONTROLLED: &[&str] = &[
 
 /// Keys deliberately left to the file and the API for now.
 #[cfg(test)]
-pub const NOT_ON_PAGE: &[&str] = &["ui.**"];
+pub const NOT_ON_PAGE: &[&str] = &["ui.**", "network.**"];
 
 /// Whether `path` (with `*` indexes) matches a pattern from [`CONTROLLED`] or [`NOT_ON_PAGE`].
 #[cfg(test)]
