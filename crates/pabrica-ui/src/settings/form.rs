@@ -17,13 +17,14 @@ pub enum Section {
     Github,
     Ado,
     Gitlab,
+    Network,
     Appearance,
     Keyboard,
     Data,
 }
 
 impl Section {
-    pub const ALL: [Section; 13] = [
+    pub const ALL: [Section; 14] = [
         Section::General,
         Section::Agents,
         Section::Models,
@@ -34,6 +35,7 @@ impl Section {
         Section::Github,
         Section::Ado,
         Section::Gitlab,
+        Section::Network,
         Section::Appearance,
         Section::Keyboard,
         Section::Data,
@@ -51,6 +53,7 @@ impl Section {
             Section::Github => "GitHub",
             Section::Ado => "Azure DevOps",
             Section::Gitlab => "GitLab",
+            Section::Network => "Network",
             Section::Appearance => "Appearance",
             Section::Keyboard => "Keyboard",
             Section::Data => "Data",
@@ -70,6 +73,7 @@ impl Section {
             Section::Github => "github",
             Section::Ado => "ado",
             Section::Gitlab => "gitlab",
+            Section::Network => "network",
             Section::Appearance => "appearance",
             Section::Keyboard => "keyboard",
             Section::Data => "data",
@@ -97,6 +101,7 @@ impl Section {
             Section::Github => "github token host user review bot check integration account",
             Section::Ado => "azure devops ado tfs token url project api ca integration account",
             Section::Gitlab => "gitlab token url ca integration account",
+            Section::Network => "network proxy http https firewall corporate internet",
             Section::Appearance => "theme dark light colour color system",
             Section::Keyboard => "keymap shortcut key binding",
             Section::Data => "folder path cache history retention logs config file",
@@ -569,6 +574,8 @@ pub const CONTROLLED: &[&str] = &[
     "integrations.gitlab.*.base_url",
     "integrations.gitlab.*.tls_ca_file",
     "integrations.gitlab.*.claude_bot",
+    "network",
+    "network.proxy",
     "keymap.**",
     "data.history_retention_days",
     "data.http_cache_days",
@@ -577,7 +584,7 @@ pub const CONTROLLED: &[&str] = &[
 
 /// Keys deliberately left to the file and the API for now.
 #[cfg(test)]
-pub const NOT_ON_PAGE: &[&str] = &["ui.**", "network.**"];
+pub const NOT_ON_PAGE: &[&str] = &["ui.**"];
 
 /// Whether `path` (with `*` indexes) matches a pattern from [`CONTROLLED`] or [`NOT_ON_PAGE`].
 #[cfg(test)]
@@ -810,6 +817,30 @@ mod tests {
             vec![Section::Github, Section::Gitlab]
         );
         assert_eq!(Section::from_slug("ado"), Some(Section::Ado));
+        assert_eq!(Section::matching("proxy"), vec![Section::Network]);
+    }
+
+    #[test]
+    fn the_proxy_must_be_an_http_url_with_a_host_and_blank_removes_it() {
+        let set = |raw: &str| {
+            let v = parse_field(FieldKind::Optional, raw)?;
+            edit(&current(), "network.proxy", v)
+        };
+        assert_eq!(
+            set(" http://user:pw@proxy.corp:8080 "),
+            Ok(json!({ "network": { "proxy": "http://user:pw@proxy.corp:8080" } }))
+        );
+        assert!(set("https://proxy.corp").is_ok());
+        for bad in [
+            "proxy.corp:8080",
+            "socks5://proxy.corp",
+            "http://",
+            "http://user@/",
+        ] {
+            let err = set(bad).unwrap_err();
+            assert!(err.contains("http:// or https://"), "{bad}: {err}");
+        }
+        assert_eq!(set(""), Ok(json!({ "network": { "proxy": null } })));
     }
 
     #[test]
@@ -910,8 +941,12 @@ mod tests {
         c.keymap
             .insert("pabrica::ShowBoard".into(), "ctrl-1".into());
         let all = [CONTROLLED, NOT_ON_PAGE].concat();
-        let missing: Vec<String> = leaf_paths(&serde_json::to_value(&c).unwrap())
-            .into_iter()
+        // Unset, `network` is an empty map and so a leaf of its own; set, it is `network.proxy`.
+        let mut set = c.clone();
+        set.network.proxy = Some("http://proxy.corp:8080".into());
+        let missing: Vec<String> = [c, set]
+            .iter()
+            .flat_map(|c| leaf_paths(&serde_json::to_value(c).unwrap()))
             .filter(|p| !covered(p, &all))
             .collect();
         assert!(

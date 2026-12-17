@@ -60,6 +60,7 @@ impl SettingsPage {
             Section::Gitlab => self
                 .accounts(Provider::Gitlab, window, cx)
                 .into_any_element(),
+            Section::Network => self.network(window, cx).into_any_element(),
             Section::Appearance => self.appearance(cx).into_any_element(),
             Section::Keyboard => self.keyboard(window, cx).into_any_element(),
             Section::Data => self.data(window, cx).into_any_element(),
@@ -1017,6 +1018,19 @@ impl SettingsPage {
             col = col.child(row);
         }
         col
+    }
+
+    fn network(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        v_flex().child(self.text_row(
+            "network.proxy",
+            "Proxy",
+            "One http:// or https:// proxy for GitHub, GitLab and Azure DevOps, \
+             e.g. http://proxy.corp:8080. Leave blank to use HTTPS_PROXY, HTTP_PROXY \
+             and NO_PROXY, then the system proxy. PAC files and WPAD are not read.",
+            FieldKind::Optional,
+            window,
+            cx,
+        ))
     }
 
     fn data(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {

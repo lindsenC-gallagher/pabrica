@@ -736,6 +736,7 @@ fn screen_context(section: Section, value: &Value) -> ScreenContext {
         Section::Github => &["integrations.github"],
         Section::Ado => &["integrations.ado"],
         Section::Gitlab => &["integrations.gitlab"],
+        Section::Network => &["network"],
         Section::Appearance => &["app.theme"],
         Section::Keyboard => &["keymap"],
         Section::Data => &["data"],
