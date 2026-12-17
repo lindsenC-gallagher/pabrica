@@ -638,7 +638,7 @@ impl BoardView {
             None => None,
         };
         if let Some(url) = url {
-            cx.open_url(&url);
+            crate::webview::open(&url, cx);
         }
     }
 

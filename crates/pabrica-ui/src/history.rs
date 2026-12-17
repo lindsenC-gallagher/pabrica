@@ -295,7 +295,7 @@ impl HistoryPage {
             return;
         };
         match target {
-            EntityRef::Url(u) => cx.open_url(&u),
+            EntityRef::Url(u) => crate::webview::open(&u, cx),
             other => cx.emit(OpenEntity(other)),
         }
     }
@@ -306,7 +306,7 @@ impl HistoryPage {
             return;
         };
         let cmd = match target {
-            EntityRef::Url(u) => return cx.open_url(&u),
+            EntityRef::Url(u) => return crate::webview::open(&u, cx),
             EntityRef::Pr(pr) => Command::PrGet { pr, fresh: false },
             EntityRef::WorkItem(wi) => Command::WorkItemGet { wi, fresh: false },
             _ => return,
@@ -321,7 +321,7 @@ impl HistoryPage {
             };
             let _ = this.update(cx, |this, cx| {
                 match url {
-                    Ok(u) => cx.open_url(&u),
+                    Ok(u) => crate::webview::open(&u, cx),
                     Err(e) => this.error = Some(e),
                 }
                 cx.notify();

@@ -442,8 +442,8 @@ impl DetailPane {
 
     pub fn open_in_browser(&mut self, cx: &mut Context<Self>) {
         match self.url() {
-            Some(url) => cx.open_url(&url),
-            None => self.status = Some("Nothing to open in the browser".into()),
+            Some(url) => crate::webview::open(&url, cx),
+            None => self.status = Some("Nothing to open".into()),
         }
         cx.notify();
     }

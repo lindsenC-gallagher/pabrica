@@ -295,12 +295,13 @@ fn link_line(i: usize, l: &WorkItemLink, cx: &mut Context<DetailPane>) -> impl I
     let theme = cx.theme().clone();
     let target = link_target(l);
     let url = l.url.clone();
+    let menu_url = url.clone();
     let shown = match &target {
         Some(DetailTarget::Pr(pr)) => format!("{}#{}", pr.repo, pr.number),
         Some(DetailTarget::WorkItem(wi)) => format!("AB#{}", wi.id),
         _ => l.url.clone(),
     };
-    h_flex()
+    let line = h_flex()
         .id(("wi-link", i))
         .gap_2()
         .p_1()
@@ -319,8 +320,9 @@ fn link_line(i: usize, l: &WorkItemLink, cx: &mut Context<DetailPane>) -> impl I
         )
         .on_click(cx.listener(move |this, _, _, cx| match &target {
             Some(t) => this.open(t.clone(), cx),
-            None => cx.open_url(&url),
-        }))
+            None => crate::webview::open(&url, cx),
+        }));
+    crate::webview::with_link_menu(line, menu_url)
 }
 
 #[cfg(test)]

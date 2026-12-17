@@ -273,7 +273,7 @@ impl Workspace {
                 Route::Settings(Some("agents".into()))
             }
             Route::Entity(EntityRef::Url(u)) => {
-                cx.open_url(&u);
+                crate::webview::open(&u, cx);
                 return;
             }
             r => r,
@@ -453,6 +453,7 @@ impl Workspace {
                         panel::update(cx, |p| p.resize(side, w, window_w));
                         window.refresh();
                     }
+                    Some(("web", url)) => crate::webview::open_here(url, cx),
                     Some(("workitem", id)) => {
                         let wi = pabrica_core::fixtures::sample::work_item(id.parse().unwrap_or(0));
                         ws.go(Route::Entity(EntityRef::WorkItem(wi)), window, cx)
@@ -703,6 +704,7 @@ impl Workspace {
                     window,
                     cx,
                 );
+                crate::webview::init(&config, cx);
                 if starting {
                     panel::init(ws.engine.clone(), Panels::from_config(&config), cx);
                     window.refresh();

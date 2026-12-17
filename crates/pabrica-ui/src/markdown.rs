@@ -315,6 +315,7 @@ impl RenderOnce for MarkdownPane {
                     let owner = self.owner.clone();
                     TextView::markdown(ElementId::Name(id), md)
                         .selectable(true)
+                        .on_link_click(|url, _, _, cx| crate::webview::open(url, cx))
                         .image_source(move |uri: &SharedUri| {
                             match attachment_path(uri.as_ref(), &dir, owner.as_deref()) {
                                 Some(p) => ImageSource::from(p),

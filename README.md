@@ -15,12 +15,15 @@ You need Rust (the version in `rust-toolchain.toml` installs itself) and the [`c
 2. Run: `target/release/pabrica`
 3. Try it safely first (see below): `target/release/pabrica --demo`
 
-On Linux, install the GPUI libraries first:
+On Linux, install the GPUI and WebKitGTK libraries first:
 
 ```sh
 sudo apt install build-essential pkg-config libfontconfig-dev libwayland-dev \
-  libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 libdbus-1-dev
+  libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 libdbus-1-dev \
+  libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
 ```
+
+On Windows the in-app web view uses the WebView2 runtime, which Windows 11 already has.
 
 ## Try it safely
 
@@ -83,6 +86,18 @@ Settings live in a YAML file you can also edit by hand:
 | `h j k l` or arrows | Move across the board |
 | `Enter` | Open the card |
 | `n` / `t` | New row / new task |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+Shift+0` | Bigger, smaller, default text (16 px; also in Settings, Appearance) |
+
+One right-side panel shows at a time: the detail pane, Ask Claude or notifications. Opening one closes the others.
+
+## Links open inside pabrica
+
+GitHub, GitLab and Azure DevOps links (PRs, issues, work items, commits) open in a pabrica web view window beside the main one. Other links open in your browser.
+
+- **Right-click a link** for **Open here**, **Open in browser** and **Copy link**.
+- **Sign in once.** The web view keeps its own sign-in in pabrica's data folder; `--demo` has its own. pabrica never hands it your tokens.
+- **On-prem TFS** signs in with your Windows account.
+- **Turn it off** with `ui.webview: false` or Settings, Appearance.
 
 You can change any key in `config.yaml` under `keymap`.
 

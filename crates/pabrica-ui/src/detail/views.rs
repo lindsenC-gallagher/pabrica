@@ -114,15 +114,7 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
                         .child(title.unwrap_or_else(|| "Loading...".into())),
                 ),
         )
-        .child(
-            Button::new("detail-browser")
-                .label("Open in browser")
-                .small()
-                .ghost()
-                .tooltip("o")
-                .disabled(pane.url().is_none())
-                .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx))),
-        )
+        .child(open_button(pane, cx))
         .child(crate::panel::pin_button(crate::panel::Side::Detail, cx))
         .child(
             Button::new("detail-close")
@@ -320,28 +312,14 @@ fn task_overview(
                         .child(format!("{} answered", a.author)),
                 )
                 .child(div().text_sm().child(a.excerpt.clone()))
-                .child(
-                    div()
-                        .id("task-answer-url")
-                        .text_sm()
-                        .text_color(theme.link)
-                        .cursor_pointer()
-                        .child(url.clone())
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
-                ),
+                .child(crate::webview::link("task-answer-url", url.clone(), cx)),
         );
     }
     if let Some(url) = &task.url {
         let url = url.clone();
-        body = body.child(section("Source", cx)).child(
-            div()
-                .id("task-url")
-                .text_sm()
-                .text_color(theme.link)
-                .cursor_pointer()
-                .child(url.clone())
-                .on_click(move |_, _, cx| cx.open_url(&url)),
-        );
+        body = body
+            .child(section("Source", cx))
+            .child(crate::webview::link("task-url", url, cx));
     }
     if !t.artifacts.is_empty() {
         body = body.child(section("Artifacts", cx));
@@ -859,7 +837,7 @@ fn timeline_view(
             e.at.with_timezone(&chrono::Local)
                 .format("%d %b %H:%M")
                 .to_string();
-        let mut line = h_flex()
+        let line = h_flex()
             .id(("timeline", i))
             .gap_2()
             .items_start()
@@ -875,13 +853,37 @@ fn timeline_view(
                     .child(when),
             )
             .child(div().flex_1().min_w_0().text_sm().child(e.text));
-        if let Some(url) = e.url {
-            line = line
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.secondary))
-                .on_click(move |_, _, cx| cx.open_url(&url));
+        match e.url {
+            Some(url) => {
+                let open = url.clone();
+                let line = line
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.secondary))
+                    .on_click(move |_, _, cx| crate::webview::open(&open, cx));
+                list = list.child(crate::webview::with_link_menu(line, url));
+            }
+            None => list = list.child(line),
         }
-        list = list.child(line);
     }
     list
+}
+
+/// Opens the PR or work item: in the web view for a code host (U7), else in the browser.
+/// Right-click it for Open in browser and Copy link.
+fn open_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> gpui::AnyElement {
+    let url = pane.url();
+    let here = url
+        .as_deref()
+        .is_some_and(|u| crate::webview::policy(cx).opens_here(u));
+    let button = Button::new("detail-browser")
+        .label(if here { "Open" } else { "Open in browser" })
+        .small()
+        .ghost()
+        .tooltip("o")
+        .disabled(url.is_none())
+        .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx)));
+    match url {
+        Some(url) => crate::webview::with_link_menu(div().child(button), url).into_any_element(),
+        None => button.into_any_element(),
+    }
 }

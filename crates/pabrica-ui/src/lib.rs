@@ -21,6 +21,7 @@ mod terminal;
 mod theme;
 mod toast;
 mod todo;
+mod webview;
 mod zoom;
 
 pub use app::run;

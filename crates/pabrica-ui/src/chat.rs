@@ -334,7 +334,7 @@ impl ChatPanel {
             while let Ok(url) = clicked.recv_async().await {
                 let done = this.update(cx, |_, cx| match parse_link(&url) {
                     Some(e) => cx.emit(ChatPanelEvent::Open(e)),
-                    None => cx.open_url(&url),
+                    None => crate::webview::open(&url, cx),
                 });
                 if done.is_err() {
                     break;

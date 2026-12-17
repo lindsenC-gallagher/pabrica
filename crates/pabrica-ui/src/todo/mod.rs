@@ -449,7 +449,7 @@ impl TodoPage {
     /// Opens a link chip: URLs in the browser, todos here, the rest through the shell.
     fn open_link(&mut self, target: EntityRef, window: &mut Window, cx: &mut Context<Self>) {
         match target {
-            EntityRef::Url(u) => cx.open_url(&u),
+            EntityRef::Url(u) => crate::webview::open(&u, cx),
             EntityRef::Todo(id) => self.open_todo(id, window, cx),
             other => cx.emit(OpenEntity(other)),
         }
