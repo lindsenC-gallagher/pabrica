@@ -381,3 +381,6 @@ Append-only. Newest entry at the bottom. Times are local (NZ).
 ## 2026-12-17 — Proxy wiring done; CI queue
 - **Proxy wiring (opus) done**, ad8c429, 15586ab, 6b8d037: providers built with `network.proxy` and rebuilt when it changes; Settings → Network (Proxy field; blank = environment then system proxy; PAC/WPAD not read); `every_config_key_has_a_control` covers `network` and `network.proxy`. Screenshot checked by me.
 - CI had five runs queued or running behind each other. Added a `concurrency` group to the workflow (newer push cancels an older run on the same branch) and cancelled the superseded runs.
+
+## 2026-12-17 — U6 demo mode requested
+- User: "add a demo mode so i can test this without affecting my main config". Spawned **demo mode (opus)**: `pabrica --demo` runs the real engine on a separate profile (`pabrica-demo` config/data folders, socket, lock and keyring namespace), seeded with sample rows and the queue paused, opus-only models; `--demo --reset` wipes only the demo profile; "Demo" badge + window title; `pabrica api --demo`.
