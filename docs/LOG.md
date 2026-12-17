@@ -360,3 +360,7 @@ Append-only. Newest entry at the bottom. Times are local (NZ).
 - **Known limits:** Linux children can `setsid` out of the process group; macOS has no group check; off-host image hops bypass a required corporate proxy.
 - **Still blocked on the user:** CI needs `gh auth refresh -h github.com -s workflow --user ccldd`, then `git mv .github/ci.yml.pending .github/workflows/ci.yml` and push.
 - **Next if resumed:** honour the system proxy for off-host image hops (proxy CONNECT to the pinned host); Linux cgroup-free containment (PR_SET_CHILD_SUBREAPER + pidfd tracking); a fourth review only if larger changes land.
+
+## 2026-12-17 — U5: repo moved to the work account; CI on
+- User: "push to lindsenc-gallagher for now", then chose a new repo under the work account (the work account has the `workflow` scope but only read access to `ccldd/pabrica`).
+- Created public `lindsenC-gallagher/pabrica`, added it as remote `work`, moved `.github/ci.yml.pending` → `.github/workflows/ci.yml`, pushed `main` with the work account's token per command (no `gh auth switch`). `ccldd/pabrica` stays at 320d413. Push rule in `docs/AGENTS.md` updated; U5 in DECISIONS.
