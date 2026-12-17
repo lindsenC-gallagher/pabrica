@@ -45,6 +45,10 @@ New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
 ## Not started
 
 - **gh-plus in pabrica:** plan in `docs/plans/gh-plus-in-pabrica.md`. The user agreed to all five decisions. **Wait for "go" before phase 1.** Never edit `C:\Dev\gh-plus`. Rust only.
+- **Multiple workspaces:** each window is a workspace with its own board. Opening the app opens the last workspace. Switching workspace opens a new window and keeps the current one open.
+- **Do-not-disturb switch in the sidebar:** suppresses toasts.
+- **Orchestrator as Rust code, not an agent:** check which orchestration steps still run through an agent and move them into the engine.
+- **Terminal icon next to each agent in the sidebar:** opens that agent's Claude Code session in a terminal in a new tab.
 - **CPU and memory per agent:** an indicator for each running agent session.
 - **New-tab button:** opens a website, a PowerShell terminal, or a Claude Code session with its working folder set to `C:\Dev`.
 
