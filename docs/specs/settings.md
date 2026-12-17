@@ -6,7 +6,7 @@ The Settings page is a form over `config.yaml` and the keystore. You connect ser
 
 ## Behaviour the user sees
 
-The page has a section list on the left and a form on the right. `Ctrl+4` opens it. `/` filters settings by name.
+The page has a section list on the left and a form on the right. `Alt+S` opens it. `/` filters settings by name.
 
 | Section | What you set |
 |---|---|
@@ -19,7 +19,7 @@ The page has a section list on the left and a form on the right. `Ctrl+4` opens 
 | **Azure DevOps** | Servers: base URL, project, API version, CA file, token. |
 | **GitLab** | Instances: base URL, CA file, token. |
 | **Appearance** | Theme picker with preview. Follow system. Open themes folder. |
-| **Keyboard** | Every action and its shortcut. Click to rebind. Reset to default. |
+| **Keyboard** | Keyboard style (`app.keymap_style`: default or vim). Every action and its shortcut. Click to rebind. Reset to default. |
 | **Data** | Folder paths. Cache size and "Clear cache". History retention. Open config file. Open logs. |
 
 **Connecting a service**
@@ -149,6 +149,7 @@ pub trait Autostart: Send + Sync {
 - When the token field is blank, `integration.test` must fall back to the stored token.
 - **Live tokens (2026-12-17):** a token saved or removed here, or an added, edited or removed account, applies at once: the engine rebuilds only that provider.
 - **Keymap overrides (AC7) done:** the shell applies `keymap` at start and on `ConfigChanged`, and the sidebar, palette, top bar and key-hint overlay show the overridden keys. The engine's YAML writer breaks the file on a `keymap` patch (`keymap: "pabrica::ShowBoard": ctrl-shift-b` on one line), so saving an override from this page fails until S2 fixes it.
+- **Keyboard style (2026-12-17):** Keyboard has a Default/Vim picker for `app.keymap_style`. The shell reapplies keys on `ConfigChanged`, so a switch works at once. The vim keys are in `docs/specs/history.md`.
 - **Allowed tools (2026-12-17):** the Agents section has `agents.allowed_tools` as a comma-separated field (`FieldKind::List`), so AC1 holds again after the pipeline stream added the key.
 - **Pipelines and Notifications sections (2026-12-17):** Pipelines has one field per row kind (`research, plan, +review`; `+` runs alongside the step before), the built-in list as help, and Reset to remove the override. Notifications has quiet hours (`22:00-07:00`) and a channel per kind (default, in_app, os_toast, off; default removes the override). Parsing is `form::parse_field` with `FieldKind::Pipeline` and `FieldKind::QuietHours`; AC1 now counts both keys as controlled.
 - **Network section (2026-12-17):** one Proxy field for `network.proxy` (`FieldKind::Optional`; `Config::validate` refuses anything but an http(s) URL with a host). Blank removes the key, so the environment and then the system proxy apply. The help says PAC and WPAD are not read. AC1 covers `network` and `network.proxy`. Long help now wraps instead of pushing the control off the page.

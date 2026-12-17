@@ -183,3 +183,5 @@ Phase mapping: `Research`/`Investigate` show as research, `Plan` as plan, `Devel
 - **U9 (2026-12-17), additive**: `Row.yolo`, `NewRow.yolo`, `RowPatch.yolo`, `RowKind::takes_yolo`, `TaskKind::Signoff`, `BlockReason::Signoff`, `Decision.task_id` and `Decision.yolo: OnBehalf` (`on_behalf_of_user`, `significance`, `alternatives`, `how_to_reverse`, `review`), the same on `NewDecision`, `why` also read as `reason`, `Significance` with `rank()`, `DecisionReview`, `rules::review_kind`, and the window-only `Command::DecisionReview` (`decision.review`).
 
 **Left for later**: nothing in core. Other streams can ask S0 for new types or commands.
+
+- **2026-12-17, additive**: `PrSnapshot.my_review: Option<MyReview>` (`MyReviewState`: approved, changes requested, commented, dismissed; `commit`), `EventKind::{MyApprovalReset, MyApproved, MyReviewComment, MyCommentAnswered, MyCommentResolved}`, `my_comment_key`, `TaskKind::{ReReview, AwaitAuthor, CheckReply}`, `rules::{comment_wants_change, check_reply_for, my_comment_tasks}`. `needs_me` blocks a `ReReview` as `HumanReview`; `is_available` is false for `AwaitAuthor`.

@@ -38,18 +38,20 @@ pub fn work_item(id: u64) -> WorkItemRef {
 
 /// Architect, Developer, Reviewer and me.
 pub fn agents() -> Vec<Agent> {
-    let a = |id: &str, name: &str, role, model: &str| Agent {
+    use Skill::*;
+    let a = |id: &str, name: &str, role, model: &str, skills: &[Skill]| Agent {
         id: AgentId::from(id),
         name: name.into(),
         role,
         model: ModelPolicy::from(model.to_owned()),
         enabled: true,
+        skills: skills.iter().copied().collect(),
     };
     vec![
-        a("architect", "Architect", AgentRole::Architect, "fable"),
-        a("developer", "Developer", AgentRole::Developer, "opus"),
-        a("reviewer", "Reviewer", AgentRole::Reviewer, "fable"),
-        a("me", "Me", AgentRole::Human, "dynamic"),
+        a("architect", "Architect", AgentRole::Architect, "fable", &[Plan]),
+        a("developer", "Developer", AgentRole::Developer, "opus", &[Develop, Chore]),
+        a("reviewer", "Reviewer", AgentRole::Reviewer, "fable", &[Review]),
+        a("me", "Me", AgentRole::Human, "dynamic", &[]),
     ]
 }
 
@@ -99,6 +101,7 @@ impl Builder {
             url: None,
             created_at: self.now - Duration::hours(48) + Duration::minutes(n),
             answer: None,
+            seq: self.tasks.len() as u64 + 1,
         });
         id
     }
@@ -142,6 +145,7 @@ fn row(id: &str, kind: RowKind, title: &str, rank: i64, now: Timestamp) -> Row {
         work_item: None,
         created_at: now - Duration::days(3) + Duration::minutes(rank),
         closed_at: None,
+        seq: 0,
     }
 }
 
@@ -324,6 +328,33 @@ pub fn state(now: Timestamp) -> FakeState {
             url: mention_url.into(),
         });
     }
+    // My approval was dismissed by a push, and one of my comments waits on sam.
+    let again = b.add(
+        "row_review",
+        ReReview,
+        "Review again: your approval was reset",
+        Blocked,
+        Some("me"),
+        TaskOrigin::Event {
+            key: "github:github.com/example/doors#57:approval_reset@9f8e7d6:0".into(),
+        },
+    );
+    b.get(&again).block = Some(BlockReason::HumanReview);
+    let waiting = b.add(
+        "row_review",
+        AwaitAuthor,
+        "Waiting on author: Cap the backoff at 30 seconds",
+        Waiting,
+        None,
+        TaskOrigin::Event {
+            key: "github:github.com/example/doors#57:my_comment:PRRT_9".into(),
+        },
+    );
+    {
+        let t = b.get(&waiting);
+        t.url = Some("https://github.com/example/doors/pull/57#discussion_r9".into());
+        t.body_md = "My review comment:\n\n> Cap the backoff at 30 seconds".into();
+    }
 
     // 4. An ADO work item with my own follow-ups.
     let mut wi_row = row(
@@ -392,6 +423,54 @@ pub fn state(now: Timestamp) -> FakeState {
         });
     }
 
+    // 7. A finished feature, for the board's graveyard. Added after the others to keep task ids.
+    let mut done = row("row_done", RowKind::Feature, "CSV import", 7, now);
+    done.state = RowState::Closed;
+    done.closed_at = Some(now - Duration::days(1));
+    for k in [Research, Plan, Develop, Review, Test, HumanReview] {
+        b.pipe("row_done", k, Closed, None);
+    }
+
+    // 8. A prompt from Ask Claude: its planner is done and queued the tasks it made. Added last to keep task ids.
+    let prompt_text = "Add a copy button to each code block in the chat";
+    let mut prompt = row("row_prompt", RowKind::Prompt, prompt_text, 8, now);
+    prompt.body_md = prompt_text.into();
+    let plan = b.add(
+        "row_prompt",
+        Plan,
+        "Break down the prompt",
+        Closed,
+        None,
+        TaskOrigin::Pipeline,
+    );
+    let build = b.add(
+        "row_prompt",
+        Develop,
+        "Add the copy button",
+        Waiting,
+        None,
+        TaskOrigin::Agent,
+    );
+    b.get(&build).depends_on = vec![plan.clone()];
+    let check = b.add(
+        "row_prompt",
+        Test,
+        "Check copying in light and dark themes",
+        Waiting,
+        None,
+        TaskOrigin::Agent,
+    );
+    b.get(&check).depends_on = vec![plan.clone(), build];
+    let human = b.add(
+        "row_prompt",
+        HumanReview,
+        "Human review",
+        Waiting,
+        Some("me"),
+        TaskOrigin::Agent,
+    );
+    b.get(&human).depends_on = vec![plan, check];
+
     let sessions = vec![
         session(
             SessionSpec {
@@ -458,6 +537,7 @@ pub fn state(now: Timestamp) -> FakeState {
             open_threads: 1,
             updated_at: now - Duration::minutes(20),
             url: "https://github.com/example/doors/pull/42".into(),
+            my_review: None,
         },
         PrSnapshot {
             pr: pr(57),
@@ -473,6 +553,10 @@ pub fn state(now: Timestamp) -> FakeState {
             open_threads: 3,
             updated_at: now - Duration::hours(2),
             url: "https://github.com/example/doors/pull/57".into(),
+            my_review: Some(MyReview {
+                state: MyReviewState::Dismissed,
+                commit: Some("1a2b3c4".into()),
+            }),
         },
     ];
 
@@ -569,7 +653,7 @@ pub fn state(now: Timestamp) -> FakeState {
     }];
 
     FakeState {
-        rows: vec![feature, bug, review, wi_row, personal, held],
+        rows: vec![feature, bug, review, wi_row, personal, held, done, prompt],
         tasks: b.tasks,
         agents: agents(),
         sessions,

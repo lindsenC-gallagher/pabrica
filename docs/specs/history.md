@@ -10,7 +10,7 @@ This spec also covers the sidebar, because recent items live there.
 
 **Sidebar** (modelled on the cc-workspaces sidebar)
 
-- **Pages** at the top: Board, Todo, History, Settings. Each has a shortcut: `Ctrl+1` to `Ctrl+4`.
+- **Pages** at the top: Board, Todo, History, Settings. Each has a shortcut: `Alt+B`, `Alt+T`, `Alt+H` and `Alt+S` (not inside the terminal, where Alt+letter goes to the shell).
 - **Badges**: Board shows the count of tasks blocked on you, in red. Todo shows overdue plus due today.
 - **Recent** below the pages: the last 15 distinct things you opened, newest first. Each line has an icon for its kind (row, task, PR, work item, todo), a short title and, for PRs and work items, a state dot.
 - **Pinned** above Recent: right-click a recent item, or press `p`, to pin it. Pinned items stay until unpinned.
@@ -22,6 +22,21 @@ This spec also covers the sidebar, because recent items live there.
 
 - `Alt+Left` and `Alt+Right` move through what you opened in this run, like a browser.
 - `Ctrl+Tab` switches to the previous item, and holding `Ctrl` while pressing `Tab` walks further back.
+
+**Vim keyboard style** (`app.keymap_style: vim`, or Settings, Keyboard)
+
+Vim style keeps every default key and adds these. None of them fire in a text box or the terminal, so typing never loses a key.
+
+| Key | Does |
+|---|---|
+| `Shift+H` / `Shift+L` | Focus the pane to the left / right. Panes run sidebar, page, then the open right-side panel (detail, chat or notifications). Stops at the ends. |
+| `Shift+J` / `Shift+K` | Focus the next / previous pane, wrapping round. |
+| `Ctrl+F` / `Ctrl+B` | Forward / back, like `Alt+Right` and `Alt+Left`. The terminal keeps both. |
+| `Space` | Leader: a which-key menu in the bottom-right corner. Press a listed key to run it. `+` entries open a group. `Esc` or any other key closes it. |
+
+- **Leader menu**: `/` search, `a` Ask Claude, `c` new chat, `b` `t` `h` `s` pages, `n` notifications, `q` pause or resume the queue, `e` collapse the sidebar, `p` pin the detail pane, `?` all shortcuts, `r` +Recent (1 to 9), `w` +Board (hold, new row, split, closed tasks, graveyard), `z` +Zoom. It is built from the shortcut table (`leader::ROOT`), so labels match.
+- **Moved keys**: `Ctrl+B` is Back, so the sidebar collapses with `Space E`. `Shift+H` is pane left, so the board's hold toggle is `Space W H`.
+- **Space on the Todo list** opens the leader. `x` still marks a todo done.
 
 **History page**
 

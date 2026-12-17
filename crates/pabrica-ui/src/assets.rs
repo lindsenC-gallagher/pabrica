@@ -5,7 +5,10 @@ use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 
-gpui_kit_assets::icon_assets!(ExtraIcons, [Factory, Pin, PinOff]);
+gpui_kit_assets::icon_assets!(
+    ExtraIcons,
+    [Factory, Pin, PinOff, AtSign, Hand, GitPullRequest, SlidersHorizontal]
+);
 
 /// The default component icons with pabrica's extras on top.
 pub struct Assets;
@@ -38,6 +41,10 @@ mod tests {
             IconName::Factory,
             IconName::Pin,
             IconName::PinOff,
+            IconName::AtSign,
+            IconName::Hand,
+            IconName::GitPullRequest,
+            IconName::SlidersHorizontal,
             IconName::Search,
         ] {
             let bytes = Assets.load(&icon.path()).unwrap().unwrap();

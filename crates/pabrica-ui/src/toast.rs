@@ -6,27 +6,35 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, Context, ElementId, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    App, AppContext, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, px,
+    div, prelude::FluentBuilder, px,
 };
 use gpui_component::{
-    ActiveTheme, Sizable, WindowExt,
+    ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
-    notification::{Notification as Toast, NotificationType},
+    notification::NotificationType,
     v_flex,
 };
 use pabrica_core::{
-    Command, EngineHandle, EntityRef, Level, Notification, NotificationId, NotificationKind, Reply,
+    Command, EngineHandle, EntityRef, Level, Notification, NotificationId, NotificationKind,
+    NotifyGroup, Reply,
 };
 
-use crate::keymap::{DismissSelected, OpenSelected, SelectNext, SelectPrev};
+use crate::keymap::{DismissSelected, OpenSelected, SelectNext, SelectPrev, SnoozeSelected};
+
+/// How long Snooze puts a notification away; it comes back unread with a new toast.
+const SNOOZE: chrono::Duration = chrono::Duration::hours(1);
+
+fn snooze(engine: &EngineHandle, id: NotificationId, cx: &mut App) {
+    let until = chrono::Utc::now() + SNOOZE;
+    run(engine, Command::NotificationSnooze { id, until }, cx);
+}
 
 /// Opens an entity in the app; the shell supplies it.
 pub type OpenFn = Rc<dyn Fn(EntityRef, &mut Window, &mut App)>;
 
-struct NotificationToast;
 
 /// The toast style for a notification.
 pub fn toast_type(n: &Notification) -> NotificationType {
@@ -78,82 +86,168 @@ pub enum ToastButton {
     Run(String, Box<Command>),
 }
 
-/// Shows `n` as an in-app toast, bottom right.
-pub fn show(
-    n: &Notification,
-    engine: &EngineHandle,
+
+/// How long an Info toast stays.
+const AUTOHIDE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// In-app toasts, bottom right, drawn by pabrica rather than the kit (U24): a hovered toast
+/// fades and lets clicks through to what is under it, except on its own buttons.
+pub struct ToastStack {
+    engine: EngineHandle,
     open: OpenFn,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let id = n.id.clone();
-    let body: SharedString = n.body.clone().into();
-    let target = n.target.clone();
-    let buttons = buttons(n);
-    let engine = engine.clone();
-    let toast = Toast::new()
-        .id1::<NotificationToast>(ElementId::Name(id.0.clone().into()))
-        .title(n.title.clone())
-        .with_type(toast_type(n))
-        .autohide(autohides(n))
-        .content(move |toast, _, cx| {
-            let mut row = h_flex().gap_2().mt_2();
-            for (i, b) in buttons.iter().enumerate() {
-                let (label, primary) = match b {
-                    ToastButton::Open => ("Open".to_owned(), i == 0),
-                    ToastButton::Run(l, _) => (l.clone(), i == 0),
-                };
-                let b = b.clone();
-                let (engine, id, target, open) =
-                    (engine.clone(), id.clone(), target.clone(), open.clone());
-                let toast_entity = cx.entity().downgrade();
-                let button = Button::new(ElementId::Name(format!("toast-{i}").into()))
-                    .label(label)
-                    .small()
-                    .on_click(move |_, window, cx| {
-                        mark_read(&engine, id.clone(), cx);
-                        match &b {
-                            ToastButton::Open => {
-                                if let Some(t) = target.clone() {
-                                    open(t, window, cx);
-                                }
+    items: Vec<Notification>,
+    hovered: Option<NotificationId>,
+}
+
+impl ToastStack {
+    pub fn new(engine: EngineHandle, open: OpenFn) -> Self {
+        Self {
+            engine,
+            open,
+            items: Vec::new(),
+            hovered: None,
+        }
+    }
+
+    /// Shows `n`; a newer copy of the same notification replaces the old one.
+    pub fn push(&mut self, n: Notification, cx: &mut Context<Self>) {
+        self.items.retain(|x| x.id != n.id);
+        if autohides(&n) {
+            let id = n.id.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(AUTOHIDE).await;
+                let _ = this.update(cx, |s, cx| s.dismiss(&id, cx));
+            })
+            .detach();
+        }
+        self.items.push(n);
+        cx.notify();
+    }
+
+    fn dismiss(&mut self, id: &NotificationId, cx: &mut Context<Self>) {
+        self.items.retain(|x| &x.id != id);
+        if self.hovered.as_ref() == Some(id) {
+            self.hovered = None;
+        }
+        cx.notify();
+    }
+
+    fn card(&self, n: &Notification, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let accent = match toast_type(n) {
+            NotificationType::Success => theme.success,
+            NotificationType::Warning => theme.warning,
+            NotificationType::Error => theme.danger,
+            _ => theme.info,
+        };
+        let hovered = self.hovered.as_ref() == Some(&n.id);
+        let mut row = h_flex().gap_2().mt_1();
+        for (i, b) in buttons(n).into_iter().enumerate() {
+            let label = match &b {
+                ToastButton::Open => "Open".to_owned(),
+                ToastButton::Run(l, _) => l.clone(),
+            };
+            let (engine, id, target, open) = (
+                self.engine.clone(),
+                n.id.clone(),
+                n.target.clone(),
+                self.open.clone(),
+            );
+            let button = Button::new(SharedString::from(format!("toast-{}-{i}", n.id.0)))
+                .label(label)
+                .small()
+                .on_click(cx.listener(move |s, _, window, cx| {
+                    // The toast lets clicks through, so its own buttons must not.
+                    cx.stop_propagation();
+                    mark_read(&engine, id.clone(), cx);
+                    match &b {
+                        ToastButton::Open => {
+                            if let Some(t) = target.clone() {
+                                open(t, window, cx);
                             }
-                            ToastButton::Run(_, command) => run(&engine, (**command).clone(), cx),
                         }
-                        let _ = toast_entity.update(cx, |t, cx| t.dismiss(window, cx));
-                    });
-                row = row.child(if primary {
-                    button.primary()
-                } else {
-                    button.ghost()
-                });
-            }
-            let _ = toast;
-            v_flex()
-                .gap_1()
-                .when_some_text(&body, cx)
-                .child(row)
-                .into_any_element()
-        });
-    window.push_notification(toast, cx);
-}
-
-trait BodyText {
-    fn when_some_text(self, body: &SharedString, cx: &App) -> Self;
-}
-
-impl BodyText for gpui::Div {
-    fn when_some_text(self, body: &SharedString, cx: &App) -> Self {
-        if body.is_empty() {
-            self
-        } else {
-            self.child(
+                        ToastButton::Run(_, command) => run(&engine, (**command).clone(), cx),
+                    }
+                    s.dismiss(&id, cx);
+                }));
+            row = row.child(if i == 0 {
+                button.primary()
+            } else {
+                button.ghost()
+            });
+        }
+        let (engine, snooze_id) = (self.engine.clone(), n.id.clone());
+        row = row.child(
+            Button::new(SharedString::from(format!("toast-snooze-{}", n.id.0)))
+                .label("Snooze 1h")
+                .small()
+                .ghost()
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    snooze(&engine, snooze_id.clone(), cx);
+                    s.dismiss(&snooze_id, cx);
+                })),
+        );
+        let close_id = n.id.clone();
+        let hover_id = n.id.clone();
+        let mut body = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_0p5()
+            .child(
                 div()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(body.clone()),
-            )
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(n.title.clone()),
+            );
+        if !n.body.is_empty() {
+            body = body.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(n.body.clone()),
+            );
         }
+        h_flex()
+            .id(SharedString::from(format!("toast-{}", n.id.0)))
+            .w_full()
+            .items_start()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_l_4()
+            .border_color(accent)
+            .bg(theme.popover)
+            .shadow_lg()
+            // Not occluding: what is under the toast still gets the mouse.
+            .on_hover(cx.listener(move |s, on: &bool, _, cx| {
+                s.hovered = on.then(|| hover_id.clone());
+                cx.notify();
+            }))
+            .when(hovered, |c| c.opacity(0.25))
+            .child(body.child(row))
+            .child(
+                Button::new(SharedString::from(format!("toast-close-{}", n.id.0)))
+                    .icon(gpui_component::IconName::Close)
+                    .ghost()
+                    .xsmall()
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.dismiss(&close_id, cx);
+                    })),
+            )
+    }
+}
+
+impl Render for ToastStack {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut stack = v_flex().w(px(380.0)).gap_2();
+        let items = self.items.clone();
+        for n in &items {
+            stack = stack.child(self.card(n, cx));
+        }
+        stack
     }
 }
 
@@ -178,6 +272,8 @@ pub enum FeedEvent {
 /// The notification feed: newest first, unread in bold. Enter opens, x dismisses.
 pub struct Feed {
     engine: EngineHandle,
+    /// The sidebar icon it was opened from; `None` shows every notification.
+    pub group: Option<NotifyGroup>,
     items: Vec<Notification>,
     cursor: usize,
     focus: FocusHandle,
@@ -195,10 +291,18 @@ impl Feed {
     pub fn new(engine: EngineHandle, cx: &mut Context<Self>) -> Self {
         Self {
             engine,
+            group: None,
             items: Vec::new(),
             cursor: 0,
             focus: cx.focus_handle(),
         }
+    }
+
+    /// Shows one group, or all with `None`, and refetches.
+    pub fn show_group(&mut self, group: Option<NotifyGroup>, cx: &mut Context<Self>) {
+        self.group = group;
+        self.cursor = 0;
+        self.refresh(cx);
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -212,7 +316,9 @@ impl Feed {
                 .await;
             let _ = this.update(cx, |f, cx| {
                 if let Ok(Reply::Notifications(mut n)) = r {
-                    n.retain(|n| n.resolved_at.is_none());
+                    n.retain(|n| {
+                        n.resolved_at.is_none() && f.group.is_none_or(|g| n.kind.group() == g)
+                    });
                     n.sort_by_key(|n| std::cmp::Reverse(n.created_at));
                     f.items = n;
                     f.cursor = f.cursor.min(f.items.len().saturating_sub(1));
@@ -241,6 +347,16 @@ impl Feed {
         }
         let n = self.items.remove(ix);
         run(&self.engine, Command::NotificationDismiss { id: n.id }, cx);
+        self.cursor = self.cursor.min(self.items.len().saturating_sub(1));
+        cx.notify();
+    }
+
+    fn snooze(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix >= self.items.len() {
+            return;
+        }
+        let n = self.items.remove(ix);
+        snooze(&self.engine, n.id, cx);
         self.cursor = self.cursor.min(self.items.len().saturating_sub(1));
         cx.notify();
     }
@@ -297,7 +413,22 @@ impl Render for Feed {
                         f.cursor = i;
                         f.open(i, cx);
                     }))
-                    .child(title)
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .gap_2()
+                            .child(title)
+                            .child(
+                                Button::new(("feed-snooze", i))
+                                    .label("Snooze 1h  s")
+                                    .xsmall()
+                                    .ghost()
+                                    .on_click(cx.listener(move |f, _, _, cx| {
+                                        cx.stop_propagation();
+                                        f.snooze(i, cx);
+                                    })),
+                            ),
+                    )
                     .child(
                         div()
                             .text_xs()
@@ -325,6 +456,7 @@ impl Render for Feed {
             }))
             .on_action(cx.listener(|f, _: &OpenSelected, _, cx| f.open(f.cursor, cx)))
             .on_action(cx.listener(|f, _: &DismissSelected, _, cx| f.dismiss(f.cursor, cx)))
+            .on_action(cx.listener(|f, _: &SnoozeSelected, _, cx| f.snooze(f.cursor, cx)))
             .size_full()
             .gap_2()
             .child(
@@ -332,7 +464,10 @@ impl Render for Feed {
                     .justify_between()
                     .px_3()
                     .pt_3()
-                    .child(div().text_lg().child("Notifications"))
+                    .child(div().text_lg().child(match self.group {
+                        Some(g) => g.label(),
+                        None => "Notifications",
+                    }))
                     .child(
                         Button::new("feed-read-all")
                             .label("Mark all read")
@@ -341,6 +476,18 @@ impl Render for Feed {
                             .on_click(cx.listener(|f, _, _, cx| f.mark_all_read(cx))),
                     ),
             )
+            .child({
+                // Switch group without going back to the sidebar.
+                let mut tabs = h_flex().px_3().gap_1().flex_wrap();
+                for g in std::iter::once(None).chain(NotifyGroup::ALL.map(Some)) {
+                    let b = Button::new(SharedString::from(format!("feed-tab-{g:?}")))
+                        .label(g.map_or("All", NotifyGroup::label))
+                        .xsmall()
+                        .on_click(cx.listener(move |f, _, _, cx| f.show_group(g, cx)));
+                    tabs = tabs.child(if self.group == g { b.primary() } else { b.ghost() });
+                }
+                tabs
+            })
             .child(
                 div()
                     .id("feed-list")

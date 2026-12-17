@@ -46,9 +46,11 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
 
     let (usage_tx, usage_rx) = flume::unbounded();
+    let (limits_tx, limits_rx) = flume::unbounded();
     let driver: Arc<dyn AgentDriver> = match ClaudeDriver::locate(cfg.agents.claude_path.clone()) {
         Ok(d) => Arc::new(
             d.with_usage_sink(usage_tx)
+                .with_limit_sink(limits_tx)
                 .with_baselines(Arc::new(crate::usage::StoreBaselines(store.clone()))),
         ),
         // Without `claude` the board still works; agent tasks fail with a clear reason.
@@ -99,6 +101,7 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
         ptys: Arc::new(OsPtys),
         connector: Arc::new(HttpConnector),
         usage: Some(usage_rx),
+        limits: Some(limits_rx),
         options: EngineOptions {
             tick: Duration::from_secs(5),
             poll_every: Some(Duration::from_secs(60)),

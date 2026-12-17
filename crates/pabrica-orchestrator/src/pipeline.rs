@@ -1,0 +1,467 @@
+//! Pipeline steps with their own engine logic: the bug plan review, the Fill in TFS draft,
+//! Validate's send-back, and the engine-run Raise draft PR and Mark PR ready tasks.
+
+use pabrica_core::*;
+use pabrica_integrations::ProviderAction;
+
+use crate::state::{Effect, State, open_action};
+
+/// After this many failed validations the row stops looping and asks me.
+const MAX_VALIDATE_FAILS: usize = 3;
+const VALIDATE_FAILED: &str = "Validation failed";
+
+/// How a Raise draft PR attempt ended, short of an error.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Raised {
+    Opened(PrRef),
+    /// Nothing to raise, with why (no origin, no new commits).
+    Skipped(String),
+}
+
+impl State {
+    /// An engine task just became ready (see `rules::settle`): do it, or close it if not needed.
+    pub(crate) fn start_engine_task(&mut self, id: &TaskId, now: Timestamp) {
+        let (Ok(task), Some(row)) = (
+            self.task(id).cloned(),
+            self.task(id).ok().and_then(|t| self.row(&t.row_id).ok()).cloned(),
+        ) else {
+            return;
+        };
+        match task.kind {
+            TaskKind::RaiseDraftPr if row.pr.is_some() => self.engine_close(id, Resolution::Done, now),
+            TaskKind::RaiseDraftPr if row.repo.is_none() => {
+                self.engine_close(id, Resolution::Cancelled, now)
+            }
+            TaskKind::RaiseDraftPr => {
+                let body = self.pr_body(&row);
+                self.out.effects.push(Effect::RaisePr {
+                    task: id.clone(),
+                    title: row.title.clone(),
+                    row: Box::new(row),
+                    body,
+                });
+            }
+            TaskKind::MarkReady => match row.pr.clone() {
+                // No PR: nothing to mark ready, and nothing to merge.
+                None => {
+                    self.engine_close(id, Resolution::Cancelled, now);
+                    self.close_pipeline_merge(&row.id, now);
+                }
+                Some(pr) if self.pr_snapshot(&pr).is_some_and(|s| !s.draft) => {
+                    self.engine_close(id, Resolution::Done, now)
+                }
+                Some(pr) => {
+                    if self.needs_mark_ready(&pr) {
+                        self.marked_ready.insert(pr.clone());
+                        self.out
+                            .effects
+                            .push(Effect::Provider(ProviderAction::MarkReady(pr)));
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+
+    fn engine_close(&mut self, id: &TaskId, resolution: Resolution, now: Timestamp) {
+        let why = TransitionCause::Close { resolution };
+        let by = Some("pabrica".to_owned());
+        if let Err(e) = self.move_task_as(id, TaskStatus::Closed, why, by, now) {
+            tracing::warn!("could not close {id}: {e}");
+        }
+    }
+
+    /// An engine task failed: blocked on me with the error. Replying to it tries again.
+    fn engine_failed(&mut self, id: &TaskId, error: String, now: Timestamp) {
+        let Ok(i) = self.task_index(id) else { return };
+        self.tasks[i].assignee = Some(AgentId::me());
+        self.save_task(i);
+        let reason = BlockReason::AgentFailed {
+            error: error.clone(),
+        };
+        if self
+            .move_task(id, TaskStatus::Blocked, TransitionCause::Block { reason }, now)
+            .is_err()
+        {
+            return;
+        }
+        let title = format!("{} failed", self.tasks[i].title);
+        let target = EntityRef::Task(id.clone());
+        self.notify(
+            NotificationKind::AgentFailed,
+            title,
+            format!("{error}\nFix it, then reply on the task to try again."),
+            Some(target.clone()),
+            vec![open_action(target)],
+            format!("engine-failed:{id}:{}", now.timestamp_micros()),
+            now,
+        );
+    }
+
+    /// The PR body: the approved plan, else the latest summary, and `AB#id` to link the work item.
+    fn pr_body(&self, row: &Row) -> String {
+        let latest = |kind: ArtifactKind| {
+            self.artifacts
+                .iter()
+                .filter(|a| a.row_id == row.id && a.kind == kind)
+                .max_by_key(|a| a.created_at)
+                .map(|a| a.content_md.trim().to_owned())
+        };
+        let mut body = latest(ArtifactKind::Plan)
+            .or_else(|| latest(ArtifactKind::Summary))
+            .unwrap_or_default();
+        if let Some(wi) = &row.work_item {
+            body.push_str(&format!("\n\nAB#{}", wi.id));
+        }
+        body.trim().to_owned()
+    }
+
+    /// The engine's Raise draft PR attempt ended.
+    pub(crate) fn on_pr_raised(
+        &mut self,
+        task: &TaskId,
+        result: Result<Raised, String>,
+        now: Timestamp,
+    ) {
+        let Some(row_id) = self.task(task).ok().map(|t| t.row_id.clone()) else {
+            return;
+        };
+        let note = |content_md: String| NewArtifact {
+            row_id: None,
+            task_id: None,
+            kind: ArtifactKind::Link,
+            title: "Draft PR".into(),
+            content_md,
+            path: None,
+        };
+        match result {
+            Ok(Raised::Opened(pr)) => {
+                if let Ok(i) = self.row_index(&row_id)
+                    && self.rows[i].pr.is_none()
+                {
+                    self.rows[i].pr = Some(pr.clone());
+                    self.save_row(i);
+                }
+                let a = note(format!("Opened draft PR {pr}."));
+                self.put_artifact(row_id, Some(task.clone()), a, now);
+                self.out.effects.push(Effect::FetchPr(pr));
+                self.engine_close(task, Resolution::Done, now);
+            }
+            Ok(Raised::Skipped(why)) => {
+                let a = note(format!("No PR raised: {why}."));
+                self.put_artifact(row_id, Some(task.clone()), a, now);
+                self.engine_close(task, Resolution::Cancelled, now);
+            }
+            Err(e) => self.engine_failed(task, format!("Could not raise the draft PR: {e}"), now),
+        }
+    }
+
+    /// The PR is out of draft: pabrica's own request landed, or I marked it ready on the host.
+    /// The row's Mark PR ready task closes, and so does a Human review waiting on me, since
+    /// marking it ready myself means I reviewed it.
+    pub(crate) fn on_pr_ready(&mut self, pr: &PrRef, now: Timestamp) {
+        let by = if self.marked_ready.contains(pr) { "pabrica" } else { "me" };
+        let rows: Vec<RowId> = self
+            .rows
+            .iter()
+            .filter(|r| r.is_open() && r.pr.as_ref() == Some(pr))
+            .map(|r| r.id.clone())
+            .collect();
+        let close: Vec<TaskId> = self
+            .tasks
+            .iter()
+            .filter(|t| rows.contains(&t.row_id) && t.is_open())
+            .filter(|t| {
+                t.kind == TaskKind::MarkReady
+                    || (by == "me"
+                        && t.kind == TaskKind::HumanReview
+                        && t.status == TaskStatus::Blocked)
+            })
+            .map(|t| t.id.clone())
+            .collect();
+        for id in close {
+            let why = TransitionCause::Close {
+                resolution: Resolution::Done,
+            };
+            let _ = self.move_task_as(&id, TaskStatus::Closed, why, Some(by.into()), now);
+        }
+    }
+
+    /// Mark-ready failed: the row's Mark PR ready task waits on me with the error.
+    pub(crate) fn mark_ready_task_failed(&mut self, pr: &PrRef, error: &str, now: Timestamp) {
+        let ids: Vec<TaskId> = self
+            .tasks
+            .iter()
+            .filter(|t| t.kind == TaskKind::MarkReady && t.status == TaskStatus::InProgress)
+            .filter(|t| self.row(&t.row_id).is_ok_and(|r| r.pr.as_ref() == Some(pr)))
+            .map(|t| t.id.clone())
+            .collect();
+        for id in ids {
+            self.engine_failed(&id, format!("Could not mark the PR ready: {error}"), now);
+        }
+    }
+
+    /// Merge-ready arms the row's pipeline Merge, which then blocks on me (see `rules::needs_me`).
+    pub(crate) fn arm_merge(&mut self, row: &RowId, url: String, now: Timestamp) {
+        let mut armed = false;
+        for i in 0..self.tasks.len() {
+            let t = &self.tasks[i];
+            if &t.row_id == row
+                && t.kind == TaskKind::Merge
+                && t.is_open()
+                && t.origin == TaskOrigin::Pipeline
+                && t.url.is_none()
+            {
+                self.tasks[i].url = Some(url.clone());
+                self.save_task(i);
+                armed = true;
+            }
+        }
+        if armed {
+            self.settle_all(now);
+        }
+    }
+
+    fn close_pipeline_merge(&mut self, row: &RowId, now: Timestamp) {
+        let ids: Vec<TaskId> = self
+            .tasks
+            .iter()
+            .filter(|t| &t.row_id == row && t.kind == TaskKind::Merge && t.is_open())
+            .filter(|t| t.origin == TaskOrigin::Pipeline && t.url.is_none())
+            .map(|t| t.id.clone())
+            .collect();
+        for id in ids {
+            self.engine_close(&id, Resolution::Cancelled, now);
+        }
+    }
+
+    /// Whether `task.complete` should wait for me instead of closing: a bug's plan (outside
+    /// YOLO), or a Fill in TFS that drafted changes.
+    pub(crate) fn review_before_close(&self, task: &Task) -> Option<BlockReason> {
+        let row = self.row(&task.row_id).ok()?;
+        match task.kind {
+            TaskKind::Plan if row.kind == RowKind::Bug && !row.yolo => {
+                Some(BlockReason::PlanReview)
+            }
+            TaskKind::FillTfs => self.draft_of(&task.id).map(|_| BlockReason::WorkItemDraft),
+            _ => None,
+        }
+    }
+
+    /// The task's latest work item draft.
+    fn draft_of(&self, task: &TaskId) -> Option<WorkItemDraft> {
+        self.artifacts
+            .iter()
+            .filter(|a| a.task_id.as_ref() == Some(task) && a.kind == ArtifactKind::WorkItemDraft)
+            .max_by_key(|a| a.created_at)
+            .and_then(|a| WorkItemDraft::from_markdown(&a.content_md))
+    }
+
+    /// The agent reported; the task now waits on me to decide.
+    pub(crate) fn hold_for_me(
+        &mut self,
+        id: &TaskId,
+        reason: BlockReason,
+        now: Timestamp,
+    ) -> Result<(), EngineError> {
+        let block = TransitionCause::Block { reason };
+        self.move_task(id, TaskStatus::Blocked, block, now)?;
+        let i = self.task_index(id)?;
+        self.tasks[i].assignee = Some(AgentId::me());
+        self.save_task(i);
+        if let Some(s) = self.tasks[i].session.clone() {
+            self.finish_session(&s, now);
+        }
+        let row = self.row(&self.tasks[i].row_id).map(|r| r.title.clone()).unwrap_or_default();
+        let what = match self.tasks[i].kind {
+            TaskKind::Plan => "Plan ready for your pick",
+            _ => "Work item changes ready for your review",
+        };
+        let target = EntityRef::Task(id.clone());
+        self.notify(
+            NotificationKind::HumanReviewReady,
+            format!("{what}: {row}"),
+            String::new(),
+            Some(target.clone()),
+            vec![open_action(target)],
+            format!("review:{id}:{}", now.timestamp_micros()),
+            now,
+        );
+        Ok(())
+    }
+
+    /// My call on a blocked bug Plan or Fill in TFS (`task.triage`, or a reply).
+    /// Plan: approve, with `note` kept as a decision; or send back with `note`.
+    /// Fill in TFS: write the draft; send back with `note`; or, with no note, discard it.
+    pub(crate) fn decide_review(
+        &mut self,
+        id: &TaskId,
+        approve: bool,
+        note: Option<String>,
+        now: Timestamp,
+    ) -> Result<(), EngineError> {
+        let task = self.task(id)?.clone();
+        let rule = |m: &str| Err(EngineError::new(ErrorCode::Rule, m));
+        let decidable = matches!(
+            task.block,
+            Some(
+                BlockReason::PlanReview
+                    | BlockReason::WorkItemDraft
+                    | BlockReason::AgentFailed { .. }
+            )
+        );
+        if task.status != TaskStatus::Blocked || !decidable {
+            return rule("only a plan or draft waiting on you can be decided");
+        }
+        let note = note.filter(|n| !n.trim().is_empty());
+        let me = || Some("me".to_owned());
+        match (task.kind, approve, note) {
+            (TaskKind::Plan, true, note) => {
+                if let Some(choice) = note {
+                    let d = NewDecision {
+                        row_id: task.row_id.clone(),
+                        question: "Which plan should the fix follow?".into(),
+                        choice,
+                        why: String::new(),
+                        made_by: Some(AgentId::me()),
+                        task_id: Some(id.clone()),
+                        yolo: OnBehalf::default(),
+                    };
+                    self.add_decision(d, now)?;
+                }
+                let done = TransitionCause::Close {
+                    resolution: Resolution::Done,
+                };
+                self.move_task_as(id, TaskStatus::Closed, done, me(), now)
+            }
+            (TaskKind::FillTfs, true, _) => {
+                let Some(draft) = self.draft_of(id) else {
+                    return rule("the task has no draft to write");
+                };
+                let Some(wi) = self.row(&task.row_id)?.work_item.clone() else {
+                    return rule("the row has no work item to write to");
+                };
+                self.move_task_as(id, TaskStatus::InProgress, TransitionCause::Resume, me(), now)?;
+                self.out.effects.push(Effect::WriteWorkItem {
+                    task: id.clone(),
+                    wi,
+                    draft,
+                });
+                Ok(())
+            }
+            (TaskKind::FillTfs, false, None) => {
+                let gone = TransitionCause::Close {
+                    resolution: Resolution::Cancelled,
+                };
+                self.move_task_as(id, TaskStatus::Closed, gone, me(), now)
+            }
+            (TaskKind::Plan, false, None) => rule("say what to change in the reply box"),
+            (TaskKind::Plan | TaskKind::FillTfs, false, Some(n)) => {
+                let i = self.task_index(id)?;
+                self.tasks[i].assignee = None;
+                self.save_task(i);
+                self.pending_prompt
+                    .insert(id.clone(), format!("The human wants changes: {n}"));
+                self.move_task_as(id, TaskStatus::Waiting, TransitionCause::Requeue, me(), now)
+            }
+            _ => rule("only a plan or draft waiting on you can be decided"),
+        }
+    }
+
+    /// The approved draft was written to the work item, or not.
+    pub(crate) fn on_work_item_written(
+        &mut self,
+        task: &TaskId,
+        wi: WorkItemRef,
+        result: Result<(), String>,
+        now: Timestamp,
+    ) {
+        let Some(row_id) = self.task(task).ok().map(|t| t.row_id.clone()) else {
+            return;
+        };
+        match result {
+            Ok(()) => {
+                let a = NewArtifact {
+                    row_id: None,
+                    task_id: None,
+                    kind: ArtifactKind::Link,
+                    title: "Work item updated".into(),
+                    content_md: format!("Wrote the approved draft to {wi}."),
+                    path: None,
+                };
+                self.put_artifact(row_id, Some(task.clone()), a, now);
+                self.out.effects.push(Effect::FetchWorkItem(wi));
+                self.engine_close(task, Resolution::Done, now);
+            }
+            Err(e) => self.engine_failed(task, format!("Could not write the work item: {e}"), now),
+        }
+    }
+
+    /// `task.fail`: Validate found the bug still there. The row's Fix runs again with the
+    /// findings, and the phases after it (Review, Validate...) follow it again.
+    pub(crate) fn fail_validation(
+        &mut self,
+        id: &TaskId,
+        findings: String,
+        now: Timestamp,
+    ) -> Result<(), EngineError> {
+        let task = self.task(id)?.clone();
+        if task.kind != TaskKind::Validate || task.status != TaskStatus::InProgress {
+            return Err(EngineError::new(
+                ErrorCode::Rule,
+                "only a running Validate task can fail",
+            ));
+        }
+        let fails = self
+            .artifacts
+            .iter()
+            .filter(|a| a.task_id.as_ref() == Some(id) && a.title == VALIDATE_FAILED)
+            .count();
+        let a = NewArtifact {
+            row_id: None,
+            task_id: None,
+            kind: ArtifactKind::ReviewReport,
+            title: VALIDATE_FAILED.into(),
+            content_md: findings.clone(),
+            path: None,
+        };
+        self.put_artifact(task.row_id.clone(), Some(id.clone()), a, now);
+        let fix = self
+            .tasks
+            .iter()
+            .filter(|t| t.row_id == task.row_id && t.order < task.order)
+            .filter(|t| matches!(t.kind, TaskKind::Fix | TaskKind::Develop))
+            .filter(|t| t.status == TaskStatus::Closed)
+            .max_by_key(|t| t.order)
+            .map(|t| t.id.clone());
+        let Some(fix) = fix.filter(|_| fails + 1 < MAX_VALIDATE_FAILS) else {
+            // No fix to send back to, or it keeps failing: the human decides.
+            let text = format!("Validation failed again; the fix is not working.\n\n{findings}");
+            let reason = BlockReason::Question { text };
+            return self.move_task(id, TaskStatus::Blocked, TransitionCause::Block { reason }, now);
+        };
+        // Back to Waiting, not Closed, so Human review never looks ready in between.
+        let pabrica = || Some("pabrica".to_owned());
+        self.move_task_as(id, TaskStatus::Waiting, TransitionCause::Requeue, pabrica(), now)?;
+        if let Some(s) = &task.session {
+            self.finish_session(s, now);
+        }
+        self.move_task_as(&fix, TaskStatus::Waiting, TransitionCause::Reopen, pabrica(), now)?;
+        self.pending_prompt.insert(
+            fix.clone(),
+            format!("Validation found the bug is still there. Fix it again.\n\n{findings}"),
+        );
+        self.requeue_after(&fix, now);
+        Ok(())
+    }
+
+    /// Fill in TFS on a row with no work item has nothing to fill: closed as not needed.
+    pub(crate) fn skip_unneeded(&mut self, task: &Task, now: Timestamp) -> bool {
+        let skip = task.kind == TaskKind::FillTfs
+            && self.row(&task.row_id).is_ok_and(|r| r.work_item.is_none());
+        if skip {
+            self.engine_close(&task.id, Resolution::Cancelled, now);
+        }
+        skip
+    }
+}

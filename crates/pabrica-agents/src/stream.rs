@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use pabrica_core::{ModelUsage, UsageTokens};
+use pabrica_core::{ClaudeLimits, LimitStatus, LimitWindow, ModelUsage, UsageTokens};
 use serde_json::{Value, json};
 
 use crate::driver::AgentEvent;
@@ -38,6 +38,8 @@ pub enum StreamMessage {
         error: Option<String>,
     },
     Result(TurnResult),
+    /// A `rate_limit_event`: only the windows it reported are set.
+    RateLimit(ClaudeLimits),
     Other,
 }
 
@@ -148,8 +150,55 @@ pub fn parse_line(line: &str) -> Result<StreamMessage, StreamError> {
                 .get("model_usage_since_last_result")
                 .map(parse_model_usage),
         }),
+        "rate_limit_event" => StreamMessage::RateLimit(parse_rate_limit(
+            v.get("rate_limit_info").unwrap_or(&Value::Null),
+        )),
         _ => StreamMessage::Other,
     })
+}
+
+/// `rate_limit_info`: the window named by `rateLimitType`, plus any in `unifiedWindows`.
+fn parse_rate_limit(info: &Value) -> ClaudeLimits {
+    let window = |w: &Value, status| LimitWindow {
+        used_pct: w
+            .get("utilization")
+            .and_then(Value::as_f64)
+            .map(LimitWindow::pct_of),
+        resets_at: w
+            .get("resetsAt")
+            .and_then(Value::as_i64)
+            .and_then(|s| chrono::DateTime::from_timestamp(s, 0)),
+        status,
+    };
+    let status = match info.get("status").and_then(Value::as_str) {
+        Some("allowed_warning") => LimitStatus::AllowedWarning,
+        Some("rejected") => LimitStatus::Rejected,
+        _ => LimitStatus::Allowed,
+    };
+    let mut out = ClaudeLimits::default();
+    match info.get("rateLimitType").and_then(Value::as_str) {
+        Some("five_hour") => out.five_hour = Some(window(info, status)),
+        Some("seven_day") => out.seven_day = Some(window(info, status)),
+        _ => {}
+    }
+    let unified = info.get("unifiedWindows");
+    for (kind, w) in [
+        ("five_hour", &mut out.five_hour),
+        ("seven_day", &mut out.seven_day),
+    ] {
+        let Some(u) = unified.and_then(|u| u.get(kind)) else {
+            continue;
+        };
+        let from = window(u, LimitStatus::Allowed);
+        match w {
+            Some(w) => {
+                w.used_pct = w.used_pct.or(from.used_pct);
+                w.resets_at = w.resets_at.or(from.resets_at);
+            }
+            None => *w = Some(from),
+        }
+    }
+    out
 }
 
 fn parse_block(b: &Value) -> Option<AssistantBlock> {
@@ -372,7 +421,9 @@ impl StreamState {
                     last_text,
                 });
             }
-            StreamMessage::ControlResponse { .. } | StreamMessage::Other => {}
+            StreamMessage::ControlResponse { .. }
+            | StreamMessage::RateLimit(_)
+            | StreamMessage::Other => {}
         }
         out
     }
@@ -547,6 +598,48 @@ mod tests {
             .filter(|l| !l.trim().is_empty())
             .flat_map(|l| st.apply(parse_line(l).unwrap()))
             .collect()
+    }
+
+    #[test]
+    fn recorded_rate_limit_event_names_its_window() {
+        let l = BASH_TURN
+            .lines()
+            .find_map(|l| match parse_line(l).ok()? {
+                StreamMessage::RateLimit(l) => Some(l),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(l.seven_day, None);
+        assert_eq!(
+            l.five_hour,
+            Some(LimitWindow {
+                used_pct: None,
+                resets_at: None,
+                status: LimitStatus::Allowed,
+            })
+        );
+    }
+
+    #[test]
+    fn rate_limit_reads_utilization_and_unified_windows() {
+        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","rateLimitType":"seven_day","utilization":0.84,"resetsAt":1781600000,"unifiedWindows":{"five_hour":{"utilization":0.5,"resetsAt":1781500000},"seven_day":{"utilization":0.1},"overage":{"utilization":1}}}}"#;
+        let StreamMessage::RateLimit(l) = parse_line(line).unwrap() else {
+            panic!("not a rate limit");
+        };
+        let week = l.seven_day.unwrap();
+        assert_eq!(week.used_pct, Some(84));
+        assert_eq!(week.status, LimitStatus::AllowedWarning);
+        assert_eq!(week.resets_at.map(|t| t.timestamp()), Some(1781600000));
+        let five = l.five_hour.unwrap();
+        assert_eq!(
+            (five.used_pct, five.status),
+            (Some(50), LimitStatus::Allowed)
+        );
+        let odd = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"overage"}}"#;
+        assert_eq!(
+            parse_line(odd).unwrap(),
+            StreamMessage::RateLimit(ClaudeLimits::default())
+        );
     }
 
     #[test]

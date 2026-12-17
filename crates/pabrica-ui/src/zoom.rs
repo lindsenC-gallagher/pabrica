@@ -1,5 +1,6 @@
 //! UI font size (U7): `appearance.font_size` in config, changed in Settings or with
 //! Ctrl+= / Ctrl+- / Ctrl+Shift+0. Every rem-based size in the kit scales with it.
+//! Also holds `appearance.font_family`, applied with the size.
 
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ pub const MAX: f32 = 24.0;
 #[derive(Default)]
 struct Store {
     size: Option<f32>,
+    family: Option<String>,
     /// Set once the config has loaded; nothing is saved before that.
     engine: Option<EngineHandle>,
     save: Option<Task<()>>,
@@ -37,6 +39,17 @@ pub fn from_config(config: &Value) -> f32 {
         .map_or(DEFAULT, |v| clamp(v as f32))
 }
 
+/// `appearance.font_family` from a `config.get` reply; blank means the default.
+pub fn family_from_config(config: &Value) -> String {
+    config
+        .pointer("/appearance/font_family")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .unwrap_or(pabrica_config::DEFAULT_FONT_FAMILY)
+        .to_owned()
+}
+
 pub fn clamp(size: f32) -> f32 {
     size.round().clamp(MIN, MAX)
 }
@@ -52,7 +65,14 @@ pub fn stepped(size: f32, step: i8) -> f32 {
 /// Puts the size in force onto the kit theme; call after a theme is applied.
 pub fn apply(cx: &mut App) {
     let size = size(cx);
+    let family = cx
+        .try_global::<Store>()
+        .and_then(|s| s.family.clone())
+        .filter(|f| cx.text_system().all_font_names().iter().any(|n| n == f));
     KitTheme::update(cx, |t| {
+        if let Some(family) = family {
+            t.font_family = family.into();
+        }
         t.font_size = px(size);
         // The kit pairs 13 px code with 16 px text; keep that ratio.
         t.mono_font_size = px((size * 13.0 / 16.0).round());
@@ -61,11 +81,12 @@ pub fn apply(cx: &mut App) {
 
 /// Sets the size read from the config, and the engine that saves changes from now on.
 /// Called at start and after each config change, so a Settings edit applies at once.
-pub fn init(engine: EngineHandle, size: f32, window: &mut Window, cx: &mut App) {
+pub fn init(engine: EngineHandle, size: f32, family: String, window: &mut Window, cx: &mut App) {
     if !cx.has_global::<Store>() {
         cx.set_global(Store::default());
     }
     let store = cx.global_mut::<Store>();
+    store.family = Some(family);
     // A zoom still waiting to be saved wins over the file.
     if store.save.is_none() || store.size.is_none() {
         store.size = Some(size);
@@ -133,5 +154,12 @@ mod tests {
             from_config(&json!({ "appearance": { "font_size": 9.6 } })),
             MIN
         );
+    }
+
+    #[test]
+    fn font_family_defaults_to_jetbrains_mono() {
+        assert_eq!(family_from_config(&json!({})), "JetBrains Mono");
+        let c = json!({ "appearance": { "font_family": " Inter " } });
+        assert_eq!(family_from_config(&c), "Inter");
     }
 }

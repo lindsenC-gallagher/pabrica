@@ -19,6 +19,12 @@ pub struct SchedInput<'a> {
     pub finishing: usize,
     /// Snoozed tasks stay off the queue until they wake.
     pub snoozed: &'a HashSet<TaskId>,
+    /// Kinds switched off in the sidebar's token menu: they run only once I assign an agent.
+    pub manual_kinds: &'a std::collections::BTreeSet<TaskKind>,
+    /// Free clones per repo with a clone pool: a row new to the pool waits while there is none.
+    pub pool_free: &'a HashMap<RepoId, usize>,
+    /// Rows that need no new pool clone: they hold one, or run on someone else's code elsewhere.
+    pub pool_held: &'a HashSet<RowId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,7 +80,9 @@ pub fn in_flight_rows(tasks: &[Task]) -> HashSet<RowId> {
 
 /// The board's Available rule, minus my own tasks: those wait for me, not an agent.
 fn is_ready(t: &Task, input: &SchedInput) -> bool {
-    !t.is_assigned_to_me() && is_available(t, input.rows, input.tasks, input.snoozed)
+    !t.is_assigned_to_me()
+        && (t.assignee.is_some() || !input.manual_kinds.contains(&t.kind))
+        && is_available(t, input.rows, input.tasks, input.snoozed)
 }
 
 /// Decides which waiting tasks start now, on which agent, model and session.
@@ -133,6 +141,17 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
                 .map(|id| (id, r.clone()))
         })
         .collect();
+    let mut pool_free: HashMap<&RepoId, usize> =
+        input.pool_free.iter().map(|(k, n)| (k, *n)).collect();
+    let mut pool_held = input.pool_held.clone();
+    // A row in flight took a clone already, or is taking one now.
+    for r in &in_flight {
+        if let Some(n) = repo_of(r).and_then(|id| pool_free.get_mut(id))
+            && pool_held.insert(r.clone())
+        {
+            *n = n.saturating_sub(1);
+        }
+    }
     let mut out = Vec::new();
 
     for t in ready {
@@ -154,9 +173,18 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
         if shared.is_some_and(|id| in_place_rows.get(id).is_some_and(|r| *r != t.row_id)) {
             continue;
         }
+        let pooled = repo_of(&t.row_id)
+            .filter(|id| pool_free.contains_key(*id) && !pool_held.contains(&t.row_id));
+        if pooled.is_some_and(|id| pool_free.get(id) == Some(&0)) {
+            continue;
+        }
         let Some(agent) = pick_agent(t, input.agents, &busy) else {
             continue;
         };
+        if let Some(n) = pooled.and_then(|id| pool_free.get_mut(id)) {
+            *n -= 1;
+            pool_held.insert(t.row_id.clone());
+        }
         busy.insert(agent.id.clone());
         in_flight.insert(t.row_id.clone());
         if let Some(id) = shared {
@@ -181,17 +209,7 @@ fn pick_agent<'a>(t: &Task, agents: &'a [Agent], busy: &HashSet<AgentId>) -> Opt
     if let Some(id) = &t.assignee {
         return agents.iter().filter(idle).find(|a| &a.id == id);
     }
-    let need = role_for(t.kind);
-    agents
-        .iter()
-        .filter(idle)
-        .find(|a| a.role == need)
-        .or_else(|| {
-            agents
-                .iter()
-                .filter(idle)
-                .find(|a| role_fits(a.role, t.kind))
-        })
+    best_fit(agents.iter().filter(idle), t.kind)
 }
 
 pub fn model_for(agent: &Agent, kind: TaskKind) -> String {
@@ -215,13 +233,18 @@ fn session_plan(t: &Task, input: &SchedInput) -> SessionPlan {
     {
         return SessionPlan::Resume(s.id.clone());
     }
-    if !t.kind.is_repair() {
-        return SessionPlan::Fresh;
-    }
+    // Plan carries on Research's (a bug's: Reproduce's) session, or its own when I send it back;
+    // repairs carry on Develop's. Everything else (develop, review, validate) starts fresh,
+    // so it judges the work without the author's bias.
+    let parents: &[TaskKind] = match t.kind {
+        TaskKind::Plan => &[TaskKind::Research, TaskKind::Reproduce, TaskKind::Plan],
+        k if k.is_repair() => &[TaskKind::Develop, TaskKind::Fix],
+        _ => return SessionPlan::Fresh,
+    };
     let develop_tasks: HashSet<&TaskId> = input
         .tasks
         .iter()
-        .filter(|x| x.row_id == t.row_id && matches!(x.kind, TaskKind::Develop | TaskKind::Fix))
+        .filter(|x| x.row_id == t.row_id && parents.contains(&x.kind))
         .map(|x| &x.id)
         .collect();
     input
@@ -258,6 +281,9 @@ mod tests {
         live: HashSet<SessionId>,
         finishing: usize,
         snoozed: HashSet<TaskId>,
+        manual_kinds: std::collections::BTreeSet<TaskKind>,
+        pool_free: HashMap<RepoId, usize>,
+        pool_held: HashSet<RowId>,
     }
 
     fn agent(id: &str, role: AgentRole, model: &str) -> Agent {
@@ -267,6 +293,7 @@ mod tests {
             role,
             model: ModelPolicy::from(model.to_owned()),
             enabled: true,
+            skills: Default::default(),
         }
     }
 
@@ -289,6 +316,9 @@ mod tests {
                 live: HashSet::new(),
                 finishing: 0,
                 snoozed: HashSet::new(),
+                manual_kinds: Default::default(),
+                pool_free: HashMap::new(),
+                pool_held: HashSet::new(),
             }
         }
 
@@ -311,6 +341,7 @@ mod tests {
                 work_item: None,
                 created_at: t0(),
                 closed_at: None,
+                seq: 0,
             });
             for (i, k) in kinds.iter().enumerate() {
                 self.task(id, &format!("{id}_{i}"), *k, TaskStatus::Waiting);
@@ -336,6 +367,7 @@ mod tests {
                 url: None,
                 created_at: t0() + Duration::seconds(n),
                 answer: None,
+                seq: 0,
             });
         }
 
@@ -368,6 +400,9 @@ mod tests {
                 live: &self.live,
                 finishing: self.finishing,
                 snoozed: &self.snoozed,
+                manual_kinds: &self.manual_kinds,
+                pool_free: &self.pool_free,
+                pool_held: &self.pool_held,
             })
         }
 
@@ -399,6 +434,18 @@ mod tests {
         w.row("low", 5, &[Research, Plan]);
         w.status("low_0", TaskStatus::Closed);
         assert_eq!(w.started(), ["low_1"]);
+    }
+
+    #[test]
+    fn kinds_switched_off_wait_until_an_agent_is_assigned() {
+        let mut w = World::new();
+        w.limits.max_parallel_agents = 10;
+        w.limits.max_active_rows = 0;
+        w.row("pr", 1, &[CodeReview]);
+        w.manual_kinds.insert(CodeReview);
+        assert!(w.started().is_empty());
+        w.tasks[0].assignee = Some("reviewer".into());
+        assert_eq!(w.started(), ["pr_0"]);
     }
 
     #[test]
@@ -522,6 +569,49 @@ mod tests {
     }
 
     #[test]
+    fn an_unassigned_prompt_needs_the_develop_skill() {
+        let mut w = World::new();
+        w.row("a", 1, &[Manual]);
+        assert_eq!(w.run()[0].agent.0, "developer");
+        // The developer has fewer skills than a dynamic agent, so it still wins.
+        w.agents.push(agent("any", AgentRole::Dynamic, "dynamic"));
+        assert_eq!(w.run()[0].agent.0, "developer");
+        w.agents.retain(|a| a.role != AgentRole::Developer);
+        assert_eq!(w.run()[0].agent.0, "any");
+        // Mine waits for me.
+        w.tasks[0].assignee = Some(AgentId::me());
+        assert!(w.started().is_empty());
+    }
+
+    #[test]
+    fn the_agent_with_fewest_fitting_skills_takes_the_task() {
+        let mut w = World::new();
+        w.limits.max_active_rows = 0;
+        let with = |id: &str, model: &str, skills: &[Skill]| Agent {
+            skills: skills.iter().copied().collect(),
+            ..agent(id, AgentRole::Dynamic, model)
+        };
+        w.agents = vec![
+            with("opus", "opus", &[Skill::Plan, Skill::Develop, Skill::Review]),
+            with("cheap", "sonnet", &[Skill::Test, Skill::Validate, Skill::Chore]),
+            with("all", "dynamic", &[]),
+        ];
+        w.row("a", 1, &[CleanupMerged]);
+        w.row("b", 2, &[Develop]);
+        w.row("c", 3, &[Merge]);
+        let got = w.run();
+        let by_task = |t: &str| got.iter().find(|a| a.task.0 == t).map(|a| a.agent.0.as_str());
+        assert_eq!(by_task("a_0"), Some("cheap"));
+        assert_eq!(by_task("b_0"), Some("opus"));
+        assert_eq!(by_task("c_0"), None);
+        // With the specialist busy, the broader agent takes the chore.
+        w.task("c", "x", Review, TaskStatus::InProgress);
+        w.session("s1", "x", "cheap", SessionState::Running);
+        let got = w.run();
+        assert!(got.iter().any(|a| a.task.0 == "a_0" && a.agent.0 == "all"));
+    }
+
+    #[test]
     fn explicit_assignee_waits_for_that_agent() {
         let mut w = World::new();
         w.row("a", 1, &[Manual]);
@@ -592,6 +682,36 @@ mod tests {
     }
 
     #[test]
+    fn plan_reuses_research_but_review_and_test_start_fresh() {
+        let mut w = World::new();
+        w.row("a", 1, &[Plan]);
+        w.task("a", "res", Research, TaskStatus::Closed);
+        w.session("sr", "res", "architect", SessionState::Ended);
+        assert_eq!(w.run()[0].session, SessionPlan::Resume("sr".into()));
+
+        let mut w = World::new();
+        w.row("a", 1, &[Review]);
+        w.task("a", "dev", Develop, TaskStatus::Closed);
+        w.session("sd", "dev", "developer", SessionState::Ended);
+        assert_eq!(w.run()[0].session, SessionPlan::Fresh);
+    }
+
+    #[test]
+    fn a_bug_plan_reuses_reproduce_and_validate_starts_fresh() {
+        let mut w = World::new();
+        w.row("a", 1, &[Plan]);
+        w.task("a", "rep", Reproduce, TaskStatus::Closed);
+        w.session("sr", "rep", "tester", SessionState::Ended);
+        assert_eq!(w.run()[0].session, SessionPlan::Resume("sr".into()));
+
+        let mut w = World::new();
+        w.row("a", 1, &[Validate]);
+        w.task("a", "fix", Fix, TaskStatus::Closed);
+        w.session("sf", "fix", "developer", SessionState::Ended);
+        assert_eq!(w.run()[0].session, SessionPlan::Fresh);
+    }
+
+    #[test]
     fn an_in_place_repo_runs_one_row_at_a_time() {
         let mut w = World::new();
         w.limits.max_parallel_agents = 10;
@@ -608,6 +728,37 @@ mod tests {
         assert_eq!(w.started(), ["a_0"]);
         w.status("a_0", TaskStatus::InProgress);
         assert!(w.started().is_empty());
+    }
+
+    #[test]
+    fn a_full_clone_pool_keeps_new_rows_waiting() {
+        let mut w = World::new();
+        w.limits.max_parallel_agents = 10;
+        w.limits.max_active_rows = 0;
+        w.agents
+            .push(agent("developer2", AgentRole::Developer, "opus"));
+        w.row("a", 1, &[Develop, Review]);
+        w.row("b", 2, &[Develop]);
+        w.row("c", 3, &[Develop]);
+        for r in &mut w.rows {
+            r.repo = Some("app".into());
+        }
+        w.pool_free.insert("app".into(), 1);
+        // One clone: a takes it, and a's own reviewer runs there too; b and c wait.
+        assert_eq!(w.started(), ["a_0", "a_1"]);
+        // A row in flight counts even before its clone is recorded.
+        w.status("a_0", TaskStatus::InProgress);
+        assert_eq!(w.started(), ["a_1"]);
+        // A row that holds a clone, or runs elsewhere, needs no free one.
+        w.pool_free.insert("app".into(), 0);
+        w.pool_held.extend(["a".into(), "c".into()]);
+        assert_eq!(w.started(), ["a_1", "c_0"]);
+        // A freed clone lets the next row start.
+        w.pool_held.clear();
+        w.status("a_0", TaskStatus::Closed);
+        w.status("a_1", TaskStatus::Closed);
+        w.pool_free.insert("app".into(), 1);
+        assert_eq!(w.started(), ["b_0"]);
     }
 
     #[test]

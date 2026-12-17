@@ -60,7 +60,7 @@ On its first start the demo profile gets a sample board and a config with the **
 
 ## Set it up
 
-1. Open **Settings** (`Ctrl+4`).
+1. Open **Settings** (`Alt+S`).
 2. Add your repositories under **Repositories**.
 3. Add your accounts under **GitHub**, **GitLab** or **Azure DevOps**. Paste a token and press **Test**.
 4. Pick a model for each kind of work under **Models**.
@@ -79,7 +79,7 @@ Settings live in a YAML file you can also edit by hand:
 
 | Key | Does |
 |---|---|
-| `Ctrl+1` … `Ctrl+4` | Board, Todo, History, Settings |
+| `Alt+B`, `Alt+T`, `Alt+H`, `Alt+S` | Board, Todo, History, Settings |
 | `Ctrl+K` | Search everything |
 | `Ctrl+J` | Ask Claude about what is on screen |
 | `?` | Show every shortcut |
@@ -89,6 +89,17 @@ Settings live in a YAML file you can also edit by hand:
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+Shift+0` | Bigger, smaller, default text (16 px; also in Settings, Appearance) |
 
 One right-side panel shows at a time: the detail pane, Ask Claude or notifications. Opening one closes the others.
+
+**Vim style.** Set **Settings, Keyboard, Keyboard style** to `vim` (or `app.keymap_style: vim`) to add these keys. They never fire in a text box or the terminal.
+
+| Key | Does |
+|---|---|
+| `Shift+H` / `Shift+L` | Focus the pane to the left / right: sidebar, page, right-side panel |
+| `Shift+J` / `Shift+K` | Focus the next / previous pane |
+| `Ctrl+F` / `Ctrl+B` | Forward / back |
+| `Space` | Open the leader menu in the bottom-right corner, then press a listed key |
+
+In vim style the sidebar collapses with `Space E`, and the board's hold toggle is `Space W H`.
 
 ## Links open inside pabrica
 

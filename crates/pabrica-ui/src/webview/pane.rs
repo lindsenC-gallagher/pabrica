@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Context, EventEmitter, IntoElement, ParentElement, Render, Styled, Window, canvas,
+    App, Bounds, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
+    Styled, Window, canvas,
     div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -114,18 +115,29 @@ impl WebPane {
     pub fn set_shown(&self, on: bool) {
         if self.shown.replace(on) != on {
             self.with_view(|v| v.set_visible(on));
+            // A hidden WebView2 keeps Windows keyboard focus, so pabrica's inputs got no keys.
+            if !on {
+                self.with_view(|v| v.focus_parent());
+            }
         }
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let url = self.url.clone();
+        let view = self.view.clone();
         h_flex()
             .h(px(44.0))
             .flex_none()
             .px_2()
             .gap_1()
             .items_center()
+            // Clicking the toolbar after the page takes keys back for the URL box.
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, _| {
+                if let Some(v) = view.borrow().as_ref() {
+                    let _ = v.focus_parent();
+                }
+            })
             .border_b_1()
             .border_color(theme.title_bar_border)
             .bg(theme.title_bar)

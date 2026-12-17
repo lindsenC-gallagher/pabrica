@@ -117,8 +117,18 @@ pub trait ProvidesContext {
 **Left:**
 
 - AC3 (real CLI) has not been run.
-- "Turn into row".
+- "Turn into row" for a finished chat answer. (A new prompt can become a row: see below.)
 - `Ctrl+Shift+J` (`pabrica::NewChat`) opens the panel on a new chat: done.
+
+**Create + new row (2026-12-17):** a third composer button, `Ctrl+Shift+Enter`, sends the prompt off as a row instead of a chat message.
+
+1. `prompt_row(text, context, repo)` builds a `RowKind::Prompt` row. The title is the first line, cut to 60 characters (`prompt_title`). The body is the whole prompt plus the screen label and summary.
+2. The repo is the open row's or task's, else the first repo in config.
+3. The panel closes, `row.create` runs, and `ChatPanelEvent::RowCreated` makes the shell show the board and select the row.
+4. The row's pipeline is one `Plan` task, "Break down the prompt". Its brief (`prompt_plan_brief`) tells the agent to create the tasks with `task.create` and not to change files.
+5. Tasks an agent session creates get `TaskOrigin::Agent` and depend on the agent's own task, so nothing starts until the plan is done.
+
+No chat message is posted: the row is the record. Tests: `a_prompt_row_is_titled_by_its_first_line_and_carries_the_whole_prompt` (UI), `a_prompt_row_plans_its_own_tasks_then_the_agents_run_them` (engine), `a_prompt_row_starts_with_one_planning_task_and_tracks_the_tasks_it_creates` (rules), `a_prompt_rows_plan_creates_the_tasks_instead_of_a_plain_plan` (prompt).
 
 **Engine (S8 follow-up):** `Chats` in `pabrica-orchestrator/src/chat.rs`.
 

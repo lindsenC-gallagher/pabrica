@@ -61,6 +61,14 @@ impl State {
         if dup {
             return None;
         }
+        // Name the task by its short ref, so I can tell Claude Code which one.
+        let title = match &target {
+            Some(EntityRef::Task(id)) => match self.task(id) {
+                Ok(t) if t.seq > 0 => format!("{title} · {}", t.short_ref()),
+                _ => title,
+            },
+            _ => title,
+        };
         let n = Notification {
             id: NotificationId::new(),
             kind,
@@ -241,6 +249,21 @@ impl State {
                     Some(target),
                     vec![open],
                     format!("human-review:{}", t.id),
+                    now,
+                );
+            }
+            TaskKind::ReReview => {
+                let label = row.pr.as_ref().map_or_else(
+                    || row.title.clone(),
+                    |p| format!("{} #{}", row.title, p.number),
+                );
+                self.notify(
+                    NotificationKind::HumanReviewReady,
+                    format!("Your approval was reset: {label}"),
+                    t.body_md.clone(),
+                    Some(target),
+                    vec![open],
+                    format!("re-review:{}", t.id),
                     now,
                 );
             }

@@ -92,6 +92,40 @@ pub enum EventKind {
         excerpt: String,
         url: String,
     },
+    /// My approval on someone else's PR stopped counting: dismissed, vote reset, or removed.
+    MyApprovalReset {
+        head_sha: String,
+    },
+    /// I approved someone else's PR again after my approval had stopped counting.
+    MyApproved {
+        head_sha: String,
+    },
+    /// An open review thread I started on someone else's PR.
+    MyReviewComment {
+        thread_id: String,
+        excerpt: String,
+        url: String,
+        /// From [`crate::comment_wants_change`] on the whole first comment.
+        wants_change: bool,
+    },
+    /// The author answered my thread: a reply after my last note, or the code under it changed.
+    MyCommentAnswered {
+        thread_id: String,
+        /// The reply's id, or `outdated` when only the code changed.
+        reply_id: String,
+        author: String,
+        excerpt: String,
+        url: String,
+    },
+    /// A thread I started was resolved.
+    MyCommentResolved {
+        thread_id: String,
+    },
+}
+
+/// The dedupe key of the `MyReviewComment` event, and so of its task, for one thread.
+pub fn my_comment_key(target: &EntityRef, thread_id: &str) -> String {
+    format!("{}:my_comment:{thread_id}", target.key())
 }
 
 /// The dedupe key of the `ClaudeMention` event, and so of its task, for one comment.
@@ -123,6 +157,21 @@ impl EventKind {
             EventKind::ClaudeMention { comment_id, .. } => format!("claude_mention:{comment_id}"),
             EventKind::ClaudeAnswered { comment_id, .. } => {
                 format!("claude_answered:{comment_id}")
+            }
+            EventKind::MyApprovalReset { head_sha } => {
+                format!("approval_reset@{head_sha}:{}", at.timestamp())
+            }
+            EventKind::MyApproved { head_sha } => {
+                format!("my_approved@{head_sha}:{}", at.timestamp())
+            }
+            EventKind::MyReviewComment { thread_id, .. } => format!("my_comment:{thread_id}"),
+            EventKind::MyCommentAnswered {
+                thread_id,
+                reply_id,
+                ..
+            } => format!("my_comment_answered:{thread_id}:{reply_id}"),
+            EventKind::MyCommentResolved { thread_id } => {
+                format!("my_comment_resolved:{thread_id}")
             }
         }
     }
@@ -176,6 +225,25 @@ pub enum ReviewDecision {
     ChangesRequested,
 }
 
+/// Where my own review stands on someone else's PR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MyReviewState {
+    Approved,
+    ChangesRequested,
+    Commented,
+    /// Dismissed, or my vote reset by a push.
+    Dismissed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MyReview {
+    pub state: MyReviewState,
+    /// The commit the review was on, when the host says.
+    #[serde(default)]
+    pub commit: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckRollup {
@@ -209,6 +277,9 @@ pub struct PrSnapshot {
     pub open_threads: u32,
     pub updated_at: Timestamp,
     pub url: String,
+    /// My review, only on a PR someone else wrote: `None` on mine, or before I review.
+    #[serde(default)]
+    pub my_review: Option<MyReview>,
 }
 
 impl PrSnapshot {

@@ -97,6 +97,8 @@ pub enum KindSlot {
     Cyan,
     /// Plain text colour: the theme has no fifth hue that is not red or green.
     Foreground,
+    /// Muted text colour: a Prompt row, which is Claude's plan rather than my own kind of work.
+    Muted,
 }
 
 impl KindSlot {
@@ -108,7 +110,7 @@ impl KindSlot {
             KindSlot::Blue => Some(4),
             KindSlot::Magenta => Some(5),
             KindSlot::Cyan => Some(6),
-            KindSlot::Foreground => None,
+            KindSlot::Foreground | KindSlot::Muted => None,
         }
     }
 }
@@ -120,6 +122,7 @@ pub fn kind_slot(kind: RowKind) -> KindSlot {
         RowKind::PrReview => KindSlot::Magenta,
         RowKind::WorkItem => KindSlot::Cyan,
         RowKind::Personal => KindSlot::Foreground,
+        RowKind::Prompt => KindSlot::Muted,
     }
 }
 
@@ -132,6 +135,7 @@ pub fn kind_color(kind: RowKind, cx: &App) -> Hsla {
         KindSlot::Magenta => t.magenta,
         KindSlot::Cyan => t.cyan,
         KindSlot::Foreground => t.foreground,
+        KindSlot::Muted => t.muted_foreground,
     }
 }
 
@@ -568,9 +572,10 @@ mod tests {
             let t = builtin(appearance);
             let bg = parts(&t.colors.background).unwrap();
             for kind in RowKind::ALL {
-                let c = match kind_slot(kind).ansi() {
-                    Some(i) => &t.terminal.ansi[i],
-                    None => &t.colors.text,
+                let c = match (kind_slot(kind), kind_slot(kind).ansi()) {
+                    (_, Some(i)) => &t.terminal.ansi[i],
+                    (KindSlot::Muted, None) => &t.colors.text_muted,
+                    (_, None) => &t.colors.text,
                 };
                 let ratio = contrast(parts(c).unwrap(), bg);
                 assert!(ratio >= 3.0, "{} {kind:?} is {ratio}", t.name);

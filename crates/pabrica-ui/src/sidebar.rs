@@ -8,14 +8,19 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
+use std::collections::{BTreeMap, BTreeSet};
+
 use gpui_component::{
     ActiveTheme, Icon, IconName, Sizable,
     button::{Button, ButtonVariants},
-    h_flex, v_flex,
+    h_flex,
+    menu::{DropdownMenu, PopupMenuItem},
+    v_flex,
 };
 use pabrica_core::{
-    BoardFilter, BoardSnapshot, Command, EngineHandle, EntityRef, OrchestratorState, Page,
-    RecentItem, Reply, Route, SessionState, TaskStatus, TodoFilter, Topic, Topics,
+    BoardFilter, BoardSnapshot, Command, EngineHandle, EntityRef, Notification, NotifyGroup,
+    OrchestratorState, Page, RecentItem, Reply, Route, SessionState, TaskId, TaskKind, TaskStatus,
+    TodoFilter, Topic, Topics,
 };
 
 use crate::keymap::{
@@ -30,12 +35,41 @@ pub enum SidebarEvent {
     Go(Route),
     AskClaude,
     Search,
-    Feed,
+    /// Open the feed on one group of notifications.
+    Feed(NotifyGroup),
+    /// Show this task on the board: a click on an active agent.
+    JumpToTask(TaskId),
+}
+
+/// Agent work that runs without being asked, so it spends tokens (the Agents menu, U24).
+pub const TOKEN_KINDS: [(TaskKind, &str); 10] = [
+    (TaskKind::PrSummary, "Summarise PRs you review"),
+    (TaskKind::CodeReview, "Code review PRs you review"),
+    (TaskKind::AddressComment, "Fix bot review comments"),
+    (TaskKind::TriageComment, "Triage people's review comments"),
+    (TaskKind::FixCi, "Fix failing CI"),
+    (TaskKind::FixTests, "Fix failing tests"),
+    (TaskKind::ResolveConflict, "Resolve merge conflicts"),
+    (TaskKind::UpdateBranch, "Update branches that fall behind"),
+    (TaskKind::CleanupReady, "Clean up when a PR is ready"),
+    (TaskKind::CleanupMerged, "Clean up after a merge"),
+];
+
+/// The `orchestrator.manual_kinds` patch after switching `kind` on or off.
+pub fn manual_kinds_patch(current: &BTreeSet<TaskKind>, kind: TaskKind, on: bool) -> serde_json::Value {
+    let mut next = current.clone();
+    if on {
+        next.remove(&kind);
+    } else {
+        next.insert(kind);
+    }
+    serde_json::json!({ "orchestrator": { "manual_kinds": next } })
 }
 
 /// A live session on the board, for the agents summary.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActiveAgent {
+    pub task_id: TaskId,
     pub agent: String,
     pub task: String,
     pub state: SessionState,
@@ -50,7 +84,11 @@ pub struct Sidebar {
     blocked: u32,
     answered: u32,
     todo_due: u32,
-    unread: u32,
+    unread: BTreeMap<NotifyGroup, u32>,
+    /// Unread titles per group, newest first, for the icons' hover list.
+    unread_titles: BTreeMap<NotifyGroup, Vec<String>>,
+    /// `orchestrator.manual_kinds`: token-spending work switched off.
+    manual_kinds: BTreeSet<TaskKind>,
     queue: Option<OrchestratorState>,
     active: Vec<ActiveAgent>,
     _watch: Task<()>,
@@ -94,7 +132,9 @@ impl Sidebar {
             blocked: 0,
             answered: 0,
             todo_due: 0,
-            unread: 0,
+            unread: BTreeMap::new(),
+            unread_titles: BTreeMap::new(),
+            manual_kinds: BTreeSet::new(),
             queue: None,
             active: Vec::new(),
             _watch: watch,
@@ -124,6 +164,7 @@ impl Sidebar {
                 })
                 .await;
             let queue = engine.call(Command::OrchestratorStatus).await;
+            let config = engine.call(Command::ConfigGet).await;
             let _ = this.update(cx, |s, cx| {
                 if let Ok(Reply::Board(b)) = board {
                     s.blocked = b.counts.blocked;
@@ -139,7 +180,14 @@ impl Sidebar {
                         badge_count(&todos, chrono::Utc::now(), crate::history::local_tz()) as u32;
                 }
                 if let Ok(Reply::Notifications(n)) = unread {
-                    s.unread = n.len() as u32;
+                    s.unread = unread_by_group(&n);
+                    s.unread_titles = titles_by_group(&n);
+                }
+                if let Ok(Reply::Config(c)) = config {
+                    s.manual_kinds = c
+                        .pointer("/orchestrator/manual_kinds")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                        .unwrap_or_default();
                 }
                 if let Ok(Reply::Orchestrator(q)) = queue {
                     s.queue = Some(q);
@@ -179,6 +227,50 @@ impl Sidebar {
     }
 
     /// Pauses a running queue or resumes a paused one.
+    fn set_token_kind(&mut self, kind: TaskKind, on: bool, cx: &mut Context<Self>) {
+        let patch = manual_kinds_patch(&self.manual_kinds, kind, on);
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = engine.call(Command::ConfigPatch { patch }).await;
+            let _ = this.update(cx, |s, cx| s.refresh(cx));
+        })
+        .detach();
+    }
+
+    /// The Agents header's menu: what runs by itself and spends tokens.
+    fn token_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let manual = self.manual_kinds.clone();
+        let paused = self.queue.as_ref().is_some_and(|q| q.paused);
+        Button::new("token-menu")
+            .icon(gpui_kit_assets::IconName::SlidersHorizontal)
+            .ghost()
+            .xsmall()
+            .tooltip("What agents do on their own (spends tokens)")
+            .dropdown_menu(move |mut menu, _, _| {
+                let queue = this.clone();
+                menu = menu
+                    .item(
+                        PopupMenuItem::new("Agents pick up work on their own")
+                            .checked(!paused)
+                            .on_click(move |_, _, cx| {
+                                let _ = queue.update(cx, |s, cx| s.toggle_queue(cx));
+                            }),
+                    )
+                    .separator();
+                for (kind, label) in TOKEN_KINDS {
+                    let on = !manual.contains(&kind);
+                    let this = this.clone();
+                    menu = menu.item(PopupMenuItem::new(label).checked(on).on_click(
+                        move |_, _, cx| {
+                            let _ = this.update(cx, |s, cx| s.set_token_kind(kind, !on, cx));
+                        },
+                    ));
+                }
+                menu
+            })
+    }
+
     pub fn toggle_queue(&mut self, cx: &mut Context<Self>) {
         let cmd = if self.queue.as_ref().is_some_and(|q| q.paused) {
             Command::OrchestratorResume
@@ -299,6 +391,7 @@ pub fn active_agents(b: &BoardSnapshot) -> Vec<ActiveAgent> {
                     | SessionState::Interactive
             )
             .then(|| ActiveAgent {
+                task_id: t.task.id.clone(),
                 agent: t
                     .assignee_name
                     .clone()
@@ -311,6 +404,40 @@ pub fn active_agents(b: &BoardSnapshot) -> Vec<ActiveAgent> {
         .collect();
     out.sort_by_key(|a| a.state != SessionState::WaitingHuman);
     out
+}
+
+/// Unread notifications counted under each sidebar icon.
+pub fn unread_by_group(unread: &[Notification]) -> BTreeMap<NotifyGroup, u32> {
+    let mut out = BTreeMap::new();
+    for n in unread.iter().filter(|n| n.resolved_at.is_none()) {
+        *out.entry(n.kind.group()).or_insert(0) += 1;
+    }
+    out
+}
+
+/// Unread titles per group, newest first.
+pub fn titles_by_group(unread: &[Notification]) -> BTreeMap<NotifyGroup, Vec<String>> {
+    let mut sorted: Vec<&Notification> = unread.iter().filter(|n| n.resolved_at.is_none()).collect();
+    sorted.sort_by_key(|n| std::cmp::Reverse(n.created_at));
+    let mut out: BTreeMap<NotifyGroup, Vec<String>> = BTreeMap::new();
+    for n in sorted {
+        out.entry(n.kind.group()).or_default().push(n.title.clone());
+    }
+    out
+}
+
+/// The icon's hover text: its name, then up to six unread titles.
+pub fn hover_list(head: &str, titles: Option<&Vec<String>>) -> String {
+    let titles = titles.map_or(&[][..], Vec::as_slice);
+    if titles.is_empty() {
+        return format!("{head}\nNothing unread");
+    }
+    let mut lines = vec![head.to_owned()];
+    lines.extend(titles.iter().take(6).map(|t| format!("• {t}")));
+    if titles.len() > 6 {
+        lines.push(format!("and {} more", titles.len() - 6));
+    }
+    lines.join("\n")
 }
 
 fn badge(n: u32, bg: Hsla, fg: Hsla) -> impl IntoElement {
@@ -566,12 +693,42 @@ impl Sidebar {
                 "Pause the queue"
             })
             .on_click(cx.listener(|s, _, _, cx| s.toggle_queue(cx)));
-        let bell = Button::new("feed")
-            .icon(IconName::Bell)
-            .ghost()
-            .small()
-            .tooltip(format!("Notifications  {feed_keys}"))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Feed)));
+        // One icon per group; stacked on the collapsed rail.
+        let mut bell_box = if self.is_collapsed(cx) {
+            v_flex().items_center()
+        } else {
+            h_flex()
+        }
+        .gap_0p5();
+        for group in NotifyGroup::ALL {
+            let icon: Icon = match group {
+                NotifyGroup::Mentions => gpui_kit_assets::IconName::AtSign.into(),
+                NotifyGroup::WaitingOnMe => gpui_kit_assets::IconName::Hand.into(),
+                NotifyGroup::Prs => gpui_kit_assets::IconName::GitPullRequest.into(),
+                NotifyGroup::Other => IconName::Bell.into(),
+            };
+            let n = self.unread.get(&group).copied().unwrap_or(0);
+            let head = match group {
+                NotifyGroup::Other => format!("Other notifications  {feed_keys}"),
+                g => g.label().to_owned(),
+            };
+            let tip = hover_list(&head, self.unread_titles.get(&group));
+            let button = Button::new(SharedString::from(format!("feed-{group:?}")))
+                .icon(icon)
+                .ghost()
+                .small()
+                .tooltip(tip)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::Feed(group))));
+            let mut cell = h_flex().child(button);
+            if n > 0 {
+                let (bg, fg) = match group {
+                    NotifyGroup::WaitingOnMe => (theme.danger, theme.danger_foreground),
+                    _ => (theme.primary, theme.primary_foreground),
+                };
+                cell = cell.child(badge(n, bg, fg));
+            }
+            bell_box = bell_box.child(cell);
+        }
         let search = Button::new("search")
             .icon(IconName::Search)
             .ghost()
@@ -584,10 +741,6 @@ impl Sidebar {
             .small()
             .tooltip(format!("Ask Claude  {ask_keys}"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::AskClaude)));
-        let mut bell_box = h_flex().child(bell);
-        if self.unread > 0 {
-            bell_box = bell_box.child(badge(self.unread, theme.primary, theme.primary_foreground));
-        }
 
         if self.is_collapsed(cx) {
             return v_flex()
@@ -603,7 +756,8 @@ impl Sidebar {
             .as_ref()
             .map_or((0, 0), |q| (q.running_sessions, q.max_parallel_agents));
         let mut agents = v_flex().gap_0p5();
-        for a in self.active.iter().take(4) {
+        for (i, a) in self.active.iter().take(4).enumerate() {
+            let id = a.task_id.clone();
             let dot = if a.state == SessionState::WaitingHuman {
                 status_color(TaskStatus::Blocked, cx)
             } else {
@@ -611,9 +765,16 @@ impl Sidebar {
             };
             agents = agents.child(
                 h_flex()
+                    .id(("active-agent", i))
                     .gap_2()
                     .px_2()
+                    .rounded_sm()
                     .text_xs()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().sidebar_accent))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(SidebarEvent::JumpToTask(id.clone()))
+                    }))
                     .child(div().flex_none().size(px(6.0)).rounded_full().bg(dot))
                     .child(div().flex_none().child(a.agent.clone()))
                     .child(div().truncate().text_color(muted).child(a.task.clone())),
@@ -635,7 +796,13 @@ impl Sidebar {
             .pt_2()
             .border_t_1()
             .border_color(theme.sidebar_border)
-            .child(section("Agents", cx))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .pr_1()
+                    .child(section("Agents", cx))
+                    .child(self.token_menu(cx)),
+            )
             .child(
                 h_flex()
                     .px_2()
@@ -680,6 +847,44 @@ mod tests {
                 .iter()
                 .all(|a| a.state != SessionState::WaitingHuman)
         );
+    }
+
+    #[test]
+    fn unread_is_counted_per_group_and_skips_resolved() {
+        use pabrica_core::NotificationKind as K;
+        let note = |kind: K, resolved: bool| {
+            let mut n = FakeState::sample().notifications[0].clone();
+            n.kind = kind;
+            n.resolved_at = resolved.then(chrono::Utc::now);
+            n
+        };
+        let counts = unread_by_group(&[
+            note(K::Mention, false),
+            note(K::ClaudeAnswered, false),
+            note(K::AgentQuestion, false),
+            note(K::MergeReady, true),
+        ]);
+        assert_eq!(counts.get(&NotifyGroup::Mentions), Some(&2));
+        assert_eq!(counts.get(&NotifyGroup::WaitingOnMe), Some(&1));
+        assert_eq!(counts.get(&NotifyGroup::Prs), None);
+    }
+
+    #[test]
+    fn hover_lists_six_unread_titles_then_a_count() {
+        let titles: Vec<String> = (1..=8).map(|i| format!("n{i}")).collect();
+        let text = hover_list("Mentions", Some(&titles));
+        assert!(text.starts_with("Mentions\n• n1"));
+        assert!(text.ends_with("• n6\nand 2 more"));
+        assert_eq!(hover_list("PRs", None), "PRs\nNothing unread");
+    }
+
+    #[test]
+    fn token_switches_patch_manual_kinds() {
+        let off = manual_kinds_patch(&BTreeSet::new(), TaskKind::CodeReview, false);
+        assert_eq!(off, serde_json::json!({ "orchestrator": { "manual_kinds": ["code_review"] } }));
+        let current: BTreeSet<_> = [TaskKind::CodeReview].into();
+        let on = manual_kinds_patch(&current, TaskKind::CodeReview, true);
+        assert_eq!(on, serde_json::json!({ "orchestrator": { "manual_kinds": [] } }));
     }
 
     #[test]

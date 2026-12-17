@@ -334,6 +334,7 @@ fn detail(state: PrState, branch: &str, body: &str) -> PrDetail {
             open_threads: 0,
             updated_at: t0(),
             url: "https://github.com/o/app/pull/7".into(),
+            my_review: None,
         },
         author: "sam".into(),
         body_md: body.into(),
@@ -393,6 +394,7 @@ struct H {
     config: Arc<TestConfig>,
     factory: FakeFactory,
     usage: flume::Sender<pabrica_agents::TurnUsage>,
+    limits: flume::Sender<pabrica_core::ClaudeLimits>,
     /// Set by `H::demo` only.
     kit: Option<Arc<crate::sim::DemoKit>>,
 }
@@ -469,6 +471,7 @@ fn config() -> Config {
         default_branch: Some("main".into()),
         isolation: Default::default(),
         allowed_tools: Vec::new(),
+        pool: Vec::new(),
     });
     c
 }
@@ -526,6 +529,7 @@ impl H {
         let config = Arc::new(TestConfig::new(cfg));
         let factory = FakeFactory::default();
         let (usage, usage_rx) = flume::unbounded();
+        let (limits, limits_rx) = flume::unbounded();
         let kit = demo.then(|| {
             Arc::new(crate::sim::DemoKit {
                 agents: crate::sim::SimAgents::new(Arc::new(driver.clone())),
@@ -555,6 +559,7 @@ impl H {
             ptys: Arc::new(ptys.clone()),
             connector: Arc::new(connector.clone()),
             usage: Some(usage_rx),
+            limits: Some(limits_rx),
             options: EngineOptions {
                 tick: Duration::from_secs(3600),
                 poll_every,
@@ -582,6 +587,7 @@ impl H {
             config,
             factory,
             usage,
+            limits,
             kit,
         }
     }
@@ -768,6 +774,69 @@ async fn a_feature_runs_research_to_human_review_unattended() {
                 && n.target == Some(EntityRef::Task(human.id.clone())))
     );
     assert_eq!(b.rows[0].row.id, row);
+}
+
+#[tokio::test]
+async fn a_prompt_row_plans_its_own_tasks_then_the_agents_run_them() {
+    let h = H::new();
+    let mut new = NewRow::new(RowKind::Prompt, "Add a CSV export");
+    new.body_md = "Add a CSV export to the history page".into();
+    new.repo = Some("app".into());
+    let Reply::Created { id } = h.call(Command::RowCreate(new)).await else {
+        panic!("no row")
+    };
+    let row = RowId(id);
+    h.sessions(1).await;
+    let plan = h.task(&h.driver.task_of(0)).await;
+    assert_eq!((plan.kind, plan.row_id.clone()), (TaskKind::Plan, row.clone()));
+    let prompt = h.driver.spec(0).prompt;
+    assert!(prompt.contains("Add a CSV export to the history page"), "{prompt}");
+    assert!(prompt.contains("task.create"), "{prompt}");
+
+    // The planner creates the tasks through the API, as its own session.
+    h.driver.emit(
+        0,
+        AgentEvent::Started {
+            claude_session_id: "claude-0".into(),
+        },
+    );
+    let agent = h
+        .engine
+        .for_socket()
+        .with_token(Some(h.driver.env_of(0, "PABRICA_SESSION_TOKEN")));
+    let create = |kind: TaskKind, title: &str, deps: Vec<TaskId>| {
+        let mut t = NewTask::manual(row.clone(), title);
+        t.kind = kind;
+        t.depends_on = deps;
+        Command::TaskCreate(t)
+    };
+    let Ok(Reply::Created { id: dev }) = agent
+        .call(create(TaskKind::Develop, "Build the export", vec![]))
+        .await
+    else {
+        panic!("the planner may create tasks on its own row")
+    };
+    let dev = TaskId(dev);
+    let Ok(Reply::Created { id: test }) = agent
+        .call(create(TaskKind::Test, "Test the export", vec![dev.clone()]))
+        .await
+    else {
+        panic!("no test task")
+    };
+    let test = TaskId(test);
+    let made = h.task(&dev).await;
+    assert_eq!(made.origin, TaskOrigin::Agent);
+    assert!(made.depends_on.contains(&plan.id), "waits for the planner");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(h.driver.count(), 1, "nothing starts while the planner works");
+
+    // Once the plan is done, the scheduler runs what it created, in order.
+    h.finish(0).await;
+    h.sessions(2).await;
+    assert_eq!(h.driver.task_of(1), dev);
+    h.finish(1).await;
+    h.sessions(3).await;
+    assert_eq!(h.driver.task_of(2), test);
 }
 
 #[tokio::test]
@@ -1449,6 +1518,128 @@ async fn review_requests_become_pr_review_rows_that_close_on_merge() {
         .await;
 }
 
+
+#[tokio::test]
+async fn my_reset_approval_and_my_comments_on_someone_elses_pr_become_tasks() {
+    let h = H::new();
+    h.provider
+        .details
+        .lock()
+        .unwrap()
+        .insert(pr_ref(), detail(PrState::Open, "feat", ""));
+    // No row tracks the PR yet: the reset opens a PR review row, like a review request.
+    h.integrate(EventKind::MyApprovalReset {
+        head_sha: "abc1234".into(),
+    });
+    let kind_of = |k: TaskKind| move |t: &Task| t.kind == k;
+    h.until(|| async { h.tasks().await.iter().any(kind_of(TaskKind::ReReview)) })
+        .await;
+    let row = h.board().await.rows.remove(0).row;
+    assert_eq!(row.kind, RowKind::PrReview);
+    let again = h
+        .tasks()
+        .await
+        .into_iter()
+        .find(kind_of(TaskKind::ReReview))
+        .unwrap();
+    assert_eq!(again.status, TaskStatus::Blocked);
+    assert!(again.is_assigned_to_me());
+    assert_eq!(again.block, Some(BlockReason::HumanReview));
+    let n = h.notifications().await;
+    assert!(n.iter().any(|n| n.kind == NotificationKind::HumanReviewReady
+        && n.title.starts_with("Your approval was reset")));
+
+    // My comments: an FYI makes nothing, a change request waits on the author.
+    let comment = |id: &str, text: &str| EventKind::MyReviewComment {
+        thread_id: id.into(),
+        excerpt: text.into(),
+        url: format!("https://github.com/o/app/pull/7#discussion_{id}"),
+        wants_change: comment_wants_change(text),
+    };
+    h.integrate(comment("T1", "fyi: this pattern is fine"));
+    h.integrate(comment("T2", "Cap the backoff at 30 seconds"));
+    h.until(|| async { h.tasks().await.iter().any(kind_of(TaskKind::AwaitAuthor)) })
+        .await;
+    let waiting = h
+        .tasks()
+        .await
+        .into_iter()
+        .find(kind_of(TaskKind::AwaitAuthor))
+        .unwrap();
+    assert_eq!(waiting.status, TaskStatus::Waiting);
+    assert_eq!(
+        h.tasks().await.iter().filter(|t| t.origin != TaskOrigin::Pipeline).count(),
+        2,
+        "the FYI made no task"
+    );
+    h.call(Command::RowUpdate {
+        id: row.id.clone(),
+        patch: RowPatch {
+            hold: Some(false),
+            ..Default::default()
+        },
+    })
+    .await;
+    // The pipeline starts; the comment still waits on the author.
+    h.sessions(1).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    for n in 0..h.driver.count() {
+        assert_ne!(h.driver.task_of(n), waiting.id);
+    }
+
+    h.integrate(EventKind::MyCommentAnswered {
+        thread_id: "T2".into(),
+        reply_id: "C9".into(),
+        author: "sam".into(),
+        excerpt: "Capped it at 30s".into(),
+        url: "https://github.com/o/app/pull/7#discussion_C9".into(),
+    });
+    // Finish the other review sessions until one picks up the check.
+    let check = loop {
+        let mut found = None;
+        for n in 0..h.driver.count() {
+            if h.driver.task_of(n) == waiting.id {
+                found = Some(n);
+            }
+        }
+        if let Some(n) = found {
+            break n;
+        }
+        let n = h.driver.count() - 1;
+        if h.task(&h.driver.task_of(n)).await.is_open() {
+            h.finish(n).await;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let t = h.task(&waiting.id).await;
+    assert_eq!(t.kind, TaskKind::CheckReply);
+    assert!(t.body_md.contains("Capped it at 30s"));
+    assert!(h.driver.spec(check).untrusted, "someone else's code: read only");
+    let verdict = "1. Made? Yes.\n2. Right? Yes, the cap is applied in backoff().";
+    h.call(Command::TaskBlock {
+        id: waiting.id.clone(),
+        question: verdict.into(),
+    })
+    .await;
+    let t = h.task(&waiting.id).await;
+    assert_eq!(t.status, TaskStatus::Blocked);
+    assert!(t.is_assigned_to_me(), "mine to verify");
+    let arts = match h.call(Command::ArtifactList { row: row.id.clone() }).await {
+        Reply::Artifacts(a) => a,
+        r => panic!("{r:?}"),
+    };
+    assert!(arts.iter().any(|a| a.title == "Reply verdict" && a.content_md == verdict));
+
+    // I approve again: the review-again task is done.
+    h.integrate(EventKind::MyApproved {
+        head_sha: "abc1234".into(),
+    });
+    h.until(|| async {
+        h.task(&again.id).await.resolution == Some(Resolution::Done)
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn someone_elses_pr_is_reviewed_read_only_after_i_release_it() {
     let h = H::new();
@@ -1699,6 +1890,40 @@ async fn send_back_reopens_with_my_note() {
         .find(|&n| h.driver.task_of(n) == research)
         .unwrap();
     assert!(h.driver.spec(n).prompt.contains("cover the edge cases"));
+}
+
+#[tokio::test]
+async fn take_over_of_a_simulated_session_starts_a_new_claude() {
+    let h = H::new();
+    h.feature("demo").await;
+    h.sessions(1).await;
+    let task = h.driver.task_of(0);
+    h.driver.emit(
+        0,
+        AgentEvent::Started {
+            claude_session_id: format!("{}s1", crate::sim::SIM_SESSION_PREFIX),
+        },
+    );
+    let session = loop {
+        let t = h.task(&task).await;
+        if let Some(s) = t.session
+            && h.store_has_claude_id().await
+        {
+            break s;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let size = PtySize { rows: 24, cols: 80 };
+    let r = h
+        .call(Command::TerminalOpen {
+            target: TerminalTarget::Session { id: session },
+            size,
+        })
+        .await;
+    assert!(matches!(r, Reply::Terminal { .. }), "{r:?}");
+    let pty = h.ptys.0.lock().unwrap()[0].spec.clone();
+    assert!(pty.args.is_empty(), "{:?}", pty.args);
+    assert!(pty.cwd.is_dir());
 }
 
 #[tokio::test]
@@ -2184,6 +2409,7 @@ async fn dynamic_agents_take_the_model_from_config() {
         model: ModelPolicy::Dynamic,
         enabled: true,
         count: 1,
+        skills: Default::default(),
     }];
     cfg.agents.models.insert(TaskKind::Research, "opus".into());
     let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
@@ -2661,6 +2887,42 @@ async fn a_recorded_turn_shows_in_the_usage_summary_under_its_operation() {
     let develop = s.by_operation.iter().find(|g| g.key == "develop").unwrap();
     assert!((develop.totals.cost_usd - 0.1295206).abs() < 1e-9);
     assert_eq!(s.by_row[0].label, "Export");
+}
+
+#[tokio::test]
+async fn rate_limit_reports_reach_orchestrator_status_latest_per_window() {
+    let h = H::new();
+    let line = |json: &str| match pabrica_agents::stream::parse_line(json).unwrap() {
+        pabrica_agents::stream::StreamMessage::RateLimit(l) => l,
+        m => panic!("{m:?}"),
+    };
+    let soon = (h.clock.now() + chrono::Duration::hours(2)).timestamp();
+    let week = (h.clock.now() + chrono::Duration::days(3)).timestamp();
+    h.limits
+        .send(line(&format!(
+            r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"allowed","rateLimitType":"five_hour","utilization":0.5,"resetsAt":{soon},"unifiedWindows":{{"seven_day":{{"utilization":0.7,"resetsAt":{week}}}}}}}}}"#
+        )))
+        .unwrap();
+    h.limits
+        .send(line(&format!(
+            r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"allowed_warning","rateLimitType":"seven_day","utilization":0.86,"resetsAt":{week}}}}}"#
+        )))
+        .unwrap();
+    let limits = || async {
+        match h.call(Command::OrchestratorStatus).await {
+            Reply::Orchestrator(o) => o.claude_limits,
+            r => panic!("{r:?}"),
+        }
+    };
+    h.until(|| async { limits().await.seven_day.is_some_and(|w| w.used_pct == Some(86)) })
+        .await;
+    let l = limits().await;
+    assert_eq!(l.five_hour.as_ref().and_then(|w| w.used_pct), Some(50));
+    assert!(
+        pabrica_core::limit_warning(&l, 0.8, h.clock.now(), chrono::FixedOffset::east_opt(0).unwrap())
+            .unwrap()
+            .starts_with("Claude usage at 86% of the weekly limit")
+    );
 }
 
 #[tokio::test]

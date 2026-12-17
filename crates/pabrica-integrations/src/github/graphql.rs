@@ -1,12 +1,13 @@
 //! GraphQL queries and their response shapes. One batched query covers up to 50 PRs.
 
 use pabrica_core::{
-    CheckRollup, CheckRun, Comment, Mergeable, PrRef, PrSnapshot, PrState, ReviewDecision,
+    CheckRollup, CheckRun, Comment, Mergeable, MyReview, MyReviewState, PrRef, PrSnapshot, PrState,
+    ReviewDecision,
     ReviewThreadView, Timestamp,
 };
 use serde::Deserialize;
 
-use crate::diff::Remark;
+use crate::diff::{Remark, SeenThread};
 
 const POLL_FIELDS: &str = r#"
 fragment Poll on PullRequest {
@@ -18,7 +19,7 @@ fragment Poll on PullRequest {
     ... on CheckRun { name conclusion status detailsUrl }
     ... on StatusContext { context state targetUrl }
   } } } } } }
-  reviewThreads(first: 100) { pageInfo { hasNextPage endCursor } nodes { id isResolved path line
+  reviewThreads(first: 100) { pageInfo { hasNextPage endCursor } nodes { id isResolved isOutdated path line
     comments(first: 20) { nodes { id author { login __typename } body url createdAt } } } }
   comments(last: 50) { nodes { id author { login __typename } body url createdAt } }
   reviews(last: 20) { nodes { id author { login __typename } body url createdAt } }
@@ -38,7 +39,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       ... on CheckRun { name conclusion status detailsUrl summary }
       ... on StatusContext { context state targetUrl description }
     } } } } } }
-    reviewThreads(first: 100) { pageInfo { hasNextPage endCursor } nodes { id isResolved path line
+    reviewThreads(first: 100) { pageInfo { hasNextPage endCursor } nodes { id isResolved isOutdated path line
       comments(first: 50) { nodes { id author { login __typename } body url createdAt } } } }
   } }
 }
@@ -55,13 +56,21 @@ pub const MARK_READY: &str = r#"
 mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }
 "#;
 
-/// One query for many PRs, aliased `p0`, `p1`, ... in the order given.
-pub fn batch_query(prs: &[PrRef]) -> String {
+/// One query for many PRs, aliased `p0`, `p1`, ... in the order given. With my login, each
+/// PR also carries my latest approving, change-requesting or dismissed review.
+pub fn batch_query(prs: &[PrRef], me: &str) -> String {
+    let mine = match me {
+        "" => String::new(),
+        login => format!(
+            " myReviews: reviews(last: 1, author: {}, states: [APPROVED, CHANGES_REQUESTED, DISMISSED]) {{ nodes {{ state commit {{ oid }} }} }}",
+            quote(login)
+        ),
+    };
     let mut q = String::from("query {\n");
     for (i, pr) in prs.iter().enumerate() {
         let (owner, name) = pr.repo.split_once('/').unwrap_or((pr.repo.as_str(), ""));
         q.push_str(&format!(
-            "  p{i}: repository(owner: {}, name: {}) {{ pullRequest(number: {}) {{ ...Poll }} }}\n",
+            "  p{i}: repository(owner: {}, name: {}) {{ pullRequest(number: {}) {{ ...Poll{mine} }} }}\n",
             quote(owner),
             quote(name),
             pr.number
@@ -164,7 +173,7 @@ const THREADS_PAGE: &str = r#"
 query($owner: String!, $name: String!, $number: Int!, $after: String!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
     reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes {
-      id isResolved path line
+      id isResolved isOutdated path line
       comments(first: 50) { nodes { id author { login __typename } body url createdAt } } } }
   } }
 }
@@ -280,6 +289,9 @@ pub struct PrNode {
     /// Review bodies; only the poll asks for them, to find `@claude`.
     #[serde(default)]
     pub reviews: Conn<CommentNode>,
+    /// My latest opinionated review, when the poll asked with my login.
+    #[serde(default)]
+    pub my_reviews: Conn<MyReviewNode>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -369,6 +381,8 @@ impl Context {
 pub struct ThreadNode {
     pub id: String,
     pub is_resolved: bool,
+    #[serde(default)]
+    pub is_outdated: bool,
     #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
@@ -510,6 +524,7 @@ impl PrNode {
                 .count() as u32,
             updated_at: self.updated_at,
             url: self.url.clone(),
+            my_review: None,
         }
     }
 
@@ -573,6 +588,58 @@ impl PrNode {
             })
             .collect()
     }
+
+    /// My latest opinionated review, as the snapshot keeps it.
+    pub fn my_review(&self) -> Option<MyReview> {
+        let r = self.my_reviews.iter().last()?;
+        let state = match r.state.as_str() {
+            "APPROVED" => MyReviewState::Approved,
+            "CHANGES_REQUESTED" => MyReviewState::ChangesRequested,
+            "DISMISSED" => MyReviewState::Dismissed,
+            _ => MyReviewState::Commented,
+        };
+        Some(MyReview {
+            state,
+            commit: r.commit.as_ref().map(|c| c.oid.clone()),
+        })
+    }
+
+    /// Review threads for the my-comment scan, without bots' replies.
+    pub fn seen_threads(&self) -> Vec<SeenThread> {
+        self.review_threads
+            .iter()
+            .map(|t| SeenThread {
+                id: t.id.clone(),
+                resolved: t.is_resolved,
+                outdated: t.is_outdated,
+                notes: t
+                    .comments
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, c)| *i == 0 || !c.is_bot())
+                    .map(|(_, c)| Remark {
+                        id: c.id.clone(),
+                        author: c.author_login(),
+                        body: c.body.clone(),
+                        url: c.url.clone(),
+                        at: c.created_at,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MyReviewNode {
+    pub state: String,
+    #[serde(default)]
+    pub commit: Option<Oid>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Oid {
+    pub oid: String,
 }
 
 #[cfg(test)]
@@ -586,9 +653,11 @@ mod tests {
             repo: repo.into(),
             number: n,
         };
-        let q = batch_query(&[pr("o/r", 1), pr("a\"b/c", 2)]);
+        let q = batch_query(&[pr("o/r", 1), pr("a\"b/c", 2)], "octo-me");
         assert!(q.contains(r#"p0: repository(owner: "o", name: "r") { pullRequest(number: 1)"#));
         assert!(q.contains(r#"p1: repository(owner: "a\"b", name: "c")"#));
         assert!(q.contains("fragment Poll on PullRequest"));
+        assert!(q.contains(r#"myReviews: reviews(last: 1, author: "octo-me", states: [APPROVED, CHANGES_REQUESTED, DISMISSED])"#));
+        assert!(!batch_query(&[pr("o/r", 1)], "").contains("myReviews"));
     }
 }

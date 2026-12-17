@@ -4,9 +4,9 @@ mod keys;
 mod nav;
 mod view;
 
-pub(crate) use view::yolo_chip;
+pub(crate) use view::{status_bar, yolo_chip};
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -72,8 +72,31 @@ pub struct BoardView {
     fetching: bool,
     /// When the busy line's work began; it shows only after `nav::BUSY_DELAY`.
     busy_since: Option<Instant>,
+    /// A row is being dragged: every lane shows as one line so rows are easy to reorder.
+    pub(super) dragging_row: bool,
+    /// A row just created: selected and scrolled into view once a snapshot holds it.
+    reveal_row: Option<RowId>,
+    /// Index of the first graveyard (closed) row in the snapshot, when shown.
+    pub(super) graveyard_at: Option<usize>,
+    /// Each task's column at the last refresh, to spot cards that moved.
+    columns: HashMap<TaskId, Column>,
+    /// Cards sliding into a new column, by task.
+    pub(super) slides: HashMap<TaskId, Slide>,
+    slide_seq: u64,
     _subs: Vec<Subscription>,
     _watch: Task<()>,
+}
+
+/// How long a card slides into its new column.
+pub(super) const SLIDE: Duration = Duration::from_millis(250);
+
+/// A card moving between columns; `seq` gives each move its own animation id.
+#[derive(Clone, Copy)]
+pub(super) struct Slide {
+    pub from: Column,
+    pub to: Column,
+    pub seq: u64,
+    pub at: Instant,
 }
 
 /// The board opened its detail pane.
@@ -108,7 +131,7 @@ impl BoardView {
                     .timer(Duration::from_millis(100))
                     .await;
                 while events.try_recv().is_ok() {}
-                if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                if this.update(cx, |this, cx| this.fetch(true, cx)).is_err() {
                     break;
                 }
             }
@@ -121,6 +144,12 @@ impl BoardView {
             status: None,
             sel: None,
             expanded: HashSet::new(),
+            dragging_row: false,
+            reveal_row: None,
+            graveyard_at: None,
+            columns: HashMap::new(),
+            slides: HashMap::new(),
+            slide_seq: 0,
             lanes: ListState::new(0, ListAlignment::Top, px(400.0)),
             hscroll: ScrollHandle::new(),
             agents: Vec::new(),
@@ -148,6 +177,11 @@ impl BoardView {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.fetch(false, cx);
+    }
+
+    /// Refetches the board; `animate` slides cards that changed column (engine events only).
+    fn fetch(&mut self, animate: bool, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         let filter = self.filter.clone();
         self.fetching = true;
@@ -158,11 +192,28 @@ impl BoardView {
                 this.fetching = false;
                 this.busy_changed(cx);
                 match result {
-                    Ok(Reply::Board(b)) => {
+                    Ok(Reply::Board(mut b)) => {
+                        this.graveyard_at = nav::graveyard_last(&mut b.rows);
+                        let columns = nav::task_columns(&b);
+                        this.slides.retain(|_, s| s.at.elapsed() < SLIDE);
+                        if animate {
+                            for (id, from, to) in nav::column_moves(&this.columns, &columns) {
+                                this.slide_seq += 1;
+                                let slide = Slide {
+                                    from,
+                                    to,
+                                    seq: this.slide_seq,
+                                    at: Instant::now(),
+                                };
+                                this.slides.insert(id, slide);
+                            }
+                        }
+                        this.columns = columns;
                         this.sel = Grid::build(&b, &this.expanded).normalize(this.sel.as_ref());
                         this.sync_lanes(b.rows.len());
                         this.snapshot = Some(b);
                         this.error = None;
+                        this.reveal_new_row(cx);
                     }
                     Ok(other) => this.error = Some(format!("Unexpected reply: {other:?}")),
                     Err(e) => this.error = Some(e.to_string()),
@@ -209,9 +260,50 @@ impl BoardView {
         }
     }
 
+    /// Selects and scrolls to the row waiting in `reveal_row`, once the snapshot has it.
+    fn reveal_new_row(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.reveal_row.take() {
+            if self.row_index(&id).is_some() {
+                self.select(Sel::Row(id), cx);
+            } else {
+                self.reveal_row = Some(id);
+            }
+        }
+    }
+
+    /// Selects and scrolls to a row made elsewhere, such as from Ask Claude.
+    pub(crate) fn reveal(&mut self, id: RowId, cx: &mut Context<Self>) {
+        self.reveal_row = Some(id);
+        self.reveal_new_row(cx);
+    }
+
+    /// Creates a row, then selects it and scrolls it into view.
+    fn create_row(&mut self, row: NewRow, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let result = engine.call(Command::RowCreate(row)).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(reply) => {
+                        this.error = None;
+                        this.status = Some("Row added".into());
+                        if let Reply::Created { id } = reply {
+                            this.reveal_row = Some(RowId(id));
+                            // The refetch from the engine's event may have landed first.
+                            this.reveal_new_row(cx);
+                        }
+                    }
+                    Err(e) => this.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Scrolls lane `ix` so its `card`th card is in view. Card heights are estimated, since
     /// lanes off screen are not measured.
-    fn reveal(&self, ix: usize, card: usize) {
+    fn reveal_card(&self, ix: usize, card: usize) {
         const CARD_H: f32 = 76.0;
         let view = self.lanes.viewport_bounds();
         let top = card as f32 * CARD_H;
@@ -344,6 +436,24 @@ impl BoardView {
             .find_map(|r| r.tasks.iter().find(|t| &t.task.id == id).map(|t| (r, t)))
     }
 
+    /// For Ask Claude: the open detail pane's subject, else the selected card or row.
+    pub fn context_entities(&self, cx: &gpui::App) -> Vec<pabrica_core::EntityRef> {
+        if let Some(d) = &self.detail {
+            return d.read(cx).context_entities();
+        }
+        let mut out = Vec::new();
+        if let Some(t) = self.selected_task() {
+            out.push(pabrica_core::EntityRef::Task(t));
+        }
+        if let Some(r) = self.selected_row() {
+            if let Some(pr) = self.row_view(&r).and_then(|v| v.row.pr.clone()) {
+                out.push(pabrica_core::EntityRef::Pr(pr));
+            }
+            out.push(pabrica_core::EntityRef::Row(r));
+        }
+        out
+    }
+
     fn selected_row(&self) -> Option<RowId> {
         self.grid()?.row_of(self.sel.as_ref()?)
     }
@@ -355,10 +465,16 @@ impl BoardView {
         }
     }
 
+    /// Selects the task, scrolls it into view and gives the board focus.
+    pub fn jump_to_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(Sel::Task(id), cx);
+        window.focus(&self.focus, cx);
+    }
+
     pub(crate) fn select(&mut self, sel: Sel, cx: &mut Context<Self>) {
         if let Some(grid) = self.grid() {
             if let Some((ix, card)) = grid.place(&sel) {
-                self.reveal(ix, card);
+                self.reveal_card(ix, card);
             }
             if let Some(col) = grid.column(&sel) {
                 self.reveal_column(col, crate::panel::text_scale(cx));
@@ -474,7 +590,9 @@ impl BoardView {
     fn open_form(&mut self, kind: FormKind, window: &mut Window, cx: &mut Context<Self>) {
         let placeholder = match &kind {
             FormKind::Row => "New row: title, \"bug: title\", or paste a PR / work item URL",
-            FormKind::Task(_) => "New task: title, or \"@developer title\" to assign",
+            FormKind::Task(_) => {
+                "New task: a prompt for an agent, \"@me title\" for yourself, or \"@developer title\""
+            }
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
@@ -499,7 +617,7 @@ impl BoardView {
                         yolo: self.new_row_yolo && row.kind.takes_yolo(),
                         ..row
                     };
-                    self.send(vec![Command::RowCreate(row)], "Row added", cx)
+                    self.create_row(row, cx)
                 }
                 None => self.form = Some(form),
             },
@@ -601,6 +719,14 @@ impl BoardView {
         }
     }
 
+    /// A drag already put the card there: note its column so the refresh does not slide it.
+    fn send_drag(&mut self, cmd: Command, col: Column, done: String, cx: &mut Context<Self>) {
+        if let Command::TaskMove { id, .. } = &cmd {
+            self.columns.insert(id.clone(), col);
+        }
+        self.send(vec![cmd], done, cx);
+    }
+
     /// A card dropped on a column: `task.move` to its status, asking first if an agent is on it.
     pub(crate) fn drop_on_column(
         &mut self,
@@ -628,7 +754,7 @@ impl BoardView {
         let cmd = Command::TaskMove { id, to };
         let done = format!("Moved to {}", col.label());
         if !nav::agent_working(t) {
-            self.send(vec![cmd], done, cx);
+            self.send_drag(cmd, col, done, cx);
             return;
         }
         let title = format!(
@@ -650,7 +776,7 @@ impl BoardView {
                 .child(Button::new("drag-move").label("Move").primary().on_click(
                     move |_, window, cx| {
                         let (cmd, done) = (cmd.clone(), done.clone());
-                        let _ = board.update(cx, |b, cx| b.send(vec![cmd], done, cx));
+                        let _ = board.update(cx, |b, cx| b.send_drag(cmd, col, done, cx));
                         window.close_dialog(cx);
                     },
                 ));
@@ -712,14 +838,20 @@ impl BoardView {
             return;
         };
         let Some(snap) = &self.snapshot else { return };
-        let rows: Vec<RowId> = snap.rows.iter().map(|r| r.row.id.clone()).collect();
+        let rows: Vec<RowId> = snap
+            .rows
+            .iter()
+            .filter(|r| r.row.is_open())
+            .map(|r| r.row.id.clone())
+            .collect();
         if let Some(before) = nav::row_move_target(&rows, &id, up) {
             self.send(vec![Command::RowMove { id, before }], "Row moved", cx);
         }
     }
 
     pub(crate) fn move_row_before(&mut self, id: RowId, before: RowId, cx: &mut Context<Self>) {
-        if id != before {
+        // Rows rank among the open ones; the graveyard keeps no order of its own.
+        if id != before && self.row_view(&before).is_some_and(|r| r.row.is_open()) {
             let cmd = Command::RowMove {
                 id,
                 before: Some(before),
@@ -817,6 +949,13 @@ impl BoardView {
         }
     }
 
+    /// Shows or hides the graveyard: closed rows, below the open ones. Saved with the filter.
+    pub(crate) fn toggle_graveyard(&mut self, cx: &mut Context<Self>) {
+        self.filter.include_closed = !self.filter.include_closed;
+        self.filter_changed(cx);
+        cx.notify();
+    }
+
     pub(crate) fn toggle_chip(&mut self, chip: Chip, cx: &mut Context<Self>) {
         chip.toggle(&mut self.filter);
         self.filter_changed(cx);
@@ -824,7 +963,11 @@ impl BoardView {
     }
 
     fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.filter = BoardFilter::default();
+        // The graveyard is a view choice, not a filter: clearing keeps it.
+        self.filter = BoardFilter {
+            include_closed: self.filter.include_closed,
+            ..Default::default()
+        };
         if let Some(s) = &self.search {
             s.update(cx, |s, cx| s.clean(window, cx));
         }

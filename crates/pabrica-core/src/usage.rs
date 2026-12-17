@@ -346,7 +346,7 @@ mod tests {
             keys(&s.by_operation),
             [
                 ("Research".into(), 3.0),
-                ("Develop".into(), 2.5),
+                ("Dev".into(), 2.5),
                 ("Ask Claude".into(), 0.5)
             ]
         );

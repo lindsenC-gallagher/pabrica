@@ -72,6 +72,7 @@ fn load(s: &Store) -> Result<Loaded, StoreError> {
         kv::PENDING_PROMPTS,
         kv::SNOOZED_TASKS,
         kv::BOARD_FILTER,
+        kv::REF_COUNTERS,
     ] {
         if let Some(v) = s.kv_get::<serde_json::Value>(key)? {
             kvs.insert(key.to_owned(), v);
@@ -301,6 +302,7 @@ mod tests {
             work_item: None,
             created_at: now,
             closed_at: None,
+            seq: 0,
         };
         let task = build_tasks(
             vec![NewTask::manual(row.id.clone(), "Milk")],

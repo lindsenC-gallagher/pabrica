@@ -1,6 +1,6 @@
 //! Board domain types: rows, tasks, agents, sessions, artifacts, decisions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -40,11 +40,19 @@ pub struct Row {
     pub created_at: Timestamp,
     #[serde(default)]
     pub closed_at: Option<Timestamp>,
+    /// The number in the row's short ref `R<seq>`; never reused. 0 until the engine numbers it.
+    #[serde(default)]
+    pub seq: u64,
 }
 
 impl Row {
     pub fn is_open(&self) -> bool {
         self.state == RowState::Open
+    }
+
+    /// The handle I type in chat, e.g. `R7`.
+    pub fn short_ref(&self) -> String {
+        crate::ShortRef::Row(self.seq).to_string()
     }
 }
 
@@ -56,15 +64,18 @@ pub enum RowKind {
     PrReview,
     WorkItem,
     Personal,
+    /// Made from an Ask Claude prompt: a planning agent breaks it into tasks.
+    Prompt,
 }
 
 impl RowKind {
-    pub const ALL: [RowKind; 5] = [
+    pub const ALL: [RowKind; 6] = [
         RowKind::Feature,
         RowKind::Bug,
         RowKind::PrReview,
         RowKind::WorkItem,
         RowKind::Personal,
+        RowKind::Prompt,
     ];
 
     pub fn label(self) -> &'static str {
@@ -74,6 +85,7 @@ impl RowKind {
             RowKind::PrReview => "PR review",
             RowKind::WorkItem => "Work item",
             RowKind::Personal => "Personal",
+            RowKind::Prompt => "Prompt",
         }
     }
 
@@ -120,11 +132,19 @@ pub struct Task {
     /// The Claude bot's reply to a Claude mention task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<ClaudeAnswer>,
+    /// The number in the task's short ref `T<seq>`; never reused. 0 until the engine numbers it.
+    #[serde(default)]
+    pub seq: u64,
 }
 
 impl Task {
     pub fn is_open(&self) -> bool {
         self.status != TaskStatus::Closed
+    }
+
+    /// The handle I type in chat, e.g. `T42`.
+    pub fn short_ref(&self) -> String {
+        crate::ShortRef::Task(self.seq).to_string()
     }
 
     pub fn is_assigned_to_me(&self) -> bool {
@@ -210,6 +230,23 @@ pub enum TaskKind {
     Manual,
     /// A person's review thread: an agent judges it (AI-written? agree?) without changing code, then I decide.
     TriageComment,
+    /// My approval on someone else's PR was reset: review it again.
+    ReReview,
+    /// My review comment that wants a change: parked until the author replies or changes the code.
+    AwaitAuthor,
+    /// The author answered my comment: an agent checks the reply and change, then I verify.
+    CheckReply,
+    /// A bug row's first step: reproduce the bug and record the steps and evidence.
+    Reproduce,
+    /// Draft the bug's work item fields; I review the draft before the engine writes it.
+    #[serde(alias = "fill_in_tfs")]
+    FillTfs,
+    /// Re-run the reproduction against the fix; a failure sends the work back to Fix.
+    Validate,
+    /// The engine pushes the branch and opens a draft PR. No agent.
+    RaiseDraftPr,
+    /// The engine marks the row's PR ready for review once Human review closes. No agent.
+    MarkReady,
 }
 
 impl TaskKind {
@@ -217,7 +254,7 @@ impl TaskKind {
         match self {
             TaskKind::Research => "Research",
             TaskKind::Plan => "Plan",
-            TaskKind::Develop => "Develop",
+            TaskKind::Develop => "Dev",
             TaskKind::Review => "Review",
             TaskKind::Test => "Test",
             TaskKind::HumanReview => "Human review",
@@ -239,12 +276,25 @@ impl TaskKind {
             TaskKind::CleanupMerged => "Post-merge cleanup",
             TaskKind::Manual => "Task",
             TaskKind::TriageComment => "Triage comment",
+            TaskKind::ReReview => "Review again",
+            TaskKind::AwaitAuthor => "Waiting on author",
+            TaskKind::CheckReply => "Check reply",
+            TaskKind::Reproduce => "Reproduce",
+            TaskKind::FillTfs => "Fill in TFS",
+            TaskKind::Validate => "Validate",
+            TaskKind::RaiseDraftPr => "Raise draft PR",
+            TaskKind::MarkReady => "Mark PR ready for review",
         }
     }
 
     /// Worked on outside pabrica, so no local agent ever starts it.
     pub fn runs_remotely(self) -> bool {
         self == TaskKind::ClaudeMention
+    }
+
+    /// Done by the engine itself (push, provider calls): no agent takes it and it spends no tokens.
+    pub fn runs_in_engine(self) -> bool {
+        matches!(self, TaskKind::RaiseDraftPr | TaskKind::MarkReady)
     }
 
     /// Repair kinds jump the queue ahead of new pipeline phases.
@@ -285,6 +335,10 @@ pub enum BlockReason {
         error: String,
     },
     Manual,
+    /// A bug's plan and its alternatives wait for my pick.
+    PlanReview,
+    /// Drafted work item changes wait for me to apply or discard them.
+    WorkItemDraft,
 }
 
 impl BlockReason {
@@ -301,6 +355,8 @@ impl BlockReason {
             BlockReason::Mention { .. } => "You were mentioned".into(),
             BlockReason::AgentFailed { error } => format!("Agent failed: {error}"),
             BlockReason::Manual => "Blocked".into(),
+            BlockReason::PlanReview => "Plan ready for your review".into(),
+            BlockReason::WorkItemDraft => "Work item changes ready for your review".into(),
         }
     }
 }
@@ -331,10 +387,14 @@ pub enum TaskOrigin {
 pub struct Agent {
     pub id: AgentId,
     pub name: String,
+    /// Legacy apart from `Human`: `skills` decides which work an agent takes.
     pub role: AgentRole,
     pub model: ModelPolicy,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// The kinds of work this agent takes. Empty means what `role` used to take.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub skills: BTreeSet<Skill>,
 }
 
 fn yes() -> bool {
@@ -344,6 +404,59 @@ fn yes() -> bool {
 impl Agent {
     pub fn is_human(&self) -> bool {
         self.role == AgentRole::Human
+    }
+
+    /// The skills this agent works with: its own list, or its legacy role's.
+    pub fn skill_set(&self) -> BTreeSet<Skill> {
+        effective_skills(self.role, &self.skills)
+    }
+}
+
+/// `skills`, or the set `role` implies when the list is empty. A human has none.
+pub fn effective_skills(role: AgentRole, skills: &BTreeSet<Skill>) -> BTreeSet<Skill> {
+    match role {
+        AgentRole::Human => BTreeSet::new(),
+        _ if !skills.is_empty() => skills.clone(),
+        _ => role.legacy_skills(),
+    }
+}
+
+/// A kind of agent work. Agents list the skills they take, so costly models get the work that needs them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Skill {
+    Plan,
+    Develop,
+    Review,
+    Test,
+    Validate,
+    Chore,
+}
+
+impl Skill {
+    pub const ALL: [Skill; 6] = [
+        Skill::Plan,
+        Skill::Develop,
+        Skill::Review,
+        Skill::Test,
+        Skill::Validate,
+        Skill::Chore,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Skill::Plan => "Plan",
+            Skill::Develop => "Develop",
+            Skill::Review => "Review",
+            Skill::Test => "Test",
+            Skill::Validate => "Validate",
+            Skill::Chore => "Chore",
+        }
+    }
+
+    /// "Plan · Develop", for rosters and menus.
+    pub fn list_text(skills: &BTreeSet<Skill>) -> String {
+        skills.iter().map(|s| s.label()).collect::<Vec<_>>().join(" · ")
     }
 }
 
@@ -357,6 +470,21 @@ pub enum AgentRole {
     /// Fits any task kind.
     Dynamic,
     Human,
+}
+
+impl AgentRole {
+    /// The skills an agent with this role and no `skills` list takes.
+    pub fn legacy_skills(self) -> BTreeSet<Skill> {
+        use Skill::*;
+        match self {
+            AgentRole::Architect => [Plan].into(),
+            AgentRole::Developer => [Develop, Chore].into(),
+            AgentRole::Reviewer => [Review].into(),
+            AgentRole::Tester => [Test, Validate].into(),
+            AgentRole::Dynamic => Skill::ALL.into(),
+            AgentRole::Human => BTreeSet::new(),
+        }
+    }
 }
 
 /// A fixed model name, or `dynamic` to pick per task kind.
@@ -515,6 +643,31 @@ pub enum ArtifactKind {
     ReviewReport,
     File,
     Link,
+    /// Work item field changes for me to review; see [`WorkItemDraft`].
+    WorkItemDraft,
+}
+
+/// Field changes for a work item, carried in a `work_item_draft` artifact as a ```json block.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkItemDraft {
+    /// Field reference name, e.g. `Microsoft.VSTS.TCM.ReproSteps`, to its new value (HTML).
+    #[serde(default)]
+    pub fields: BTreeMap<String, String>,
+    /// Posted as a work item comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+impl WorkItemDraft {
+    /// The last ```json block in `md` that parses as a non-empty draft.
+    pub fn from_markdown(md: &str) -> Option<Self> {
+        md.split("```json")
+            .skip(1)
+            .filter_map(|rest| rest.split("```").next())
+            .filter_map(|block| serde_json::from_str::<Self>(block.trim()).ok())
+            .filter(|d| !d.fields.is_empty() || d.comment.is_some())
+            .last()
+    }
 }
 
 /// A choice recorded on a row, so later phases know why.

@@ -13,6 +13,7 @@ use crate::board::*;
 use crate::history::*;
 use crate::ids::*;
 use crate::integration::*;
+use crate::limits::*;
 use crate::model::*;
 use crate::notify::*;
 use crate::protocol::*;
@@ -73,7 +74,9 @@ impl FakeState {
 
     /// The sample board: six rows covering every row kind and task status.
     pub fn sample() -> Self {
-        sample::state(Utc::now())
+        let mut s = sample::state(Utc::now());
+        crate::backfill_seqs(&mut s.rows, &mut s.tasks, (0, 0));
+        s
     }
 
     fn source(&self) -> BoardSource<'_> {
@@ -167,6 +170,7 @@ impl FakeState {
             work_item: new.work_item,
             created_at: Utc::now(),
             closed_at: None,
+            seq: crate::next_seqs(&self.rows, &[]).0,
         };
         let id = row.id.clone();
         let tasks = pipeline_for(&row, &self.templates);
@@ -180,6 +184,7 @@ impl FakeState {
         use Command::*;
         let board = |refs: Vec<EntityRef>| vec![Event::changed(Topic::Board, refs)];
         let now = Utc::now();
+        let cmd = crate::resolve_short_refs(cmd, &self.rows, &self.tasks)?;
         Ok(match cmd {
             BoardGet { filter } => (Reply::Board(self.board(&filter)), vec![]),
             RowGet { id } => {
@@ -350,7 +355,20 @@ impl FakeState {
                 (Reply::Ok, board(vec![EntityRef::Task(id)]))
             }
             TaskTriage { id, fix, .. } => {
-                if fix {
+                // A plan or work item draft: approve or apply closes it, else it is dropped.
+                let kind = self.tasks[self.task_index(&id)?].kind;
+                if kind == TaskKind::Plan && !fix {
+                    let i = self.task_index(&id)?;
+                    self.tasks[i].assignee = None;
+                    self.move_task(&id, TaskStatus::Waiting, TransitionCause::Requeue)?;
+                } else if kind != TaskKind::TriageComment {
+                    let resolution = match fix {
+                        true => Resolution::Done,
+                        false => Resolution::Cancelled,
+                    };
+                    let cause = TransitionCause::Close { resolution };
+                    self.move_task(&id, TaskStatus::Closed, cause)?;
+                } else if fix {
                     let i = self.task_index(&id)?;
                     self.tasks[i].kind = TaskKind::AddressComment;
                     self.tasks[i].assignee = None;
@@ -420,6 +438,13 @@ impl FakeState {
                         reason: BlockReason::Question { text: question },
                     },
                 )?;
+                (Reply::Ok, board(vec![EntityRef::Task(id)]))
+            }
+            // No Fix to send back to here: the fake just closes the check.
+            TaskFail { id, .. } => {
+                let done = Resolution::Done;
+                let cause = TransitionCause::Close { resolution: done };
+                self.move_task(&id, TaskStatus::Closed, cause)?;
                 (Reply::Ok, board(vec![EntityRef::Task(id)]))
             }
             TaskReply { id, .. } => {
@@ -842,6 +867,19 @@ impl FakeState {
             max_parallel_agents: 3,
             active_rows: active,
             max_active_rows: 2,
+            // Over 80%, so `--fake` shows the usage banner.
+            claude_limits: ClaudeLimits {
+                five_hour: Some(LimitWindow {
+                    used_pct: Some(42),
+                    resets_at: Some(Utc::now() + chrono::Duration::hours(3)),
+                    status: LimitStatus::Allowed,
+                }),
+                seven_day: Some(LimitWindow {
+                    used_pct: Some(84),
+                    resets_at: Some(Utc::now() + chrono::Duration::days(2)),
+                    status: LimitStatus::AllowedWarning,
+                }),
+            },
         }
     }
 
@@ -915,7 +953,8 @@ impl FakeState {
             snippet: String::new(),
             score: 1.0,
         };
-        let mut out = Vec::new();
+        let mut out: Vec<SearchHit> =
+            crate::short_ref_hit(q, &self.rows, &self.tasks).into_iter().collect();
         if wants(SearchKind::Row) {
             out.extend(
                 self.rows

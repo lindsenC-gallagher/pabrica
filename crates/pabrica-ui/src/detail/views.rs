@@ -5,12 +5,13 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use pabrica_core::{
-    Agent, AgentId, AgentRole, BlockReason, SessionState, Task, TaskKind, TaskStatus, role_for,
+    Agent, AgentId, AgentRole, BlockReason, SessionState, Skill, Task, TaskKind, TaskStatus,
+    role_for,
 };
 
 use super::session::{LineKind, lines};
@@ -43,7 +44,7 @@ pub(super) fn assign_choices(roster: &[Agent], kind: TaskKind) -> Vec<(String, O
         let label = if a.id.is_me() {
             "Me (no agent picks it up)".to_owned()
         } else {
-            a.name.clone()
+            format!("{} ({})", a.name, Skill::list_text(&a.skill_set()))
         };
         (label, Some(a.id.clone()))
     });
@@ -127,6 +128,31 @@ impl DetailPane {
     }
 }
 
+/// The task's or row's `T42` / `R7`; a click copies it, so I can paste it to Claude Code.
+fn copy_ref(text: String) -> impl IntoElement {
+    let copy = text.clone();
+    div()
+        .id("detail-short-ref")
+        .cursor_pointer()
+        .hover(|s| s.underline())
+        .tooltip(|window, cx| {
+            gpui_component::tooltip::Tooltip::new("Copy the short ref").build(window, cx)
+        })
+        .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone())))
+        .child(text)
+}
+
+impl DetailPane {
+    /// `T42` or `R7` once the task or row has loaded.
+    pub fn short_ref(&self) -> Option<String> {
+        match &self.target {
+            DetailTarget::Task(_) => self.task.as_ref().map(|t| t.view.task.short_ref()),
+            DetailTarget::Row(_) => self.row.as_ref().map(|r| r.view.row.short_ref()),
+            _ => None,
+        }
+    }
+}
+
 pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoElement {
     let theme = cx.theme();
     let (kind, title) = pane.heading();
@@ -162,10 +188,12 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
                 .flex_1()
                 .min_w_0()
                 .child(
-                    div()
+                    h_flex()
+                        .gap_2()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(kind),
+                        .child(kind)
+                        .children(pane.short_ref().map(copy_ref)),
                 )
                 .child(
                     div()
@@ -181,7 +209,7 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
                 .label("Close")
                 .small()
                 .ghost()
-                .tooltip("Esc")
+                .child(crate::keymap::key_hint("Esc"))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(DetailEvent::Close))),
         )
 }
@@ -212,7 +240,7 @@ pub(super) fn tab_bar(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
 
 pub(super) fn task_body(
     pane: &DetailPane,
-    reply: Option<Entity<InputState>>,
+    reply: Option<Entity<TextareaState>>,
     cx: &mut Context<DetailPane>,
 ) -> AnyElement {
     let Some(_) = &pane.task else {
@@ -320,7 +348,8 @@ fn assignee_menu(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
         .label(label)
         .xsmall()
         .ghost()
-        .tooltip("Assign to someone (a)")
+        .tooltip("Assign to someone")
+        .child(crate::keymap::key_hint("A"))
         .dropdown_menu(move |mut menu, _, _| {
             for (name, who) in &choices {
                 let (pane, who) = (entity.clone(), who.clone());
@@ -339,7 +368,7 @@ fn assignee_menu(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
 
 fn task_overview(
     pane: &DetailPane,
-    reply: Option<Entity<InputState>>,
+    reply: Option<Entity<TextareaState>>,
     cx: &mut Context<DetailPane>,
 ) -> impl IntoElement {
     let Some(t) = pane.task.clone() else {
@@ -357,6 +386,25 @@ fn task_overview(
             format!("Row: {}", t.row.title),
             theme.muted_foreground,
         ));
+    // Reviewing or merging means reading the PR: link it right here.
+    let pr_link = matches!(
+        task.kind,
+        TaskKind::HumanReview | TaskKind::Signoff | TaskKind::Merge
+    )
+    .then(|| t.row.pr.as_ref())
+    .flatten()
+    .and_then(|pr| Some((pr.number, super::remote::pr_web_url(pr)?)));
+    if let Some((number, url)) = pr_link {
+        let open = url.clone();
+        let link = Button::new("task-pr-link")
+            .icon(gpui_component::IconName::Github)
+            .label(format!("PR #{number} on GitHub"))
+            .xsmall()
+            .outline()
+            .tooltip(url.clone())
+            .on_click(move |_, _, cx| crate::webview::open(&open, cx));
+        meta = meta.child(crate::webview::with_link_menu(div().child(link), url));
+    }
     let open_deps = waits_on(&t.deps);
     if !open_deps.is_empty() {
         let tip: SharedString = open_deps
@@ -408,9 +456,11 @@ fn task_overview(
     body = if task.kind == TaskKind::Signoff {
         body.child(section("Decisions made on your behalf", cx))
             .child(super::signoff::signoff_view(pane, cx))
-    } else {
-        body.child(section(if mention { "Mention" } else { "Description" }, cx))
+    } else if mention {
+        body.child(section("Mention", cx))
             .child(markdown("task-body", &task.body_md, cx))
+    } else {
+        body.child(description(pane, &task.body_md, cx))
     };
     if let Some(a) = &task.answer {
         let green = status_color(TaskStatus::Answered, cx);
@@ -449,10 +499,53 @@ fn task_overview(
     body
 }
 
+/// The task's description, which agents read as extra context; Edit swaps in a text box.
+fn description(pane: &DetailPane, body_md: &str, cx: &mut Context<DetailPane>) -> Div {
+    let head = h_flex()
+        .justify_between()
+        .items_end()
+        .child(section("Description", cx));
+    let Some(input) = pane.desc_edit.clone() else {
+        let edit = Button::new("desc-edit")
+            .label("Edit")
+            .xsmall()
+            .ghost()
+            .tooltip("Extra context the agent gets when it starts this task")
+            .on_click(cx.listener(|this, _, window, cx| this.edit_description(window, cx)));
+        let text = if body_md.trim().is_empty() {
+            muted("No description. Add context the agent should know.", cx).into_any_element()
+        } else {
+            markdown("task-body", body_md, cx).into_any_element()
+        };
+        return v_flex().child(head.child(edit)).child(text);
+    };
+    let buttons = h_flex()
+        .gap_2()
+        .justify_end()
+        .child(
+            Button::new("desc-cancel")
+                .label("Cancel")
+                .small()
+                .on_click(cx.listener(|this, _, window, cx| this.cancel_description(window, cx))),
+        )
+        .child(
+            Button::new("desc-save")
+                .label("Save  Ctrl+Enter")
+                .small()
+                .primary()
+                .on_click(cx.listener(|this, _, window, cx| this.save_description(window, cx))),
+        );
+    v_flex()
+        .gap_2()
+        .child(head)
+        .child(Textarea::new(&input).h(px(160.0)))
+        .child(buttons)
+}
+
 /// The buttons a task offers, by kind and status.
 fn task_actions(
     pane: &DetailPane,
-    reply: Option<Entity<InputState>>,
+    reply: Option<Entity<TextareaState>>,
     cx: &mut Context<DetailPane>,
 ) -> impl IntoElement {
     let mut row = h_flex().gap_2().pt_2().flex_wrap();
@@ -553,7 +646,7 @@ fn task_actions(
                 Button::new("close-task")
                     .label("Close task")
                     .small()
-                    .tooltip("c")
+                    .child(crate::keymap::key_hint("C"))
                     .on_click(cx.listener(|this, _, _, cx| this.close_task(cx))),
             );
         }
@@ -563,7 +656,7 @@ fn task_actions(
                 Button::new("reopen-task")
                     .label("Reopen")
                     .small()
-                    .tooltip("Shift+C")
+                    .child(crate::keymap::key_hint("Shift+C"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.run(
                             vec![pabrica_core::Command::TaskReopen {
@@ -594,14 +687,15 @@ fn task_actions(
     row
 }
 
-fn reply_box(reply: Entity<InputState>, cx: &mut Context<DetailPane>) -> impl IntoElement {
+fn reply_box(reply: Entity<TextareaState>, cx: &mut Context<DetailPane>) -> impl IntoElement {
     h_flex()
         .w_full()
+        .items_end()
         .gap_2()
-        .child(div().flex_1().child(Input::new(&reply).small()))
+        .child(div().flex_1().child(Textarea::new(&reply).h(px(96.0))))
         .child(
             Button::new("send-reply")
-                .label("Send")
+                .label("Send  Ctrl+Enter")
                 .small()
                 .primary()
                 .on_click(cx.listener(|this, _, window, cx| this.send_reply(window, cx))),
@@ -610,7 +704,7 @@ fn reply_box(reply: Entity<InputState>, cx: &mut Context<DetailPane>) -> impl In
 
 fn task_session(
     pane: &DetailPane,
-    reply: Option<Entity<InputState>>,
+    reply: Option<Entity<TextareaState>>,
     cx: &mut Context<DetailPane>,
 ) -> impl IntoElement {
     let theme = cx.theme().clone();
@@ -685,7 +779,7 @@ fn task_session(
                                 .label("Allow")
                                 .small()
                                 .primary()
-                                .tooltip("y")
+                                .child(crate::keymap::key_hint("Y"))
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.answer_permission(true, cx)),
                                 ),
@@ -695,7 +789,7 @@ fn task_session(
                                 .label("Deny")
                                 .small()
                                 .danger()
-                                .tooltip("Shift+N")
+                                .child(crate::keymap::key_hint("Shift+N"))
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.answer_permission(false, cx)),
                                 ),
@@ -1025,7 +1119,7 @@ fn open_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> gpui::AnyElem
         .label(if here { "Open" } else { "Open in browser" })
         .small()
         .ghost()
-        .tooltip("o")
+        .child(crate::keymap::key_hint("O"))
         .disabled(url.is_none())
         .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx)));
     match url {
@@ -1050,9 +1144,9 @@ mod assign_tests {
             names,
             [
                 "Let pabrica pick",
-                "Architect",
-                "Developer",
-                "Reviewer",
+                "Architect (Plan)",
+                "Developer (Develop · Chore)",
+                "Reviewer (Review)",
                 "Me (no agent picks it up)"
             ]
         );

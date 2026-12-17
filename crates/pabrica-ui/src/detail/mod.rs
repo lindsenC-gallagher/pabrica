@@ -13,7 +13,7 @@ use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::{ActiveTheme, v_flex};
 use pabrica_core::{
     AgentEventRecord, Command, EngineError, EngineHandle, EntityRef, PrDetail, PrRef, PrSnapshot,
@@ -100,7 +100,9 @@ pub struct DetailPane {
     remote_note: Option<String>,
     error: Option<String>,
     status: Option<String>,
-    reply: Option<Entity<InputState>>,
+    reply: Option<Entity<TextareaState>>,
+    /// The task description being edited; agents get it as context.
+    desc_edit: Option<Entity<TextareaState>>,
     /// The taken-over session; dropping it hands the session back.
     terminal: Option<(Entity<TerminalView>, Subscription)>,
     /// The terminal is a plain shell (Ctrl+T), not a taken-over session.
@@ -156,6 +158,7 @@ impl DetailPane {
             error: None,
             status: None,
             reply: None,
+            desc_edit: None,
             terminal: None,
             shell: false,
             signoff: Default::default(),
@@ -187,6 +190,7 @@ impl DetailPane {
             self.status = None;
             self.tab = 0;
             self.terminal = None;
+            self.desc_edit = None;
         }
         self.target = target;
         self.error = None;
@@ -316,6 +320,24 @@ impl DetailPane {
         if wanted {
             self.load_remote(false, cx);
         }
+    }
+
+    /// What Ask Claude should know this pane is about: the target, then its row's PR and row.
+    pub fn context_entities(&self) -> Vec<EntityRef> {
+        let mut out = vec![self.target.entity()];
+        let row = self
+            .task
+            .as_ref()
+            .map(|t| &t.row)
+            .or(self.row.as_ref().map(|r| &r.view.row));
+        if let Some(row) = row {
+            if let Some(pr) = &row.pr {
+                out.push(EntityRef::Pr(pr.clone()));
+            }
+            out.push(EntityRef::Row(row.id.clone()));
+        }
+        out.dedup();
+        out
     }
 
     fn remote_ref(&self) -> Option<EntityRef> {
@@ -574,14 +596,23 @@ impl DetailPane {
         }
     }
 
-    fn reply_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    fn reply_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextareaState> {
         if let Some(i) = &self.reply {
             return i.clone();
         }
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Reply to the agent, then Enter"));
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Reply to the agent. Enter adds a line, Ctrl+Enter sends.")
+        });
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
+            if let InputEvent::PressEnter {
+                secondary: true, ..
+            } = ev
+            {
                 this.send_reply(window, cx);
             }
         });
@@ -602,6 +633,55 @@ impl DetailPane {
         input.update(cx, |s, cx| s.clean(window, cx));
         self.run(vec![Command::TaskReply { id, text }], "Reply sent", cx);
         cx.emit(DetailEvent::FocusBoard);
+    }
+
+    /// Opens the description editor on the task's current text.
+    fn edit_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = &self.task else { return };
+        let text = t.view.task.body_md.clone();
+        let input = cx.new(|cx| {
+            let mut s = TextareaState::new(window, cx)
+                .placeholder("Extra context for the agent, in markdown. Ctrl+Enter saves.");
+            s.set_value(text, window, cx);
+            s
+        });
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter {
+                secondary: true, ..
+            } = ev
+            {
+                this.save_description(window, cx);
+            }
+        });
+        self._subs.push(sub);
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.desc_edit = Some(input);
+        cx.notify();
+    }
+
+    /// Saves the description; a running agent is not interrupted, later sessions read it.
+    fn save_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(input), DetailTarget::Task(id)) = (self.desc_edit.take(), self.target.clone())
+        else {
+            return;
+        };
+        let body_md = input.read(cx).value().trim().to_owned();
+        let patch = pabrica_core::TaskPatch {
+            body_md: Some(body_md),
+            ..Default::default()
+        };
+        self.run(
+            vec![Command::TaskUpdate { id, patch }],
+            "Description saved",
+            cx,
+        );
+        window.focus(&self.focus, cx);
+    }
+
+    fn cancel_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.desc_edit = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     fn close_task(&mut self, cx: &mut Context<Self>) {
@@ -878,6 +958,7 @@ mod tests {
             work_item: None,
             created_at: chrono::Utc::now(),
             closed_at: None,
+            seq: 0,
         }
     }
 

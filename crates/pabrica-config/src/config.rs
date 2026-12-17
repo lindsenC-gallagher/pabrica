@@ -7,7 +7,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use pabrica_core::{
     AgentRole, Appearance, BoardFilter, ConfigProblem, ModelPolicy, NotifyPrefs, Page,
-    PipelineTemplates, ProviderId, RepoId, SecretKey, TaskKind, default_model, default_pipelines,
+    PipelineTemplates, ProviderId, RepoId, SecretKey, Skill, TaskKind, default_model,
+    default_pipelines,
 };
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +59,23 @@ impl Config {
         {
             if !t.trim().is_empty() && !out.contains(t) {
                 out.push(t.clone());
+            }
+        }
+        out
+    }
+
+    /// Problems worth showing that still let the file load, such as a pool clone not made yet.
+    pub fn warnings(&self) -> Vec<ConfigProblem> {
+        let mut out = Vec::new();
+        for (i, r) in self.repos.iter().enumerate() {
+            for (j, p) in r.pool.iter().enumerate() {
+                if p.is_absolute() && !p.is_dir() {
+                    out.push(ConfigProblem {
+                        key: Some(format!("repos.{i}.pool.{j}")),
+                        line: None,
+                        message: format!("folder `{}` does not exist; skipped", p.display()),
+                    });
+                }
             }
         }
         out
@@ -179,6 +197,14 @@ impl Config {
                     format!("folder `{}` does not exist", r.path.display()),
                 );
             }
+            for (j, p) in r.pool.iter().enumerate() {
+                if !p.is_absolute() {
+                    bad(
+                        format!("repos.{i}.pool.{j}"),
+                        format!("`{}` must be a full path", p.display()),
+                    );
+                }
+            }
         }
 
         let mut ids = BTreeSet::new();
@@ -258,6 +284,17 @@ pub struct AppConfig {
     pub theme: ThemeChoice,
     /// The page shown at launch.
     pub default_page: Page,
+    /// `default` keeps the standard shortcuts; `vim` adds Shift+HJKL, Ctrl+F/B and a Space leader.
+    pub keymap_style: KeymapStyle,
+}
+
+/// Which set of shortcuts runs the app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeymapStyle {
+    #[default]
+    Default,
+    Vim,
 }
 
 impl Default for AppConfig {
@@ -267,6 +304,7 @@ impl Default for AppConfig {
             start_minimised: false,
             theme: ThemeChoice::default(),
             default_page: Page::Board,
+            keymap_style: KeymapStyle::Default,
         }
     }
 }
@@ -305,6 +343,9 @@ pub struct OrchestratorConfig {
     pub max_parallel_agents: u32,
     /// Rows in flight at once; 0 means no cap (decision D10).
     pub max_active_rows: u32,
+    /// Task kinds agents never pick up by themselves, to save tokens; assign an agent to run one.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub manual_kinds: BTreeSet<pabrica_core::TaskKind>,
 }
 
 impl Default for OrchestratorConfig {
@@ -313,6 +354,7 @@ impl Default for OrchestratorConfig {
             auto_start: true,
             max_parallel_agents: 3,
             max_active_rows: 2,
+            manual_kinds: BTreeSet::new(),
         }
     }
 }
@@ -336,19 +378,22 @@ pub struct AgentsConfig {
 
 impl Default for AgentsConfig {
     fn default() -> Self {
-        let agent = |name: &str, role, model: &str| RosterEntry {
+        use Skill::*;
+        let agent = |name: &str, role, model: &str, skills: &[Skill]| RosterEntry {
             name: name.into(),
             role,
             model: ModelPolicy::Fixed(model.into()),
             enabled: true,
             count: 1,
+            skills: skills.iter().copied().collect(),
         };
         Self {
+            // Chores go to the tester, so the developer stays free for code.
             roster: vec![
-                agent("Architect", AgentRole::Architect, "fable"),
-                agent("Developer", AgentRole::Developer, "opus"),
-                agent("Reviewer", AgentRole::Reviewer, "fable"),
-                agent("Tester", AgentRole::Tester, "opus"),
+                agent("Architect", AgentRole::Architect, "fable", &[Plan]),
+                agent("Developer", AgentRole::Developer, "opus", &[Develop]),
+                agent("Reviewer", AgentRole::Reviewer, "fable", &[Review]),
+                agent("Tester", AgentRole::Tester, "opus", &[Test, Validate, Chore]),
             ],
             context: ContextConfig::default(),
             permission_mode: "acceptEdits".into(),
@@ -376,6 +421,8 @@ pub const MAX_AGENT_COUNT: u32 = 10;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RosterEntry {
     pub name: String,
+    /// Legacy: decides the skills only when `skills` is empty.
+    #[serde(default = "any_role")]
     pub role: AgentRole,
     pub model: ModelPolicy,
     #[serde(default = "yes")]
@@ -383,6 +430,13 @@ pub struct RosterEntry {
     /// How many agents this entry makes: "Developer", "Developer 2", and so on.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub count: u32,
+    /// The work this agent takes; empty means what `role` implies.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub skills: BTreeSet<Skill>,
+}
+
+fn any_role() -> AgentRole {
+    AgentRole::Dynamic
 }
 
 fn one() -> u32 {
@@ -426,6 +480,10 @@ pub struct RepoConfig {
     /// Extra `--allowedTools` rules for this repo, added to `agents.allowed_tools`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_tools: Vec<String>,
+    /// Existing clones of the repo that rows take turns in, one row each. Set, it wins over
+    /// `isolation`, except for rows on someone else's code.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pool: Vec<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -644,6 +702,17 @@ mod tests {
     }
 
     #[test]
+    fn keymap_style_reads_default_and_vim() {
+        let read = |yaml: &str| serde_saphyr::from_str::<AppConfig>(yaml).map(|a| a.keymap_style);
+        assert_eq!(
+            read("launch_at_login: false").ok(),
+            Some(KeymapStyle::Default)
+        );
+        assert_eq!(read("keymap_style: vim").ok(), Some(KeymapStyle::Vim));
+        assert!(read("keymap_style: emacs").is_err());
+    }
+
+    #[test]
     fn allowed_tools_join_global_then_repo_without_repeats() {
         let mut c = Config::default();
         assert!(c.allowed_tools(None).is_empty());
@@ -654,6 +723,7 @@ mod tests {
             default_branch: None,
             isolation: Isolation::Worktree,
             allowed_tools: vec!["Bash(npm test *)".into(), "Bash(git status)".into()],
+            pool: Vec::new(),
         });
         let app = RepoId::from("app");
         assert_eq!(
@@ -661,6 +731,33 @@ mod tests {
             ["Bash(git status)", "Bash(npm test *)"]
         );
         assert_eq!(c.allowed_tools(None), ["Bash(git status)"]);
+    }
+
+    #[test]
+    fn a_pool_needs_full_paths_and_a_missing_clone_is_only_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = Config::default();
+        c.repos.push(RepoConfig {
+            id: "app".into(),
+            path: dir.path().into(),
+            default_branch: None,
+            isolation: Isolation::Worktree,
+            allowed_tools: Vec::new(),
+            pool: vec![
+                dir.path().into(),
+                dir.path().join("not-made-yet"),
+                "clones/3".into(),
+            ],
+        });
+        let errors: Vec<_> = c.validate().into_iter().filter_map(|p| p.key).collect();
+        assert_eq!(errors, ["repos.0.pool.2"]);
+        let warnings: Vec<_> = c.warnings().into_iter().filter_map(|p| p.key).collect();
+        assert_eq!(warnings, ["repos.0.pool.1"]);
+        let yaml: Config = serde_saphyr::from_str(
+            "repos:\n  - id: app\n    path: .\n    pool: ['C:\\Dev\\x\\1', 'C:\\Dev\\x\\2']\n",
+        )
+        .unwrap();
+        assert_eq!(yaml.repos[0].pool.len(), 2);
     }
 
     #[test]
@@ -729,6 +826,7 @@ mod tests {
             default_branch: None,
             isolation: Isolation::Worktree,
             allowed_tools: Vec::new(),
+            pool: Vec::new(),
         });
         let gh = GithubAccount {
             id: "github:github.com".into(),
@@ -870,11 +968,18 @@ pub const MAX_FONT_SIZE: f32 = 24.0;
 pub struct AppearanceConfig {
     /// UI text size in px, 12 to 24. Ctrl+= and Ctrl+- change it.
     pub font_size: f32,
+    /// UI font; the theme's font is used when this one is not installed.
+    pub font_family: String,
 }
+
+pub const DEFAULT_FONT_FAMILY: &str = "JetBrains Mono";
 
 impl Default for AppearanceConfig {
     fn default() -> Self {
-        Self { font_size: 16.0 }
+        Self {
+            font_size: 16.0,
+            font_family: DEFAULT_FONT_FAMILY.into(),
+        }
     }
 }
 

@@ -24,9 +24,12 @@ orchestrator:
   max_active_rows: 2
 
 # Agents. You ("me") are always in the roster and are not listed here.
-#   roster: name, role (architect | developer | reviewer | tester | dynamic),
+#   roster: name, skills (the work it takes: plan, develop, review, test, validate, chore),
 #     model (a model name, or `dynamic` to use the `models` table), enabled,
 #     count (how many of this agent, default 1: `count: 2` adds "Developer 2").
+#     Give the costly model the skills that need it and a cheaper one the rest.
+#     role (architect | developer | reviewer | tester | dynamic) is legacy: it sets the
+#     skills only when `skills` is left out.
 #   context: share of the context window at which a session compacts, and starts fresh.
 #   permission_mode: passed to `claude --permission-mode`.
 #   chat_model: the model for Ask Claude.
@@ -41,18 +44,22 @@ agents:
       role: architect
       model: fable
       enabled: true
+      skills: [plan]
     - name: Developer
       role: developer
       model: opus
       enabled: true
+      skills: [develop]
     - name: Reviewer
       role: reviewer
       model: fable
       enabled: true
+      skills: [review]
     - name: Tester
       role: tester
       model: opus
       enabled: true
+      skills: [test, validate, chore]
   context:
     compact_at: 0.6
     fresh_at: 0.85
@@ -86,7 +93,7 @@ pipelines: {}
 keymap: {}
 
 # Notifications.
-#   per_kind: kind -> in_app | os_toast | off, e.g. `merge_ready: os_toast`.
+#   per_kind: kind -> { in_app: true|false, os: true|false }, e.g. `merge_ready: { in_app: true, os: true }`.
 #   quiet_hours: { start: "22:00:00", end: "07:00:00" }, or leave out.
 notifications:
   per_kind: {}

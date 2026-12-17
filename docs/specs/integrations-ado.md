@@ -102,3 +102,4 @@ pub struct WorkItemDetail {
 - **Fake engine**: `workitem.get` answers from `fixtures::sample::work_item_detail` (area path, four links, an inline image served by `image.get`). `PABRICA_UI_DEMO=workitem:1234` opens it in the detail pane.
 
 **Left**: the engine (S8) must answer `image.get` (see `integrations-github.md`).
+- **My approval reset (2026-12-17):** not done. The ADO provider does not poll pull requests, so a vote reset on a new push cannot be seen yet. When it does, fill `PrSnapshot.my_review` from my reviewer vote (10 or 5 is Approved, 0 after a reset is `None`) and `diff_pr` raises `MyApprovalReset` as it does for GitHub.

@@ -1149,7 +1149,7 @@ impl TodoPage {
                             .label(mode)
                             .small()
                             .ghost()
-                            .tooltip("Ctrl+E")
+                            .child(crate::keymap::key_hint("Ctrl+E"))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_view(cx))),
                     )
                     .child(
@@ -1157,7 +1157,7 @@ impl TodoPage {
                             .label("Promote to row")
                             .small()
                             .ghost()
-                            .tooltip("p")
+                            .child(crate::keymap::key_hint("P"))
                             .on_click(cx.listener(|this, _, _, cx| this.promote(cx))),
                     )
                     .child(
@@ -1165,7 +1165,8 @@ impl TodoPage {
                             .label("Close")
                             .small()
                             .ghost()
-                            .tooltip("Esc saves and closes")
+                            .tooltip("Saves and closes")
+                            .child(crate::keymap::key_hint("Esc"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_editor(window, cx)),
                             ),
@@ -1239,7 +1240,7 @@ impl Render for TodoPage {
                 Button::new("todo-new")
                     .label("New todo")
                     .small()
-                    .tooltip("n")
+                    .child(crate::keymap::key_hint("N"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_prompt(PromptKind::New, window, cx)
                     })),

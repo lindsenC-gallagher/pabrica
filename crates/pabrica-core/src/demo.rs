@@ -33,6 +33,10 @@ pub enum DemoCommand {
     /// Moves the engine clock to the next reminder or snooze, so it fires now.
     FireDue,
     Status,
+    /// A Claude rate-limit report, as if a session had sent it.
+    Limits {
+        limits: crate::limits::ClaudeLimits,
+    },
 }
 
 /// What a simulated agent does when told to.

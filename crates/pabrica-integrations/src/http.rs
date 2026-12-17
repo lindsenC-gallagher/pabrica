@@ -644,10 +644,21 @@ impl CachedClient {
         url: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<HttpResponse, HttpError> {
+        self.send_as(method, url, body, "application/json").await
+    }
+
+    /// [`Self::send`] with another JSON content type, such as `application/json-patch+json`.
+    pub async fn send_as(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&serde_json::Value>,
+        content_type: &str,
+    ) -> Result<HttpResponse, HttpError> {
         let mut headers = Vec::new();
         let bytes = match body {
             Some(b) => {
-                headers.push(("Content-Type".into(), "application/json".into()));
+                headers.push(("Content-Type".into(), content_type.into()));
                 Some(serde_json::to_vec(b).map_err(|e| HttpError::Decode(e.to_string()))?)
             }
             None => None,

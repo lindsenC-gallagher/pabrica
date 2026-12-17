@@ -26,6 +26,19 @@ pub enum Effect {
     Provider(ProviderAction),
     FetchPr(PrRef),
     FetchWorkItem(WorkItemRef),
+    /// A Raise draft PR task: push the branch, then open a draft PR for it.
+    RaisePr {
+        task: TaskId,
+        row: Box<Row>,
+        title: String,
+        body: String,
+    },
+    /// A Fill in TFS draft I approved: write it to the work item.
+    WriteWorkItem {
+        task: TaskId,
+        wi: WorkItemRef,
+        draft: WorkItemDraft,
+    },
 }
 
 #[derive(Default)]
@@ -116,11 +129,20 @@ pub struct State {
     pub foreign_prs: HashSet<PrRef>,
     /// Repos checked out in place, from config.
     pub in_place: HashSet<RepoId>,
+    /// Free clones per pooled repo, and the rows holding one; the engine sets these before each plan.
+    pub pool_free: HashMap<RepoId, usize>,
+    pub pool_held: HashSet<RowId>,
+    /// `orchestrator.manual_kinds`: no auto pickup for these.
+    pub manual_kinds: std::collections::BTreeSet<TaskKind>,
+    /// The latest Claude rate-limit report per window; never saved.
+    pub claude_limits: pabrica_core::ClaudeLimits,
     pub last_toast: HashMap<RowId, Timestamp>,
     /// YOLO rows: questions already answered for me, and answers waiting for a turn end (U9).
     pub yolo: crate::yolo::YoloState,
     /// The secret each agent session was given (`PABRICA_SESSION_TOKEN`); never stored or shown.
     tokens: HashMap<SessionId, String>,
+    /// The last row and task numbers handed out; short refs are never reused.
+    pub(crate) ref_counters: (u64, u64),
     next_seq: u64,
     pub out: Outbox,
 }
@@ -135,6 +157,8 @@ pub(crate) mod kv {
     pub const BOARD_FILTER: &str = "ui.board_filter";
     /// YOLO tasks whose one auto-answered question is spent (U9).
     pub const YOLO_NUDGED: &str = "yolo.nudged";
+    /// The last row and task short ref numbers, `[rows, tasks]`.
+    pub const REF_COUNTERS: &str = "ids.ref_counters";
 }
 
 impl State {
@@ -204,6 +228,10 @@ impl State {
             compacting: HashSet::new(),
             marked_ready: Default::default(),
             in_place: HashSet::new(),
+            pool_free: HashMap::new(),
+            pool_held: HashSet::new(),
+            manual_kinds: Default::default(),
+            claude_limits: Default::default(),
             task_snoozes: loaded
                 .kv
                 .get(kv::SNOOZED_TASKS)
@@ -223,12 +251,18 @@ impl State {
                     .unwrap_or_default(),
                 deferred: HashSet::new(),
             },
+            ref_counters: loaded
+                .kv
+                .get(kv::REF_COUNTERS)
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
             tokens: HashMap::new(),
             // Transcript sequence numbers stay increasing across restarts.
             next_seq: now.timestamp_micros().max(0) as u64,
             out: Outbox::default(),
         };
         s.apply_config(config);
+        s.number_unnumbered();
         s.trim_history(now, i64::from(config.data.history_retention_days));
         s
     }
@@ -241,6 +275,7 @@ impl State {
             .filter(|r| r.isolation == pabrica_config::Isolation::InPlace)
             .map(|r| r.id.clone())
             .collect();
+        self.manual_kinds = c.orchestrator.manual_kinds.clone();
         self.limits = Limits {
             max_parallel_agents: c.orchestrator.max_parallel_agents as usize,
             max_active_rows: c.orchestrator.max_active_rows as usize,
@@ -458,6 +493,7 @@ impl State {
             max_parallel_agents: self.limits.max_parallel_agents as u32,
             active_rows: in_flight_rows(&self.tasks).len() as u32,
             max_active_rows: self.limits.max_active_rows as u32,
+            claude_limits: self.claude_limits.clone(),
         }
     }
 
@@ -533,7 +569,7 @@ impl State {
         self.move_task_as(id, to, why, None, now)
     }
 
-    fn move_task_as(
+    pub(crate) fn move_task_as(
         &mut self,
         id: &TaskId,
         to: TaskStatus,
@@ -668,6 +704,9 @@ impl State {
                 self.refresh_signoff(&row);
             }
             self.notify_needs_me(i, now);
+            if self.tasks[i].kind.runs_in_engine() {
+                self.start_engine_task(&id, now);
+            }
         }
     }
 
@@ -730,6 +769,9 @@ impl State {
         now: Timestamp,
     ) -> Result<(), EngineError> {
         let task = self.task(id)?.clone();
+        if matches!(task.kind, TaskKind::Plan | TaskKind::FillTfs) {
+            return self.decide_review(id, fix, note, now);
+        }
         if task.kind != TaskKind::TriageComment || task.status != TaskStatus::Blocked {
             return Err(EngineError::new(
                 ErrorCode::Rule,
@@ -887,6 +929,7 @@ impl State {
 
     pub fn add_tasks(&mut self, new: Vec<NewTask>, now: Timestamp) -> Vec<TaskId> {
         let mut built = build_tasks(new, &self.tasks, now, TaskId::new);
+        self.number_tasks(&mut built);
         let ids: Vec<TaskId> = built.iter().map(|t| t.id.clone()).collect();
         let start = self.tasks.len();
         self.tasks.append(&mut built);
@@ -935,6 +978,7 @@ impl State {
             work_item,
             created_at: now,
             closed_at: None,
+            seq: self.next_row_seq(),
         };
         if let Some(p) = &row.pr {
             self.out.effects.push(Effect::FetchPr(p.clone()));
@@ -1015,7 +1059,7 @@ impl State {
     }
 
     /// A session whose task is done: free its slot, and end the process after its turn.
-    fn finish_session(&mut self, id: &SessionId, now: Timestamp) {
+    pub(crate) fn finish_session(&mut self, id: &SessionId, now: Timestamp) {
         if self.live.contains(id) {
             self.finishing.insert(id.clone());
             self.out
@@ -1050,6 +1094,12 @@ impl State {
 
     pub fn plan(&self) -> Vec<Assignment> {
         let snoozed: HashSet<TaskId> = self.task_snoozes.keys().cloned().collect();
+        // Rows on someone else's code never take a pool clone.
+        let mut pool_held = self.pool_held.clone();
+        if !self.pool_free.is_empty() {
+            let untrusted = self.rows.iter().filter(|r| self.untrusted(r));
+            pool_held.extend(untrusted.map(|r| r.id.clone()));
+        }
         crate::scheduler::plan(&SchedInput {
             rows: &self.rows,
             tasks: &self.tasks,
@@ -1061,6 +1111,9 @@ impl State {
             live: &self.live,
             finishing: self.finishing.len(),
             snoozed: &snoozed,
+            manual_kinds: &self.manual_kinds,
+            pool_free: &self.pool_free,
+            pool_held: &pool_held,
         })
         .into_iter()
         .map(|mut a| {
@@ -1078,6 +1131,9 @@ impl State {
         let ti = self.task_index(&a.task).ok()?;
         let task = self.tasks[ti].clone();
         let row = self.row(&task.row_id).ok()?.clone();
+        if self.skip_unneeded(&task, now) {
+            return None;
+        }
         let pending = self.pending_prompt.remove(&task.id);
         let (session, resume, prompt) = match &a.session {
             SessionPlan::Resume(sid) => {
@@ -1344,7 +1400,11 @@ impl State {
                 // Phases after a sent-back one run again, and Human review waits for them.
                 if matches!(
                     self.task(&id)?.kind,
-                    TaskKind::Develop | TaskKind::Fix | TaskKind::Review | TaskKind::Test
+                    TaskKind::Develop
+                        | TaskKind::Fix
+                        | TaskKind::Review
+                        | TaskKind::Test
+                        | TaskKind::Validate
                 ) {
                     self.requeue_after(&id, now);
                 }
@@ -1392,11 +1452,19 @@ impl State {
                 for a in summary.into_iter().chain(artifacts) {
                     self.put_artifact(row_id.clone(), Some(id.clone()), a, now);
                 }
-                self.move_task(&id, TaskStatus::Closed, done, now)?;
+                // A bug's plan and a work item draft wait for my pick before they count as done.
+                match self.review_before_close(&task) {
+                    Some(reason) => self.hold_for_me(&id, reason, now)?,
+                    None => self.move_task(&id, TaskStatus::Closed, done, now)?,
+                }
                 Reply::Ok
             }
             TaskBlock { id, question } => {
                 self.block_on_question(&id, question, now)?;
+                Reply::Ok
+            }
+            TaskFail { id, findings } => {
+                self.fail_validation(&id, findings, now)?;
                 Reply::Ok
             }
             TaskReply { id, text } => {
@@ -1926,7 +1994,10 @@ impl State {
         now: Timestamp,
     ) -> Result<(), EngineError> {
         // A triage verdict is always mine to decide, even in YOLO.
-        let triage = self.task(id)?.kind == TaskKind::TriageComment;
+        let triage = matches!(
+            self.task(id)?.kind,
+            TaskKind::TriageComment | TaskKind::CheckReply
+        );
         if !triage && self.yolo_answer(id, &question, now)? {
             return Ok(());
         }
@@ -1959,7 +2030,7 @@ impl State {
         );
         if matches!(
             task.kind,
-            TaskKind::AddressComment | TaskKind::TriageComment
+            TaskKind::AddressComment | TaskKind::TriageComment | TaskKind::CheckReply
         ) {
             self.comment_to_me(&task, &question, now);
             if let Some(s) = &task.session {
@@ -1983,6 +2054,14 @@ impl State {
                 ErrorCode::Rule,
                 "choose Fix it or Dismiss; the reply box text goes with Fix it as a note",
             ));
+        }
+        // A reply to a plan or draft waiting on me asks for changes: the agent reruns with it.
+        if matches!(
+            task.block,
+            Some(BlockReason::PlanReview | BlockReason::WorkItemDraft)
+        ) || (task.kind == TaskKind::FillTfs && task.status == TaskStatus::Blocked)
+        {
+            return self.decide_review(id, false, Some(text), now);
         }
         if task.is_assigned_to_me() {
             return self.move_task(id, TaskStatus::Waiting, TransitionCause::Requeue, now);
@@ -2238,6 +2317,7 @@ pub fn roster(c: &Config) -> Vec<Agent> {
         role,
         model,
         enabled: true,
+        skills: Default::default(),
     };
     let mut out: Vec<Agent> = if c.agents.roster.is_empty() {
         vec![
@@ -2274,6 +2354,7 @@ pub fn roster(c: &Config) -> Vec<Agent> {
                     };
                     Agent {
                         enabled: e.enabled,
+                        skills: e.skills.clone(),
                         ..a(&name, e.role, e.model.clone())
                     }
                 })
@@ -2287,6 +2368,7 @@ pub fn roster(c: &Config) -> Vec<Agent> {
             role: AgentRole::Human,
             model: ModelPolicy::Dynamic,
             enabled: true,
+            skills: Default::default(),
         });
     }
     out
@@ -2351,6 +2433,7 @@ impl State {
     /// Mark-ready failed: forget the attempt so `pr.mark_ready` can retry it.
     pub fn mark_ready_failed(&mut self, pr: &PrRef, error: String, notify: bool, now: Timestamp) {
         self.marked_ready.remove(pr);
+        self.mark_ready_task_failed(pr, &error, now);
         if notify {
             self.notify(
                 NotificationKind::Custom,

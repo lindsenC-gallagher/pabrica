@@ -138,6 +138,32 @@ fn creating_a_row_adds_its_pipeline_and_announces_it() {
 }
 
 #[test]
+fn an_extra_task_for_me_keeps_its_assignee_and_takes_a_description() {
+    let h = FakeEngine::start_with(FakeState::empty(Utc::now()));
+    let row = RowId(created(h.call_blocking(Command::RowCreate(NewRow::new(
+        RowKind::Feature,
+        "Export",
+    )))));
+    let mut new = NewTask::manual(row, "Ask Sam");
+    new.assignee = Some(AgentId::me());
+    let id = TaskId(created(h.call_blocking(Command::TaskCreate(new))));
+    let patch = TaskPatch {
+        body_md: Some("Sam owns the API.".into()),
+        ..Default::default()
+    };
+    h.call_blocking(Command::TaskUpdate {
+        id: id.clone(),
+        patch,
+    })
+    .expect("update");
+    let Ok(Reply::Task(d)) = h.call_blocking(Command::TaskGet { id }) else {
+        panic!("task.get")
+    };
+    assert!(d.view.task.is_assigned_to_me());
+    assert_eq!(d.view.task.body_md, "Sam owns the API.");
+}
+
+#[test]
 fn closing_the_pipeline_blocks_human_review_on_me() {
     let h = FakeEngine::start_with(FakeState::empty(Utc::now()));
     created(h.call_blocking(Command::RowCreate(NewRow::new(RowKind::Bug, "Crash"))));
@@ -483,4 +509,66 @@ fn the_fake_moves_tasks_between_columns_like_a_drag() {
             .unwrap_or_else(|e| panic!("move to {to:?}: {e:?}"));
         assert_eq!(get(&id).status, to);
     }
+}
+
+#[test]
+fn short_refs_resolve_in_any_id_param_and_unknown_is_not_found() {
+    let h = FakeEngine::start();
+    let b = board(&h, BoardFilter::default());
+    let row = &b.rows[0].row;
+    let task = &b.rows[0].tasks[0].task;
+    assert!(row.seq > 0 && task.seq > 0);
+    let Ok(Reply::Task(d)) = h.call_blocking(Command::TaskGet {
+        id: TaskId::from(task.short_ref().as_str()),
+    }) else {
+        panic!("task.get by short ref")
+    };
+    assert_eq!(d.view.task.id, task.id);
+    let Ok(Reply::Row(d)) = h.call_blocking(Command::RowGet {
+        id: RowId::from(row.short_ref().to_lowercase().as_str()),
+    }) else {
+        panic!("row.get by short ref")
+    };
+    assert_eq!(d.view.row.id, row.id);
+    let id = created(h.call_blocking(Command::TaskCreate(NewTask::manual(
+        RowId::from(row.short_ref().as_str()),
+        "T1",
+    ))));
+    let Ok(Reply::Task(d)) = h.call_blocking(Command::TaskGet { id: id.into() }) else {
+        panic!("new task")
+    };
+    assert_eq!((d.row.id, d.view.task.title.as_str()), (row.id.clone(), "T1"));
+    let err = h
+        .call_blocking(Command::TaskGet { id: "T99999".into() })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn new_rows_get_a_fresh_number() {
+    let h = FakeEngine::start();
+    let b = board(&h, BoardFilter::default());
+    let top_row = b.rows.iter().map(|r| r.row.seq).max().unwrap();
+    let id = created(h.call_blocking(Command::RowCreate(NewRow::new(RowKind::Personal, "x"))));
+    let Ok(Reply::Row(d)) = h.call_blocking(Command::RowGet { id: id.into() }) else {
+        panic!("row")
+    };
+    // The board hides the closed row, which holds a number too.
+    assert!(d.view.row.seq > top_row);
+}
+
+#[test]
+fn palette_finds_a_task_by_its_short_ref() {
+    let h = FakeEngine::start();
+    let b = board(&h, BoardFilter::default());
+    let task = &b.rows[1].tasks[0].task;
+    let Ok(Reply::SearchHits(hits)) = h.call_blocking(Command::Search(SearchQuery {
+        text: task.short_ref(),
+        kinds: vec![],
+        limit: 10,
+    })) else {
+        panic!("search")
+    };
+    assert_eq!(hits[0].target, EntityRef::Task(task.id.clone()));
+    assert!(hits[0].title.starts_with(&task.short_ref()));
 }

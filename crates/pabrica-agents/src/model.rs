@@ -2,9 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use pabrica_core::{
-    Agent, AgentId, AgentRole, ModelPolicy, TaskKind, default_model, role_fits, role_for,
-};
+use pabrica_core::{Agent, AgentId, AgentRole, ModelPolicy, TaskKind, best_fit, default_model};
 use serde::{Deserialize, Serialize};
 
 /// Model per task kind from config `agents.models`. Values are CLI model aliases or full names.
@@ -64,12 +62,7 @@ pub fn resolve_model<'a>(
     table: &ModelTable,
 ) -> (Option<&'a Agent>, String) {
     let free = |a: &&Agent| a.enabled && !a.is_human();
-    let need = role_for(kind);
-    let agent = roster
-        .iter()
-        .filter(free)
-        .find(|a| a.role == need)
-        .or_else(|| roster.iter().filter(free).find(|a| role_fits(a.role, kind)));
+    let agent = best_fit(roster.iter().filter(free), kind);
     let model = match agent {
         Some(a) => pick_model(a, kind, table),
         None => table.model_for(kind).to_owned(),
@@ -85,6 +78,7 @@ pub fn default_roster() -> Vec<Agent> {
         role,
         model: ModelPolicy::Fixed(model.into()),
         enabled: true,
+        skills: Default::default(),
     };
     vec![
         agent("architect", "Architect", AgentRole::Architect, "fable"),
@@ -97,6 +91,7 @@ pub fn default_roster() -> Vec<Agent> {
             role: AgentRole::Human,
             model: ModelPolicy::Dynamic,
             enabled: true,
+            skills: Default::default(),
         },
     ]
 }
@@ -104,6 +99,7 @@ pub fn default_roster() -> Vec<Agent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pabrica_core::role_for;
 
     fn dynamic() -> Agent {
         Agent {
@@ -112,6 +108,7 @@ mod tests {
             role: AgentRole::Dynamic,
             model: ModelPolicy::Dynamic,
             enabled: true,
+            skills: Default::default(),
         }
     }
 

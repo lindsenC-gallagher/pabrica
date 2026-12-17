@@ -77,9 +77,28 @@ pub struct Pipeline {
 pub struct Approvals {
     #[serde(default)]
     pub approved: bool,
-    // Only whether anyone approved matters.
+    /// Who approved; my name here is my approval.
     #[serde(default)]
-    pub approved_by: Vec<serde::de::IgnoredAny>,
+    pub approved_by: Vec<Approver>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Approver {
+    pub user: User,
+}
+
+impl Approvals {
+    /// `Approved` when I am among the approvers. GitLab removes approvals on a push when the
+    /// project says so; that shows here as `None`.
+    pub fn mine(&self, me: &pabrica_core::Identity) -> Option<pabrica_core::MyReview> {
+        self.approved_by
+            .iter()
+            .any(|a| me.is(&a.user.username))
+            .then_some(pabrica_core::MyReview {
+                state: pabrica_core::MyReviewState::Approved,
+                commit: None,
+            })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -359,6 +378,7 @@ impl Mr {
             open_threads,
             updated_at: self.updated_at,
             url: self.web_url.clone(),
+            my_review: None,
         }
     }
 

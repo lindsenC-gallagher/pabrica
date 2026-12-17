@@ -5,6 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+/// Claude session ids of simulated agents; no real conversation exists behind them.
+pub const SIM_SESSION_PREFIX: &str = "sim-";
+
 use pabrica_agents::{
     AgentControl, AgentDriver, AgentError, AgentEvent, SessionHandle, SessionSpec,
 };
@@ -253,7 +256,7 @@ impl AgentDriver for SimAgents {
             let _ = events.send(e);
         };
         say(AgentEvent::Started {
-            claude_session_id: format!("sim-{}", spec.session),
+            claude_session_id: format!("{SIM_SESSION_PREFIX}{}", spec.session),
         });
         say(AgentEvent::AssistantText(format!(
             "(simulated {}) Reading the task and the code.",

@@ -1,0 +1,68 @@
+# U24 batch: where to pick up
+
+Status on 2026-12-17. The user ran low on tokens, so every agent was stopped mid-task and the work was committed as it stood. The workspace builds (`cargo build --workspace --all-targets`). See "Tests" for what fails.
+
+## Done and built
+
+- **Notifications:** sidebar icons per group (mentions, waiting on me, PRs, other) with badges and a hover list of unread titles. Each kind has two switches, in-app and OS (`notify.rs` `Channel {in_app, os}`, Settings, Notifications). Has its own toast stack: hovering a toast makes it transparent and lets clicks pass through, and the toast's buttons still work. Snooze 1h in toasts and the feed (`s`).
+- **Font:** `appearance.font_family`, default JetBrains Mono.
+- **Page keys:** Alt+B/T/H/S.
+- **Chat:** padding added. Send (Enter) and Send in background (Ctrl+Enter), and the chat keeps going after the panel closes. The context follows what is on screen: detail pane, temporary tab, board selection, or a GitHub PR web tab (`shell.rs` `screen`, `add_focus`, `pr_from_url`).
+- **Board:**
+  - a selection ring
+  - rows collapse while you drag one
+  - a full-width status bar below the right panel
+  - a branch chip
+  - multi-line reply box (Ctrl+Enter sends)
+  - a PR link on Human review tasks
+  - a scroll to new rows
+- **Agents menu** (sliders icon next to "Agents"): switches for the tasks that spend tokens (`orchestrator.manual_kinds`).
+- **Terminal:** uses pwsh 7. The web view gives focus back to the app when hidden (likely fix for "can't type in new row").
+- **Sessions:** Research and Plan share a session. Develop, Test and Validate each start fresh.
+- **Labels:** "Develop" is now "Dev".
+- **Key chips:** buttons show their shortcut (`keymap::key_hint`) in the detail pane, todo and remote panes.
+- **Sidebar:** clicking an active agent jumps to its task on the board (`SidebarEvent::JumpToTask`, `BoardView::jump_to_task`).
+- **Demo:** taking over a simulated (`sim-…`) session starts a fresh `claude` (test `take_over_of_a_simulated_session_starts_a_new_claude`).
+
+## Partly done: agents were stopped. Check each and finish it
+
+Each was briefed in the transcript. Read the diff in the named files before carrying on.
+
+| Feature | Main files | Where it stopped |
+|---|---|---|
+| Graveyard, green row for my mergeable PR, board key chips, slide animation between columns | `pabrica-ui/src/board/*` | Clippy running. Animation probably not started. Two duplicate fns (`reveal`, `index`) were reported, but the build is now clean |
+| Usage banner at 80% (5-hour and weekly) | `pabrica-core/src/limits.rs`, `pabrica-ui/src/limits.rs`, `pabrica-agents/src/stream.rs` | Demo controls done. Check that the banner is hooked into `shell.rs` under the top bar |
+| Clone pool for cc-workspaces 1 to 9 | `pabrica-config` `RepoConfig.pool`, `orchestrator/src/workspace.rs`, `scheduler.rs` | Tests were running. Still to do: give the user the YAML for their config and apply it **only with their OK** |
+| Re-review when my approval is reset, plus one task per comment I leave on others' PRs (AwaitAuthor, then CheckReply, then me) | `core` integration/rules/model, `pabrica-integrations`, `orchestrator/events.rs` | Was writing spec status. Comment-task part may be partial |
+| Vim mode (Shift+HJKL, Ctrl+F/B, Space leader menu) | `pabrica-ui/src/leader.rs`, `keymap.rs`, `shell.rs`, Settings, Keyboard | Mid-build |
+| Ask Claude "Create + new row" (Prompt row, breakdown task creates the tasks) | `chat.rs`, core model/rules, `agents/prompt.rs` | Mid-build |
+| Bug pipeline: Reproduce, Plan (blocks for my review, with alternatives), Fill in TFS (draft, then Apply), Fix, Raise draft PR, Review, Validate, Human review, Mark PR ready, Merge. Also: tasks created up front, and syncing when I mark ready on GitHub | `orchestrator/src/pipeline.rs`, `raise.rs`, `rules.rs`, `scheduler.rs` `session_plan` | Was on the `session_plan` change. Up-front creation and the ready sync may be missing |
+| Short ids R7 / T42, resolvable in `pabrica api` | `core/src/short_ref.rs`, `orchestrator/src/short_refs.rs` | Was adding the id to notification titles |
+| Agent skills checklist (Plan, Develop, Review, Test, Validate, Chore), the specialist preferred, and Light/Heavy review weight picking Fable or Opus | `core` model/rules, `scheduler.rs` `pick_agent`, Settings, Agents | Adding a form test. Review weight not started |
+
+New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
+
+## Not started
+
+- **gh-plus in pabrica:** plan in `docs/plans/gh-plus-in-pabrica.md`. The user agreed to all five decisions. **Wait for "go" before phase 1.** Never edit `C:\Dev\gh-plus`. Rust only.
+- **CPU and memory per agent:** an indicator for each running agent session.
+- **New-tab button:** opens a website, a PowerShell terminal, or a Claude Code session with its working folder set to `C:\Dev`.
+
+## Tests: 28 fail (mid-work, expected)
+
+Run `cargo test --workspace --all-features --no-fail-fast`. Most failures come from the half-finished pipeline rework (bug pipeline, tasks created up front, Raise draft PR, Mark ready):
+
+- **pabrica-core:** 7 in rules (pipeline, phase, event tasks, merge/mention), 2 in fixtures.
+- **pabrica-orchestrator:** 6 (push after develop, refused complete, snoozed merge, merge head, review/test push, YOLO demo).
+- **pabrica-ui:** 5 (board nav hjkl, blocked order, graveyard, pipelines form, models section).
+- **pabrica-config:** 1 (pipeline overrides).
+- **pabrica-agents:** 1 (resolving_names_the_agent_and_its_model, from the skills change).
+- **pabrica-api:** 3 (every method documented or has help: a new method, probably `ref.resolve`, missing from api.md).
+
+Fix those first.
+
+## Housekeeping when finishing
+
+- Update the specs: notifications.md (groups, two switches, toast stack, snooze, hover lists), board.md and settings.md.
+- Add a DECISIONS entry for U24.
+- Run `cargo fmt`, workspace clippy and all tests.

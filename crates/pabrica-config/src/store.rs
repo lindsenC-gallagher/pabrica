@@ -215,7 +215,7 @@ impl ConfigStore {
             st.config = config.clone();
             st.raw = raw;
             st.text = Some(text);
-            st.problems = warnings;
+            st.problems = warnings.into_iter().chain(config.warnings()).collect();
             ConfigChange {
                 config: config.clone(),
                 problems: st.problems.clone(),
@@ -330,6 +330,7 @@ fn parse(text: &str) -> Result<Parsed, Vec<ConfigProblem>> {
     }
     let warnings = unknown_key_problems(&raw, &to_json(&config))
         .into_iter()
+        .chain(config.warnings())
         .map(|mut p| {
             p.line = p.key.as_deref().and_then(|k| find_line(text, k));
             p

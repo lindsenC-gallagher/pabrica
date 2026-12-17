@@ -85,6 +85,10 @@ pub enum Command {
     /// An agent asks the human a question and stops.
     #[serde(rename = "task.block")]
     TaskBlock { id: TaskId, question: String },
+    /// A Validate agent found the bug still there: its task closes with `findings`, and the
+    /// row's Fix task runs again with them, followed by the phases after it.
+    #[serde(rename = "task.fail")]
+    TaskFail { id: TaskId, findings: String },
     /// The human answers a blocked task.
     #[serde(rename = "task.reply")]
     TaskReply { id: TaskId, text: String },
@@ -108,6 +112,8 @@ pub enum Command {
     TaskMove { id: TaskId, to: TaskStatus },
     /// The human decides a blocked Triage comment task: `fix` hands the agent's verdict back as
     /// an Address comment task, which fixes, replies and resolves; otherwise it is dismissed.
+    /// On a blocked bug Plan, `fix` approves it (`note` becomes a decision) and false sends it
+    /// back with `note`. On a blocked Fill in TFS, `fix` writes the draft and false discards it.
     /// Agents may not call it.
     #[serde(rename = "task.triage")]
     TaskTriage {
@@ -510,6 +516,11 @@ impl Command {
             "Agents: ask the human a question and stop",
             true,
         ),
+        m(
+            "task.fail",
+            "Validate agents: the fix does not work; send it back to Fix with your findings",
+            true,
+        ),
         m("task.reply", "Answer a blocked task", true),
         m("task.start", "Start a task assigned to you", true),
         m("task.snooze", "Snooze a task until a time", true),
@@ -748,6 +759,7 @@ impl Command {
             TaskReopen { .. } => "task.reopen",
             TaskComplete { .. } => "task.complete",
             TaskBlock { .. } => "task.block",
+            TaskFail { .. } => "task.fail",
             TaskReply { .. } => "task.reply",
             TaskSnooze { .. } => "task.snooze",
             TaskAssign { .. } => "task.assign",
@@ -996,6 +1008,9 @@ pub struct OrchestratorState {
     pub max_parallel_agents: u32,
     pub active_rows: u32,
     pub max_active_rows: u32,
+    /// The latest Claude rate-limit report per window, for the header banner.
+    #[serde(default)]
+    pub claude_limits: crate::limits::ClaudeLimits,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -40,6 +40,8 @@ pub struct EngineDeps {
     pub connector: Arc<dyn crate::Connector>,
     /// Per-turn token use from the driver (U3). `None` records nothing.
     pub usage: Option<flume::Receiver<pabrica_agents::TurnUsage>>,
+    /// Claude rate-limit reports from the driver, for the usage banner. `None` keeps none.
+    pub limits: Option<flume::Receiver<pabrica_core::ClaudeLimits>>,
     pub options: EngineOptions,
     /// The demo window's reach into the engine (U6); `None` refuses every `demo` command.
     pub demo: Option<Arc<crate::sim::DemoKit>>,
@@ -132,6 +134,7 @@ enum Internal {
     Revalidated(EntityRef),
     TerminalGone(TerminalId),
     Usage(pabrica_agents::TurnUsage),
+    Limits(pabrica_core::ClaudeLimits),
     ShellReady {
         row: RowId,
         workspace: Result<Workspace, String>,
@@ -154,6 +157,19 @@ enum Internal {
         error: String,
         /// Raise a notification: nobody is waiting on a reply.
         notify: bool,
+    },
+    /// The host took pabrica's mark-ready request.
+    MarkedReady(PrRef),
+    /// A Raise draft PR task's push and PR call ended.
+    PrRaised {
+        task: TaskId,
+        result: Result<crate::pipeline::Raised, String>,
+    },
+    /// An approved work item draft was written, or not.
+    WorkItemWritten {
+        task: TaskId,
+        wi: WorkItemRef,
+        result: Result<(), String>,
     },
     ChatLaunched {
         chat: ChatId,
@@ -376,6 +392,16 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
             }
         });
     }
+    if let Some(limits) = deps.limits.clone() {
+        let tx = core.tx.clone();
+        tokio::spawn(async move {
+            while let Ok(l) = limits.recv_async().await {
+                if tx.send(Internal::Limits(l)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
     for p in &deps.providers {
         core.add_provider(p.clone(), None);
     }
@@ -408,7 +434,10 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
                 }
                 Err(_) => cfg_open = false,
             },
-            _ = tick.tick() => {}
+            _ = tick.tick() => {
+                let now = core.now();
+                core.state.claude_limits.expire(now);
+            }
         }
         core.after().await;
     }
@@ -918,6 +947,11 @@ impl Core {
             Internal::MarkReadyFailed { pr, error, notify } => {
                 self.state.mark_ready_failed(&pr, error, notify, now);
             }
+            Internal::MarkedReady(pr) => self.state.on_pr_ready(&pr, now),
+            Internal::PrRaised { task, result } => self.state.on_pr_raised(&task, result, now),
+            Internal::WorkItemWritten { task, wi, result } => {
+                self.state.on_work_item_written(&task, wi, result, now)
+            }
             Internal::Pushed { row, result } => self.state.on_push(&row, result, now),
             Internal::WorkspaceKept { row, path, why } => {
                 self.state.notify(
@@ -947,6 +981,7 @@ impl Core {
                 let _ = reply.send(r);
             }
             Internal::Usage(u) => crate::usage::record(&mut self.state, &self.chats, u, now),
+            Internal::Limits(l) => self.state.claude_limits.merge(l, now),
             Internal::TerminalGone(id) => {
                 if let Some(s) = self.terminals.remove(&id).and_then(|t| t.session) {
                     self.state.hand_back(&s, now);
@@ -1140,6 +1175,7 @@ impl Core {
         self.state.fire_reminders(now);
         self.state.wake_tasks(now);
         self.expire_confirms(now);
+        self.refresh_pools();
         let launches: Vec<Launch> = self
             .state
             .plan()
@@ -1150,6 +1186,26 @@ impl Core {
         self.flush().await;
         for l in launches {
             self.launch(l);
+        }
+    }
+
+    /// Clone pools for the scheduler: free clones per repo and the rows that hold one.
+    fn refresh_pools(&mut self) {
+        let cfg = self.deps.config.current();
+        let open: std::collections::HashSet<RowId> = self
+            .state
+            .rows
+            .iter()
+            .filter(|r| r.is_open())
+            .map(|r| r.id.clone())
+            .collect();
+        self.state.pool_free.clear();
+        self.state.pool_held.clear();
+        for r in &cfg.repos {
+            if let Some(s) = self.deps.workspaces.pool(r, &open) {
+                self.state.pool_free.insert(r.id.clone(), s.free);
+                self.state.pool_held.extend(s.held);
+            }
         }
     }
 
@@ -1252,21 +1308,81 @@ impl Core {
                     let tx = self.tx.clone();
                     let ready = matches!(action, ProviderAction::MarkReady(_));
                     tokio::spawn(async move {
-                        if let Err(e) = p.act(action).await {
-                            tracing::warn!("provider action on {pr} failed: {e}");
-                            if ready {
-                                let error = e.to_string();
-                                let _ = tx.send(Internal::MarkReadyFailed {
-                                    pr,
-                                    error,
-                                    notify: true,
-                                });
+                        match p.act(action).await {
+                            Err(e) => {
+                                tracing::warn!("provider action on {pr} failed: {e}");
+                                if ready {
+                                    let error = e.to_string();
+                                    let _ = tx.send(Internal::MarkReadyFailed {
+                                        pr,
+                                        error,
+                                        notify: true,
+                                    });
+                                }
                             }
+                            Ok(()) if ready => {
+                                let _ = tx.send(Internal::MarkedReady(pr));
+                            }
+                            Ok(()) => {}
                         }
                     });
                 } else {
-                    self.state.marked_ready.remove(&pr);
+                    let error = format!("no signed-in account for {}", pr.provider);
+                    self.state.mark_ready_failed(&pr, error, false, self.deps.clock.now());
                 }
+            }
+            Effect::RaisePr {
+                task,
+                row,
+                title,
+                body,
+            } => {
+                let (deps, tx) = (self.deps.clone(), self.tx.clone());
+                let untrusted = self.state.untrusted(&row);
+                let providers: HashMap<ProviderId, Arc<dyn Provider>> = self
+                    .providers
+                    .iter()
+                    .map(|(id, l)| (id.clone(), l.provider.clone()))
+                    .collect();
+                tokio::spawn(async move {
+                    let cfg = deps.config.current();
+                    let raised = crate::raise::raise_pr(
+                        deps.workspaces.as_ref(),
+                        &cfg,
+                        &providers,
+                        &row,
+                        untrusted,
+                        title,
+                        body,
+                    )
+                    .await;
+                    if let Some(pushed) = raised.pushed {
+                        let _ = tx.send(Internal::Pushed {
+                            row: row.id.clone(),
+                            result: pushed,
+                        });
+                    }
+                    let _ = tx.send(Internal::PrRaised {
+                        task,
+                        result: raised.result,
+                    });
+                });
+            }
+            Effect::WriteWorkItem { task, wi, draft } => {
+                let tx = self.tx.clone();
+                let Some(p) = self.provider(&wi.provider) else {
+                    let result = Err(format!("no signed-in account for {}", wi.provider));
+                    self.state
+                        .on_work_item_written(&task, wi, result, self.deps.clock.now());
+                    return;
+                };
+                tokio::spawn(async move {
+                    let result = p
+                        .update_work_item(&wi, &draft)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Internal::WorkItemWritten { task, wi, result });
+                });
             }
             Effect::FetchPr(pr) => self.fetch_pr(pr, false, None),
             Effect::FetchWorkItem(wi) => {
@@ -1402,6 +1518,10 @@ impl Core {
                 Ok(Reply::Ok)
             }
             DemoCommand::Status => Ok(Reply::Demo(Box::new(self.demo_status(&kit)))),
+            DemoCommand::Limits { limits } => {
+                self.state.claude_limits.merge(limits, now);
+                Ok(Reply::Ok)
+            }
         }
     }
 
@@ -1517,11 +1637,28 @@ impl Core {
     }
 
     /// `decision.add` from a task session defaults `made_by` and `task_id` to that session's.
+    /// A task an agent session creates is the agent's, and waits for the agent's own task, so a
+    /// Prompt row's planner finishes creating tasks before any of them starts.
     fn decision_defaults(&self, command: Command, session: Option<&SessionId>) -> Command {
+        let s = session.and_then(|s| self.state.session(s));
+        let command = match command {
+            Command::TaskCreate(mut t) if session.is_some() => {
+                if t.origin == TaskOrigin::Manual {
+                    t.origin = TaskOrigin::Agent;
+                }
+                if let Some(own) = s.and_then(|s| s.task_id.clone())
+                    && !t.depends_on.contains(&own)
+                {
+                    t.depends_on.push(own);
+                }
+                Command::TaskCreate(t)
+            }
+            c => c,
+        };
         let Command::DecisionAdd(mut d) = command else {
             return command;
         };
-        if let Some(s) = session.and_then(|s| self.state.session(s)) {
+        if let Some(s) = s {
             d.made_by.get_or_insert_with(|| s.agent_id.clone());
             if d.task_id.is_none() {
                 d.task_id = s.task_id.clone();
@@ -1546,6 +1683,14 @@ impl Core {
             Ok(s) => s,
             Err(why) => {
                 let _ = reply.send(Err(EngineError::new(ErrorCode::Forbidden, why)));
+                return;
+            }
+        };
+        // `R7`/`T42` become full ids once, here, before any check reads them.
+        let command = match self.state.resolve_short_refs(command) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = reply.send(Err(e));
                 return;
             }
         };
@@ -1657,10 +1802,17 @@ impl Core {
         use Command::*;
         let result: Result<Reply, EngineError> = match command {
             Demo(cmd) => self.demo(cmd, now),
-            Search(q) => match self.deps.store.search(&q).await {
-                Ok(Some(hits)) => Ok(Reply::SearchHits(hits)),
-                _ => Ok(Reply::SearchHits(self.state.search_local(&q))),
-            },
+            Search(q) => {
+                let mut hits: Vec<SearchHit> =
+                    short_ref_hit(&q, &self.state.rows, &self.state.tasks)
+                        .into_iter()
+                        .collect();
+                hits.extend(match self.deps.store.search(&q).await {
+                    Ok(Some(found)) => found,
+                    _ => self.state.search_local(&q),
+                });
+                Ok(Reply::SearchHits(hits))
+            }
             SearchRemote { text, providers } => {
                 let ps: Vec<Arc<dyn Provider>> = self
                     .providers
@@ -1972,6 +2124,9 @@ impl Core {
         tokio::spawn(async move {
             let ready = matches!(action, ProviderAction::MarkReady(_));
             let r = p.act(action).await.map_err(remote);
+            if ready && r.is_ok() {
+                let _ = tx.send(Internal::MarkedReady(pr.clone()));
+            }
             if ready && let Err(e) = &r {
                 let error = e.message.clone();
                 let _ = tx.send(Internal::MarkReadyFailed {
@@ -2198,6 +2353,13 @@ impl Core {
             .as_ref()
             .map_or_else(|| "claude".to_owned(), |p| p.to_string_lossy().into_owned());
         let mut spec = PtySpec::claude_resume(claude, &t.claude_id, t.cwd, size);
+        // A demo agent never had a Claude conversation to resume: start a new one in its folder.
+        if t.claude_id.starts_with(crate::sim::SIM_SESSION_PREFIX) {
+            spec.args.clear();
+            if !spec.cwd.is_dir() {
+                spec.cwd = std::env::current_dir().unwrap_or_default();
+            }
+        }
         if t.untrusted {
             spec.args
                 .extend(pabrica_agents::UNTRUSTED_ARGS.map(String::from));

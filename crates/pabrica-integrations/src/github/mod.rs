@@ -20,11 +20,13 @@ use pabrica_core::{
 use regex::Regex;
 use tokio::time::Instant;
 
-use crate::diff::{Remark, claude_events_once, default_test_pattern, diff_pr, excerpt};
+use crate::diff::{
+    Remark, claude_events_once, default_test_pattern, diff_pr, excerpt, my_thread_events,
+};
 use crate::http::{
     Auth, CachedClient, CachedRequest, HttpCache, Method, ReqwestTransport, TransportOptions,
 };
-use crate::provider::{Provider, ProviderAction, ProviderError, SnapshotStore, Tracked};
+use crate::provider::{NewPr, Provider, ProviderAction, ProviderError, SnapshotStore, Tracked};
 
 use graphql::{Part, PrNode, RepoNode, Response};
 
@@ -220,7 +222,7 @@ impl GithubProvider {
     ) -> Result<Vec<IntegrationEvent>, ProviderError> {
         let mut out = Vec::new();
         for chunk in prs.chunks(self.cfg.batch_size.max(1)) {
-            let body = serde_json::json!({ "query": graphql::batch_query(chunk) });
+            let body = serde_json::json!({ "query": graphql::batch_query(chunk, &me.login) });
             let resp: Response<HashMap<String, Option<RepoNode>>> = match self.graphql(&body).await
             {
                 Ok(r) => r,
@@ -290,7 +292,12 @@ impl GithubProvider {
         node: &PrNode,
         me: &Identity,
     ) -> Result<Vec<IntegrationEvent>, ProviderError> {
-        let snap = node.snapshot(pr);
+        let mut snap = node.snapshot(pr);
+        // Only someone else's PR has a review of mine worth tracking.
+        let theirs = !me.login.is_empty() && !me.is(&node.author_login());
+        if theirs {
+            snap.my_review = node.my_review();
+        }
         let prev = self.snapshots.get(pr);
         let mut evs = diff_pr(
             prev.as_ref(),
@@ -321,6 +328,9 @@ impl GithubProvider {
                 .collect();
             evs.extend(self.fresh(threads)?);
             evs.extend(self.claude_fresh(&target, &node.remarks(), me, prev.is_none())?);
+            if theirs {
+                evs.extend(self.fresh(my_thread_events(&target, &node.seen_threads(), me))?);
+            }
         }
         Ok(evs)
     }
@@ -818,6 +828,36 @@ impl Provider for GithubProvider {
             hosts = hosts.anonymous(".githubusercontent.com");
         }
         Ok(self.client.get_image(url, &hosts).await?)
+    }
+
+    /// GitHub answers 422 when the head already has an open PR; that one is returned instead.
+    async fn create_pr(&self, new: &NewPr) -> Result<PrRef, ProviderError> {
+        let url = self.api(&format!("/repos/{}/pulls", new.repo));
+        let body = serde_json::json!({
+            "title": new.title,
+            "head": new.head,
+            "base": new.base,
+            "body": new.body,
+            "draft": new.draft,
+        });
+        let as_ref = |number| PrRef {
+            provider: self.cfg.id.clone(),
+            repo: new.repo.clone(),
+            number,
+        };
+        match self.client.send_json::<rest::PullNumber>(Method::Post, &url, Some(&body)).await {
+            Ok(p) => Ok(as_ref(p.number)),
+            Err(crate::HttpError::Status { status: 422, body }) => {
+                let owner = new.repo.split('/').next().unwrap_or_default();
+                let list = format!("{url}?state=open&head={owner}:{}", new.head);
+                let open: Vec<rest::PullNumber> =
+                    self.client.send_json(Method::Get, &list, None).await?;
+                open.first()
+                    .map(|p| as_ref(p.number))
+                    .ok_or(ProviderError::Other(format!("GitHub refused the PR: {body}")))
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     async fn refresh_pr(&self, pr: &PrRef) -> Result<Vec<IntegrationEvent>, ProviderError> {

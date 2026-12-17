@@ -81,6 +81,29 @@ fn open(engine: EngineHandle, cx: &mut App) {
 /// Builds the command a fixed button sends, at click time.
 type MakeCommand = fn() -> Command;
 
+/// Both Claude windows at `pct`, as a session's rate-limit report would say.
+fn demo_limits(pct: u8) -> Command {
+    let window = |status, resets_in| {
+        Some(pabrica_core::LimitWindow {
+            used_pct: Some(pct),
+            resets_at: Some(chrono::Utc::now() + resets_in),
+            status,
+        })
+    };
+    Command::Demo(DemoCommand::Limits {
+        limits: pabrica_core::ClaudeLimits {
+            five_hour: window(
+                pabrica_core::LimitStatus::Allowed,
+                chrono::Duration::hours(2),
+            ),
+            seven_day: window(
+                pabrica_core::LimitStatus::AllowedWarning,
+                chrono::Duration::days(3),
+            ),
+        },
+    })
+}
+
 /// One integration event button: label and the event it sends.
 type Make = fn(&mut Ids, &str) -> EventKind;
 
@@ -90,6 +113,8 @@ struct Ids {
     n: u32,
     /// The last `@claude` comment, which "Claude answers" replies to.
     mention: Option<String>,
+    /// The last thread I commented on, which "Author replies" answers.
+    thread: Option<String>,
 }
 
 impl Ids {
@@ -107,7 +132,7 @@ fn url(id: &str) -> String {
     format!("https://github.com/example/demo/pull/1#issuecomment-{id}")
 }
 
-const EVENTS: [(&str, Make); 17] = [
+const EVENTS: [(&str, Make); 20] = [
     ("@claude mention (me)", |ids, text| {
         let id = ids.next();
         ids.mention = Some(id.clone());
@@ -156,6 +181,30 @@ const EVENTS: [(&str, Make); 17] = [
         }
     }),
     ("Review requested", |_, _| EventKind::ReviewRequested),
+    ("Approval reset", |ids, _| EventKind::MyApprovalReset {
+        head_sha: ids.next(),
+    }),
+    ("My review comment", |ids, text| {
+        let id = ids.next();
+        ids.thread = Some(id.clone());
+        EventKind::MyReviewComment {
+            thread_id: format!("PRRT_{id}"),
+            excerpt: text.into(),
+            url: url(&id),
+            wants_change: pabrica_core::comment_wants_change(text),
+        }
+    }),
+    ("Author replies", |ids, _| {
+        let thread = ids.thread.clone().unwrap_or_else(|| ids.next());
+        let id = ids.next();
+        EventKind::MyCommentAnswered {
+            thread_id: format!("PRRT_{thread}"),
+            reply_id: id.clone(),
+            author: "sam".into(),
+            excerpt: "(demo) Done, changed it.".into(),
+            url: url(&id),
+        }
+    }),
     ("CI failed", |ids, _| EventKind::CiFailed {
         head_sha: ids.next(),
         checks: vec!["build".into()],
@@ -658,7 +707,7 @@ impl DemoControls {
         let theme = cx.theme().clone();
         let ahead = self.status.clock_offset_secs / 60;
         let mut bar = h_flex().gap_1().flex_wrap();
-        let buttons: [(&str, &str, MakeCommand); 3] = [
+        let buttons: [(&str, &str, MakeCommand); 5] = [
             ("fire", "Fire due reminders and snoozes now", || {
                 Command::Demo(DemoCommand::FireDue)
             }),
@@ -668,6 +717,8 @@ impl DemoControls {
             ("dnd-off", "Do not disturb off", || Command::DndSet {
                 until: None,
             }),
+            ("limit-high", "Claude weekly usage 86%", || demo_limits(86)),
+            ("limit-low", "Claude usage back to 10%", || demo_limits(10)),
         ];
         for (id, label, make) in buttons {
             bar =

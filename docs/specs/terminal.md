@@ -11,7 +11,7 @@ The task detail pane can show the task's Claude Code session in a real terminal.
 - **The terminal behaves like a normal one**: colours, cursor, scrollback, resize, copy with `Ctrl+Shift+C`, paste with `Ctrl+Shift+V`. All other keys go to Claude while the terminal has focus. `Ctrl+Shift+Esc` returns focus to the app.
 - **"Hand back to agent"**, or closing the tab, ends the PTY. The session goes back to the orchestrator, which resumes it headless when a slot is free.
 - **While you hold a session** its task shows In progress with your avatar next to the agent's, and it counts against the work-in-progress limit.
-- **A plain shell** can be opened in the row's workspace from the row detail (`Ctrl+T`), for a quick `git status`.
+- **A plain shell** can be opened in the row's workspace from the row detail (`Ctrl+T`), for a quick `git status`. On Windows it is PowerShell 7 (`pwsh.exe` on PATH), else `COMSPEC`; elsewhere `SHELL`.
 
 Only one process drives a session at a time. That is why takeover pauses the headless driver first.
 

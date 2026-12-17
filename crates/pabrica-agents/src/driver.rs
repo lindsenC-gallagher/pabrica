@@ -325,12 +325,16 @@ pub struct TurnUsage {
 /// Where [`ClaudeDriver`] sends [`TurnUsage`]. A side channel, so `AgentEvent` stays as is.
 pub type UsageSink = flume::Sender<TurnUsage>;
 
+/// Where [`ClaudeDriver`] sends each `rate_limit_event`; only the reported windows are set.
+pub type LimitSink = flume::Sender<pabrica_core::ClaudeLimits>;
+
 /// Runs Claude Code sessions through the `claude` CLI.
 #[derive(Clone)]
 pub struct ClaudeDriver {
     program: PathBuf,
     launcher: Arc<dyn Launcher>,
     usage: Option<UsageSink>,
+    limits: Option<LimitSink>,
     baselines: Option<Arc<dyn crate::stream::UsageBaselines>>,
 }
 
@@ -349,8 +353,15 @@ impl ClaudeDriver {
             program,
             launcher,
             usage: None,
+            limits: None,
             baselines: None,
         }
+    }
+
+    /// Sends every rate-limit report to `sink`, for the usage banner.
+    pub fn with_limit_sink(mut self, sink: LimitSink) -> Self {
+        self.limits = Some(sink);
+        self
     }
 
     /// Sends every turn's usage to `sink` (DECISIONS U3).
@@ -385,7 +396,11 @@ impl AgentDriver for ClaudeDriver {
         let (control, ctl_rx) = flume::unbounded();
         let usage = self.usage.clone().map(|s| (spec.session.clone(), s));
         let state = crate::stream::StreamState::with_baselines(self.baselines.clone());
-        tokio::spawn(run_session(io, spec.prompt, ev_tx, ctl_rx, usage, state));
+        let sinks = crate::session::Sinks {
+            usage,
+            limits: self.limits.clone(),
+        };
+        tokio::spawn(run_session(io, spec.prompt, ev_tx, ctl_rx, sinks, state));
         Ok(SessionHandle {
             events,
             control,

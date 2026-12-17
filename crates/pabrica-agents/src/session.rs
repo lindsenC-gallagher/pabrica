@@ -6,7 +6,8 @@ use pabrica_core::{BlockReason, Session, SessionId, SessionState, Timestamp, Tra
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 use crate::driver::{
-    AgentControl, AgentEvent, PermissionMode, ProcessIo, SessionSpec, TurnUsage, UsageSink,
+    AgentControl, AgentEvent, LimitSink, PermissionMode, ProcessIo, SessionSpec, TurnUsage,
+    UsageSink,
 };
 use crate::stream::{
     ASK_USER_TOOL, StreamMessage, StreamState, outgoing, parse_line, tool_summary,
@@ -178,13 +179,19 @@ async fn write_line(stdin: &mut Stdin, line: &str) {
     }
 }
 
+/// The driver's side channels for one session.
+pub(crate) struct Sinks {
+    pub usage: Option<(SessionId, UsageSink)>,
+    pub limits: Option<LimitSink>,
+}
+
 /// Pumps one process: stdout lines become events, control messages become stdin lines.
 pub(crate) async fn run_session(
     io: ProcessIo,
     prompt: String,
     events: flume::Sender<AgentEvent>,
     control: flume::Receiver<AgentControl>,
-    usage: Option<(SessionId, UsageSink)>,
+    Sinks { usage, limits }: Sinks,
     mut state: StreamState,
 ) {
     let ProcessIo {
@@ -216,6 +223,11 @@ pub(crate) async fn run_session(
                             if !models.is_empty() {
                                 let _ = sink.send(TurnUsage { session: session.clone(), models });
                             }
+                        }
+                        if let (StreamMessage::RateLimit(l), Some(sink)) = (&msg, &limits)
+                            && !l.is_empty()
+                        {
+                            let _ = sink.send(l.clone());
                         }
                         for e in state.apply(msg) {
                             let _ = events.send(e);

@@ -89,6 +89,10 @@ pub fn examples() -> Vec<Command> {
             id: task(),
             question: "Which auth library?".into(),
         },
+        TaskFail {
+            id: task(),
+            findings: "The crash still happens on save".into(),
+        },
         TaskReply {
             id: task(),
             text: "Use the existing one".into(),

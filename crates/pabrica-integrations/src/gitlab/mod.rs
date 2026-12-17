@@ -23,7 +23,10 @@ use pabrica_core::{
 use regex::Regex;
 use tokio::time::Instant;
 
-use crate::diff::{Remark, claude_events_once, default_test_pattern, diff_pr, excerpt};
+use crate::diff::{
+    Remark, SeenThread, claude_events_once, default_test_pattern, diff_pr, excerpt,
+    my_thread_events,
+};
 use crate::http::{
     Auth, CachedClient, CachedRequest, HttpCache, HttpError, HttpTransport, Method,
     ReqwestTransport, TransportOptions,
@@ -136,6 +139,7 @@ macro_rules! state {
 /// Everything one poll learns about one MR.
 struct Observed {
     mr: rest::Mr,
+    approvals: rest::Approvals,
     snap: PrSnapshot,
     discussions: Vec<rest::Discussion>,
     failed: Vec<String>,
@@ -247,6 +251,7 @@ impl GitlabProvider {
         };
         Ok(Observed {
             mr,
+            approvals,
             snap,
             discussions,
             failed,
@@ -284,13 +289,19 @@ impl GitlabProvider {
         me: &Identity,
     ) -> Result<Vec<IntegrationEvent>, ProviderError> {
         let prev = self.snapshots.get(pr);
-        let o = match self.observe(pr, prev.as_ref()).await {
+        let mut o = match self.observe(pr, prev.as_ref()).await {
             Err(ProviderError::NotFound(_)) => {
                 tracing::warn!(%pr, "MR not found or not visible");
                 return Ok(Vec::new());
             }
             other => other?,
         };
+        // Only someone else's MR has a review of mine worth tracking.
+        let theirs = !me.login.is_empty()
+            && o.mr.author.as_ref().is_some_and(|a| !me.is(&a.username));
+        if theirs {
+            o.snap.my_review = o.approvals.mine(me);
+        }
         let mut evs = diff_pr(
             prev.as_ref(),
             &o.snap,
@@ -332,6 +343,29 @@ impl GitlabProvider {
                 })
                 .collect();
             evs.extend(self.claude_fresh(&target, &remarks, me, prev.is_none())?);
+            if theirs {
+                let threads: Vec<SeenThread> = o
+                    .discussions
+                    .iter()
+                    .filter(|d| d.is_thread())
+                    .map(|d| SeenThread {
+                        id: d.id.clone(),
+                        resolved: !d.is_open(),
+                        outdated: false,
+                        notes: (d.notes.iter().enumerate())
+                            .filter(|(i, n)| !n.system && (*i == 0 || !n.author.is_bot()))
+                            .map(|(_, n)| Remark {
+                                id: n.id.to_string(),
+                                author: n.author.username.clone(),
+                                body: n.body.clone(),
+                                url: n.url(&o.mr.web_url),
+                                at: n.created_at,
+                            })
+                            .collect(),
+                    })
+                    .collect();
+                evs.extend(self.fresh(my_thread_events(&target, &threads, me))?);
+            }
         }
         Ok(evs)
     }

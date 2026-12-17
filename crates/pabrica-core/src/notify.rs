@@ -49,6 +49,52 @@ pub enum NotificationKind {
 }
 
 impl NotificationKind {
+    /// Every kind, in the order Settings lists them.
+    pub const ALL: [NotificationKind; 12] = [
+        NotificationKind::Mention,
+        NotificationKind::ClaudeAnswered,
+        NotificationKind::AgentQuestion,
+        NotificationKind::AgentPermission,
+        NotificationKind::AgentFailed,
+        NotificationKind::MergeReady,
+        NotificationKind::HumanReviewReady,
+        NotificationKind::RowClosed,
+        NotificationKind::Reminder,
+        NotificationKind::IntegrationProblem,
+        NotificationKind::WorkItemChanged,
+        NotificationKind::Custom,
+    ];
+
+    /// Which sidebar icon counts it.
+    pub fn group(self) -> NotifyGroup {
+        use NotificationKind::*;
+        match self {
+            Mention | ClaudeAnswered => NotifyGroup::Mentions,
+            AgentQuestion | AgentPermission | AgentFailed => NotifyGroup::WaitingOnMe,
+            MergeReady | HumanReviewReady | RowClosed => NotifyGroup::Prs,
+            Reminder | IntegrationProblem | WorkItemChanged | Custom => NotifyGroup::Other,
+        }
+    }
+
+    /// The event's name in Settings.
+    pub fn label(self) -> &'static str {
+        use NotificationKind::*;
+        match self {
+            Mention => "@mention on GitHub, Azure DevOps or GitLab",
+            ClaudeAnswered => "Claude answered an @claude comment",
+            AgentQuestion => "An agent asks you a question",
+            AgentPermission => "An agent needs permission",
+            AgentFailed => "An agent failed and stopped",
+            MergeReady => "PR approved, green and ready to merge",
+            HumanReviewReady => "PR ready for your review, then Ready for review",
+            RowClosed => "PR merged and its row closed",
+            Reminder => "Todo reminder",
+            IntegrationProblem => "Sign-in failed or rate limited",
+            WorkItemChanged => "Work item changed state",
+            Custom => "Sent by a script or agent (pabrica api notify)",
+        }
+    }
+
     pub fn default_level(self) -> Level {
         match self {
             NotificationKind::AgentFailed | NotificationKind::IntegrationProblem => Level::Warning,
@@ -73,14 +119,85 @@ pub struct NotificationAction {
     pub command: Command,
 }
 
-/// Per-kind delivery choice from Settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// The sidebar icons notifications are counted under (U24).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Channel {
-    InApp,
-    /// In-app, plus an OS toast when the window is not focused.
-    OsToast,
-    Off,
+pub enum NotifyGroup {
+    /// @mentions on GitHub, Azure DevOps and GitLab, and `@claude` answers.
+    Mentions,
+    /// A session blocked on me: a question, a permission, a failure.
+    WaitingOnMe,
+    /// Ready to merge, ready for review, merged.
+    Prs,
+    Other,
+}
+
+impl NotifyGroup {
+    pub const ALL: [NotifyGroup; 4] = [
+        NotifyGroup::Mentions,
+        NotifyGroup::WaitingOnMe,
+        NotifyGroup::Prs,
+        NotifyGroup::Other,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            NotifyGroup::Mentions => "Mentions",
+            NotifyGroup::WaitingOnMe => "Waiting on you",
+            NotifyGroup::Prs => "Pull requests",
+            NotifyGroup::Other => "Other",
+        }
+    }
+}
+
+/// Per-kind delivery from Settings: in the app, as an OS toast, both or neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "ChannelRepr")]
+pub struct Channel {
+    pub in_app: bool,
+    /// Only while the window is not focused.
+    pub os: bool,
+}
+
+impl Channel {
+    pub const OFF: Channel = Channel {
+        in_app: false,
+        os: false,
+    };
+    pub const IN_APP: Channel = Channel {
+        in_app: true,
+        os: false,
+    };
+    pub const BOTH: Channel = Channel {
+        in_app: true,
+        os: true,
+    };
+}
+
+/// Reads the two switches, or the older `in_app` / `os_toast` / `off` word.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ChannelRepr {
+    Word(String),
+    Switches {
+        #[serde(default)]
+        in_app: bool,
+        #[serde(default)]
+        os: bool,
+    },
+}
+
+impl From<ChannelRepr> for Channel {
+    fn from(r: ChannelRepr) -> Self {
+        match r {
+            ChannelRepr::Switches { in_app, os } => Channel { in_app, os },
+            ChannelRepr::Word(w) => match w.as_str() {
+                "in_app" => Channel::IN_APP,
+                "os_toast" => Channel::BOTH,
+                _ => Channel::OFF,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,8 +228,8 @@ pub struct NotifyPrefs {
 
 pub fn default_channel(level: Level) -> Channel {
     match level {
-        Level::Action | Level::Warning => Channel::OsToast,
-        Level::Info => Channel::InApp,
+        Level::Action | Level::Warning => Channel::BOTH,
+        Level::Info => Channel::IN_APP,
     }
 }
 
@@ -144,7 +261,7 @@ pub fn route(
         .get(&n.kind)
         .copied()
         .unwrap_or_else(|| default_channel(n.level));
-    if channel == Channel::Off || state.dnd_until.is_some_and(|u| u > now) {
+    if channel == Channel::OFF || state.dnd_until.is_some_and(|u| u > now) {
         return Delivery::default();
     }
     if let Some(q) = prefs.quiet_hours {
@@ -155,8 +272,8 @@ pub fn route(
         }
     }
     Delivery {
-        in_app: true,
-        os_toast: channel == Channel::OsToast && n.level != Level::Info && !state.window_focused,
+        in_app: channel.in_app,
+        os_toast: channel.os && !state.window_focused,
     }
 }
 
@@ -234,9 +351,51 @@ mod tests {
     #[test]
     fn per_kind_off() {
         let mut p = NotifyPrefs::default();
-        p.per_kind.insert(NotificationKind::Mention, Channel::Off);
+        p.per_kind.insert(NotificationKind::Mention, Channel::OFF);
         let d = route(&n(NotificationKind::Mention), &p, &state(false), now());
         assert_eq!(d, Delivery::default());
+    }
+
+    #[test]
+    fn os_only_and_info_to_the_os_when_asked() {
+        let mut p = NotifyPrefs::default();
+        let os_only = Channel {
+            in_app: false,
+            os: true,
+        };
+        p.per_kind.insert(NotificationKind::Mention, os_only);
+        p.per_kind.insert(NotificationKind::RowClosed, Channel::BOTH);
+        let d = route(&n(NotificationKind::Mention), &p, &state(false), now());
+        assert_eq!(
+            d,
+            Delivery {
+                in_app: false,
+                os_toast: true
+            }
+        );
+        assert!(route(&n(NotificationKind::RowClosed), &p, &state(false), now()).os_toast);
+    }
+
+    #[test]
+    fn channels_read_old_words_and_new_switches() {
+        let read = |v: serde_json::Value| serde_json::from_value::<Channel>(v).unwrap();
+        assert_eq!(read(serde_json::json!("os_toast")), Channel::BOTH);
+        assert_eq!(read(serde_json::json!("in_app")), Channel::IN_APP);
+        assert_eq!(read(serde_json::json!("off")), Channel::OFF);
+        let both = serde_json::json!({ "in_app": true, "os": true });
+        assert_eq!(read(both), Channel::BOTH);
+        assert_eq!(read(serde_json::json!({ "os": true })).in_app, false);
+    }
+
+    #[test]
+    fn every_kind_has_a_group_and_a_label() {
+        for k in NotificationKind::ALL {
+            assert!(!k.label().is_empty());
+            assert!(NotifyGroup::ALL.contains(&k.group()));
+        }
+        assert_eq!(NotificationKind::Mention.group(), NotifyGroup::Mentions);
+        assert_eq!(NotificationKind::AgentQuestion.group(), NotifyGroup::WaitingOnMe);
+        assert_eq!(NotificationKind::MergeReady.group(), NotifyGroup::Prs);
     }
 
     #[test]

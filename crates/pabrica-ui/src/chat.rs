@@ -16,8 +16,8 @@ use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use pabrica_core::{
     BoardFilter, Chat, ChatDeltaKind, ChatDetail, ChatId, ChatMessage, ChatRole, Command,
-    EngineError, EngineHandle, EntityRef, Event, MessageId, Page, PrRef, Reply, ScreenContext,
-    ToolCallState, ToolCallView, Topic, Topics,
+    EngineError, EngineHandle, EntityRef, Event, MessageId, NewRow, Page, PrRef, RepoId, Reply,
+    RowId, RowKind, ScreenContext, ToolCallState, ToolCallView, Topic, Topics,
 };
 use serde_json::Value;
 
@@ -27,6 +27,65 @@ pub enum ChatPanelEvent {
     Close,
     /// Open an item Claude linked to.
     Open(EntityRef),
+    /// "Create + new row" made this Prompt row: show it on the board.
+    RowCreated(RowId),
+}
+
+/// The key that sends the prompt off as a new Prompt row.
+const CREATE_ROW_KEYS: &str = "ctrl-shift-enter";
+
+struct CreateRowBound;
+impl gpui::Global for CreateRowBound {}
+
+/// A Prompt row's title: the prompt's first non-blank line, cut to 60 characters.
+pub fn prompt_title(text: &str) -> String {
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty());
+    short(first.unwrap_or_default(), 60)
+}
+
+/// The row "Create + new row" makes. Its body is the whole prompt plus the screen it was
+/// asked about, so the planning agent sees both.
+pub fn prompt_row(text: &str, context: Option<&ScreenContext>, repo: Option<RepoId>) -> NewRow {
+    let mut row = NewRow::new(RowKind::Prompt, prompt_title(text));
+    row.body_md = match context {
+        Some(c) => format!(
+            "{text}\n\n## Screen when asked\n\nShowing: {}\n\n{}",
+            context_label(c),
+            c.summary.trim()
+        ),
+        None => text.to_owned(),
+    };
+    row.repo = repo;
+    row
+}
+
+/// The repo a Prompt row works in: the open row's or task's, else the first in config.
+async fn prompt_repo(engine: &EngineHandle, context: Option<&ScreenContext>) -> Option<RepoId> {
+    let shown = match context.and_then(|c| c.focus.as_ref()) {
+        Some(EntityRef::Row(id)) => match engine.call(Command::RowGet { id: id.clone() }).await {
+            Ok(Reply::Row(d)) => d.view.row.repo,
+            _ => None,
+        },
+        Some(EntityRef::Task(id)) => match engine.call(Command::TaskGet { id: id.clone() }).await
+        {
+            Ok(Reply::Task(d)) => d.row.repo,
+            _ => None,
+        },
+        _ => None,
+    };
+    if shown.is_some() {
+        return shown;
+    }
+    match engine.call(Command::ConfigGet).await {
+        Ok(Reply::Config(c)) => c
+            .get("repos")?
+            .as_array()?
+            .first()?
+            .get("id")?
+            .as_str()
+            .map(RepoId::from),
+        _ => None,
+    }
 }
 
 /// Object keys whose values never leave the app in a context payload.
@@ -311,13 +370,34 @@ impl Focusable for ChatPanel {
 
 impl ChatPanel {
     pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        if !cx.has_global::<CreateRowBound>() {
+            cx.set_global(CreateRowBound);
+            // The input has no Ctrl+Shift+Enter of its own, so this one emits PressEnter with both flags.
+            cx.bind_keys([gpui::KeyBinding::new(
+                CREATE_ROW_KEYS,
+                gpui_component::input::Enter {
+                    secondary: true,
+                    shift: true,
+                },
+                Some("ChatPanel > Input"),
+            )]);
+        }
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Ask about the board or what is on screen")
         });
         let subs = vec![
             cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { shift: false, .. } = ev {
-                    this.send(window, cx);
+                match ev {
+                    InputEvent::PressEnter {
+                        shift: true,
+                        secondary: true,
+                    } => this.create_row(window, cx),
+                    InputEvent::PressEnter {
+                        shift: false,
+                        secondary: true,
+                    } => this.send_in_background(window, cx),
+                    InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                    _ => {}
                 }
             }),
         ];
@@ -361,6 +441,9 @@ impl ChatPanel {
 
     /// The screen your next message describes. Call it when the page or the open item changes.
     pub fn set_context(&mut self, context: ScreenContext, cx: &mut Context<Self>) {
+        if self.context.as_ref() == Some(&context) {
+            return;
+        }
         self.context = Some(context);
         cx.notify();
     }
@@ -435,6 +518,42 @@ impl ChatPanel {
         }
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         self.ask(text, cx);
+    }
+
+    /// Sends, then closes the panel; Claude keeps answering and the chat is there on reopen.
+    fn send_in_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().trim().to_owned();
+        if text.is_empty() || self.convo.busy {
+            return;
+        }
+        self.send(window, cx);
+        cx.emit(ChatPanelEvent::Close);
+    }
+
+    /// Makes the prompt a new Prompt row, whose planning agent creates the tasks it needs, and
+    /// closes the panel. No chat message: the row is the record.
+    fn create_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let context = outgoing_context(self.context.as_ref(), self.include_context);
+        self.input.update(cx, |s, cx| s.set_value("", window, cx));
+        cx.emit(ChatPanelEvent::Close);
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let repo = prompt_repo(&engine, context.as_ref()).await;
+            let row = prompt_row(&text, context.as_ref(), repo);
+            let reply = engine.call(Command::RowCreate(row)).await;
+            let _ = this.update(cx, |this, cx| match reply {
+                Ok(Reply::Created { id }) => cx.emit(ChatPanelEvent::RowCreated(RowId(id))),
+                other => {
+                    this.convo.error = Some(format!("Could not create the row: {}", describe(other)));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn ask(&mut self, text: String, cx: &mut Context<Self>) {
@@ -767,11 +886,25 @@ impl ChatPanel {
                 .on_click(cx.listener(|p, _, _, cx| p.stop(cx)))
         } else {
             Button::new("chat-send")
-                .label("Send")
+                .label("Send  Enter")
                 .primary()
                 .small()
                 .on_click(cx.listener(|p, _, window, cx| p.send(window, cx)))
         };
+        let send_bg = Button::new("chat-send-bg")
+            .label("Send (background)  Ctrl+Enter")
+            .outline()
+            .small()
+            .disabled(self.convo.busy)
+            .tooltip("Sends and closes the panel. Claude keeps answering; reopen to read it.")
+            .on_click(cx.listener(|p, _, window, cx| p.send_in_background(window, cx)));
+        let create_row = Button::new("chat-create-row")
+            .label("Create + new row")
+            .child(crate::keymap::key_hint("Ctrl+Shift+Enter"))
+            .outline()
+            .small()
+            .tooltip("Makes a Prompt row from this text. Claude plans the tasks it needs and the agents do them.")
+            .on_click(cx.listener(|p, _, window, cx| p.create_row(window, cx)));
         v_flex()
             .gap_2()
             .child(
@@ -784,10 +917,14 @@ impl ChatPanel {
                         .on_click(cx.listener(|p, on: &bool, _, cx| p.set_allow_writes(*on, cx))),
                 ),
             )
+            .child(Input::new(&self.input).small())
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.input).small()))
+                    .justify_end()
+                    .child(create_row)
+                    .child(send_bg)
                     .child(send),
             )
     }
@@ -837,10 +974,12 @@ impl Render for ChatPanel {
             list = list.child(div().text_sm().text_color(theme.danger).child(e.clone()));
         }
         v_flex()
+            .key_context("ChatPanel")
             .track_focus(&self.focus)
             .size_full()
             .min_w(px(0.0))
             .overflow_hidden()
+            .p_3()
             .gap_3()
             .child(self.header(cx))
             .child(list)
@@ -938,6 +1077,23 @@ mod tests {
         assert_eq!(parse_link("pabrica://nope/x"), None);
         assert_eq!(parse_link("https://example.com/docs"), None);
         assert_eq!(parse_link("https://github.com/o/r/pull/abc"), None);
+    }
+
+    #[test]
+    fn a_prompt_row_is_titled_by_its_first_line_and_carries_the_whole_prompt() {
+        assert_eq!(prompt_title("\n  Fix the login page  \nthen test it"), "Fix the login page");
+        let long = "a".repeat(80);
+        assert_eq!(prompt_title(&long), format!("{}...", "a".repeat(60)));
+        assert_eq!(prompt_title("   "), "");
+
+        let text = "Review this PR\nand add tests where missing";
+        let row = prompt_row(text, Some(&pr_ctx()), Some(RepoId::from("app")));
+        assert_eq!(row.kind, RowKind::Prompt);
+        assert_eq!(row.title, "Review this PR");
+        assert_eq!(row.repo, Some(RepoId::from("app")));
+        assert!(row.body_md.starts_with(text), "{}", row.body_md);
+        assert!(row.body_md.contains("Showing: PR #482 o/r"), "{}", row.body_md);
+        assert_eq!(prompt_row(text, None, None).body_md, text);
     }
 
     #[test]

@@ -457,6 +457,29 @@ async fn pull_requests_and_writes_are_unsupported() {
 }
 
 #[tokio::test]
+async fn an_approved_draft_patches_the_fields_and_the_history() {
+    let fake = FakeTransport::new();
+    let url = format!("{BASE}/_apis/wit/workitems/100?api-version=7.0");
+    fake.on(Method::Patch, &url, json(200, r#"{"id":100,"rev":5,"fields":{}}"#));
+    let mut draft = WorkItemDraft::default();
+    draft
+        .fields
+        .insert("Microsoft.VSTS.TCM.ReproSteps".into(), "<p>Steps</p>".into());
+    draft.comment = Some("<p>Root cause: a race.</p>".into());
+    provider(&fake).update_work_item(&wi(100), &draft).await.unwrap();
+    let req = &fake.requests()[0];
+    assert_eq!(req.header("content-type"), Some("application/json-patch+json"));
+    let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        body,
+        json!([
+            { "op": "add", "path": "/fields/Microsoft.VSTS.TCM.ReproSteps", "value": "<p>Steps</p>" },
+            { "op": "add", "path": "/fields/System.History", "value": "<p>Root cause: a race.</p>" }
+        ])
+    );
+}
+
+#[tokio::test]
 async fn api_5_0_reads_the_revision_keyed_comments() {
     let fake = FakeTransport::new();
     let item = format!("{BASE}/_apis/wit/workitems/100?$expand=relations&api-version=5.0");

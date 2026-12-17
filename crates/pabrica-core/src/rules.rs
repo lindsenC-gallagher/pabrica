@@ -13,11 +13,32 @@ pub fn default_pipelines() -> PipelineTemplates {
     let mut t = PipelineTemplates::default();
     t.0.insert(
         RowKind::Feature,
-        seq(&[Research, Plan, Develop, Review, Test, HumanReview]),
+        seq(&[
+            Research,
+            Plan,
+            Develop,
+            RaiseDraftPr,
+            Review,
+            Test,
+            HumanReview,
+            MarkReady,
+            Merge,
+        ]),
     );
     t.0.insert(
         RowKind::Bug,
-        seq(&[Investigate, Fix, Review, Test, HumanReview]),
+        seq(&[
+            Reproduce,
+            Plan,
+            FillTfs,
+            Fix,
+            RaiseDraftPr,
+            Review,
+            Validate,
+            HumanReview,
+            MarkReady,
+            Merge,
+        ]),
     );
     t.0.insert(
         RowKind::PrReview,
@@ -28,6 +49,14 @@ pub fn default_pipelines() -> PipelineTemplates {
     );
     t.0.insert(RowKind::WorkItem, Vec::new());
     t.0.insert(RowKind::Personal, Vec::new());
+    // The planning agent creates the rest of the row's tasks itself.
+    t.0.insert(
+        RowKind::Prompt,
+        vec![PipelineStep {
+            title: Some("Break down the prompt".into()),
+            ..PipelineStep::new(Plan)
+        }],
+    );
     t
 }
 
@@ -91,6 +120,7 @@ pub fn build_tasks(
                 .unwrap_or(0)
         })
         .unwrap_or(0);
+    let first_seq = existing.iter().map(|t| t.seq).max().unwrap_or(0) + 1;
     let mut out: Vec<Task> = Vec::with_capacity(new.len());
     for (i, n) in (1_i64..).zip(new) {
         let mut depends_on = n.depends_on;
@@ -116,6 +146,7 @@ pub fn build_tasks(
             url: n.url,
             created_at: now,
             answer: None,
+            seq: first_seq + i as u64 - 1,
         });
     }
     out
@@ -133,13 +164,18 @@ pub fn deps_closed(task: &Task, all: &[Task]) -> bool {
 /// A waiting task nothing holds back: every task and row it depends on is closed, its row is
 /// open and not on hold, and it is not snoozed. The board's Available column and the scheduler
 /// both use this, so they always agree; the scheduler also skips tasks assigned to me.
+/// `AwaitAuthor` never is: it waits on the PR author, and turns into `CheckReply` when they answer.
 pub fn is_available(
     task: &Task,
     rows: &[Row],
     tasks: &[Task],
     snoozed: &std::collections::HashSet<TaskId>,
 ) -> bool {
-    if task.status != TaskStatus::Waiting {
+    // The engine starts its own kinds (see `settle`); no agent ever takes them.
+    if task.status != TaskStatus::Waiting
+        || task.kind == TaskKind::AwaitAuthor
+        || task.kind.runs_in_engine()
+    {
         return false;
     }
     let find = |id: &RowId| rows.iter().find(|r| &r.id == id);
@@ -158,15 +194,17 @@ pub fn is_available(
 
 /// Why a waiting task needs me now, if it does.
 ///
-/// Blocked means "needs you": a ready `HumanReview`, `Merge` or `Mention` assigned to me.
+/// Blocked means "needs you": a ready `HumanReview`, `ReReview`, `Merge` or `Mention` assigned to me.
 /// `Manual` tasks assigned to me stay in Waiting until I start them.
 pub fn needs_me(task: &Task, all: &[Task]) -> Option<BlockReason> {
     if task.status != TaskStatus::Waiting || !task.is_assigned_to_me() || !deps_closed(task, all) {
         return None;
     }
     match task.kind {
-        TaskKind::HumanReview => Some(BlockReason::HumanReview),
+        TaskKind::HumanReview | TaskKind::ReReview => Some(BlockReason::HumanReview),
         TaskKind::Signoff => Some(BlockReason::Signoff),
+        // A pipeline Merge is shown from the start but waits for merge-ready, which sets its url.
+        TaskKind::Merge if task.origin == TaskOrigin::Pipeline && task.url.is_none() => None,
         TaskKind::Merge => Some(BlockReason::MergeDecision),
         TaskKind::Mention => Some(BlockReason::Mention {
             url: task.url.clone().unwrap_or_default(),
@@ -176,7 +214,8 @@ pub fn needs_me(task: &Task, all: &[Task]) -> Option<BlockReason> {
 }
 
 /// Moves every waiting task that now needs me to Blocked, and every ready task that runs
-/// remotely (a Claude mention) to In progress. Returns the ids it changed.
+/// remotely (a Claude mention) or in the engine (raise PR, mark ready) to In progress.
+/// Returns the ids it changed.
 pub fn settle(tasks: &mut [Task]) -> Vec<TaskId> {
     let promote: Vec<(usize, Option<BlockReason>)> = tasks
         .iter()
@@ -185,8 +224,9 @@ pub fn settle(tasks: &mut [Task]) -> Vec<TaskId> {
             if let Some(r) = needs_me(t, tasks) {
                 return Some((i, Some(r)));
             }
-            let remote =
-                t.status == TaskStatus::Waiting && t.kind.runs_remotely() && deps_closed(t, tasks);
+            let remote = t.status == TaskStatus::Waiting
+                && (t.kind.runs_remotely() || t.kind.runs_in_engine())
+                && deps_closed(t, tasks);
             remote.then_some((i, None))
         })
         .collect();
@@ -207,21 +247,21 @@ pub fn settle(tasks: &mut [Task]) -> Vec<TaskId> {
 pub fn phase_of(kind: TaskKind) -> Phase {
     use TaskKind::*;
     match kind {
-        Research | Investigate | Split => Phase::Research,
-        Plan => Phase::Plan,
-        Review | CodeReview | PrSummary => Phase::Review,
-        Test => Phase::Test,
-        HumanReview | Signoff | Merge => Phase::HumanReview,
+        Research | Investigate | Split | Reproduce => Phase::Research,
+        Plan | FillTfs => Phase::Plan,
+        Review | CodeReview | PrSummary | AwaitAuthor | CheckReply => Phase::Review,
+        Test | Validate => Phase::Test,
+        HumanReview | Signoff | Merge | ReReview | MarkReady => Phase::HumanReview,
         Develop | Fix | AddressComment | FixCi | FixTests | ResolveConflict | UpdateBranch
-        | Mention | ClaudeMention | CleanupReady | CleanupMerged | Manual | TriageComment => {
-            Phase::Development
-        }
+        | Mention | ClaudeMention | CleanupReady | CleanupMerged | Manual | TriageComment
+        | RaiseDraftPr => Phase::Development,
     }
 }
 
 /// The stepper position: the phase of the first open pipeline task.
 ///
-/// Rows without pipeline tasks (work item, personal) use all their tasks.
+/// Rows without pipeline tasks (work item, personal) use all their tasks, and so do prompt
+/// rows, whose real work is the tasks their planning agent creates.
 /// Nothing started means proposed; a closed row, or nothing left open, means complete.
 pub fn derive_phase(row: &Row, tasks: &[Task]) -> Phase {
     if !row.is_open() {
@@ -234,7 +274,11 @@ pub fn derive_phase(row: &Row, tasks: &[Task]) -> Phase {
         .copied()
         .filter(|t| t.origin == TaskOrigin::Pipeline)
         .collect();
-    let considered = if pipeline.is_empty() { own } else { pipeline };
+    let considered = if pipeline.is_empty() || row.kind == RowKind::Prompt {
+        own
+    } else {
+        pipeline
+    };
     if considered.iter().all(|t| t.status == TaskStatus::Waiting) {
         return Phase::Proposed;
     }
@@ -341,7 +385,52 @@ fn one_open_per_row(kind: TaskKind) -> bool {
             | TaskKind::FixTests
             | TaskKind::ResolveConflict
             | TaskKind::UpdateBranch
+            | TaskKind::ReReview
     )
+}
+
+/// Whether my review comment asks the author to change something, or is an FYI, nit or
+/// question. A suggestion block always asks; anything unclear counts as asking.
+pub fn comment_wants_change(body: &str) -> bool {
+    let b = body.trim().to_lowercase();
+    if b.contains("```suggestion") {
+        return true;
+    }
+    // Conventional-comment labels and their common short forms, like `nit:` or `(fyi)`.
+    const SOFT: [&str; 14] = [
+        "nit",
+        "nitpick",
+        "fyi",
+        "question",
+        "q",
+        "praise",
+        "thought",
+        "note",
+        "optional",
+        "non-blocking",
+        "nonblocking",
+        "minor",
+        "curious",
+        "lgtm",
+    ];
+    let start = b.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let head: String = start
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '-')
+        .collect();
+    let rest = &start[head.len()..];
+    let labelled = rest.is_empty() || rest.starts_with([':', ')', ']', ',']) || rest.starts_with(" -");
+    if labelled && SOFT.contains(&head.as_str()) {
+        return false;
+    }
+    if b.contains("(non-blocking)") || b.contains("no action needed") || b.contains("just fyi") {
+        return false;
+    }
+    // A plain question is a question; "can you rename this?" is a request.
+    const ASKS: [&str; 7] = [
+        "can you", "could you", "would you", "please", "should we", "should this", "why not",
+    ];
+    !(b.ends_with('?') && !ASKS.iter().any(|a| b.starts_with(a)))
 }
 
 fn short(s: &str) -> String {
@@ -457,6 +546,27 @@ pub fn tasks_for_event(
             excerpt.clone(),
             Some(url.clone()),
         )),
+        EventKind::MyApprovalReset { head_sha } => Some((
+            TaskKind::ReReview,
+            "Review again: your approval was reset".into(),
+            format!(
+                "Your approval stopped counting (dismissed, or reset by new commits). \
+                 The PR is now at `{}`. Review the changes and approve again.",
+                head_sha.chars().take(7).collect::<String>()
+            ),
+            None,
+        )),
+        EventKind::MyReviewComment {
+            excerpt,
+            url,
+            wants_change: true,
+            ..
+        } => Some((
+            TaskKind::AwaitAuthor,
+            format!("Waiting on author: {}", short(excerpt)),
+            format!("My review comment:\n\n> {excerpt}"),
+            Some(url.clone()),
+        )),
         _ => None,
     };
     let Some((kind, title, body_md, url)) = plan else {
@@ -512,6 +622,63 @@ pub fn claude_answer_for(
     Some((task.id.clone(), answer))
 }
 
+/// What the `CheckReply` agent is told, after my comment and the author's answer.
+const CHECK_REPLY_BRIEF: &str = "Check the author's answer to this review comment. Do not change, create or \
+commit any files, and do not reply on the PR. Read the whole thread with `pabrica api pr.get` and the code \
+it points at now. Then call `task.block` with your verdict, which the reviewer verifies:\n\
+1. Was the change made, or does the reply give a good reason not to? Yes, partly or no.\n\
+2. Is the change right? Point at anything still wrong or missing.";
+
+/// For a `MyCommentAnswered` event: the row's `AwaitAuthor` task for that thread, turned into a
+/// `CheckReply` an agent can pick up. Keeps its id, origin and history.
+pub fn check_reply_for(row: &RowId, tasks: &[Task], ev: &IntegrationEvent) -> Option<Task> {
+    let EventKind::MyCommentAnswered {
+        thread_id,
+        reply_id,
+        author,
+        excerpt,
+        url,
+    } = &ev.kind
+    else {
+        return None;
+    };
+    let key = my_comment_key(&ev.target, thread_id);
+    let mut t = tasks
+        .iter()
+        .find(|t| {
+            &t.row_id == row
+                && t.kind == TaskKind::AwaitAuthor
+                && t.status == TaskStatus::Waiting
+                && matches!(&t.origin, TaskOrigin::Event { key: k } if k == &key)
+        })?
+        .clone();
+    let answer = match reply_id.as_str() {
+        "outdated" => "The code under the comment changed.".to_owned(),
+        _ => format!("{author} replied ({url}):\n\n> {excerpt}"),
+    };
+    t.kind = TaskKind::CheckReply;
+    t.title = t.title.replacen("Waiting on author", "Check reply", 1);
+    t.body_md = format!("{CHECK_REPLY_BRIEF}\n\n{}\n\n{answer}", t.body_md);
+    t.assignee = None;
+    Some(t)
+}
+
+/// The row's open tasks for my thread `thread_id` that nobody works on yet, for closing when
+/// the thread is resolved.
+pub fn my_comment_tasks(row: &RowId, tasks: &[Task], target: &crate::refs::EntityRef, thread_id: &str) -> Vec<TaskId> {
+    let key = my_comment_key(target, thread_id);
+    tasks
+        .iter()
+        .filter(|t| {
+            &t.row_id == row
+                && matches!(t.kind, TaskKind::AwaitAuthor | TaskKind::CheckReply)
+                && t.status == TaskStatus::Waiting
+                && matches!(&t.origin, TaskOrigin::Event { key: k } if k == &key)
+        })
+        .map(|t| t.id.clone())
+        .collect()
+}
+
 /// True when the row should close.
 ///
 /// PR review rows close when their PR merges or closes. Work item rows never close by
@@ -527,7 +694,7 @@ pub fn row_should_close(row: &Row, tasks: &[Task], pr: Option<&PrSnapshot>) -> b
     match row.kind {
         RowKind::PrReview => pr.is_some_and(PrSnapshot::is_done),
         RowKind::WorkItem => false,
-        RowKind::Feature | RowKind::Bug | RowKind::Personal => match (&row.pr, pr) {
+        RowKind::Feature | RowKind::Bug | RowKind::Personal | RowKind::Prompt => match (&row.pr, pr) {
             (None, _) => has_tasks && !any_open,
             (Some(_), Some(p)) => p.state == PrState::Merged && !any_open,
             (Some(_), None) => false,
@@ -539,12 +706,15 @@ pub fn row_should_close(row: &Row, tasks: &[Task], pr: Option<&PrSnapshot>) -> b
 pub fn role_for(kind: TaskKind) -> AgentRole {
     use TaskKind::*;
     match kind {
-        Research | Plan | Split | Investigate => AgentRole::Architect,
+        Research | Plan | Split | Investigate | FillTfs => AgentRole::Architect,
+        // The engine runs RaiseDraftPr and MarkReady; the role only fills the match.
         Develop | Fix | AddressComment | FixCi | ResolveConflict | UpdateBranch | CleanupReady
-        | CleanupMerged => AgentRole::Developer,
-        Review | CodeReview | PrSummary | TriageComment => AgentRole::Reviewer,
-        Test | FixTests => AgentRole::Tester,
-        HumanReview | Signoff | Mention | Merge | ClaudeMention => AgentRole::Human,
+        | CleanupMerged | RaiseDraftPr | MarkReady => AgentRole::Developer,
+        Review | CodeReview | PrSummary | TriageComment | AwaitAuthor | CheckReply => {
+            AgentRole::Reviewer
+        }
+        Test | FixTests | Reproduce | Validate => AgentRole::Tester,
+        HumanReview | Signoff | Mention | Merge | ClaudeMention | ReReview => AgentRole::Human,
         Manual => AgentRole::Dynamic,
     }
 }
@@ -564,6 +734,8 @@ pub fn writes_worktree(kind: TaskKind) -> bool {
             | UpdateBranch
             | CleanupReady
             | CleanupMerged
+            // A free-form prompt may edit files, so it takes the row's write lock too.
+            | Manual
     )
 }
 
@@ -571,7 +743,7 @@ pub fn writes_worktree(kind: TaskKind) -> bool {
 pub fn default_model(kind: TaskKind) -> &'static str {
     use TaskKind::*;
     match kind {
-        Research | Plan | Split | Review | CodeReview | Investigate => "fable",
+        Research | Plan | Split | Review | CodeReview | Investigate | FillTfs => "fable",
         _ => "opus",
     }
 }
@@ -580,6 +752,39 @@ pub fn default_model(kind: TaskKind) -> &'static str {
 pub fn role_fits(role: AgentRole, kind: TaskKind) -> bool {
     let need = role_for(kind);
     role == need || (role == AgentRole::Dynamic && need != AgentRole::Human)
+}
+
+/// The skill a task kind needs, or `None` for work only I do.
+pub fn skill_for(kind: TaskKind) -> Option<Skill> {
+    use TaskKind::*;
+    // No `_` arm: every new kind must be classified here.
+    match kind {
+        Research | Plan | Split | Investigate | FillTfs => Some(Skill::Plan),
+        Develop | Fix | AddressComment | FixCi | ResolveConflict | FixTests | Manual => {
+            Some(Skill::Develop)
+        }
+        Review | CodeReview | TriageComment | CheckReply | AwaitAuthor => Some(Skill::Review),
+        Test | Reproduce => Some(Skill::Test),
+        Validate => Some(Skill::Validate),
+        UpdateBranch | CleanupReady | CleanupMerged | PrSummary | RaiseDraftPr | MarkReady => {
+            Some(Skill::Chore)
+        }
+        HumanReview | Signoff | Mention | Merge | ClaudeMention | ReReview => None,
+    }
+}
+
+/// Whether `agent` may take a task of `kind`: it is not me and has the skill the kind needs.
+pub fn agent_fits(agent: &Agent, kind: TaskKind) -> bool {
+    skill_for(kind).is_some_and(|s| agent.skill_set().contains(&s))
+}
+
+/// The fitting agent with the fewest skills, earliest in roster order on a tie.
+/// The specialist takes the work, so a broad (costly) agent stays free for work only it can do.
+pub fn best_fit<'a>(agents: impl IntoIterator<Item = &'a Agent>, kind: TaskKind) -> Option<&'a Agent> {
+    agents
+        .into_iter()
+        .filter(|a| agent_fits(a, kind))
+        .min_by_key(|a| a.skill_set().len())
 }
 
 #[cfg(test)]
@@ -612,6 +817,7 @@ mod tests {
             work_item: None,
             created_at: now(),
             closed_at: None,
+            seq: 1,
         }
     }
 
@@ -719,15 +925,57 @@ mod tests {
         use TaskKind::*;
         assert_eq!(
             kinds(RowKind::Feature),
-            [Research, Plan, Develop, Review, Test, HumanReview]
+            [
+                Research,
+                Plan,
+                Develop,
+                RaiseDraftPr,
+                Review,
+                Test,
+                HumanReview,
+                MarkReady,
+                Merge
+            ]
         );
         assert_eq!(
             kinds(RowKind::Bug),
-            [Investigate, Fix, Review, Test, HumanReview]
+            [
+                Reproduce,
+                Plan,
+                FillTfs,
+                Fix,
+                RaiseDraftPr,
+                Review,
+                Validate,
+                HumanReview,
+                MarkReady,
+                Merge
+            ]
         );
         assert_eq!(kinds(RowKind::PrReview), [PrSummary, CodeReview]);
         assert!(kinds(RowKind::WorkItem).is_empty());
         assert!(kinds(RowKind::Personal).is_empty());
+    }
+
+    #[test]
+    fn a_prompt_row_starts_with_one_planning_task_and_tracks_the_tasks_it_creates() {
+        let r = row(RowKind::Prompt);
+        let mut t = start(&r);
+        assert_eq!(t.len(), 1);
+        assert_eq!(
+            (t[0].kind, t[0].title.as_str(), t[0].assignee.as_ref()),
+            (TaskKind::Plan, "Break down the prompt", None)
+        );
+        close(&mut t, 0);
+        let mut made = NewTask::manual(r.id.clone(), "Build it");
+        made.kind = TaskKind::Develop;
+        made.origin = TaskOrigin::Agent;
+        let mut made = build_tasks(vec![made], &t, now(), || TaskId::from("task_made"));
+        made[0].status = TaskStatus::InProgress;
+        t.extend(made);
+        // The planning task is closed, but the work it created is not, so the row is not done.
+        assert_eq!(derive_phase(&r, &t), Phase::Development);
+        assert!(!row_should_close(&r, &t, None));
     }
 
     #[test]
@@ -819,7 +1067,7 @@ mod tests {
         let b = row(RowKind::Bug);
         let mut t = start(&b);
         close(&mut t, 0);
-        assert_eq!(derive_phase(&b, &t), Phase::Development);
+        assert_eq!(derive_phase(&b, &t), Phase::Plan);
 
         let p = row(RowKind::PrReview);
         let mut t = start(&p);
@@ -888,14 +1136,68 @@ mod tests {
     fn human_review_blocks_once_ready() {
         let r = row(RowKind::Feature);
         let mut t = start(&r);
-        for i in 0..5 {
+        for i in 0..6 {
             close(&mut t, i);
         }
         let changed = settle(&mut t);
-        assert_eq!(changed, vec![t[5].id.clone()]);
-        assert_eq!(t[5].status, TaskStatus::Blocked);
-        assert_eq!(t[5].block, Some(BlockReason::HumanReview));
+        assert_eq!(changed, vec![t[6].id.clone()]);
+        assert_eq!(t[6].status, TaskStatus::Blocked);
+        assert_eq!(t[6].block, Some(BlockReason::HumanReview));
         assert!(settle(&mut t).is_empty());
+    }
+
+    #[test]
+    fn engine_kinds_start_by_themselves_and_no_agent_takes_them() {
+        let r = row(RowKind::Bug);
+        let mut t = start(&r);
+        let rows = vec![r.clone()];
+        let none = std::collections::HashSet::new();
+        let i = t.iter().position(|x| x.kind == TaskKind::RaiseDraftPr).unwrap();
+        for k in 0..i {
+            close(&mut t, k);
+        }
+        assert!(!is_available(&t[i], &rows, &t, &none));
+        assert_eq!(settle(&mut t), vec![t[i].id.clone()]);
+        assert_eq!(t[i].status, TaskStatus::InProgress);
+        assert_eq!(t[i].assignee, None);
+        assert!(TaskKind::MarkReady.runs_in_engine() && !TaskKind::Fix.runs_in_engine());
+    }
+
+    #[test]
+    fn a_pipeline_merge_waits_for_merge_ready() {
+        let r = row(RowKind::Feature);
+        let mut t = start(&r);
+        let m = t.len() - 1;
+        assert_eq!(t[m].kind, TaskKind::Merge);
+        assert!(t[m].is_assigned_to_me());
+        for k in 0..m {
+            t[k].status = TaskStatus::Closed;
+        }
+        assert!(settle(&mut t).is_empty(), "nothing to merge yet");
+        assert_eq!(t[m].status, TaskStatus::Waiting);
+        t[m].url = Some("https://github.com/o/r/pull/1".into());
+        assert_eq!(settle(&mut t), vec![t[m].id.clone()]);
+        assert_eq!(t[m].block, Some(BlockReason::MergeDecision));
+    }
+
+    #[test]
+    fn merge_ready_on_a_row_with_a_pipeline_merge_adds_no_second_one() {
+        let r = row(RowKind::Feature);
+        let t = start(&r);
+        let ev = ev(EventKind::PrMergeReady {
+            head_sha: "abc".into(),
+        });
+        assert!(tasks_for_event(&r, &t, &ev, &me()).is_empty());
+    }
+
+    #[test]
+    fn work_item_drafts_come_from_the_last_json_block() {
+        let md = "| Field | Old | New |\n\n```json\n{\"fields\":{\"System.Description\":\"<p>x</p>\"},\"comment\":\"c\"}\n```\n";
+        let d = WorkItemDraft::from_markdown(md).unwrap();
+        assert_eq!(d.fields["System.Description"], "<p>x</p>");
+        assert_eq!(d.comment.as_deref(), Some("c"));
+        assert!(WorkItemDraft::from_markdown("no draft").is_none());
+        assert!(WorkItemDraft::from_markdown("```json\n{}\n```").is_none());
     }
 
     #[test]
@@ -1362,6 +1664,7 @@ mod tests {
             open_threads: 0,
             updated_at: now(),
             url: "u".into(),
+            my_review: None,
         }
     }
 
@@ -1422,5 +1725,201 @@ mod tests {
         assert!(role_fits(AgentRole::Dynamic, TaskKind::Develop));
         assert!(!role_fits(AgentRole::Dynamic, TaskKind::Merge));
         assert!(!role_fits(AgentRole::Reviewer, TaskKind::Develop));
+    }
+
+    #[test]
+    fn every_kind_needs_a_skill_unless_only_i_do_it() {
+        use Skill as S;
+        use TaskKind::*;
+        let table = [
+            (Research, Some(S::Plan)),
+            (Plan, Some(S::Plan)),
+            (Split, Some(S::Plan)),
+            (Investigate, Some(S::Plan)),
+            (FillTfs, Some(S::Plan)),
+            (Develop, Some(S::Develop)),
+            (Fix, Some(S::Develop)),
+            (AddressComment, Some(S::Develop)),
+            (FixCi, Some(S::Develop)),
+            (ResolveConflict, Some(S::Develop)),
+            (FixTests, Some(S::Develop)),
+            (Manual, Some(S::Develop)),
+            (Review, Some(S::Review)),
+            (CodeReview, Some(S::Review)),
+            (TriageComment, Some(S::Review)),
+            (CheckReply, Some(S::Review)),
+            (AwaitAuthor, Some(S::Review)),
+            (Test, Some(S::Test)),
+            (Reproduce, Some(S::Test)),
+            (Validate, Some(S::Validate)),
+            (UpdateBranch, Some(S::Chore)),
+            (CleanupReady, Some(S::Chore)),
+            (CleanupMerged, Some(S::Chore)),
+            (PrSummary, Some(S::Chore)),
+            (RaiseDraftPr, Some(S::Chore)),
+            (MarkReady, Some(S::Chore)),
+            (HumanReview, None),
+            (Signoff, None),
+            (Mention, None),
+            (Merge, None),
+            (ClaudeMention, None),
+            (ReReview, None),
+        ];
+        for (kind, skill) in table {
+            assert_eq!(skill_for(kind), skill, "{kind:?}");
+            assert_eq!(skill.is_none(), role_for(kind) == AgentRole::Human, "{kind:?}");
+        }
+    }
+
+    fn agent(role: AgentRole, skills: &[Skill]) -> Agent {
+        Agent {
+            id: AgentId::from("a"),
+            name: "A".into(),
+            role,
+            model: ModelPolicy::Dynamic,
+            enabled: true,
+            skills: skills.iter().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn an_agent_with_no_skills_list_keeps_what_its_role_took() {
+        use Skill::*;
+        let skills = |role| agent(role, &[]).skill_set();
+        assert_eq!(skills(AgentRole::Architect), [Plan].into());
+        assert_eq!(skills(AgentRole::Developer), [Develop, Chore].into());
+        assert_eq!(skills(AgentRole::Reviewer), [Review].into());
+        assert_eq!(skills(AgentRole::Tester), [Test, Validate].into());
+        assert_eq!(skills(AgentRole::Dynamic), Skill::ALL.into());
+        assert!(skills(AgentRole::Human).is_empty());
+        // A list replaces the role's set.
+        assert_eq!(agent(AgentRole::Developer, &[Test]).skill_set(), [Test].into());
+    }
+
+    #[test]
+    fn an_agent_fits_the_kinds_its_skills_cover() {
+        let cheap = agent(AgentRole::Dynamic, &[Skill::Test, Skill::Chore]);
+        assert!(agent_fits(&cheap, TaskKind::Reproduce));
+        assert!(agent_fits(&cheap, TaskKind::UpdateBranch));
+        assert!(!agent_fits(&cheap, TaskKind::Develop));
+        assert!(!agent_fits(&cheap, TaskKind::Merge));
+        assert!(!agent_fits(&agent(AgentRole::Human, &[Skill::Develop]), TaskKind::Develop));
+    }
+
+    #[test]
+    fn the_specialist_wins_over_a_broad_agent() {
+        let broad = agent(AgentRole::Dynamic, &[]);
+        let chores = Agent {
+            id: AgentId::from("c"),
+            ..agent(AgentRole::Dynamic, &[Skill::Chore, Skill::Test])
+        };
+        let roster = [broad.clone(), chores.clone()];
+        assert_eq!(best_fit(&roster, TaskKind::CleanupMerged), Some(&chores));
+        assert_eq!(best_fit(&roster, TaskKind::Develop), Some(&broad));
+        assert_eq!(best_fit(&roster, TaskKind::Merge), None);
+    }
+
+    // ---- my reviews on others' PRs ----
+
+    #[test]
+    fn comment_wants_change_reads_labels_suggestions_and_questions() {
+        for change in [
+            "Rename this to `retry_after`.",
+            "```suggestion\nlet x = 1;\n```",
+            "nit: ```suggestion\nfoo\n```",
+            "Can you add a test for the empty list?",
+            "This leaks the handle when the read fails",
+            "Should this return 404?",
+            "notes are stale here, please update",
+        ] {
+            assert!(comment_wants_change(change), "{change}");
+        }
+        for fyi in [
+            "nit: trailing space",
+            "Nit - could be shorter",
+            "(nit) naming",
+            "FYI: the old helper is going away next sprint",
+            "question: why 30 seconds?",
+            "Why 30 seconds?",
+            "praise: lovely test",
+            "Suggestion (non-blocking): split this later",
+            "LGTM",
+        ] {
+            assert!(!comment_wants_change(fyi), "{fyi}");
+        }
+    }
+
+    fn review_row() -> Row {
+        let mut r = row(RowKind::PrReview);
+        r.pr = Some(pr_ref());
+        r
+    }
+
+    #[test]
+    fn approval_reset_makes_one_review_again_task_that_needs_me() {
+        let r = review_row();
+        let mut t = Vec::new();
+        let reset = ev(EventKind::MyApprovalReset {
+            head_sha: "abcdef12".into(),
+        });
+        let made = apply(&r, &mut t, &reset);
+        assert_eq!(made.len(), 1);
+        assert_eq!(t[0].kind, TaskKind::ReReview);
+        assert!(t[0].is_assigned_to_me());
+        assert_eq!(t[0].status, TaskStatus::Blocked);
+        assert_eq!(t[0].block, Some(BlockReason::HumanReview));
+        assert!(apply(&r, &mut t, &reset).is_empty(), "same event, same task");
+        let later = IntegrationEvent::new(
+            EntityRef::Pr(pr_ref()),
+            EventKind::MyApprovalReset {
+                head_sha: "ffff".into(),
+            },
+            now() + chrono::Duration::minutes(5),
+        );
+        assert!(apply(&r, &mut t, &later).is_empty(), "one open per row");
+    }
+
+    #[test]
+    fn my_comment_waits_on_the_author_then_becomes_an_agent_check() {
+        let r = review_row();
+        let mut t = Vec::new();
+        let comment = |id: &str, body: &str| {
+            ev(EventKind::MyReviewComment {
+                thread_id: id.into(),
+                excerpt: body.into(),
+                url: format!("u/{id}"),
+                wants_change: comment_wants_change(body),
+            })
+        };
+        assert!(apply(&r, &mut t, &comment("T0", "fyi: fine as is")).is_empty());
+        apply(&r, &mut t, &comment("T1", "Cap the backoff at 30 seconds"));
+        assert_eq!(t[0].kind, TaskKind::AwaitAuthor);
+        assert_eq!(t[0].status, TaskStatus::Waiting);
+        assert_eq!(t[0].assignee, None);
+        let none = std::collections::HashSet::new();
+        assert!(!is_available(&t[0], &[r.clone()], &t, &none));
+
+        let answered = ev(EventKind::MyCommentAnswered {
+            thread_id: "T1".into(),
+            reply_id: "C2".into(),
+            author: "sam".into(),
+            excerpt: "Done, capped at 30s".into(),
+            url: "u/C2".into(),
+        });
+        let check = check_reply_for(&r.id, &t, &answered).unwrap();
+        assert_eq!(check.id, t[0].id);
+        assert_eq!(check.kind, TaskKind::CheckReply);
+        assert!(check.title.starts_with("Check reply: Cap the backoff"));
+        assert!(check.body_md.contains("Done, capped at 30s"));
+        assert!(check.body_md.contains("task.block"));
+        assert_eq!(role_for(check.kind), AgentRole::Reviewer);
+        assert!(!writes_worktree(check.kind));
+        t[0] = check;
+        assert!(is_available(&t[0], &[r.clone()], &t, &none));
+        assert!(check_reply_for(&r.id, &t, &answered).is_none(), "already turned");
+
+        let target = EntityRef::Pr(pr_ref());
+        assert_eq!(my_comment_tasks(&r.id, &t, &target, "T1"), vec![t[0].id.clone()]);
+        assert!(my_comment_tasks(&r.id, &t, &target, "T9").is_empty());
     }
 }

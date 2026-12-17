@@ -1,10 +1,12 @@
 //! One git worktree and branch per row. Owned by stream S8.
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use pabrica_config::{Isolation, RepoConfig};
-use pabrica_core::Row;
+use pabrica_core::{Row, RowId};
 use tokio::process::Command;
 
 #[derive(Debug, thiserror::Error)]
@@ -62,6 +64,42 @@ pub trait Workspaces: Send + Sync {
     ) -> Result<PushOutcome, WorkspaceError> {
         Ok(PushOutcome::Skipped("pushing is not supported here".into()))
     }
+    /// Where a PR for the row's branch goes: `origin`'s URL and the default branch.
+    /// `None` when there is no folder or no origin.
+    async fn pr_target(
+        &self,
+        _row: &Row,
+        _repo: Option<&RepoConfig>,
+        _untrusted: bool,
+    ) -> Result<Option<PrTarget>, WorkspaceError> {
+        Ok(None)
+    }
+    /// The repo's clone pool, after freeing clones whose row is not in `open`. `None`: no pool.
+    fn pool(&self, _repo: &RepoConfig, _open: &HashSet<RowId>) -> Option<PoolSlots> {
+        None
+    }
+}
+
+/// What a repo's clone pool has left.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PoolSlots {
+    /// Clones on disk that no row holds.
+    pub free: usize,
+    pub held: Vec<RowId>,
+}
+
+/// Which row holds which pool clone.
+type PoolMap = BTreeMap<RowId, PathBuf>;
+
+/// Under the data folder, so a row keeps its clone across a restart.
+const POOL_FILE: &str = "pool.json";
+
+/// What a new PR needs from the checkout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrTarget {
+    /// `origin`'s URL, e.g. `git@github.com:o/app.git`.
+    pub origin: String,
+    pub base: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,13 +132,102 @@ pub fn row_slug(row: &Row) -> String {
 /// Worktrees under `<data>/worktrees/<repo>/<row-slug>`, using the `git` CLI.
 pub struct GitWorkspaces {
     pub root: PathBuf,
+    /// Read from [`POOL_FILE`] on first use.
+    pool: Mutex<Option<PoolMap>>,
 }
 
 impl GitWorkspaces {
     pub fn new(data_dir: &Path) -> Self {
         Self {
             root: data_dir.to_path_buf(),
+            pool: Mutex::new(None),
         }
+    }
+
+    /// Runs `f` on the row-to-clone map, and saves the map when `f` changed it.
+    fn with_pool<T>(&self, f: impl FnOnce(&mut PoolMap) -> T) -> T {
+        let file = self.root.join(POOL_FILE);
+        let mut g = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        let map = g.get_or_insert_with(|| {
+            std::fs::read(&file)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default()
+        });
+        let before = map.clone();
+        let out = f(map);
+        if *map != before {
+            let saved = serde_json::to_vec_pretty(map)
+                .map_err(std::io::Error::other)
+                .and_then(|b| {
+                    std::fs::create_dir_all(&self.root)?;
+                    std::fs::write(&file, b)
+                });
+            if let Err(e) = saved {
+                tracing::warn!("could not save {}: {e}", file.display());
+            }
+        }
+        out
+    }
+
+    /// The clone the row holds, if it is still on disk.
+    fn held_clone(&self, row: &Row) -> Option<PathBuf> {
+        self.with_pool(|m| m.get(&row.id).cloned())
+            .filter(|p| p.is_dir())
+    }
+
+    /// The clone the row holds, else a free one with no uncommitted changes, on the row's branch.
+    async fn pooled(
+        &self,
+        row: &Row,
+        repo: &RepoConfig,
+        branch: Option<String>,
+    ) -> Result<Workspace, WorkspaceError> {
+        let ws = |path| Workspace {
+            path,
+            branch: branch.clone(),
+            brief: None,
+            env: Vec::new(),
+        };
+        if let Some(p) = self.held_clone(row) {
+            return Ok(ws(p));
+        }
+        let taken: Vec<PathBuf> = self.with_pool(|m| m.values().cloned().collect());
+        let mut skipped = Vec::new();
+        let mut picked = None;
+        for p in repo
+            .pool
+            .iter()
+            .filter(|p| p.is_dir() && !taken.contains(p))
+        {
+            // Someone's half-done work: never switch it away.
+            let why = match git(p, &["status", "--porcelain"]).await {
+                Ok(s) if s.is_empty() => {
+                    picked = Some(p.clone());
+                    break;
+                }
+                Ok(_) => "it has uncommitted changes".to_owned(),
+                Err(e) => e.to_string(),
+            };
+            tracing::info!("pool clone {} skipped: {why}", p.display());
+            skipped.push(format!("{}: {why}", p.display()));
+        }
+        let Some(path) = picked else {
+            let why = if skipped.is_empty() {
+                "every clone is in use".to_owned()
+            } else {
+                skipped.join("; ")
+            };
+            return Err(WorkspaceError::Git(format!(
+                "no free clone in the pool of {}: {why}",
+                repo.id
+            )));
+        };
+        if let Some(b) = &branch {
+            switch_pool_clone(&path, repo, b).await?;
+        }
+        self.with_pool(|m| m.insert(row.id.clone(), path.clone()));
+        Ok(ws(path))
     }
 
     fn place(&self, row: &Row, repo: Option<&RepoConfig>) -> PathBuf {
@@ -158,13 +285,76 @@ async fn default_branch(g: Git<'_>, repo: &RepoConfig, path: &Path) -> Option<St
         .map(str::to_owned)
 }
 
-/// Someone else's code never runs in my own checkout: an `in_place` repo gives an untrusted row a worktree.
+/// Someone else's code never runs in my own checkouts: an untrusted row skips the clone pool,
+/// and an `in_place` repo gives it a worktree.
 fn sandboxed(repo: Option<&RepoConfig>, untrusted: bool) -> Option<RepoConfig> {
     let mut r = repo?.clone();
-    if untrusted && r.isolation == Isolation::InPlace {
-        r.isolation = Isolation::Worktree;
+    if untrusted {
+        r.pool.clear();
+        if r.isolation == Isolation::InPlace {
+            r.isolation = Isolation::Worktree;
+        }
     }
     Some(r)
+}
+
+/// Fetches, then puts a pool clone on `branch`: the local branch if there is one, so its commits
+/// stay, else origin's, else a new one off the default branch.
+async fn switch_pool_clone(
+    path: &Path,
+    repo: &RepoConfig,
+    branch: &str,
+) -> Result<(), WorkspaceError> {
+    // Offline still works, from the clone's own refs.
+    if let Err(e) = git(path, &["fetch", "-q", "origin"]).await {
+        tracing::warn!("fetch in {}: {e}", path.display());
+    }
+    let local = format!("refs/heads/{branch}");
+    if git(path, &["rev-parse", "--verify", "--quiet", &local])
+        .await
+        .is_ok()
+    {
+        git(path, &["checkout", "-q", branch]).await?;
+        return Ok(());
+    }
+    let mut starts = vec![format!("refs/remotes/origin/{branch}")];
+    if let Some(d) = default_branch(Git(&[]), repo, path).await {
+        starts.extend([
+            format!("refs/remotes/origin/{d}"),
+            format!("refs/heads/{d}"),
+        ]);
+    }
+    let mut start = "HEAD".to_owned();
+    for s in starts {
+        if git(path, &["rev-parse", "--verify", "--quiet", &s])
+            .await
+            .is_ok()
+        {
+            start = s;
+            break;
+        }
+    }
+    git(path, &["checkout", "-q", "-B", branch, &start]).await?;
+    Ok(())
+}
+
+/// Frees a pool clone: back on the default branch when clean, else left as it is.
+async fn release_pool_clone(path: &Path, repo: &RepoConfig) {
+    let clean = git(path, &["status", "--porcelain"])
+        .await
+        .is_ok_and(|s| s.is_empty());
+    if !clean {
+        tracing::info!(
+            "pool clone {} left on its branch: not clean",
+            path.display()
+        );
+        return;
+    }
+    if let Some(d) = default_branch(Git(&[]), repo, path).await
+        && let Err(e) = git(path, &["checkout", "-q", &d]).await
+    {
+        tracing::warn!("pool clone {} left on its branch: {e}", path.display());
+    }
 }
 
 /// Env for git, a session or a shell in a folder: empty for my own code.
@@ -496,6 +686,9 @@ impl Workspaces for GitWorkspaces {
                 .clone()
                 .unwrap_or_else(|| format!("pabrica/{}", row_slug(row)))
         });
+        if !repo.pool.is_empty() {
+            return self.pooled(row, repo, branch).await;
+        }
         if repo.isolation == Isolation::InPlace {
             return check_out_in_place(row, repo, branch).await;
         }
@@ -630,6 +823,14 @@ impl Workspaces for GitWorkspaces {
         let untrusted = untrusted || row.kind == pabrica_core::RowKind::PrReview;
         let repo = sandboxed(repo, untrusted);
         let repo = repo.as_ref();
+        // A pool clone is my own folder: never deleted, only freed.
+        if let Some(r) = repo.filter(|r| !r.pool.is_empty()) {
+            if let Some(p) = self.held_clone(row) {
+                release_pool_clone(&p, r).await;
+            }
+            self.with_pool(|m| m.remove(&row.id));
+            return Ok(());
+        }
         let path = self.place(row, repo);
         let env = self.git_env(repo, untrusted).await?;
         let g = Git(&env);
@@ -678,6 +879,10 @@ impl Workspaces for GitWorkspaces {
             return skip("a PR review has no branch of its own");
         }
         let path = match repo.isolation {
+            _ if !repo.pool.is_empty() => match self.held_clone(row) {
+                Some(p) => p,
+                None => return skip("the row has no folder yet"),
+            },
             Isolation::InPlace => repo.path.clone(),
             _ => self.place(row, Some(repo)),
         };
@@ -720,6 +925,58 @@ impl Workspaces for GitWorkspaces {
             .await?;
         Ok(PushOutcome::Pushed { branch, commit })
     }
+
+    async fn pr_target(
+        &self,
+        row: &Row,
+        repo: Option<&RepoConfig>,
+        untrusted: bool,
+    ) -> Result<Option<PrTarget>, WorkspaceError> {
+        let Some(repo) = sandboxed(repo, untrusted) else {
+            return Ok(None);
+        };
+        let path = match repo.isolation {
+            _ if !repo.pool.is_empty() => match self.held_clone(row) {
+                Some(p) => p,
+                None => return Ok(None),
+            },
+            Isolation::InPlace => repo.path.clone(),
+            _ => self.place(row, Some(&repo)),
+        };
+        if !path.exists() {
+            return Ok(None);
+        }
+        let env = self.git_env(Some(&repo), untrusted).await?;
+        let g = Git(&env);
+        let Ok(origin) = g.run(&path, &["remote", "get-url", "origin"]).await else {
+            return Ok(None);
+        };
+        let Some(base) = default_branch(g, &repo, &path).await else {
+            return Ok(None);
+        };
+        Ok(Some(PrTarget { origin, base }))
+    }
+
+    fn pool(&self, repo: &RepoConfig, open: &HashSet<RowId>) -> Option<PoolSlots> {
+        if repo.pool.is_empty() {
+            return None;
+        }
+        Some(self.with_pool(|m| {
+            // A row closed by hand never asks for removal.
+            m.retain(|row, _| open.contains(row));
+            let held = m
+                .iter()
+                .filter(|(_, p)| repo.pool.contains(p))
+                .map(|(r, _)| r.clone())
+                .collect();
+            let free = repo
+                .pool
+                .iter()
+                .filter(|p| p.is_dir() && !m.values().any(|h| h == *p))
+                .count();
+            PoolSlots { free, held }
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -745,6 +1002,7 @@ mod tests {
             work_item: None,
             created_at: chrono::Utc::now(),
             closed_at: None,
+            seq: 0,
         }
     }
 
@@ -794,6 +1052,7 @@ mod tests {
             default_branch: Some("main".into()),
             isolation: Isolation::Worktree,
             allowed_tools: Vec::new(),
+            pool: Vec::new(),
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let (a, b) = (row("First"), row("Second"));
@@ -845,6 +1104,7 @@ mod tests {
             default_branch: Some("main".into()),
             isolation: Isolation::InPlace,
             allowed_tools: Vec::new(),
+            pool: Vec::new(),
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let (a, b) = (row("First"), row("Second"));
@@ -886,6 +1146,7 @@ mod tests {
             default_branch: Some("main".into()),
             isolation: Isolation::Worktree,
             allowed_tools: Vec::new(),
+            pool: Vec::new(),
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let a = row("Keep me");
@@ -929,6 +1190,7 @@ mod tests {
             default_branch: Some("main".into()),
             isolation: Isolation::Worktree,
             allowed_tools: Vec::new(),
+            pool: Vec::new(),
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let a = row("Push me");
@@ -1014,6 +1276,7 @@ mod tests {
             default_branch: Some("main".into()),
             isolation: Isolation::Worktree,
             allowed_tools: Vec::new(),
+            pool: Vec::new(),
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let mut r = row("My PR");
@@ -1056,6 +1319,7 @@ mod tests {
             default_branch: Some("main".into()),
             isolation: Isolation::Clone,
             allowed_tools: Vec::new(),
+            pool: Vec::new(),
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let lone = ws
@@ -1113,6 +1377,7 @@ mod tests {
             default_branch: Some("main".into()),
             isolation: Isolation::InPlace,
             allowed_tools: Vec::new(),
+            pool: Vec::new(),
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let mut r = row("Their PR");
@@ -1308,6 +1573,7 @@ mod tests {
             default_branch: Some("main".into()),
             isolation: Isolation::Worktree,
             allowed_tools: Vec::new(),
+            pool: Vec::new(),
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let mut r = row("Their PR");
@@ -1434,6 +1700,7 @@ mod tests {
             default_branch: Some("main".into()),
             isolation: Isolation::InPlace,
             allowed_tools: Vec::new(),
+            pool: Vec::new(),
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let mut r = row("Their PR");
@@ -1465,6 +1732,117 @@ mod tests {
                 .env
                 .is_empty()
         );
+    }
+
+    /// An origin with `main`, and clones of it: the repo folder and three pool clones.
+    async fn origin_and_clones(dir: &Path) -> (PathBuf, Vec<PathBuf>) {
+        let origin = dir.join("origin.git");
+        let o = origin.to_string_lossy().to_string();
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        git(dir, &["init", "-q", "--bare", "-b", "main", &o])
+            .await
+            .unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec![
+                "-c",
+                "user.email=a@b",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+            vec!["push", "-q", &o, "main"],
+        ] {
+            git(&src, &args).await.unwrap();
+        }
+        let mut clones = Vec::new();
+        for name in ["main", "1", "2", "3"] {
+            let p = dir.join("clones").join(name);
+            let s = p.to_string_lossy().to_string();
+            git(dir, &["clone", "-q", &o, &s]).await.unwrap();
+            clones.push(p);
+        }
+        (clones.remove(0), clones)
+    }
+
+    async fn head(path: &Path) -> String {
+        git(path, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn pool_rows_take_free_clean_clones_and_keep_them_across_a_restart() {
+        if !have_git() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (main, clones) = origin_and_clones(dir.path()).await;
+        let mut pool = clones.clone();
+        pool.push(dir.path().join("clones").join("9"));
+        let repo = RepoConfig {
+            id: "app".into(),
+            path: main.clone(),
+            default_branch: Some("main".into()),
+            isolation: Isolation::Worktree,
+            allowed_tools: Vec::new(),
+            pool,
+        };
+        // Clone 1 holds my own half-done work: it is never switched away.
+        std::fs::write(clones[0].join("wip.txt"), "half done").unwrap();
+        let data = dir.path().join("data");
+        let ws = GitWorkspaces::new(&data);
+        let (a, b, c) = (row("First"), row("Second"), row("Third"));
+        let open: HashSet<RowId> = [&a, &b, &c].iter().map(|r| r.id.clone()).collect();
+        let slots = ws.pool(&repo, &open).unwrap();
+        assert_eq!(
+            (slots.free, slots.held.len()),
+            (3, 0),
+            "the missing 9 is skipped"
+        );
+
+        let wa = ws.ensure(&a, Some(&repo), false).await.unwrap();
+        assert_eq!(wa.path, clones[1]);
+        assert_eq!(Some(head(&wa.path).await), wa.branch);
+        assert!(wa.env.is_empty(), "my own clone keeps its hooks");
+        let wb = ws.ensure(&b, Some(&repo), false).await.unwrap();
+        assert_eq!(wb.path, clones[2]);
+        let err = ws.ensure(&c, Some(&repo), false).await.unwrap_err();
+        assert!(err.to_string().contains("uncommitted"), "{err}");
+        assert_eq!(head(&clones[0]).await, "main");
+
+        // After a restart each row finds its own clone again.
+        let ws = GitWorkspaces::new(&data);
+        assert_eq!(ws.ensure(&a, Some(&repo), false).await.unwrap(), wa);
+        let slots = ws.pool(&repo, &open).unwrap();
+        assert_eq!(slots.free, 1);
+        assert_eq!(slots.held.len(), 2);
+
+        // Someone else's code never runs in my clones.
+        let mut theirs = row("Their PR");
+        theirs.branch = Some("their-fix".into());
+        let wt = ws.ensure(&theirs, Some(&repo), true).await.unwrap();
+        assert!(!repo.pool.contains(&wt.path), "{}", wt.path.display());
+        assert!(!wt.env.is_empty());
+
+        // Removing frees the clone without deleting it, back on main when clean.
+        ws.remove(&a, Some(&repo), false, false).await.unwrap();
+        assert!(clones[1].join(".git").exists());
+        assert_eq!(head(&clones[1]).await, "main");
+        std::fs::write(clones[2].join("wip.txt"), "half done").unwrap();
+        ws.remove(&b, Some(&repo), false, false).await.unwrap();
+        assert_eq!(Some(head(&clones[2]).await), wb.branch);
+        assert!(ws.pool(&repo, &open).unwrap().held.is_empty());
+        let wc = ws.ensure(&c, Some(&repo), false).await.unwrap();
+        assert_eq!(wc.path, clones[1]);
+
+        // A row closed by hand frees its clone at the next look.
+        assert_eq!(ws.pool(&repo, &HashSet::new()).unwrap().free, 3);
     }
 
     #[tokio::test]
@@ -1503,6 +1881,7 @@ mod tests {
             default_branch: None,
             isolation: Isolation::InPlace,
             allowed_tools: Vec::new(),
+            pool: Vec::new(),
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let mut r = row("On master");
@@ -1541,6 +1920,7 @@ mod tests {
             default_branch: Some("main".into()),
             isolation: Isolation::Worktree,
             allowed_tools: Vec::new(),
+            pool: Vec::new(),
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let a = row("Diverge");

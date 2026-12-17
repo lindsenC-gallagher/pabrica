@@ -16,7 +16,7 @@ use gpui_component::{
 };
 use pabrica_core::{
     Agent, Command, EngineHandle, EntityRef, RecentItem, Reply, Route, SearchHit, SearchKind,
-    SearchQuery,
+    SearchQuery, Skill,
 };
 
 use crate::keymap::{ActiveKeys, SHORTCUTS, display_keys};
@@ -263,7 +263,7 @@ pub fn rank(
             Some(Entry {
                 group: Group::Agents,
                 title: a.name.clone(),
-                subtitle: format!("{:?}", a.role).to_lowercase(),
+                subtitle: Skill::list_text(&a.skill_set()),
                 target: Target::Go(Route::Settings(Some("agents".into()))),
                 score: fuzzy(&a.name, &q.text)?,
             })
@@ -633,6 +633,7 @@ mod tests {
             role: AgentRole::Developer,
             model: ModelPolicy::Dynamic,
             enabled: true,
+            skills: Default::default(),
         }];
         let out = rank(
             &parse_query("@dev"),
@@ -695,5 +696,20 @@ mod tests {
             .collect();
         let out = rank(&parse_query("x"), &hits, &[], &[], &[]);
         assert_eq!(out.len(), PER_GROUP);
+    }
+
+    #[test]
+    fn a_short_ref_hit_comes_first() {
+        use pabrica_core::{ShortRef, TaskId};
+        let task = EntityRef::Task(TaskId::from("task_42"));
+        let hits = vec![
+            hit(SearchKind::Row, row("r1"), "T42 notes", 1.0),
+            hit(SearchKind::Task, task.clone(), "T42 Fix login", 1000.0),
+        ];
+        let q = parse_query("t42");
+        assert_eq!(q.scope, Scope::All);
+        assert_eq!(ShortRef::parse(&q.text), Some(ShortRef::Task(42)));
+        let out = rank(&q, &hits, &[], &[], &[]);
+        assert_eq!(out[0].title, "T42 Fix login");
     }
 }

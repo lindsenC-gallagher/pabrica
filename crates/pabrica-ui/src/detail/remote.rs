@@ -16,8 +16,8 @@ use crate::markdown::RemoteImages;
 
 /// A browser URL for a PR when no snapshot carries one. Only github.com has a fixed shape.
 pub fn pr_web_url(pr: &PrRef) -> Option<String> {
-    (pr.provider.0 == "github:github.com")
-        .then(|| format!("https://github.com/{}/pull/{}", pr.repo, pr.number))
+    let host = pr.provider.0.strip_prefix("github:")?;
+    Some(format!("https://{host}/{}/pull/{}", pr.repo, pr.number))
 }
 
 pub fn state_label(s: RemoteState) -> &'static str {
@@ -92,7 +92,7 @@ fn refresh_bar(
             .label("Refresh")
             .small()
             .ghost()
-            .tooltip("r")
+            .child(crate::keymap::key_hint("R"))
             .on_click(cx.listener(|this, _, _, cx| this.refresh_remote(cx))),
     );
     if let Some(at) = cached {

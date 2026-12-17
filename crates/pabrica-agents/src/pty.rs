@@ -51,9 +51,18 @@ impl PtySpec {
     }
 }
 
+/// PowerShell 7 (`pwsh.exe` on PATH) on Windows, else `COMSPEC`; `SHELL` elsewhere.
 pub fn default_shell() -> String {
     #[cfg(windows)]
-    let shell = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
+    let shell = std::env::var_os("PATH")
+        .and_then(|p| {
+            std::env::split_paths(&p)
+                .map(|d| d.join("pwsh.exe"))
+                .find(|f| f.is_file())
+        })
+        .map(|f| f.to_string_lossy().into_owned())
+        .or_else(|| std::env::var("COMSPEC").ok())
+        .unwrap_or_else(|| "cmd.exe".into());
     #[cfg(not(windows))]
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     shell

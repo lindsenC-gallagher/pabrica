@@ -1,7 +1,9 @@
 //! Pure settings logic: sections, field parsing and the patches a form edit sends.
 
-use pabrica_config::{Config, patch_for_path};
-use pabrica_core::{ConfigProblem, IntegrationDraft, TaskKind};
+use std::collections::BTreeSet;
+
+use pabrica_config::{Config, RosterEntry, patch_for_path};
+use pabrica_core::{ConfigProblem, IntegrationDraft, Skill, TaskKind, effective_skills};
 use serde_json::{Value, json};
 
 /// The sections in the page's left list, in order.
@@ -279,30 +281,20 @@ pub fn default_pipeline_text(kind: pabrica_core::RowKind) -> String {
     list_text(&serde_json::to_value(steps).unwrap_or_default()).unwrap_or_default()
 }
 
-/// Notification kinds in the order the Notifications section lists them.
-pub const NOTIFY_KINDS: [&str; 12] = [
-    "agent_question",
-    "agent_permission",
-    "human_review_ready",
-    "merge_ready",
-    "claude_answered",
-    "mention",
-    "reminder",
-    "agent_failed",
-    "integration_problem",
-    "work_item_changed",
-    "row_closed",
-    "custom",
-];
+/// `notifications.per_kind.<kind>`, e.g. `notifications.per_kind.merge_ready`.
+pub fn channel_path(kind: pabrica_core::NotificationKind) -> String {
+    let slug = serde_json::to_value(kind).unwrap_or_default();
+    format!(
+        "notifications.per_kind.{}",
+        slug.as_str().unwrap_or_default()
+    )
+}
 
-/// Channel choices; `default` removes the override.
-pub const CHANNEL_CHOICES: [&str; 4] = ["default", "in_app", "os_toast", "off"];
-
-/// What a kind gets with no override, e.g. `os_toast` for questions.
-pub fn default_channel_for(kind: &str) -> Option<String> {
-    let k: pabrica_core::NotificationKind = serde_json::from_value(json!(kind)).ok()?;
-    let ch = pabrica_core::default_channel(k.default_level());
-    serde_json::to_value(ch).ok()?.as_str().map(str::to_owned)
+/// A kind's delivery: the saved choice, else its default.
+pub fn channel_for(current: &Value, kind: pabrica_core::NotificationKind) -> pabrica_core::Channel {
+    pabrica_config::lookup(current, &channel_path(kind))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_else(|| pabrica_core::default_channel(kind.default_level()))
 }
 
 fn non_blank(s: &str) -> Result<Value, String> {
@@ -374,25 +366,33 @@ fn list(current: &Value, path: &str) -> Vec<Value> {
 /// Model aliases offered in the roster's picker. Any other alias can be typed.
 pub const MODEL_CHOICES: [&str; 3] = ["fable", "opus", "dynamic"];
 
-/// Roles a roster agent can have; `human` is reserved for "me".
-pub const ROLE_CHOICES: [&str; 5] = ["architect", "developer", "reviewer", "tester", "dynamic"];
-
-/// The model a new agent of `role` starts with: planning work on fable, building on opus.
-pub fn default_model(role: &str) -> &'static str {
-    match role {
-        "architect" | "reviewer" => "fable",
-        "dynamic" => "dynamic",
-        _ => "opus",
-    }
-}
-
 /// A roster entry for "Add agent", named so it does not clash with `taken`.
 pub fn new_agent(taken: &[String]) -> Value {
     let name = (1..)
         .map(|n| format!("Agent {n}"))
         .find(|n| !taken.iter().any(|t| t.eq_ignore_ascii_case(n)))
         .unwrap_or_default();
-    json!({ "name": name, "role": "developer", "model": default_model("developer"), "enabled": true })
+    json!({ "name": name, "skills": ["develop"], "model": "opus", "enabled": true })
+}
+
+/// The skills roster entry `index` works with: its list, or what its legacy role implies.
+pub fn skills_of(current: &Value, index: usize) -> BTreeSet<Skill> {
+    pabrica_config::lookup(current, &format!("agents.roster.{index}"))
+        .and_then(|v| serde_json::from_value::<RosterEntry>(v.clone()).ok())
+        .map(|e| effective_skills(e.role, &e.skills))
+        .unwrap_or_default()
+}
+
+/// The `skills` list for entry `index` with `skill` ticked or not. The last skill stays,
+/// since an empty list would mean "what the role implies".
+pub fn toggled_skills(current: &Value, index: usize, skill: Skill, on: bool) -> Value {
+    let mut skills = skills_of(current, index);
+    if on {
+        skills.insert(skill);
+    } else if skills.len() > 1 {
+        skills.remove(&skill);
+    }
+    json!(skills)
 }
 
 /// Models the Models section offers per operation. Any other alias can be typed.
@@ -540,11 +540,13 @@ pub const CONTROLLED: &[&str] = &[
     "app.theme.light",
     "app.theme.dark",
     "app.default_page",
+    "app.keymap_style",
     "orchestrator.auto_start",
     "orchestrator.max_parallel_agents",
     "orchestrator.max_active_rows",
     "agents.roster.*.name",
-    "agents.roster.*.role",
+    "agents.roster.*.skills",
+    "agents.roster.*.skills.*",
     "agents.roster.*.model",
     "agents.roster.*.enabled",
     "agents.context.compact_at",
@@ -560,6 +562,7 @@ pub const CONTROLLED: &[&str] = &[
     "repos.*.path",
     "repos.*.default_branch",
     "repos.*.isolation",
+    "repos.*.pool.**",
     "integrations.github.*.id",
     "integrations.github.*.host",
     "integrations.github.*.user",
@@ -583,12 +586,14 @@ pub const CONTROLLED: &[&str] = &[
     "data.http_cache_days",
     "data.session_events_days",
     "appearance.font_size",
+    "appearance.font_family",
     "ui.webview",
 ];
 
 /// Keys deliberately left to the file and the API for now.
 #[cfg(test)]
-pub const NOT_ON_PAGE: &[&str] = &["ui.**"];
+// `agents.roster.*.role` is legacy: the skills checklist replaced it.
+pub const NOT_ON_PAGE: &[&str] = &["ui.**", "agents.roster.*.role"];
 
 /// Whether `path` (with `*` indexes) matches a pattern from [`CONTROLLED`] or [`NOT_ON_PAGE`].
 #[cfg(test)]
@@ -650,12 +655,6 @@ mod tests {
                 .iter()
                 .all(|m| !m.contains("sonnet") && !m.contains("haiku"))
         );
-        for role in ROLE_CHOICES {
-            assert!(!default_model(role).contains("sonnet"));
-            assert!(!default_model(role).contains("haiku"));
-        }
-        assert_eq!(default_model("architect"), "fable");
-        assert_eq!(default_model("developer"), "opus");
     }
 
     #[test]
@@ -761,6 +760,28 @@ mod tests {
         assert_eq!(removed[0]["name"], "Developer");
         let patch = list_patch(&cur, "agents.roster", removed).unwrap();
         assert_eq!(patch["agents"]["roster"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn ticking_a_skill_writes_the_whole_list_and_the_last_one_stays() {
+        let mut cur = current();
+        // Developer has `skills: [develop]`.
+        let skills = toggled_skills(&cur, 1, Skill::Review, true);
+        assert_eq!(skills, json!(["develop", "review"]));
+        let patch = edit(&cur, "agents.roster.1.skills", skills).unwrap();
+        pabrica_config::merge_patch(&mut cur, &patch);
+        assert_eq!(skills_of(&cur, 1), [Skill::Develop, Skill::Review].into());
+        let config: Config = serde_json::from_value(cur.clone()).unwrap();
+        assert_eq!(config.agents.roster[1].skills, [Skill::Develop, Skill::Review].into());
+        assert_eq!(toggled_skills(&cur, 1, Skill::Review, false), json!(["develop"]));
+        assert_eq!(toggled_skills(&cur, 0, Skill::Plan, false), json!(["plan"]));
+        // An entry with only a legacy role starts from that role's skills.
+        cur["agents"]["roster"][0] = json!({ "name": "Old", "role": "tester", "model": "opus" });
+        assert_eq!(skills_of(&cur, 0), [Skill::Test, Skill::Validate].into());
+        assert_eq!(
+            toggled_skills(&cur, 0, Skill::Chore, true),
+            json!(["test", "validate", "chore"])
+        );
     }
 
     #[test]
@@ -887,21 +908,24 @@ mod tests {
         assert_eq!(list_text(&q).unwrap(), "22:00-07:30");
         assert!(parse_field(FieldKind::QuietHours, "late").is_err());
         assert!(edit(&current(), "notifications.quiet_hours", q).is_ok());
-        for k in NOTIFY_KINDS {
-            assert!(default_channel_for(k).is_some(), "{k}");
+        use pabrica_core::{Channel, NotificationKind};
+        for k in NotificationKind::ALL {
+            let both_off = json!({ "in_app": false, "os": false });
             assert!(
-                edit(
-                    &current(),
-                    &format!("notifications.per_kind.{k}"),
-                    json!("off")
-                )
-                .is_ok()
+                edit(&current(), &channel_path(k), both_off).is_ok(),
+                "{k:?}"
             );
         }
-        assert_eq!(
-            default_channel_for("agent_question").as_deref(),
-            Some("os_toast")
-        );
+        let kind = NotificationKind::AgentQuestion;
+        assert_eq!(channel_path(kind), "notifications.per_kind.agent_question");
+        assert_eq!(channel_for(&current(), kind), Channel::BOTH);
+        let saved =
+            json!({ "notifications": { "per_kind": { "agent_question": { "os": true } } } });
+        let os_only = Channel {
+            in_app: false,
+            os: true,
+        };
+        assert_eq!(channel_for(&saved, kind), os_only);
     }
 
     /// Acceptance criterion 1: every config key has a control, or is listed as not on the page.
@@ -919,6 +943,7 @@ mod tests {
             default_branch: Some("main".into()),
             isolation: Default::default(),
             allowed_tools: Vec::new(),
+            pool: vec!["C:/clones/1".into()],
         });
         c.integrations.github.push(GithubAccount {
             id: "github:github.com".into(),

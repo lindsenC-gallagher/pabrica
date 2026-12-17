@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use pabrica_core::{
     Comment, EntityRef, EventKind, Identity, IntegrationEvent, PrDetail, PrRef, ProviderId,
-    RateState, RemoteHit, RemoteState, WorkItemDetail, WorkItemRef, WorkItemSnapshot,
+    RateState, RemoteHit, RemoteState, WorkItemDetail, WorkItemDraft, WorkItemRef, WorkItemSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -756,9 +756,35 @@ impl Provider for AdoProvider {
         Ok(hits)
     }
 
-    /// Read-only in v1: nothing is written to ADO.
+    /// No PR actions: ADO pull requests are out of scope (D21).
     async fn act(&self, _action: ProviderAction) -> Result<(), ProviderError> {
         Err(ProviderError::Unsupported)
+    }
+
+    /// The one write: a Fill in TFS draft I approved. The comment goes in as `System.History`,
+    /// which every server version takes in the same PATCH.
+    async fn update_work_item(
+        &self,
+        wi: &WorkItemRef,
+        draft: &WorkItemDraft,
+    ) -> Result<(), ProviderError> {
+        let mut ops: Vec<serde_json::Value> = draft
+            .fields
+            .iter()
+            .map(|(f, v)| serde_json::json!({ "op": "add", "path": format!("/fields/{f}"), "value": v }))
+            .collect();
+        if let Some(c) = draft.comment.as_ref().filter(|c| !c.trim().is_empty()) {
+            ops.push(serde_json::json!({ "op": "add", "path": "/fields/System.History", "value": c }));
+        }
+        let url = format!(
+            "{}/_apis/wit/workitems/{}?api-version={}",
+            self.cfg.base_url, wi.id, self.cfg.api_version
+        );
+        let body = serde_json::Value::Array(ops);
+        self.client
+            .send_as(Method::Patch, &url, Some(&body), "application/json-patch+json")
+            .await?;
+        Ok(())
     }
 
     fn rate(&self) -> RateState {

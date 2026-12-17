@@ -90,6 +90,12 @@ pub struct Pull {
     pub draft: bool,
 }
 
+/// Just the number of a PR, from `POST /pulls` or a `?head=` list.
+#[derive(Debug, Deserialize)]
+pub struct PullNumber {
+    pub number: u64,
+}
+
 /// `.../repos/owner/repo` and the rest of the path after it.
 fn after_repos(url: &str) -> Option<(String, Vec<&str>)> {
     let (_, tail) = url.split_once("/repos/")?;

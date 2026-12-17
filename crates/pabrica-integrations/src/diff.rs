@@ -1,8 +1,8 @@
 //! Snapshot diffing shared by the GitHub and GitLab providers. Owned by stream S3.
 
 use pabrica_core::{
-    CheckRollup, EntityRef, EventKind, Identity, IntegrationEvent, Mergeable, PrSnapshot, PrState,
-    ReviewDecision, Timestamp,
+    CheckRollup, EntityRef, EventKind, Identity, IntegrationEvent, Mergeable, MyReviewState,
+    PrSnapshot, PrState, ReviewDecision, Timestamp, comment_wants_change,
 };
 use regex::Regex;
 
@@ -65,6 +65,12 @@ pub fn diff_pr(
                 ReviewDecision::None | ReviewDecision::ReviewRequired => {}
             }
         }
+        // Providers fill `my_review` only on others' PRs, so this never fires on mine.
+        match (approved_by_me(p), approved_by_me(next)) {
+            (true, false) => push(EventKind::MyApprovalReset { head_sha: next.head_sha.clone() }),
+            (false, true) => push(EventKind::MyApproved { head_sha: next.head_sha.clone() }),
+            _ => {}
+        }
     }
 
     let sha = || next.head_sha.clone();
@@ -112,6 +118,76 @@ pub fn diff_pr(
 
 fn ev(target: &EntityRef, kind: EventKind, at: pabrica_core::Timestamp) -> IntegrationEvent {
     IntegrationEvent::new(target.clone(), kind, at)
+}
+
+fn approved_by_me(s: &PrSnapshot) -> bool {
+    s.my_review
+        .as_ref()
+        .is_some_and(|r| r.state == MyReviewState::Approved)
+}
+
+
+/// A review thread as the my-comment scan needs it. Providers leave out bots' replies.
+#[derive(Clone, Debug)]
+pub struct SeenThread {
+    pub id: String,
+    pub resolved: bool,
+    /// The code under the thread changed since it was written.
+    pub outdated: bool,
+    pub notes: Vec<Remark>,
+}
+
+/// Events for threads I started on someone else's PR: `MyReviewComment` while open, with
+/// `MyCommentAnswered` once a reply follows my last note or the code under it changed, and
+/// `MyCommentResolved` once resolved. Keys follow the thread and reply, so repeats dedupe.
+pub fn my_thread_events(
+    target: &EntityRef,
+    threads: &[SeenThread],
+    me: &Identity,
+) -> Vec<IntegrationEvent> {
+    let mut out = Vec::new();
+    for t in threads {
+        let mut notes: Vec<&Remark> = t.notes.iter().collect();
+        notes.sort_by_key(|n| n.at);
+        let Some(first) = notes.first().filter(|n| me.is(&n.author)) else {
+            continue;
+        };
+        if t.resolved {
+            let kind = EventKind::MyCommentResolved {
+                thread_id: t.id.clone(),
+            };
+            out.push(ev(target, kind, first.at));
+            continue;
+        }
+        let kind = EventKind::MyReviewComment {
+            thread_id: t.id.clone(),
+            excerpt: excerpt(&first.body),
+            url: first.url.clone(),
+            wants_change: comment_wants_change(&first.body),
+        };
+        out.push(ev(target, kind, first.at));
+        let last_mine = notes.iter().rposition(|n| me.is(&n.author)).unwrap_or(0);
+        let kind = match notes[last_mine + 1..].last() {
+            Some(r) => EventKind::MyCommentAnswered {
+                thread_id: t.id.clone(),
+                reply_id: r.id.clone(),
+                author: r.author.clone(),
+                excerpt: excerpt(&r.body),
+                url: r.url.clone(),
+            },
+            None if t.outdated => EventKind::MyCommentAnswered {
+                thread_id: t.id.clone(),
+                reply_id: "outdated".into(),
+                author: String::new(),
+                excerpt: String::new(),
+                url: first.url.clone(),
+            },
+            None => continue,
+        };
+        let at = notes.last().map_or(first.at, |n| n.at);
+        out.push(ev(target, kind, at));
+    }
+    out
 }
 
 /// The first 200 characters of a comment, on one line.
@@ -257,6 +333,7 @@ mod tests {
             open_threads: 0,
             updated_at: chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
             url: "https://github.com/o/r/pull/7".into(),
+            my_review: None,
         }
     }
 
@@ -414,6 +491,154 @@ mod tests {
         );
         assert_eq!(evs[0].key, "github:github.com/o/r#7:ci_failed@aaa");
         assert!(diff_pr(None, &base(), &[], &default_test_pattern()).is_empty());
+    }
+
+    fn mine(state: pabrica_core::MyReviewState) -> PrSnapshot {
+        let mut s = base();
+        s.my_review = Some(pabrica_core::MyReview {
+            state,
+            commit: Some("aaa".into()),
+        });
+        s
+    }
+
+    #[test]
+    fn my_approval_reset_and_reapproval() {
+        use pabrica_core::MyReviewState::*;
+        let approved = mine(Approved);
+        let mut pushed = mine(Dismissed);
+        pushed.head_sha = "bbb".into();
+        assert_eq!(
+            kinds(&approved, &pushed, &[]),
+            vec![EventKind::MyApprovalReset {
+                head_sha: "bbb".into()
+            }]
+        );
+        // ADO and GitLab drop the vote or the approval instead of dismissing it.
+        assert_eq!(
+            kinds(&approved, &base(), &[]),
+            vec![EventKind::MyApprovalReset {
+                head_sha: "aaa".into()
+            }]
+        );
+        assert_eq!(
+            kinds(&pushed, &approved, &[]),
+            vec![EventKind::MyApproved {
+                head_sha: "aaa".into()
+            }]
+        );
+        assert!(kinds(&approved, &approved, &[]).is_empty());
+        assert!(kinds(&mine(Commented), &mine(ChangesRequested), &[]).is_empty());
+        assert!(
+            diff_pr(None, &approved, &[], &default_test_pattern()).is_empty(),
+            "first sight is not a change"
+        );
+        let mut merged = pushed.clone();
+        merged.state = PrState::Merged;
+        assert_eq!(kinds(&approved, &merged, &[]), vec![EventKind::PrMerged]);
+    }
+}
+
+#[cfg(test)]
+mod my_thread_tests {
+    use super::*;
+    use pabrica_core::PrRef;
+
+    fn target() -> EntityRef {
+        EntityRef::Pr(PrRef {
+            provider: "github:github.com".into(),
+            repo: "o/r".into(),
+            number: 7,
+        })
+    }
+
+    fn me() -> Identity {
+        Identity {
+            provider: "github:github.com".into(),
+            login: "octo-me".into(),
+            display_name: None,
+        }
+    }
+
+    fn note(id: &str, author: &str, body: &str, minute: i64) -> Remark {
+        Remark {
+            id: id.into(),
+            author: author.into(),
+            body: body.into(),
+            url: format!("https://example.test/c/{id}"),
+            at: chrono::DateTime::from_timestamp(1_800_000_000 + minute * 60, 0).unwrap(),
+        }
+    }
+
+    fn thread(id: &str, notes: Vec<Remark>) -> SeenThread {
+        SeenThread {
+            id: id.into(),
+            resolved: false,
+            outdated: false,
+            notes,
+        }
+    }
+
+    fn kinds(threads: &[SeenThread]) -> Vec<EventKind> {
+        my_thread_events(&target(), threads, &me())
+            .into_iter()
+            .map(|e| e.kind)
+            .collect()
+    }
+
+    #[test]
+    fn only_threads_i_started_count() {
+        let t = thread("T1", vec![note("1", "sam", "Why?", 0)]);
+        assert!(kinds(&[t]).is_empty());
+    }
+
+    #[test]
+    fn my_open_comment_then_the_authors_reply() {
+        let waiting = thread("T1", vec![note("1", "octo-me", "Cap the backoff at 30s", 0)]);
+        let got = kinds(std::slice::from_ref(&waiting));
+        assert_eq!(got.len(), 1);
+        assert!(matches!(
+            &got[0],
+            EventKind::MyReviewComment { thread_id, wants_change: true, .. } if thread_id == "T1"
+        ));
+        let mut answered = waiting.clone();
+        answered.notes.push(note("2", "sam", "Done", 5));
+        let got = kinds(&[answered.clone()]);
+        assert!(matches!(
+            &got[1],
+            EventKind::MyCommentAnswered { reply_id, author, excerpt, .. }
+                if reply_id == "2" && author == "sam" && excerpt == "Done"
+        ));
+        let evs = my_thread_events(&target(), &[answered.clone()], &me());
+        assert_eq!(evs[0].key, pabrica_core::my_comment_key(&target(), "T1"));
+        // My follow-up puts the ball back with the author.
+        answered.notes.push(note("3", "octo-me", "Not quite", 6));
+        assert_eq!(kinds(&[answered]).len(), 1);
+    }
+
+    #[test]
+    fn outdated_counts_as_an_answer_and_resolved_closes() {
+        let mut t = thread("T1", vec![note("1", "octo-me", "nit: spacing", 0)]);
+        t.outdated = true;
+        let got = kinds(std::slice::from_ref(&t));
+        assert!(matches!(
+            &got[0],
+            EventKind::MyReviewComment {
+                wants_change: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &got[1],
+            EventKind::MyCommentAnswered { reply_id, .. } if reply_id == "outdated"
+        ));
+        t.resolved = true;
+        assert_eq!(
+            kinds(&[t]),
+            vec![EventKind::MyCommentResolved {
+                thread_id: "T1".into()
+            }]
+        );
     }
 }
 

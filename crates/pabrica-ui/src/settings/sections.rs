@@ -4,12 +4,15 @@ use gpui::{
     AnyElement, Context, Hsla, IntoElement, ParentElement, SharedString, Styled, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::Input;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use pabrica_config::{Isolation, ThemeChoice};
-use pabrica_core::{AgentRole, Appearance, HealthState, ModelPolicy, Page};
+use pabrica_core::{
+    Appearance, HealthState, ModelPolicy, NotificationKind, NotifyGroup, Page, Skill,
+};
 use serde_json::{Value, json};
 
 use super::form::{self, FieldKind, Provider, Section};
@@ -61,7 +64,7 @@ impl SettingsPage {
                 .accounts(Provider::Gitlab, window, cx)
                 .into_any_element(),
             Section::Network => self.network(window, cx).into_any_element(),
-            Section::Appearance => self.appearance(cx).into_any_element(),
+            Section::Appearance => self.appearance(window, cx).into_any_element(),
             Section::Keyboard => self.keyboard(window, cx).into_any_element(),
             Section::Data => self.data(window, cx).into_any_element(),
         }
@@ -318,7 +321,6 @@ impl SettingsPage {
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(div().w(px(180.0)).child("Name"))
-            .child(div().w(px(120.0)).child("Role"))
             .child(div().w(px(200.0)).child("Model"))
             .child(div().w(px(60.0)).child("On"));
         let me = h_flex()
@@ -326,24 +328,33 @@ impl SettingsPage {
             .py_1()
             .text_sm()
             .child(div().w(px(180.0)).child("Me"))
-            .child(div().w(px(120.0)).child("human"))
             .child(
                 div()
-                    .w(px(200.0))
                     .text_color(theme.muted_foreground)
-                    .child("You. Always present."),
+                    .child("Human. You are always present and take approvals and merges."),
             );
         let mut table = v_flex().gap_1().child(header).child(me);
         let roster = self.config.agents.roster.clone();
         for (i, a) in roster.iter().enumerate() {
             let base = format!("agents.roster.{i}");
             let name = self.text(&format!("{base}.name"), FieldKind::Text, 180.0, window, cx);
-            let role = self.choice(
-                &format!("{base}.role"),
-                role_text(a.role),
-                &form::ROLE_CHOICES,
-                cx,
-            );
+            // What this agent takes; give the costly model only the skills that need it.
+            let ticked = form::skills_of(&self.value, i);
+            let mut skills = h_flex().gap_3().pl_1().text_xs();
+            for skill in Skill::ALL {
+                let on = ticked.contains(&skill);
+                let key = format!("{base}.skills");
+                skills = skills.child(
+                    Checkbox::new(SharedString::from(format!("skill-{i}-{skill:?}")))
+                        .label(skill.label())
+                        .checked(on)
+                        .disabled(on && ticked.len() == 1)
+                        .on_click(cx.listener(move |p, on: &bool, _, cx| {
+                            let list = form::toggled_skills(&p.value, i, skill, *on);
+                            p.set(&key, list, cx);
+                        })),
+                );
+            }
             let model_path = format!("{base}.model");
             let model = self.text(&model_path, FieldKind::Model, 150.0, window, cx);
             let picker = self.model_picker(&model_path, &a.model, cx);
@@ -361,12 +372,12 @@ impl SettingsPage {
                     .gap_2()
                     .items_center()
                     .child(name)
-                    .child(div().w(px(120.0)).child(role))
                     .child(h_flex().w(px(200.0)).gap_1().child(model).child(picker))
                     .child(div().w(px(60.0)).child(enabled))
                     .child(remove),
             );
-            for p in ["name", "role", "model", "enabled"].map(|f| format!("{base}.{f}")) {
+            row = row.child(skills);
+            for p in ["name", "skills", "model", "enabled"].map(|f| format!("{base}.{f}")) {
                 if let Some(e) = self.errors.get(&p) {
                     row = row.child(div().text_xs().text_color(theme.danger).child(e.clone()));
                 }
@@ -471,6 +482,14 @@ impl SettingsPage {
                         "Isolation",
                         "worktree, clone or in_place.",
                         isolation,
+                        cx,
+                    ))
+                    .child(self.text_row(
+                        &format!("{base}.pool"),
+                        "Clone pool",
+                        "Full paths of existing clones rows take turns in, comma separated. Overrides isolation.",
+                        FieldKind::List,
+                        window,
                         cx,
                     ))
                     .child(
@@ -849,26 +868,57 @@ impl SettingsPage {
             window,
             cx,
         ));
-        col = col.child(self.section_title("Where each kind shows", cx));
-        for kind in form::NOTIFY_KINDS {
-            let path = format!("notifications.per_kind.{kind}");
-            let current = match pabrica_config::lookup(&self.value, &path) {
-                Some(Value::String(s)) => s.clone(),
-                _ => "default".to_owned(),
-            };
-            let picker = self.choice(&path, current, &form::CHANNEL_CHOICES, cx);
-            let help = format!(
-                "Default: {}",
-                form::default_channel_for(kind).unwrap_or_default()
-            );
-            let title = kind.replace('_', " ");
-            let title = format!("{}{}", title[..1].to_uppercase(), &title[1..]);
-            col = col.child(self.row(&path, &title, &help, picker, cx));
+        // Each event: in the app, an OS notification (when pabrica is not in front), both or neither.
+        for group in NotifyGroup::ALL {
+            let head = h_flex()
+                .child(div().flex_1().child(self.section_title(group.label(), cx)))
+                .child(
+                    h_flex()
+                        .gap_4()
+                        .pt_4()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(div().w(px(56.0)).child("In-app"))
+                        .child(div().w(px(56.0)).child("OS")),
+                );
+            col = col.child(head);
+            for kind in NotificationKind::ALL
+                .into_iter()
+                .filter(|k| k.group() == group)
+            {
+                let path = form::channel_path(kind);
+                let ch = form::channel_for(&self.value, kind);
+                let tick = |id: &str, on: bool, os: bool, cx: &mut Context<Self>| {
+                    let key = path.clone();
+                    div().w(px(56.0)).child(
+                        Checkbox::new(SharedString::from(format!("{id}-{path}")))
+                            .checked(on)
+                            .on_click(cx.listener(move |p, on: &bool, _, cx| {
+                                let mut ch = form::channel_for(&p.value, kind);
+                                if os {
+                                    ch.os = *on;
+                                } else {
+                                    ch.in_app = *on;
+                                }
+                                p.set(&key, json!({ "in_app": ch.in_app, "os": ch.os }), cx);
+                            })),
+                    )
+                };
+                let control = h_flex()
+                    .gap_4()
+                    .child(tick("in-app", ch.in_app, false, cx))
+                    .child(tick("os", ch.os, true, cx));
+                col = col.child(self.row(&path, kind.label(), "", control, cx));
+            }
         }
         col
     }
 
-    fn appearance(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn appearance(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let choice = self.config.app.theme.clone();
         let follow = matches!(choice, ThemeChoice::System { .. });
@@ -976,6 +1026,14 @@ impl SettingsPage {
                 font_size,
                 cx,
             ))
+            .child(self.text_row(
+                "appearance.font_family",
+                "Font",
+                "An installed font, e.g. JetBrains Mono or Segoe UI. The theme's font is used if it is not installed.",
+                FieldKind::Text,
+                window,
+                cx,
+            ))
             .child(self.switch_row(
                 "ui.webview",
                 "Open code links in pabrica",
@@ -1017,13 +1075,31 @@ impl SettingsPage {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let mut col = v_flex().gap_1().child(
-            div()
-                .pb_2()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child("Type a shortcut such as ctrl-shift-k to override the default. Clear it to reset."),
+        let style = self.choice(
+            "app.keymap_style",
+            enum_text(serde_json::to_value(self.config.app.keymap_style)),
+            &["default", "vim"],
+            cx,
         );
+        let mut col = v_flex()
+            .gap_1()
+            .child(self.row(
+                "app.keymap_style",
+                "Keyboard style",
+                "Vim adds Shift+H/J/K/L to move between panes, Ctrl+F and Ctrl+B for forward \
+                 and back, and Space for a menu of commands. Ctrl+B no longer collapses the \
+                 sidebar (Space E does) and Shift+H no longer holds a row (Space W H does).",
+                style,
+                cx,
+            ))
+            .child(
+                div()
+                    .pt_2()
+                    .pb_2()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Type a shortcut such as ctrl-shift-k to override the default. Clear it to reset."),
+            );
         let mut seen = Vec::new();
         for s in SHORTCUTS {
             let name = (s.action)().name().to_owned();
@@ -1165,10 +1241,6 @@ fn form_bool(value: &Value, path: &str) -> bool {
     pabrica_config::lookup(value, path)
         .and_then(Value::as_bool)
         .unwrap_or(false)
-}
-
-fn role_text(role: AgentRole) -> String {
-    enum_text(serde_json::to_value(role))
 }
 
 fn page_slug(p: Page) -> &'static str {

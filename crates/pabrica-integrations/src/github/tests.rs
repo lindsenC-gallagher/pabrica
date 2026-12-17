@@ -575,6 +575,44 @@ async fn mark_ready_uses_the_graphql_mutation() {
     assert_eq!(reqs[1].header("authorization"), Some("Bearer ghp_test"));
 }
 
+fn new_pr() -> crate::provider::NewPr {
+    crate::provider::NewPr {
+        repo: "acme/web".into(),
+        head: "pabrica/fix-crash".into(),
+        base: "main".into(),
+        title: "Fix the crash".into(),
+        body: "AB#7".into(),
+        draft: true,
+    }
+}
+
+#[tokio::test]
+async fn create_pr_posts_a_draft() {
+    let fake = FakeTransport::new();
+    let url = format!("{API}/repos/acme/web/pulls");
+    fake.on(Method::Post, &url, json(201, r#"{"number":31}"#));
+    let made = provider(&fake).create_pr(&new_pr()).await.unwrap();
+    assert_eq!(made, pr("acme/web", 31));
+    let body: Value = serde_json::from_slice(fake.requests()[0].body.as_ref().unwrap()).unwrap();
+    assert_eq!(body["draft"], true);
+    assert_eq!(body["head"], "pabrica/fix-crash");
+    assert_eq!(body["base"], "main");
+}
+
+#[tokio::test]
+async fn create_pr_links_the_open_one_for_the_branch() {
+    let fake = FakeTransport::new();
+    let url = format!("{API}/repos/acme/web/pulls");
+    fake.on(Method::Post, &url, json(422, r#"{"message":"A pull request already exists"}"#))
+        .on(
+            Method::Get,
+            &format!("{url}?state=open&head=acme:pabrica/fix-crash"),
+            json(200, r#"[{"number":30}]"#),
+        );
+    let made = provider(&fake).create_pr(&new_pr()).await.unwrap();
+    assert_eq!(made, pr("acme/web", 30));
+}
+
 #[tokio::test]
 async fn merge_puts_to_the_merge_endpoint() {
     let fake = FakeTransport::new();
@@ -998,4 +1036,114 @@ async fn resolve_thread_replies_then_resolves_in_one_mutation() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("not accessible"), "{err}");
+}
+
+/// Someone else's PR with one thread of mine, sam's reply, and my latest review in `state`.
+fn reviewing(state: &str, sha: &str, reply: bool) -> crate::http::HttpResponse {
+    let (state, sha) = (state.to_owned(), sha.to_owned());
+    p0_with(move |p| {
+        p["author"] = serde_json::json!({"login": "sam", "__typename": "User"});
+        p["headRefOid"] = sha.clone().into();
+        let mut notes = vec![gql_comment(
+            "RC_1",
+            "octo-me",
+            "User",
+            "Cap the backoff at 30 seconds",
+            "2026-12-16T09:00:00Z",
+        )];
+        if reply {
+            notes.push(gql_comment(
+                "RC_2",
+                "sam",
+                "User",
+                "Done, capped it",
+                "2026-12-16T09:20:00Z",
+            ));
+        }
+        p["reviewThreads"]["nodes"] = serde_json::json!([{
+            "id": "PRRT_mine", "isResolved": false, "isOutdated": false, "path": "src/retry.rs",
+            "line": 9, "comments": {"nodes": notes}
+        }]);
+        p["myReviews"] = serde_json::json!({"nodes": [{"state": state, "commit": {"oid": "a1b2c3d"}}]});
+    })
+}
+
+#[tokio::test]
+async fn my_review_on_someone_elses_pr_tracks_approval_and_my_threads() {
+    let fake = FakeTransport::new();
+    quiet(&fake);
+    fake.on(Method::Post, GQL, reviewing("APPROVED", "a1b2c3d", false))
+        .on(Method::Post, GQL, reviewing("DISMISSED", "b2c3d4e", true))
+        .on(Method::Post, GQL, reviewing("APPROVED", "b2c3d4e", true));
+    let gh = provider(&fake);
+    let t = Tracked {
+        hot_prs: vec![pr("acme/web", 12)],
+        ..Default::default()
+    };
+
+    let first: Vec<_> = kinds(&gh.poll(&t).await.unwrap())
+        .into_iter()
+        .filter(|k| matches!(k, EventKind::MyReviewComment { .. } | EventKind::MyCommentAnswered { .. }))
+        .collect();
+    assert!(matches!(
+        &first[..],
+        [EventKind::MyReviewComment { thread_id, wants_change: true, .. }] if thread_id == "PRRT_mine"
+    ), "{first:?}");
+    let snap = gh.snapshots.get(&pr("acme/web", 12)).unwrap();
+    assert_eq!(
+        snap.my_review.map(|r| (r.state, r.commit)),
+        Some((pabrica_core::MyReviewState::Approved, Some("a1b2c3d".into())))
+    );
+
+    let second = kinds(&gh.poll(&t).await.unwrap());
+    assert!(second.contains(&EventKind::MyApprovalReset {
+        head_sha: "b2c3d4e".into()
+    }));
+    assert!(second.iter().any(|k| matches!(
+        k,
+        EventKind::MyCommentAnswered { reply_id, author, .. } if reply_id == "RC_2" && author == "sam"
+    )));
+    assert!(
+        !second.iter().any(|k| matches!(k, EventKind::MyReviewComment { .. })),
+        "the comment was already sent"
+    );
+
+    let third: Vec<_> = kinds(&gh.poll(&t).await.unwrap())
+        .into_iter()
+        .filter(|k| !matches!(k, EventKind::CiFailed { .. } | EventKind::TestsFailed { .. }))
+        .collect();
+    assert_eq!(
+        third,
+        vec![EventKind::MyApproved {
+            head_sha: "b2c3d4e".into()
+        }]
+    );
+    let asked = fake.requests().iter().filter(|r| r.url == GQL).all(|r| {
+        let body = String::from_utf8_lossy(r.body.as_deref().unwrap_or_default()).into_owned();
+        body.contains("myReviews: reviews(last: 1") && body.contains("octo-me")
+    });
+    assert!(asked, "the poll asks for my reviews");
+}
+
+#[tokio::test]
+async fn my_own_pr_has_no_review_of_mine_and_no_my_comment_events() {
+    let fake = FakeTransport::new();
+    quiet(&fake);
+    fake.on(
+        Method::Post,
+        GQL,
+        p0_with(|p| {
+            p["reviewThreads"]["nodes"] = serde_json::json!([]);
+            p["myReviews"] =
+                serde_json::json!({"nodes": [{"state": "APPROVED", "commit": {"oid": "a1b2c3d"}}]});
+        }),
+    );
+    let gh = provider(&fake);
+    let t = Tracked {
+        hot_prs: vec![pr("acme/web", 12)],
+        ..Default::default()
+    };
+    gh.poll(&t).await.unwrap();
+    let snap = gh.snapshots.get(&pr("acme/web", 12)).unwrap();
+    assert_eq!(snap.my_review, None);
 }

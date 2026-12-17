@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+pub use pabrica_config::KeymapStyle;
+
 use gpui::{
     Action, App, Global, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex, Keystroke,
     OperatingSystem, Unbind,
@@ -44,6 +46,11 @@ gpui::actions!(
         OpenRecent7,
         OpenRecent8,
         OpenRecent9,
+        FocusPaneLeft,
+        FocusPaneRight,
+        FocusPaneNext,
+        FocusPanePrev,
+        Leader,
     ]
 );
 
@@ -75,7 +82,8 @@ gpui::actions!(
         SelectNext,
         OpenSelected,
         TogglePin,
-        DismissSelected
+        DismissSelected,
+        SnoozeSelected
     ]
 );
 
@@ -126,32 +134,36 @@ pub const FEED_GROUP: &str = "Notifications";
 /// The default shortcuts, in the order the key-hint overlay lists them.
 pub static SHORTCUTS: &[Shortcut] = &[
     s(
-        "ctrl-1",
-        None,
+        "alt-b",
+        // The terminal keeps Alt+letter for the shell (Alt+B is word back).
+        Some("!Terminal"),
         || Box::new(ShowBoard),
         PAGES,
         "Go to Board",
         true,
     ),
     s(
-        "ctrl-2",
-        None,
+        "alt-t",
+        // The terminal keeps Alt+letter for the shell (Alt+B is word back).
+        Some("!Terminal"),
         || Box::new(ShowTodo),
         PAGES,
         "Go to Todo",
         true,
     ),
     s(
-        "ctrl-3",
-        None,
+        "alt-h",
+        // The terminal keeps Alt+letter for the shell (Alt+B is word back).
+        Some("!Terminal"),
         || Box::new(ShowHistory),
         PAGES,
         "Go to History",
         true,
     ),
     s(
-        "ctrl-4",
-        None,
+        "alt-s",
+        // The terminal keeps Alt+letter for the shell (Alt+B is word back).
+        Some("!Terminal"),
         || Box::new(ShowSettings),
         PAGES,
         "Go to Settings",
@@ -414,6 +426,104 @@ pub static SHORTCUTS: &[Shortcut] = &[
         "Dismiss",
         false,
     ),
+    s(
+        "s",
+        Some(FEED),
+        || Box::new(SnoozeSelected),
+        FEED_GROUP,
+        "Snooze for an hour",
+        false,
+    ),
+];
+
+pub const VIM_GROUP: &str = "Vim";
+/// Vim keys stay out of text boxes and the terminal, which need the plain letters and Space.
+const NOT_TYPING: &str = "!Input && !Terminal";
+
+/// The keys vim style adds on top of [`SHORTCUTS`].
+pub static VIM_SHORTCUTS: &[Shortcut] = &[
+    s(
+        "shift-h",
+        Some(NOT_TYPING),
+        || Box::new(FocusPaneLeft),
+        VIM_GROUP,
+        "Focus the pane to the left",
+        false,
+    ),
+    s(
+        "shift-l",
+        Some(NOT_TYPING),
+        || Box::new(FocusPaneRight),
+        VIM_GROUP,
+        "Focus the pane to the right",
+        false,
+    ),
+    s(
+        "shift-j",
+        Some(NOT_TYPING),
+        || Box::new(FocusPaneNext),
+        VIM_GROUP,
+        "Focus the next pane",
+        false,
+    ),
+    s(
+        "shift-k",
+        Some(NOT_TYPING),
+        || Box::new(FocusPanePrev),
+        VIM_GROUP,
+        "Focus the previous pane",
+        false,
+    ),
+    s(
+        "ctrl-f",
+        // The shell needs Ctrl+F and Ctrl+B (character forward and back).
+        Some("!Terminal"),
+        || Box::new(GoForward),
+        VIM_GROUP,
+        "Forward",
+        false,
+    ),
+    s(
+        "ctrl-b",
+        Some("!Terminal"),
+        || Box::new(GoBack),
+        VIM_GROUP,
+        "Back",
+        false,
+    ),
+    s(
+        "space",
+        Some(NOT_TYPING),
+        || Box::new(Leader),
+        VIM_GROUP,
+        "Leader menu",
+        false,
+    ),
+];
+
+/// A default key vim style takes for itself; the action moves to the leader menu.
+pub struct Moved {
+    pub keys: &'static str,
+    pub context: Option<&'static str>,
+    pub action: &'static str,
+    /// Where the action lives now, e.g. `space e`.
+    pub leader: &'static str,
+}
+
+/// Ctrl+B is Back and Shift+H is pane left in vim style.
+pub static VIM_MOVED: &[Moved] = &[
+    Moved {
+        keys: "ctrl-b",
+        context: None,
+        action: "pabrica::ToggleSidebar",
+        leader: "space e",
+    },
+    Moved {
+        keys: "shift-h",
+        context: Some("Board"),
+        action: "board::ToggleHold",
+        leader: "space w h",
+    },
 ];
 
 /// Registers every shortcut in [`SHORTCUTS`] and the app-level actions.
@@ -440,14 +550,27 @@ const OVERRIDE: KeyBindingMetaIndex = KeyBindingMetaIndex(0x5ab1);
 pub struct ActiveKeys {
     /// Action name to keystroke, only for overrides that name a known action and parse.
     overrides: BTreeMap<String, String>,
+    pub style: KeymapStyle,
 }
 
 impl Global for ActiveKeys {}
 
+/// `app.keymap_style` in a `config.get` reply; `default` if unset or unknown.
+pub fn style_from_config(config: &serde_json::Value) -> KeymapStyle {
+    config
+        .pointer("/app/keymap_style")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
+}
+
 impl ActiveKeys {
+    pub fn vim(&self) -> bool {
+        self.style == KeymapStyle::Vim
+    }
+
     /// Keeps the overrides that name a known action and parse; the rest come back as problems.
     /// A blank value resets that action to its default.
-    pub fn resolve(raw: &BTreeMap<String, String>) -> (Self, Vec<String>) {
+    pub fn resolve(raw: &BTreeMap<String, String>, style: KeymapStyle) -> (Self, Vec<String>) {
         let mut overrides = BTreeMap::new();
         let mut problems = Vec::new();
         for (name, keys) in raw {
@@ -466,14 +589,19 @@ impl ActiveKeys {
                 overrides.insert(name.clone(), keys);
             }
         }
-        (Self { overrides }, problems)
+        (Self { overrides, style }, problems)
     }
 
     /// The keys that run `s` now.
     pub fn keys<'a>(&'a self, s: &'a Shortcut) -> &'a str {
-        self.overrides
-            .get((s.action)().name())
-            .map_or(s.keys, String::as_str)
+        let name = (s.action)().name();
+        if let Some(k) = self.overrides.get(name) {
+            return k;
+        }
+        VIM_MOVED
+            .iter()
+            .find(|m| self.vim() && m.action == name && m.keys == s.keys)
+            .map_or(s.keys, |m| m.leader)
     }
 
     /// The keys of the first shortcut bound to `action`, as people write them.
@@ -493,10 +621,10 @@ fn normalize(keys: &str) -> String {
     if k.len() > 1 { k.replace('+', "-") } else { k }
 }
 
-/// Puts `config.keymap` over the defaults, replacing what an earlier call applied. Returns the
-/// overrides it skipped, with why.
-pub fn apply(raw: &BTreeMap<String, String>, cx: &mut App) -> Vec<String> {
-    let (active, problems) = ActiveKeys::resolve(raw);
+/// Puts `config.keymap` and the vim keys (for that style) over the defaults, replacing what an
+/// earlier call applied. Returns the overrides it skipped, with why.
+pub fn apply(raw: &BTreeMap<String, String>, style: KeymapStyle, cx: &mut App) -> Vec<String> {
+    let (active, problems) = ActiveKeys::resolve(raw, style);
     let kept: Vec<KeyBinding> = cx
         .key_bindings()
         .borrow()
@@ -524,6 +652,22 @@ pub fn apply(raw: &BTreeMap<String, String>, cx: &mut App) -> Vec<String> {
                 .map(|b| b.with_meta(OVERRIDE)),
         );
     }
+    if active.vim() {
+        // Added after the defaults, so they win ties at the same context depth.
+        let parse = |c: Option<&str>| {
+            c.and_then(|c| KeyBindingContextPredicate::parse(c).ok())
+                .map(Rc::new)
+        };
+        let moved = VIM_MOVED.iter().map(|m| {
+            let unbind = Box::new(Unbind(m.action.into()));
+            KeyBinding::load(m.keys, unbind, parse(m.context), false, None, cx)
+        });
+        let vim = VIM_SHORTCUTS
+            .iter()
+            .map(|s| KeyBinding::load(s.keys, (s.action)(), predicate(s), false, None, cx));
+        let vim: Vec<_> = moved.chain(vim).flatten().collect();
+        added.extend(vim.into_iter().map(|b| b.with_meta(OVERRIDE)));
+    }
     cx.clear_key_bindings();
     cx.bind_keys(kept.into_iter().chain(added));
     cx.set_global(active);
@@ -541,8 +685,21 @@ pub fn shortcut_for(action: &dyn Action) -> Option<&'static Shortcut> {
     SHORTCUTS.iter().find(|s| (s.action)().partial_eq(action))
 }
 
-/// Keys as people write them: `ctrl-shift-n` becomes `Ctrl+Shift+N`.
+/// A key chip for a button, e.g. `Button::new(..).label("Close").child(key_hint("Esc"))`.
+/// Buttons show their shortcut on the button itself, not only on hover (U24).
+pub fn key_hint(keys: &str) -> impl gpui::IntoElement + use<> {
+    gpui_component::kbd::Kbd::label(keys.to_owned())
+}
+
+/// Keys as people write them: `ctrl-shift-n` becomes `Ctrl+Shift+N`, `space e` `Space E`.
 pub fn display_keys(keys: &str) -> String {
+    keys.split(' ')
+        .map(display_key)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn display_key(keys: &str) -> String {
     if keys.len() == 1 {
         return keys.to_uppercase();
     }
@@ -611,7 +768,7 @@ mod tests {
         ] {
             assert!(shortcut_for(a.as_ref()).is_some(), "{}", a.name());
         }
-        assert_eq!(shortcut_for(&ShowTodo).map(|s| s.keys), Some("ctrl-2"));
+        assert_eq!(shortcut_for(&ShowTodo).map(|s| s.keys), Some("alt-t"));
     }
 
     #[test]
@@ -625,17 +782,56 @@ mod tests {
         .into_iter()
         .map(|(a, k)| (a.to_owned(), k.to_owned()))
         .collect();
-        let (active, problems) = ActiveKeys::resolve(&raw);
+        let (active, problems) = ActiveKeys::resolve(&raw, KeymapStyle::Default);
         assert_eq!(active.label(&ShowBoard).as_deref(), Some("Ctrl+Shift+B"));
         // Blank resets; unknown actions and bad keys are reported and leave the default.
-        assert_eq!(active.label(&ShowTodo).as_deref(), Some("Ctrl+2"));
-        assert_eq!(active.label(&ShowHistory).as_deref(), Some("Ctrl+3"));
+        assert_eq!(active.label(&ShowTodo).as_deref(), Some("Alt+T"));
+        assert_eq!(active.label(&ShowHistory).as_deref(), Some("Alt+H"));
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems[0].contains("pabrica::Nope"), "{problems:?}");
         assert_eq!(
             ActiveKeys::default().label(&ShowBoard).as_deref(),
-            Some("Ctrl+1")
+            Some("Alt+B")
         );
+    }
+
+    #[test]
+    fn vim_keys_parse_and_skip_text_boxes_and_the_terminal() {
+        let mut seen = HashSet::new();
+        for s in VIM_SHORTCUTS {
+            Keystroke::parse(s.keys).unwrap_or_else(|_| panic!("bad keys {}", s.keys));
+            let c = s.context.unwrap_or_default();
+            KeyBindingContextPredicate::parse(c).unwrap_or_else(|_| panic!("bad context {c}"));
+            assert!(c.contains("!Terminal"), "{} reaches the terminal", s.keys);
+            if !s.keys.starts_with("ctrl-") {
+                assert!(c.contains("!Input"), "{} reaches text boxes", s.keys);
+            }
+            assert!(seen.insert(s.keys), "{} twice", s.keys);
+        }
+    }
+
+    #[test]
+    fn style_reads_app_keymap_style() {
+        let cfg = |v: &str| serde_json::json!({ "app": { "keymap_style": v } });
+        assert_eq!(style_from_config(&cfg("vim")), KeymapStyle::Vim);
+        assert_eq!(style_from_config(&cfg("emacs")), KeymapStyle::Default);
+        assert_eq!(
+            style_from_config(&serde_json::json!({})),
+            KeymapStyle::Default
+        );
+    }
+
+    #[test]
+    fn vim_moves_the_sidebar_toggle_to_the_leader() {
+        let none = BTreeMap::new();
+        let (vim, _) = ActiveKeys::resolve(&none, KeymapStyle::Vim);
+        assert_eq!(vim.label(&ToggleSidebar).as_deref(), Some("Space E"));
+        let (plain, _) = ActiveKeys::resolve(&none, KeymapStyle::Default);
+        assert_eq!(plain.label(&ToggleSidebar).as_deref(), Some("Ctrl+B"));
+        // An override still wins over the move.
+        let raw = [("pabrica::ToggleSidebar".into(), "ctrl-shift-b".into())].into();
+        let (vim, _) = ActiveKeys::resolve(&raw, KeymapStyle::Vim);
+        assert_eq!(vim.label(&ToggleSidebar).as_deref(), Some("Ctrl+Shift+B"));
     }
 
     #[test]
@@ -650,5 +846,6 @@ mod tests {
         assert_eq!(display_keys("?"), "?");
         assert_eq!(display_keys("escape"), "Esc");
         assert_eq!(display_keys("ctrl-1"), "Ctrl+1");
+        assert_eq!(display_keys("space w h"), "Space W H");
     }
 }

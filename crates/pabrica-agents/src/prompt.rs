@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use pabrica_core::{Artifact, Decision, Row, RowId, Task, TaskKind};
+use pabrica_core::{Artifact, Decision, Row, RowId, RowKind, Task, TaskKind};
 
 /// The rules every agent gets, appended to Claude Code's system prompt.
 pub fn system_rules(task: &Task) -> String {
@@ -11,7 +11,7 @@ pub fn system_rules(task: &Task) -> String {
         "You are an agent working inside pabrica, on task {id}.\n\
          Rules:\n\
          1. When the task is done, run `pabrica api task.complete '{{\"id\":\"{id}\",\"summary\":\"...\",\"artifacts\":[{{\"kind\":\"summary\",\"title\":\"...\",\"content_md\":\"...\"}}]}}'`. \
-         Artifact kinds: research, plan, summary, review_report, file, link.\n\
+         Artifact kinds: research, plan, summary, review_report, file, link, work_item_draft.\n\
          2. If you need the human, run `pabrica api task.block '{{\"id\":\"{id}\",\"question\":\"...\"}}'` and stop. \
          Ending your turn without either call also asks the human, with your last message.\n\
          3. Record choices that could have gone another way with `pabrica api decision.add '{{\"row_id\":\"{row}\",\"question\":\"...\",\"choice\":\"...\",\"why\":\"...\"}}'`. \
@@ -39,6 +39,31 @@ pub fn kind_brief(kind: TaskKind) -> Option<&'static str> {
         TaskKind::Investigate => {
             "This is the investigation phase only. Find the cause of the bug and propose a fix. \
              Do not change, create or commit any files. Report it as a `research` artifact."
+        }
+        TaskKind::Reproduce => {
+            "This is the reproduce phase only. Try to make the bug happen, from the row and its work item. \
+             You may build and run the app and the tests, and write throwaway scripts outside the repo, \
+             but do not change, create or commit any files in it. Report a `research` artifact with: \
+             the result (reproduced, not reproduced or partly), the exact steps, and the evidence \
+             (commands, output, logs, screenshots). Later phases re-run these steps, so make them exact. \
+             If you cannot reproduce it, call `task.block` with what you tried and what you need."
+        }
+        TaskKind::FillTfs => {
+            "Draft the bug's work item write-up: problem analysis, root cause, recommendation and fix \
+             description, from the reproduction and the approved plan. Do not change, create or commit \
+             any files, and do not write to the work item yourself: pabrica writes it once the human approves. \
+             Read the work item with `pabrica api workitem.get` first. Report one `work_item_draft` artifact: \
+             a table of field, old text and new text for the human, then a ```json block \
+             `{\"fields\":{\"<field reference name>\":\"<new value as HTML>\"},\"comment\":\"<optional HTML>\"}`. \
+             Use fields the item has, such as `Microsoft.VSTS.TCM.ReproSteps` or `System.Description`; \
+             put anything without a field in the comment."
+        }
+        TaskKind::Validate => {
+            "Check the fix works. Re-run the exact reproduction steps from the Reproduce artifact on your \
+             branch, plus the tests that cover it. Do not change, create or commit any files. \
+             If the bug is gone, report the evidence with `task.complete`. If it is still there, run \
+             `pabrica api task.fail` with `{\"id\":\"<this task id>\",\"findings\":\"...\"}` instead: \
+             the Fix task runs again with your findings."
         }
         TaskKind::Develop => {
             "Build what the plan describes, with tests. Run the tests, then commit to your branch."
@@ -73,6 +98,29 @@ pub fn kind_brief(kind: TaskKind) -> Option<&'static str> {
     })
 }
 
+/// A bug's plan goes to the human, who picks an option before Fix starts.
+const BUG_PLAN: &str = "Work from the Reproduce artifact. Give a recommended fix and at least one \
+    alternative, numbered Option 1, Option 2 and so on, each with its trade-offs (risk, size, \
+    what it changes for users). Say which you recommend and why. The human picks one before the fix starts.";
+
+/// The planning task of a Prompt row: turn the human's Ask Claude prompt into the row's tasks.
+pub fn prompt_plan_brief(row: &RowId) -> String {
+    format!(
+        "This row is a prompt the human typed into Ask Claude. Your job is to plan it, not to do it: \
+         create the tasks it needs, and pabrica's agents then run them. Do not change, create or commit any files.\n\n\
+         1. Read the prompt and the screen it was asked about, below. Read the code or run `pabrica api` reads if you need to.\n\
+         2. Create each task, in the order they run: `pabrica api task.create - <<'EOF'` then \
+         `{{\"row_id\":\"{row}\",\"kind\":\"develop\",\"title\":\"...\",\"body_md\":\"what to do and how to tell it is done\",\"depends_on\":[\"<id of an earlier task>\"]}}` then `EOF`. \
+         Each call prints the new task's id; list it in `depends_on` of the tasks that must wait for it.\n\
+         3. Kinds for agents: `research`, `investigate`, `plan`, `develop`, `fix`, `review`, `test`. \
+         For something only the human can do (a decision, a login, a check by hand), use `manual` with `\"assignee\":\"me\"`. \
+         When the work changes code, end with a `human_review` task with `\"assignee\":\"me\"`.\n\
+         4. Create only what the prompt asks for. A question needs one `research` task, not a whole pipeline.\n\
+         5. If the prompt is too unclear to plan, call `task.block` with your question instead.\n\
+         6. Finish with `task.complete` and a `plan` artifact that lists the tasks you created and why."
+    )
+}
+
 /// What an agent in a YOLO row (U9) does instead of asking the human.
 pub fn yolo_brief(row: &RowId) -> String {
     format!(
@@ -100,8 +148,21 @@ pub fn task_prompt(
 ) -> String {
     let mut p = String::new();
     let _ = writeln!(p, "# Task: {} ({})", task.title, task.kind.label());
-    if let Some(brief) = kind_brief(task.kind) {
+    if task.seq > 0 {
+        let _ = writeln!(
+            p,
+            "\nThis is task {} in row {}. The human calls them that: use these short refs when you name them, and they work as ids in `pabrica api`.",
+            task.short_ref(),
+            row.short_ref()
+        );
+    }
+    if task.kind == TaskKind::Plan && row.kind == RowKind::Prompt {
+        let _ = writeln!(p, "\n{}", prompt_plan_brief(&row.id));
+    } else if let Some(brief) = kind_brief(task.kind) {
         let _ = writeln!(p, "\n{brief}");
+    }
+    if task.kind == TaskKind::Plan && row.kind == RowKind::Bug {
+        let _ = writeln!(p, "\n{BUG_PLAN}");
     }
     if !task.body_md.trim().is_empty() {
         let _ = writeln!(p, "\n{}", task.body_md.trim());
@@ -194,6 +255,7 @@ mod tests {
             work_item: None,
             created_at: now(),
             closed_at: None,
+            seq: 7,
         }
     }
 
@@ -215,7 +277,23 @@ mod tests {
             url: None,
             created_at: now(),
             answer: None,
+            seq: 42,
         }
+    }
+
+    #[test]
+    fn the_task_description_reaches_the_agent_as_context() {
+        let mut t = task();
+        t.kind = TaskKind::Manual;
+        t.body_md = "Use the existing theme loader.".into();
+        let p = task_prompt(&row(), &t, &[], &[]);
+        assert!(p.contains("Use the existing theme loader."), "{p}");
+    }
+
+    #[test]
+    fn the_prompt_names_the_task_and_row_by_short_ref() {
+        let p = task_prompt(&row(), &task(), &[], &[]);
+        assert!(p.contains("This is task T42 in row R7."), "{p}");
     }
 
     #[test]
@@ -234,6 +312,24 @@ mod tests {
     }
 
     #[test]
+    fn bug_phases_get_their_briefs() {
+        let mut t = task();
+        let mut r = row();
+        r.kind = RowKind::Bug;
+        let p = task_prompt(&r, &t, &[], &[]);
+        assert!(p.contains("Option 1") && p.contains("alternative"), "{p}");
+        assert!(!task_prompt(&row(), &t, &[], &[]).contains("Option 1"));
+        t.kind = TaskKind::Reproduce;
+        assert!(task_prompt(&r, &t, &[], &[]).contains("reproduced, not reproduced or partly"));
+        t.kind = TaskKind::FillTfs;
+        let p = task_prompt(&r, &t, &[], &[]);
+        assert!(p.contains("`work_item_draft` artifact") && p.contains("do not write to the work item"));
+        t.kind = TaskKind::Validate;
+        let p = task_prompt(&r, &t, &[], &[]);
+        assert!(p.contains("pabrica api task.fail") && p.contains("Do not change"));
+    }
+
+    #[test]
     fn comment_tasks_say_who_resolves_and_who_decides() {
         let mut t = task();
         t.kind = TaskKind::TriageComment;
@@ -243,6 +339,26 @@ mod tests {
         t.kind = TaskKind::AddressComment;
         let p = task_prompt(&row(), &t, &[], &[]);
         assert!(p.contains("posts your summary as the reply on the thread and resolves it"));
+    }
+
+    #[test]
+    fn a_prompt_rows_plan_creates_the_tasks_instead_of_a_plain_plan() {
+        let mut r = row();
+        r.kind = RowKind::Prompt;
+        r.body_md = "Add a CSV export to the history page".into();
+        let p = task_prompt(&r, &task(), &[], &[]);
+        for s in [
+            "Ask Claude",
+            "pabrica api task.create - <<'EOF'",
+            r#""row_id":"row_1""#,
+            "depends_on",
+            r#""assignee":"me""#,
+            "Do not change, create or commit any files",
+            "Add a CSV export to the history page",
+        ] {
+            assert!(p.contains(s), "missing {s:?} in\n{p}");
+        }
+        assert!(!p.contains("Turn the research into"), "{p}");
     }
 
     #[test]

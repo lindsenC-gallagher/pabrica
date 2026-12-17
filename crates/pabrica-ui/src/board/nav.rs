@@ -88,7 +88,8 @@ impl Column {
         }
     }
 
-    fn index(self) -> usize {
+    /// Position left to right.
+    pub fn index(self) -> usize {
         self as usize
     }
 
@@ -332,6 +333,59 @@ pub fn row_move_target(rows: &[RowId], id: &RowId, up: bool) -> Option<Option<Ro
     }
 }
 
+/// The column each task on the board sits in.
+pub fn task_columns(snap: &BoardSnapshot) -> HashMap<TaskId, Column> {
+    snap.rows
+        .iter()
+        .flat_map(|r| &r.tasks)
+        .map(|t| (t.task.id.clone(), Column::of(t)))
+        .collect()
+}
+
+/// Tasks that changed column between two refreshes, as `(task, from, to)`. New tasks are not moves.
+pub fn column_moves(
+    old: &HashMap<TaskId, Column>,
+    new: &HashMap<TaskId, Column>,
+) -> Vec<(TaskId, Column, Column)> {
+    new.iter()
+        .filter_map(|(id, &to)| {
+            let from = *old.get(id)?;
+            (from != to).then(|| (id.clone(), from, to))
+        })
+        .collect()
+}
+
+/// My open feature or bug row whose PR can merge now, so its lane turns green. Mirrors
+/// `pabrica_integrations::diff::is_merge_ready`; with no PR snapshot yet, an open Merge task says so.
+pub fn ready_to_merge(v: &RowView) -> bool {
+    use pabrica_core::{CheckRollup, Mergeable, PrState, ReviewDecision, TaskKind};
+    if !v.row.is_open() || !matches!(v.row.kind, RowKind::Feature | RowKind::Bug) {
+        return false;
+    }
+    match &v.pr {
+        Some(p) => {
+            p.state == PrState::Open
+                && !p.draft
+                && p.review == ReviewDecision::Approved
+                && p.checks == CheckRollup::Success
+                && p.mergeable == Mergeable::Mergeable
+        }
+        None => {
+            v.row.pr.is_some()
+                && v.tasks
+                    .iter()
+                    .any(|t| t.task.kind == TaskKind::Merge && t.task.is_open())
+        }
+    }
+}
+
+/// Moves closed rows (the graveyard) below the open ones, each group keeping its rank order.
+/// Returns the index of the first graveyard row, if any.
+pub fn graveyard_last(rows: &mut [RowView]) -> Option<usize> {
+    rows.sort_by_key(|r| !r.row.is_open());
+    rows.iter().position(|r| !r.row.is_open())
+}
+
 /// Patches that swap a task's order with its neighbour in the row, or nothing at the edge.
 /// `ordered` is the row's tasks as `(id, order)` in board order.
 pub fn task_swap(ordered: &[(TaskId, i64)], id: &TaskId, up: bool) -> Vec<(TaskId, TaskPatch)> {
@@ -456,18 +510,25 @@ fn kind_word(w: &str) -> Option<RowKind> {
     }
 }
 
-/// Quick add for a task: `@developer Draft release notes`. An unknown `@name` stays in the title.
+/// Quick add for a task: `@developer Draft release notes`, `@me Call Sam`, or a bare prompt
+/// that any free agent picks up. An unknown `@name` stays in the title.
 pub fn parse_new_task(input: &str, row: RowId, agents: &[Agent]) -> Option<NewTask> {
     let input = input.trim();
     let mut assignee: Option<AgentId> = None;
     let mut title = input;
     if let Some(rest) = input.strip_prefix('@') {
         let (who, after) = rest.split_once(' ').unwrap_or((rest, ""));
-        if let Some(a) = agents
-            .iter()
-            .find(|a| a.id.0.eq_ignore_ascii_case(who) || a.name.eq_ignore_ascii_case(who))
-        {
-            assignee = Some(a.id.clone());
+        // "@me" works before the roster has loaded.
+        let found = if who.eq_ignore_ascii_case(AgentId::me().as_str()) {
+            Some(AgentId::me())
+        } else {
+            agents
+                .iter()
+                .find(|a| a.id.0.eq_ignore_ascii_case(who) || a.name.eq_ignore_ascii_case(who))
+                .map(|a| a.id.clone())
+        };
+        if let Some(id) = found {
+            assignee = Some(id);
             title = after.trim();
         }
     }
@@ -787,6 +848,105 @@ mod tests {
         let t = parse_new_task("@nobody hi", row.clone(), &agents).unwrap();
         assert_eq!((t.assignee, t.title.as_str()), (None, "@nobody hi"));
         assert!(parse_new_task("@developer", row, &agents).is_none());
+    }
+
+    #[test]
+    fn only_a_task_that_changes_column_slides() {
+        let before = task_columns(&board());
+        let id = before
+            .iter()
+            .find(|(_, c)| **c == Column::InProgress)
+            .map(|(id, _)| id.clone())
+            .unwrap();
+        let mut after = before.clone();
+        after.insert(id.clone(), Column::Closed);
+        after.insert(TaskId::from("task_new"), Column::Waiting);
+        assert_eq!(
+            column_moves(&before, &after),
+            [(id, Column::InProgress, Column::Closed)]
+        );
+        assert!(
+            column_moves(&HashMap::new(), &after).is_empty(),
+            "first load"
+        );
+        assert_eq!(Column::Closed.index() - Column::InProgress.index(), 1);
+    }
+
+    #[test]
+    fn a_lane_is_green_when_my_pr_can_merge() {
+        use pabrica_core::{CheckRollup, Mergeable, PrState, ReviewDecision, TaskKind};
+        let b = FakeState::sample().board(&BoardFilter::default());
+        let mut v = b
+            .rows
+            .iter()
+            .find(|r| r.row.kind == RowKind::Feature && r.pr.is_some())
+            .expect("a feature with a PR")
+            .clone();
+        let p = v.pr.as_mut().unwrap();
+        p.state = PrState::Open;
+        p.draft = false;
+        p.review = ReviewDecision::Approved;
+        p.checks = CheckRollup::Success;
+        p.mergeable = Mergeable::Mergeable;
+        assert!(ready_to_merge(&v));
+        v.pr.as_mut().unwrap().mergeable = Mergeable::Conflict;
+        assert!(!ready_to_merge(&v), "a conflict is not ready");
+        v.pr.as_mut().unwrap().mergeable = Mergeable::Mergeable;
+        v.row.kind = RowKind::PrReview;
+        assert!(!ready_to_merge(&v), "someone else's PR");
+        // No snapshot yet: an open Merge task stands in.
+        v.row.kind = RowKind::Feature;
+        assert!(v.row.pr.is_some());
+        v.pr = None;
+        v.tasks.retain(|t| t.task.kind != TaskKind::Merge);
+        assert!(!ready_to_merge(&v));
+        v.tasks[0].task.kind = TaskKind::Merge;
+        v.tasks[0].task.status = TaskStatus::Waiting;
+        assert!(ready_to_merge(&v));
+    }
+
+    #[test]
+    fn the_graveyard_is_hidden_by_default_and_shown_last() {
+        let state = FakeState::sample();
+        let mut hidden = state.board(&BoardFilter::default());
+        assert_eq!(graveyard_last(&mut hidden.rows), None);
+        let shown = BoardFilter {
+            include_closed: true,
+            ..Default::default()
+        };
+        let mut b = state.board(&shown);
+        // Rank it first, so only the sort puts it at the bottom.
+        let done = b.rows.iter().position(|r| !r.row.is_open()).unwrap();
+        let dead = b.rows.remove(done);
+        b.rows.insert(0, dead);
+        let open: Vec<RowId> = hidden.rows.iter().map(|r| r.row.id.clone()).collect();
+        let at = graveyard_last(&mut b.rows).unwrap();
+        assert_eq!(at, open.len());
+        let ids: Vec<RowId> = b.rows[..at].iter().map(|r| r.row.id.clone()).collect();
+        assert_eq!(ids, open, "open rows keep their order");
+        assert_eq!(b.rows[at].row.id, RowId::from("row_done"));
+        // Down from the last open row reaches the graveyard only when it is shown.
+        let last = Sel::Row(open[open.len() - 1].clone());
+        let none = HashSet::new();
+        assert_eq!(
+            Grid::build(&hidden, &none).step(Some(&last), Dir::Down),
+            None
+        );
+        assert_eq!(
+            Grid::build(&b, &none).step(Some(&last), Dir::Down),
+            Some(Sel::Row("row_done".into()))
+        );
+    }
+
+    #[test]
+    fn quick_add_task_is_mine_with_at_me_and_an_agent_prompt_without() {
+        let row = RowId::from("row_feature");
+        // No roster yet: "@me" still means me.
+        let t = parse_new_task("@me Ask Sam about the API", row.clone(), &[]).unwrap();
+        assert_eq!(t.assignee, Some(AgentId::me()));
+        assert_eq!(t.title, "Ask Sam about the API");
+        let t = parse_new_task("Add a --verbose flag", row, &[]).unwrap();
+        assert_eq!((t.assignee, t.kind), (None, pabrica_core::TaskKind::Manual));
     }
 
     #[test]

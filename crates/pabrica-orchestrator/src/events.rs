@@ -88,7 +88,9 @@ impl State {
             .collect();
         if rows.is_empty() {
             match &ev.kind {
-                EventKind::PrOpened { .. } | EventKind::ReviewRequested => {
+                EventKind::PrOpened { .. }
+                | EventKind::ReviewRequested
+                | EventKind::MyApprovalReset { .. } => {
                     self.unlinked.entry(pr.clone()).or_default().push(ev);
                     self.out.effects.push(Effect::FetchPr(pr));
                 }
@@ -113,6 +115,10 @@ impl State {
         }
         for row in &rows {
             self.apply_to_row(row, &ev, now);
+        }
+        // Ready for review, by pabrica or by me on the host. Back to draft reopens nothing.
+        if ev.kind == EventKind::PrReady {
+            self.on_pr_ready(&pr, now);
         }
         if matches!(
             ev.kind,
@@ -153,11 +159,54 @@ impl State {
         {
             self.notify_answered(&id, now);
         }
+        if let Some(check) = check_reply_for(row_id, &self.tasks, ev)
+            && let Ok(i) = self.task_index(&check.id)
+        {
+            self.tasks[i] = check;
+            self.save_task(i);
+            self.board_changed(EntityRef::Row(row_id.clone()));
+        }
+        // My review of someone else's PR: these end with the PR, or when I act again.
+        const MY_REVIEW: [TaskKind; 3] = [
+            TaskKind::ReReview,
+            TaskKind::AwaitAuthor,
+            TaskKind::CheckReply,
+        ];
         match &ev.kind {
-            EventKind::PrMerged => self.close_kind(row_id, TaskKind::Merge, Resolution::Done, now),
+            EventKind::PrMerged | EventKind::PrClosed => {
+                if ev.kind == EventKind::PrMerged {
+                    self.close_kind(row_id, TaskKind::Merge, Resolution::Done, now);
+                    self.close_kind(row_id, TaskKind::MarkReady, Resolution::Superseded, now);
+                }
+                for kind in MY_REVIEW {
+                    self.close_kind(row_id, kind, Resolution::Superseded, now);
+                }
+            }
             EventKind::CiPassed { .. } => {
                 for kind in [TaskKind::FixCi, TaskKind::FixTests] {
                     self.supersede_waiting(row_id, kind, now);
+                }
+            }
+            EventKind::MyApproved { .. } => {
+                self.close_kind(row_id, TaskKind::ReReview, Resolution::Done, now)
+            }
+            EventKind::PrMergeReady { .. } => {
+                let url = match &ev.target {
+                    EntityRef::Pr(p) => self.pr_snapshot(p).map_or_else(|| p.to_string(), |s| s.url.clone()),
+                    _ => String::new(),
+                };
+                self.arm_merge(row_id, url, now);
+            }
+            EventKind::MyCommentResolved { thread_id } => {
+                for id in my_comment_tasks(row_id, &self.tasks, &ev.target, thread_id) {
+                    let _ = self.move_task(
+                        &id,
+                        TaskStatus::Closed,
+                        TransitionCause::Close {
+                            resolution: Resolution::Done,
+                        },
+                        now,
+                    );
                 }
             }
             _ => {}
@@ -311,7 +360,12 @@ impl State {
             self.save_row(i);
             return;
         }
-        let requested = waiting.iter().any(|e| e.kind == EventKind::ReviewRequested);
+        let requested = waiting.iter().any(|e| {
+            matches!(
+                e.kind,
+                EventKind::ReviewRequested | EventKind::MyApprovalReset { .. }
+            )
+        });
         let track = self
             .integrations
             .auto_track
@@ -788,12 +842,17 @@ impl State {
         };
         self.tasks[i].assignee = Some(AgentId::me());
         self.save_task(i);
-        if task.kind == TaskKind::TriageComment {
+        let title = match task.kind {
+            TaskKind::TriageComment => Some("Comment verdict"),
+            TaskKind::CheckReply => Some("Reply verdict"),
+            _ => None,
+        };
+        if let Some(title) = title {
             let verdict = NewArtifact {
                 row_id: None,
                 task_id: None,
                 kind: ArtifactKind::ReviewReport,
-                title: "Comment verdict".into(),
+                title: title.into(),
                 content_md: text.to_owned(),
                 path: None,
             };
@@ -988,6 +1047,7 @@ mod tests {
             url: None,
             created_at: chrono::Utc::now(),
             answer: None,
+            seq: 0,
         };
         assert_eq!(issue_url_of(&task), Some(URL));
     }
@@ -1055,6 +1115,7 @@ mod tests {
             url: None,
             created_at: chrono::Utc::now(),
             answer: None,
+            seq: 0,
         };
         let call = r#"pabrica api task.complete '{"id":"task_2","summary":"x"}'"#;
         for c in [

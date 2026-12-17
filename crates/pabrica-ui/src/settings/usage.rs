@@ -48,6 +48,7 @@ fn roster(c: &Config) -> Vec<Agent> {
             role: r.role,
             model: r.model.clone(),
             enabled: r.enabled,
+            skills: r.skills.clone(),
         })
         .collect()
 }

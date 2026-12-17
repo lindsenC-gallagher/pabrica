@@ -29,16 +29,18 @@ use crate::chat::{ChatPanel, ChatPanelEvent};
 use crate::detail::{DETAIL_MIN_W, DetailEvent, DetailPane, DetailTarget};
 use crate::history::{HistoryPage, OpenEntity};
 use crate::keymap::{
-    self, ActiveKeys, AskClaude, Dismiss, FocusSidebar, GoBack, GoForward, NewChat, OpenFeed,
-    OpenPalette, Quit, SHORTCUTS, ShowBoard, ShowHistory, ShowSettings, ShowTodo, ToggleKeyHints,
-    TogglePinDetail, ToggleQueue, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset, display_keys,
+    self, ActiveKeys, AskClaude, Dismiss, FocusPaneLeft, FocusPaneNext, FocusPanePrev,
+    FocusPaneRight, FocusSidebar, GoBack, GoForward, Leader, NewChat, OpenFeed, OpenPalette, Quit,
+    SHORTCUTS, ShowBoard, ShowHistory, ShowSettings, ShowTodo, ToggleKeyHints, TogglePinDetail,
+    ToggleQueue, ToggleSidebar, VIM_SHORTCUTS, ZoomIn, ZoomOut, ZoomReset, display_keys,
 };
+use crate::leader::{self, Step};
 use crate::palette::{Palette, PaletteEvent, Run, kind_label};
 use crate::panel::{self, Panels, Side};
 use crate::settings::SettingsPage;
 use crate::sidebar::{self, Sidebar, SidebarEvent};
 use crate::theme::{apply_theme, builtin};
-use crate::toast::{self, Feed, FeedEvent};
+use crate::toast::{Feed, FeedEvent, ToastStack};
 use crate::todo::TodoPage;
 use crate::webview::{NewTab, WebPane};
 
@@ -112,6 +114,44 @@ pub fn screen_context(page: Page, open: Option<&EntityRef>) -> ScreenContext {
     ctx
 }
 
+/// Puts the first entity in focus and the rest in the selection, and names them in the summary.
+fn add_focus(ctx: &mut ScreenContext, entities: Vec<EntityRef>) {
+    let mut it = entities.into_iter();
+    let Some(first) = it.next() else {
+        return;
+    };
+    let rest: Vec<EntityRef> = it.collect();
+    let names: Vec<String> = std::iter::once(&first)
+        .chain(&rest)
+        .map(|e| format!("{} {}", kind_label(e), e.key()))
+        .collect();
+    let about = format!("Looking at {}", names.join(", "));
+    ctx.summary = if ctx.summary.is_empty() {
+        about
+    } else {
+        format!("{}. {about}", ctx.summary)
+    };
+    ctx.focus = Some(first);
+    ctx.selection = rest;
+}
+
+/// A GitHub PR from its web URL, e.g. `https://github.com/o/r/pull/482/files`.
+pub fn pr_from_url(url: &str) -> Option<pabrica_core::PrRef> {
+    let rest = url.strip_prefix("https://")?;
+    let mut parts = rest.split('/');
+    let host = parts.next()?;
+    let (owner, repo) = (parts.next()?, parts.next()?);
+    if parts.next()? != "pull" {
+        return None;
+    }
+    let number = parts.next()?.split(['?', '#']).next()?.parse().ok()?;
+    Some(pabrica_core::PrRef {
+        provider: pabrica_core::ProviderId::from(format!("github:{host}").as_str()),
+        repo: format!("{owner}/{repo}"),
+        number,
+    })
+}
+
 /// A temporary tab (U10): a detail pane opened from a notification.
 struct Preview {
     pane: Entity<DetailPane>,
@@ -139,8 +179,11 @@ pub struct Workspace {
     chat_panel: Entity<ChatPanel>,
     palette: Entity<Palette>,
     feed: Entity<Feed>,
+    toasts: Entity<ToastStack>,
     feed_open: bool,
     chat_open: bool,
+    /// The open leader menu (vim style): its title and entries.
+    leader: Option<(&'static str, &'static [leader::Entry])>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _events: Task<()>,
@@ -160,13 +203,27 @@ impl Workspace {
         let sidebar = cx.new(|cx| Sidebar::new(engine.clone(), cx));
         let palette = cx.new(|cx| Palette::new(engine.clone(), window, cx));
         let feed = cx.new(|cx| Feed::new(engine.clone(), cx));
+        let toasts = {
+            let this = cx.entity().downgrade();
+            let open: crate::toast::OpenFn = Rc::new(move |e, window, cx| {
+                let _ = this.update(cx, |ws, cx| ws.open_preview(e, window, cx));
+            });
+            cx.new(|_| ToastStack::new(engine.clone(), open))
+        };
         let todo = cx.new(|cx| TodoPage::new(engine.clone(), window, cx));
         let history = cx.new(|cx| HistoryPage::new(engine.clone(), window, cx));
         let settings = cx.new(|cx| SettingsPage::new(engine.clone(), window, cx));
         let chat_panel = cx.new(|cx| ChatPanel::new(engine.clone(), window, cx));
-        let subs = vec![
+        let mut subs = vec![
             // The board opening or closing its detail pane changes how side panels fit.
-            cx.observe(&board, |_, _, cx| cx.notify()),
+            cx.observe(&board, |ws, _, cx| {
+                // An open chat follows the board selection, so it knows what I am looking at.
+                if ws.chat_open {
+                    let c = ws.screen(cx);
+                    ws.chat_panel.update(cx, |p, cx| p.set_context(c, cx));
+                }
+                cx.notify()
+            }),
             cx.subscribe(&board, |this, _, _: &crate::board::DetailOpened, cx| {
                 // The board's pane replaces one opened from search, history or a toast.
                 this.detail = None;
@@ -187,6 +244,13 @@ impl Workspace {
                 |this, _, ev: &ChatPanelEvent, window, cx| match ev {
                     ChatPanelEvent::Close => this.close_chat(window, cx),
                     ChatPanelEvent::Open(e) => this.go(Route::Entity(e.clone()), window, cx),
+                    ChatPanelEvent::RowCreated(id) => {
+                        if this.page != Page::Board {
+                            this.go(Route::Board, window, cx);
+                        }
+                        let id = id.clone();
+                        this.board.update(cx, |b, cx| b.reveal(id, cx));
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -196,7 +260,12 @@ impl Workspace {
                     SidebarEvent::Go(r) => this.go(r.clone(), window, cx),
                     SidebarEvent::AskClaude => this.run_action(&AskClaude, window, cx),
                     SidebarEvent::Search => this.run_action(&OpenPalette, window, cx),
-                    SidebarEvent::Feed => this.run_action(&OpenFeed, window, cx),
+                    SidebarEvent::Feed(g) => this.open_feed(Some(*g), window, cx),
+                    SidebarEvent::JumpToTask(id) => {
+                        this.go(Route::Board, window, cx);
+                        let id = id.clone();
+                        this.board.update(cx, |b, cx| b.jump_to_task(id, window, cx));
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -222,6 +291,22 @@ impl Workspace {
                 },
             ),
         ];
+        // An open leader menu takes the next key before any binding sees it.
+        let leader_keys = {
+            let (this, handle) = (cx.entity().downgrade(), window.window_handle());
+            cx.intercept_keystrokes(move |ev, window, cx| {
+                if window.window_handle() != handle {
+                    return;
+                }
+                let taken = this
+                    .update(cx, |ws, cx| ws.leader_key(&ev.keystroke, window, cx))
+                    .unwrap_or(false);
+                if taken {
+                    cx.stop_propagation();
+                }
+            })
+        };
+        subs.push(leader_keys);
         let events = engine.subscribe(Topics::of(&[
             Topic::Theme,
             Topic::Notifications,
@@ -255,8 +340,10 @@ impl Workspace {
             chat_panel,
             palette,
             feed,
+            toasts,
             feed_open: false,
             chat_open: false,
+            leader: None,
             focus,
             _subs: subs,
             _events: watch,
@@ -541,15 +628,7 @@ impl Workspace {
             self.open_chat(window, cx);
             self.chat_panel.update(cx, |c, cx| c.new_chat(cx));
         } else if is(&OpenFeed) {
-            self.feed_open = !self.feed_open;
-            if self.feed_open {
-                self.close_right_except(RightPanel::Feed, cx);
-                self.feed.update(cx, |f, cx| f.refresh(cx));
-                window.focus(&self.feed.focus_handle(cx), cx);
-            } else {
-                window.focus(&self.focus, cx);
-            }
-            cx.notify();
+            self.open_feed(None, window, cx);
         } else if is(&ToggleQueue) {
             self.sidebar.update(cx, |s, cx| s.toggle_queue(cx));
         } else if is(&Dismiss) {
@@ -570,6 +649,148 @@ impl Workspace {
             }
         } else if is(&Quit) {
             cx.quit();
+        } else if is(&Leader) {
+            self.leader = Some(("Leader", leader::ROOT));
+            cx.notify();
+        } else if let Some(step) = [
+            (&FocusPaneLeft as &dyn Action, PaneStep::Left),
+            (&FocusPaneRight, PaneStep::Right),
+            (&FocusPaneNext, PaneStep::Next),
+            (&FocusPanePrev, PaneStep::Prev),
+        ]
+        .into_iter()
+        .find_map(|(p, s)| is(p).then_some(s))
+        {
+            let to = pane_move(
+                self.current_pane(window, cx),
+                step,
+                self.right_focus(cx).is_some(),
+            );
+            self.focus_pane(to, window, cx);
+        }
+    }
+
+    /// Handles a key while the leader menu is open; true if the menu took it.
+    fn leader_key(
+        &mut self,
+        ks: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((_, menu)) = self.leader else {
+            return false;
+        };
+        let Some(key) = leader::typed(ks) else {
+            return false;
+        };
+        match leader::step(menu, &key) {
+            Step::Open(title, entries) => self.leader = Some((title, entries)),
+            Step::Close => self.leader = None,
+            Step::Run(name) => {
+                self.leader = None;
+                if let Ok(a) = cx.build_action(name, None) {
+                    // Page actions such as `board::ToggleHold` go to the focused view.
+                    if name.starts_with("pabrica::") {
+                        self.run_action(a.as_ref(), window, cx);
+                    } else {
+                        window.dispatch_action(a, cx);
+                    }
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// The bottom-right which-key menu, while the leader is open.
+    fn leader_menu(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        let (title, menu) = self.leader?;
+        let theme = cx.theme();
+        let mut items = h_flex().flex_wrap().gap_1().w(px(440.0));
+        for e in menu {
+            items = items.child(
+                h_flex()
+                    .w(px(216.0))
+                    .gap_2()
+                    .text_sm()
+                    .child(Kbd::label(display_keys(e.key)))
+                    .child(
+                        div()
+                            .truncate()
+                            .when(e.is_group(), |d| d.text_color(theme.primary))
+                            .child(leader_label(e)),
+                    ),
+            );
+        }
+        let head = h_flex()
+            .justify_between()
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(Kbd::label("Esc"))
+                    .child("close"),
+            );
+        Some(
+            v_flex()
+                .p_3()
+                .gap_2()
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .rounded_md()
+                .shadow_lg()
+                .child(head)
+                .child(items)
+                .into_any_element(),
+        )
+    }
+
+    /// The pane that has focus: the sidebar, an open right-side panel, else the page.
+    fn current_pane(&self, window: &Window, cx: &gpui::App) -> Pane {
+        if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
+            Pane::Sidebar
+        } else if self
+            .right_focus(cx)
+            .is_some_and(|f| f.contains_focused(window, cx))
+        {
+            Pane::Right
+        } else {
+            Pane::Page
+        }
+    }
+
+    /// The open right-side panel's focus; one shows at a time (U8).
+    fn right_focus(&self, cx: &gpui::App) -> Option<FocusHandle> {
+        if self.feed_open {
+            Some(self.feed.focus_handle(cx))
+        } else if self.chat_open {
+            Some(self.chat_panel.focus_handle(cx))
+        } else {
+            self.detail.as_ref().map(|(p, _)| p.focus_handle(cx))
+        }
+    }
+
+    fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = match pane {
+            Pane::Sidebar => return self.focus_sidebar(window, cx),
+            Pane::Right => self.right_focus(cx),
+            Pane::Page => Some(match (&self.preview, self.active_tab) {
+                (Some(p), _) => p.pane.focus_handle(cx),
+                (None, Some(_)) => self.focus.clone(),
+                (None, None) => match self.page {
+                    Page::Board => self.board.focus_handle(cx),
+                    Page::Todo => self.todo.focus_handle(cx),
+                    Page::History => self.history.focus_handle(cx),
+                    Page::Settings => self.settings.focus_handle(cx),
+                },
+            }),
+        };
+        if let Some(h) = handle {
+            window.focus(&h, cx);
+            cx.notify();
         }
     }
 
@@ -649,6 +870,24 @@ impl Workspace {
         .detach();
     }
 
+    /// Opens the feed on `group` (`None` for all); the same group again closes it.
+    fn open_feed(
+        &mut self,
+        group: Option<pabrica_core::NotifyGroup>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.feed_open = !(self.feed_open && self.feed.read(cx).group == group);
+        if self.feed_open {
+            self.close_right_except(RightPanel::Feed, cx);
+            self.feed.update(cx, |f, cx| f.show_group(group, cx));
+            window.focus(&self.feed.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
     /// Moves focus to the sidebar list, expanding it first.
     fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar.update(cx, |s, cx| s.focus_list(window, cx));
@@ -679,7 +918,9 @@ impl Workspace {
         window.open_dialog(cx, |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
             let keys = ActiveKeys::get(cx);
-            let mut groups: Vec<&str> = SHORTCUTS.iter().map(|s| s.group).collect();
+            let vim = if keys.vim() { VIM_SHORTCUTS } else { &[] };
+            let all: Vec<_> = SHORTCUTS.iter().chain(vim).collect();
+            let mut groups: Vec<&str> = all.iter().map(|s| s.group).collect();
             groups.dedup();
             let mut cols = h_flex().gap_8().items_start();
             for g in groups {
@@ -687,7 +928,7 @@ impl Workspace {
                     .gap_1()
                     .w(px(260.0))
                     .child(div().pb_1().text_sm().text_color(muted).child(g));
-                for s in SHORTCUTS.iter().filter(|s| s.group == g) {
+                for s in all.iter().filter(|s| s.group == g) {
                     col = col.child(
                         h_flex()
                             .justify_between()
@@ -695,6 +936,23 @@ impl Workspace {
                             .text_sm()
                             .child(s.help)
                             .child(Kbd::label(display_keys(keys.keys(s)))),
+                    );
+                }
+                cols = cols.child(col);
+            }
+            if keys.vim() {
+                let mut col = v_flex()
+                    .gap_1()
+                    .w(px(260.0))
+                    .child(div().pb_1().text_sm().text_color(muted).child("Leader"));
+                for e in leader::ROOT {
+                    col = col.child(
+                        h_flex()
+                            .justify_between()
+                            .gap_4()
+                            .text_sm()
+                            .child(leader_label(e))
+                            .child(Kbd::label(display_keys(&format!("space {}", e.key)))),
                     );
                 }
                 cols = cols.child(col);
@@ -715,11 +973,7 @@ impl Workspace {
                 delivery,
             } => {
                 if delivery.in_app {
-                    let this = cx.entity().downgrade();
-                    let open: toast::OpenFn = Rc::new(move |e, window, cx| {
-                        let _ = this.update(cx, |ws, cx| ws.open_preview(e, window, cx));
-                    });
-                    toast::show(&notification, &self.engine, open, window, cx);
+                    self.toasts.update(cx, |t, cx| t.push(*notification, cx));
                 }
                 if self.feed_open {
                     self.feed.update(cx, |f, cx| f.refresh(cx));
@@ -788,7 +1042,27 @@ impl Workspace {
         if self.page == Page::Settings && self.open.is_none() {
             return self.settings.read(cx).screen_context();
         }
-        screen_context(self.page, self.open.as_ref())
+        let mut ctx = screen_context(self.page, self.open.as_ref());
+        // What is in front wins: a temporary tab, a web tab, a detail pane, then the board.
+        let web = self
+            .active_tab
+            .filter(|_| self.preview.is_none())
+            .and_then(|i| self.tabs.get(i))
+            .map(|(p, _)| p.read(cx).url().to_owned());
+        let entities = if let Some(p) = &self.preview {
+            p.pane.read(cx).context_entities()
+        } else if let Some(url) = &web {
+            ctx.summary = format!("Web tab: {url}");
+            pr_from_url(url).map(EntityRef::Pr).into_iter().collect()
+        } else if let Some((pane, _)) = &self.detail {
+            pane.read(cx).context_entities()
+        } else if self.page == Page::Board {
+            self.board.read(cx).context_entities(cx)
+        } else {
+            Vec::new()
+        };
+        add_focus(&mut ctx, entities);
+        ctx
     }
 
     /// Tells the engine (for `app.screen`) and an open chat what is on screen.
@@ -817,9 +1091,10 @@ impl Workspace {
     }
 
     fn open_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Read the context first: opening the chat closes the detail pane it describes.
+        let ctx = self.screen(cx);
         self.close_right_except(RightPanel::Chat, cx);
         self.chat_open = true;
-        let ctx = self.screen(cx);
         self.chat_panel.update(cx, |c, cx| {
             c.set_context(ctx, cx);
             c.focus_input(window, cx);
@@ -850,12 +1125,13 @@ impl Workspace {
                     .get("keymap")
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or_default();
-                for problem in keymap::apply(&overrides, cx) {
+                for problem in keymap::apply(&overrides, keymap::style_from_config(&config), cx) {
                     eprintln!("pabrica: {problem}");
                 }
                 crate::zoom::init(
                     ws.engine.clone(),
                     crate::zoom::from_config(&config),
+                    crate::zoom::family_from_config(&config),
                     window,
                     cx,
                 );
@@ -964,6 +1240,51 @@ impl Workspace {
             Page::Settings => self.settings.clone().into_any_element(),
         }
     }
+}
+
+/// A leader entry as the menu shows it; groups start with `+`, as in which-key.
+fn leader_label(e: &leader::Entry) -> String {
+    if e.is_group() {
+        format!("+{}", e.label())
+    } else {
+        e.label().to_owned()
+    }
+}
+
+/// The panes Shift+HJKL moves between (vim style), left to right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Sidebar,
+    Page,
+    /// The open detail, chat or notifications panel.
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneStep {
+    Left,
+    Right,
+    Next,
+    Prev,
+}
+
+/// Where a pane move lands: Left and Right stop at the ends, Next and Prev wrap. The right pane
+/// counts only while `right_open`.
+pub fn pane_move(from: Pane, step: PaneStep, right_open: bool) -> Pane {
+    let panes: &[Pane] = if right_open {
+        &[Pane::Sidebar, Pane::Page, Pane::Right]
+    } else {
+        &[Pane::Sidebar, Pane::Page]
+    };
+    let n = panes.len();
+    let i = panes.iter().position(|p| *p == from).unwrap_or(1);
+    let j = match step {
+        PaneStep::Left => i.saturating_sub(1),
+        PaneStep::Right => (i + 1).min(n - 1),
+        PaneStep::Next => (i + 1) % n,
+        PaneStep::Prev => (i + n - 1) % n,
+    };
+    panes[j]
 }
 
 /// The detail pane for an opened entity; todos and links have none.
@@ -1097,7 +1418,7 @@ impl Render for Workspace {
                 ));
         let mut overlay = h_flex().absolute().top_0().bottom_0().right_0();
         // The native web view draws over GPUI, so anything overlaying it hides it.
-        let mut covered = window.has_active_dialog(cx);
+        let mut covered = window.has_active_dialog(cx) || self.leader.is_some();
         match self.detail.as_ref().filter(|_| !in_tab) {
             Some((pane, _)) if detail_pinned => row = row.child(pane.clone()),
             Some((pane, _)) => {
@@ -1138,10 +1459,14 @@ impl Render for Workspace {
             .child(overlay);
         let mut root = h_flex()
             .relative()
-            .size_full()
+            .w_full()
             .track_focus(&self.focus)
             .key_context(keymap::WORKSPACE);
-        for s in SHORTCUTS {
+        // Vim keys reuse Back and Forward, which SHORTCUTS already routes.
+        let vim = VIM_SHORTCUTS
+            .iter()
+            .filter(|s| keymap::shortcut_for((s.action)().as_ref()).is_none());
+        for s in SHORTCUTS.iter().chain(vim) {
             let action = (s.action)();
             if s.context
                 .is_none_or(|c| c != keymap::SIDEBAR && c != keymap::FEED)
@@ -1162,9 +1487,32 @@ impl Render for Workspace {
             // A web tab has its own toolbar in place of the top bar.
             .when(!in_tab, |p| p.child(self.top_bar(cx)))
             .child(main);
+        let hints = self.page == Page::Board && !in_tab;
+        let status = crate::board::status_bar(self.board.read(cx), hints, cx);
         let theme = cx.theme();
         let root = root.bg(theme.background).text_color(theme.foreground);
-        root.child(self.sidebar.clone()).child(page)
+        // The status bar spans the window under the sidebar and the side panels.
+        v_flex()
+            .relative()
+            .size_full()
+            .child(
+                root.flex_1()
+                    .min_h_0()
+                    .child(self.sidebar.clone())
+                    .child(page),
+            )
+            .child(status)
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(36.0))
+                    .right_4()
+                    .child(self.toasts.clone()),
+            )
+            .children(
+                self.leader_menu(cx)
+                    .map(|m| div().absolute().bottom(px(36.0)).right_4().child(m)),
+            )
     }
 }
 
@@ -1176,6 +1524,24 @@ mod tests {
 
     fn row(id: &str) -> Route {
         Route::Entity(EntityRef::Row(RowId::from(id)))
+    }
+
+    #[test]
+    fn pr_urls_become_pr_refs_and_the_first_entity_is_the_focus() {
+        let pr = pr_from_url("https://github.com/o/r/pull/482/files?w=1").unwrap();
+        assert_eq!(
+            (pr.provider.0.as_str(), pr.repo.as_str(), pr.number),
+            ("github:github.com", "o/r", 482)
+        );
+        assert!(pr_from_url("https://github.com/o/r/issues/3").is_none());
+        let mut ctx = ScreenContext::page_only(Page::Board);
+        add_focus(
+            &mut ctx,
+            vec![EntityRef::Pr(pr.clone()), EntityRef::Row(RowId::from("r1"))],
+        );
+        assert_eq!(ctx.focus, Some(EntityRef::Pr(pr)));
+        assert_eq!(ctx.selection.len(), 1);
+        assert!(ctx.summary.contains("Looking at Pull request"), "{}", ctx.summary);
     }
 
     #[test]
@@ -1249,6 +1615,18 @@ mod tests {
         assert_eq!(after_close(Some(2), 0, 2), Some(1));
         assert_eq!(after_close(Some(0), 1, 1), Some(0));
         assert_eq!(after_close(None, 0, 1), None);
+    }
+
+    #[test]
+    fn pane_moves_stop_at_the_ends_and_cycle_wraps() {
+        use Pane::*;
+        assert_eq!(pane_move(Page, PaneStep::Left, true), Sidebar);
+        assert_eq!(pane_move(Sidebar, PaneStep::Left, true), Sidebar);
+        assert_eq!(pane_move(Page, PaneStep::Right, true), Right);
+        assert_eq!(pane_move(Page, PaneStep::Right, false), Page);
+        assert_eq!(pane_move(Right, PaneStep::Next, true), Sidebar);
+        assert_eq!(pane_move(Sidebar, PaneStep::Prev, false), Page);
+        assert_eq!(pane_move(Sidebar, PaneStep::Next, false), Page);
     }
 
     #[test]

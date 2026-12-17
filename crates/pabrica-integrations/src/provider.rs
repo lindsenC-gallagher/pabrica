@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use crate::http::FetchedImage;
 use pabrica_core::{
     Identity, IntegrationEvent, MergeMethod, PrDetail, PrRef, PrSnapshot, ProviderId, RateState,
-    RemoteHit, WorkItemDetail, WorkItemRef,
+    RemoteHit, WorkItemDetail, WorkItemDraft, WorkItemRef,
 };
 
 /// What the poller should watch.
@@ -44,6 +44,18 @@ impl ProviderAction {
             | ProviderAction::ResolveThread { pr, .. } => pr,
         }
     }
+}
+
+/// A pull request for the engine to open (the Raise draft PR task).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewPr {
+    /// `owner/repo` on this provider.
+    pub repo: String,
+    pub head: String,
+    pub base: String,
+    pub title: String,
+    pub body: String,
+    pub draft: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -85,6 +97,18 @@ pub trait Provider: Send + Sync {
     /// An image a body on this host shows (`image.get`), fetched with this account's sign-in.
     /// Refuses URLs on any other host, so the token never leaves the provider.
     async fn fetch_image(&self, _url: &str) -> Result<FetchedImage, ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
+    /// Opens a PR, or returns the open one that already has `head`.
+    async fn create_pr(&self, _pr: &NewPr) -> Result<PrRef, ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
+    /// Writes a work item draft I approved: its fields, then its comment.
+    async fn update_work_item(
+        &self,
+        _wi: &WorkItemRef,
+        _draft: &WorkItemDraft,
+    ) -> Result<(), ProviderError> {
         Err(ProviderError::Unsupported)
     }
 }
