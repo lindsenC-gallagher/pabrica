@@ -487,6 +487,12 @@ impl State {
         if !applies || !self.yolo.nudged.insert(id.clone()) {
             return Ok(false);
         }
+        // Saved, so a restart never allows a second auto-answer; deleted tasks drop out.
+        let spent: Vec<&TaskId> = (self.yolo.nudged.iter())
+            .filter(|t| self.task(t).is_ok())
+            .collect();
+        let v = serde_json::to_value(spent).unwrap_or_default();
+        self.kv(crate::state::kv::YOLO_NUDGED, v);
         self.add_decision(
             NewDecision {
                 row_id: task.row_id.clone(),

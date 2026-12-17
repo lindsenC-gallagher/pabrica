@@ -431,3 +431,40 @@ fn the_hard_limit_list() {
     assert!(file("Edit", "../outside.rs").is_some());
     assert!(hard_limit("mcp__github__merge", &serde_json::json!({}), cwd).is_some());
 }
+
+#[tokio::test]
+async fn a_restart_never_allows_a_second_auto_answer() {
+    let store = Arc::new(MemoryStore::new());
+    let driver = LiveDriver::default();
+    let h = H::with(store.clone(), driver.clone(), config());
+    h.yolo_feature("Restart").await;
+    h.sessions(1).await;
+    let id = driver.task_of(0);
+    let ask = |r: &str| AgentEvent::Question {
+        request_id: r.into(),
+        text: "Which locale?".into(),
+        input: serde_json::json!({}),
+    };
+    driver.emit(0, ask("q1"));
+    h.until(|| async { says_yolo(&driver.controls(0)) }).await;
+    h.until(|| async {
+        store
+            .snapshot()
+            .kv
+            .get(crate::state::kv::YOLO_NUDGED)
+            .is_some()
+    })
+    .await;
+    drop(h);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    let h2 = H::with(store.clone(), driver.clone(), config());
+    h2.sessions(2).await;
+    assert_eq!(driver.task_of(1), id);
+    driver.emit(1, ask("q2"));
+    h2.status_is(&id, TaskStatus::Blocked).await;
+    assert!(
+        !says_yolo(&driver.controls(1)),
+        "the second question is mine"
+    );
+}

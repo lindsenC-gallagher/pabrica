@@ -131,6 +131,8 @@ pub(crate) mod kv {
     pub const PENDING_PROMPTS: &str = "tasks.pending_prompt";
     pub const SNOOZED_TASKS: &str = "tasks.snoozed";
     pub const BOARD_FILTER: &str = "ui.board_filter";
+    /// YOLO tasks whose one auto-answered question is spent (U9).
+    pub const YOLO_NUDGED: &str = "yolo.nudged";
 }
 
 impl State {
@@ -210,7 +212,14 @@ impl State {
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default(),
             last_toast: HashMap::new(),
-            yolo: Default::default(),
+            yolo: crate::yolo::YoloState {
+                nudged: loaded
+                    .kv
+                    .get(kv::YOLO_NUDGED)
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default(),
+                deferred: HashSet::new(),
+            },
             tokens: HashMap::new(),
             // Transcript sequence numbers stay increasing across restarts.
             next_seq: now.timestamp_micros().max(0) as u64,
