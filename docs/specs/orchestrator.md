@@ -103,6 +103,33 @@ impl Engine {
 
 One task owns all mutable state and handles `Command`s in order, so there are no locks around the domain.
 
+## YOLO rows (U9)
+
+A feature or bug row with `yolo` on runs to the end without me. Agents decide, pabrica records each call, and a Signoff at the end lists them for me. The code is in `yolo.rs`.
+
+| What happens | In a YOLO row |
+|---|---|
+| A task's first question (`task.block`, AskUserQuestion, or a silent turn end) | pabrica answers "YOLO: decide yourself and record the decision" and records it as a medium decision. A `task.block` mid-turn is answered when the turn ends. |
+| A second question from the same task | Turns red and notifies me, as today |
+| A permission request inside the worktree, not a hard limit | Allowed. One low decision per task and tool lists what ran. |
+| A hard-limit request | Turns red and notifies me, as today |
+| `decision.add` from an agent | Counts as made on my behalf. `made_by` and `task_id` default to the session's. |
+| Notifications | Only for a task that waits on me: hard-limit permission, second question, agent failure, Signoff ready, Merge ready |
+
+**Hard limits** (`yolo::hard_limit`) always ask me:
+
+- merging, marking ready (`gh pr merge/ready`, `pabrica api pr.merge/pr.mark_ready`)
+- a force push, `git push` naming `main`/`master`, a `+` or `:` refspec, or `--delete`
+- `secret.*`, `config.patch`, `terminal.*`
+- deleting a branch (`git branch -d/-D`) or a worktree (`git worktree remove/prune`)
+- network installs: `npm/pnpm/yarn install|add`, `pip install`, `cargo install|add`, `go get`, `curl`, `wget`, `winget`, `npx` and the like
+- any path outside the worktree (absolute elsewhere, `..`, `~`), `sudo`, command substitution, MCP or unknown tools
+- any untrusted session (a review of someone else's code never runs in YOLO)
+
+**Signoff.** The pipeline's Human review is a `Signoff` task. Its body lists each on-behalf decision, high first, with choice, alternatives, reason, how to reverse, who made it and my verdict. `decision.review` (window only) accepts one, or rejects it with a note. A reject reopens the deciding task with my note, reruns the phases after it, and replaces a red Signoff with a new one that waits for the rerun. Closing the Signoff ("Approve all") accepts what is left and marks the PR ready, like Human review. Merge then comes with the merge-ready event, still mine.
+
+**Switching.** Only I switch YOLO: an agent or chat session gets `Forbidden`. Switching swaps the row's open Human review and Signoff tasks.
+
 ## Acceptance criteria
 
 1. `plan` tests cover: priority order, started-row preference, the focus cap, the WIP cap, the row write lock, role matching, dynamic agents, hold and pause.
@@ -157,3 +184,4 @@ One task owns all mutable state and handles `Command`s in order, so there are no
 - **Review rows on `in_place` repos (review 2 finding 6):** a PR review row gets its own worktree instead of my checkout (`sandboxed`). Test: `a_review_row_on_an_in_place_repo_gets_its_own_worktree`.
 - **Default branch guard (review 2 finding 11):** push finds the default branch from config, `origin/HEAD`, then `git ls-remote --symref origin HEAD`, and skips the push when none answers. Test: `a_master_default_is_found_on_origin_and_never_pushed`.
 - **E2E run 2 (2026-12-17):** see `docs/E2E.md`. Every phase that may commit (Develop, Fix, Review, Test and the repair kinds, not cleanup) pushes the branch after `task.complete` (`pushes_after`). Reopening Review or Test requeues what follows, like Develop and Fix. A status change made by `settle` (Human review turning red) is in the history, by `pabrica`. A needs-me notification cleared earlier is shown again when its task turns red again. Agent process ids go to `AgentProcesses` while the process runs, for the API server's caller check. `image.get` calls `Provider::fetch_image`. Tests: `review_and_test_push_their_commits_too`, `human_review_turning_red_is_in_the_history`, `sending_back_test_takes_human_review_off_me_until_it_reruns`, `an_agent_process_is_registered_while_it_runs`, `image_get_fetches_through_the_provider`.
+- **YOLO rows (U9, 2026-12-17):** `yolo.rs` (`hard_limit`, auto-answer, auto-allow, Signoff body, `decision.review`, Approve all), hooks in `block_on_question`, the permission handler, `notify` and `row.update`; the engine refuses a YOLO switch from a session and fills `decision.add` defaults. Tests in `yolo_tests.rs`: `a_yolo_row_runs_unattended_and_ends_in_a_signoff_sorted_by_significance`, `hard_limits_and_a_second_question_still_come_to_me`, `rejecting_a_decision_sends_its_task_back_and_a_new_signoff_follows`, `only_i_switch_yolo_and_it_swaps_human_review_for_signoff`, `the_hard_limit_list`.

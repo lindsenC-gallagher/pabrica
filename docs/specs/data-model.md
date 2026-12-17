@@ -22,6 +22,7 @@ pub struct Row {
     pub state: RowState,          // Open | Closed
     pub rank: i64,                // lower = higher on the board = higher priority
     pub hold: bool,               // true: agents must not start it
+    pub yolo: bool,               // U9: agents decide for me; feature and bug rows only
     pub parent: Option<RowId>,    // groups rows split from one feature
     pub depends_on: Vec<RowId>,
     pub repo: Option<RepoId>,
@@ -63,7 +64,7 @@ pub enum TaskKind {
 pub enum BlockReason {
     PermissionRequest { tool: String, detail: String },
     Question { text: String },
-    HumanReview, MergeDecision, Mention { url: String },
+    HumanReview, Signoff, MergeDecision, Mention { url: String },
     AgentFailed { error: String },
     Manual,
 }
@@ -98,7 +99,13 @@ pub struct Artifact { pub id: ArtifactId, pub row_id: RowId, pub task_id: Option
     pub title: String, pub content_md: String, pub path: Option<PathBuf> }
 
 pub struct Decision { pub id: DecisionId, pub row_id: RowId, pub question: String,
-    pub choice: String, pub why: String, pub made_by: AgentId, pub at: Timestamp }
+    pub choice: String, pub why: String /* also read as `reason` */, pub made_by: AgentId, pub at: Timestamp,
+    pub task_id: Option<TaskId>,   // the deciding task; a rejected YOLO decision sends it back
+    #[serde(flatten)] pub yolo: OnBehalf }
+
+// U9: what a decision made on my behalf in a YOLO row carries. All empty otherwise.
+pub struct OnBehalf { pub on_behalf_of_user: bool, pub significance: Option<Significance /* Low | Medium | High, rank 1..3 */>,
+    pub alternatives: Vec<String>, pub how_to_reverse: String, pub review: Option<DecisionReview /* accepted, note, at */> }
 ```
 
 `Todo`, `Reminder`, `HistoryEntry`, `Notification` and `IntegrationEvent` are defined in their own specs and live in core too.
@@ -133,7 +140,9 @@ A task is **Blocked** in exactly two cases: its session is waiting on the human,
 
 A **Claude mention** task (decision U2) comes from my own `@claude` comment on a tracked PR or MR, one task per comment id (origin key `<pr>:claude_mention:<comment id>`). Someone else's `@claude` makes nothing. Nobody is assigned and `TaskKind::runs_remotely` is true, so `settle` moves it straight to In progress and no local agent ever starts it: the Claude app does the work. When the Claude bot replies, `TransitionCause::Answered` moves it to **Answered**, stores the reply in `answer` and assigns it to me. Answered is open, so the row stays open, and only I close it. A closed or already answered mention ignores further answers.
 
-Phase mapping: `Research`/`Investigate` show as research, `Plan` as plan, `Develop`/`Fix` as development, `Review` as review, `Test` as test, `HumanReview` as human review. A row with nothing started is proposed. A closed row is complete.
+**YOLO rows (U9):** `pipeline_for` turns the template's `HumanReview` into `Signoff` when `row.yolo` (`review_kind`), and `RowKind::takes_yolo` allows YOLO on feature and bug rows only. A `Signoff` is mine, Blocked with `BlockReason::Signoff` once Test closes, like Human review. `Decision::signoff_key` sorts high significance first, then oldest first; `awaits_signoff` is true for an on-behalf decision with no verdict yet. `decision.review { id, accept, note }` (window only) records my verdict.
+
+Phase mapping: `Research`/`Investigate` show as research, `Plan` as plan, `Develop`/`Fix` as development, `Review` as review, `Test` as test, `HumanReview` and `Signoff` as human review. A row with nothing started is proposed. A closed row is complete.
 
 ## Protocol
 
@@ -170,5 +179,7 @@ Phase mapping: `Research`/`Investigate` show as research, `Plan` as plan, `Devel
 - `Reply::Config` carries JSON, because pabrica-config owns the config schema.
 
 - **U2 (2026-12-17), additive**: `TaskStatus::Answered`, `TaskKind::ClaudeMention` with `runs_remotely()`, `Task.answer` and `ClaudeAnswer`, `EventKind::ClaudeMention` / `ClaudeAnswered` with `claude_mention_key`, `TransitionCause::Answered`, `claude_answer_for`, `BoardFilter.answered`, `BoardCounts.answered` and `NotificationKind::ClaudeAnswered`. The sample board has one Answered card.
+
+- **U9 (2026-12-17), additive**: `Row.yolo`, `NewRow.yolo`, `RowPatch.yolo`, `RowKind::takes_yolo`, `TaskKind::Signoff`, `BlockReason::Signoff`, `Decision.task_id` and `Decision.yolo: OnBehalf` (`on_behalf_of_user`, `significance`, `alternatives`, `how_to_reverse`, `review`), the same on `NewDecision`, `why` also read as `reason`, `Significance` with `rank()`, `DecisionReview`, `rules::review_kind`, and the window-only `Command::DecisionReview` (`decision.review`).
 
 **Left for later**: nothing in core. Other streams can ask S0 for new types or commands.

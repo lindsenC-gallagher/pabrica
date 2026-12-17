@@ -36,6 +36,15 @@ The implementer must confirm each flag against the installed CLI (`claude --help
 3. Record choices with `pabrica api decision.add`. Read `pabrica api docs` to learn the API.
 4. Stay inside your working folder and branch.
 
+**YOLO rows (U9).** `prompt::task_prompt` adds a "YOLO mode" section (`yolo_brief`) when the row has `yolo` on. It tells the agent:
+
+1. Do not ask and do not call `task.block` for a choice.
+2. Pick the most reasonable option, preferring the easiest to reverse.
+3. Record it with `decision.add`: `question`, `choice`, `reason`, `alternatives`, `significance` (`high` for what users see, a public API, data or security; `medium` for design choices; `low` for naming and detail), `how_to_reverse`, `on_behalf_of_user: true`.
+4. Leave the hard limits to the human (see `orchestrator.md`).
+
+A decision I rejected on the Signoff shows in later prompts with my note.
+
 ## Someone else's code runs read-only
 
 A row is **untrusted** when it is a PR review row, or when its PR's author is not me. That is how review requests arrive. Its checkout holds code a stranger wrote, including any `.claude/` settings, hooks, `.mcp.json` and `CLAUDE.md`.
@@ -142,6 +151,8 @@ A `FakeDriver` that replays scripted events ships in the crate for orchestrator 
 | The agent uses its ask-the-user tool | Treated as a question |
 | Turn ends without `task.complete` | Engine blocks the task with the last message |
 
+In a YOLO row the engine answers a task's first question itself and allows permission requests that stay inside the worktree and off the hard-limit list (`orchestrator.md`, YOLO rows).
+
 ## Context policy
 
 ```rust
@@ -210,3 +221,4 @@ S6 driver done (2026-12-16). In `pabrica-agents`:
 - **Containment (2026-12-17):** `contain::prepare_contained` and `contain::contain` put each `claude` process in a job object (Windows) or a process group (Linux). `SessionHandle::group` carries it; the engine registers it with `AgentProcesses::insert_in`, and the API server checks it before the parent walk. Chats get `PABRICA_SESSION_ID` and `PABRICA_SESSION_TOKEN`, are registered and contained, and their token is held to what the chat may do. Tests: `a_contained_process_runs_in_its_job_and_dies_with_it`, `a_tokenless_call_from_an_orphan_in_an_agents_job_is_refused`, `a_chat_is_contained_and_its_token_allows_only_what_the_chat_may_do`. `real_claude_turn` ran once with opus, contained.
 - **Review 3 (2026-12-17):** the spec no longer says a job cannot be left; see "Layers". `contain` no longer resumes: `start_contained` in the launcher registers the process (`LaunchSpec::session`) between `contain` and `resume`, and a job that cannot be made stops the launch. `Job::contains` reads the job's pid list. `AgentProcesses` is keyed by session and pid (`remove_process`), and the engine tags each process's events with a launch epoch. Tests: `a_contained_process_waits_for_resume_and_a_missing_job_fails`, `a_late_exit_of_an_old_process_keeps_the_new_one`, `an_old_processs_late_exit_keeps_the_resumed_one_registered`, `a_tokenless_socket_client_needs_my_ok_for_trust_sensitive_writes`, `agents_and_chats_cannot_fetch_images_or_set_secrets`, `a_card_pass_fits_only_that_call_and_ends_with_the_turn`. A chat's card pass now fits only that exact call and ends with the turn. Baselines are read with `block_in_place` and saved with `spawn_blocking`.
 - **Linux containment (2026-12-17):** the agent leads its own session (`setsid` in `prepare_contained`), and pabrica becomes a child subreaper in `contain`. `contain::Tree` matches a process by session, group or inherited `PABRICA_SESSION_ID`. Dropping it SIGTERMs, then SIGKILLs and reaps what the session left (`leftovers`, `adopted_zombies`). `Caller::adopted_by` makes a caller that reaches the server from outside its session `Unknown`. PTYs register with `AgentProcesses::insert_terminal`. Tests: `a_session_leaves_its_tree_and_its_marked_orphans_behind`, `only_adopted_orphans_are_reaped_by_me`, `an_orphan_that_reaches_the_server_from_outside_its_session_is_unknown`, and on Linux only `an_escaped_orphan_is_refused_and_killed_when_the_session_ends`. Left: macOS cleanup, and escapes that also clear their environment (see "What this does not cover").
+- **YOLO brief (U9, 2026-12-17):** `yolo_brief` in `prompt.rs`; test `a_yolo_row_tells_the_agent_to_decide_and_record`.

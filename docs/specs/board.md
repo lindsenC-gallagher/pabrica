@@ -10,7 +10,7 @@ The board is the main page. It shows every open row as a lane and every task as 
 
 - **Rows** run top to bottom in priority order. Drag a row, or press `Alt+Up` / `Alt+Down`, to change its rank.
 - **Columns**: Waiting, In progress, Closed. There is no Blocked column: a blocked task sits in In progress as a red card, and blocked cards sort first there. An **Answered** Claude mention (U2) sits there too as a green card (the theme's success colour), sorted right after the red ones. A Claude mention still in progress shows "Claude app" where the assignee goes, because the Claude GitHub app does the work.
-- **Row header** shows: kind icon, title, phase stepper, PR chip (draft / open / approved / merged, check status), work item chip, hold toggle, and avatars of agents working on it.
+- **Row header** shows: kind icon, title, phase stepper, PR chip (draft / open / approved / merged, check status), work item chip, hold toggle, YOLO toggle on feature and bug rows (a filled magenta "YOLO" chip when on, a muted "YOLO off" when not; U9), and avatars of agents working on it.
 - **Cards** show: task title, kind, assignee avatar, a spinner while a session runs, context size as a thin bar, and the block reason when blocked, and "Claude answered" when answered.
 - **Closed column** collapses to a count per row. Click to expand.
 - **Backlog**: rows with nothing started carry a "proposed" stepper and sit in rank order with the rest. A row on hold is dimmed.
@@ -31,7 +31,7 @@ The board is the main page. It shows every open row as a lane and every task as 
 
 **Actions**
 
-- **New row** (`n`): pick kind, title, repo, optional PR or work item URL. Pasting a PR URL makes a PR review row or links the PR. Pasting an ADO URL makes a work item row.
+- **New row** (`n`): pick kind, title, repo, optional PR or work item URL, and YOLO on or off for a feature or bug row. Pasting a PR URL makes a PR review row or links the PR. Pasting an ADO URL makes a work item row.
 - **New task** (`t`) on the selected row: title, assignee (any agent or me).
 - **Split** on a feature row: queues a Split task for the architect, which creates child rows.
 - **Open** (`Enter`) a card or row: the detail pane slides in on the right.
@@ -44,6 +44,7 @@ The board is the main page. It shows every open row as a lane and every task as 
 - **Task detail** tabs: Overview, Session (transcript, reply box, Allow / Deny, "Take over in terminal"), Terminal.
 - **PR tab** is native: title, body as markdown, checks, review state, comment threads, and "Open in browser" (`o`). The work item tab is the same idea for ADO.
 - **Human review task**: "Approve and mark ready" closes it and marks the PR ready for review. "Send back" reopens Develop with your note.
+- **Signoff task** (a YOLO row's Human review, U9): the Overview lists each decision made on my behalf, high significance first, with choice, alternatives, reason, how to reverse and who made it. Each has **Accept** and **Reject with note**; a reject sends the deciding task back with the note. **Approve all** accepts the rest, closes the Signoff and marks the PR ready.
 - **Merge task**: "Merge" merges the PR. "Not yet" snoozes the task.
 - **Claude mention task**: the Mention section shows my `@claude` comment. Once answered, a green "Claude's answer" box shows the reply's author, excerpt and link, and "Open in browser" (`o`) opens the reply instead of the mention.
 - **Sidebar**: the Board entry shows the red blocked count and, next to it, a green Answered count.
@@ -169,3 +170,4 @@ S11, 2026-12-16. Built in `pabrica-ui/src/board/**` and `pabrica-ui/src/detail/*
 - **Timeline history (2026-12-17):** `row.get` carries `RowDetail::history`, every task status change with from, to, time and who (agent id, `me`, `pabrica`, or the Claude answer's author). The Timeline tab shows each one instead of the current status. Tests: `row_get_carries_each_task_status_change_and_who_made_it`, `status_changes_show_from_to_and_who`.
 
 - **U7 and U8 (2026-12-17):** pin icons from `gpui_kit_assets::icon_assets!` in `pabrica-ui/src/assets.rs` (ISC licence in `crates/pabrica-ui/LICENSE-LUCIDE`). Text size in `pabrica-ui/src/zoom.rs`; `panel::text_scale` grows the sidebar and `COL_MINS` are applied as rems. Right side: `shell::RightPanel` and `Workspace::close_right_except`; the board emits `board::DetailOpened`. Web view in `pabrica-ui/src/webview.rs` (`LinkPolicy`, `open`, `link_menu`, `link`) and `webview/window.rs`. Markdown body links open through the same rule on click but have no right-click menu: the kit's markdown view has no hook for one. Tests: `pin_button_offers_the_opposite_of_the_current_mode`, `steps_stay_in_range_and_reset_to_the_default`, `opening_a_right_panel_closes_the_other_two`, `code_links_are_known_hosts_and_configured_accounts`, `other_links_get_browser_and_copy_only`. Screenshots: 16 and 24 px board, 24 px with detail, chat replacing detail and back, a GitHub page in the web view.
+- **YOLO rows (U9, 2026-12-17):** `board/view.rs` draws the YOLO chip (`yolo_chip`) and the form button; `BoardView::toggle_yolo` sends `row.update {yolo}`. `detail/signoff.rs` holds the Signoff view: it loads `decision.list` and the row's task titles, sorts by `Decision::signoff_key` (test `the_signoff_lists_my_decisions_high_first_then_oldest_first`), and sends `decision.review`. Approve all reuses the Human review approve (close, then `pr.mark_ready`).
