@@ -33,6 +33,9 @@ gpui::actions!(
         ToggleQueue,
         Dismiss,
         Quit,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
     ]
 );
 
@@ -221,6 +224,30 @@ pub static SHORTCUTS: &[Shortcut] = &[
         TOOLS,
         "Close the open panel",
         false,
+    ),
+    s(
+        "ctrl-=",
+        None,
+        || Box::new(ZoomIn),
+        TOOLS,
+        "Bigger text",
+        true,
+    ),
+    s(
+        "ctrl--",
+        None,
+        || Box::new(ZoomOut),
+        TOOLS,
+        "Smaller text",
+        true,
+    ),
+    s(
+        "ctrl-shift-0",
+        None,
+        || Box::new(ZoomReset),
+        TOOLS,
+        "Reset text size",
+        true,
     ),
     s(
         "ctrl-q",

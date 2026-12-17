@@ -163,6 +163,12 @@ pub fn panels(cx: &App) -> Panels {
         .unwrap_or_default()
 }
 
+/// How much bigger than the default the text is. The sidebar's saved width is at the default
+/// size and grows with the text, so its labels still fit after a zoom.
+pub fn text_scale(cx: &App) -> f32 {
+    crate::zoom::size(cx) / crate::zoom::DEFAULT
+}
+
 /// Sets the layout loaded from the config, and the engine that saves changes from now on.
 pub fn init(engine: EngineHandle, panels: Panels, cx: &mut App) {
     cx.set_global(Store {
@@ -280,7 +286,7 @@ pub fn on_resize<E: InteractiveElement>(el: E, side: Side) -> E {
         }
         let x = f32::from(e.event.position.x);
         let w = match side {
-            Side::Sidebar => x - f32::from(e.bounds.left()),
+            Side::Sidebar => (x - f32::from(e.bounds.left())) / text_scale(cx),
             Side::Detail => f32::from(e.bounds.right()) - x,
         };
         let window_w = f32::from(window.viewport_size().width);

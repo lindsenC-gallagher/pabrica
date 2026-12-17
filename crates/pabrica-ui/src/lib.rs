@@ -21,6 +21,7 @@ mod terminal;
 mod theme;
 mod toast;
 mod todo;
+mod zoom;
 
 pub use app::run;
 pub use board::BoardView;

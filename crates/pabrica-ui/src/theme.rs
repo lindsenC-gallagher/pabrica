@@ -39,6 +39,8 @@ pub fn apply_theme(theme: &Theme, cx: &mut App) {
         Ok(config) => {
             let config = Rc::new(config);
             KitTheme::update(cx, |t| t.apply_config(&config));
+            // `appearance.font_size` wins over the theme file's `font.size`.
+            crate::zoom::apply(cx);
         }
         Err(e) => eprintln!("pabrica: theme {} could not be mapped: {e}", theme.name),
     }

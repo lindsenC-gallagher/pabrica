@@ -102,7 +102,9 @@ impl Section {
             Section::Ado => "azure devops ado tfs token url project api ca integration account",
             Section::Gitlab => "gitlab token url ca integration account",
             Section::Network => "network proxy http https firewall corporate internet",
-            Section::Appearance => "theme dark light colour color system",
+            Section::Appearance => {
+                "theme dark light colour color system font text size zoom web view link browser"
+            }
             Section::Keyboard => "keymap shortcut key binding",
             Section::Data => "folder path cache history retention logs config file",
         }
@@ -580,6 +582,8 @@ pub const CONTROLLED: &[&str] = &[
     "data.history_retention_days",
     "data.http_cache_days",
     "data.session_events_days",
+    "appearance.font_size",
+    "ui.webview",
 ];
 
 /// Keys deliberately left to the file and the API for now.

@@ -421,7 +421,7 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                         .child(
                             v_flex()
                                 .size_full()
-                                .min_w(px(COL_MINS.iter().sum()))
+                                .min_w(gpui::rems(COL_MINS.iter().sum::<f32>() / 16.0))
                                 .child(header)
                                 .child(body),
                         ),
@@ -442,7 +442,7 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
 fn column<E: Styled>(i: usize, mut el: E) -> E {
     el.style().flex_grow = Some(COL_WEIGHTS[i]);
     el.flex_basis(px(0.0))
-        .min_w(px(COL_MINS[i]))
+        .min_w(gpui::rems(COL_MINS[i] / 16.0))
         .overflow_hidden()
 }
 

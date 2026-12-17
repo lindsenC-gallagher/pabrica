@@ -940,12 +940,46 @@ impl SettingsPage {
             }
             list = list.child(row);
         }
+        let size = crate::zoom::size(cx);
+        let zoom = |id: &'static str, label: &'static str, step: i8| {
+            Button::new(id)
+                .label(label)
+                .outline()
+                .small()
+                .on_click(move |_, window, cx| crate::zoom::step(step, window, cx))
+        };
+        let font_size = h_flex()
+            .gap_1()
+            .items_center()
+            .child(zoom("font-smaller", "A-", -1))
+            .child(
+                div()
+                    .w(px(56.0))
+                    .text_center()
+                    .text_sm()
+                    .child(format!("{size} px")),
+            )
+            .child(zoom("font-larger", "A+", 1))
+            .child(zoom("font-reset", "Reset", 0));
         let mut col = v_flex()
             .child(self.row(
                 "app.theme",
                 "Follow system",
                 "Use a light theme when the OS is light.",
                 follow_switch,
+                cx,
+            ))
+            .child(self.row(
+                "appearance.font_size",
+                "Text size",
+                "12 to 24 px. Ctrl+= and Ctrl+- change it anywhere; Ctrl+Shift+0 resets it.",
+                font_size,
+                cx,
+            ))
+            .child(self.switch_row(
+                "ui.webview",
+                "Open code links in pabrica",
+                "GitHub, GitLab and Azure DevOps links open in pabrica's web view. Right-click a link to open it in your browser.",
                 cx,
             ))
             .child(self.section_title("Themes", cx))

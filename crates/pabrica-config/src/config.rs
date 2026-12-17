@@ -28,6 +28,8 @@ pub struct Config {
     pub network: NetworkConfig,
     /// UI state kept between runs, such as the board filters.
     pub ui: UiConfig,
+    /// How the window looks, beyond the theme.
+    pub appearance: AppearanceConfig,
 }
 
 impl Config {
@@ -227,6 +229,13 @@ impl Config {
                 "network.proxy".into(),
                 "must be an http:// or https:// URL with a host, e.g. http://proxy.corp:8080"
                     .into(),
+            );
+        }
+        let size = self.appearance.font_size;
+        if !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size) {
+            bad(
+                "appearance.font_size".into(),
+                format!("must be between {MIN_FONT_SIZE} and {MAX_FONT_SIZE} px, got {size}"),
             );
         }
         out
@@ -794,6 +803,23 @@ mod tests {
     }
 
     #[test]
+    fn font_size_defaults_to_16_and_must_stay_between_12_and_24() {
+        let mut c = Config::default();
+        assert_eq!(c.appearance.font_size, 16.0);
+        assert!(c.ui.webview);
+        for (size, ok) in [(12.0, true), (24.0, true), (11.0, false), (25.0, false)] {
+            c.appearance.font_size = size;
+            let bad = c
+                .validate()
+                .iter()
+                .any(|p| p.key.as_deref() == Some("appearance.font_size"));
+            assert_eq!(bad, !ok, "{size}");
+        }
+        let ui: UiConfig = serde_json::from_value(serde_json::json!({ "webview": false })).unwrap();
+        assert!(!ui.webview);
+    }
+
+    #[test]
     fn side_panel_layout_reads_from_ui() {
         let ui: UiConfig = serde_json::from_value(serde_json::json!({
             "sidebar": { "pinned": false, "width": 300.0 },
@@ -812,7 +838,7 @@ mod tests {
 }
 
 /// UI state kept between runs. Written by the app, not usually by hand.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
     pub board: BoardUiConfig,
@@ -820,6 +846,36 @@ pub struct UiConfig {
     pub sidebar: PanelUiConfig,
     /// The right detail pane: pinned or floating, and its width.
     pub detail: PanelUiConfig,
+    /// Open GitHub, GitLab and Azure DevOps links in pabrica's own web view, not the browser.
+    pub webview: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            board: BoardUiConfig::default(),
+            sidebar: PanelUiConfig::default(),
+            detail: PanelUiConfig::default(),
+            webview: true,
+        }
+    }
+}
+
+pub const MIN_FONT_SIZE: f32 = 12.0;
+pub const MAX_FONT_SIZE: f32 = 24.0;
+
+/// How the window looks, beyond the theme.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceConfig {
+    /// UI text size in px, 12 to 24. Ctrl+= and Ctrl+- change it.
+    pub font_size: f32,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self { font_size: 16.0 }
+    }
 }
 
 /// A side panel's layout; an unset field uses the app's default.

@@ -102,3 +102,8 @@ data:
 #     (http://user:pass@host:port works too). Leave out to use HTTPS_PROXY, HTTP_PROXY
 #     and NO_PROXY, then the OS proxy settings (Windows: Internet Options).
 network: {}
+
+# Appearance.
+#   font_size: UI text size in px, 12 to 24 (Ctrl+= and Ctrl+- change it).
+appearance:
+  font_size: 16.0

@@ -30,7 +30,8 @@ use crate::history::{HistoryPage, OpenEntity};
 use crate::keymap::{
     self, ActiveKeys, AskClaude, Dismiss, FocusSidebar, GoBack, GoForward, NewChat, OpenFeed,
     OpenPalette, Quit, SHORTCUTS, ShowBoard, ShowHistory, ShowSettings, ShowTodo, ToggleKeyHints,
-    TogglePinDetail, TogglePinSidebar, ToggleQueue, ToggleSidebar, display_keys,
+    TogglePinDetail, TogglePinSidebar, ToggleQueue, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset,
+    display_keys,
 };
 use crate::palette::{Palette, PaletteEvent, Run, kind_label};
 use crate::panel::{self, EDGE_W, Panels, Side};
@@ -359,6 +360,11 @@ impl Workspace {
             panel::toggle_pin(Side::Sidebar, window, cx);
         } else if is(&TogglePinDetail) {
             panel::toggle_pin(Side::Detail, window, cx);
+        } else if let Some(step) = [(&ZoomIn as &dyn Action, 1), (&ZoomOut, -1), (&ZoomReset, 0)]
+            .into_iter()
+            .find_map(|(z, s)| is(z).then_some(s))
+        {
+            crate::zoom::step(step, window, cx);
         } else if is(&OpenPalette) {
             self.open_palette(window, cx);
         } else if is(&ToggleKeyHints) {
@@ -668,6 +674,12 @@ impl Workspace {
                 for problem in keymap::apply(&overrides, cx) {
                     eprintln!("pabrica: {problem}");
                 }
+                crate::zoom::init(
+                    ws.engine.clone(),
+                    crate::zoom::from_config(&config),
+                    window,
+                    cx,
+                );
                 if starting {
                     panel::init(ws.engine.clone(), Panels::from_config(&config), cx);
                     window.refresh();

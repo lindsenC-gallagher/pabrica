@@ -168,7 +168,7 @@ impl Sidebar {
         if self.is_collapsed(cx) {
             52.0
         } else {
-            panel::panels(cx).width(Side::Sidebar, 0.0)
+            panel::panels(cx).width(Side::Sidebar, 0.0) * panel::text_scale(cx)
         }
     }
 
@@ -496,7 +496,7 @@ impl Sidebar {
             .id(("sidebar-row", i))
             .gap_2()
             .px_2()
-            .h(px(30.0))
+            .h(gpui::rems(1.875))
             .rounded_md()
             .border_1()
             .border_color(theme.transparent)
@@ -610,6 +610,7 @@ impl Sidebar {
             .child(
                 h_flex()
                     .px_2()
+                    .gap_2()
                     .justify_between()
                     .text_sm()
                     .child(h_flex().gap_2().child(queue_button).child(if paused {

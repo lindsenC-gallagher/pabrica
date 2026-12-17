@@ -167,9 +167,10 @@ impl BoardView {
     }
 
     /// Scrolls the grid sideways so grid column `col` is in view.
-    fn reveal_column(&self, col: usize) {
+    fn reveal_column(&self, col: usize, scale: f32) {
         let view_w = f32::from(self.hscroll.bounds().size.width);
-        let widths = column_widths(view_w);
+        // Column minimums are in rems, so they grow with the text.
+        let widths = column_widths(view_w / scale).map(|w| w * scale);
         let start: f32 = widths[..col].iter().sum();
         let offset = self.hscroll.offset();
         let x = scroll_to_show(f32::from(offset.x), view_w, start, start + widths[col]);
@@ -298,7 +299,7 @@ impl BoardView {
                 self.reveal(ix, card);
             }
             if let Some(col) = grid.column(&sel) {
-                self.reveal_column(col);
+                self.reveal_column(col, crate::panel::text_scale(cx));
             }
         }
         self.sel = Some(sel);
