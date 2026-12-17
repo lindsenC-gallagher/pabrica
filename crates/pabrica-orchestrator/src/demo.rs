@@ -4,7 +4,8 @@ use std::path::Path;
 
 use anyhow::Context;
 use pabrica_config::{
-    AgentsConfig, ConfigApi, ConfigStore, OsKeyring, Paths, Profile, SecretStore, secret_key_for,
+    AgentsConfig, ConfigApi, ConfigStore, Env, OsKeyring, Paths, Profile, SecretStore, SystemEnv,
+    secret_key_for,
 };
 use pabrica_core::{AgentId, ModelPolicy, TaskKind, TaskStatus};
 use pabrica_store::Store;
@@ -24,7 +25,8 @@ const NON_OPUS_KINDS: [TaskKind; 6] = [
 
 /// Refuses any folder that is not a demo profile folder, so seeding and reset never touch real data.
 fn check_demo_dir(dir: &Path) -> anyhow::Result<()> {
-    let normal = Paths::from_system_for(Profile::Normal);
+    // The real profile's default folders: the PABRICA_* overrides would make both profiles agree.
+    let normal = Paths::resolve_for(&WithoutOverrides(SystemEnv), Profile::Normal);
     let named = dir.file_name().is_some_and(|n| n == Profile::Demo.name());
     let overlaps = [&normal.config_dir, &normal.data_dir]
         .iter()
@@ -35,6 +37,21 @@ fn check_demo_dir(dir: &Path) -> anyhow::Result<()> {
         dir.display()
     );
     Ok(())
+}
+
+/// The environment minus `PABRICA_*`, to find the real profile's own folders.
+struct WithoutOverrides<E>(E);
+
+impl<E: Env> Env for WithoutOverrides<E> {
+    fn var(&self, key: &str) -> Option<String> {
+        (!key.starts_with("PABRICA_"))
+            .then(|| self.0.var(key))
+            .flatten()
+    }
+
+    fn home_dir(&self) -> Option<std::path::PathBuf> {
+        self.0.home_dir()
+    }
 }
 
 /// Writes the demo config and sample board the first time `paths` is used. Returns whether it seeded.

@@ -25,6 +25,7 @@ $ pabrica api theme.set '{"name":"Harbour Night"}'
 - **`pabrica api docs`** prints `docs/api.md`, which is embedded in the executable.
 - **`pabrica api events.subscribe '{"topics":["board"]}'`** streams one JSON event per line until interrupted.
 - **`--pretty`** indents the output.
+- **`demo`** (U6) is window-only and works only in the demo profile: the Demo controls window uses it to inject integration events, drive scripted agents, auto-play, tick and jump the clock. The socket gets `forbidden`, and a normal profile refuses it even in debug builds.
 - **`pabrica api --demo <method>`** talks to the demo app's socket (`pabrica-demo-<user>` / `pabrica-demo.sock`, U6). The engine gives every agent, chat and terminal it starts `PABRICA_SOCKET` set to the socket it serves, so an agent's `pabrica api` calls reach the app that started it.
 
 ## Transport

@@ -44,6 +44,15 @@ On its first start the demo profile gets a sample board and a config with the **
 
 - **Drive it from a shell:** `pabrica api --demo board.get`. Agents the demo app starts reach the demo app on their own.
 - **Start over:** `pabrica --demo --reset` deletes only the demo folders and demo tokens, then starts fresh. Close the demo app first.
+- **Make things happen now:** the demo opens a second window, **Demo controls** (`Ctrl+Shift+F12` brings it back). It feeds the demo engine the same events a real poll or agent would:
+
+  | Section | What you can do |
+  |---|---|
+  | **Integration events** | On a chosen row's PR: your `@claude` mention, Claude's answer, a mention of you, a review comment, review requested, CI or tests failed, CI passed, merge conflict, branch behind, changes requested, approved, merge ready, draft or ready, merged, closed unmerged. |
+  | **Agents** | Simulated agents (the default) start at once. Make the one on a task **Complete**, **Block** with a question, ask **Permission**, fill its **Context**, or **Fail**. **Auto-play** completes each one after 1 to 30 seconds, so rows move through their phases on their own. Switch to real agents (opus `claude`) when you want them. |
+  | **Orchestrator** | Tick, pause or resume the queue, change max parallel agents, and watch which agent works on which task. |
+  | **Time and notifications** | Fire due reminders and snoozes now, and turn do-not-disturb on or off. |
+  | **Scenarios** | **@claude round trip**: your mention, then the bot's answer two seconds later. |
 - **Overrides still win:** if you set `PABRICA_CONFIG_DIR`, `PABRICA_DATA_DIR` or `PABRICA_SOCKET`, the demo uses them too. Leave them unset for a clean split.
 
 ## Set it up

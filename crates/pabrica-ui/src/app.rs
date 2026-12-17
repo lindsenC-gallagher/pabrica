@@ -17,6 +17,9 @@ pub fn window_title() -> &'static str {
     }
 }
 
+#[path = "demo_window.rs"]
+mod demo_window;
+
 /// Opens the main window and blocks until the app quits.
 pub fn run(engine: EngineHandle) {
     gpui_platform::application()
@@ -26,6 +29,7 @@ pub fn run(engine: EngineHandle) {
             // Paint the built-in theme at once; the engine's active theme follows when it answers.
             theme::apply_theme(&theme::builtin(Appearance::Dark), cx);
             keymap::bind(cx);
+            demo_window::init(engine.clone(), cx);
             let bounds = Bounds::centered(None, size(px(1400.0), px(860.0)), cx);
             cx.open_window(
                 WindowOptions {
