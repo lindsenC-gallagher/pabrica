@@ -333,6 +333,38 @@ impl FakeState {
                 settle(&mut self.tasks);
                 (Reply::Ok, board(vec![EntityRef::Task(id)]))
             }
+            // A plain version of the engine's drag: no agents to stop here.
+            TaskMove { id, to } => {
+                let cause = match to {
+                    TaskStatus::InProgress => {
+                        let i = self.task_index(&id)?;
+                        self.tasks[i].assignee = Some(AgentId::me());
+                        TransitionCause::Start { session: None }
+                    }
+                    TaskStatus::Closed => TransitionCause::Close {
+                        resolution: Resolution::Done,
+                    },
+                    _ => TransitionCause::Requeue,
+                };
+                self.move_task(&id, to, cause)?;
+                (Reply::Ok, board(vec![EntityRef::Task(id)]))
+            }
+            TaskTriage { id, fix, .. } => {
+                if fix {
+                    let i = self.task_index(&id)?;
+                    self.tasks[i].kind = TaskKind::AddressComment;
+                    self.tasks[i].assignee = None;
+                    self.move_task(&id, TaskStatus::Waiting, TransitionCause::Requeue)?;
+                } else {
+                    let resolution = Resolution::Cancelled;
+                    self.move_task(
+                        &id,
+                        TaskStatus::Closed,
+                        TransitionCause::Close { resolution },
+                    )?;
+                }
+                (Reply::Ok, board(vec![EntityRef::Task(id)]))
+            }
             TaskClose { id, resolution, .. } => {
                 self.move_task(
                     &id,

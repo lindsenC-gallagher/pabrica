@@ -465,3 +465,22 @@ fn fake_engine_serves_a_work_item_detail_and_its_inline_image() {
     });
     assert!(missing.is_err());
 }
+
+#[test]
+fn the_fake_moves_tasks_between_columns_like_a_drag() {
+    let h = FakeEngine::start();
+    let id = TaskId::from("task_3");
+    let get = |id: &TaskId| match h.call_blocking(Command::TaskGet { id: id.clone() }) {
+        Ok(Reply::Task(d)) => d.view.task,
+        other => panic!("unexpected {other:?}"),
+    };
+    for to in [
+        TaskStatus::Waiting,
+        TaskStatus::InProgress,
+        TaskStatus::Closed,
+    ] {
+        h.call_blocking(Command::TaskMove { id: id.clone(), to })
+            .unwrap_or_else(|e| panic!("move to {to:?}: {e:?}"));
+        assert_eq!(get(&id).status, to);
+    }
+}
