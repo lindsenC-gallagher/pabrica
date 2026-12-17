@@ -389,7 +389,10 @@ mod platform {
         builder: WebViewBuilder<'_>,
         window: &gpui::Window,
     ) -> wry::Result<wry::WebView> {
-        let raw = match window.window_handle()?.as_raw() {
+        // gpui's own `Window::window_handle` shadows the trait method.
+        let handle = HasWindowHandle::window_handle(window)
+            .map_err(|_| wry::Error::UnsupportedWindowHandle)?;
+        let raw = match handle.as_raw() {
             RawWindowHandle::Xcb(h) => {
                 RawWindowHandle::Xlib(XlibWindowHandle::new(h.window.get().into()))
             }
