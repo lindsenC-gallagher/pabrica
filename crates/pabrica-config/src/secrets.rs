@@ -6,8 +6,9 @@ use std::sync::Mutex;
 use pabrica_core::SecretKey;
 
 use crate::paths::{Env, SystemEnv};
+use crate::profile::{Profile, profile};
 
-/// The keystore service name; the account name is the [`SecretKey`].
+/// The normal profile's keystore service; the account name is the [`SecretKey`].
 pub const KEYRING_SERVICE: &str = "pabrica";
 
 #[derive(Debug, thiserror::Error)]
@@ -46,12 +47,28 @@ pub fn secret_env_var(key: &SecretKey) -> String {
 }
 
 /// The OS keystore: Windows Credential Manager, macOS Keychain or the Linux Secret Service.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct OsKeyring;
+/// Each profile has its own service, so demo tokens never touch the real ones.
+#[derive(Clone, Copy, Debug)]
+pub struct OsKeyring {
+    pub service: &'static str,
+}
 
 impl OsKeyring {
-    fn entry(key: &SecretKey) -> Result<keyring::Entry, SecretError> {
-        keyring::Entry::new(KEYRING_SERVICE, &key.0).map_err(map_keyring)
+    pub fn for_profile(p: Profile) -> Self {
+        Self {
+            service: p.keyring_service(),
+        }
+    }
+
+    fn entry(&self, key: &SecretKey) -> Result<keyring::Entry, SecretError> {
+        keyring::Entry::new(self.service, &key.0).map_err(map_keyring)
+    }
+}
+
+impl Default for OsKeyring {
+    /// The process profile's service.
+    fn default() -> Self {
+        Self::for_profile(profile())
     }
 }
 
@@ -67,7 +84,7 @@ fn map_keyring(e: keyring::Error) -> SecretError {
 
 impl SecretStore for OsKeyring {
     fn get(&self, key: &SecretKey) -> Result<Option<String>, SecretError> {
-        match Self::entry(key)?.get_password() {
+        match self.entry(key)?.get_password() {
             Ok(v) => Ok(Some(v)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(map_keyring(e)),
@@ -75,11 +92,11 @@ impl SecretStore for OsKeyring {
     }
 
     fn set(&self, key: &SecretKey, value: &str) -> Result<(), SecretError> {
-        Self::entry(key)?.set_password(value).map_err(map_keyring)
+        self.entry(key)?.set_password(value).map_err(map_keyring)
     }
 
     fn delete(&self, key: &SecretKey) -> Result<(), SecretError> {
-        match Self::entry(key)?.delete_credential() {
+        match self.entry(key)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(map_keyring(e)),
         }
@@ -116,10 +133,10 @@ impl<S: SecretStore, E: Env + Send + Sync> SecretStore for EnvFallback<S, E> {
     }
 }
 
-/// The store the app uses: the OS keystore with the env-var fallback.
+/// The store the app uses: the process profile's OS keystore with the env-var fallback.
 pub fn system_secret_store() -> EnvFallback<OsKeyring, SystemEnv> {
     EnvFallback {
-        inner: OsKeyring,
+        inner: OsKeyring::default(),
         env: SystemEnv,
     }
 }
@@ -229,7 +246,7 @@ mod tests {
     #[ignore]
     fn real_keystore_round_trip() {
         let k = SecretKey("pabrica-test:ignored-test".into());
-        let s = OsKeyring;
+        let s = OsKeyring::for_profile(Profile::Normal);
         s.set(&k, "secret-value").unwrap();
         assert_eq!(s.get(&k).unwrap().as_deref(), Some("secret-value"));
         s.delete(&k).unwrap();

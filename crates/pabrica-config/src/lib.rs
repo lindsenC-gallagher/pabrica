@@ -4,6 +4,7 @@
 
 mod config;
 mod paths;
+mod profile;
 mod secrets;
 mod store;
 mod theme;
@@ -11,6 +12,7 @@ mod watch;
 
 pub use config::*;
 pub use paths::*;
+pub use profile::*;
 pub use secrets::*;
 pub use store::*;
 pub use theme::*;

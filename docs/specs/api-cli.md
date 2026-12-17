@@ -25,6 +25,7 @@ $ pabrica api theme.set '{"name":"Harbour Night"}'
 - **`pabrica api docs`** prints `docs/api.md`, which is embedded in the executable.
 - **`pabrica api events.subscribe '{"topics":["board"]}'`** streams one JSON event per line until interrupted.
 - **`--pretty`** indents the output.
+- **`pabrica api --demo <method>`** talks to the demo app's socket (`pabrica-demo-<user>` / `pabrica-demo.sock`, U6). The engine gives every agent, chat and terminal it starts `PABRICA_SOCKET` set to the socket it serves, so an agent's `pabrica api` calls reach the app that started it.
 
 ## Transport
 

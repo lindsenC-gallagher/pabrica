@@ -27,6 +27,10 @@ pub fn start_from_system() -> anyhow::Result<App> {
 pub fn start(paths: &Paths) -> anyhow::Result<App> {
     std::fs::create_dir_all(&paths.data_dir).context("creating the data folder")?;
     let lock = lock_data_dir(&paths.data_dir)?;
+    let demo = pabrica_config::profile().is_demo();
+    if demo && crate::demo::seed_if_empty(paths)? {
+        tracing::info!("seeded the demo profile at {}", paths.config_dir.display());
+    }
     let config = ConfigStore::open(paths.config_file()).context("reading the config")?;
     // A broken watcher only costs live reload.
     if let Err(e) = config.watch_file() {
@@ -53,7 +57,9 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
             Arc::new(MissingDriver(e.to_string()))
         }
     };
+    // The demo profile must never change the real app's login entry.
     let autostart: Arc<dyn Autostart> = match OsAutostart::for_current_exe() {
+        _ if demo => Arc::new(MemoryAutostart::default()),
         Ok(a) => Arc::new(a),
         Err(e) => {
             tracing::warn!("launch at login is unavailable: {e}");
@@ -86,6 +92,7 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
             tick: Duration::from_secs(5),
             poll_every: Some(Duration::from_secs(60)),
             data_dir: paths.data_dir.clone(),
+            agent_env: vec![("PABRICA_SOCKET".into(), paths.socket.clone())],
         },
     };
     let handle = runtime.block_on(async { Engine::start(deps) });
@@ -97,7 +104,7 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
 }
 
 /// One engine per data folder: two on one database would fight over it. The OS frees the lock on exit.
-fn lock_data_dir(dir: &std::path::Path) -> anyhow::Result<std::fs::File> {
+pub(crate) fn lock_data_dir(dir: &std::path::Path) -> anyhow::Result<std::fs::File> {
     let file = std::fs::File::create(dir.join("pabrica.lock")).context("creating the lock file")?;
     match file.try_lock() {
         Ok(()) => Ok(file),

@@ -21,6 +21,8 @@
 | Database, worktrees, attachments, logs | `$XDG_DATA_HOME/pabrica` or `~/.local/share/pabrica` | `PABRICA_DATA_DIR` |
 | Socket (Unix) | `$XDG_RUNTIME_DIR/pabrica.sock`, else the data folder | `PABRICA_SOCKET` |
 
+**Demo profile (U6).** `pabrica --demo` swaps every `pabrica` above for `pabrica-demo`: `~/.config/pabrica-demo`, `~/.local/share/pabrica-demo`, socket `pabrica-demo-<user>` (pipe) or `pabrica-demo.sock`, and keystore service `pabrica-demo`. The `PABRICA_*` overrides still win. Its lock is `pabrica.lock` in the demo data folder, so it runs next to the normal app.
+
 ## Example file
 
 ```yaml
@@ -92,7 +94,7 @@ pub struct SecretKey(pub String);   // the integration id, e.g. "github:github.c
 - **Atomic writes**: write to a temp file in the same folder, then rename. The watcher ignores the app's own writes.
 - **Validation**: limits must be at least 1, repo paths must exist, integration ids must be unique, model names must be non-empty. Each failure is a `ConfigProblem`, never a panic.
 - **Comments**: a patch from the Settings page or the API rewrites the file and drops hand-written comments. The default file's comments are re-added from the template.
-- **Keyring**: the `keyring` crate, service name `pabrica`, account name is the `SecretKey`. The implementer checks the crate's current API and platform features with context7.
+- **Keyring**: the `keyring` crate, service name `pabrica` (`pabrica-demo` in the demo profile), account name is the `SecretKey`. The implementer checks the crate's current API and platform features with context7.
 - **Fallback for headless use**: if the keystore is unavailable, an environment variable is read instead: `PABRICA_SECRET_<ID>` with the id upper-cased and non-alphanumerics as `_`. The app never writes secrets to disk.
 - **Secrets through the API**: `secret.set` exists; `secret.get` does not. The API reports only whether a secret is set.
 
@@ -119,4 +121,5 @@ pub struct SecretKey(pub String);   // the integration id, e.g. "github:github.c
 
 - **Allowed tools (2026-12-17):** `agents.allowed_tools` (all repos) and `repos[].allowed_tools` (one repo) are Claude Code permission rules, such as `Bash(npm test *)`. `Config::allowed_tools(repo)` joins them, global first, without repeats or blanks. The engine passes them as `--allowedTools` to task sessions on my own code, after the reporting rules. Sessions on untrusted rows (PR reviews, PRs by others) never get them. Both lists are empty by default: which test and build commands run unasked is your call.
 - **Network proxy (2026-12-17):** `network.proxy` (`NetworkConfig`) is one `http://` or `https://` proxy URL, credentials allowed, for every provider request. It replaces `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and the OS proxy settings. Unset by default; the default file has a commented `network: {}` section. Validation refuses other schemes and a missing host. Test: `network_proxy_must_be_an_http_url_with_a_host`. The engine passes it to every provider it builds and to the account Test, and rebuilds every provider when it changes (test `a_new_network_proxy_rebuilds_every_provider_with_it`). Settings has a Network section for it.
+- **Demo profile (U6, 2026-12-17):** `Profile::{Normal, Demo}`, chosen once per process with `set_profile` and read with `profile()`. `Paths::resolve_for(env, profile)` and `Paths::from_system()` follow it, and so do `OsKeyring::default()` and `system_secret_store()` (`OsKeyring { service }`). Test `demo_profile_shares_nothing_with_the_normal_one` checks every folder, file, socket and keystore service differs. Seeding and `--reset` are in `pabrica_orchestrator::demo` (`seed_if_empty`, `reset`): both refuse any folder not named `pabrica-demo` or overlapping the normal profile, and reset refuses while a demo app holds the lock. Reset deletes the demo tokens of every integration in the demo config, then both demo folders.
 - **Roster count (review 2 finding 12):** `count` is capped at `MAX_AGENT_COUNT` (10), and an extra agent such as "Developer 2" may not clash with another entry. Test: `roster_count_is_capped_and_its_names_may_not_clash`.

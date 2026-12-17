@@ -13,7 +13,7 @@ You need Rust (the version in `rust-toolchain.toml` installs itself) and the [`c
 
 1. Build: `cargo build --release`
 2. Run: `target/release/pabrica`
-3. Try it on demo data first: `target/release/pabrica --fake`
+3. Try it safely first (see below): `target/release/pabrica --demo`
 
 On Linux, install the GPUI libraries first:
 
@@ -21,6 +21,30 @@ On Linux, install the GPUI libraries first:
 sudo apt install build-essential pkg-config libfontconfig-dev libwayland-dev \
   libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 libdbus-1-dev
 ```
+
+## Try it safely
+
+Two modes leave your real board, config and tokens alone:
+
+| Mode | What runs | What it keeps |
+|---|---|---|
+| `pabrica --fake` | An in-memory engine with sample data. No agents, no integrations. | Nothing. Every start is the same sample board. |
+| `pabrica --demo` | The real engine on a separate **demo profile**. | Its own config, database, socket and keystore entries, between runs. |
+
+The demo profile lives next to your real one:
+
+| What | Where |
+|---|---|
+| **Config** | `~/.config/pabrica-demo/config.yaml` |
+| **Data** | `~/.local/share/pabrica-demo` |
+| **Socket** | pipe `pabrica-demo-<user>` on Windows, `pabrica-demo.sock` elsewhere |
+| **Tokens** | keystore service `pabrica-demo` |
+
+On its first start the demo profile gets a sample board and a config with the **queue paused**, every agent on **opus**, and no accounts. Agents only run when you un-pause. The window title says **pabrica (demo)** and the sidebar shows a **Demo** badge. It runs alongside the normal app.
+
+- **Drive it from a shell:** `pabrica api --demo board.get`. Agents the demo app starts reach the demo app on their own.
+- **Start over:** `pabrica --demo --reset` deletes only the demo folders and demo tokens, then starts fresh. Close the demo app first.
+- **Overrides still win:** if you set `PABRICA_CONFIG_DIR`, `PABRICA_DATA_DIR` or `PABRICA_SOCKET`, the demo uses them too. Leave them unset for a clean split.
 
 ## Set it up
 

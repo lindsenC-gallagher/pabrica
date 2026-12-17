@@ -493,6 +493,7 @@ impl H {
                 tick: Duration::from_secs(3600),
                 poll_every,
                 data_dir: std::env::temp_dir(),
+                agent_env: vec![("PABRICA_SOCKET".into(), "test-socket".into())],
             },
         });
         let events = running.handle.subscribe(Topics::all());
@@ -1666,6 +1667,11 @@ async fn take_over_pauses_the_agent_and_hands_back_on_exit() {
             .iter()
             .any(|(k, v)| k == "PABRICA_TASK_ID" && v == &task.0)
     );
+    assert!(
+        pty.env
+            .iter()
+            .any(|(k, v)| k == "PABRICA_SOCKET" && v == "test-socket")
+    );
 
     // Output before the first resize waits for the view.
     let term = h.engine.subscribe(Topics::terminal(id));
@@ -1928,6 +1934,10 @@ async fn a_chat_streams_its_answer_and_resumes_after_a_restart() {
     );
     assert!(spec.system_append.contains("pabrica://task/<id>"));
     assert!(spec.env.iter().any(|(k, _)| k == "PABRICA_CHAT_ID"));
+    assert!(
+        spec.env
+            .contains(&("PABRICA_SOCKET".into(), "test-socket".into()))
+    );
     assert_eq!(spec.resume, None);
 
     h.driver.emit(
@@ -2959,6 +2969,7 @@ async fn an_agent_session_may_only_touch_its_own_task_and_must_prove_its_id() {
         .id
         .clone();
     let token = h.driver.env_of(0, "PABRICA_SESSION_TOKEN");
+    assert_eq!(h.driver.env_of(0, "PABRICA_SOCKET"), "test-socket");
     let agent = h
         .engine
         .for_socket()

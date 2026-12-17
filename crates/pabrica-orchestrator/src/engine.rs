@@ -51,6 +51,8 @@ pub struct EngineOptions {
     pub poll_every: Option<Duration>,
     /// Attachments go under `<data_dir>/attachments`.
     pub data_dir: PathBuf,
+    /// Added to every agent, chat and terminal process, e.g. `PABRICA_SOCKET` so `pabrica api` finds this app.
+    pub agent_env: Vec<(String, String)>,
 }
 
 impl Default for EngineOptions {
@@ -59,6 +61,7 @@ impl Default for EngineOptions {
             tick: Duration::from_secs(5),
             poll_every: Some(Duration::from_secs(60)),
             data_dir: PathBuf::from("."),
+            agent_env: Vec::new(),
         }
     }
 }
@@ -882,7 +885,10 @@ impl Core {
                     ("PABRICA_ROW_ID".into(), l.row.id.0.clone()),
                     ("PABRICA_SESSION_ID".into(), l.session.id.0.clone()),
                     ("PABRICA_SESSION_TOKEN".into(), token),
-                ],
+                ]
+                .into_iter()
+                .chain(deps.options.agent_env.iter().cloned())
+                .collect(),
             };
             let msg = match deps.driver.start(spec).await {
                 Ok(handle) => Internal::Launched {
@@ -1805,6 +1811,8 @@ impl Core {
         now: Timestamp,
     ) -> Result<Reply, EngineError> {
         let internal = |e: String| EngineError::new(ErrorCode::Internal, e);
+        let mut spec = spec;
+        spec.env.extend(self.deps.options.agent_env.iter().cloned());
         let pty = match self.deps.ptys.spawn(spec) {
             Ok(p) => p,
             Err(e) => {
@@ -1896,7 +1904,10 @@ impl Core {
                     ("PABRICA_CHAT_ID".into(), l.chat.0.clone()),
                     ("PABRICA_SESSION_ID".into(), l.session.0.clone()),
                     ("PABRICA_SESSION_TOKEN".into(), token),
-                ],
+                ]
+                .into_iter()
+                .chain(deps.options.agent_env.iter().cloned())
+                .collect(),
             };
             let (chat, epoch) = (l.chat, l.epoch);
             let msg = match deps.driver.start(spec).await {

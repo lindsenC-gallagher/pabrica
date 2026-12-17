@@ -85,6 +85,7 @@ anyhow.workspace = true
 clap.workspace = true
 pabrica-core = { workspace = true, features = ["fixtures"] }
 pabrica-api.workspace = true
+pabrica-config.workspace = true
 pabrica-ui.workspace = true
 pabrica-orchestrator.workspace = true
 

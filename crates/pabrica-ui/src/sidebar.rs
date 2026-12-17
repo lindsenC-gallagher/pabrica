@@ -6,7 +6,7 @@
 use gpui::{
     Action, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
+    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{
     ActiveTheme, Icon, IconName, Sizable,
@@ -419,7 +419,24 @@ impl Render for Sidebar {
             .h(px(32.0))
             .justify_between()
             .font_weight(FontWeight::SEMIBOLD)
-            .child(if collapsed { "p" } else { "pabrica" });
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .child(if collapsed { "p" } else { "pabrica" })
+                    .when(!collapsed && pabrica_config::profile().is_demo(), |t| {
+                        t.child(
+                            div()
+                                .id("demo-badge")
+                                .px_1p5()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(theme.warning)
+                                .text_xs()
+                                .text_color(theme.warning)
+                                .child("Demo"),
+                        )
+                    }),
+            );
         if !collapsed {
             title = title.child(panel::pin_button(Side::Sidebar, cx));
         }

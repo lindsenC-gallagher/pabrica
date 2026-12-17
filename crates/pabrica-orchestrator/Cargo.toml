@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-pabrica-core.workspace = true
+pabrica-core = { workspace = true, features = ["fixtures"] }
 pabrica-store.workspace = true
 pabrica-config.workspace = true
 pabrica-integrations.workspace = true

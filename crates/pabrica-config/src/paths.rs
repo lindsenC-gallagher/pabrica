@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::profile::{Profile, profile};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
     pub config_dir: PathBuf,
@@ -12,8 +14,15 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// Resolves the folders from the environment. Empty variables count as unset.
+    /// The normal profile's folders from the environment. Empty variables count as unset.
     pub fn resolve(env: &dyn Env) -> Paths {
+        Self::resolve_for(env, Profile::Normal)
+    }
+
+    /// `profile`'s folders: `<config>/<name>`, `<data>/<name>` and a socket of its own.
+    /// The `PABRICA_*` overrides still win.
+    pub fn resolve_for(env: &dyn Env, profile: Profile) -> Paths {
+        let name = profile.name();
         let var = |k: &str| env.var(k).filter(|v| !v.is_empty());
         // No home folder is rare (a stripped service account); the working folder is the least bad.
         let home = env.home_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -23,7 +32,7 @@ impl Paths {
                 var("XDG_CONFIG_HOME")
                     .map(PathBuf::from)
                     .unwrap_or_else(|| home.join(".config"))
-                    .join("pabrica")
+                    .join(name)
             });
         let data_dir = var("PABRICA_DATA_DIR")
             .map(PathBuf::from)
@@ -31,17 +40,25 @@ impl Paths {
                 var("XDG_DATA_HOME")
                     .map(PathBuf::from)
                     .unwrap_or_else(|| home.join(".local").join("share"))
-                    .join("pabrica")
+                    .join(name)
             });
         let socket = var("PABRICA_SOCKET").unwrap_or_else(|| {
             if cfg!(windows) {
                 let user = var("USERNAME").unwrap_or_else(|| "user".into());
-                format!("pabrica-{user}")
+                // The same pipe name `pabrica_api::resolve_socket` builds.
+                let user: String = user
+                    .chars()
+                    .map(|c| match c {
+                        c if c.is_ascii_alphanumeric() || c == '-' || c == '_' => c,
+                        _ => '_',
+                    })
+                    .collect();
+                format!("{name}-{user}")
             } else {
                 var("XDG_RUNTIME_DIR")
                     .map(PathBuf::from)
                     .unwrap_or_else(|| data_dir.clone())
-                    .join("pabrica.sock")
+                    .join(format!("{name}.sock"))
                     .to_string_lossy()
                     .into_owned()
             }
@@ -53,9 +70,14 @@ impl Paths {
         }
     }
 
-    /// Resolves from the real process environment.
+    /// The process profile's folders, from the real environment.
     pub fn from_system() -> Paths {
-        Self::resolve(&SystemEnv)
+        Self::from_system_for(profile())
+    }
+
+    /// `profile`'s folders, from the real environment.
+    pub fn from_system_for(profile: Profile) -> Paths {
+        Self::resolve_for(&SystemEnv, profile)
     }
 
     pub fn config_file(&self) -> PathBuf {
@@ -169,5 +191,40 @@ mod tests {
         assert_eq!(p.socket, "custom");
         let p = Paths::resolve(&MapEnv::new("/home/me").with("XDG_CONFIG_HOME", ""));
         assert_eq!(p.config_dir, PathBuf::from("/home/me/.config/pabrica"));
+    }
+
+    #[test]
+    fn demo_profile_shares_nothing_with_the_normal_one() {
+        let envs = [
+            MapEnv::new("/home/me").with("USERNAME", "me"),
+            MapEnv::new("/home/me")
+                .with("XDG_CONFIG_HOME", "/cfg")
+                .with("XDG_DATA_HOME", "/data")
+                .with("XDG_RUNTIME_DIR", "/run/user/1"),
+        ];
+        for env in &envs {
+            let normal = Paths::resolve_for(env, Profile::Normal);
+            let demo = Paths::resolve_for(env, Profile::Demo);
+            assert_eq!(normal, Paths::resolve(env));
+            assert_eq!(demo.config_dir.file_name().unwrap(), "pabrica-demo");
+            assert_eq!(demo.config_dir.parent(), normal.config_dir.parent());
+            assert_eq!(demo.data_dir.file_name().unwrap(), "pabrica-demo");
+            assert!(!demo.config_dir.starts_with(&normal.config_dir));
+            assert!(!demo.data_dir.starts_with(&normal.data_dir));
+            assert!(!normal.data_dir.starts_with(&demo.data_dir));
+            assert_ne!(demo.config_file(), normal.config_file());
+            assert_ne!(demo.themes_dir(), normal.themes_dir());
+            assert_ne!(demo.socket, normal.socket);
+            assert!(demo.socket.contains("pabrica-demo"), "{}", demo.socket);
+        }
+        assert_ne!(
+            Profile::Demo.keyring_service(),
+            Profile::Normal.keyring_service()
+        );
+        assert_eq!(Profile::Normal.keyring_service(), crate::KEYRING_SERVICE);
+        assert_eq!(
+            crate::OsKeyring::for_profile(Profile::Demo).service,
+            "pabrica-demo"
+        );
     }
 }
