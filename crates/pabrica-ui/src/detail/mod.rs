@@ -2,6 +2,7 @@
 
 mod remote;
 mod session;
+mod signoff;
 mod snooze;
 mod timeline;
 mod views;
@@ -104,6 +105,8 @@ pub struct DetailPane {
     terminal: Option<(Entity<TerminalView>, Subscription)>,
     /// The terminal is a plain shell (Ctrl+T), not a taken-over session.
     shell: bool,
+    /// The Signoff view of a YOLO row (U9).
+    signoff: signoff::SignoffState,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _watch: Task<()>,
@@ -153,6 +156,7 @@ impl DetailPane {
             reply: None,
             terminal: None,
             shell: false,
+            signoff: Default::default(),
             focus: cx.focus_handle(),
             _subs: Vec::new(),
             _watch: watch,
@@ -230,6 +234,9 @@ impl DetailPane {
                     let _ = this.update(cx, |this, cx| {
                         match detail {
                             Ok(Reply::Task(t)) => {
+                                if t.view.task.kind == TaskKind::Signoff {
+                                    this.load_signoff(t.row.id.clone(), cx);
+                                }
                                 this.task = Some(*t);
                                 this.error = None;
                             }

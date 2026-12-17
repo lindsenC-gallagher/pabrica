@@ -1,0 +1,286 @@
+//! The Signoff view of a YOLO row (U9): every decision made on my behalf, Accept or Reject each.
+
+use std::collections::HashMap;
+
+use gpui::{
+    AppContext, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Styled,
+    Window, div,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Input, InputState};
+use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use pabrica_core::{Command, Decision, DecisionId, Reply, RowId, Significance, TaskId};
+
+use super::DetailPane;
+use super::views::chip;
+
+/// What the Signoff view needs beyond the task: the row's decisions and its task titles.
+#[derive(Default)]
+pub(super) struct SignoffState {
+    pub decisions: Vec<Decision>,
+    pub task_titles: HashMap<TaskId, String>,
+    /// The decision whose reject note is being written.
+    pub rejecting: Option<DecisionId>,
+    pub note: Option<Entity<InputState>>,
+}
+
+/// Decisions made on my behalf, most significant first.
+pub(super) fn ordered(decisions: &[Decision]) -> Vec<&Decision> {
+    let mut ds: Vec<&Decision> = decisions
+        .iter()
+        .filter(|d| d.yolo.on_behalf_of_user)
+        .collect();
+    ds.sort_by_key(|d| d.signoff_key());
+    ds
+}
+
+impl DetailPane {
+    /// Fetches the row's decisions and task titles for the Signoff view.
+    pub(super) fn load_signoff(&mut self, row: RowId, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let decisions = engine
+                .call(Command::DecisionList { row: row.clone() })
+                .await;
+            let detail = engine.call(Command::RowGet { id: row }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(Reply::Decisions(d)) = decisions {
+                    this.signoff.decisions = d;
+                }
+                if let Ok(Reply::Row(r)) = detail {
+                    this.signoff.task_titles = r
+                        .view
+                        .tasks
+                        .iter()
+                        .map(|t| (t.task.id.clone(), t.task.title.clone()))
+                        .collect();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn accept(&mut self, id: DecisionId, cx: &mut Context<Self>) {
+        self.run(
+            vec![Command::DecisionReview {
+                id,
+                accept: true,
+                note: None,
+            }],
+            "Accepted",
+            cx,
+        );
+    }
+
+    fn start_reject(&mut self, id: DecisionId, window: &mut Window, cx: &mut Context<Self>) {
+        let note = self
+            .signoff
+            .note
+            .get_or_insert_with(|| {
+                cx.new(|cx| {
+                    InputState::new(window, cx).placeholder("Why, and what the agent should do")
+                })
+            })
+            .clone();
+        note.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.focus(window, cx);
+        });
+        self.signoff.rejecting = Some(id);
+        cx.notify();
+    }
+
+    fn reject(&mut self, cx: &mut Context<Self>) {
+        let (Some(id), Some(note)) = (self.signoff.rejecting.clone(), self.signoff.note.clone())
+        else {
+            return;
+        };
+        let text = note.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            self.error = Some("Write a note for the agent first".into());
+            cx.notify();
+            return;
+        }
+        self.signoff.rejecting = None;
+        self.run(
+            vec![Command::DecisionReview {
+                id,
+                accept: false,
+                note: Some(text),
+            }],
+            "Rejected; the task that made it runs again with your note",
+            cx,
+        );
+    }
+}
+
+fn significance_color(s: Option<Significance>, cx: &Context<DetailPane>) -> Hsla {
+    let theme = cx.theme();
+    match s {
+        Some(Significance::High) => theme.danger,
+        Some(Significance::Medium) => theme.warning,
+        _ => theme.muted_foreground,
+    }
+}
+
+/// The decision cards with Accept and Reject with note.
+pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoElement {
+    let theme = cx.theme().clone();
+    let ds = ordered(&pane.signoff.decisions);
+    let waiting = ds.iter().filter(|d| d.awaits_signoff()).count();
+    let mut list = v_flex().gap_2().child(
+        div()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(if ds.is_empty() {
+                "No decisions were made on your behalf.".to_owned()
+            } else {
+                format!(
+                    "{} decisions were made on your behalf, most significant first. {waiting} wait for you.",
+                    ds.len()
+                )
+            }),
+    );
+    for (i, d) in ds.into_iter().enumerate() {
+        let color = significance_color(d.yolo.significance, cx);
+        let sig = d.yolo.significance.map_or("Unrated", Significance::label);
+        let line = |label: &'static str, text: String| {
+            h_flex()
+                .gap_1()
+                .items_start()
+                .text_sm()
+                .child(div().text_color(theme.muted_foreground).child(label))
+                .child(div().flex_1().min_w_0().child(text))
+        };
+        let alts = if d.yolo.alternatives.is_empty() {
+            "none recorded".to_owned()
+        } else {
+            d.yolo.alternatives.join("; ")
+        };
+        let task = d
+            .task_id
+            .as_ref()
+            .and_then(|t| pane.signoff.task_titles.get(t))
+            .map_or_else(String::new, |t| format!(", task \"{t}\""));
+        let mut card = v_flex()
+            .id(("decision", i))
+            .p_2()
+            .gap_1()
+            .rounded_md()
+            .border_1()
+            .border_l_4()
+            .border_color(color)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(chip(sig, color))
+                    .child(div().flex_1().min_w_0().child(d.question.clone())),
+            )
+            .child(line("Choice:", d.choice.clone()))
+            .child(line("Alternatives:", alts))
+            .child(line("Reason:", or_dash(&d.why)))
+            .child(line("How to reverse:", or_dash(&d.yolo.how_to_reverse)))
+            .child(line("Made by:", format!("{}{task}", d.made_by)));
+        let id = d.id.clone();
+        card = match &d.yolo.review {
+            Some(r) if r.accepted => card.child(chip("Accepted", theme.success)),
+            Some(r) => card.child(chip(
+                format!("Rejected: {}", r.note.as_deref().unwrap_or("")),
+                theme.danger,
+            )),
+            None if pane.signoff.rejecting.as_ref() == Some(&id) => {
+                let note = pane.signoff.note.clone();
+                let mut row = h_flex().gap_2().w_full();
+                if let Some(note) = note {
+                    row = row.child(div().flex_1().child(Input::new(&note).small()));
+                }
+                card.child(
+                    row.child(
+                        Button::new(("send-reject", i))
+                            .label("Reject and send back")
+                            .small()
+                            .danger()
+                            .on_click(cx.listener(|this, _, _, cx| this.reject(cx))),
+                    )
+                    .child(
+                        Button::new(("cancel-reject", i))
+                            .label("Cancel")
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.signoff.rejecting = None;
+                                cx.notify();
+                            })),
+                    ),
+                )
+            }
+            None => {
+                let accept = id.clone();
+                card.child(
+                    h_flex()
+                        .gap_2()
+                        .child(Button::new(("accept", i)).label("Accept").small().on_click(
+                            cx.listener(move |this, _, _, cx| this.accept(accept.clone(), cx)),
+                        ))
+                        .child(
+                            Button::new(("reject", i))
+                                .label("Reject with note")
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.start_reject(id.clone(), window, cx)
+                                })),
+                        ),
+                )
+            }
+        };
+        list = list.child(card);
+    }
+    list
+}
+
+fn or_dash(s: &str) -> String {
+    if s.trim().is_empty() {
+        "-".into()
+    } else {
+        s.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pabrica_core::*;
+
+    fn dec(q: &str, sig: Option<Significance>, mine: bool, at: i64) -> Decision {
+        Decision {
+            id: DecisionId::from(q),
+            row_id: RowId::from("row"),
+            question: q.into(),
+            choice: "c".into(),
+            why: String::new(),
+            made_by: AgentId::from("developer"),
+            at: chrono::DateTime::from_timestamp(at, 0).unwrap(),
+            task_id: None,
+            yolo: OnBehalf {
+                on_behalf_of_user: mine,
+                significance: sig,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn the_signoff_lists_my_decisions_high_first_then_oldest_first() {
+        let ds = vec![
+            dec("low", Some(Significance::Low), true, 1),
+            dec("high late", Some(Significance::High), true, 5),
+            dec("not mine", Some(Significance::High), false, 0),
+            dec("medium", Some(Significance::Medium), true, 2),
+            dec("high early", Some(Significance::High), true, 3),
+        ];
+        let order: Vec<&str> = ordered(&ds).iter().map(|d| d.question.as_str()).collect();
+        assert_eq!(order, ["high early", "high late", "medium", "low"]);
+    }
+}

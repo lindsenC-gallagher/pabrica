@@ -187,6 +187,18 @@ fn form_bar(
             };
             bar = bar.child(b);
         }
+        if this.new_row_kind.takes_yolo() {
+            let on = this.new_row_yolo;
+            let b = Button::new("yolo")
+                .label(if on { "YOLO on" } else { "YOLO off" })
+                .xsmall()
+                .tooltip("Agents decide for you and list each call on a Signoff at the end")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.new_row_yolo = !this.new_row_yolo;
+                    cx.notify();
+                }));
+            bar = bar.child(if on { b.danger() } else { b.ghost() });
+        }
         if !this.repos.is_empty() {
             bar = bar.child(
                 div()
@@ -623,6 +635,22 @@ fn row_header(
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_hold(Some(rid.clone()), cx))),
     );
+    if view.row.kind.takes_yolo() {
+        let rid = id.clone();
+        let (text, color) = yolo_chip(view.row.yolo, &theme);
+        let fill = if view.row.yolo {
+            color.opacity(0.15)
+        } else {
+            gpui::transparent_black()
+        };
+        chips = chips.child(
+            chip(text, color)
+                .bg(fill)
+                .id(("yolo", index))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_yolo(rid.clone(), cx))),
+        );
+    }
 
     let mut avatars = h_flex().gap_1();
     for a in &view.agents {
@@ -814,4 +842,13 @@ fn card(
         card = card.child(div().text_xs().text_color(color).child("Claude answered"));
     }
     card
+}
+
+/// The YOLO chip on a feature or bug row header (U9): magenta and filled when on.
+pub(crate) fn yolo_chip(on: bool, theme: &gpui_component::Theme) -> (&'static str, Hsla) {
+    if on {
+        ("YOLO", theme.magenta)
+    } else {
+        ("YOLO off", theme.muted_foreground)
+    }
 }

@@ -52,6 +52,8 @@ pub struct BoardView {
     /// Repos from config, for the new-row form, and the one picked there.
     repos: Vec<RepoId>,
     new_row_repo: Option<RepoId>,
+    /// The new-row form's YOLO switch (U9); only feature and bug rows take it.
+    new_row_yolo: bool,
     search: Option<Entity<InputState>>,
     /// Saved filter text to put in the search box on the next render.
     restore_text: Option<String>,
@@ -106,6 +108,7 @@ impl BoardView {
             new_row_kind: RowKind::Feature,
             repos: Vec::new(),
             new_row_repo: None,
+            new_row_yolo: false,
             search: None,
             restore_text: None,
             save_filter: None,
@@ -423,6 +426,7 @@ impl BoardView {
                 Some(row) => {
                     let row = NewRow {
                         repo: row.repo.or_else(|| self.new_row_repo.clone()),
+                        yolo: self.new_row_yolo && row.kind.takes_yolo(),
                         ..row
                     };
                     self.send(vec![Command::RowCreate(row)], "Row added", cx)
@@ -524,6 +528,23 @@ impl BoardView {
             ..Default::default()
         };
         let msg = if hold { "Row on hold" } else { "Row released" };
+        self.send(vec![Command::RowUpdate { id, patch }], msg, cx);
+    }
+
+    /// YOLO on or off for a feature or bug row (U9).
+    fn toggle_yolo(&mut self, id: RowId, cx: &mut Context<Self>) {
+        let Some(yolo) = self.row_view(&id).map(|r| !r.row.yolo) else {
+            return;
+        };
+        let patch = RowPatch {
+            yolo: Some(yolo),
+            ..Default::default()
+        };
+        let msg = if yolo {
+            "YOLO on: agents decide for you until the Signoff"
+        } else {
+            "YOLO off"
+        };
         self.send(vec![Command::RowUpdate { id, patch }], msg, cx);
     }
 

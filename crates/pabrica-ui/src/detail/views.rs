@@ -292,9 +292,13 @@ fn task_overview(
     body = body.child(task_actions(pane, reply, cx));
 
     let mention = task.kind == TaskKind::ClaudeMention;
-    body = body
-        .child(section(if mention { "Mention" } else { "Description" }, cx))
-        .child(markdown("task-body", &task.body_md, cx));
+    body = if task.kind == TaskKind::Signoff {
+        body.child(section("Decisions made on your behalf", cx))
+            .child(super::signoff::signoff_view(pane, cx))
+    } else {
+        body.child(section(if mention { "Mention" } else { "Description" }, cx))
+            .child(markdown("task-body", &task.body_md, cx))
+    };
     if let Some(a) = &task.answer {
         let green = status_color(TaskStatus::Answered, cx);
         let url = a.url.clone();
@@ -359,6 +363,16 @@ fn task_actions(
                         .tooltip("Reopens Develop with the note in the reply box")
                         .on_click(cx.listener(|this, _, _, cx| this.send_back(cx))),
                 );
+        }
+        (TaskKind::Signoff, true) => {
+            row = row.child(
+                Button::new("approve-all")
+                    .label("Approve all")
+                    .small()
+                    .primary()
+                    .tooltip("Accepts every decision still waiting, closes the Signoff and marks the PR ready")
+                    .on_click(cx.listener(|this, _, _, cx| this.approve(cx))),
+            );
         }
         (TaskKind::Merge, true) => {
             row = row.child(
