@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Web tab icon (2026-12-19).** A web view tab shows the site's favicon, or a generic globe icon when the site has none, in place of the current board-style icon.
+
 - **Pasted link in search: one choice, no browser (2026-12-19).** Drop "Open in the browser" from the Link group; you open your own browser yourself. A plain link shows just the typed text, a divider, then one row: `Open www.google.com in in-app browser`. Spot links loosely: `google.com`, `www.google.com` and `localhost:3000` count without `https://` (add it when opening). PR and work item links keep their review / new feature / new bug / track rows.
 
 - **Agent loading ring (2026-12-19).** In the sidebar Agents list, make the spinning ring around a working agent thinner, and centre the agent icon inside it.
