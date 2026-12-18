@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Architecture, security and tester review (2026-12-19).** Run three separate review agents over the whole app: architecture (crate boundaries, engine vs UI split, protocol and store design), security (the API pipe, tokens and the keystore, web view, agent permissions, untrusted repo content, the planned extension endpoint) and a tester (find bugs by using the app through `pabrica api` and screenshots, never synthetic input). Triage what they find, fix the real issues in small commits with tests, and park the rest here.
+
 - **gh-plus features built into pabrica, no extension (2026-12-19).** Replaces the plan in `gh-plus-in-pabrica.md`, which kept the Edge extension and had pabrica serve its bridge API on 127.0.0.1:47821. New direction: pabrica does not talk to the extension or the bridge at all. Rebuild each gh-plus feature natively (the feature table in that plan is the checklist: Ask Claude on a PR or work item with draft-and-post replies, approve cards, robot task list, inbox colours and re-review, `@claude` on TFS items, checks on my TFS items, summary pages), mostly in the PR and work item detail views and the web view. Still never edit `C:\Dev\gh-plus`. Rust only.
   - **Then a pabrica extension (2026-12-19).** A new browser extension of pabrica's own (not gh-plus, not a fork of it) that gives github.com and TFS pages the same buttons and panels gh-plus does, but sends every request to pabrica's engine, which does the work with the native features above. The extension stays a thin front end, so pabrica is the one source of truth. Needs: a local, authenticated endpoint a browser can reach (the API pipe is not), and a decision on where the extension code lives.
 
