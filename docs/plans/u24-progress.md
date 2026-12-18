@@ -58,6 +58,9 @@ New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
   - **Reopening Plan resets what follows:** add `TaskKind::Plan` to the `requeue_after` kinds in `state.rs` `TaskReopen`.
   - **Skipped on YOLO and Prompt rows.** It can be removed in Settings → Pipelines.
   - **Check first:** the Bug pipeline's Plan already "blocks for my review" (partly-done table above). Fold that into this.
+- **Agents menu stays open while ticking:** the sliders menu on the sidebar's Agents header (`sidebar.rs` `token_menu`) closes on every click. It should stay open so I can tick and untick several kinds in one go.
+  - **Ticks must update live:** the menu builds each item's tick from `manual` and `paused` when it opens, so an open menu would show stale ticks.
+  - **Check first:** whether `gpui-component =1.0.0` `PopupMenu` can keep itself open after a click. If not, use a popover with checkboxes.
 
 ## Tests: 28 fail (mid-work, expected)
 
