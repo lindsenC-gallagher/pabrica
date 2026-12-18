@@ -51,6 +51,13 @@ New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
 - **Terminal icon next to each agent in the sidebar:** opens that agent's Claude Code session in a terminal in a new tab.
 - **CPU and memory per agent:** an indicator for each running agent session.
 - **New-tab button:** opens a website, a PowerShell terminal, or a Claude Code session with its working folder set to `C:\Dev`.
+- **Plan review task:** a `PlanReview` task kind, assigned to me, right after Plan in the Feature and Bug pipelines. Develop waits on it.
+  - **Red when ready:** "Ready for your plan review", with the plan artifact on the Overview.
+  - **Send back with note:** reopens Plan with the note. Plan resumes its own session (`scheduler.rs` `session_plan` already does this) and completes again, and Plan review turns red again.
+  - **Approve plan:** closes Plan review, and Develop starts.
+  - **Reopening Plan resets what follows:** add `TaskKind::Plan` to the `requeue_after` kinds in `state.rs` `TaskReopen`.
+  - **Skipped on YOLO and Prompt rows.** It can be removed in Settings → Pipelines.
+  - **Check first:** the Bug pipeline's Plan already "blocks for my review" (partly-done table above). Fold that into this.
 
 ## Tests: 28 fail (mid-work, expected)
 
