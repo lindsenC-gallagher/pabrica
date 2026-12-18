@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Scrollbar with no track (2026-12-19).** Hover scrollbars show a grey track behind the thumb. Show only the thumb: give the track in `hover_scroll.rs` a transparent background (and border), keep its 8 px gutter.
+
 - **Idle agent "zzz" is clipped (2026-12-19).** In the sidebar Agents list, the sleeping "zzz" mark on an idle agent's icon (for example Agent 1) is cut off at the top. Give it room or move it inside the icon's box.
 
 - **Web tab icon (2026-12-19).** A web view tab shows the site's favicon, or a generic globe icon when the site has none, in place of the current board-style icon.
