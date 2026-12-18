@@ -4539,6 +4539,34 @@ async fn searching_a_pasted_link_finds_the_pr_then_its_rows() {
 }
 
 #[test]
+fn a_task_kind_set_to_a_skill_tells_its_agent_to_run_it() {
+    let mut cfg = Config::default();
+    cfg.agents
+        .skills
+        .insert(TaskKind::PrSummary, "pr-summarise".into());
+    let mut s = crate::state::State::new(Default::default(), &cfg, chrono::Utc::now());
+    let id = s.create_row(
+        NewRow::new(RowKind::PrReview, "Review it"),
+        chrono::Utc::now(),
+    );
+    let row = s.rows.iter().find(|r| r.id == id).unwrap().clone();
+    let task_of = |k: TaskKind| {
+        s.tasks
+            .iter()
+            .find(|t| t.row_id == id && t.kind == k)
+            .unwrap()
+            .clone()
+    };
+    let summary = s.task_prompt(&row, &task_of(TaskKind::PrSummary));
+    assert!(
+        summary.contains("Run the `/pr-summarise` skill"),
+        "{summary}"
+    );
+    let review = s.task_prompt(&row, &task_of(TaskKind::CodeReview));
+    assert!(!review.contains("Run the `/"), "{review}");
+}
+
+#[test]
 fn each_pool_clone_gets_an_agent_named_after_its_repo_and_folder() {
     use crate::state::clone_agent_name;
     use std::path::Path;

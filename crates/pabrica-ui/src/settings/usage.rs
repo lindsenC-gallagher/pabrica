@@ -48,7 +48,7 @@ impl SettingsPage {
         let mut col = v_flex()
             .gap_1()
             .child(div().text_sm().text_color(theme.muted_foreground).pb_2().child(
-                "The tasks pabrica runs, in pipeline order. Pick the model and effort for each, and whether it starts a clean session or carries on the row's earlier one. The order itself is set by pabrica.",
+                "The tasks pabrica runs, in pipeline order. Pick the model and effort for each, whether it starts a clean session or carries on the row's earlier one, and a skill it should run (such as pr-summarise). The order itself is set by pabrica.",
             ))
             .child(
                 h_flex()
@@ -58,16 +58,22 @@ impl SettingsPage {
                     .child(head(200.0, "Task"))
                     .child(head(150.0, "Model"))
                     .child(head(150.0, "Effort"))
-                    .child("Clean session"),
+                    .child(head(110.0, "Clean session"))
+                    .child("Skill"),
             );
         for kind in CLAUDE_KINDS {
-            col = col.child(self.pipeline_row(kind, cx));
+            col = col.child(self.pipeline_row(kind, window, cx));
         }
         col.child(self.section_title("Ask Claude", cx))
             .child(self.model_row(None, "Ask Claude", "The chat panel's model.", window, cx))
     }
 
-    fn pipeline_row(&mut self, kind: TaskKind, cx: &mut Context<Self>) -> gpui::Div {
+    fn pipeline_row(
+        &mut self,
+        kind: TaskKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let a = &self.config.agents;
         let default_model = pabrica_core::default_model(kind);
         let models: Vec<(String, Value)> = form::TASK_MODELS
@@ -105,6 +111,14 @@ impl SettingsPage {
                 p.apply(clean_path.clone(), patch, cx);
             }));
         let model_pick = self.kind_picker(form::kind_path("models", kind), model_shown, models, cx);
+        // A skill name, e.g. pr-summarise: the task's prompt then says "Run /<skill>".
+        let skill = self.text(
+            &form::kind_path("skills", kind),
+            FieldKind::Optional,
+            140.0,
+            window,
+            cx,
+        );
         let effort_pick =
             self.kind_picker(form::kind_path("effort", kind), effort_shown, efforts, cx);
         h_flex()
@@ -114,7 +128,8 @@ impl SettingsPage {
             .child(div().w(px(200.0)).text_sm().child(kind.label()))
             .child(div().w(px(150.0)).child(model_pick))
             .child(div().w(px(150.0)).child(effort_pick))
-            .child(switch)
+            .child(div().w(px(110.0)).child(switch))
+            .child(skill)
     }
 
     /// A dropdown over `choices`; a `Null` value removes the override.

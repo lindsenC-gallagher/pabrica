@@ -145,6 +145,21 @@ pub fn yolo_brief(row: &RowId) -> String {
     )
 }
 
+/// Puts "Run /<skill>" under the task heading, for a task kind set to use a skill in Settings.
+pub fn with_skill(prompt: String, skill: &str) -> String {
+    let skill = skill.trim().trim_start_matches('/');
+    if skill.is_empty() {
+        return prompt;
+    }
+    let line = format!(
+        "\nRun the `/{skill}` skill for this task. Follow it; the rest of this brief gives it what it works on."
+    );
+    match prompt.split_once('\n') {
+        Some((head, rest)) => format!("{head}\n{line}\n{rest}"),
+        None => format!("{prompt}\n{line}\n"),
+    }
+}
+
 /// The first user turn: the row, the task, and what earlier phases left behind.
 pub fn task_prompt(
     row: &Row,
@@ -295,6 +310,23 @@ mod tests {
         t.body_md = "Use the existing theme loader.".into();
         let p = task_prompt(&row(), &t, &[], &[]);
         assert!(p.contains("Use the existing theme loader."), "{p}");
+    }
+
+    #[test]
+    fn a_skill_is_named_right_under_the_task_heading() {
+        let p = with_skill(task_prompt(&row(), &task(), &[], &[]), "/pr-summarise");
+        let mut lines = p.lines();
+        assert!(lines.next().unwrap().starts_with("# Task:"));
+        assert_eq!(lines.next(), Some(""));
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .starts_with("Run the `/pr-summarise` skill")
+        );
+        assert!(p.contains("This is task T42 in row R7."));
+        let plain = task_prompt(&row(), &task(), &[], &[]);
+        assert_eq!(with_skill(plain.clone(), "  "), plain);
     }
 
     #[test]

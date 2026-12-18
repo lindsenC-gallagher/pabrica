@@ -527,6 +527,7 @@ pub const CONTROLLED: &[&str] = &[
     "agents.models.**",
     "agents.effort.**",
     "agents.clean_session.**",
+    "agents.skills.**",
     "agents.claude_path",
     "agents.chat_effort",
     "ui.pins",

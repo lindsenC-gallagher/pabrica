@@ -331,6 +331,9 @@ pub struct AgentsConfig {
     /// Whether a task kind starts a fresh session; kinds not listed use `default_clean_session`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub clean_session: BTreeMap<TaskKind, bool>,
+    /// A skill per task kind, e.g. `pr_summary: pr-summarise`; its prompt then says "Run /<skill>".
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub skills: BTreeMap<TaskKind, String>,
     /// Permission rules (`--allowedTools`) for task sessions on my own code.
     pub allowed_tools: Vec<String>,
 }
@@ -346,6 +349,7 @@ impl Default for AgentsConfig {
             models: BTreeMap::new(),
             effort: BTreeMap::new(),
             clean_session: BTreeMap::new(),
+            skills: BTreeMap::new(),
             allowed_tools: Vec::new(),
         }
     }
@@ -731,8 +735,9 @@ mod tests {
 
     #[test]
     fn effort_and_clean_session_are_set_per_task_kind() {
-        let yaml = "effort: { develop: xhigh, plan: max }\nclean_session: { plan: true }\n";
+        let yaml = "effort: { develop: xhigh, plan: max }\nclean_session: { plan: true }\nskills: { pr_summary: pr-summarise }\n";
         let a: AgentsConfig = serde_saphyr::from_str(yaml).unwrap();
+        assert_eq!(a.skills[&TaskKind::PrSummary], "pr-summarise");
         assert_eq!(a.effort[&TaskKind::Develop], Effort::Xhigh);
         assert_eq!(a.effort[&TaskKind::Plan].as_str(), "max");
         assert!(a.clean_session(TaskKind::Plan), "set");
