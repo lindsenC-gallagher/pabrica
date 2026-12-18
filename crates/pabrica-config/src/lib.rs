@@ -4,6 +4,7 @@
 
 mod config;
 mod paths;
+mod preset;
 mod profile;
 mod scan;
 mod secrets;
@@ -13,6 +14,7 @@ mod watch;
 
 pub use config::*;
 pub use paths::*;
+pub use preset::*;
 pub use profile::*;
 pub use scan::*;
 pub use secrets::*;

@@ -1160,7 +1160,118 @@ impl SettingsPage {
                     .child(note.clone()),
             );
         }
+        col.child(self.presets(cx))
+    }
+
+    /// Setup presets: save how work flows here as a file, or load someone else's.
+    fn presets(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = cx.theme().clone();
+        let dir = self.paths.config_dir.join("presets");
+        let mut col = v_flex()
+            .gap_1()
+            .child(self.section_title("Setup presets", cx))
+            .child(div().text_sm().text_color(theme.muted_foreground).pb_2().child(
+                "A preset holds the orchestrator, agents, pipelines, repos and notifications, never tokens or accounts. Save yours to share it; load one to start from someone else's setup. Loading saves your current setup first.",
+            ))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        Button::new("preset-save")
+                            .label("Save current setup")
+                            .outline()
+                            .small()
+                            .on_click(cx.listener(|p, _, _, cx| {
+                                p.save_preset("setup", cx);
+                            })),
+                    )
+                    .child({
+                        let dir = dir.clone();
+                        Button::new("preset-folder")
+                            .icon(IconName::FolderOpen)
+                            .label("Open folder")
+                            .ghost()
+                            .small()
+                            .on_click(move |_, _, cx| {
+                                let _ = std::fs::create_dir_all(&dir);
+                                cx.open_with_system(&dir);
+                            })
+                    }),
+            );
+        for (i, file) in pabrica_config::list_presets(&dir).into_iter().enumerate() {
+            let name = file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            col = col.child(
+                h_flex()
+                    .gap_3()
+                    .py_0p5()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .font_family("monospace")
+                            .child(name),
+                    )
+                    .child(
+                        Button::new(("preset-load", i))
+                            .label("Load")
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(move |p, _, _, cx| p.load_preset(&file, cx))),
+                    ),
+            );
+        }
+        if let Some(note) = self.errors.get("preset") {
+            col = col.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(note.clone()),
+            );
+        }
         col
+    }
+
+    /// Writes the current setup to `presets/<prefix>-<time>.yaml`.
+    fn save_preset(&mut self, prefix: &str, cx: &mut Context<Self>) -> Option<std::path::PathBuf> {
+        let dir = self.paths.config_dir.join("presets");
+        let file = dir.join(format!(
+            "{prefix}-{}.yaml",
+            chrono::Local::now().format("%Y-%m-%d-%H%M%S")
+        ));
+        let wrote = std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::write(&file, pabrica_config::preset_yaml(&self.value)));
+        let note = match &wrote {
+            Ok(()) => format!("Saved {}", file.display()),
+            Err(e) => format!("Could not save the preset: {e}"),
+        };
+        self.errors.insert("preset".into(), note);
+        cx.notify();
+        wrote.ok().map(|_| file)
+    }
+
+    /// Saves the current setup as a backup, then merges `file`'s preset into the config.
+    fn load_preset(&mut self, file: &std::path::Path, cx: &mut Context<Self>) {
+        let patch = std::fs::read_to_string(file)
+            .map_err(|e| format!("Could not read {}: {e}", file.display()))
+            .and_then(|text| pabrica_config::preset_patch(&text));
+        match patch {
+            Ok(patch) => {
+                if self.save_preset("before-load", cx).is_none() {
+                    return;
+                }
+                self.patch("preset-load".into(), patch, cx);
+                self.errors
+                    .insert("preset".into(), format!("Loaded {}", file.display()));
+            }
+            Err(e) => {
+                self.errors.insert("preset".into(), e);
+            }
+        }
+        cx.notify();
     }
 }
 
