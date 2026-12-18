@@ -71,6 +71,8 @@ New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
   - **The only ticked skill looks broken:** it is disabled so the last one can't be unticked, which greys it out. Keep it looking ticked, and say why on hover.
   - **Me row overflows:** the "Human. You are always present…" text runs under the On column. Wrap it inside the Model column.
   - **Delete icon floats:** the delete button sits away from its row. Line it up with the On toggle.
+- **Font is a list picker:** Settings → Appearance font fields become a dropdown of installed fonts (`cx.text_system().all_font_names()`, which `theme.rs` `apply_theme` already reads), not free text.
+- **Open code links in pabrica, per provider:** the one "Open code links in pabrica" switch becomes three: GitHub, Azure DevOps and GitLab, each on its own. Right-click still opens the browser.
 
 ## Tests: 28 fail (mid-work, expected)
 
