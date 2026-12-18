@@ -2,17 +2,19 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::chart::BarChart;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use pabrica_agents::CLAUDE_KINDS;
 use pabrica_config::{Effort, lookup};
-use pabrica_core::{EntityRef, RowId, TaskKind, UsageGroup, UsageRange, UsageSummary, UsageTotals};
+use pabrica_core::{
+    EntityRef, RowId, RowKind, TaskKind, UsageGroup, UsageRange, UsageSummary, UsageTotals,
+};
 use serde_json::{Value, json};
 
 use super::form::{self, FieldKind};
@@ -45,16 +47,23 @@ impl SettingsPage {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let head = |w: f32, t: &'static str| div().w(px(w)).child(t);
-        let mut col = v_flex()
-            .gap_1()
-            .child(div().text_sm().text_color(theme.muted_foreground).pb_2().child(
-                "The tasks pabrica runs, in pipeline order. Pick the model and effort for each, whether it starts a clean session or carries on the row's earlier one, and a skill it should run (such as pr-summarise). The order itself is set by pabrica.",
+        let muted = theme.muted_foreground;
+        let mut col = v_flex().gap_1().child(div().text_sm().text_color(muted).pb_2().child(
+            "The tasks a new row gets, in order. Rows you already have keep theirs. Reset goes back to pabrica's list.",
+        ));
+        for kind in RowKind::ALL {
+            col = col.child(self.row_pipeline(kind, cx));
+        }
+        col = col
+            .child(self.section_title("Each task", cx))
+            .child(div().text_sm().text_color(muted).pb_2().child(
+                "Pick the model and effort for each task, whether it starts a clean session or carries on the row's earlier one, and a skill it should run (such as pr-summarise).",
             ))
             .child(
                 h_flex()
                     .gap_2()
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted)
                     .child(head(200.0, "Task"))
                     .child(head(150.0, "Model"))
                     .child(head(150.0, "Effort"))
@@ -130,6 +139,127 @@ impl SettingsPage {
             .child(div().w(px(150.0)).child(effort_pick))
             .child(div().w(px(110.0)).child(switch))
             .child(skill)
+    }
+
+    /// One row kind's tasks as chips you can move or drop, an Add menu, and Reset when changed.
+    fn row_pipeline(&mut self, kind: RowKind, cx: &mut Context<Self>) -> gpui::Div {
+        let steps = pabrica_core::effective_pipelines(&self.config.pipelines)
+            .0
+            .remove(&kind)
+            .unwrap_or_default();
+        let changed = self.config.pipelines.0.contains_key(&kind);
+        let path = form::pipeline_path(kind);
+        let theme = cx.theme().clone();
+        let this = cx.entity().downgrade();
+        let set = {
+            let (this, path) = (this.clone(), path.clone());
+            move |value: Value, cx: &mut App| {
+                let path = path.clone();
+                let _ = this.update(cx, |p, cx| {
+                    let patch = form::edit(&p.value, &path, value);
+                    p.apply(path.clone(), patch, cx);
+                });
+            }
+        };
+        let edit = |edit: form::StepEdit| {
+            let (set, steps) = (set.clone(), steps.clone());
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                let next = form::edit_steps(&steps, edit);
+                set(serde_json::to_value(next).unwrap_or(Value::Null), cx);
+            }
+        };
+        let mut chips = h_flex().gap_1().flex_wrap().flex_1();
+        if steps.is_empty() {
+            chips = chips.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("No tasks"),
+            );
+        }
+        let last = steps.len().saturating_sub(1);
+        for (i, s) in steps.iter().enumerate() {
+            let id = |what: &str| SharedString::from(format!("{path}-{i}-{what}"));
+            let label = s.title.clone().unwrap_or_else(|| s.kind.label().to_owned());
+            let label = if s.parallel {
+                format!("{label} (parallel)")
+            } else {
+                label
+            };
+            let mut chip = h_flex()
+                .gap_0p5()
+                .pl_2()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .text_sm()
+                .child(label);
+            if i > 0 {
+                chip = chip.child(
+                    Button::new(id("l"))
+                        .label("‹")
+                        .ghost()
+                        .xsmall()
+                        .tooltip("Earlier")
+                        .on_click(edit(form::StepEdit::Earlier(i))),
+                );
+            }
+            if i < last {
+                chip = chip.child(
+                    Button::new(id("r"))
+                        .label("›")
+                        .ghost()
+                        .xsmall()
+                        .tooltip("Later")
+                        .on_click(edit(form::StepEdit::Later(i))),
+                );
+            }
+            chip = chip.child(
+                Button::new(id("x"))
+                    .label("×")
+                    .ghost()
+                    .xsmall()
+                    .tooltip("Remove")
+                    .on_click(edit(form::StepEdit::Remove(i))),
+            );
+            chips = chips.child(chip);
+        }
+        let add = {
+            let (set, steps) = (set.clone(), steps.clone());
+            Button::new(SharedString::from(format!("{path}-add")))
+                .label("Add")
+                .outline()
+                .xsmall()
+                .dropdown_menu(move |mut menu, _, _| {
+                    for k in form::step_kinds() {
+                        let (set, steps) = (set.clone(), steps.clone());
+                        menu =
+                            menu.item(PopupMenuItem::new(k.label()).on_click(move |_, _, cx| {
+                                let next = form::edit_steps(&steps, form::StepEdit::Add(k));
+                                set(serde_json::to_value(next).unwrap_or(Value::Null), cx);
+                            }));
+                    }
+                    menu
+                })
+        };
+        chips = chips.child(add);
+        let mut row = h_flex()
+            .gap_2()
+            .py_1()
+            .items_start()
+            .child(div().w(px(200.0)).text_sm().pt_0p5().child(kind.label()))
+            .child(chips);
+        if changed {
+            let set = set.clone();
+            row = row.child(
+                Button::new(SharedString::from(format!("{path}-reset")))
+                    .label("Reset")
+                    .ghost()
+                    .xsmall()
+                    .on_click(move |_, _, cx| set(Value::Null, cx)),
+            );
+        }
+        row
     }
 
     /// A dropdown over `choices`; a `Null` value removes the override.

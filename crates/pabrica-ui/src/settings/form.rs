@@ -1,7 +1,7 @@
 //! Pure settings logic: sections, field parsing and the patches a form edit sends.
 
 use pabrica_config::{Config, patch_for_path};
-use pabrica_core::{ConfigProblem, IntegrationDraft, TaskKind};
+use pabrica_core::{ConfigProblem, IntegrationDraft, PipelineStep, RowKind, TaskKind};
 use serde_json::{Value, json};
 
 /// The sections in the page's left list, in order.
@@ -359,6 +359,52 @@ pub fn kind_path(map: &str, kind: TaskKind) -> String {
     format!("agents.{map}.{}", pabrica_core::operation_of(kind))
 }
 
+/// One change to a row kind's pipeline in Settings → Pipeline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StepEdit {
+    Earlier(usize),
+    Later(usize),
+    Remove(usize),
+    Add(TaskKind),
+}
+
+/// `steps` after `edit`; a move past either end changes nothing.
+pub fn edit_steps(steps: &[PipelineStep], edit: StepEdit) -> Vec<PipelineStep> {
+    let mut out = steps.to_vec();
+    match edit {
+        StepEdit::Earlier(i) if i > 0 && i < out.len() => out.swap(i - 1, i),
+        StepEdit::Later(i) if i + 1 < out.len() => out.swap(i, i + 1),
+        StepEdit::Remove(i) if i < out.len() => {
+            out.remove(i);
+        }
+        StepEdit::Add(kind) => out.push(PipelineStep::new(kind)),
+        _ => {}
+    }
+    out
+}
+
+/// The `pipelines.<kind>` key for a row kind, e.g. `pipelines.pr_review`.
+pub fn pipeline_path(kind: RowKind) -> String {
+    let key = serde_json::to_value(kind)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    format!("pipelines.{key}")
+}
+
+/// Every task kind a pipeline can hold: the agent kinds, then those only built-in lists use.
+pub fn step_kinds() -> Vec<TaskKind> {
+    let mut out: Vec<TaskKind> = pabrica_agents::CLAUDE_KINDS.to_vec();
+    for steps in pabrica_core::default_pipelines().0.values() {
+        for s in steps {
+            if !out.contains(&s.kind) {
+                out.push(s.kind);
+            }
+        }
+    }
+    out
+}
+
 /// Sets `path`, or removes it when `value` is the built-in default, so the file keeps only overrides.
 pub fn override_patch(
     current: &Value,
@@ -528,6 +574,7 @@ pub const CONTROLLED: &[&str] = &[
     "agents.effort.**",
     "agents.clean_session.**",
     "agents.skills.**",
+    "pipelines.**",
     "agents.claude_path",
     "agents.chat_effort",
     "ui.pins",
@@ -587,6 +634,37 @@ pub fn covered(path: &str, patterns: &[&str]) -> bool {
 mod tests {
     use super::*;
     use pabrica_config::{AdoAccount, GithubAccount, GitlabAccount, RepoConfig};
+
+    #[test]
+    fn pipeline_steps_move_drop_and_add() {
+        use TaskKind::*;
+        let s: Vec<PipelineStep> = [Research, Plan, Develop].map(PipelineStep::new).to_vec();
+        let kinds = |v: Vec<PipelineStep>| v.into_iter().map(|s| s.kind).collect::<Vec<_>>();
+        assert_eq!(
+            kinds(edit_steps(&s, StepEdit::Earlier(1))),
+            [Plan, Research, Develop]
+        );
+        assert_eq!(
+            kinds(edit_steps(&s, StepEdit::Later(2))),
+            [Research, Plan, Develop]
+        );
+        assert_eq!(
+            kinds(edit_steps(&s, StepEdit::Earlier(0))),
+            [Research, Plan, Develop]
+        );
+        assert_eq!(
+            kinds(edit_steps(&s, StepEdit::Remove(1))),
+            [Research, Develop]
+        );
+        assert_eq!(
+            kinds(edit_steps(&s, StepEdit::Add(Test))),
+            [Research, Plan, Develop, Test]
+        );
+        assert_eq!(pipeline_path(RowKind::PrReview), "pipelines.pr_review");
+        assert!(step_kinds().contains(&Merge) && step_kinds().contains(&Research));
+        let patch = edit(&json!({}), "pipelines.feature", json!(["develop"])).unwrap();
+        assert_eq!(patch, json!({"pipelines": {"feature": ["develop"]}}));
+    }
 
     #[test]
     fn a_scan_note_names_what_was_added_and_renamed() {
