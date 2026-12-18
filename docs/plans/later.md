@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Collapse sidebar sections (2026-12-19).** Click a sidebar section title (Pinned, Recent, Agents) to collapse or expand it, with a small chevron to show which. A collapsed section shows only its title, and the others take the room. Remember each section's state in config.
+
 - **Pin a link from search (2026-12-19).** After pasting a link in global search, offer "Pin it": adds the link to the sidebar's pinned pages, titled from the page (or the PR or work item), the same as pinning from Settings → Pinned pages.
 
 - **Rearrange pinned pages in the sidebar (2026-12-19).** Drag pinned entries up and down in the sidebar itself to reorder them, without going to Settings. The new order saves to config.
