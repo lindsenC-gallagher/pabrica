@@ -11,7 +11,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use pabrica_agents::CLAUDE_KINDS;
-use pabrica_config::{Config, Effort, lookup};
+use pabrica_config::{Effort, lookup};
 use pabrica_core::{EntityRef, RowId, TaskKind, UsageGroup, UsageRange, UsageSummary, UsageTotals};
 use serde_json::{Value, json};
 
@@ -118,7 +118,7 @@ impl SettingsPage {
     }
 
     /// A dropdown over `choices`; a `Null` value removes the override.
-    fn kind_picker(
+    pub(super) fn kind_picker(
         &self,
         path: String,
         shown: String,
@@ -403,7 +403,7 @@ pub(super) fn summary_or_note(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pabrica_core::{EngineError, ModelPolicy, Reply};
+    use pabrica_core::{EngineError, Reply};
 
     #[test]
     fn numbers_read_short() {

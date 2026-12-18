@@ -497,6 +497,7 @@ pub const CONTROLLED: &[&str] = &[
     "app.theme.dark",
     "app.default_page",
     "app.keymap_style",
+    "app.default_repo",
     "orchestrator.auto_start",
     "orchestrator.max_parallel_agents",
     "orchestrator.max_active_rows",

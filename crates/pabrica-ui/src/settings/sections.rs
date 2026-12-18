@@ -422,6 +422,27 @@ impl SettingsPage {
             );
         }
         col = col.child(card(cx).p_1().gap_0().child(list));
+        if !repos.is_empty() {
+            let first = format!("First in the list ({})", repos[0].id);
+            let shown = self
+                .config
+                .app
+                .default_repo
+                .as_ref()
+                .filter(|id| repos.iter().any(|r| &r.id == *id))
+                .map_or(first.clone(), |id| id.to_string());
+            let choices: Vec<(String, Value)> = std::iter::once((first, Value::Null))
+                .chain(repos.iter().map(|r| (r.id.to_string(), json!(r.id.0))))
+                .collect();
+            let pick = self.kind_picker("app.default_repo".into(), shown, choices, cx);
+            col = col.child(self.row(
+                "app.default_repo",
+                "Default repo",
+                "The repo a new row starts with.",
+                pick,
+                cx,
+            ));
+        }
         if let Some(e) = self.errors.get("repos") {
             col = col.child(div().text_xs().text_color(theme.danger).child(e.clone()));
         }

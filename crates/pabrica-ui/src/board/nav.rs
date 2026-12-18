@@ -646,6 +646,14 @@ pub fn config_repos(config: &serde_json::Value) -> Vec<RepoId> {
         .collect()
 }
 
+/// The repo a new row starts with: `app.default_repo` when it names a repo, else the first.
+pub fn config_default_repo(config: &serde_json::Value, repos: &[RepoId]) -> Option<RepoId> {
+    let set = config.pointer("/app/default_repo").and_then(|v| v.as_str());
+    set.and_then(|id| repos.iter().find(|r| r.0 == id))
+        .or(repos.first())
+        .cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1196,5 +1204,15 @@ mod tests {
         assert_eq!(count_label(1, Some(3)), "1/3");
         assert_eq!(count_label(3, Some(3)), "3");
         assert_eq!(count_label(3, None), "3");
+    }
+
+    #[test]
+    fn new_rows_start_on_the_default_repo_or_the_first() {
+        let repos: Vec<RepoId> = vec!["a".into(), "b".into()];
+        let cfg = |d: serde_json::Value| serde_json::json!({"app": {"default_repo": d}});
+        assert_eq!(config_default_repo(&cfg("b".into()), &repos), Some("b".into()));
+        assert_eq!(config_default_repo(&cfg("gone".into()), &repos), Some("a".into()));
+        assert_eq!(config_default_repo(&cfg(serde_json::Value::Null), &repos), Some("a".into()));
+        assert_eq!(config_default_repo(&cfg("b".into()), &[]), None);
     }
 }

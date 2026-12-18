@@ -183,7 +183,7 @@ fn form_bar(
             this.row_view(row).map_or("row", |r| r.row.title.as_str())
         ),
     };
-    let mut bar = h_flex()
+    let bar = h_flex()
         .key_context(keys::FORM_CONTEXT)
         .on_action(cx.listener(|this, _: &CancelForm, window, cx| this.cancel_form(window, cx)))
         .px_3()
@@ -193,56 +193,6 @@ fn form_bar(
         .border_color(theme.border)
         .bg(theme.secondary)
         .child(div().text_sm().child(label));
-    if kind == FormKind::Row {
-        for (i, k) in pabrica_core::RowKind::ALL.into_iter().enumerate() {
-            let mut b = Button::new(("kind", i))
-                .label(k.label())
-                .xsmall()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.new_row_kind = k;
-                    cx.notify();
-                }));
-            b = if this.new_row_kind == k {
-                b.primary()
-            } else {
-                b.ghost()
-            };
-            bar = bar.child(b);
-        }
-        if this.new_row_kind.takes_yolo() {
-            let on = this.new_row_yolo;
-            let b = Button::new("yolo")
-                .label(if on { "YOLO on" } else { "YOLO off" })
-                .xsmall()
-                .tooltip("Agents decide for you and list each call on a Signoff at the end")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.new_row_yolo = !this.new_row_yolo;
-                    cx.notify();
-                }));
-            bar = bar.child(if on { b.danger() } else { b.ghost() });
-        }
-        if !this.repos.is_empty() {
-            bar = bar.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("in"),
-            );
-            let picks = std::iter::once(None).chain(this.repos.iter().cloned().map(Some));
-            for (i, repo) in picks.enumerate() {
-                let label = repo.as_ref().map_or("No repo".to_owned(), |r| r.0.clone());
-                let on = this.new_row_repo == repo;
-                let b = Button::new(("repo", i))
-                    .label(label)
-                    .xsmall()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.new_row_repo = repo.clone();
-                        cx.notify();
-                    }));
-                bar = bar.child(if on { b.primary() } else { b.ghost() });
-            }
-        }
-    }
     bar.child(div().flex_1().child(Input::new(&input).small()))
         .child(
             Button::new("form-add")

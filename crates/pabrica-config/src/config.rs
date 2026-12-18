@@ -68,6 +68,15 @@ impl Config {
                 }
             }
         }
+        if let Some(id) = &self.app.default_repo
+            && !self.repos.iter().any(|r| &r.id == id)
+        {
+            out.push(ConfigProblem {
+                key: Some("app.default_repo".into()),
+                line: None,
+                message: format!("no repo has the id `{id}`; new rows start with the first repo"),
+            });
+        }
         out
     }
 
@@ -225,6 +234,9 @@ pub struct AppConfig {
     pub default_page: Page,
     /// `default` keeps the standard shortcuts; `vim` adds Shift+HJKL, Ctrl+F/B and a Space leader.
     pub keymap_style: KeymapStyle,
+    /// The repo a new row starts with; unset means the first one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_repo: Option<RepoId>,
 }
 
 /// Which set of shortcuts runs the app.
@@ -243,6 +255,7 @@ impl Default for AppConfig {
             start_minimised: false,
             theme: ThemeChoice::default(),
             default_page: Page::Board,
+            default_repo: None,
             keymap_style: KeymapStyle::Default,
         }
     }

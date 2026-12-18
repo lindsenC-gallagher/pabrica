@@ -1,6 +1,7 @@
 //! The board: rows as lanes, tasks as cards in four status columns. Owned by stream S11.
 
 mod keys;
+mod new_row;
 mod nav;
 mod view;
 
@@ -368,7 +369,7 @@ impl BoardView {
                 _ => BoardFilter::default(),
             };
             let _ = this.update(cx, |this, cx| {
-                this.new_row_repo = repos.first().cloned();
+                this.new_row_repo = nav::config_default_repo(&config, &repos);
                 this.repos = repos;
                 if this.filter.is_empty() && !saved.is_empty() {
                     this.restore_text = saved.text.clone();
@@ -603,7 +604,28 @@ impl BoardView {
 
     // ---- Actions ----
 
+    /// The new-row dialog, starting on the last kind and the default repo.
+    fn open_new_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (kind, repos, repo) = (self.new_row_kind, self.repos.clone(), self.new_row_repo.clone());
+        let form = cx.new(|cx| new_row::NewRowForm::new(kind, repos, repo, window, cx));
+        let sub = cx.subscribe_in(&form, window, |this, _, ev: &new_row::NewRowEvent, window, cx| {
+            if let new_row::NewRowEvent::Create(row) = ev {
+                this.new_row_kind = row.kind;
+                this.create_row(row.clone(), cx);
+            }
+            window.close_dialog(cx);
+            window.focus(&this.focus, cx);
+        });
+        self._subs.push(sub);
+        window.open_dialog(cx, move |d, _, _| {
+            d.w(px(560.0)).close_button(false).p_0().child(form.clone())
+        });
+    }
+
     fn open_form(&mut self, kind: FormKind, window: &mut Window, cx: &mut Context<Self>) {
+        if kind == FormKind::Row {
+            return self.open_new_row(window, cx);
+        }
         let placeholder = match &kind {
             FormKind::Row => "New row: title, \"bug: title\", or paste a PR / work item URL",
             FormKind::Task(_) => {
