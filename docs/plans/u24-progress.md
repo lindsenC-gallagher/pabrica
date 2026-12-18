@@ -65,6 +65,12 @@ New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
   - **TFS and GitHub:** read `integration.status`, which Settings already calls (`settings/mod.rs`).
   - **Claude:** no health call yet. Decide what counts as an error (CLI missing, sign-in failed, last session failed to start, usage limit hit).
   - **Hover** shows the detail, such as the last error and when. **Click** opens that section of Settings.
+- **Settings → Agents roster is cramped:** the roster (`settings/sections.rs`, the skills checklist near line 341) has no room to breathe.
+  - **Agents run together:** each skills row sits right on top of the next agent's name. Give each agent its own block, with a gap or a divider between agents.
+  - **Label the skills:** add a small "Takes:" label, indented under the name, so the checkboxes read as part of that agent.
+  - **The only ticked skill looks broken:** it is disabled so the last one can't be unticked, which greys it out. Keep it looking ticked, and say why on hover.
+  - **Me row overflows:** the "Human. You are always present…" text runs under the On column. Wrap it inside the Model column.
+  - **Delete icon floats:** the delete button sits away from its row. Line it up with the On toggle.
 
 ## Tests: 28 fail (mid-work, expected)
 
