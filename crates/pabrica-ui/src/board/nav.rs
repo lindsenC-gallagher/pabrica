@@ -473,6 +473,24 @@ impl Chip {
     }
 }
 
+/// `f` with every chip off: the search and kinds still apply.
+pub fn without_chips(f: &BoardFilter) -> BoardFilter {
+    let mut base = f.clone();
+    for c in Chip::ALL {
+        *c.flag(&mut base) = false;
+    }
+    base
+}
+
+/// How many of `rows` (fetched with no chip on) each chip alone would show.
+pub fn chip_counts(rows: &[RowView], base: &BoardFilter) -> [usize; 7] {
+    Chip::ALL.map(|c| {
+        let mut f = base.clone();
+        *c.flag(&mut f) = true;
+        rows.iter().filter(|r| f.matches(r)).count()
+    })
+}
+
 /// Quick add for a row: `bug: Login fails`, `Write the KPI doc`, or a pasted PR / work item URL.
 pub fn parse_new_row(input: &str, default_kind: RowKind) -> Option<NewRow> {
     let input = input.trim();
@@ -1126,5 +1144,21 @@ mod tests {
         assert_eq!(grid.column(&Sel::Row(row.row.id.clone())), Some(0));
         let waiting = Column::Waiting.tasks(row)[0].task.id.clone();
         assert_eq!(grid.column(&Sel::Task(waiting)), Some(1));
+    }
+
+    #[test]
+    fn each_chip_counts_the_rows_it_alone_would_show() {
+        let mut f = BoardFilter::default();
+        Chip::HasPr.toggle(&mut f);
+        let base = without_chips(&f);
+        assert!(!Chip::HasPr.is_on(&base), "counts ignore the chips that are on");
+        let b = board();
+        let counts = chip_counts(&b.rows, &base);
+        for (i, c) in Chip::ALL.into_iter().enumerate() {
+            let mut one = base.clone();
+            c.toggle(&mut one);
+            assert_eq!(counts[i], b.rows.iter().filter(|r| one.matches(r)).count());
+        }
+        assert!(counts.iter().any(|&n| n > 0) && counts.iter().any(|&n| n < b.rows.len()));
     }
 }

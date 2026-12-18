@@ -108,7 +108,7 @@ fn toolbar(
     for (i, chip) in Chip::ALL.into_iter().enumerate() {
         let on = chip.is_on(&this.filter);
         let mut b = Button::new(("chip", i))
-            .label(chip.label())
+            .label(format!("{} ({})", chip.label(), this.chip_counts[i]))
             .small()
             .child(crate::keymap::key_hint(&(i + 1).to_string()))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_chip(chip, cx)));
@@ -915,17 +915,21 @@ fn card(
     let blocked = t.task.status == TaskStatus::Blocked;
     let answered = t.task.status == TaskStatus::Answered;
     let who = t.assignee_name.clone();
-    let mut meta = h_flex().gap_1().items_center().child(short_ref(t.task.short_ref(), cx)).child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .when(t.task.kind.label() != t.task.title, |d| {
-                d.child(t.task.kind.label())
-            }),
-    );
+    let mut meta = h_flex()
+        .gap_1()
+        .items_center()
+        .child(short_ref(t.task.short_ref(), cx))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .when(t.task.kind.label() != t.task.title, |d| {
+                    d.child(t.task.kind.label())
+                }),
+        );
     if agent_working(t) {
         meta = meta.child(Spinner::new().xsmall().color(theme.info));
     }

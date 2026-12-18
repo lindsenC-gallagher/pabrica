@@ -42,6 +42,8 @@ pub struct BoardView {
     engine: EngineHandle,
     filter: BoardFilter,
     snapshot: Option<BoardSnapshot>,
+    /// Rows each quick filter chip would show on its own.
+    chip_counts: [usize; 7],
     error: Option<String>,
     status: Option<String>,
     sel: Option<Sel>,
@@ -140,6 +142,7 @@ impl BoardView {
             engine,
             filter: BoardFilter::default(),
             snapshot: None,
+            chip_counts: [0; 7],
             error: None,
             status: None,
             sel: None,
@@ -184,11 +187,16 @@ impl BoardView {
     fn fetch(&mut self, animate: bool, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         let filter = self.filter.clone();
+        let base = nav::without_chips(&filter);
         self.fetching = true;
         self.busy_changed(cx);
         cx.spawn(async move |this, cx| {
             let result = engine.call(Command::BoardGet { filter }).await;
+            let all = engine.call(Command::BoardGet { filter: base.clone() }).await;
             let _ = this.update(cx, |this, cx| {
+                if let Ok(Reply::Board(a)) = &all {
+                    this.chip_counts = nav::chip_counts(&a.rows, &base);
+                }
                 this.fetching = false;
                 this.busy_changed(cx);
                 match result {
