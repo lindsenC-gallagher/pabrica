@@ -509,20 +509,37 @@ impl SettingsPage {
             col = col.child(div().text_xs().text_color(theme.danger).child(e.clone()));
         }
         let n = repos.len();
+        let root = pabrica_config::default_scan_root();
+        let note = self
+            .scan_note
+            .clone()
+            .map(|t| div().text_xs().text_color(theme.muted_foreground).child(t));
         col.child(
-            h_flex().child(
-                Button::new("add-repo")
-                    .icon(IconName::Plus)
-                    .label("Add repo")
-                    .outline()
-                    .small()
-                    .on_click(cx.listener(move |p, _, _, cx| {
-                        let here = std::env::current_dir().unwrap_or_default();
-                        let item = json!({"id": format!("repo-{}", n + 1), "path": here, "isolation": "worktree"});
-                        p.add("repos", item, cx)
-                    })),
-            ),
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("add-repo")
+                        .icon(IconName::Plus)
+                        .label("Add repo")
+                        .outline()
+                        .small()
+                        .on_click(cx.listener(move |p, _, _, cx| {
+                            let here = std::env::current_dir().unwrap_or_default();
+                            let item = json!({"id": format!("repo-{}", n + 1), "path": here, "isolation": "worktree"});
+                            p.add("repos", item, cx)
+                        })),
+                )
+                .child(
+                    Button::new("scan-repos")
+                        .icon(IconName::Search)
+                        .label(format!("Scan {}", root.display()))
+                        .tooltip("Add every git clone in this folder. Clones of one repo share an entry: main is its path, the rest its pool.")
+                        .outline()
+                        .small()
+                        .on_click(cx.listener(move |p, _, _, cx| p.scan_repos(root.clone(), cx))),
+                ),
         )
+        .children(note)
     }
 
     fn accounts(

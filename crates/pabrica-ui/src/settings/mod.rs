@@ -53,6 +53,8 @@ pub struct SettingsPage {
     problems: Vec<ConfigProblem>,
     /// Set when the engine could not give us the config.
     notice: Option<String>,
+    /// What the last repo scan added or changed.
+    scan_note: Option<String>,
     secrets: BTreeMap<String, bool>,
     health: Vec<IntegrationHealth>,
     tests: BTreeMap<String, TestResult>,
@@ -113,6 +115,7 @@ impl SettingsPage {
             config,
             problems: Vec::new(),
             notice: None,
+            scan_note: None,
             secrets: BTreeMap::new(),
             health: Vec::new(),
             tests: BTreeMap::new(),
@@ -576,6 +579,32 @@ impl SettingsPage {
     fn add(&mut self, path: &str, item: Value, cx: &mut Context<Self>) {
         let items = form::with(&self.value, path, item);
         self.set_list(path, items, cx);
+    }
+
+    /// Adds the clones under `root` to `repos`, off the UI thread.
+    fn scan_repos(&mut self, root: std::path::PathBuf, cx: &mut Context<Self>) {
+        let existing = self.config.repos.clone();
+        self.scan_note = Some(format!("Scanning {}…", root.display()));
+        cx.spawn(async move |this, cx| {
+            let report = cx
+                .background_executor()
+                .spawn(async move { pabrica_config::scan_repos(&root, &existing) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.scan_note = Some(form::scan_note(&report));
+                if !report.added.is_empty() || !report.updated.is_empty() {
+                    let items = report
+                        .repos
+                        .iter()
+                        .filter_map(|r| serde_json::to_value(r).ok())
+                        .collect();
+                    this.set_list("repos", items, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn set_autostart(&mut self, on: bool, cx: &mut Context<Self>) {

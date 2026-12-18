@@ -385,6 +385,25 @@ pub fn skills_of(current: &Value, index: usize) -> BTreeSet<Skill> {
 
 /// The `skills` list for entry `index` with `skill` ticked or not. The last skill stays,
 /// since an empty list would mean "what the role implies".
+/// The line Settings shows after a repo scan.
+pub fn scan_note(r: &pabrica_config::ScanReport) -> String {
+    if r.added.is_empty() && r.updated.is_empty() {
+        return "Scan found nothing new.".into();
+    }
+    let mut parts = Vec::new();
+    if !r.added.is_empty() {
+        let ids: Vec<&str> = r.added.iter().map(|i| i.as_str()).collect();
+        parts.push(format!("Added {}", ids.join(", ")));
+    }
+    for (id, old) in &r.updated {
+        parts.push(match old {
+            Some(old) => format!("Updated {old}, now {id}"),
+            None => format!("Updated {id}"),
+        });
+    }
+    format!("{}.", parts.join(". "))
+}
+
 pub fn toggled_skills(current: &Value, index: usize, skill: Skill, on: bool) -> Value {
     let mut skills = skills_of(current, index);
     if on {
@@ -609,6 +628,18 @@ mod tests {
     use super::*;
     use pabrica_config::{AdoAccount, GithubAccount, GitlabAccount, RepoConfig};
 
+    #[test]
+    fn a_scan_note_names_what_was_added_and_renamed() {
+        let mut r = pabrica_config::ScanReport::default();
+        assert_eq!(scan_note(&r), "Scan found nothing new.");
+        r.added = vec!["pabrica".into(), "gh-plus".into()];
+        r.updated = vec![("cc-workspaces".into(), Some("cc-workspaces 3".into()))];
+        assert_eq!(
+            scan_note(&r),
+            "Added pabrica, gh-plus. Updated cc-workspaces 3, now cc-workspaces."
+        );
+    }
+
     fn current() -> Value {
         serde_json::to_value(Config::default()).unwrap()
     }
@@ -772,8 +803,14 @@ mod tests {
         pabrica_config::merge_patch(&mut cur, &patch);
         assert_eq!(skills_of(&cur, 1), [Skill::Develop, Skill::Review].into());
         let config: Config = serde_json::from_value(cur.clone()).unwrap();
-        assert_eq!(config.agents.roster[1].skills, [Skill::Develop, Skill::Review].into());
-        assert_eq!(toggled_skills(&cur, 1, Skill::Review, false), json!(["develop"]));
+        assert_eq!(
+            config.agents.roster[1].skills,
+            [Skill::Develop, Skill::Review].into()
+        );
+        assert_eq!(
+            toggled_skills(&cur, 1, Skill::Review, false),
+            json!(["develop"])
+        );
         assert_eq!(toggled_skills(&cur, 0, Skill::Plan, false), json!(["plan"]));
         // An entry with only a legacy role starts from that role's skills.
         cur["agents"]["roster"][0] = json!({ "name": "Old", "role": "tester", "model": "opus" });
