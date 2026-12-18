@@ -222,6 +222,55 @@ impl State {
         }
     }
 
+    /// The merge joined the PR's merge queue: the Merge task waits for it, and closes on `PrMerged`.
+    pub(crate) fn on_merge_queued(&mut self, pr: &PrRef, now: Timestamp) {
+        if let Some(s) = self.prs.iter_mut().find(|p| &p.pr == pr) {
+            s.in_merge_queue = true;
+        }
+        for id in self.open_merges(pr) {
+            let _ = self.move_task(&id, TaskStatus::InProgress, TransitionCause::Resume, now);
+        }
+        self.board_changed(EntityRef::Pr(pr.clone()));
+    }
+
+    /// The PR left the merge queue unmerged: the Merge task needs me again.
+    pub(crate) fn on_merge_queue_left(&mut self, row: &RowId, now: Timestamp) {
+        let Some(pr) = self.row(row).ok().and_then(|r| r.pr.clone()) else {
+            return;
+        };
+        let mut back = false;
+        for id in self.open_merges(&pr) {
+            let reason = BlockReason::Question {
+                text: "Left the merge queue without merging. Check the PR, then merge again."
+                    .into(),
+            };
+            back |= self
+                .move_task(&id, TaskStatus::Blocked, TransitionCause::Block { reason }, now)
+                .is_ok();
+        }
+        if back {
+            let title = self.row(row).map_or_else(|_| pr.to_string(), |r| r.title.clone());
+            self.notify(
+                NotificationKind::MergeReady,
+                format!("Left the merge queue: {title}"),
+                "The PR was removed from the merge queue without merging.".into(),
+                Some(EntityRef::Row(row.clone())),
+                vec![],
+                format!("queue-left:{pr}@{}", now.timestamp()),
+                now,
+            );
+        }
+    }
+
+    fn open_merges(&self, pr: &PrRef) -> Vec<TaskId> {
+        self.tasks
+            .iter()
+            .filter(|t| t.kind == TaskKind::Merge && t.is_open())
+            .filter(|t| self.row(&t.row_id).is_ok_and(|r| r.pr.as_ref() == Some(pr)))
+            .map(|t| t.id.clone())
+            .collect()
+    }
+
     fn close_pipeline_merge(&mut self, row: &RowId, now: Timestamp) {
         let ids: Vec<TaskId> = self
             .tasks

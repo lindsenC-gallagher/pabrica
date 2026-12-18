@@ -31,7 +31,7 @@ use crate::http::{
     Auth, CachedClient, CachedRequest, HttpCache, HttpError, HttpTransport, Method,
     ReqwestTransport, TransportOptions,
 };
-use crate::provider::{Provider, ProviderAction, ProviderError, SnapshotStore, Tracked};
+use crate::provider::{ActOutcome, Provider, ProviderAction, ProviderError, SnapshotStore, Tracked};
 
 pub use rest::{encode_path, pr_from_url};
 
@@ -763,12 +763,12 @@ impl Provider for GitlabProvider {
     }
 
     /// Only the engine calls this, and only after an explicit human `Command`.
-    async fn act(&self, action: ProviderAction) -> Result<(), ProviderError> {
+    async fn act(&self, action: ProviderAction) -> Result<ActOutcome, ProviderError> {
         match action {
             ProviderAction::MarkReady(pr) => {
                 let mr: rest::Mr = self.get(self.mr_api(&pr, "")).await?;
                 if !(mr.draft || mr.work_in_progress) {
-                    return Ok(());
+                    return Ok(ActOutcome::Done);
                 }
                 let body = serde_json::json!({
                     "query": MARK_READY,
@@ -780,7 +780,7 @@ impl Provider for GitlabProvider {
                     .and_then(|e| e.first())
                 {
                     Some(e) => Err(ProviderError::Other(e.as_str().unwrap_or("").to_owned())),
-                    None => Ok(()),
+                    None => Ok(ActOutcome::Done),
                 }
             }
             ProviderAction::Merge { pr, method, sha } => {
@@ -806,7 +806,7 @@ impl Provider for GitlabProvider {
                 }
                 let url = self.mr_api(&pr, "/merge");
                 match self.client.send(Method::Put, &url, Some(&body)).await {
-                    Ok(_) => Ok(()),
+                    Ok(_) => Ok(ActOutcome::Done),
                     Err(HttpError::Status { status, body }) => Err(ProviderError::Other(format!(
                         "merge refused ({status}): {body}"
                     ))),
@@ -824,7 +824,7 @@ impl Provider for GitlabProvider {
                 self.client.send(Method::Post, &url, Some(&note)).await?;
                 let url = self.mr_api(&pr, &format!("{d}?resolved=true"));
                 self.client.send(Method::Put, &url, None).await?;
-                Ok(())
+                Ok(ActOutcome::Done)
             }
         }
     }

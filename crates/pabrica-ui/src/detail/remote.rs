@@ -26,6 +26,7 @@ pub fn state_label(s: RemoteState) -> &'static str {
         RemoteState::Open => "Open",
         RemoteState::Approved => "Approved",
         RemoteState::ChangesRequested => "Changes requested",
+        RemoteState::Queued => "In merge queue",
         RemoteState::Merged => "Merged",
         RemoteState::Closed => "Closed",
     }

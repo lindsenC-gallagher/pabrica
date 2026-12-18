@@ -613,10 +613,23 @@ async fn create_pr_links_the_open_one_for_the_branch() {
     assert_eq!(made, pr("acme/web", 30));
 }
 
+const PR_BASE: &str = r#"{"data":{"repository":{"pullRequest":{"id":"PR_node12","baseRefName":"main"}}}}"#;
+
+/// PR 12 targets `main`, which has a merge queue when `queue` is true.
+fn base_branch(fake: &FakeTransport, queue: bool) {
+    let mq = if queue { r#"{"id":"MQ_1"}"# } else { "null" };
+    fake.on(Method::Post, GQL, json(200, PR_BASE)).on(
+        Method::Post,
+        GQL,
+        json(200, &format!(r#"{{"data":{{"repository":{{"mergeQueue":{mq}}}}}}}"#)),
+    );
+}
+
 #[tokio::test]
 async fn merge_puts_to_the_merge_endpoint() {
     let fake = FakeTransport::new();
     let url = format!("{API}/repos/acme/web/pulls/12/merge");
+    base_branch(&fake, false);
     fake.on(Method::Put, &url, ok("merge"));
     let gh = provider(&fake);
     gh.act(ProviderAction::Merge {
@@ -626,7 +639,8 @@ async fn merge_puts_to_the_merge_endpoint() {
     })
     .await
     .unwrap();
-    let req = &fake.requests()[0];
+    let reqs = fake.requests();
+    let req = reqs.iter().find(|r| r.method == Method::Put).unwrap();
     let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
     assert_eq!(
         body,
@@ -634,6 +648,7 @@ async fn merge_puts_to_the_merge_endpoint() {
     );
 
     let moved = FakeTransport::new();
+    base_branch(&moved, false);
     moved.on(
         Method::Put,
         &url,
@@ -650,6 +665,7 @@ async fn merge_puts_to_the_merge_endpoint() {
     assert!(err.to_string().contains("head changed"));
 
     let refused = FakeTransport::new();
+    base_branch(&refused, false);
     refused.on(
         Method::Put,
         &url,
@@ -1165,4 +1181,32 @@ async fn a_token_that_cannot_read_notifications_still_polls_the_rest() {
     tokio::time::advance(std::time::Duration::from_secs(3600)).await;
     gh.poll(&empty).await.unwrap();
     assert_eq!(fake.count(Method::Get, NOTIFS), 1, "asked once, then left alone");
+}
+
+#[tokio::test]
+async fn a_branch_with_a_merge_queue_gets_the_pr_queued_not_merged() {
+    let fake = FakeTransport::new();
+    base_branch(&fake, true);
+    fake.on(
+        Method::Post,
+        GQL,
+        json(200, r#"{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"position":2}}}}"#),
+    );
+    let got = provider(&fake)
+        .act(ProviderAction::Merge {
+            pr: pr("acme/web", 12),
+            method: MergeMethod::Squash,
+            sha: Some("abc123".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(got, crate::ActOutcome::Queued);
+    let reqs = fake.requests();
+    assert!(reqs.iter().all(|r| r.method != Method::Put), "no direct merge");
+    let enqueue: Value = serde_json::from_slice(reqs[2].body.as_ref().unwrap()).unwrap();
+    assert!(enqueue["query"].as_str().unwrap().contains("enqueuePullRequest"));
+    assert_eq!(
+        enqueue["variables"],
+        serde_json::json!({ "id": "PR_node12", "sha": "abc123" })
+    );
 }

@@ -53,6 +53,9 @@ pub fn diff_pr(
         if p.state != PrState::Open {
             push(EventKind::PrOpened { draft: next.draft });
         }
+        if p.in_merge_queue && !next.in_merge_queue {
+            push(EventKind::MergeQueueLeft);
+        }
         match (p.draft, next.draft) {
             (true, false) => push(EventKind::PrReady),
             (false, true) => push(EventKind::PrDraft),
@@ -333,6 +336,7 @@ mod tests {
             open_threads: 0,
             updated_at: chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
             url: "https://github.com/o/r/pull/7".into(),
+            in_merge_queue: false,
             my_review: None,
         }
     }
@@ -440,6 +444,17 @@ mod tests {
                 head_sha: "aaa".into()
             }]
         );
+    }
+
+    #[test]
+    fn leaving_the_merge_queue_unmerged_fires_once_and_merging_from_it_is_a_merge() {
+        let mut queued = base();
+        queued.in_merge_queue = true;
+        assert_eq!(kinds(&queued, &base(), &[]), vec![EventKind::MergeQueueLeft]);
+        assert!(kinds(&base(), &queued, &[]).is_empty());
+        let mut merged = base();
+        merged.state = PrState::Merged;
+        assert_eq!(kinds(&queued, &merged, &[]), vec![EventKind::PrMerged]);
     }
 
     #[test]

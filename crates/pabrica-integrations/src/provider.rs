@@ -87,7 +87,7 @@ pub trait Provider: Send + Sync {
         fresh: bool,
     ) -> Result<WorkItemDetail, ProviderError>;
     async fn search(&self, query: &str) -> Result<Vec<RemoteHit>, ProviderError>;
-    async fn act(&self, action: ProviderAction) -> Result<(), ProviderError>;
+    async fn act(&self, action: ProviderAction) -> Result<ActOutcome, ProviderError>;
     fn rate(&self) -> RateState;
     /// Polls one PR now, outside its hot/cold schedule (`pr.refresh`). Returns its new events
     /// and stores its snapshot, as a poll would; nothing else (notifications, discovery) runs.
@@ -111,6 +111,14 @@ pub trait Provider: Send + Sync {
     ) -> Result<(), ProviderError> {
         Err(ProviderError::Unsupported)
     }
+}
+
+/// What a provider action did. A merge on a branch with a merge queue only joins the queue.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ActOutcome {
+    #[default]
+    Done,
+    Queued,
 }
 
 impl From<crate::http::HttpError> for ProviderError {

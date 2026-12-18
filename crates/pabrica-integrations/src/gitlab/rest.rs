@@ -378,6 +378,7 @@ impl Mr {
             open_threads,
             updated_at: self.updated_at,
             url: self.web_url.clone(),
+            in_merge_queue: false,
             my_review: None,
         }
     }

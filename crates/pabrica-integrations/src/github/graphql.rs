@@ -11,7 +11,7 @@ use crate::diff::{Remark, SeenThread};
 
 const POLL_FIELDS: &str = r#"
 fragment Poll on PullRequest {
-  number title url state isDraft mergeable mergeStateStatus reviewDecision updatedAt
+  number title url state isDraft isInMergeQueue mergeable mergeStateStatus reviewDecision updatedAt
   headRefOid headRefName baseRefName
   author { login __typename }
   commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes {
@@ -29,7 +29,7 @@ fragment Poll on PullRequest {
 const DETAIL_QUERY: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    number title url state isDraft mergeable mergeStateStatus reviewDecision updatedAt
+    number title url state isDraft isInMergeQueue mergeable mergeStateStatus reviewDecision updatedAt
     headRefOid headRefName baseRefName body
     author { login __typename }
     labels(first: 20) { nodes { name } }
@@ -86,6 +86,43 @@ pub fn detail_request(pr: &PrRef) -> serde_json::Value {
     serde_json::json!({
         "query": DETAIL_QUERY,
         "variables": { "owner": owner, "name": name, "number": pr.number },
+    })
+}
+
+const PR_BASE: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { id baseRefName } }
+}
+"#;
+
+const MERGE_QUEUE: &str = r#"
+query($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) { mergeQueue(branch: $branch) { id } }
+}
+"#;
+
+/// Joins the merge queue, refused if the head moved off the approved `sha`.
+pub const ENQUEUE: &str = r#"
+mutation($id: ID!, $sha: GitObjectID) {
+  enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $sha }) { mergeQueueEntry { position } }
+}
+"#;
+
+/// The PR's node id and base branch.
+pub fn pr_base_request(pr: &PrRef) -> serde_json::Value {
+    let (owner, name) = pr.repo.split_once('/').unwrap_or((pr.repo.as_str(), ""));
+    serde_json::json!({
+        "query": PR_BASE,
+        "variables": { "owner": owner, "name": name, "number": pr.number },
+    })
+}
+
+/// Whether `branch` merges through a merge queue: `repository.mergeQueue` is null when not.
+pub fn merge_queue_request(pr: &PrRef, branch: &str) -> serde_json::Value {
+    let (owner, name) = pr.repo.split_once('/').unwrap_or((pr.repo.as_str(), ""));
+    serde_json::json!({
+        "query": MERGE_QUEUE,
+        "variables": { "owner": owner, "name": name, "branch": branch },
     })
 }
 
@@ -265,6 +302,8 @@ pub struct PrNode {
     pub url: String,
     pub state: String,
     pub is_draft: bool,
+    #[serde(default)]
+    pub is_in_merge_queue: bool,
     pub mergeable: String,
     #[serde(default)]
     pub merge_state_status: Option<String>,
@@ -524,6 +563,7 @@ impl PrNode {
                 .count() as u32,
             updated_at: self.updated_at,
             url: self.url.clone(),
+            in_merge_queue: self.is_in_merge_queue,
             my_review: None,
         }
     }

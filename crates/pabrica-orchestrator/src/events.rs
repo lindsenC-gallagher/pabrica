@@ -182,6 +182,7 @@ impl State {
                     self.close_kind(row_id, kind, Resolution::Superseded, now);
                 }
             }
+            EventKind::MergeQueueLeft => self.on_merge_queue_left(row_id, now),
             EventKind::CiPassed { .. } => {
                 for kind in [TaskKind::FixCi, TaskKind::FixTests] {
                     self.supersede_waiting(row_id, kind, now);
@@ -260,6 +261,7 @@ impl State {
             EventKind::PrClosed => s.state = PrState::Closed,
             EventKind::PrDraft => s.draft = true,
             EventKind::PrReady => s.draft = false,
+            EventKind::MergeQueueLeft => s.in_merge_queue = false,
             _ => return,
         }
         s.updated_at = now;

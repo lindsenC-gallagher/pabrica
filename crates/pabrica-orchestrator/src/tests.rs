@@ -14,7 +14,7 @@ use pabrica_config::{
     Config, ConfigApi, ConfigChange, ConfigError, MemorySecretStore, RepoConfig, SecretStore,
 };
 use pabrica_core::*;
-use pabrica_integrations::{Provider, ProviderAction, ProviderError, Tracked};
+use pabrica_integrations::{ActOutcome, Provider, ProviderAction, ProviderError, Tracked};
 
 use crate::*;
 
@@ -203,6 +203,8 @@ struct FakeProvider {
     actions: Arc<Mutex<Vec<ProviderAction>>>,
     /// How many of the next actions fail.
     fail_acts: Arc<Mutex<u32>>,
+    /// Merges join a merge queue instead of merging.
+    queue_merges: Arc<Mutex<bool>>,
     /// Refuses every sign-in, like a bad token.
     refuse: bool,
     /// Another id than the default `github:github.com`.
@@ -292,14 +294,16 @@ impl Provider for FakeProvider {
             None => Err(ProviderError::NotFound(url.into())),
         }
     }
-    async fn act(&self, action: ProviderAction) -> Result<(), ProviderError> {
+    async fn act(&self, action: ProviderAction) -> Result<ActOutcome, ProviderError> {
         self.actions.lock().unwrap().push(action);
         let mut fails = self.fail_acts.lock().unwrap();
         if *fails > 0 {
             *fails -= 1;
             return Err(ProviderError::Http("502 Bad Gateway".into()));
         }
-        Ok(())
+        let queued = *self.queue_merges.lock().unwrap()
+            && matches!(self.actions.lock().unwrap().last(), Some(ProviderAction::Merge { .. }));
+        Ok(if queued { ActOutcome::Queued } else { ActOutcome::Done })
     }
     fn rate(&self) -> RateState {
         RateState::default()
@@ -334,6 +338,7 @@ fn detail(state: PrState, branch: &str, body: &str) -> PrDetail {
             open_threads: 0,
             updated_at: t0(),
             url: "https://github.com/o/app/pull/7".into(),
+            in_merge_queue: false,
             my_review: None,
         },
         author: "sam".into(),
@@ -4165,4 +4170,90 @@ fn details_go_stale_after_their_window() {
     assert!(!is_stale(ago(59), t0(), PR_DETAIL_FRESH));
     assert!(is_stale(ago(61), t0(), PR_DETAIL_FRESH));
     assert!(!is_stale(ago(119), t0(), WORK_ITEM_DETAIL_FRESH));
+}
+
+#[tokio::test]
+async fn a_queued_merge_waits_in_the_queue_comes_back_if_dropped_and_closes_on_merge() {
+    let h = H::new();
+    *h.provider.queue_merges.lock().unwrap() = true;
+    let row = h.feature("queue me").await;
+    h.provider
+        .details
+        .lock()
+        .unwrap()
+        .insert(pr_ref(), detail(PrState::Open, "x", ""));
+    h.call(Command::RowUpdate {
+        id: row.clone(),
+        patch: RowPatch {
+            pr: Some(Some(pr_ref())),
+            ..Default::default()
+        },
+    })
+    .await;
+    for t in h.tasks().await {
+        let _ = h
+            .engine
+            .call(Command::TaskClose {
+                id: t.id,
+                resolution: Resolution::Done,
+                note: None,
+            })
+            .await;
+    }
+    h.integrate(EventKind::PrMergeReady {
+        head_sha: "abc".into(),
+    });
+    let hr = &h;
+    let merge_is = move |status: TaskStatus| async move {
+        hr.tasks()
+            .await
+            .iter()
+            .any(|t| t.kind == TaskKind::Merge && t.status == status)
+    };
+    h.until(|| merge_is(TaskStatus::Blocked)).await;
+    let engine = h.engine.clone();
+    let pending = tokio::spawn(async move {
+        engine
+            .call(Command::PrMerge {
+                pr: pr_ref(),
+                method: MergeMethod::Squash,
+            })
+            .await
+    });
+    let confirm = loop {
+        if let Ok(Event::ConfirmRequest { id, .. }) = h.events.recv_async().await {
+            break id;
+        }
+    };
+    h.call(Command::AppConfirm {
+        id: confirm,
+        allow: true,
+        for_connection: false,
+    })
+    .await;
+    assert_eq!(pending.await.unwrap(), Ok(Reply::Ok));
+    // Queued, not merged: the Merge task waits and the row stays open.
+    h.until(|| merge_is(TaskStatus::InProgress)).await;
+
+    // Dropped from the queue: the Merge task needs me again, with a notification.
+    h.clock.advance(chrono::Duration::seconds(31));
+    h.integrate(EventKind::MergeQueueLeft);
+    h.until(|| merge_is(TaskStatus::Blocked)).await;
+    h.until(|| async {
+        h.notifications()
+            .await
+            .iter()
+            .any(|n| n.title.starts_with("Left the merge queue"))
+    })
+    .await;
+
+    // Merged from the queue: the Merge task closes.
+    h.integrate(EventKind::PrMerged);
+    h.until(|| async {
+        h.tasks()
+            .await
+            .iter()
+            .any(|t| t.kind == TaskKind::Merge && t.resolution == Some(Resolution::Done))
+    })
+    .await;
 }

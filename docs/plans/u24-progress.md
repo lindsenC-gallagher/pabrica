@@ -77,13 +77,13 @@ New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
 - **Font is a list picker:** Settings → Appearance font fields become a dropdown of installed fonts (`cx.text_system().all_font_names()`, which `theme.rs` `apply_theme` already reads), not free text.
 - **Open code links in pabrica, per provider:** the one "Open code links in pabrica" switch becomes three: GitHub, Azure DevOps and GitLab, each on its own. Right-click still opens the browser.
 
-## Tests: 26 fail (mid-work, expected)
+## Tests: 27 fail (mid-work, expected)
 
 Run `cargo test --workspace --all-features --no-fail-fast`. Most failures come from the half-finished pipeline rework (bug pipeline, tasks created up front, Raise draft PR, Mark ready):
 
 - **pabrica-core:** 7 in rules (pipeline, phase, event tasks, merge/mention), 2 in fixtures.
 - **pabrica-orchestrator:** 6 (push after develop, refused complete, snoozed merge, merge head, review/test push, YOLO demo).
-- **pabrica-ui:** 4 (board nav hjkl, blocked order, graveyard, models section).
+- **pabrica-ui:** 5 (board nav hjkl, blocked order, graveyard, big board timing, models section).
 - **pabrica-agents:** 1 (resolving_names_the_agent_and_its_model, from the skills change).
 - **pabrica-api:** 3 (every method documented or has help: a new method, probably `ref.resolve`, missing from api.md).
 

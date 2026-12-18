@@ -537,6 +537,7 @@ pub fn state(now: Timestamp) -> FakeState {
             open_threads: 1,
             updated_at: now - Duration::minutes(20),
             url: "https://github.com/example/doors/pull/42".into(),
+            in_merge_queue: false,
             my_review: None,
         },
         PrSnapshot {
@@ -553,6 +554,7 @@ pub fn state(now: Timestamp) -> FakeState {
             open_threads: 3,
             updated_at: now - Duration::hours(2),
             url: "https://github.com/example/doors/pull/57".into(),
+            in_merge_queue: false,
             my_review: Some(MyReview {
                 state: MyReviewState::Dismissed,
                 commit: Some("1a2b3c4".into()),

@@ -1664,6 +1664,7 @@ mod tests {
             open_threads: 0,
             updated_at: now(),
             url: "u".into(),
+            in_merge_queue: false,
             my_review: None,
         }
     }

@@ -44,6 +44,8 @@ pub enum EventKind {
     },
     PrMerged,
     PrClosed,
+    /// Left the merge queue without merging, for example when CI failed in the queue.
+    MergeQueueLeft,
     ReviewThread {
         thread_id: String,
         author: String,
@@ -145,6 +147,8 @@ impl EventKind {
             EventKind::PrMergeReady { head_sha } => format!("merge_ready@{head_sha}"),
             EventKind::PrMerged => "merged".into(),
             EventKind::PrClosed => "closed".into(),
+            // A PR can be queued and dropped more than once.
+            EventKind::MergeQueueLeft => format!("queue_left@{}", at.timestamp()),
             EventKind::ReviewThread { thread_id, .. } => format!("thread:{thread_id}"),
             EventKind::CiFailed { head_sha, .. } => format!("ci_failed@{head_sha}"),
             EventKind::TestsFailed { head_sha, .. } => format!("tests_failed@{head_sha}"),
@@ -280,6 +284,9 @@ pub struct PrSnapshot {
     /// My review, only on a PR someone else wrote: `None` on mine, or before I review.
     #[serde(default)]
     pub my_review: Option<MyReview>,
+    /// Waiting in the provider's merge queue (GitHub), not merged yet.
+    #[serde(default)]
+    pub in_merge_queue: bool,
 }
 
 impl PrSnapshot {
@@ -292,6 +299,7 @@ impl PrSnapshot {
         match (self.state, self.draft, self.review) {
             (PrState::Merged, _, _) => RemoteState::Merged,
             (PrState::Closed, _, _) => RemoteState::Closed,
+            (PrState::Open, _, _) if self.in_merge_queue => RemoteState::Queued,
             (PrState::Open, true, _) => RemoteState::Draft,
             (PrState::Open, false, ReviewDecision::Approved) => RemoteState::Approved,
             (PrState::Open, false, ReviewDecision::ChangesRequested) => {
@@ -412,6 +420,8 @@ pub enum RemoteState {
     Open,
     Approved,
     ChangesRequested,
+    /// Waiting in the merge queue.
+    Queued,
     Merged,
     Closed,
 }

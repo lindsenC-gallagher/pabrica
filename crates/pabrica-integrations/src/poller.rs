@@ -368,7 +368,7 @@ mod tests {
         async fn search(&self, _: &str) -> Result<Vec<RemoteHit>, ProviderError> {
             Ok(vec![])
         }
-        async fn act(&self, _: ProviderAction) -> Result<(), ProviderError> {
+        async fn act(&self, _: ProviderAction) -> Result<crate::ActOutcome, ProviderError> {
             Err(ProviderError::Unsupported)
         }
         fn rate(&self) -> RateState {

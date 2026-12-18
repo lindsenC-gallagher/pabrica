@@ -11,7 +11,7 @@ use pabrica_agents::{
 use pabrica_config::{ConfigApi, SecretStore, ThemeApi, secret_key_for};
 use pabrica_core::*;
 use pabrica_integrations::poller::{self, PollUpdate, PollerConfig, PollerHandle};
-use pabrica_integrations::{Provider, ProviderAction, ProviderError, Tracked};
+use pabrica_integrations::{ActOutcome, Provider, ProviderAction, ProviderError, Tracked};
 use tokio::sync::watch;
 
 use crate::chat::{ChatLaunch, Chats};
@@ -160,6 +160,8 @@ enum Internal {
     },
     /// The host took pabrica's mark-ready request.
     MarkedReady(PrRef),
+    /// A merge joined the merge queue; `PrMerged` comes from the poll.
+    MergeQueued(PrRef),
     /// A Raise draft PR task's push and PR call ended.
     PrRaised {
         task: TaskId,
@@ -948,6 +950,7 @@ impl Core {
                 self.state.mark_ready_failed(&pr, error, notify, now);
             }
             Internal::MarkedReady(pr) => self.state.on_pr_ready(&pr, now),
+            Internal::MergeQueued(pr) => self.state.on_merge_queued(&pr, now),
             Internal::PrRaised { task, result } => self.state.on_pr_raised(&task, result, now),
             Internal::WorkItemWritten { task, wi, result } => {
                 self.state.on_work_item_written(&task, wi, result, now)
@@ -1320,10 +1323,10 @@ impl Core {
                                     });
                                 }
                             }
-                            Ok(()) if ready => {
+                            Ok(_) if ready => {
                                 let _ = tx.send(Internal::MarkedReady(pr));
                             }
-                            Ok(()) => {}
+                            Ok(_) => {}
                         }
                     });
                 } else {
@@ -2130,15 +2133,19 @@ impl Core {
             if ready && let Err(e) = &r {
                 let error = e.message.clone();
                 let _ = tx.send(Internal::MarkReadyFailed {
-                    pr,
+                    pr: pr.clone(),
                     error,
                     notify: false,
                 });
             }
-            if r.is_ok()
-                && let Some(ev) = then
-            {
-                let _ = tx.send(Internal::Integration(vec![ev]));
+            match (&r, then) {
+                (Ok(ActOutcome::Queued), _) => {
+                    let _ = tx.send(Internal::MergeQueued(pr));
+                }
+                (Ok(_), Some(ev)) => {
+                    let _ = tx.send(Internal::Integration(vec![ev]));
+                }
+                _ => {}
             }
             let _ = reply.send(r.map(|_| Reply::Ok));
         });

@@ -239,7 +239,18 @@ async fn fix_it_hands_the_verdict_to_an_agent_as_an_address_comment_task() {
     let t = h.task(&id).await;
     assert_eq!(t.kind, TaskKind::AddressComment);
     assert!(!t.is_assigned_to_me(), "any agent may pick it up now");
-    let next = || (n + 1..h.driver.count()).find(|m| h.driver.task_of(*m) == id);
+    // One agent per row: the fix starts once the row's running pipeline task is out of the way.
+    for other in h.tasks().await.into_iter().filter(|o| o.id != id) {
+        let _ = h
+            .engine
+            .call(Command::TaskClose {
+                id: other.id,
+                resolution: Resolution::Done,
+                note: None,
+            })
+            .await;
+    }
+    let next =|| (n + 1..h.driver.count()).find(|m| h.driver.task_of(*m) == id);
     h.until(|| async { next().is_some() }).await;
     let prompt = h.driver.spec(next().unwrap()).prompt;
     assert!(prompt.contains("drop the second redirect"), "{prompt}");

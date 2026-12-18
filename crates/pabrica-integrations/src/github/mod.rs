@@ -26,7 +26,7 @@ use crate::diff::{
 use crate::http::{
     Auth, CachedClient, CachedRequest, HttpCache, Method, ReqwestTransport, TransportOptions,
 };
-use crate::provider::{NewPr, Provider, ProviderAction, ProviderError, SnapshotStore, Tracked};
+use crate::provider::{ActOutcome, NewPr, Provider, ProviderAction, ProviderError, SnapshotStore, Tracked};
 
 use graphql::{Part, PrNode, RepoNode, Response};
 
@@ -657,6 +657,32 @@ impl GithubProvider {
         Ok(evs)
     }
 
+    /// The PR's node id when its base branch merges through a merge queue, else `None`.
+    async fn queued_merge_target(&self, pr: &PrRef) -> Result<Option<String>, ProviderError> {
+        use serde_json::Value;
+        let resp: Response<Value> = self.graphql(&graphql::pr_base_request(pr)).await?;
+        if let Some(e) = resp.errors.first() {
+            return Err(ProviderError::Other(e.message.clone()));
+        }
+        let data = resp.data.unwrap_or_default();
+        let field = |k: &str| {
+            data.pointer(&format!("/repository/pullRequest/{k}"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let (Some(id), Some(base)) = (field("id"), field("baseRefName")) else {
+            return Err(ProviderError::NotFound(format!("{}#{}", pr.repo, pr.number)));
+        };
+        let resp: Response<Value> = self
+            .graphql(&graphql::merge_queue_request(pr, &base))
+            .await?;
+        let queued = resp
+            .data
+            .and_then(|d| d.pointer("/repository/mergeQueue/id").cloned())
+            .is_some_and(|v| !v.is_null());
+        Ok(queued.then_some(id))
+    }
+
     async fn pull(&self, pr: &PrRef) -> Result<rest::Pull, ProviderError> {
         let url = self.api(&format!("/repos/{}/pulls/{}", pr.repo, pr.number));
         Ok(self.client.get_json(CachedRequest::new(url)).await?.value)
@@ -775,12 +801,12 @@ impl Provider for GithubProvider {
     }
 
     /// Only the engine calls this, and only after an explicit human `Command`.
-    async fn act(&self, action: ProviderAction) -> Result<(), ProviderError> {
+    async fn act(&self, action: ProviderAction) -> Result<ActOutcome, ProviderError> {
         match action {
             ProviderAction::MarkReady(pr) => {
                 let pull = self.pull(&pr).await?;
                 if !pull.draft {
-                    return Ok(());
+                    return Ok(ActOutcome::Done);
                 }
                 let body = serde_json::json!({
                     "query": graphql::MARK_READY,
@@ -789,10 +815,22 @@ impl Provider for GithubProvider {
                 let resp: Response<serde_json::Value> = self.graphql(&body).await?;
                 match resp.errors.first() {
                     Some(e) => Err(ProviderError::Other(e.message.clone())),
-                    None => Ok(()),
+                    None => Ok(ActOutcome::Done),
                 }
             }
             ProviderAction::Merge { pr, method, sha } => {
+                // A branch with a merge queue takes no direct merge: join the queue instead.
+                if let Some(id) = self.queued_merge_target(&pr).await? {
+                    let req = serde_json::json!({
+                        "query": graphql::ENQUEUE,
+                        "variables": { "id": id, "sha": sha },
+                    });
+                    let resp: Response<serde_json::Value> = self.graphql(&req).await?;
+                    return match resp.errors.first() {
+                        Some(e) => Err(ProviderError::Other(e.message.clone())),
+                        None => Ok(ActOutcome::Queued),
+                    };
+                }
                 let url = self.api(&format!("/repos/{}/pulls/{}/merge", pr.repo, pr.number));
                 let method = match method {
                     pabrica_core::MergeMethod::Merge => "merge",
@@ -804,7 +842,7 @@ impl Provider for GithubProvider {
                     body["sha"] = sha.into();
                 }
                 match self.client.send(Method::Put, &url, Some(&body)).await {
-                    Ok(_) => Ok(()),
+                    Ok(_) => Ok(ActOutcome::Done),
                     Err(crate::HttpError::Status { status: 409, .. }) => Err(ProviderError::Other(
                         "merge refused: the PR head changed since you approved it".into(),
                     )),
@@ -821,7 +859,7 @@ impl Provider for GithubProvider {
                 let resp: Response<serde_json::Value> = self.graphql(&req).await?;
                 match resp.errors.first() {
                     Some(e) => Err(ProviderError::Other(e.message.clone())),
-                    None => Ok(()),
+                    None => Ok(ActOutcome::Done),
                 }
             }
         }

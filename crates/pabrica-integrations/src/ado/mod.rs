@@ -27,7 +27,7 @@ use crate::http::{
     Auth, CachedClient, CachedRequest, HttpCache, HttpError, HttpTransport, Method,
     ReqwestTransport, TransportOptions,
 };
-use crate::provider::{Provider, ProviderAction, ProviderError, Tracked};
+use crate::provider::{ActOutcome, Provider, ProviderAction, ProviderError, Tracked};
 
 use wire::{AdoComment, CommentList, ConnectionData, ItemList, WiqlResult, WorkItem};
 pub use wire::{WorkItemLink, ab_refs, html_to_markdown, parse_work_item_id};
@@ -757,7 +757,7 @@ impl Provider for AdoProvider {
     }
 
     /// No PR actions: ADO pull requests are out of scope (D21).
-    async fn act(&self, _action: ProviderAction) -> Result<(), ProviderError> {
+    async fn act(&self, _action: ProviderAction) -> Result<ActOutcome, ProviderError> {
         Err(ProviderError::Unsupported)
     }
 

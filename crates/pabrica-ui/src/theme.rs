@@ -152,7 +152,7 @@ pub fn remote_state_color(state: RemoteState, cx: &App) -> Hsla {
     let c = match state {
         RemoteState::Draft | RemoteState::Closed => &p.pr.draft,
         RemoteState::Open => &p.pr.open,
-        RemoteState::Approved => &p.pr.approved,
+        RemoteState::Approved | RemoteState::Queued => &p.pr.approved,
         RemoteState::ChangesRequested => &p.pr.changes_requested,
         RemoteState::Merged => &p.pr.merged,
     };
