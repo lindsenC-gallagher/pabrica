@@ -48,8 +48,8 @@ pub fn apply_theme(theme: &Theme, cx: &mut App) {
                         gpui_component::highlighter::HighlightTheme::default_light()
                     };
                 }
-                // Long lists show where you are and can be dragged.
-                t.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Always;
+                // Scrollbars stay hidden until you scroll or point at them.
+                t.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Hover;
             });
             // `appearance.font_size` wins over the theme file's `font.size`.
             crate::zoom::apply(cx);

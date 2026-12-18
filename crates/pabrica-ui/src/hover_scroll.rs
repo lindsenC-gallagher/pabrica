@@ -20,6 +20,8 @@ pub fn hover_scroll(
     div()
         .relative()
         .flex_1()
+        // Fills a plain parent too; in a flex column the basis wins.
+        .h_full()
         .min_h(px(0.0))
         .group(group.clone())
         .child(
@@ -49,4 +51,34 @@ pub fn hover_scroll(
                         }),
                 ),
         )
+}
+
+/// [`hover_scroll`] that keeps its own scroll position, for places with no handle to hand.
+#[derive(gpui::IntoElement)]
+pub struct HoverScroll {
+    id: &'static str,
+    content: gpui::AnyElement,
+}
+
+impl HoverScroll {
+    pub fn new(id: &'static str, content: impl IntoElement) -> Self {
+        Self {
+            id,
+            content: content.into_any_element(),
+        }
+    }
+}
+
+impl gpui::RenderOnce for HoverScroll {
+    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        let handle = window
+            .use_keyed_state(
+                SharedString::from(format!("{}-handle", self.id)),
+                cx,
+                |_, _| ScrollHandle::new(),
+            )
+            .read(cx)
+            .clone();
+        hover_scroll(self.id, &handle, self.content)
+    }
 }

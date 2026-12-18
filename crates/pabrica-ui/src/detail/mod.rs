@@ -968,12 +968,12 @@ impl Render for DetailPane {
                 .into_any_element()
         } else {
             div()
-                .id("detail-body")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scrollbar()
-                .p_3()
-                .child(body)
+                .child(crate::hover_scroll::HoverScroll::new(
+                    "detail-body",
+                    div().p_3().child(body),
+                ))
                 .into_any_element()
         };
         let layout = panel::panels(cx);

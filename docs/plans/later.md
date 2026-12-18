@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Record every action for analytics (2026-12-19).** Log every action in the app, whoever made it (me, an agent, Ask Claude, an integration), as History does for visits: commands run, navigation, clicks on actions, task moves, agent tool calls, config changes, with who, when, target and outcome. Keep as much as we can for later data analysis. Likely one append-only `actions` table in the store fed from the engine's command path plus UI events; no secrets in payloads.
+
 - **Vimium-style keys in the web view (2026-12-19).** Keyboard browsing inside the in-app web view, like the Vimium extension: `f` shows link hints to click by letter, `j`/`k` scroll, `gg`/`G` top and bottom, `H`/`L` back and forward, `/` find, `yy` copy URL, `x` close tab. Likely an injected script through wry's init script, with Esc and text boxes left alone. First check for an existing script or library to reuse.
 
 - **Built-in code editor (2026-12-18).** Read a PR's source inside pabrica while reviewing: file tree over the row's clone, syntax highlighting for TS, C#, C++ and YAML (gpui-component's code editor uses tree-sitter), LSP go to definition and find references (`typescript-language-server`, `csharp-ls`, `clangd`, `yaml-language-server`), and vim keys. Feasible but large; vim modal editing is the biggest part. Step 1 is done (2026-12-19): the row Files tab, read-only with a tree and highlighting. Next: LSP for TypeScript only, then editing and vim keys. Before building more, check for an existing library to reuse instead of writing it ourselves: Zed's editor crates (also GPUI), gpui-component's own LSP hooks in `EditorState::lsp`, and an existing vim-mode crate (2026-12-19, your note).

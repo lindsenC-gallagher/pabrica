@@ -1128,28 +1128,29 @@ impl TodoPage {
                 this.drop_files(paths, window, cx)
             }))
             .child(Textarea::new(&e.body).h_full());
+        let preview_body = div().p_2().child(if e.preview.trim().is_empty() {
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("Nothing written yet.")
+                .into_any_element()
+        } else {
+            MarkdownPane::new(format!("todo-md-{}", e.id.as_str()), e.preview.clone())
+                .owner(e.id.as_str())
+                .mermaid(self.mermaid.clone())
+                .into_any_element()
+        });
         let preview = div()
-            .id("todo-preview")
             .flex_1()
             .min_w_0()
             .h_full()
-            .overflow_y_scrollbar()
-            .p_2()
             .rounded_md()
             .border_1()
             .border_color(theme.border)
-            .child(if e.preview.trim().is_empty() {
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("Nothing written yet.")
-                    .into_any_element()
-            } else {
-                MarkdownPane::new(format!("todo-md-{}", e.id.as_str()), e.preview.clone())
-                    .owner(e.id.as_str())
-                    .mermaid(self.mermaid.clone())
-                    .into_any_element()
-            });
+            .child(crate::hover_scroll::HoverScroll::new(
+                "todo-preview",
+                preview_body,
+            ));
         let body = match e.mode {
             ViewMode::Both => h_flex().gap_2().child(source).child(preview),
             ViewMode::Source => h_flex().child(source),

@@ -848,12 +848,10 @@ impl Render for SettingsPage {
             .child(self.section_list(cx))
             .child(
                 div()
-                    .id("settings-body")
                     .flex_1()
                     .h_full()
                     .min_w(px(0.0))
-                    .overflow_y_scrollbar()
-                    .child(body),
+                    .child(crate::hover_scroll::HoverScroll::new("settings-body", body)),
             )
     }
 }

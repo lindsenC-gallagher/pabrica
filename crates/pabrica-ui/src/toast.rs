@@ -528,12 +528,12 @@ impl Render for Feed {
             })
             .child(
                 div()
-                    .id("feed-list")
                     .flex_1()
-                    .overflow_y_scrollbar()
-                    .px_2()
                     .min_h(px(0.0))
-                    .child(list),
+                    .child(crate::hover_scroll::HoverScroll::new(
+                        "feed-list",
+                        div().px_2().child(list),
+                    )),
             )
     }
 }
