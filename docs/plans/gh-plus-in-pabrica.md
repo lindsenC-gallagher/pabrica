@@ -1,6 +1,6 @@
 # Plan: pabrica serves gh-plus
 
-Status: draft for your approval. Nothing is built yet. Nothing in `C:\Dev\gh-plus` changes, ever: not the extension, not the bridge, not its scripts.
+Status: replaced on 2026-12-19: pabrica rebuilds these features itself and does not serve the extension (see later.md). The feature table below is still the checklist. Nothing is built yet. Nothing in `C:\Dev\gh-plus` changes, ever: not the extension, not the bridge, not its scripts.
 
 ## Recommendation
 

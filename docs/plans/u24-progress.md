@@ -44,7 +44,7 @@ New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
 
 ## Not started
 
-- **gh-plus in pabrica:** plan in `docs/plans/gh-plus-in-pabrica.md`. The user agreed to all five decisions. **Wait for "go" before phase 1.** Never edit `C:\Dev\gh-plus`. Rust only.
+- **gh-plus in pabrica:** replaced on 2026-12-19. Rebuild the features natively with no extension or bridge (later.md); the feature table in `docs/plans/gh-plus-in-pabrica.md` is the checklist. Never edit `C:\Dev\gh-plus`. Rust only.
 - **Multiple workspaces:** each window is a workspace with its own board. Opening the app opens the last workspace. Switching workspace opens a new window and keeps the current one open.
 - **Do-not-disturb switch in the sidebar:** suppresses toasts.
 - **Orchestrator as Rust code, not an agent:** check which orchestration steps still run through an agent and move them into the engine.
