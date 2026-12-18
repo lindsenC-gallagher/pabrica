@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Agents menu stays open while ticking (2026-12-19).** The menu behind the Agents section's settings button ("Agents pick up work on their own", "Summarise PRs you review", "Fix failing CI" and so on) closes after each click. Keep it open so you can tick several items in a row; close it on Esc or a click outside.
+
 - **Collapse sidebar sections (2026-12-19).** Click a sidebar section title (Pinned, Recent, Agents) to collapse or expand it, with a small chevron to show which. A collapsed section shows only its title, and the others take the room. Remember each section's state in config.
 
 - **Pin a link from search (2026-12-19).** After pasting a link in global search, offer "Pin it": adds the link to the sidebar's pinned pages, titled from the page (or the PR or work item), the same as pinning from Settings → Pinned pages.
