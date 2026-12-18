@@ -1,14 +1,15 @@
 //! What each settings section draws. Every control reads the config and writes one key.
 
 use gpui::{
-    AnyElement, Context, Hsla, IntoElement, ParentElement, SharedString, Styled, Window, div, px,
+    AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::Input;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use pabrica_config::{Isolation, ThemeChoice};
 use pabrica_core::{
     Appearance, HealthState, ModelPolicy, NotificationKind, NotifyGroup, Page, Skill,
@@ -430,13 +431,14 @@ impl SettingsPage {
 
     fn repos(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let mut col =
-            v_flex()
-                .gap_3()
-                .child(div().text_sm().text_color(theme.muted_foreground).child(
-                    "Local repos agents may work in. Each row gets its own worktree by default.",
-                ));
+        let mut col = v_flex().gap_3().child(
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("Local repos agents may work in. Click one to change it."),
+        );
         let repos = self.config.repos.clone();
+        let mut list = v_flex();
         for (i, r) in repos.iter().enumerate() {
             let base = format!("repos.{i}");
             let isolation = self.choice(
@@ -450,8 +452,41 @@ impl SettingsPage {
                 cx,
             );
             let what = r.id.to_string();
-            col = col.child(
-                card(cx)
+            let open = self.open_repo == Some(i);
+            let head = h_flex()
+                .id(SharedString::from(format!("repo-head-{i}")))
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.list_hover))
+                .child(
+                    Icon::new(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .small(),
+                )
+                .child(what.clone())
+                .on_click(cx.listener(move |p, _, _, cx| {
+                    p.open_repo = if p.open_repo == Some(i) {
+                        None
+                    } else {
+                        Some(i)
+                    };
+                    cx.notify();
+                }));
+            list = list.child(head);
+            if !open {
+                continue;
+            }
+            list = list.child(
+                v_flex()
+                    .gap_1()
+                    .px_4()
+                    .pb_3()
                     .child(self.text_row(
                         &format!("{base}.id"),
                         "Id",
@@ -498,12 +533,14 @@ impl SettingsPage {
                                 .danger()
                                 .small()
                                 .on_click(cx.listener(move |p, _, window, cx| {
+                                    p.open_repo = None;
                                     p.confirm_remove("repos", i, what.clone(), window, cx)
                                 })),
                         ),
                     ),
             );
         }
+        col = col.child(card(cx).p_1().gap_0().child(list));
         if let Some(e) = self.errors.get("repos") {
             col = col.child(div().text_xs().text_color(theme.danger).child(e.clone()));
         }
@@ -524,7 +561,8 @@ impl SettingsPage {
                         .small()
                         .on_click(cx.listener(move |p, _, _, cx| {
                             let here = std::env::current_dir().unwrap_or_default();
-                            let item = json!({"id": format!("repo-{}", n + 1), "path": here, "isolation": "worktree"});
+                            let item = json!({"id": format!("repo-{}", n + 1), "path": here, "isolation": "in_place"});
+                            p.open_repo = Some(n);
                             p.add("repos", item, cx)
                         })),
                 )

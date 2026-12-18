@@ -157,3 +157,4 @@ pub trait Autostart: Send + Sync {
 - No confirm-before-remove check for running sessions or tracked PRs; removal always asks.
 - AC2, AC5 and AC6 need the real engine.
 - **Appearance additions (U7, 2026-12-17):** Text size (`appearance.font_size`, validated 12 to 24 by `Config::validate`) and the `ui.webview` switch. AC1 counts both.
+- **Repositories list (2026-12-18):** the page lists repos by id only. Clicking one opens its fields (id, path, default branch, isolation, clone pool, Remove) beneath it, one repo at a time; clicking again closes it. Add repo opens the new entry, which starts as `in_place`.

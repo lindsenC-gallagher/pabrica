@@ -56,6 +56,8 @@ pub struct SettingsPage {
     notice: Option<String>,
     /// What the last repo scan added or changed.
     scan_note: Option<String>,
+    /// The repo whose settings are open on the Repositories page.
+    pub(super) open_repo: Option<usize>,
     secrets: BTreeMap<String, bool>,
     health: Vec<IntegrationHealth>,
     tests: BTreeMap<String, TestResult>,
@@ -117,6 +119,7 @@ impl SettingsPage {
             problems: Vec::new(),
             notice: None,
             scan_note: None,
+            open_repo: None,
             secrets: BTreeMap::new(),
             health: Vec::new(),
             tests: BTreeMap::new(),
