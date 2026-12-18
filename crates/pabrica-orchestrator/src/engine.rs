@@ -2159,6 +2159,13 @@ impl Core {
             UsageSummary { range } => {
                 crate::usage::summary(&self.deps.store, &self.state, range, now).await
             }
+            RowFolder { id } => match self.state.row(&id) {
+                Ok(r) => {
+                    self.row_folder(r.clone(), reply);
+                    return;
+                }
+                Err(e) => Err(e),
+            },
             TerminalOpen {
                 target: TerminalTarget::Shell { row },
                 size,
@@ -2429,6 +2436,26 @@ impl Core {
     }
 
     /// A shell in the row's folder. Preparing it may fetch, so it runs off the engine loop.
+    /// Replies with the row's folder once its workspace is ready, as the row shell gets it.
+    fn row_folder(&self, row: Row, reply: ReplyTx) {
+        let untrusted = self.state.untrusted(&row);
+        let (deps, lock) = (self.deps.clone(), self.setup_lock.clone());
+        tokio::spawn(async move {
+            let cfg = deps.config.current();
+            let repo = row.repo.as_ref().and_then(|id| cfg.repo(id)).cloned();
+            let ws = {
+                let _g = lock.lock().await;
+                deps.workspaces
+                    .ensure(&row, repo.as_ref(), untrusted, None)
+                    .await
+            };
+            let _ = reply.send(
+                ws.map(|w| Reply::Folder { path: w.path })
+                    .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string())),
+            );
+        });
+    }
+
     fn open_shell(&self, row: Row, size: PtySize, reply: ReplyTx) {
         let untrusted = self.state.untrusted(&row);
         let (deps, tx, lock) = (self.deps.clone(), self.tx.clone(), self.setup_lock.clone());

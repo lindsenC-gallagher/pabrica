@@ -40,6 +40,7 @@ pub fn examples() -> Vec<Command> {
             },
         },
         RowGet { id: row() },
+        RowFolder { id: row() },
         RowCreate(NewRow::new(RowKind::Bug, "Crash on empty config")),
         RowUpdate {
             id: row(),

@@ -7,7 +7,8 @@ license.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
-gpui-component.workspace = true
+# Tree-sitter grammars for the Files tab (TS, C#, C++, YAML, Rust, Markdown).
+gpui-component = { workspace = true, features = ["tree-sitter-typescript", "tree-sitter-tsx", "tree-sitter-javascript", "tree-sitter-csharp", "tree-sitter-cpp", "tree-sitter-yaml", "tree-sitter-rust", "tree-sitter-markdown"] }
 # Embeds the icon SVGs gpui-component draws; without an asset source icons render blank.
 gpui-kit-assets = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "bundled"] }
 anyhow.workspace = true

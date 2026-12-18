@@ -978,6 +978,19 @@ impl Workspace {
                         panel::update(cx, |p| p.agents_height = h.parse().ok());
                         window.refresh();
                     }
+                    // `tab:8` then `file:src/main.rs`: the open row detail's tab, then a file in Files.
+                    Some(("tab", n)) => {
+                        let n = n.parse().unwrap_or(0);
+                        ws.board.update(cx, |b, cx| {
+                            b.demo_detail(window, cx, |d, _, cx| d.set_tab(n, cx))
+                        });
+                    }
+                    Some(("file", rel)) => {
+                        let rel = rel.to_owned();
+                        ws.board.update(cx, |b, cx| {
+                            b.demo_detail(window, cx, |d, w, cx| d.demo_open_file(&rel, w, cx))
+                        });
+                    }
                     Some(("preview", id)) => {
                         let wi = pabrica_core::fixtures::sample::work_item(id.parse().unwrap_or(0));
                         ws.open_preview(EntityRef::WorkItem(wi), window, cx)

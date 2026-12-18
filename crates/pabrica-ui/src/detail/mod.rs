@@ -1,5 +1,6 @@
 //! Row and task detail panes, with native PR and work item panes. Owned by stream S11.
 
+mod files;
 mod remote;
 mod session;
 mod signoff;
@@ -58,7 +59,7 @@ impl DetailTarget {
     }
 }
 
-pub const ROW_TABS: [&str; 8] = [
+pub const ROW_TABS: [&str; 9] = [
     "Overview",
     "Tasks",
     "Artifacts",
@@ -67,12 +68,14 @@ pub const ROW_TABS: [&str; 8] = [
     "Work item",
     "Timeline",
     "Terminal",
+    "Files",
 ];
 pub const TASK_TABS: [&str; 3] = ["Overview", "Session", "Terminal"];
 pub const ROW_TAB_PR: usize = 4;
 pub const ROW_TAB_WI: usize = 5;
 pub const ROW_TAB_TIMELINE: usize = 6;
 pub const ROW_TAB_TERMINAL: usize = 7;
+pub const ROW_TAB_FILES: usize = 8;
 pub const TASK_TAB_SESSION: usize = 1;
 pub const TASK_TAB_TERMINAL: usize = 2;
 /// Smallest width of the pane; its width is `panel::Side::Detail`'s.
@@ -109,6 +112,8 @@ pub struct DetailPane {
     title_edit: Option<Entity<InputState>>,
     /// The taken-over session; dropping it hands the session back.
     terminal: Option<(Entity<TerminalView>, Subscription)>,
+    /// The row's Files tab, made when first shown.
+    files: Option<Entity<files::FilesView>>,
     /// The terminal is a plain shell (Ctrl+T), not a taken-over session.
     shell: bool,
     /// The Signoff view of a YOLO row (U9).
@@ -165,6 +170,7 @@ impl DetailPane {
             desc_edit: None,
             title_edit: None,
             terminal: None,
+            files: None,
             shell: false,
             signoff: Default::default(),
             fill: false,
@@ -195,6 +201,7 @@ impl DetailPane {
             self.status = None;
             self.tab = 0;
             self.terminal = None;
+            self.files = None;
             self.desc_edit = None;
             self.title_edit = None;
         }
@@ -211,8 +218,23 @@ impl DetailPane {
         cx.notify();
     }
 
+    /// Demo steps only: opens `rel` (under the row's folder) in the Files tab.
+    #[cfg(debug_assertions)]
+    pub fn demo_open_file(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = &self.files {
+            f.update(cx, |f, cx| f.open_rel(rel, window, cx));
+        }
+    }
+
     pub fn set_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
         self.tab = tab.min(self.target.tabs().len() - 1);
+        if let DetailTarget::Row(row) = &self.target
+            && self.tab == ROW_TAB_FILES
+            && self.files.is_none()
+        {
+            let (engine, row) = (self.engine.clone(), row.clone());
+            self.files = Some(cx.new(|cx| files::FilesView::new(engine, row, cx)));
+        }
         self.load_remote_for_tab(cx);
         cx.notify();
     }
@@ -933,8 +955,10 @@ impl Render for DetailPane {
         }
         let terminal_tab =
             matches!(self.target, DetailTarget::Task(_)) && self.tab == TASK_TAB_TERMINAL;
+        // The Files tab scrolls its tree and editor itself.
+        let files_tab = matches!(self.target, DetailTarget::Row(_)) && self.tab == ROW_TAB_FILES;
         // A terminal sizes itself to its slot, so it must not sit in a scroll view.
-        let body = if terminal_tab && self.terminal.is_some() {
+        let body = if (terminal_tab && self.terminal.is_some()) || files_tab {
             div()
                 .id("detail-body")
                 .flex_1()

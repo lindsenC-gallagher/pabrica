@@ -138,6 +138,14 @@ One row with tasks, artifacts, decisions and linked todos. Read-only.
 pabrica api row.get '{"id":"row_feature"}'
 ```
 
+#### `row.folder`
+
+The folder a row works in, made ready first (a worktree or clone may be created). Changes state.
+
+```sh
+pabrica api row.folder '{"id":"row_feature"}'
+```
+
 #### `row.create`
 
 Create a row; its pipeline tasks are added. `start`: "auto" (from its PR) or {"step":"develop"}. Changes state.

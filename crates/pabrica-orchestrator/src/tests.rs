@@ -1159,6 +1159,16 @@ async fn pr_refresh_feeds_the_polled_events_in() {
 }
 
 #[tokio::test]
+async fn row_folder_readies_the_workspace_and_names_it() {
+    let h = H::new();
+    let row = h.feature("files").await;
+    match h.call(Command::RowFolder { id: row }).await {
+        Reply::Folder { path } => assert!(!path.as_os_str().is_empty()),
+        r => panic!("{r:?}"),
+    }
+}
+
+#[tokio::test]
 async fn an_event_task_kind_switched_off_is_not_made() {
     let mut cfg = config();
     cfg.orchestrator.event_tasks_off.insert(TaskKind::FixCi);

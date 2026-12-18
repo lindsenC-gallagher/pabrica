@@ -35,6 +35,9 @@ pub enum Command {
     // ---- row ----
     #[serde(rename = "row.get")]
     RowGet { id: RowId },
+    /// The row's folder (worktree, clone or repo), made ready first; for the Files tab.
+    #[serde(rename = "row.folder")]
+    RowFolder { id: RowId },
     #[serde(rename = "row.create")]
     RowCreate(NewRow),
     #[serde(rename = "row.update")]
@@ -474,6 +477,11 @@ impl Command {
             false,
         ),
         m(
+            "row.folder",
+            "The folder a row works in, made ready first (a worktree or clone may be created)",
+            true,
+        ),
+        m(
             "row.create",
             "Create a row; its pipeline tasks are added. `start`: \"auto\" (from its PR) or {\"step\":\"develop\"}",
             true,
@@ -762,6 +770,7 @@ impl Command {
         match self {
             BoardGet { .. } => "board.get",
             RowGet { .. } => "row.get",
+            RowFolder { .. } => "row.folder",
             RowCreate(_) => "row.create",
             RowUpdate { .. } => "row.update",
             RowMove { .. } => "row.move",
@@ -972,6 +981,10 @@ pub enum Reply {
     Themes(Vec<ThemeInfo>),
     Theme(Box<Theme>),
     ThemeSaved {
+        path: PathBuf,
+    },
+    /// For `row.folder`.
+    Folder {
         path: PathBuf,
     },
     Autostart {

@@ -1142,6 +1142,10 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
         },
         ROW_TAB_TIMELINE => timeline_view(pane, &r, cx).into_any_element(),
         ROW_TAB_TERMINAL => row_terminal(pane, cx),
+        super::ROW_TAB_FILES => match pane.files.clone() {
+            Some(f) => div().size_full().child(f).into_any_element(),
+            None => div().into_any_element(),
+        },
         _ => div().into_any_element(),
     }
 }

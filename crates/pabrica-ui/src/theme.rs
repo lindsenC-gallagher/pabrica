@@ -40,6 +40,14 @@ pub fn apply_theme(theme: &Theme, cx: &mut App) {
             let config = Rc::new(config);
             KitTheme::update(cx, |t| {
                 t.apply_config(&config);
+                // Our theme files carry no syntax colours: use the kit's for the same mode.
+                if config.highlight.is_none() {
+                    t.highlight_theme = if config.mode.is_dark() {
+                        gpui_component::highlighter::HighlightTheme::default_dark()
+                    } else {
+                        gpui_component::highlighter::HighlightTheme::default_light()
+                    };
+                }
                 // Long lists show where you are and can be dragged.
                 t.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Always;
             });

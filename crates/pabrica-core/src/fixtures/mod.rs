@@ -188,6 +188,12 @@ impl FakeState {
         let cmd = crate::resolve_short_refs(cmd, &self.rows, &self.tasks)?;
         Ok(match cmd {
             BoardGet { filter } => (Reply::Board(self.board(&filter)), vec![]),
+            // The demo shows this checkout's files.
+            RowFolder { id } => {
+                self.row(&id)?;
+                let path = std::env::current_dir().unwrap_or_default();
+                (Reply::Folder { path }, vec![])
+            }
             RowGet { id } => {
                 let row = self.row(&id)?;
                 let detail = RowDetail {
