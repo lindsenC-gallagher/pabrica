@@ -1,0 +1,2 @@
+// The exe and window icon: GPUI loads icon resource 1.
+1 ICON "pabrica.ico"

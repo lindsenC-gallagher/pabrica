@@ -80,6 +80,9 @@ description = "Keyboard-first desktop board for running Claude Code agents again
 name = "pabrica"
 path = "src/main.rs"
 
+[build-dependencies]
+embed-resource = "3.0"
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
