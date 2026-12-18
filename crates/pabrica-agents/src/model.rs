@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use pabrica_core::{Agent, AgentId, AgentRole, ModelPolicy, TaskKind, best_fit, default_model};
+use pabrica_core::{Agent, ModelPolicy, TaskKind, default_model};
 use serde::{Deserialize, Serialize};
 
 /// Model per task kind from config `agents.models`. Values are CLI model aliases or full names.
@@ -54,51 +54,10 @@ pub const CLAUDE_KINDS: [TaskKind; 19] = [
     TaskKind::Manual,
 ];
 
-/// The agent a `kind` task goes to when the whole roster is free, and the model it runs.
-/// With no fitting agent, the model is the table's.
-pub fn resolve_model<'a>(
-    roster: &'a [Agent],
-    kind: TaskKind,
-    table: &ModelTable,
-) -> (Option<&'a Agent>, String) {
-    let free = |a: &&Agent| a.enabled && !a.is_human();
-    let agent = best_fit(roster.iter().filter(free), kind);
-    let model = match agent {
-        Some(a) => pick_model(a, kind, table),
-        None => table.model_for(kind).to_owned(),
-    };
-    (agent, model)
-}
-
-/// Architect, Developer, Reviewer, Tester and me. Used when config has no roster.
-pub fn default_roster() -> Vec<Agent> {
-    let agent = |id: &str, name: &str, role, model: &str| Agent {
-        id: AgentId::from(id),
-        name: name.into(),
-        role,
-        model: ModelPolicy::Fixed(model.into()),
-        enabled: true,
-        skills: Default::default(),
-    };
-    vec![
-        agent("architect", "Architect", AgentRole::Architect, "fable"),
-        agent("developer", "Developer", AgentRole::Developer, "opus"),
-        agent("reviewer", "Reviewer", AgentRole::Reviewer, "fable"),
-        agent("tester", "Tester", AgentRole::Tester, "opus"),
-        Agent {
-            id: AgentId::me(),
-            name: "me".into(),
-            role: AgentRole::Human,
-            model: ModelPolicy::Dynamic,
-            enabled: true,
-            skills: Default::default(),
-        },
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pabrica_core::{AgentId, AgentRole};
     use pabrica_core::role_for;
 
     fn dynamic() -> Agent {
@@ -110,17 +69,6 @@ mod tests {
             enabled: true,
             skills: Default::default(),
         }
-    }
-
-    #[test]
-    fn fixed_agents_keep_their_model() {
-        let roster = default_roster();
-        let t = ModelTable::default();
-        assert_eq!(pick_model(&roster[0], TaskKind::Develop, &t), "fable");
-        assert_eq!(pick_model(&roster[1], TaskKind::Research, &t), "opus");
-        assert_eq!(pick_model(&roster[2], TaskKind::Review, &t), "fable");
-        assert_eq!(pick_model(&roster[3], TaskKind::Test, &t), "opus");
-        assert!(roster[4].is_human());
     }
 
     #[test]
@@ -149,44 +97,11 @@ mod tests {
     }
 
     #[test]
-    fn a_model_set_for_an_operation_beats_the_agents_own() {
-        let roster = default_roster();
-        let t: ModelTable =
-            serde_json::from_str(r#"{"develop":"fable","research":"opus"}"#).unwrap();
-        assert_eq!(pick_model(&roster[1], TaskKind::Develop, &t), "fable");
-        assert_eq!(pick_model(&roster[0], TaskKind::Research, &t), "opus");
-        // Role default: no entry, so each agent keeps its own model.
-        assert_eq!(pick_model(&roster[1], TaskKind::Fix, &t), "opus");
-        assert_eq!(pick_model(&roster[2], TaskKind::Review, &t), "fable");
-    }
-
-    #[test]
     fn claude_kinds_leave_out_human_and_remote_work() {
         for k in CLAUDE_KINDS {
             assert_ne!(role_for(k), AgentRole::Human, "{k:?}");
             assert!(!k.runs_remotely());
         }
-    }
-
-    #[test]
-    fn resolving_names_the_agent_and_its_model() {
-        let roster = default_roster();
-        let mut t = ModelTable::default();
-        let (a, m) = resolve_model(&roster, TaskKind::Develop, &t);
-        assert_eq!(
-            (a.map(|a| a.name.as_str()), m.as_str()),
-            (Some("Developer"), "opus")
-        );
-        t.0.insert(TaskKind::Develop, "fable".into());
-        assert_eq!(resolve_model(&roster, TaskKind::Develop, &t).1, "fable");
-        // Manual tasks need a dynamic agent; there is none, so the table decides.
-        assert_eq!(
-            resolve_model(&roster, TaskKind::Manual, &t),
-            (None, "opus".into())
-        );
-        let mut off = roster.clone();
-        off[1].enabled = false;
-        assert_eq!(resolve_model(&off, TaskKind::Fix, &t).0, None);
     }
 
     #[test]

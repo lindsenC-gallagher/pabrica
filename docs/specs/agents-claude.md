@@ -6,7 +6,7 @@
 
 ## Behaviour the user sees
 
-- **Agents look like people.** Each has a name, a role and a model. Settings holds the roster.
+- **Agents are general.** pabrica runs Agent 1 to N, where N is `orchestrator.max_parallel_agents` (1 to 10), plus you. Any agent takes any task, on the model its task kind sets.
 - **A running card shows live progress**: last action, context size, cost.
 - **A waiting session turns its task red** with the question or the permission request on the card.
 - **You answer in the task detail** with a reply box or Allow / Deny. You never have to leave the app.
@@ -176,9 +176,9 @@ A model set for a task kind in config `agents.models` wins for every agent (DECI
 | Research, Plan, Split, Review, CodeReview, Investigate | fable |
 | Develop, Fix, Test, repair kinds, cleanup, PrSummary | opus |
 
-Default roster: Architect (fable), Developer (opus), Reviewer (fable), Tester (opus), and me (human). A roster entry with `count: 2` adds a second agent of that role ("Developer 2"), so two rows can develop at once.
+Agents: Agent 1 to N, all dynamic, and me (human). There is no roster to configure (2026-12-18).
 
-`CLAUDE_KINDS` lists the kinds a local agent runs. `resolve_model(roster, kind, table)` names the agent the scheduler would pick when all are free, and its model. The Settings Models section shows it.
+`CLAUDE_KINDS` lists the kinds a local agent runs. The Settings Models section shows the model each runs on.
 
 ## Usage per turn
 
@@ -200,7 +200,7 @@ Default roster: Architect (fable), Developer (opus), Reviewer (fable), Tester (o
 3. A permission request reaches the engine, and Allow or Deny reaches the CLI.
 4. `decide` is unit tested at each threshold.
 5. A killed process is resumed with `--resume` and the same working folder.
-6. The model table and roster are read from config, with the defaults above.
+6. The model table is read from config, with the defaults above.
 7. An integration test, skipped when `claude` is not on PATH, runs one real turn.
 
 ## Status

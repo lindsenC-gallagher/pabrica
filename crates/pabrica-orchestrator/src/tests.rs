@@ -2417,14 +2417,6 @@ async fn a_chat_error_is_reported_and_the_chat_can_be_deleted() {
 #[tokio::test]
 async fn dynamic_agents_take_the_model_from_config() {
     let mut cfg = config();
-    cfg.agents.roster = vec![pabrica_config::RosterEntry {
-        name: "Any".into(),
-        role: AgentRole::Dynamic,
-        model: ModelPolicy::Dynamic,
-        enabled: true,
-        count: 1,
-        skills: Default::default(),
-    }];
     cfg.agents.models.insert(TaskKind::Research, "opus".into());
     let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
     h.feature("Export").await;
@@ -2957,10 +2949,11 @@ async fn configured_allowed_tools_reach_task_sessions() {
 }
 
 #[tokio::test]
-async fn a_roster_count_lets_two_rows_use_one_role_at_once() {
+async fn the_agent_count_sets_how_many_general_agents_run_rows_at_once() {
     let run = |count: u32| async move {
         let mut cfg = config();
-        cfg.agents.roster[0].count = count;
+        cfg.orchestrator.max_parallel_agents = count;
+        cfg.orchestrator.max_active_rows = 0;
         let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
         h.feature("a").await;
         h.feature("b").await;
@@ -2974,11 +2967,11 @@ async fn a_roster_count_lets_two_rows_use_one_role_at_once() {
         (n, agents)
     };
     let (one, agents) = run(1).await;
-    assert_eq!(one, 1, "one Architect: the second Research waits");
-    assert!(!agents.contains(&"Architect 2".to_owned()));
+    assert_eq!(one, 1, "one agent: the second Research waits");
+    assert_eq!(agents, ["Agent 1", "Me"]);
     let (two, agents) = run(2).await;
-    assert_eq!(two, 2, "two Architects run both rows' Research");
-    assert!(agents.contains(&"Architect 2".to_owned()));
+    assert_eq!(two, 2, "two agents run both rows' Research");
+    assert_eq!(agents, ["Agent 1", "Agent 2", "Me"]);
 }
 
 impl H {
@@ -3264,8 +3257,8 @@ async fn row_get_carries_each_task_status_change_and_who_made_it() {
     assert_eq!(
         mine,
         [
-            (TaskStatus::Waiting, TaskStatus::InProgress, "architect"),
-            (TaskStatus::InProgress, TaskStatus::Closed, "architect"),
+            (TaskStatus::Waiting, TaskStatus::InProgress, "agent-1"),
+            (TaskStatus::InProgress, TaskStatus::Closed, "agent-1"),
         ]
     );
     h.until(|| async { store.snapshot().task_status.len() >= 2 })
@@ -3961,13 +3954,13 @@ async fn task_assign_is_kept_by_the_orchestrator_and_checked() {
         .find(|t| t.task.id == research)
         .unwrap();
     assert_eq!(running.task.assignee, None);
-    assert_eq!(running.assignee_name.as_deref(), Some("Architect"));
+    assert_eq!(running.assignee_name.as_deref(), Some("Agent 1"));
     assert_eq!(
         b.rows[0].agents,
-        [AgentId::from("architect"), AgentId::me()]
+        [AgentId::from("agent-1"), AgentId::me()]
     );
-    // Plan goes to the Developer, not the Architect its role would pick.
-    h.call(assign(&plan, Some("developer"))).await;
+    // Plan goes to Agent 2, not the free Agent 1 pabrica would pick.
+    h.call(assign(&plan, Some("agent-2"))).await;
     // Develop is mine: no agent may pick it up.
     h.call(assign(&develop, Some("me"))).await;
 
@@ -3978,11 +3971,11 @@ async fn task_assign_is_kept_by_the_orchestrator_and_checked() {
     );
     let human = of(TaskKind::HumanReview);
     assert_eq!(
-        err(assign(&human, Some("developer"))).await,
+        err(assign(&human, Some("agent-2"))).await,
         ErrorCode::Rule
     );
     assert_eq!(
-        err(assign(&research, Some("reviewer"))).await,
+        err(assign(&research, Some("agent-3"))).await,
         ErrorCode::Conflict,
         "running"
     );
@@ -4005,7 +3998,7 @@ async fn task_assign_is_kept_by_the_orchestrator_and_checked() {
         Reply::Sessions(s) => s,
         r => panic!("{r:?}"),
     };
-    assert_eq!(sessions[0].agent_id, AgentId::from("developer"));
+    assert_eq!(sessions[0].agent_id, AgentId::from("agent-2"));
     h.finish(1).await;
     h.status_is(&plan, TaskStatus::Closed).await;
     tokio::time::sleep(Duration::from_millis(50)).await;

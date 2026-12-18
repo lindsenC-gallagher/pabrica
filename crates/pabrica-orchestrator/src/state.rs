@@ -2309,69 +2309,30 @@ impl State {
     }
 }
 
-/// The roster from config, or the default one. `me` is always there.
+/// Agent 1 to N, all general: each picks its model per task kind. Then me.
 pub fn roster(c: &Config) -> Vec<Agent> {
-    let a = |name: &str, role, model: ModelPolicy| Agent {
-        id: AgentId::from(name.to_lowercase().replace(' ', "-")),
-        name: name.into(),
+    let n = c
+        .orchestrator
+        .max_parallel_agents
+        .clamp(1, pabrica_config::MAX_AGENTS);
+    let agent = |id: AgentId, name: String, role| Agent {
+        id,
+        name,
         role,
-        model,
+        model: ModelPolicy::Dynamic,
         enabled: true,
         skills: Default::default(),
     };
-    let mut out: Vec<Agent> = if c.agents.roster.is_empty() {
-        vec![
-            a(
-                "Architect",
-                AgentRole::Architect,
-                ModelPolicy::Fixed("fable".into()),
-            ),
-            a(
-                "Developer",
-                AgentRole::Developer,
-                ModelPolicy::Fixed("opus".into()),
-            ),
-            a(
-                "Reviewer",
-                AgentRole::Reviewer,
-                ModelPolicy::Fixed("fable".into()),
-            ),
-            a(
-                "Tester",
-                AgentRole::Tester,
-                ModelPolicy::Fixed("opus".into()),
-            ),
-        ]
-    } else {
-        c.agents
-            .roster
-            .iter()
-            .flat_map(|e| {
-                (1..=e.count.max(1)).map(move |n| {
-                    let name = match n {
-                        1 => e.name.clone(),
-                        n => format!("{} {n}", e.name),
-                    };
-                    Agent {
-                        enabled: e.enabled,
-                        skills: e.skills.clone(),
-                        ..a(&name, e.role, e.model.clone())
-                    }
-                })
-            })
-            .collect()
-    };
-    if !out.iter().any(|x| x.id.is_me()) {
-        out.push(Agent {
-            id: AgentId::me(),
-            name: "Me".into(),
-            role: AgentRole::Human,
-            model: ModelPolicy::Dynamic,
-            enabled: true,
-            skills: Default::default(),
-        });
-    }
-    out
+    (1..=n)
+        .map(|i| {
+            agent(
+                AgentId::from(format!("agent-{i}")),
+                format!("Agent {i}"),
+                AgentRole::Dynamic,
+            )
+        })
+        .chain([agent(AgentId::me(), "Me".into(), AgentRole::Human)])
+        .collect()
 }
 
 pub(crate) fn open_action(target: EntityRef) -> NotificationAction {

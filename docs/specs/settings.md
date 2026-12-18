@@ -2,7 +2,7 @@
 
 ## What it does
 
-The Settings page is a form over `config.yaml` and the keystore. You connect services, set how many agents run at once, manage the agent roster and choose a theme. Everything it changes can also be changed by editing the file or calling the API.
+The Settings page is a form over `config.yaml` and the keystore. You connect services, set how many agents run at once and choose a theme. Everything it changes can also be changed by editing the file or calling the API.
 
 ## Behaviour the user sees
 
@@ -11,7 +11,7 @@ The page has a section list on the left and a form on the right. `Alt+S` opens i
 | Section | What you set |
 |---|---|
 | **General** | Launch at login. Start the queue on launch (`auto_start`). Default page. |
-| **Agents** | Max parallel agents. Max active rows. The roster. Context thresholds. Permission mode. Path to the `claude` executable. |
+| **Agents** | How many agents. Max active rows. Context thresholds. Permission mode. Path to the `claude` executable. |
 | **Models** | One model per operation (every task kind a Claude agent runs, plus Ask Claude): role default, fable, opus, or any alias typed in. Each line says which agent runs it and on what model. |
 | **Usage** | Claude tokens and cost of the sessions pabrica ran, for today, 7 days, 30 days or all time: totals, cost per day, and tables by model, operation and row. |
 | **Repositories** | Local repos agents may work in: path, default branch, isolation mode, clone pool. "Scan C:\Dev" adds every clone in that folder (in place) and groups sibling clones into one entry with a pool (see `config-and-secrets.md`). |
@@ -32,18 +32,15 @@ The page has a section list on the left and a form on the right. `Alt+S` opens i
 - **A token field never shows a stored token.** It shows "Set" with Replace and Remove buttons.
 - **Each account shows its health**: connected, sign-in failed, rate limited (with reset time), or unreachable, plus the last poll time.
 
-**The agent roster**
+**Agents**
 
-- A table of agents: name, role, model, enabled.
-- **Model** is a fixed model name or "Dynamic", which uses the model table per task kind.
-- **Add, edit, disable, remove.** Removing an agent with a running session asks first.
-- **"Me"** is always present and cannot be removed.
-- **Max parallel agents** can be lower than the roster size. Lowering it does not stop running sessions; it stops new ones from starting until the count drops.
+- **Agents** sets how many general agents run, Agent 1 to N (1 to 10). There is no roster: any agent takes any task, on the model its task kind sets.
+- **"Me"** is always present.
+- **Lowering it** does not stop running sessions; it stops new ones from starting until the count drops.
 
 **Models**
 
-- **Role default** removes `agents.models.<kind>`, so the agent keeps its roster model. Picking fable or opus, or typing an alias, writes `agents.models.<kind>` through `config.patch`. Ask Claude writes `agents.chat_model` and always needs a model.
-- **A model set for an operation beats the agent's own model** (`pick_model`, DECISIONS U3). The page never offers sonnet or haiku.
+- **Default** removes `agents.models.<kind>`, so the built-in model for it applies. Picking fable or opus, or typing an alias, writes `agents.models.<kind>` through `config.patch`. Ask Claude writes `agents.chat_model` and always needs a model.
 
 **Usage**
 
@@ -137,7 +134,7 @@ pub trait Autostart: Send + Sync {
 
 **Built (S13):** `SettingsPage::new(engine, window, cx)` in `pabrica-ui/src/settings/`. The shell mounts it.
 
-- **Sections**: General, Agents (limits, roster, context, permission mode, chat model, claude path), Repositories, GitHub, Azure DevOps, GitLab, Appearance (theme list, preview, follow system, open themes folder), Keyboard (override per action), Data (folders with Open, retention, Clear cache). `/` filters, Up/Down or J/K move between sections.
+- **Sections**: General, Agents (limits, context, permission mode, chat model, claude path), Repositories, GitHub, Azure DevOps, GitLab, Appearance (theme list, preview, follow system, open themes folder), Keyboard (override per action), Data (folders with Open, retention, Clear cache). `/` filters, Up/Down or J/K move between sections.
 - **Writes**: every edit goes through `config.patch`. The page runs `Config::validate` first and shows the error beside the field. Text saves on blur or Enter.
 - **Tokens**: masked field, Save/Replace/Remove through `secret.*`, "Set"/"Not set" only. Test sends `integration.test` with the typed token.
 - **Tests**: field parsing, patches, list edits, drafts, the filter, the screen context, and AC1 (every config key has a control).

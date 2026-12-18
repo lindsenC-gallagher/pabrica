@@ -883,7 +883,7 @@ mod tests {
         assert_eq!(ctx.summary, "Settings, Agents section");
         let d = ctx.detail.unwrap();
         assert_eq!(d["orchestrator"]["max_parallel_agents"], 3);
-        assert_eq!(d["agents"]["roster"][0]["model"], "fable");
+        assert_eq!(d["agents"]["chat_model"], "opus");
 
         let gh = screen_context(Section::Github, &v).detail.unwrap();
         assert_eq!(gh["integrations.github"][0]["host"], "github.com");

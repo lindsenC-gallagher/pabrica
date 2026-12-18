@@ -193,7 +193,8 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
 
 fn pick_agent<'a>(t: &Task, agents: &'a [Agent], busy: &HashSet<AgentId>) -> Option<&'a Agent> {
     let idle = |a: &&Agent| a.enabled && !a.is_human() && !busy.contains(&a.id);
-    if let Some(id) = &t.assignee {
+    // An assignee that no longer exists (an old roster name) counts as unassigned.
+    if let Some(id) = t.assignee.as_ref().filter(|id| agents.iter().any(|a| &a.id == *id)) {
         return agents.iter().filter(idle).find(|a| &a.id == id);
     }
     best_fit(agents.iter().filter(idle), t.kind)
@@ -606,6 +607,14 @@ mod tests {
         w.task("a", "busy", Test, TaskStatus::InProgress);
         w.session("s1", "busy", "tester", SessionState::Running);
         assert!(w.started().is_empty());
+    }
+
+    #[test]
+    fn an_assignee_that_no_longer_exists_lets_any_agent_take_it() {
+        let mut w = World::new();
+        w.row("a", 1, &[Manual]);
+        w.tasks[0].assignee = Some("architect-of-old".into());
+        assert_eq!(w.started(), ["a_0"]);
     }
 
     #[test]

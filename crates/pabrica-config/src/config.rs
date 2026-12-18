@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use pabrica_core::{
-    AgentRole, Appearance, BoardFilter, ConfigProblem, ModelPolicy, NotifyPrefs, Page, ProviderId,
-    RepoId, SecretKey, Skill, TaskKind, default_model,
+    Appearance, BoardFilter, ConfigProblem, NotifyPrefs, Page, ProviderId, RepoId, SecretKey,
+    TaskKind, default_model,
 };
 use serde::{Deserialize, Serialize};
 
@@ -87,6 +87,11 @@ impl Config {
                 "orchestrator.max_parallel_agents".into(),
                 "must be at least 1".into(),
             );
+        } else if self.orchestrator.max_parallel_agents > MAX_AGENTS {
+            bad(
+                "orchestrator.max_parallel_agents".into(),
+                format!("must be at most {MAX_AGENTS}"),
+            );
         }
 
         let ctx = &self.agents.context;
@@ -115,62 +120,6 @@ impl Config {
                 );
             }
         }
-        let mut names = BTreeSet::new();
-        let mut ids = BTreeSet::new();
-        for (i, a) in self.agents.roster.iter().enumerate() {
-            let same_name = !names.insert(a.name.to_lowercase());
-            if a.name.trim().is_empty() {
-                bad(format!("agents.roster.{i}.name"), "name is empty".into());
-            } else if same_name {
-                bad(
-                    format!("agents.roster.{i}.name"),
-                    format!("agent name `{}` is used twice", a.name),
-                );
-            }
-            if let ModelPolicy::Fixed(m) = &a.model
-                && m.trim().is_empty()
-            {
-                bad(
-                    format!("agents.roster.{i}.model"),
-                    "model name is empty; use a model or `dynamic`".into(),
-                );
-            }
-            if a.count < 1 {
-                bad(
-                    format!("agents.roster.{i}.count"),
-                    "must be at least 1; set `enabled: false` to turn it off".into(),
-                );
-            }
-            if a.count > MAX_AGENT_COUNT {
-                bad(
-                    format!("agents.roster.{i}.count"),
-                    format!("must be at most {MAX_AGENT_COUNT}"),
-                );
-            }
-            // `count: 2` on "Developer" adds "Developer 2"; its id must not clash with another entry.
-            for n in 1..=a.count.min(MAX_AGENT_COUNT) {
-                let name = if n == 1 {
-                    a.name.clone()
-                } else {
-                    format!("{} {n}", a.name)
-                };
-                let id = name.to_lowercase().replace(' ', "-");
-                // A plain repeated name is reported above.
-                if !ids.insert(id) && !(n == 1 && same_name) {
-                    bad(
-                        format!("agents.roster.{i}.count"),
-                        format!("makes an agent `{name}` that clashes with another agent"),
-                    );
-                }
-            }
-            if a.role == AgentRole::Human {
-                bad(
-                    format!("agents.roster.{i}.role"),
-                    "`human` is reserved for you (\"me\"), who is always in the roster".into(),
-                );
-            }
-        }
-
         let mut repo_ids = BTreeSet::new();
         for (i, r) in self.repos.iter().enumerate() {
             if r.id.0.trim().is_empty() {
@@ -352,8 +301,6 @@ impl Default for OrchestratorConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentsConfig {
-    /// Agents other than you; "me" is always present and is not listed here.
-    pub roster: Vec<RosterEntry>,
     pub context: ContextConfig,
     pub permission_mode: String,
     pub chat_model: String,
@@ -368,28 +315,7 @@ pub struct AgentsConfig {
 
 impl Default for AgentsConfig {
     fn default() -> Self {
-        use Skill::*;
-        let agent = |name: &str, role, model: &str, skills: &[Skill]| RosterEntry {
-            name: name.into(),
-            role,
-            model: ModelPolicy::Fixed(model.into()),
-            enabled: true,
-            count: 1,
-            skills: skills.iter().copied().collect(),
-        };
         Self {
-            // Chores go to the tester, so the developer stays free for code.
-            roster: vec![
-                agent("Architect", AgentRole::Architect, "fable", &[Plan]),
-                agent("Developer", AgentRole::Developer, "opus", &[Develop]),
-                agent("Reviewer", AgentRole::Reviewer, "fable", &[Review]),
-                agent(
-                    "Tester",
-                    AgentRole::Tester,
-                    "opus",
-                    &[Test, Validate, Chore],
-                ),
-            ],
             context: ContextConfig::default(),
             permission_mode: "acceptEdits".into(),
             chat_model: "opus".into(),
@@ -410,41 +336,12 @@ impl AgentsConfig {
     }
 }
 
-/// The most agents one roster entry may make with `count`.
-pub const MAX_AGENT_COUNT: u32 = 10;
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct RosterEntry {
-    pub name: String,
-    /// Legacy: decides the skills only when `skills` is empty.
-    #[serde(default = "any_role")]
-    pub role: AgentRole,
-    pub model: ModelPolicy,
-    #[serde(default = "yes")]
-    pub enabled: bool,
-    /// How many agents this entry makes: "Developer", "Developer 2", and so on.
-    #[serde(default = "one", skip_serializing_if = "is_one")]
-    pub count: u32,
-    /// The work this agent takes; empty means what `role` implies.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub skills: BTreeSet<Skill>,
-}
-
-fn any_role() -> AgentRole {
-    AgentRole::Dynamic
-}
-
-fn one() -> u32 {
-    1
-}
-
-fn is_one(n: &u32) -> bool {
-    *n == 1
-}
-
 fn yes() -> bool {
     true
 }
+
+/// The most general agents pabrica runs: `orchestrator.max_parallel_agents` is capped here.
+pub const MAX_AGENTS: u32 = 10;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -663,7 +560,7 @@ pub trait ConfigApi: Send + Sync {
     fn watch(&self) -> flume::Receiver<ConfigChange>;
     fn problems(&self) -> Vec<ConfigProblem>;
 
-    /// The value at a dotted path such as `orchestrator.max_parallel_agents` or `agents.roster.0.model`.
+    /// The value at a dotted path such as `orchestrator.max_parallel_agents` or `agents.models.develop`.
     fn get(&self, path: &str) -> Option<serde_json::Value> {
         let v = serde_json::to_value(&*self.current()).ok()?;
         crate::store::lookup(&v, path).cloned()
@@ -690,7 +587,6 @@ mod tests {
         assert_eq!(c.orchestrator.max_active_rows, 2);
         assert!(c.orchestrator.auto_start);
         assert!(!c.app.launch_at_login);
-        assert_eq!(c.agents.roster.len(), 4);
         assert_eq!(c.app.theme.name_for(Appearance::Light), "pabrica-dark");
     }
 
@@ -754,38 +650,6 @@ mod tests {
     }
 
     #[test]
-    fn roster_count_defaults_to_one_and_zero_is_refused() {
-        let c = Config::default();
-        assert!(c.agents.roster.iter().all(|a| a.count == 1));
-        let e: RosterEntry =
-            serde_json::from_str(r#"{"name":"D","role":"developer","model":"opus"}"#).unwrap();
-        assert_eq!(e.count, 1);
-        let mut c = c;
-        c.agents.roster[1].count = 0;
-        assert!(
-            c.validate()
-                .iter()
-                .any(|p| p.key.as_deref() == Some("agents.roster.1.count"))
-        );
-    }
-
-    #[test]
-    fn roster_count_is_capped_and_its_names_may_not_clash() {
-        let mut c = Config::default();
-        assert!(c.validate().is_empty());
-        c.agents.roster[1].count = MAX_AGENT_COUNT + 1;
-        let p = c.validate();
-        assert!(p.iter().any(|p| p.message.contains("at most")), "{p:?}");
-        c.agents.roster[1].count = 2;
-        let mut extra = c.agents.roster[1].clone();
-        extra.name = format!("{} 2", extra.name);
-        extra.count = 1;
-        c.agents.roster.push(extra);
-        let p = c.validate();
-        assert!(p.iter().any(|p| p.message.contains("clashes")), "{p:?}");
-    }
-
-    #[test]
     fn model_table_falls_back_to_core_defaults() {
         let mut a = AgentsConfig::default();
         assert_eq!(a.model_for(TaskKind::Plan), "fable");
@@ -798,8 +662,6 @@ mod tests {
     fn validation_reports_each_problem_by_key() {
         let mut c = Config::default();
         c.orchestrator.max_parallel_agents = 0;
-        c.agents.roster[1].name = "architect".into();
-        c.agents.roster[2].model = ModelPolicy::Fixed(" ".into());
         c.agents.context.compact_at = 0.9;
         c.repos.push(RepoConfig {
             id: "r".into(),
@@ -821,8 +683,6 @@ mod tests {
         let keys: Vec<_> = c.validate().into_iter().filter_map(|p| p.key).collect();
         for k in [
             "orchestrator.max_parallel_agents",
-            "agents.roster.1.name",
-            "agents.roster.2.model",
             "agents.context.compact_at",
             "repos.0.path",
             "integrations.github.1.id",

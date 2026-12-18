@@ -4,10 +4,10 @@ use std::path::Path;
 
 use anyhow::Context;
 use pabrica_config::{
-    AgentsConfig, ConfigApi, ConfigStore, Env, OsKeyring, Paths, Profile, SecretStore, SystemEnv,
+    ConfigApi, ConfigStore, Env, OsKeyring, Paths, Profile, SecretStore, SystemEnv,
     secret_key_for,
 };
-use pabrica_core::{AgentId, ModelPolicy, TaskKind, TaskStatus};
+use pabrica_core::{AgentId, TaskKind, TaskStatus};
 use pabrica_store::Store;
 
 /// The only model demo agents use.
@@ -71,10 +71,6 @@ pub fn seed_if_empty(paths: &Paths) -> anyhow::Result<bool> {
 
 /// The queue starts paused, every agent runs opus, and there are no accounts.
 pub fn demo_config_patch() -> serde_json::Value {
-    let mut roster = AgentsConfig::default().roster;
-    for r in &mut roster {
-        r.model = ModelPolicy::Fixed(DEMO_MODEL.into());
-    }
     let models: serde_json::Map<_, _> = NON_OPUS_KINDS
         .iter()
         .filter_map(|k| serde_json::to_value(k).ok()?.as_str().map(str::to_owned))
@@ -82,7 +78,7 @@ pub fn demo_config_patch() -> serde_json::Value {
         .collect();
     serde_json::json!({
         "orchestrator": { "auto_start": false },
-        "agents": { "chat_model": DEMO_MODEL, "roster": roster, "models": models },
+        "agents": { "chat_model": DEMO_MODEL, "models": models },
     })
 }
 
@@ -178,12 +174,6 @@ mod tests {
         assert!(!cfg.orchestrator.auto_start);
         assert!(cfg.integrations.ids().is_empty());
         assert_eq!(cfg.agents.chat_model, DEMO_MODEL);
-        assert!(
-            cfg.agents
-                .roster
-                .iter()
-                .all(|r| r.model == ModelPolicy::Fixed(DEMO_MODEL.into()))
-        );
         for k in
             NON_OPUS_KINDS
                 .into_iter()

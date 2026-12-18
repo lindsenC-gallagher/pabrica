@@ -1,9 +1,7 @@
 //! Pure settings logic: sections, field parsing and the patches a form edit sends.
 
-use std::collections::BTreeSet;
-
-use pabrica_config::{Config, RosterEntry, patch_for_path};
-use pabrica_core::{ConfigProblem, IntegrationDraft, Skill, TaskKind, effective_skills};
+use pabrica_config::{Config, patch_for_path};
+use pabrica_core::{ConfigProblem, IntegrationDraft, TaskKind};
 use serde_json::{Value, json};
 
 /// The sections in the page's left list, in order.
@@ -87,7 +85,7 @@ impl Section {
         match self {
             Section::General => "launch login startup auto start queue default page minimised",
             Section::Agents => {
-                "parallel active rows roster model role context compact permission claude chat"
+                "agents parallel active rows model context compact permission claude chat"
             }
             Section::Models => {
                 "model operation fable opus chat research plan develop review test fix"
@@ -159,11 +157,7 @@ pub fn parse_field(kind: FieldKind, raw: &str) -> Result<Value, String> {
         },
         FieldKind::Text => non_blank(s),
         FieldKind::Model => non_blank(s).map_err(|_| "Enter a model, or `dynamic`.".into()),
-        FieldKind::Optional
-        | FieldKind::Keystroke
-        | FieldKind::QuietHours
-            if s.is_empty() =>
-        {
+        FieldKind::Optional | FieldKind::Keystroke | FieldKind::QuietHours if s.is_empty() => {
             Ok(Value::Null)
         }
         FieldKind::List => Ok(json!(
@@ -325,28 +319,6 @@ fn list(current: &Value, path: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// Model aliases offered in the roster's picker. Any other alias can be typed.
-pub const MODEL_CHOICES: [&str; 3] = ["fable", "opus", "dynamic"];
-
-/// A roster entry for "Add agent", named so it does not clash with `taken`.
-pub fn new_agent(taken: &[String]) -> Value {
-    let name = (1..)
-        .map(|n| format!("Agent {n}"))
-        .find(|n| !taken.iter().any(|t| t.eq_ignore_ascii_case(n)))
-        .unwrap_or_default();
-    json!({ "name": name, "skills": ["develop"], "model": "opus", "enabled": true })
-}
-
-/// The skills roster entry `index` works with: its list, or what its legacy role implies.
-pub fn skills_of(current: &Value, index: usize) -> BTreeSet<Skill> {
-    pabrica_config::lookup(current, &format!("agents.roster.{index}"))
-        .and_then(|v| serde_json::from_value::<RosterEntry>(v.clone()).ok())
-        .map(|e| effective_skills(e.role, &e.skills))
-        .unwrap_or_default()
-}
-
-/// The `skills` list for entry `index` with `skill` ticked or not. The last skill stays,
-/// since an empty list would mean "what the role implies".
 /// The line Settings shows after a repo scan.
 pub fn scan_note(r: &pabrica_config::ScanReport) -> String {
     if r.added.is_empty() && r.updated.is_empty() {
@@ -364,16 +336,6 @@ pub fn scan_note(r: &pabrica_config::ScanReport) -> String {
         });
     }
     format!("{}.", parts.join(". "))
-}
-
-pub fn toggled_skills(current: &Value, index: usize, skill: Skill, on: bool) -> Value {
-    let mut skills = skills_of(current, index);
-    if on {
-        skills.insert(skill);
-    } else if skills.len() > 1 {
-        skills.remove(&skill);
-    }
-    json!(skills)
 }
 
 /// Models the Models section offers per operation. Any other alias can be typed.
@@ -525,11 +487,6 @@ pub const CONTROLLED: &[&str] = &[
     "orchestrator.auto_start",
     "orchestrator.max_parallel_agents",
     "orchestrator.max_active_rows",
-    "agents.roster.*.name",
-    "agents.roster.*.skills",
-    "agents.roster.*.skills.*",
-    "agents.roster.*.model",
-    "agents.roster.*.enabled",
     "agents.context.compact_at",
     "agents.context.fresh_at",
     "agents.permission_mode",
@@ -571,8 +528,7 @@ pub const CONTROLLED: &[&str] = &[
 
 /// Keys deliberately left to the file and the API for now.
 #[cfg(test)]
-// `agents.roster.*.role` is legacy: the skills checklist replaced it.
-pub const NOT_ON_PAGE: &[&str] = &["ui.**", "agents.roster.*.role"];
+pub const NOT_ON_PAGE: &[&str] = &["ui.**"];
 
 /// Whether `path` (with `*` indexes) matches a pattern from [`CONTROLLED`] or [`NOT_ON_PAGE`].
 #[cfg(test)]
@@ -640,15 +596,6 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_never_offers_sonnet_or_haiku() {
-        assert!(
-            MODEL_CHOICES
-                .iter()
-                .all(|m| !m.contains("sonnet") && !m.contains("haiku"))
-        );
-    }
-
-    #[test]
     fn model_pickers_patch_agents_models_and_chat_model() {
         let cur = current();
         let patch = model_patch(&cur, Some(TaskKind::FixCi), Some("fable")).unwrap();
@@ -707,22 +654,22 @@ mod tests {
 
     #[test]
     fn a_list_item_edit_replaces_the_whole_list() {
-        let patch = edit(&current(), "agents.roster.1.model", json!("dynamic")).unwrap();
-        let roster = &patch["agents"]["roster"];
-        assert_eq!(roster.as_array().unwrap().len(), 4);
-        assert_eq!(roster[1]["model"], "dynamic");
-        assert_eq!(roster[0]["model"], "fable");
+        let mut c = current();
+        let repo = |id: &str| json!({"id": id, "path": ".", "isolation": "worktree"});
+        c["repos"] = json!([repo("a"), repo("b")]);
+        let patch = edit(&c, "repos.1.isolation", json!("in_place")).unwrap();
+        let repos = &patch["repos"];
+        assert_eq!(repos.as_array().unwrap().len(), 2);
+        assert_eq!(repos[1]["isolation"], "in_place");
+        assert_eq!(repos[0]["id"], "a");
     }
 
     #[test]
     fn an_edit_that_breaks_a_config_rule_is_refused() {
-        let err = edit(&current(), "agents.roster.1.name", json!("architect")).unwrap_err();
-        assert!(err.contains("used twice"), "{err}");
+        let err = edit(&current(), "orchestrator.max_parallel_agents", json!(11)).unwrap_err();
+        assert!(err.contains("at most"), "{err}");
         let err = edit(&current(), "agents.context.compact_at", json!(0.9)).unwrap_err();
         assert!(err.contains("lower than"), "{err}");
-        let err = edit(&current(), "agents.roster.0.role", json!("human")).unwrap_err();
-        assert!(err.contains("reserved"), "{err}");
-        assert!(edit(&current(), "agents.roster.0.role", json!("wizard")).is_err());
     }
 
     #[test]
@@ -732,53 +679,23 @@ mod tests {
             line: None,
             message: "x".into(),
         };
-        let problems = [p("agents.roster.10.name"), p("repos.0.path")];
+        let problems = [p("repos.10.path"), p("repos.0.path")];
         assert!(problem_for(&problems, "repos.0").is_some());
-        assert!(problem_for(&problems, "agents.roster.1").is_none());
-        assert!(problem_for(&problems, "agents.roster.10.name").is_some());
+        assert!(problem_for(&problems, "repos.1").is_none());
+        assert!(problem_for(&problems, "repos.10.path").is_some());
     }
 
     #[test]
     fn adding_and_removing_list_items() {
-        let cur = current();
-        let names: Vec<String> = ["Architect", "Agent 1"].map(String::from).to_vec();
-        let agent = new_agent(&names);
-        assert_eq!(agent["name"], "Agent 2");
-        assert_eq!(agent["model"], "opus");
-        let added = with(&cur, "agents.roster", agent);
-        assert_eq!(added.len(), 5);
-        let removed = without(&cur, "agents.roster", 0);
-        assert_eq!(removed[0]["name"], "Developer");
-        let patch = list_patch(&cur, "agents.roster", removed).unwrap();
-        assert_eq!(patch["agents"]["roster"].as_array().unwrap().len(), 3);
-    }
-
-    #[test]
-    fn ticking_a_skill_writes_the_whole_list_and_the_last_one_stays() {
         let mut cur = current();
-        // Developer has `skills: [develop]`.
-        let skills = toggled_skills(&cur, 1, Skill::Review, true);
-        assert_eq!(skills, json!(["develop", "review"]));
-        let patch = edit(&cur, "agents.roster.1.skills", skills).unwrap();
-        pabrica_config::merge_patch(&mut cur, &patch);
-        assert_eq!(skills_of(&cur, 1), [Skill::Develop, Skill::Review].into());
-        let config: Config = serde_json::from_value(cur.clone()).unwrap();
-        assert_eq!(
-            config.agents.roster[1].skills,
-            [Skill::Develop, Skill::Review].into()
-        );
-        assert_eq!(
-            toggled_skills(&cur, 1, Skill::Review, false),
-            json!(["develop"])
-        );
-        assert_eq!(toggled_skills(&cur, 0, Skill::Plan, false), json!(["plan"]));
-        // An entry with only a legacy role starts from that role's skills.
-        cur["agents"]["roster"][0] = json!({ "name": "Old", "role": "tester", "model": "opus" });
-        assert_eq!(skills_of(&cur, 0), [Skill::Test, Skill::Validate].into());
-        assert_eq!(
-            toggled_skills(&cur, 0, Skill::Chore, true),
-            json!(["test", "validate", "chore"])
-        );
+        let repo = |id: &str| json!({"id": id, "path": ".", "isolation": "in_place"});
+        cur["repos"] = json!([repo("a"), repo("b")]);
+        let added = with(&cur, "repos", repo("c"));
+        assert_eq!(added.len(), 3);
+        let removed = without(&cur, "repos", 0);
+        assert_eq!(removed[0]["id"], "b");
+        let patch = list_patch(&cur, "repos", removed).unwrap();
+        assert_eq!(patch["repos"].as_array().unwrap().len(), 1);
     }
 
     #[test]

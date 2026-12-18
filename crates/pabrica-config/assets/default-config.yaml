@@ -16,20 +16,14 @@ app:
 
 # The work queue.
 #   auto_start: agents pick up ready work without being told.
-#   max_parallel_agents: most agent sessions running at once (at least 1).
+#   max_parallel_agents: how many general agents run, Agent 1 to N (1 to 10).
 #   max_active_rows: most rows in flight at once; started rows finish first. 0 means no cap.
 orchestrator:
   auto_start: true
   max_parallel_agents: 3
   max_active_rows: 2
 
-# Agents. You ("me") are always in the roster and are not listed here.
-#   roster: name, skills (the work it takes: plan, develop, review, test, validate, chore),
-#     model (a model name, or `dynamic` to use the `models` table), enabled,
-#     count (how many of this agent, default 1: `count: 2` adds "Developer 2").
-#     Give the costly model the skills that need it and a cheaper one the rest.
-#     role (architect | developer | reviewer | tester | dynamic) is legacy: it sets the
-#     skills only when `skills` is left out.
+# Agents. pabrica runs `orchestrator.max_parallel_agents` general agents, Agent 1 to N, and you.
 #   context: share of the context window at which a session compacts, and starts fresh.
 #   permission_mode: passed to `claude --permission-mode`.
 #   chat_model: the model for Ask Claude.
@@ -39,27 +33,6 @@ orchestrator:
 #     (`--allowedTools`), e.g. ["Bash(git status)", "Bash(git commit *)"].
 #     Never given to sessions reviewing someone else's code. Repos can add their own.
 agents:
-  roster:
-    - name: Architect
-      role: architect
-      model: fable
-      enabled: true
-      skills: [plan]
-    - name: Developer
-      role: developer
-      model: opus
-      enabled: true
-      skills: [develop]
-    - name: Reviewer
-      role: reviewer
-      model: fable
-      enabled: true
-      skills: [review]
-    - name: Tester
-      role: tester
-      model: opus
-      enabled: true
-      skills: [test, validate, chore]
   context:
     compact_at: 0.6
     fresh_at: 0.85

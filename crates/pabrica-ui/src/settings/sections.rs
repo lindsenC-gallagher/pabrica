@@ -9,11 +9,9 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::input::Input;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use pabrica_config::{Isolation, ThemeChoice};
-use pabrica_core::{
-    Appearance, HealthState, ModelPolicy, NotificationKind, NotifyGroup, Page, Skill,
-};
+use pabrica_core::{Appearance, HealthState, NotificationKind, NotifyGroup, Page};
 use serde_json::{Value, json};
 
 use super::form::{self, FieldKind, Provider, Section};
@@ -240,8 +238,8 @@ impl SettingsPage {
         let mut col = v_flex()
             .child(self.text_row(
                 "orchestrator.max_parallel_agents",
-                "Max parallel agents",
-                "Lowering it stops new sessions; running ones finish.",
+                "Agents",
+                "General agents, Agent 1 to N (up to 10). Each takes any task, on the model its task kind sets. Lowering it stops new sessions; running ones finish.",
                 FieldKind::Count { min: 1 },
                 window,
                 cx,
@@ -254,8 +252,6 @@ impl SettingsPage {
                 window,
                 cx,
             ))
-            .child(self.section_title("Roster", cx))
-            .child(self.roster(window, cx))
             .child(self.section_title("Sessions", cx))
             .child(self.text_row(
                 "agents.chat_model",
@@ -312,121 +308,6 @@ impl SettingsPage {
                 cx,
             ));
         col
-    }
-
-    fn roster(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let header = h_flex()
-            .gap_2()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(div().w(px(180.0)).child("Name"))
-            .child(div().w(px(200.0)).child("Model"))
-            .child(div().w(px(60.0)).child("On"));
-        let me = h_flex()
-            .gap_2()
-            .py_1()
-            .text_sm()
-            .child(div().w(px(180.0)).child("Me"))
-            .child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child("Human. You are always present and take approvals and merges."),
-            );
-        let mut table = v_flex().gap_1().child(header).child(me);
-        let roster = self.config.agents.roster.clone();
-        for (i, a) in roster.iter().enumerate() {
-            let base = format!("agents.roster.{i}");
-            let name = self.text(&format!("{base}.name"), FieldKind::Text, 180.0, window, cx);
-            // What this agent takes; give the costly model only the skills that need it.
-            let ticked = form::skills_of(&self.value, i);
-            let mut skills = h_flex().gap_3().pl_1().text_xs();
-            for skill in Skill::ALL {
-                let on = ticked.contains(&skill);
-                let key = format!("{base}.skills");
-                skills = skills.child(
-                    Checkbox::new(SharedString::from(format!("skill-{i}-{skill:?}")))
-                        .label(skill.label())
-                        .checked(on)
-                        .disabled(on && ticked.len() == 1)
-                        .on_click(cx.listener(move |p, on: &bool, _, cx| {
-                            let list = form::toggled_skills(&p.value, i, skill, *on);
-                            p.set(&key, list, cx);
-                        })),
-                );
-            }
-            let model_path = format!("{base}.model");
-            let model = self.text(&model_path, FieldKind::Model, 150.0, window, cx);
-            let picker = self.model_picker(&model_path, &a.model, cx);
-            let enabled = self.switch(&format!("{base}.enabled"), cx);
-            let what = a.name.clone();
-            let remove = Button::new(SharedString::from(format!("remove-agent-{i}")))
-                .icon(IconName::Delete)
-                .ghost()
-                .xsmall()
-                .on_click(cx.listener(move |p, _, window, cx| {
-                    p.confirm_remove("agents.roster", i, what.clone(), window, cx)
-                }));
-            let mut row = v_flex().child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(name)
-                    .child(h_flex().w(px(200.0)).gap_1().child(model).child(picker))
-                    .child(div().w(px(60.0)).child(enabled))
-                    .child(remove),
-            );
-            row = row.child(skills);
-            for p in ["name", "skills", "model", "enabled"].map(|f| format!("{base}.{f}")) {
-                if let Some(e) = self.errors.get(&p) {
-                    row = row.child(div().text_xs().text_color(theme.danger).child(e.clone()));
-                }
-            }
-            table = table.child(row);
-        }
-        let taken: Vec<String> = roster.iter().map(|a| a.name.clone()).collect();
-        table.child(
-            h_flex().pt_1().child(
-                Button::new("add-agent")
-                    .icon(IconName::Plus)
-                    .label("Add agent")
-                    .outline()
-                    .small()
-                    .on_click(cx.listener(move |p, _, _, cx| {
-                        p.add("agents.roster", form::new_agent(&taken), cx)
-                    })),
-            ),
-        )
-    }
-
-    /// Quick picks for a model field. Other aliases can be typed into the field.
-    fn model_picker(
-        &self,
-        path: &str,
-        current: &ModelPolicy,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let this = cx.entity().downgrade();
-        let key = path.to_owned();
-        let shown = String::from(current.clone());
-        Button::new(id("model-pick", path))
-            .icon(IconName::ChevronDown)
-            .ghost()
-            .xsmall()
-            .dropdown_menu(move |mut menu, _, _| {
-                for m in form::MODEL_CHOICES {
-                    let (this, key) = (this.clone(), key.clone());
-                    menu = menu.item(PopupMenuItem::new(m).checked(shown == m).on_click(
-                        move |_, _, cx| {
-                            let _ = this.update(cx, |p, cx| {
-                                p.fields.remove(&key);
-                                p.set(&key, json!(m), cx)
-                            });
-                        },
-                    ));
-                }
-                menu
-            })
     }
 
     fn repos(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {

@@ -31,14 +31,9 @@ app:
   theme: pabrica-dark
 orchestrator:
   auto_start: true
-  max_parallel_agents: 3
+  max_parallel_agents: 3   # Agent 1 to 3, all general
   max_active_rows: 2
 agents:
-  roster:
-    - { name: Architect, role: architect, model: fable }
-    - { name: Developer, role: developer, model: opus, count: 2 }   # Developer and Developer 2
-    - { name: Reviewer,  role: reviewer,  model: fable }
-    - { name: Tester,    role: tester,    model: opus }
   context: { compact_at: 0.60, fresh_at: 0.85 }
   permission_mode: acceptEdits
   allowed_tools: ["Bash(git status)", "Bash(git commit *)"]   # task sessions run these without asking
@@ -125,3 +120,4 @@ pub struct SecretKey(pub String);   // the integration id, e.g. "github:github.c
 - **Clone pool (2026-12-17):** `repos[].pool: [<path>, ...]` lists existing clones that rows take turns in (see `orchestrator.md`). Each path must be absolute, else the file is refused (`repos.<i>.pool.<j>`). A folder that does not exist yet is a warning only (`Config::warnings`, shown with the unknown-key warnings) and is skipped at runtime. Settings has a "Clone pool" field per repo. Test: `a_pool_needs_full_paths_and_a_missing_clone_is_only_a_warning`.
 - **Scan for repos (2026-12-18):** `scan_repos(root, existing) -> ScanReport` in `scan.rs` finds clones (a `.git` folder, so worktrees are skipped) in `root` and one level down. Clones one level down that share a parent and an origin become one entry: `main` (or `master`, else the lowest number) is its path, the rest its pool, and its id is the parent folder (`cc-workspaces`), because PR rows find their repo by id or folder name. Every other clone is an entry named after its folder, with `isolation: in_place`. Clones already in an entry are not added again; an entry holding one clone of a pool gets the rest, and its id becomes the parent folder when that is free. A single repo is never renamed. `default_scan_root()` is `C:\Dev` on Windows, `~/Dev` elsewhere. Tests in `scan.rs`.
 - **No pipeline overrides (2026-12-18):** the `pipelines` key is gone. The app sets each row kind's task list (`rules::default_pipelines`); an old file's `pipelines` key is an unknown key, kept but not used.
+- **General agents replace the roster (2026-12-18):** `agents.roster`, `RosterEntry` and `count` are gone. `state::roster` makes Agent 1 to N (`agent-1`, ...), all `AgentRole::Dynamic` with `ModelPolicy::Dynamic`, from `orchestrator.max_parallel_agents` (capped at `MAX_AGENTS`, 10), plus me. The model comes from `agents.models` per task kind, or the built-in table. An old `roster:` in a config file is reported as an unknown key. Test: `the_agent_count_sets_how_many_general_agents_run_rows_at_once`.

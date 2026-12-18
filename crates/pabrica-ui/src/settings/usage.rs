@@ -9,11 +9,9 @@ use gpui_component::button::Button;
 use gpui_component::chart::BarChart;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
-use pabrica_agents::{CLAUDE_KINDS, ModelTable, resolve_model};
+use pabrica_agents::CLAUDE_KINDS;
 use pabrica_config::{Config, lookup};
-use pabrica_core::{
-    Agent, AgentId, EntityRef, RowId, TaskKind, UsageGroup, UsageRange, UsageSummary, UsageTotals,
-};
+use pabrica_core::{EntityRef, RowId, TaskKind, UsageGroup, UsageRange, UsageSummary, UsageTotals};
 use serde_json::Value;
 
 use super::form::{self, FieldKind};
@@ -37,30 +35,9 @@ pub(super) fn cost_text(c: f64) -> String {
     }
 }
 
-/// The roster as agents, for `resolve_model`. "Me" never runs Claude, so it is left out.
-fn roster(c: &Config) -> Vec<Agent> {
-    c.agents
-        .roster
-        .iter()
-        .map(|r| Agent {
-            id: AgentId::from(r.name.to_lowercase()),
-            name: r.name.clone(),
-            role: r.role,
-            model: r.model.clone(),
-            enabled: r.enabled,
-            skills: r.skills.clone(),
-        })
-        .collect()
-}
-
-/// "Developer runs it on opus", or the table's model when no agent fits.
+/// "Runs on opus.": every agent is general, so the kind alone picks the model.
 pub(super) fn resolved_text(c: &Config, kind: TaskKind) -> String {
-    let agents = roster(c);
-    let table = ModelTable(c.agents.models.clone());
-    match resolve_model(&agents, kind, &table) {
-        (Some(a), m) => format!("{} runs it on {m}.", a.name),
-        (None, m) => format!("No agent takes it now; a dynamic agent would use {m}."),
-    }
+    format!("Runs on {}.", c.agents.model_for(kind))
 }
 
 impl SettingsPage {
@@ -73,9 +50,7 @@ impl SettingsPage {
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(
-                    "Pick a model per operation. Role default keeps the agent's own model from the roster.",
-                ),
+                .child("Pick a model per operation. Default uses the built-in choice for it."),
         );
         for kind in CLAUDE_KINDS {
             let help = resolved_text(&self.config, kind);
@@ -341,23 +316,12 @@ mod tests {
     }
 
     #[test]
-    fn the_models_section_says_who_runs_each_operation() {
+    fn the_models_section_says_which_model_runs_each_operation() {
         let mut c = Config::default();
-        assert_eq!(
-            resolved_text(&c, TaskKind::Develop),
-            "Developer runs it on opus."
-        );
+        assert_eq!(resolved_text(&c, TaskKind::Develop), "Runs on opus.");
         c.agents.models.insert(TaskKind::Develop, "fable".into());
-        assert_eq!(
-            resolved_text(&c, TaskKind::Develop),
-            "Developer runs it on fable."
-        );
-        assert!(resolved_text(&c, TaskKind::Manual).starts_with("No agent"));
-        c.agents.roster[0].model = ModelPolicy::Dynamic;
-        assert_eq!(
-            resolved_text(&c, TaskKind::Research),
-            "Architect runs it on fable."
-        );
+        assert_eq!(resolved_text(&c, TaskKind::Develop), "Runs on fable.");
+        assert_eq!(resolved_text(&c, TaskKind::Research), "Runs on fable.");
     }
 
     #[test]

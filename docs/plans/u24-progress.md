@@ -58,15 +58,6 @@ New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
   - **TFS and GitHub:** read `integration.status`, which Settings already calls (`settings/mod.rs`).
   - **Claude:** no health call yet. Decide what counts as an error (CLI missing, sign-in failed, last session failed to start, usage limit hit).
   - **Hover** shows the detail, such as the last error and when. **Click** opens that section of Settings.
-- **Settings → Agents roster is cramped:** the roster (`settings/sections.rs`, the skills checklist near line 341) has no room to breathe.
-  - **Agents run together:** each skills row sits right on top of the next agent's name. Give each agent its own block, with a gap or a divider between agents.
-  - **Label the skills:** add a small "Takes:" label, indented under the name, so the checkboxes read as part of that agent.
-  - **The only ticked skill looks broken:** it is disabled so the last one can't be unticked, which greys it out. Keep it looking ticked, and say why on hover.
-  - **Me row overflows:** the "Human. You are always present…" text runs under the On column. Wrap it inside the Model column.
-  - **Delete icon floats:** the delete button sits away from its row. Line it up with the On toggle.
-- **Roster: effort, sonnet and haiku per agent:** in Settings → Agents, each roster entry's model dropdown (`settings/sections.rs` roster) also offers `sonnet` and `haiku`, and gets an effort picker next to it. Effort reaches the session through `SessionSpec` in `pabrica-agents`. Check the installed `claude --help` for the effort flag first.
-  - **Check first:** chat refuses sonnet and haiku on purpose (`chat.md`: falls back to opus). Decide whether agents should allow them.
-  - **Goes with:** the Models page effort column (being built now).
 - **Font is a list picker:** Settings → Appearance font fields become a dropdown of installed fonts (`cx.text_system().all_font_names()`, which `theme.rs` `apply_theme` already reads), not free text.
 - **Open code links in pabrica, per provider:** the one "Open code links in pabrica" switch becomes three: GitHub, Azure DevOps and GitLab, each on its own. Right-click still opens the browser.
 
@@ -88,3 +79,4 @@ Fix those first.
 - Add a DECISIONS entry for U24.
 - Run `cargo fmt`, workspace clippy and all tests.
 - **Research questions me, Plan waits for my review (2026-12-18, part 1 of the pipeline rework):** Research reads first, then asks me one question at a time through `task.block`, each with a recommended answer; my reply resumes its session. Plan continues that session. On a feature or bug row (not YOLO, not Prompt) a finished Plan holds for me (`BlockReason::PlanReview`) instead of closing, with **Approve plan** and **Send back** on the task. Send back needs a note and reruns Plan in its own session; Approve closes it and Develop starts. Built as Plan holding itself rather than a separate Plan review kind. Next: general agents instead of the roster, then the Pipeline page (model, effort, clean session per task kind).
+- **General agents replace the roster (2026-12-18, part 2):** Agent 1 to N from `orchestrator.max_parallel_agents` (1 to 10), all general; the roster, its Settings table and the two roster todos are gone. A task assigned to an old roster name goes to any agent. Next: part 3, the Pipeline page (model, effort, clean session per task kind), which replaces the Models page.

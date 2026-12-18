@@ -729,15 +729,14 @@ mod tests {
     fn dotted_get_and_set() {
         let (_dir, s) = store();
         assert_eq!(s.get("orchestrator.max_active_rows"), Some(json!(2)));
-        assert_eq!(s.get("agents.roster.1.name"), Some(json!("Developer")));
+        assert_eq!(s.get("agents.chat_model"), Some(json!("opus")));
         assert_eq!(s.get("nope.nothing"), None);
 
-        block_on(s.set("agents.roster.1.model", json!("dynamic"))).unwrap();
+        block_on(s.set("agents.models.develop", json!("sonnet"))).unwrap();
         assert_eq!(
-            s.current().agents.roster[1].model,
-            pabrica_core::ModelPolicy::Dynamic
+            s.current().agents.model_for(pabrica_core::TaskKind::Develop),
+            "sonnet"
         );
-        assert_eq!(s.current().agents.roster.len(), 4);
 
         block_on(s.set("keymap.new_row", json!("ctrl-n"))).unwrap();
         assert_eq!(s.current().keymap["new_row"], "ctrl-n");
