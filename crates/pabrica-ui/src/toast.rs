@@ -262,6 +262,7 @@ fn run(engine: &EngineHandle, command: Command, cx: &mut App) {
 
 pub enum FeedEvent {
     Open(EntityRef),
+    Close,
 }
 
 /// The notification feed: newest first, unread in bold. Enter opens, x dismisses.
@@ -460,11 +461,23 @@ impl Render for Feed {
                         None => "Notifications",
                     }))
                     .child(
-                        Button::new("feed-read-all")
-                            .label("Mark all read")
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(|f, _, _, cx| f.mark_all_read(cx))),
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new("feed-read-all")
+                                    .label("Mark all read")
+                                    .small()
+                                    .ghost()
+                                    .on_click(cx.listener(|f, _, _, cx| f.mark_all_read(cx))),
+                            )
+                            .child(
+                                Button::new("feed-close")
+                                    .icon(gpui_component::IconName::Close)
+                                    .small()
+                                    .ghost()
+                                    .tooltip("Close")
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(FeedEvent::Close))),
+                            ),
                     ),
             )
             .child({

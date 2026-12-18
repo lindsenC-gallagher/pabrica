@@ -128,3 +128,4 @@ pub trait OsNotifier: Send + Sync {
 **Engine side done (S8):** notifications are deduped by key and routed with `route`. OS toasts go through `OsNotifier` (notify-rust). Toasts for one row within 30 s are grouped. Kinds raised: needs-me (human review, merge ready, mention), questions, permissions, agent failed, row closed, integration problems (cleared when healthy), reminders with Open, Done and Snooze 1h. Reminders fire once, even across a restart. A task leaving Blocked resolves its notifications.
 
 **Left (S8):** window focus is assumed off for routing (no focus command in core).
+- **Feed close button (2026-12-18):** the feed panel that a sidebar icon opens (for example Waiting on me) has a close button next to Mark all read. Clicking the same icon again still closes it too.

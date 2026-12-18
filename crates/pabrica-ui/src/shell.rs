@@ -264,7 +264,8 @@ impl Workspace {
                     SidebarEvent::JumpToTask(id) => {
                         this.go(Route::Board, window, cx);
                         let id = id.clone();
-                        this.board.update(cx, |b, cx| b.jump_to_task(id, window, cx));
+                        this.board
+                            .update(cx, |b, cx| b.jump_to_task(id, window, cx));
                     }
                 },
             ),
@@ -288,6 +289,11 @@ impl Workspace {
                 window,
                 |this, _, ev: &FeedEvent, window, cx| match ev {
                     FeedEvent::Open(e) => this.open_preview(e.clone(), window, cx),
+                    FeedEvent::Close => {
+                        this.feed_open = false;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }
                 },
             ),
         ];
@@ -1541,7 +1547,11 @@ mod tests {
         );
         assert_eq!(ctx.focus, Some(EntityRef::Pr(pr)));
         assert_eq!(ctx.selection.len(), 1);
-        assert!(ctx.summary.contains("Looking at Pull request"), "{}", ctx.summary);
+        assert!(
+            ctx.summary.contains("Looking at Pull request"),
+            "{}",
+            ctx.summary
+        );
     }
 
     #[test]
