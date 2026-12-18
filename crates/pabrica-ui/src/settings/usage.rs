@@ -55,6 +55,12 @@ impl SettingsPage {
             col = col.child(self.row_pipeline(kind, cx));
         }
         col = col
+            .child(self.section_title("Tasks from events", cx))
+            .child(div().text_sm().text_color(muted).pb_2().child(
+                "What GitHub, GitLab and Azure DevOps events add to a row. Switch one off to handle that yourself.",
+            ))
+            .child(self.event_switches(cx));
+        col = col
             .child(self.section_title("Each task", cx))
             .child(div().text_sm().text_color(muted).pb_2().child(
                 "Pick the model and effort for each task, whether it starts a clean session or carries on the row's earlier one, and a skill it should run (such as pr-summarise).",
@@ -139,6 +145,31 @@ impl SettingsPage {
             .child(div().w(px(150.0)).child(effort_pick))
             .child(div().w(px(110.0)).child(switch))
             .child(skill)
+    }
+
+    /// A switch per task kind that events make; off stops events making it.
+    fn event_switches(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let off = self.config.orchestrator.event_tasks_off.clone();
+        let mut grid = h_flex().flex_wrap().gap_x_6().gap_y_2();
+        for kind in pabrica_core::EVENT_TASK_KINDS {
+            let off = off.clone();
+            let switch = Switch::new(SharedString::from(format!("event-task-{kind:?}")))
+                .checked(!off.contains(&kind))
+                .label(kind.label())
+                .on_click(cx.listener(move |p, on: &bool, _, cx| {
+                    let next = form::toggle_kind(&off, kind, !*on);
+                    let value = if next.is_empty() {
+                        Value::Null
+                    } else {
+                        json!(next)
+                    };
+                    let path = "orchestrator.event_tasks_off".to_owned();
+                    let patch = form::edit(&p.value, &path, value);
+                    p.apply(path, patch, cx);
+                }));
+            grid = grid.child(div().w(px(220.0)).child(switch));
+        }
+        grid
     }
 
     /// One row kind's tasks as chips you can move or drop, an Add menu, and Reset when changed.

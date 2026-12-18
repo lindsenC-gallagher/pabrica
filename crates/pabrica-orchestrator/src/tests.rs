@@ -1159,6 +1159,38 @@ async fn pr_refresh_feeds_the_polled_events_in() {
 }
 
 #[tokio::test]
+async fn an_event_task_kind_switched_off_is_not_made() {
+    let mut cfg = config();
+    cfg.orchestrator.event_tasks_off.insert(TaskKind::FixCi);
+    let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
+    h.call(Command::OrchestratorPause).await;
+    let row = h.feature("ci off").await;
+    h.call(Command::RowUpdate {
+        id: row,
+        patch: RowPatch {
+            pr: Some(Some(pr_ref())),
+            ..Default::default()
+        },
+    })
+    .await;
+    h.integrate(EventKind::CiFailed {
+        head_sha: "abc".into(),
+        checks: vec!["build".into()],
+    });
+    h.integrate(EventKind::MergeConflict {
+        head_sha: "abc".into(),
+    });
+    h.until(|| async {
+        h.tasks()
+            .await
+            .iter()
+            .any(|t| t.kind == TaskKind::ResolveConflict)
+    })
+    .await;
+    assert!(!h.tasks().await.iter().any(|t| t.kind == TaskKind::FixCi));
+}
+
+#[tokio::test]
 async fn repeat_ci_failures_make_one_task() {
     let h = H::new();
     // Paused, so the repair task stays Waiting and can be superseded.

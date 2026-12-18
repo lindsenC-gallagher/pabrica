@@ -137,6 +137,8 @@ pub struct State {
     pub agent_clones: HashMap<AgentId, std::path::PathBuf>,
     /// `orchestrator.manual_kinds`: no auto pickup for these.
     pub manual_kinds: std::collections::BTreeSet<TaskKind>,
+    /// `orchestrator.event_tasks_off`: events no longer make these.
+    pub event_tasks_off: std::collections::BTreeSet<TaskKind>,
     pub clean_session: std::collections::BTreeMap<TaskKind, bool>,
     /// `agents.skills`: the skill a task kind's prompt tells the agent to run.
     pub task_skills: std::collections::BTreeMap<TaskKind, String>,
@@ -240,6 +242,7 @@ impl State {
             pools: HashMap::new(),
             agent_clones: HashMap::new(),
             manual_kinds: Default::default(),
+            event_tasks_off: Default::default(),
             clean_session: Default::default(),
             task_skills: Default::default(),
             auto_start_pending: HashMap::new(),
@@ -292,6 +295,7 @@ impl State {
             .map(|r| r.id.clone())
             .collect();
         self.manual_kinds = c.orchestrator.manual_kinds.clone();
+        self.event_tasks_off = c.orchestrator.event_tasks_off.clone();
         self.clean_session = c.agents.clean_session.clone();
         self.task_skills = c.agents.skills.clone();
         self.limits = Limits {

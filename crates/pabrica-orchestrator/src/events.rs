@@ -145,7 +145,8 @@ impl State {
             _ => return,
         };
         // Add follow-ups first: closing the merge task may otherwise close the row before cleanup exists.
-        let new = tasks_for_event(&row, &self.tasks, ev, &me);
+        let mut new = tasks_for_event(&row, &self.tasks, ev, &me);
+        new.retain(|t| !self.event_tasks_off.contains(&t.kind));
         let ids = self.add_tasks(new, now);
         let mentions: Vec<TaskId> = ids
             .into_iter()

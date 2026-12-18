@@ -305,6 +305,9 @@ pub struct OrchestratorConfig {
     /// Task kinds agents never pick up by themselves, to save tokens; assign an agent to run one.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub manual_kinds: BTreeSet<pabrica_core::TaskKind>,
+    /// Task kinds that integration events no longer make, e.g. `merge` to merge by hand.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub event_tasks_off: BTreeSet<pabrica_core::TaskKind>,
 }
 
 impl Default for OrchestratorConfig {
@@ -314,6 +317,7 @@ impl Default for OrchestratorConfig {
             max_parallel_agents: 3,
             max_active_rows: 2,
             manual_kinds: BTreeSet::new(),
+            event_tasks_off: BTreeSet::new(),
         }
     }
 }

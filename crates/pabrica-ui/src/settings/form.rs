@@ -383,6 +383,21 @@ pub fn edit_steps(steps: &[PipelineStep], edit: StepEdit) -> Vec<PipelineStep> {
     out
 }
 
+/// `set` with `kind` added (`on`) or taken out.
+pub fn toggle_kind(
+    set: &std::collections::BTreeSet<TaskKind>,
+    kind: TaskKind,
+    on: bool,
+) -> std::collections::BTreeSet<TaskKind> {
+    let mut out = set.clone();
+    if on {
+        out.insert(kind);
+    } else {
+        out.remove(&kind);
+    }
+    out
+}
+
 /// The `pipelines.<kind>` key for a row kind, e.g. `pipelines.pr_review`.
 pub fn pipeline_path(kind: RowKind) -> String {
     let key = serde_json::to_value(kind)
@@ -575,6 +590,7 @@ pub const CONTROLLED: &[&str] = &[
     "agents.clean_session.**",
     "agents.skills.**",
     "pipelines.**",
+    "orchestrator.event_tasks_off",
     "agents.claude_path",
     "agents.chat_effort",
     "ui.pins",
@@ -664,6 +680,14 @@ mod tests {
         assert!(step_kinds().contains(&Merge) && step_kinds().contains(&Research));
         let patch = edit(&json!({}), "pipelines.feature", json!(["develop"])).unwrap();
         assert_eq!(patch, json!({"pipelines": {"feature": ["develop"]}}));
+        let off = toggle_kind(&Default::default(), Merge, true);
+        assert!(off.contains(&Merge));
+        assert!(toggle_kind(&off, Merge, false).is_empty());
+        let patch = edit(&json!({}), "orchestrator.event_tasks_off", json!(off)).unwrap();
+        assert_eq!(
+            patch,
+            json!({"orchestrator": {"event_tasks_off": ["merge"]}})
+        );
     }
 
     #[test]

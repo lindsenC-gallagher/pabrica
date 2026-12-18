@@ -67,6 +67,23 @@ pub fn effective_pipelines(overrides: &PipelineTemplates) -> PipelineTemplates {
     t
 }
 
+/// Task kinds that integration events make on a row (`tasks_for_event`), in Settings order.
+pub const EVENT_TASK_KINDS: [TaskKind; 13] = [
+    TaskKind::AddressComment,
+    TaskKind::TriageComment,
+    TaskKind::FixCi,
+    TaskKind::FixTests,
+    TaskKind::ResolveConflict,
+    TaskKind::UpdateBranch,
+    TaskKind::Merge,
+    TaskKind::CleanupReady,
+    TaskKind::CleanupMerged,
+    TaskKind::Mention,
+    TaskKind::ClaudeMention,
+    TaskKind::ReReview,
+    TaskKind::AwaitAuthor,
+];
+
 /// Tasks a new row starts with, each depending on the one before unless marked parallel.
 /// `templates` overrides the defaults per row kind.
 pub fn pipeline_for(row: &Row, templates: &PipelineTemplates) -> Vec<NewTask> {
