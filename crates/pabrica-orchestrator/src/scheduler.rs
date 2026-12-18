@@ -110,17 +110,6 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
     });
 
     let mut in_flight = in_flight_rows(input.tasks);
-    let mut writing: HashSet<RowId> = input
-        .tasks
-        .iter()
-        // A writer blocked on me keeps its session and its dirty tree.
-        .filter(|t| {
-            writes_worktree(t.kind)
-                && !t.is_assigned_to_me()
-                && matches!(t.status, TaskStatus::InProgress | TaskStatus::Blocked)
-        })
-        .map(|t| t.row_id.clone())
-        .collect();
     let holds_slot = |s: &&Session| {
         is_running(s) || (s.state == SessionState::WaitingHuman && input.live.contains(&s.id))
     };
@@ -166,7 +155,8 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
         {
             continue;
         }
-        if writes_worktree(t.kind) && writing.contains(&t.row_id) {
+        // One agent per row: its branch has one session at a time, so no two agents touch its files.
+        if in_flight.contains(&t.row_id) {
             continue;
         }
         let shared = repo_of(&t.row_id).filter(|id| input.in_place.contains(*id));
@@ -189,9 +179,6 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
         in_flight.insert(t.row_id.clone());
         if let Some(id) = shared {
             in_place_rows.insert(id, t.row_id.clone());
-        }
-        if writes_worktree(t.kind) {
-            writing.insert(t.row_id.clone());
         }
         running += 1;
         out.push(Assignment {
@@ -480,13 +467,10 @@ mod tests {
         w.row("b", 2, &[Review]);
         w.status("a_0", TaskStatus::InProgress);
         w.session("s1", "a_0", "architect", SessionState::Running);
-        // b is a new row and a is in flight, so only a's own work may start.
-        assert_eq!(w.started(), ["a_1"]);
+        // a is in flight and its one agent is busy; b is new and the cap is full.
+        assert!(w.started().is_empty());
         w.limits.max_active_rows = 0;
-        assert_eq!(w.started(), ["a_1"]);
-        w.agents
-            .push(agent("reviewer2", AgentRole::Reviewer, "fable"));
-        assert_eq!(w.started(), ["a_1", "b_0"]);
+        assert_eq!(w.started(), ["b_0"]);
     }
 
     #[test]
@@ -530,7 +514,8 @@ mod tests {
         w.row("d", 4, &[Develop]);
         w.task("a", "a_run", Develop, TaskStatus::InProgress);
         w.session("s1", "a_run", "developer", SessionState::Running);
-        assert_eq!(w.started(), ["a_0"]);
+        // a has its agent already, so the free slot goes to b.
+        assert_eq!(w.started(), ["b_0"]);
         w.limits.max_parallel_agents = 1;
         assert!(w.started().is_empty());
     }
@@ -539,7 +524,8 @@ mod tests {
     fn role_matching_and_dynamic_agents() {
         let mut w = World::new();
         w.limits.max_active_rows = 0;
-        w.row("a", 1, &[Research, Review]);
+        w.row("a", 1, &[Research]);
+        w.row("b", 2, &[Review]);
         let got = w.run();
         assert_eq!(got[0].agent.0, "architect");
         assert_eq!(got[1].agent.0, "reviewer");
@@ -623,13 +609,15 @@ mod tests {
     }
 
     #[test]
-    fn row_write_lock_allows_readers_alongside() {
+    fn one_agent_per_row_at_a_time() {
         let mut w = World::new();
+        w.limits.max_active_rows = 0;
         w.row("a", 1, &[FixCi, ResolveConflict, Review]);
+        w.row("b", 2, &[Review]);
         w.agents
             .push(agent("developer2", AgentRole::Developer, "opus"));
-        // Two writers ready: only one starts; the reviewer runs alongside.
-        assert_eq!(w.started(), ["a_0", "a_2"]);
+        // Three tasks ready in a, readers too: only one starts there. b gets its own agent.
+        assert_eq!(w.started(), ["a_0", "b_0"]);
     }
 
     #[test]
@@ -744,15 +732,15 @@ mod tests {
             r.repo = Some("app".into());
         }
         w.pool_free.insert("app".into(), 1);
-        // One clone: a takes it, and a's own reviewer runs there too; b and c wait.
-        assert_eq!(w.started(), ["a_0", "a_1"]);
+        // One clone: a takes it; b and c wait.
+        assert_eq!(w.started(), ["a_0"]);
         // A row in flight counts even before its clone is recorded.
         w.status("a_0", TaskStatus::InProgress);
-        assert_eq!(w.started(), ["a_1"]);
+        assert!(w.started().is_empty());
         // A row that holds a clone, or runs elsewhere, needs no free one.
         w.pool_free.insert("app".into(), 0);
         w.pool_held.extend(["a".into(), "c".into()]);
-        assert_eq!(w.started(), ["a_1", "c_0"]);
+        assert_eq!(w.started(), ["c_0"]);
         // A freed clone lets the next row start.
         w.pool_held.clear();
         w.status("a_0", TaskStatus::Closed);
@@ -785,10 +773,12 @@ mod tests {
     fn a_live_session_waiting_on_me_holds_its_slot() {
         let mut w = World::new();
         w.limits.max_parallel_agents = 1;
-        w.row("a", 1, &[Research, Review]);
+        w.limits.max_active_rows = 0;
+        w.row("a", 1, &[Research]);
+        w.row("b", 2, &[Review]);
         w.status("a_0", TaskStatus::Blocked);
         w.session("s1", "a_0", "architect", SessionState::WaitingHuman);
-        assert_eq!(w.started(), ["a_1"]);
+        assert_eq!(w.started(), ["b_0"]);
         w.live.insert("s1".into());
         assert!(w.started().is_empty());
     }
