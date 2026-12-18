@@ -14,8 +14,9 @@ use crate::watch::{DirWatcher, write_atomic};
 
 pub const BUILTIN_DARK: &str = "pabrica-dark";
 pub const BUILTIN_LIGHT: &str = "pabrica-light";
+pub const BUILTIN_MOCHA: &str = "pabrica-catppuccin-mocha";
 
-const BUILTINS: [(&str, &str); 2] = [
+const BUILTINS: [(&str, &str); 3] = [
     (
         BUILTIN_DARK,
         include_str!("../assets/themes/pabrica-dark.yaml"),
@@ -23,6 +24,10 @@ const BUILTINS: [(&str, &str); 2] = [
     (
         BUILTIN_LIGHT,
         include_str!("../assets/themes/pabrica-light.yaml"),
+    ),
+    (
+        BUILTIN_MOCHA,
+        include_str!("../assets/themes/pabrica-catppuccin-mocha.yaml"),
     ),
 ];
 
@@ -470,7 +475,7 @@ mod tests {
     #[test]
     fn builtins_load_with_no_files_and_meet_contrast() {
         let (_dir, s) = empty_store();
-        for name in [BUILTIN_DARK, BUILTIN_LIGHT] {
+        for name in [BUILTIN_DARK, BUILTIN_LIGHT, BUILTIN_MOCHA] {
             let t = s.load(name).unwrap();
             assert_eq!(t.name, name);
             assert!(
@@ -483,7 +488,7 @@ mod tests {
             );
         }
         let names: Vec<_> = s.list().into_iter().map(|i| i.name).collect();
-        assert_eq!(names, [BUILTIN_DARK, BUILTIN_LIGHT]);
+        assert_eq!(names, [BUILTIN_DARK, BUILTIN_LIGHT, BUILTIN_MOCHA]);
     }
 
     #[test]
@@ -491,7 +496,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = ThemeStore::open(dir.path().join("themes")).unwrap();
         let list = s.list();
-        assert_eq!(list.len(), 2);
+        assert_eq!(list.len(), 3);
         assert!(
             list.iter()
                 .all(|i| matches!(i.source, ThemeSource::File(_)) && i.error.is_none())

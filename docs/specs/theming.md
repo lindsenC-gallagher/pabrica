@@ -120,3 +120,4 @@ Protocol commands: `ThemeList`, `ThemeGet { name }`, `ThemeSet { name }`, `Theme
 **Left:** `theme.set` wiring (S8), criteria 3, 6 and 8.
 
 **Done (U7, 2026-12-17):** `zoom::apply` runs after every `apply_theme`, so `appearance.font_size` wins over a theme's `font.size`. The kit's rem is that size, so every rem-based size scales.
+- **Catppuccin Mocha (2026-12-18):** a third built-in, `pabrica-catppuccin-mocha` (`BUILTIN_MOCHA`), on the Catppuccin Mocha palette (MIT): base background, surface0 cards, mauve accent. It passes the contrast test. A themes folder made before it existed lists it from the embedded copy.
