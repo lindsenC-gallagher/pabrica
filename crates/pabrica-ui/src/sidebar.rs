@@ -10,7 +10,6 @@ use gpui::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
     ActiveTheme, Icon, IconName, Sizable,
     button::{Button, ButtonVariants},
@@ -111,6 +110,8 @@ pub struct Sidebar {
     /// Each integration's health, for the status bar lights.
     health: Vec<pabrica_core::IntegrationHealth>,
     active: Vec<ActiveAgent>,
+    recent_scroll: gpui::ScrollHandle,
+    agents_scroll: gpui::ScrollHandle,
     _watch: Task<()>,
 }
 
@@ -160,6 +161,8 @@ impl Sidebar {
             manual_kinds: BTreeSet::new(),
             queue: None,
             active: Vec::new(),
+            recent_scroll: gpui::ScrollHandle::new(),
+            agents_scroll: gpui::ScrollHandle::new(),
             roster: Vec::new(),
             container_agents: Default::default(),
             containers_up: Default::default(),
@@ -891,15 +894,14 @@ impl Render for Sidebar {
             .border_color(theme.sidebar_border)
             .child(title)
             .child(nav)
-            .child(
-                div()
-                    .id("sidebar-recent")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_y_scrollbar()
-                    .child(recent),
-            )
+            .child(crate::hover_scroll::hover_scroll(
+                "sidebar-recent",
+                &self.recent_scroll,
+                recent,
+            ))
             .child(self.footer(cx));
+        // p_2 below the footer.
+        let root = panel::on_resize_agents(root, 8.0);
         if collapsed {
             return root;
         }
@@ -1090,8 +1092,20 @@ impl Sidebar {
             );
         }
 
+        let height = panel::panels(cx).agents_height;
+        let agents = match height {
+            Some(_) => {
+                crate::hover_scroll::hover_scroll("sidebar-agents", &self.agents_scroll, agents)
+                    .into_any_element()
+            }
+            None => agents.into_any_element(),
+        };
         let theme = cx.theme();
         v_flex()
+            .relative()
+            .flex_none()
+            .when_some(height, |d, h| d.h(px(h)))
+            .child(panel::agents_divider(cx))
             .gap_2()
             .pt_2()
             .border_t_1()

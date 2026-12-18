@@ -973,6 +973,11 @@ impl Workspace {
                         window.refresh();
                     }
                     Some(("web", url)) => crate::webview::open_here(url, cx),
+                    // `agents:240` sets the sidebar's Agents height as its divider drag would.
+                    Some(("agents", h)) => {
+                        panel::update(cx, |p| p.agents_height = h.parse().ok());
+                        window.refresh();
+                    }
                     Some(("preview", id)) => {
                         let wi = pabrica_core::fixtures::sample::work_item(id.parse().unwrap_or(0));
                         ws.open_preview(EntityRef::WorkItem(wi), window, cx)

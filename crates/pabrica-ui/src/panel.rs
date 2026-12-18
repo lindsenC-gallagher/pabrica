@@ -66,6 +66,8 @@ pub struct Panel {
 pub struct Panels {
     pub sidebar: Panel,
     pub detail: Panel,
+    /// The sidebar's Agents section height; `None` fits its content.
+    pub agents_height: Option<f32>,
 }
 
 impl Default for Panels {
@@ -78,6 +80,7 @@ impl Default for Panels {
         Self {
             sidebar: p(Side::Sidebar),
             detail: p(Side::Detail),
+            agents_height: None,
         }
     }
 }
@@ -134,6 +137,10 @@ impl Panels {
                 p.width = (w as f32).max(min);
             }
         }
+        out.agents_height = config
+            .pointer("/ui/sidebar/agents_height")
+            .and_then(Value::as_f64)
+            .map(|h| (h as f32).max(AGENTS_MIN));
         out
     }
 
@@ -141,7 +148,7 @@ impl Panels {
     pub fn patch(&self) -> Value {
         let (s, d) = (self.sidebar, self.detail);
         json!({ "ui": {
-            "sidebar": { "collapsed": s.collapsed, "width": s.width.round() },
+            "sidebar": { "collapsed": s.collapsed, "width": s.width.round(), "agents_height": self.agents_height.map(f32::round) },
             "detail": { "pinned": d.pinned, "width": d.width.round() },
         } })
     }
@@ -312,9 +319,77 @@ pub fn on_resize<E: InteractiveElement>(el: E, side: Side) -> E {
     })
 }
 
+/// The Agents section never gets shorter than this, nor leaves Recent less than [`RECENT_MIN`].
+pub const AGENTS_MIN: f32 = 150.0;
+pub const RECENT_MIN: f32 = 160.0;
+
+/// The Agents height for a divider dragged `from_bottom` px above a sidebar `sidebar_h` tall.
+pub fn agents_height(from_bottom: f32, sidebar_h: f32) -> f32 {
+    from_bottom.clamp(AGENTS_MIN, (sidebar_h - RECENT_MIN).max(AGENTS_MIN))
+}
+
+/// What dragging the divider above Agents carries; draws nothing.
+#[derive(Clone)]
+struct ResizeAgents;
+
+impl Render for ResizeAgents {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+/// The divider above the sidebar's Agents: drag to resize, double-click to fit its content.
+pub fn agents_divider(cx: &App) -> Stateful<gpui::Div> {
+    let hover = cx.theme().primary.opacity(0.5);
+    div()
+        .id("sidebar-agents-resize")
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(-EDGE_W / 2.0))
+        .h(px(EDGE_W))
+        .cursor_row_resize()
+        .hover(move |s| s.bg(hover))
+        .on_drag(ResizeAgents, |d, _, _, cx| {
+            cx.stop_propagation();
+            cx.new(|_| d.clone())
+        })
+        .on_click(|e, window, cx| {
+            if e.click_count() == 2 {
+                update(cx, |p| p.agents_height = None);
+                window.refresh();
+            }
+        })
+}
+
+/// Resizes the Agents section while its divider is dragged; put it on the sidebar.
+pub fn on_resize_agents<E: InteractiveElement>(el: E, bottom_pad: f32) -> E {
+    el.on_drag_move(move |e: &DragMoveEvent<ResizeAgents>, window, cx| {
+        if e.dragged_item().downcast_ref::<ResizeAgents>().is_none() {
+            return;
+        }
+        let from_bottom = f32::from(e.bounds.bottom() - e.event.position.y) - bottom_pad;
+        let h = agents_height(from_bottom, f32::from(e.bounds.size.height));
+        update(cx, |p| p.agents_height = Some(h));
+        window.refresh();
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agents_divider_keeps_both_sections_usable() {
+        assert_eq!(agents_height(300.0, 900.0), 300.0);
+        assert_eq!(agents_height(10.0, 900.0), AGENTS_MIN);
+        assert_eq!(agents_height(850.0, 900.0), 900.0 - RECENT_MIN);
+        let cfg = serde_json::json!({ "ui": { "sidebar": { "agents_height": 240.0 } } });
+        let p = Panels::from_config(&cfg);
+        assert_eq!(p.agents_height, Some(240.0));
+        assert_eq!(p.patch()["ui"]["sidebar"]["agents_height"], 240.0);
+        assert!(Panels::default().patch()["ui"]["sidebar"]["agents_height"].is_null());
+    }
 
     #[test]
     fn widths_clamp_to_each_panels_range() {
@@ -371,7 +446,7 @@ mod tests {
         let config = p.patch();
         assert_eq!(
             config["ui"]["sidebar"],
-            json!({ "collapsed": true, "width": 300.0 })
+            json!({ "collapsed": true, "width": 300.0, "agents_height": null })
         );
         let back = Panels::from_config(&config);
         assert!(back.sidebar.collapsed);

@@ -947,6 +947,9 @@ pub struct PanelUiConfig {
     pub collapsed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<f32>,
+    /// The sidebar only: the Agents section's height, set by dragging the divider above it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents_height: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

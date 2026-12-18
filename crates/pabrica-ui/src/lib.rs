@@ -9,6 +9,7 @@ mod board;
 mod chat;
 mod detail;
 mod history;
+mod hover_scroll;
 mod keymap;
 mod leader;
 mod lightbox;
