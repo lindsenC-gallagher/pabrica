@@ -116,6 +116,12 @@ impl NewRowForm {
         }
     }
 
+    /// Fills the Link box, as when a link pasted in search starts the row.
+    pub fn set_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let url = url.to_owned();
+        self.link.update(cx, |s, cx| s.set_value(url, window, cx));
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         let built = build_row(
             self.kind,

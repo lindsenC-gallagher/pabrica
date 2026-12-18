@@ -623,9 +623,36 @@ impl BoardView {
 
     /// The new-row dialog, starting on the last kind and the default repo.
     fn open_new_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_new_row_with(self.new_row_kind, None, window, cx);
+    }
+
+    /// The new-row dialog on `kind`, with `link` in its Link box (a link pasted in search).
+    pub fn new_row_from_link(
+        &mut self,
+        kind: RowKind,
+        link: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_new_row_with(kind, Some(link), window, cx);
+    }
+
+    fn open_new_row_with(
+        &mut self,
+        kind: RowKind,
+        link: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let repos = nav::rank_repos(&self.repos, &self.repo_ranking);
-        let (kind, repo) = (self.new_row_kind, self.new_row_repo.clone());
-        let form = cx.new(|cx| new_row::NewRowForm::new(kind, repos, repo, window, cx));
+        let repo = self.new_row_repo.clone();
+        let form = cx.new(|cx| {
+            let mut f = new_row::NewRowForm::new(kind, repos, repo, window, cx);
+            if let Some(l) = link {
+                f.set_link(l, window, cx);
+            }
+            f
+        });
         let sub = cx.subscribe_in(
             &form,
             window,

@@ -4509,6 +4509,35 @@ async fn a_row_made_from_a_pr_link_takes_the_pr_title() {
     }
 }
 
+#[tokio::test]
+async fn searching_a_pasted_link_finds_the_pr_then_its_rows() {
+    let h = H::new();
+    let url = "https://github.com/o/app/pull/7/files";
+    let search = || async {
+        let q = SearchQuery {
+            text: url.into(),
+            kinds: vec![],
+            limit: 50,
+        };
+        match h.call(Command::Search(q)).await {
+            Reply::SearchHits(hits) => hits,
+            r => panic!("{r:?}"),
+        }
+    };
+    let hits = search().await;
+    assert_eq!(hits[0].target, EntityRef::Pr(pr_ref()));
+    assert_eq!(hits[0].title, "o/app#7");
+
+    let mut n = NewRow::new(RowKind::PrReview, "Review it");
+    n.url = Some(url.into());
+    let Reply::Created { id } = h.call(Command::RowCreate(n)).await else {
+        panic!()
+    };
+    let hits = search().await;
+    assert_eq!(hits[1].target, EntityRef::Row(RowId(id)));
+    assert_eq!(hits[1].kind, SearchKind::Row);
+}
+
 #[test]
 fn each_pool_clone_gets_an_agent_named_after_its_repo_and_folder() {
     use crate::state::clone_agent_name;

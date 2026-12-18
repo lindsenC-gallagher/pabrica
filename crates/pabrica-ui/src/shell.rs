@@ -300,6 +300,15 @@ impl Workspace {
                             this.run_page_action(name, window, cx)
                         }
                         PaletteEvent::Run(Run::Theme(name)) => this.set_theme(name.clone(), cx),
+                        PaletteEvent::NewRow(kind, url) => {
+                            this.go(Route::Board, window, cx);
+                            let (kind, url) = (*kind, url.clone());
+                            this.board
+                                .update(cx, |b, cx| b.new_row_from_link(kind, &url, window, cx));
+                        }
+                        // Any link opens in a tab on request, whatever `ui.webview` says.
+                        PaletteEvent::Web(url) => this.open_web(url.clone(), window, cx),
+                        PaletteEvent::Browser(url) => cx.open_url(url),
                         PaletteEvent::Dismissed => {}
                     }
                 },

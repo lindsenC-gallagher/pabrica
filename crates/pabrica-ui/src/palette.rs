@@ -15,8 +15,8 @@ use gpui_component::{
     v_flex,
 };
 use pabrica_core::{
-    Agent, Command, EngineHandle, EntityRef, RecentItem, Reply, Route, SearchHit, SearchKind,
-    SearchQuery, Skill,
+    Agent, Command, EngineHandle, EntityRef, RecentItem, Reply, Route, RowKind, SearchHit,
+    SearchKind, SearchQuery, Skill,
 };
 
 use crate::keymap::{ActiveKeys, SHORTCUTS, display_keys};
@@ -74,6 +74,8 @@ pub fn step_path(entries: &[Entry], current: Option<IndexPath>, delta: isize) ->
 /// Result groups, in display order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
+    /// Actions on a pasted link.
+    Link,
     Recent,
     Board,
     Todos,
@@ -87,6 +89,7 @@ pub enum Group {
 impl Group {
     pub fn label(self) -> &'static str {
         match self {
+            Group::Link => "Link",
             Group::Recent => "Recent",
             Group::Board => "Board",
             Group::Todos => "Todos",
@@ -231,6 +234,76 @@ pub enum Target {
     Go(Route),
     /// Index into the command list.
     Command(usize),
+    /// The new-row dialog with this kind and the link filled in.
+    NewRow(RowKind, String),
+    /// The link in a web view tab.
+    Web(String),
+    /// The link in the system browser.
+    Browser(String),
+}
+
+/// What a pasted link points at, judged from its path alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkKind {
+    Pr,
+    WorkItem,
+    Other,
+}
+
+/// The link in `text`, if the query is one, and what it points at.
+pub fn link_of(text: &str) -> Option<(&str, LinkKind)> {
+    let url = text.trim();
+    let is_url = url.starts_with("https://") || url.starts_with("http://");
+    if !is_url || url.contains(char::is_whitespace) {
+        return None;
+    }
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let kind = if path.contains("/_workitems/") {
+        LinkKind::WorkItem
+    } else if path.contains("/pull/") || path.contains("/merge_requests/") {
+        LinkKind::Pr
+    } else {
+        LinkKind::Other
+    };
+    Some((url, kind))
+}
+
+/// The Link group's actions: new rows from the link, then open it in a tab or the browser.
+fn link_entries(url: &str, kind: LinkKind) -> Vec<Entry> {
+    let rows: &[(&str, RowKind)] = match kind {
+        LinkKind::Pr => &[
+            ("Review this PR", RowKind::PrReview),
+            ("New feature from this PR", RowKind::Feature),
+        ],
+        LinkKind::WorkItem => &[
+            ("New feature from this work item", RowKind::Feature),
+            ("New bug from this work item", RowKind::Bug),
+            ("Track this work item", RowKind::WorkItem),
+        ],
+        LinkKind::Other => &[],
+    };
+    let entry = |title: &str, subtitle: &str, target| Entry {
+        group: Group::Link,
+        title: title.into(),
+        subtitle: subtitle.into(),
+        target,
+        score: 0.0,
+    };
+    rows.iter()
+        .map(|(t, k)| entry(t, "New row", Target::NewRow(*k, url.to_owned())))
+        .chain([
+            entry(
+                "Open in a pabrica tab",
+                "Web view",
+                Target::Web(url.to_owned()),
+            ),
+            entry(
+                "Open in the browser",
+                "System browser",
+                Target::Browser(url.to_owned()),
+            ),
+        ])
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -297,6 +370,23 @@ pub fn rank(
             .map_or(0.0, |i| 1.0 - i as f32 / (recent.len() as f32 + 1.0))
     };
     let mut out: Vec<Entry> = Vec::new();
+    let link = if q.scope == Scope::All {
+        link_of(&q.text)
+    } else {
+        None
+    };
+    let is_item = |h: &&SearchHit| matches!(h.target, EntityRef::Pr(_) | EntityRef::WorkItem(_));
+    if let Some((url, kind)) = link {
+        // The item itself, opened inside pabrica, heads the group.
+        out.extend(hits.iter().filter(is_item).take(1).map(|h| Entry {
+            group: Group::Link,
+            title: format!("Open {} in pabrica", h.title),
+            subtitle: kind_label(&h.target).into(),
+            target: Target::Go(Route::Entity(h.target.clone())),
+            score: 1.0,
+        }));
+        out.extend(link_entries(url, kind));
+    }
     if q.scope == Scope::All && q.text.is_empty() {
         out.extend(recent.iter().map(|r| Entry {
             group: Group::Recent,
@@ -309,6 +399,7 @@ pub fn rank(
     out.extend(
         hits.iter()
             .filter(|h| q.wants(Group::of(h.kind)))
+            .filter(|h| link.is_none() || !is_item(h))
             .map(|h| Entry {
                 group: Group::of(h.kind),
                 title: h.title.clone(),
@@ -348,7 +439,9 @@ pub fn rank(
     let mut kept: Vec<Entry> = Vec::with_capacity(out.len());
     for e in out {
         let in_group = kept.iter().filter(|k| k.group == e.group).count();
-        let limit = if e.group == Group::Commands && q.scope == Scope::Commands {
+        let limit = if e.group == Group::Link
+            || (e.group == Group::Commands && q.scope == Scope::Commands)
+        {
             usize::MAX
         } else {
             PER_GROUP
@@ -381,6 +474,9 @@ pub fn kind_label(target: &EntityRef) -> &'static str {
 
 pub enum PaletteEvent {
     Go(Route),
+    NewRow(RowKind, String),
+    Web(String),
+    Browser(String),
     Run(Run),
     Dismissed,
 }
@@ -513,6 +609,9 @@ impl Palette {
                 Some(c) => PaletteEvent::Run(c.run.clone()),
                 None => return,
             },
+            Target::NewRow(kind, url) => PaletteEvent::NewRow(*kind, url.clone()),
+            Target::Web(url) => PaletteEvent::Web(url.clone()),
+            Target::Browser(url) => PaletteEvent::Browser(url.clone()),
         };
         cx.emit(event);
     }
@@ -526,7 +625,7 @@ impl Render for Palette {
             .bordered(false)
             .large()
             .max_h(gpui::px(420.0))
-            .placeholder("Search rows, tasks, todos, PRs, work items, agents.  > commands  # numbers  @ agents  t: todos");
+            .placeholder("Search rows, tasks, todos, PRs, work items, agents, or paste a link.  > commands  # numbers  @ agents  t: todos");
         let mut i = 0;
         while i < self.entries.len() {
             let group = self.entries[i].group;
@@ -780,6 +879,68 @@ mod tests {
         );
         assert!(entry_at(&out, at(0, 1)).is_none());
         assert!(entry_at(&out, at(9, 0)).is_none());
+    }
+
+    #[test]
+    fn a_pasted_link_offers_new_rows_and_open_choices_first() {
+        use pabrica_core::PrRef;
+        let pr_url = "https://github.com/o/app/pull/7/files";
+        let pr = EntityRef::Pr(PrRef {
+            provider: "github:github.com".into(),
+            repo: "o/app".into(),
+            number: 7,
+        });
+        let hits = vec![
+            hit(SearchKind::Pr, pr.clone(), "Login fix", 1000.0),
+            hit(SearchKind::Row, row("r1"), "Review: Login fix", 999.0),
+        ];
+        let out = rank(
+            &parse_query(pr_url),
+            &hits,
+            &[],
+            &commands(&[], &ActiveKeys::default()),
+            &[],
+        );
+        let link: Vec<&str> = out
+            .iter()
+            .filter(|e| e.group == Group::Link)
+            .map(|e| e.title.as_str())
+            .collect();
+        assert_eq!(
+            link,
+            [
+                "Open Login fix in pabrica",
+                "Review this PR",
+                "New feature from this PR",
+                "Open in a pabrica tab",
+                "Open in the browser"
+            ]
+        );
+        assert_eq!(out[0].target, Target::Go(Route::Entity(pr)));
+        assert_eq!(
+            out[1].target,
+            Target::NewRow(RowKind::PrReview, pr_url.into())
+        );
+        // The row made from it still shows, under Board; the PR is not listed twice.
+        assert!(
+            out.iter()
+                .any(|e| e.group == Group::Board && e.title == "Review: Login fix")
+        );
+        assert!(!out.iter().any(|e| e.group == Group::PullRequests));
+
+        let wi = "https://dev.azure.com/acme/Proj/_workitems/edit/1234";
+        assert_eq!(link_of(wi), Some((wi, LinkKind::WorkItem)));
+        let out = rank(&parse_query(wi), &[], &[], &[], &[]);
+        assert_eq!(out[0].target, Target::NewRow(RowKind::Feature, wi.into()));
+        assert_eq!(out.len(), 5);
+
+        let any = "https://example.com/docs?a=b";
+        let out = rank(&parse_query(any), &[], &[], &[], &[]);
+        assert_eq!(
+            out.iter().map(|e| &e.target).collect::<Vec<_>>(),
+            [&Target::Web(any.into()), &Target::Browser(any.into())]
+        );
+        assert_eq!(link_of("see https://x.com"), None);
     }
 
     #[test]

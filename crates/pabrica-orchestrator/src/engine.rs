@@ -1884,6 +1884,7 @@ impl Core {
                     short_ref_hit(&q, &self.state.rows, &self.state.tasks)
                         .into_iter()
                         .collect();
+                hits.extend(self.state.link_hits(&q));
                 hits.extend(match self.deps.store.search(&q).await {
                     Ok(Some(found)) => found,
                     _ => self.state.search_local(&q),

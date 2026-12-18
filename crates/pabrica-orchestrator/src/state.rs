@@ -2387,6 +2387,52 @@ impl State {
         out
     }
 
+    /// For a pasted PR or work item link: the item itself, then any row made from it.
+    pub fn link_hits(&self, q: &SearchQuery) -> Vec<SearchHit> {
+        let Some(target) = crate::events::parse_url(&q.text, &self.integrations) else {
+            return Vec::new();
+        };
+        let (kind, title) = match &target {
+            EntityRef::Pr(p) => (
+                SearchKind::Pr,
+                self.pr_snapshot(p)
+                    .map_or_else(|| format!("{}#{}", p.repo, p.number), |s| s.title.clone()),
+            ),
+            EntityRef::WorkItem(w) => (
+                SearchKind::WorkItem,
+                self.work_items
+                    .iter()
+                    .find(|s| &s.wi == w)
+                    .map_or_else(|| format!("Work item {}", w.id), |s| s.title.clone()),
+            ),
+            _ => return Vec::new(),
+        };
+        let rows = self.rows.iter().filter(|r| match &target {
+            EntityRef::Pr(p) => r.pr.as_ref() == Some(p),
+            EntityRef::WorkItem(w) => r.work_item.as_ref() == Some(w),
+            _ => false,
+        });
+        let mut out = vec![SearchHit {
+            target: target.clone(),
+            kind,
+            title,
+            snippet: String::new(),
+            score: 1000.0,
+        }];
+        out.extend(rows.map(|r| SearchHit {
+            target: EntityRef::Row(r.id.clone()),
+            kind: SearchKind::Row,
+            title: r.title.clone(),
+            snippet: if r.is_open() {
+                "Row".into()
+            } else {
+                "Closed row".into()
+            },
+            score: 999.0,
+        }));
+        out
+    }
+
     /// Substring search over the board and todos, for stores without an index.
     pub fn search_local(&self, q: &SearchQuery) -> Vec<SearchHit> {
         let text = q.text.to_lowercase();
