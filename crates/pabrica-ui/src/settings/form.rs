@@ -14,7 +14,6 @@ pub enum Section {
     Models,
     Usage,
     Repositories,
-    Pipelines,
     Notifications,
     Github,
     Ado,
@@ -26,13 +25,12 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 14] = [
+    pub const ALL: [Section; 13] = [
         Section::General,
         Section::Agents,
         Section::Models,
         Section::Usage,
         Section::Repositories,
-        Section::Pipelines,
         Section::Notifications,
         Section::Github,
         Section::Ado,
@@ -50,7 +48,6 @@ impl Section {
             Section::Models => "Models",
             Section::Usage => "Usage",
             Section::Repositories => "Repositories",
-            Section::Pipelines => "Pipelines",
             Section::Notifications => "Notifications",
             Section::Github => "GitHub",
             Section::Ado => "Azure DevOps",
@@ -70,7 +67,6 @@ impl Section {
             Section::Models => "models",
             Section::Usage => "usage",
             Section::Repositories => "repositories",
-            Section::Pipelines => "pipelines",
             Section::Notifications => "notifications",
             Section::Github => "github",
             Section::Ado => "ado",
@@ -98,7 +94,6 @@ impl Section {
             }
             Section::Usage => "usage cost tokens spend claude money cache",
             Section::Repositories => "repo path branch isolation worktree clone",
-            Section::Pipelines => "pipeline tasks steps row kind feature bug template",
             Section::Notifications => "notification toast alert quiet hours sound channel",
             Section::Github => "github token host user review bot check integration account",
             Section::Ado => "azure devops ado tfs token url project api ca integration account",
@@ -143,8 +138,6 @@ pub enum FieldKind {
     Model,
     /// A GPUI keystroke such as `ctrl-shift-k`; blank resets to the default.
     Keystroke,
-    /// A pipeline as `research, plan, +review` (`+` runs alongside the step before); blank resets.
-    Pipeline,
     /// Quiet hours as `22:00-07:00`; blank turns them off.
     QuietHours,
     /// A comma-separated list of strings; blank is an empty list.
@@ -168,13 +161,11 @@ pub fn parse_field(kind: FieldKind, raw: &str) -> Result<Value, String> {
         FieldKind::Model => non_blank(s).map_err(|_| "Enter a model, or `dynamic`.".into()),
         FieldKind::Optional
         | FieldKind::Keystroke
-        | FieldKind::Pipeline
         | FieldKind::QuietHours
             if s.is_empty() =>
         {
             Ok(Value::Null)
         }
-        FieldKind::Pipeline => parse_pipeline(s),
         FieldKind::List => Ok(json!(
             s.split(',')
                 .map(str::trim)
@@ -212,26 +203,6 @@ pub fn parse_field(kind: FieldKind, raw: &str) -> Result<Value, String> {
     }
 }
 
-fn parse_pipeline(s: &str) -> Result<Value, String> {
-    let mut steps = Vec::new();
-    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-        let (parallel, name) = match part.strip_prefix('+') {
-            Some(rest) => (true, rest.trim()),
-            None => (false, part),
-        };
-        let slug = name.to_lowercase().replace([' ', '-'], "_");
-        if serde_json::from_value::<TaskKind>(json!(slug)).is_err() {
-            return Err(format!("`{name}` is not a task kind."));
-        }
-        steps.push(if parallel {
-            json!({ "kind": slug, "parallel": true })
-        } else {
-            json!(slug)
-        });
-    }
-    Ok(Value::Array(steps))
-}
-
 fn parse_quiet_hours(s: &str) -> Result<Value, String> {
     let bad = || "Write quiet hours like 22:00-07:00.".to_string();
     let (a, b) = s.split_once('-').ok_or_else(bad)?;
@@ -243,7 +214,7 @@ fn parse_quiet_hours(s: &str) -> Result<Value, String> {
     Ok(json!({ "start": time(a)?, "end": time(b)? }))
 }
 
-/// How a pipeline or quiet-hours value reads in its text field; `None` for other values.
+/// How a list or quiet-hours value reads in its text field; `None` for other values.
 pub fn list_text(value: &Value) -> Option<String> {
     match value {
         Value::Array(steps) => Some(
@@ -270,15 +241,6 @@ pub fn list_text(value: &Value) -> Option<String> {
         }
         _ => None,
     }
-}
-
-/// The built-in steps for a row kind, as the pipeline field writes them.
-pub fn default_pipeline_text(kind: pabrica_core::RowKind) -> String {
-    let steps = pabrica_core::default_pipelines()
-        .0
-        .remove(&kind)
-        .unwrap_or_default();
-    list_text(&serde_json::to_value(steps).unwrap_or_default()).unwrap_or_default()
 }
 
 /// `notifications.per_kind.<kind>`, e.g. `notifications.per_kind.merge_ready`.
@@ -575,7 +537,6 @@ pub const CONTROLLED: &[&str] = &[
     "agents.models.**",
     "agents.claude_path",
     "agents.allowed_tools",
-    "pipelines.**",
     "notifications.**",
     "repos.*.id",
     "repos.*.path",
@@ -903,31 +864,6 @@ mod tests {
             assert!(err.contains("http:// or https://"), "{bad}: {err}");
         }
         assert_eq!(set(""), Ok(json!({ "network": { "proxy": null } })));
-    }
-
-    #[test]
-    fn pipelines_parse_and_read_back() {
-        let v = parse_field(
-            FieldKind::Pipeline,
-            "research, Plan, develop, +review, human review",
-        )
-        .unwrap();
-        assert_eq!(
-            v,
-            json!(["research", "plan", "develop", { "kind": "review", "parallel": true }, "human_review"])
-        );
-        assert_eq!(
-            list_text(&v).unwrap(),
-            "research, plan, develop, +review, human_review"
-        );
-        assert_eq!(parse_field(FieldKind::Pipeline, " "), Ok(Value::Null));
-        assert!(parse_field(FieldKind::Pipeline, "research, dance").is_err());
-        let edited = edit(&current(), "pipelines.bug", v).unwrap();
-        assert!(edited.pointer("/pipelines/bug").is_some());
-        assert_eq!(
-            default_pipeline_text(pabrica_core::RowKind::Bug),
-            "investigate, fix, review, test, human_review"
-        );
     }
 
     #[test]

@@ -761,7 +761,6 @@ fn screen_context(section: Section, value: &Value) -> ScreenContext {
         Section::Models => &["agents.models", "agents.chat_model"],
         Section::Usage => &[],
         Section::Repositories => &["repos"],
-        Section::Pipelines => &["pipelines"],
         Section::Notifications => &["notifications"],
         Section::Github => &["integrations.github"],
         Section::Ado => &["integrations.ado"],

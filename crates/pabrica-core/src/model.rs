@@ -1037,7 +1037,7 @@ pub struct NewDecision {
     pub yolo: OnBehalf,
 }
 
-/// Default task lists per row kind, overridable from `config.yaml` (`pipelines`).
+/// Task lists per row kind. The app sets them; they are not configurable.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PipelineTemplates(pub BTreeMap<RowKind, Vec<PipelineStep>>);

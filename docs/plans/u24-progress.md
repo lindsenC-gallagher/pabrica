@@ -56,7 +56,7 @@ New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
   - **Send back with note:** reopens Plan with the note. Plan resumes its own session (`scheduler.rs` `session_plan` already does this) and completes again, and Plan review turns red again.
   - **Approve plan:** closes Plan review, and Develop starts.
   - **Reopening Plan resets what follows:** add `TaskKind::Plan` to the `requeue_after` kinds in `state.rs` `TaskReopen`.
-  - **Skipped on YOLO and Prompt rows.** It can be removed in Settings → Pipelines.
+  - **Skipped on YOLO and Prompt rows.**
   - **Check first:** the Bug pipeline's Plan already "blocks for my review" (partly-done table above). Fold that into this.
 - **Agents menu stays open while ticking:** the sliders menu on the sidebar's Agents header (`sidebar.rs` `token_menu`) closes on every click. It should stay open so I can tick and untick several kinds in one go.
   - **Ticks must update live:** the menu builds each item's tick from `manual` and `paused` when it opens, so an open menu would show stale ticks.
@@ -71,17 +71,19 @@ New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
   - **The only ticked skill looks broken:** it is disabled so the last one can't be unticked, which greys it out. Keep it looking ticked, and say why on hover.
   - **Me row overflows:** the "Human. You are always present…" text runs under the On column. Wrap it inside the Model column.
   - **Delete icon floats:** the delete button sits away from its row. Line it up with the On toggle.
+- **Roster: effort, sonnet and haiku per agent:** in Settings → Agents, each roster entry's model dropdown (`settings/sections.rs` roster) also offers `sonnet` and `haiku`, and gets an effort picker next to it. Effort reaches the session through `SessionSpec` in `pabrica-agents`. Check the installed `claude --help` for the effort flag first.
+  - **Check first:** chat refuses sonnet and haiku on purpose (`chat.md`: falls back to opus). Decide whether agents should allow them.
+  - **Goes with:** the Models page effort column (being built now).
 - **Font is a list picker:** Settings → Appearance font fields become a dropdown of installed fonts (`cx.text_system().all_font_names()`, which `theme.rs` `apply_theme` already reads), not free text.
 - **Open code links in pabrica, per provider:** the one "Open code links in pabrica" switch becomes three: GitHub, Azure DevOps and GitLab, each on its own. Right-click still opens the browser.
 
-## Tests: 28 fail (mid-work, expected)
+## Tests: 26 fail (mid-work, expected)
 
 Run `cargo test --workspace --all-features --no-fail-fast`. Most failures come from the half-finished pipeline rework (bug pipeline, tasks created up front, Raise draft PR, Mark ready):
 
 - **pabrica-core:** 7 in rules (pipeline, phase, event tasks, merge/mention), 2 in fixtures.
 - **pabrica-orchestrator:** 6 (push after develop, refused complete, snoozed merge, merge head, review/test push, YOLO demo).
-- **pabrica-ui:** 5 (board nav hjkl, blocked order, graveyard, pipelines form, models section).
-- **pabrica-config:** 1 (pipeline overrides).
+- **pabrica-ui:** 4 (board nav hjkl, blocked order, graveyard, models section).
 - **pabrica-agents:** 1 (resolving_names_the_agent_and_its_model, from the skills change).
 - **pabrica-api:** 3 (every method documented or has help: a new method, probably `ref.resolve`, missing from api.md).
 

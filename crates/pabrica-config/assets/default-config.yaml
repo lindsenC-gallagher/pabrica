@@ -85,10 +85,6 @@ integrations:
   ado: []
   gitlab: []
 
-# Override the task list per row kind (feature, bug, pr_review, work_item, personal),
-# e.g. `bug: [investigate, fix, review]`. Kinds not listed use the built-in pipeline.
-pipelines: {}
-
 # Override shortcuts: action -> keystroke.
 keymap: {}
 

@@ -54,7 +54,6 @@ impl SettingsPage {
             Section::Models => self.models(window, cx).into_any_element(),
             Section::Usage => self.usage_section(cx).into_any_element(),
             Section::Repositories => self.repos(window, cx).into_any_element(),
-            Section::Pipelines => self.pipelines(window, cx).into_any_element(),
             Section::Notifications => self.notifications(window, cx).into_any_element(),
             Section::Github => self
                 .accounts(Provider::Github, window, cx)
@@ -827,49 +826,6 @@ impl SettingsPage {
                 cx.listener(move |p, _, window, cx| p.remove_account(provider, index, window, cx)),
             );
         col.child(h_flex().pt_2().child(remove))
-    }
-
-    fn pipelines(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let muted = cx.theme().muted_foreground;
-        let mut col = v_flex().child(
-            div()
-                .pb_2()
-                .text_sm()
-                .text_color(muted)
-                .child("The tasks a new row gets, in order. Write task kinds separated by commas; start one with + to run it alongside the one before. Clear a field to use the built-in list. Existing rows keep their tasks."),
-        );
-        for kind in pabrica_core::RowKind::ALL {
-            let slug = enum_text(serde_json::to_value(kind));
-            let path = format!("pipelines.{slug}");
-            let input = self.text(&path, FieldKind::Pipeline, 420.0, window, cx);
-            let overridden = !matches!(
-                pabrica_config::lookup(&self.value, &path),
-                None | Some(Value::Null)
-            );
-            let key = path.clone();
-            let reset = Button::new(id("reset", &path))
-                .label("Reset")
-                .ghost()
-                .small()
-                .disabled(!overridden)
-                .on_click(cx.listener(move |p, _, _, cx| {
-                    p.fields.remove(&key);
-                    p.set(&key, Value::Null, cx);
-                }));
-            let builtin = form::default_pipeline_text(kind);
-            let help = if builtin.is_empty() {
-                "Built-in: no tasks".to_owned()
-            } else {
-                format!("Built-in: {builtin}")
-            };
-            let control = h_flex().gap_2().child(input).child(reset);
-            col = col.child(self.row(&path, kind.label(), &help, control, cx));
-        }
-        col
     }
 
     fn notifications(

@@ -54,7 +54,6 @@ integrations:
   gitlab: []
 network:
   proxy: "http://proxy.corp:8080"   # leave out to use HTTPS_PROXY/HTTP_PROXY/NO_PROXY, then the OS proxy
-pipelines: {}        # override the default task list per row kind
 keymap: {}           # override shortcuts: action -> keystroke
 ```
 
@@ -68,7 +67,7 @@ impl Paths { pub fn resolve(env: &dyn Env) -> Paths; }
 pub struct Config {
     pub app: AppConfig, pub orchestrator: OrchestratorConfig, pub agents: AgentsConfig,
     pub repos: Vec<RepoConfig>, pub integrations: IntegrationsConfig,
-    pub pipelines: PipelineTemplates, pub keymap: BTreeMap<String, String>,
+    pub keymap: BTreeMap<String, String>,
 }
 
 #[async_trait]
@@ -125,3 +124,4 @@ pub struct SecretKey(pub String);   // the integration id, e.g. "github:github.c
 - **Roster count (review 2 finding 12):** `count` is capped at `MAX_AGENT_COUNT` (10), and an extra agent such as "Developer 2" may not clash with another entry. Test: `roster_count_is_capped_and_its_names_may_not_clash`.
 - **Clone pool (2026-12-17):** `repos[].pool: [<path>, ...]` lists existing clones that rows take turns in (see `orchestrator.md`). Each path must be absolute, else the file is refused (`repos.<i>.pool.<j>`). A folder that does not exist yet is a warning only (`Config::warnings`, shown with the unknown-key warnings) and is skipped at runtime. Settings has a "Clone pool" field per repo. Test: `a_pool_needs_full_paths_and_a_missing_clone_is_only_a_warning`.
 - **Scan for repos (2026-12-18):** `scan_repos(root, existing) -> ScanReport` in `scan.rs` finds clones (a `.git` folder, so worktrees are skipped) in `root` and one level down. Clones one level down that share a parent and an origin become one entry: `main` (or `master`, else the lowest number) is its path, the rest its pool, and its id is the parent folder (`cc-workspaces`), because PR rows find their repo by id or folder name. Every other clone is an entry named after its folder. Clones already in an entry are not added again; an entry holding one clone of a pool gets the rest, and its id becomes the parent folder when that is free. A single repo is never renamed. `default_scan_root()` is `C:\Dev` on Windows, `~/Dev` elsewhere. Tests in `scan.rs`.
+- **No pipeline overrides (2026-12-18):** the `pipelines` key is gone. The app sets each row kind's task list (`rules::default_pipelines`); an old file's `pipelines` key is an unknown key, kept but not used.

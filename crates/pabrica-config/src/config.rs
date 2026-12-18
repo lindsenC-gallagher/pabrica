@@ -6,9 +6,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use pabrica_core::{
-    AgentRole, Appearance, BoardFilter, ConfigProblem, ModelPolicy, NotifyPrefs, Page,
-    PipelineTemplates, ProviderId, RepoId, SecretKey, Skill, TaskKind, default_model,
-    default_pipelines,
+    AgentRole, Appearance, BoardFilter, ConfigProblem, ModelPolicy, NotifyPrefs, Page, ProviderId,
+    RepoId, SecretKey, Skill, TaskKind, default_model,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,8 +19,6 @@ pub struct Config {
     pub agents: AgentsConfig,
     pub repos: Vec<RepoConfig>,
     pub integrations: IntegrationsConfig,
-    /// Overrides of the built-in task lists per row kind; see [`Config::pipeline_templates`].
-    pub pipelines: PipelineTemplates,
     /// Action name to keystroke.
     pub keymap: BTreeMap<String, String>,
     pub notifications: NotifyPrefs,
@@ -34,13 +31,6 @@ pub struct Config {
 }
 
 impl Config {
-    /// The built-in pipelines with this file's overrides on top.
-    pub fn pipeline_templates(&self) -> PipelineTemplates {
-        let mut t = default_pipelines();
-        t.0.extend(self.pipelines.0.clone());
-        t
-    }
-
     pub fn repo(&self, id: &RepoId) -> Option<&RepoConfig> {
         self.repos.iter().find(|r| &r.id == id)
     }
@@ -393,7 +383,12 @@ impl Default for AgentsConfig {
                 agent("Architect", AgentRole::Architect, "fable", &[Plan]),
                 agent("Developer", AgentRole::Developer, "opus", &[Develop]),
                 agent("Reviewer", AgentRole::Reviewer, "fable", &[Review]),
-                agent("Tester", AgentRole::Tester, "opus", &[Test, Validate, Chore]),
+                agent(
+                    "Tester",
+                    AgentRole::Tester,
+                    "opus",
+                    &[Test, Validate, Chore],
+                ),
             ],
             context: ContextConfig::default(),
             permission_mode: "acceptEdits".into(),
@@ -799,18 +794,6 @@ mod tests {
         assert_eq!(a.model_for(TaskKind::Develop), "opus");
         a.models.insert(TaskKind::Develop, "sonnet-x".into());
         assert_eq!(a.model_for(TaskKind::Develop), "sonnet-x");
-    }
-
-    #[test]
-    fn pipeline_overrides_replace_only_their_kind() {
-        use pabrica_core::{PipelineStep, RowKind};
-        let mut c = Config::default();
-        c.pipelines
-            .0
-            .insert(RowKind::Bug, vec![PipelineStep::new(TaskKind::Fix)]);
-        let t = c.pipeline_templates();
-        assert_eq!(t.0[&RowKind::Bug].len(), 1);
-        assert_eq!(t.0[&RowKind::Feature].len(), 6);
     }
 
     #[test]
