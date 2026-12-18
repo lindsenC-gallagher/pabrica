@@ -309,6 +309,12 @@ pub struct AgentsConfig {
     pub claude_path: Option<PathBuf>,
     /// Model per task kind for dynamic agents; kinds not listed use the built-in table.
     pub models: BTreeMap<TaskKind, String>,
+    /// `claude --effort` per task kind; kinds not listed use Claude's own default.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub effort: BTreeMap<TaskKind, Effort>,
+    /// Whether a task kind starts a fresh session; kinds not listed use `default_clean_session`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub clean_session: BTreeMap<TaskKind, bool>,
     /// Permission rules (`--allowedTools`) for task sessions on my own code.
     pub allowed_tools: Vec<String>,
 }
@@ -321,18 +327,54 @@ impl Default for AgentsConfig {
             chat_model: "opus".into(),
             claude_path: None,
             models: BTreeMap::new(),
+            effort: BTreeMap::new(),
+            clean_session: BTreeMap::new(),
             allowed_tools: Vec::new(),
         }
     }
 }
 
 impl AgentsConfig {
+    /// Whether a `kind` task starts a fresh session instead of carrying on the row's.
+    pub fn clean_session(&self, kind: TaskKind) -> bool {
+        self.clean_session
+            .get(&kind)
+            .copied()
+            .unwrap_or_else(|| pabrica_core::default_clean_session(kind))
+    }
+
     /// The model a dynamic agent uses for `kind`.
     pub fn model_for(&self, kind: TaskKind) -> String {
         self.models
             .get(&kind)
             .cloned()
             .unwrap_or_else(|| default_model(kind).to_owned())
+    }
+}
+
+/// How hard Claude thinks: `claude --effort <level>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl Effort {
+    pub const ALL: [Effort; 5] = [Self::Low, Self::Medium, Self::High, Self::Xhigh, Self::Max];
+
+    /// The CLI value, also the config value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
     }
 }
 
@@ -647,6 +689,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(yaml.repos[0].pool.len(), 2);
+    }
+
+    #[test]
+    fn effort_and_clean_session_are_set_per_task_kind() {
+        let yaml = "effort: { develop: xhigh, plan: max }\nclean_session: { plan: true }\n";
+        let a: AgentsConfig = serde_saphyr::from_str(yaml).unwrap();
+        assert_eq!(a.effort[&TaskKind::Develop], Effort::Xhigh);
+        assert_eq!(a.effort[&TaskKind::Plan].as_str(), "max");
+        assert!(a.clean_session(TaskKind::Plan), "set");
+        assert!(a.clean_session(TaskKind::Develop), "default: fresh");
+        assert!(!a.clean_session(TaskKind::FixCi), "default: carries on Develop");
+        assert!(serde_saphyr::from_str::<AgentsConfig>("effort: { develop: huge }").is_err());
     }
 
     #[test]

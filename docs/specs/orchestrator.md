@@ -39,7 +39,7 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment>;
 5. **Capacity**: stop when running sessions, live sessions waiting on me, processes still finishing their last turn after `task.complete` (up to 120 s), and new assignments reach `max_parallel_agents`. A busy agent includes one whose live session waits on me. A finishing process holds a slot but not its agent, so the row moves on to the next role.
 6. **Agent match**: the task's assignee if set and idle (a manual `task.assign` waits for that agent, U14); otherwise the first idle agent. Agents are Agent 1 to N (`orchestrator.max_parallel_agents`), all general.
 7. **Model**: the model table in `agents-claude.md` for the task kind.
-8. **Session plan**: `Resume` for interrupted sessions; for Plan, the row's Research session; for repair tasks, the row's develop session (each only under the context threshold). Develop, review and test always start `Fresh`, so nobody checks work in the session that wrote it.
+8. **Session plan**: `Resume` for interrupted sessions. Otherwise `agents.clean_session` decides, falling back to `default_clean_session(kind)`: Plan and repairs carry on by default, everything else starts `Fresh`, so nobody checks work in the session that wrote it. A kind that carries on takes its parents' session (Plan: Research or Reproduce; repairs: Develop or Fix), or the row's latest for any other kind, each only under the context threshold.
 9. **Token switches**: kinds in `orchestrator.manual_kinds` are never picked up on their own. They wait in Available until I assign an agent to the task.
 
 ## Workspaces

@@ -739,6 +739,12 @@ pub fn writes_worktree(kind: TaskKind) -> bool {
     )
 }
 
+/// Whether a task starts a fresh Claude session by default; config can override it. Plan carries
+/// on Research's session and repairs carry on Develop's, so they keep the context.
+pub fn default_clean_session(kind: TaskKind) -> bool {
+    !(kind == TaskKind::Plan || kind.is_repair())
+}
+
 /// Default model for dynamic agents; config can override it.
 pub fn default_model(kind: TaskKind) -> &'static str {
     use TaskKind::*;

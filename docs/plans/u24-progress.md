@@ -61,14 +61,13 @@ New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
 - **Font is a list picker:** Settings → Appearance font fields become a dropdown of installed fonts (`cx.text_system().all_font_names()`, which `theme.rs` `apply_theme` already reads), not free text.
 - **Open code links in pabrica, per provider:** the one "Open code links in pabrica" switch becomes three: GitHub, Azure DevOps and GitLab, each on its own. Right-click still opens the browser.
 
-## Tests: 27 fail (mid-work, expected)
+## Tests: 20 fail (mid-work, expected)
 
 Run `cargo test --workspace --all-features --no-fail-fast`. Most failures come from the half-finished pipeline rework (bug pipeline, tasks created up front, Raise draft PR, Mark ready):
 
-- **pabrica-core:** 7 in rules (pipeline, phase, event tasks, merge/mention), 2 in fixtures.
+- **pabrica-core:** 7: 5 in rules (pipeline, phase, event tasks, merge/mention), 2 in fixtures.
 - **pabrica-orchestrator:** 6 (push after develop, refused complete, snoozed merge, merge head, review/test push, YOLO demo).
-- **pabrica-ui:** 5 (board nav hjkl, blocked order, graveyard, big board timing, models section).
-- **pabrica-agents:** 1 (resolving_names_the_agent_and_its_model, from the skills change).
+- **pabrica-ui:** 4 (board nav hjkl, blocked order, graveyard, big board timing).
 - **pabrica-api:** 3 (every method documented or has help: a new method, probably `ref.resolve`, missing from api.md).
 
 Fix those first.
@@ -80,3 +79,4 @@ Fix those first.
 - Run `cargo fmt`, workspace clippy and all tests.
 - **Research questions me, Plan waits for my review (2026-12-18, part 1 of the pipeline rework):** Research reads first, then asks me one question at a time through `task.block`, each with a recommended answer; my reply resumes its session. Plan continues that session. On a feature or bug row (not YOLO, not Prompt) a finished Plan holds for me (`BlockReason::PlanReview`) instead of closing, with **Approve plan** and **Send back** on the task. Send back needs a note and reruns Plan in its own session; Approve closes it and Develop starts. Built as Plan holding itself rather than a separate Plan review kind. Next: general agents instead of the roster, then the Pipeline page (model, effort, clean session per task kind).
 - **General agents replace the roster (2026-12-18, part 2):** Agent 1 to N from `orchestrator.max_parallel_agents` (1 to 10), all general; the roster, its Settings table and the two roster todos are gone. A task assigned to an old roster name goes to any agent. Next: part 3, the Pipeline page (model, effort, clean session per task kind), which replaces the Models page.
+- **Pipeline page (2026-12-18, part 3):** Settings → Pipeline replaces Models: model (fable, opus, sonnet, haiku), effort (`claude --effort`) and Clean session per task kind, written as overrides only (`agents.models`, `agents.effort`, `agents.clean_session`). Pipeline rework parts 1 to 3 are done. Next: adding a half-done feature (for example a draft PR already up) creates tasks only for what is left.

@@ -761,7 +761,7 @@ fn screen_context(section: Section, value: &Value) -> ScreenContext {
     let keys: &[&str] = match section {
         Section::General => &["app", "orchestrator"],
         Section::Agents => &["agents", "orchestrator"],
-        Section::Models => &["agents.models", "agents.chat_model"],
+        Section::Pipeline => &["agents.models", "agents.effort", "agents.clean_session", "agents.chat_model"],
         Section::Usage => &[],
         Section::Repositories => &["repos"],
         Section::Notifications => &["notifications"],

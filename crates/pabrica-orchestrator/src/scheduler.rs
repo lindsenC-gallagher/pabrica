@@ -21,6 +21,8 @@ pub struct SchedInput<'a> {
     pub snoozed: &'a HashSet<TaskId>,
     /// Kinds switched off in the sidebar's token menu: they run only once I assign an agent.
     pub manual_kinds: &'a std::collections::BTreeSet<TaskKind>,
+    /// Clean session per task kind from config; kinds not listed use `default_clean_session`.
+    pub clean_session: &'a std::collections::BTreeMap<TaskKind, bool>,
     /// Free clones per repo with a clone pool: a row new to the pool waits while there is none.
     pub pool_free: &'a HashMap<RepoId, usize>,
     /// Rows that need no new pool clone: they hold one, or run on someone else's code elsewhere.
@@ -221,18 +223,25 @@ fn session_plan(t: &Task, input: &SchedInput) -> SessionPlan {
     {
         return SessionPlan::Resume(s.id.clone());
     }
+    let clean = input
+        .clean_session
+        .get(&t.kind)
+        .copied()
+        .unwrap_or_else(|| default_clean_session(t.kind));
+    if clean {
+        return SessionPlan::Fresh;
+    }
     // Plan carries on Research's (a bug's: Reproduce's) session, or its own when I send it back;
-    // repairs carry on Develop's. Everything else (develop, review, validate) starts fresh,
-    // so it judges the work without the author's bias.
-    let parents: &[TaskKind] = match t.kind {
-        TaskKind::Plan => &[TaskKind::Research, TaskKind::Reproduce, TaskKind::Plan],
-        k if k.is_repair() => &[TaskKind::Develop, TaskKind::Fix],
-        _ => return SessionPlan::Fresh,
+    // repairs carry on Develop's. Any other kind set to carry on takes the row's latest session.
+    let parents: Option<&[TaskKind]> = match t.kind {
+        TaskKind::Plan => Some(&[TaskKind::Research, TaskKind::Reproduce, TaskKind::Plan]),
+        k if k.is_repair() => Some(&[TaskKind::Develop, TaskKind::Fix]),
+        _ => None,
     };
     let develop_tasks: HashSet<&TaskId> = input
         .tasks
         .iter()
-        .filter(|x| x.row_id == t.row_id && parents.contains(&x.kind))
+        .filter(|x| x.row_id == t.row_id && parents.is_none_or(|p| p.contains(&x.kind)))
         .map(|x| &x.id)
         .collect();
     input
@@ -270,6 +279,7 @@ mod tests {
         finishing: usize,
         snoozed: HashSet<TaskId>,
         manual_kinds: std::collections::BTreeSet<TaskKind>,
+        clean_session: std::collections::BTreeMap<TaskKind, bool>,
         pool_free: HashMap<RepoId, usize>,
         pool_held: HashSet<RowId>,
     }
@@ -305,6 +315,7 @@ mod tests {
                 finishing: 0,
                 snoozed: HashSet::new(),
                 manual_kinds: Default::default(),
+                clean_session: Default::default(),
                 pool_free: HashMap::new(),
                 pool_held: HashSet::new(),
             }
@@ -389,6 +400,7 @@ mod tests {
                 finishing: self.finishing,
                 snoozed: &self.snoozed,
                 manual_kinds: &self.manual_kinds,
+                clean_session: &self.clean_session,
                 pool_free: &self.pool_free,
                 pool_held: &self.pool_held,
             })
@@ -676,6 +688,24 @@ mod tests {
         // A full context starts fresh instead.
         w.sessions[0].context_tokens = 90;
         assert_eq!(w.run()[0].session, SessionPlan::Fresh);
+    }
+
+    #[test]
+    fn clean_session_from_config_overrides_the_default_either_way() {
+        let mut w = World::new();
+        w.row("a", 1, &[Plan]);
+        w.task("a", "res", Research, TaskStatus::Closed);
+        w.session("sr", "res", "architect", SessionState::Ended);
+        w.clean_session.insert(Plan, true);
+        assert_eq!(w.run()[0].session, SessionPlan::Fresh, "Plan set to clean");
+
+        let mut w = World::new();
+        w.row("a", 1, &[Review]);
+        w.task("a", "dev", Develop, TaskStatus::Closed);
+        w.session("sd", "dev", "developer", SessionState::Ended);
+        assert_eq!(w.run()[0].session, SessionPlan::Fresh, "Review is clean by default");
+        w.clean_session.insert(Review, false);
+        assert_eq!(w.run()[0].session, SessionPlan::Resume("sd".into()), "the row's latest");
     }
 
     #[test]

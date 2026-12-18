@@ -58,6 +58,8 @@ pub struct SessionSpec {
     pub cwd: PathBuf,
     /// A CLI model alias such as `opus` or `fable`, or a full model name.
     pub model: String,
+    /// `--effort` (low to max); `None` leaves Claude's default.
+    pub effort: Option<String>,
     /// The first user turn. Empty sends nothing until the caller does.
     pub prompt: String,
     pub system_append: String,
@@ -436,6 +438,9 @@ pub fn claude_args(spec: &SessionSpec) -> Vec<String> {
     .map(String::from)
     .into();
     a.push(spec.model.clone());
+    if let Some(e) = &spec.effort {
+        a.extend(["--effort".into(), e.clone()]);
+    }
     if let Some(id) = &spec.resume {
         a.extend(["--resume".into(), id.clone()]);
     }
@@ -543,6 +548,7 @@ mod tests {
             resume: Some("abc".into()),
             cwd: PathBuf::from("."),
             model: "opus".into(),
+            effort: None,
             prompt: "go".into(),
             system_append: "rules".into(),
             permission_mode: PermissionMode::AcceptEdits,
@@ -550,6 +556,16 @@ mod tests {
             allowed_tools: Vec::new(),
             env: vec![],
         }
+    }
+
+    #[test]
+    fn effort_is_passed_only_when_set() {
+        let mut s = spec();
+        assert!(!claude_args(&s).contains(&"--effort".to_owned()));
+        s.effort = Some("xhigh".into());
+        let a = claude_args(&s);
+        let i = a.iter().position(|x| x == "--effort").unwrap();
+        assert_eq!(a[i + 1], "xhigh");
     }
 
     #[test]

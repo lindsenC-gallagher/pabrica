@@ -43,6 +43,7 @@ pub fn resume_spec(
         resume: Some(stored.claude_session_id.clone()?),
         cwd: stored.cwd.clone(),
         model: stored.model.clone(),
+        effort: None,
         prompt: prompt.to_owned(),
         system_append,
         permission_mode,

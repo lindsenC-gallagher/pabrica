@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 pub enum Section {
     General,
     Agents,
-    Models,
+    Pipeline,
     Usage,
     Repositories,
     Notifications,
@@ -26,7 +26,7 @@ impl Section {
     pub const ALL: [Section; 13] = [
         Section::General,
         Section::Agents,
-        Section::Models,
+        Section::Pipeline,
         Section::Usage,
         Section::Repositories,
         Section::Notifications,
@@ -43,7 +43,7 @@ impl Section {
         match self {
             Section::General => "General",
             Section::Agents => "Agents",
-            Section::Models => "Models",
+            Section::Pipeline => "Pipeline",
             Section::Usage => "Usage",
             Section::Repositories => "Repositories",
             Section::Notifications => "Notifications",
@@ -62,7 +62,7 @@ impl Section {
         match self {
             Section::General => "general",
             Section::Agents => "agents",
-            Section::Models => "models",
+            Section::Pipeline => "pipeline",
             Section::Usage => "usage",
             Section::Repositories => "repositories",
             Section::Notifications => "notifications",
@@ -87,8 +87,8 @@ impl Section {
             Section::Agents => {
                 "agents parallel active rows model context compact permission claude chat"
             }
-            Section::Models => {
-                "model operation fable opus chat research plan develop review test fix"
+            Section::Pipeline => {
+                "pipeline model effort clean session fable opus sonnet haiku chat research plan develop review test fix"
             }
             Section::Usage => "usage cost tokens spend claude money cache",
             Section::Repositories => "repo path branch isolation worktree clone",
@@ -338,8 +338,21 @@ pub fn scan_note(r: &pabrica_config::ScanReport) -> String {
     format!("{}.", parts.join(". "))
 }
 
-/// Models the Models section offers per operation. Any other alias can be typed.
+/// Models Ask Claude offers: chat falls back to opus from sonnet and haiku on purpose.
 pub const OPERATION_MODELS: [&str; 2] = ["fable", "opus"];
+
+/// Models the Pipeline page offers per task kind.
+pub const TASK_MODELS: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
+
+/// `agents.<map>.<kind>`, e.g. `agents.effort.develop`.
+pub fn kind_path(map: &str, kind: TaskKind) -> String {
+    format!("agents.{map}.{}", pabrica_core::operation_of(kind))
+}
+
+/// Sets `path`, or removes it when `value` is the built-in default, so the file keeps only overrides.
+pub fn override_patch(current: &Value, path: &str, value: Value, default: Value) -> Result<Value, String> {
+    edit(current, path, if value == default { Value::Null } else { value })
+}
 
 /// The config key that sets the model of `kind`, or of Ask Claude when `None`.
 pub fn operation_path(kind: Option<TaskKind>) -> String {
@@ -492,6 +505,8 @@ pub const CONTROLLED: &[&str] = &[
     "agents.permission_mode",
     "agents.chat_model",
     "agents.models.**",
+    "agents.effort.**",
+    "agents.clean_session.**",
     "agents.claude_path",
     "agents.allowed_tools",
     "notifications.**",
@@ -644,6 +659,20 @@ mod tests {
         assert_eq!(parse_field(FieldKind::Keystroke, ""), Ok(Value::Null));
         assert!(parse_field(FieldKind::Keystroke, "hyper-k").is_err());
         assert!(parse_field(FieldKind::Keystroke, "ctrl-").is_err());
+    }
+
+    #[test]
+    fn pipeline_choices_write_only_what_differs_from_the_default() {
+        let cur = current();
+        let path = kind_path("clean_session", TaskKind::Review);
+        assert_eq!(path, "agents.clean_session.review");
+        let off = override_patch(&cur, &path, json!(false), json!(true)).unwrap();
+        assert_eq!(off, json!({"agents": {"clean_session": {"review": false}}}));
+        let back = override_patch(&cur, &path, json!(true), json!(true)).unwrap();
+        assert_eq!(back, json!({"agents": {"clean_session": {"review": null}}}));
+        let effort = edit(&cur, &kind_path("effort", TaskKind::Develop), json!("max")).unwrap();
+        assert_eq!(effort["agents"]["effort"]["develop"], "max");
+        assert!(edit(&cur, &kind_path("effort", TaskKind::Develop), json!("huge")).is_err());
     }
 
     #[test]

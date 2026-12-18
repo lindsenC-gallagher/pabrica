@@ -134,6 +134,7 @@ pub struct State {
     pub pool_held: HashSet<RowId>,
     /// `orchestrator.manual_kinds`: no auto pickup for these.
     pub manual_kinds: std::collections::BTreeSet<TaskKind>,
+    pub clean_session: std::collections::BTreeMap<TaskKind, bool>,
     /// The latest Claude rate-limit report per window; never saved.
     pub claude_limits: pabrica_core::ClaudeLimits,
     pub last_toast: HashMap<RowId, Timestamp>,
@@ -231,6 +232,7 @@ impl State {
             pool_free: HashMap::new(),
             pool_held: HashSet::new(),
             manual_kinds: Default::default(),
+            clean_session: Default::default(),
             claude_limits: Default::default(),
             task_snoozes: loaded
                 .kv
@@ -276,6 +278,7 @@ impl State {
             .map(|r| r.id.clone())
             .collect();
         self.manual_kinds = c.orchestrator.manual_kinds.clone();
+        self.clean_session = c.agents.clean_session.clone();
         self.limits = Limits {
             max_parallel_agents: c.orchestrator.max_parallel_agents as usize,
             max_active_rows: c.orchestrator.max_active_rows as usize,
@@ -1112,6 +1115,7 @@ impl State {
             finishing: self.finishing.len(),
             snoozed: &snoozed,
             manual_kinds: &self.manual_kinds,
+            clean_session: &self.clean_session,
             pool_free: &self.pool_free,
             pool_held: &pool_held,
         })

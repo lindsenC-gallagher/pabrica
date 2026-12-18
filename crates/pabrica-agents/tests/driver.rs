@@ -82,6 +82,7 @@ fn spec(resume: Option<&str>) -> SessionSpec {
         resume: resume.map(str::to_owned),
         cwd: PathBuf::from("C:/work"),
         model: "opus".into(),
+        effort: None,
         prompt: "Write note.txt".into(),
         system_append: "rules".into(),
         permission_mode: PermissionMode::Default,

@@ -28,7 +28,10 @@ orchestrator:
 #   permission_mode: passed to `claude --permission-mode`.
 #   chat_model: the model for Ask Claude.
 #   claude_path: the `claude` executable; leave out to use PATH.
-#   models: model per task kind for dynamic agents, e.g. `develop: opus`.
+#   models: model per task kind, e.g. `develop: opus`. Settings → Pipeline sets these three.
+#   effort: `claude --effort` per task kind (low | medium | high | xhigh | max).
+#   clean_session: per task kind, whether it starts fresh (true) or carries on the row's
+#     earlier session (false). By default Plan and fixes carry on, the rest start fresh.
 #   allowed_tools: Claude Code permission rules your task sessions run without asking
 #     (`--allowedTools`), e.g. ["Bash(git status)", "Bash(git commit *)"].
 #     Never given to sessions reviewing someone else's code. Repos can add their own.

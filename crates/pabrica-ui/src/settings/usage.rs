@@ -1,4 +1,4 @@
-//! The Models and Usage sections (DECISIONS U3).
+//! The Pipeline and Usage sections (DECISIONS U3).
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -8,11 +8,12 @@ use gpui::{
 use gpui_component::button::Button;
 use gpui_component::chart::BarChart;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use pabrica_agents::CLAUDE_KINDS;
-use pabrica_config::{Config, lookup};
+use pabrica_config::{Config, Effort, lookup};
 use pabrica_core::{EntityRef, RowId, TaskKind, UsageGroup, UsageRange, UsageSummary, UsageTotals};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::form::{self, FieldKind};
 use super::{OpenEntity, SettingsPage};
@@ -35,29 +36,128 @@ pub(super) fn cost_text(c: f64) -> String {
     }
 }
 
-/// "Runs on opus.": every agent is general, so the kind alone picks the model.
-pub(super) fn resolved_text(c: &Config, kind: TaskKind) -> String {
-    format!("Runs on {}.", c.agents.model_for(kind))
-}
-
 impl SettingsPage {
-    pub(super) fn models(
+    /// The Pipeline page: per task kind, the model, the effort and whether it starts clean.
+    pub(super) fn pipeline(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let mut col = v_flex().child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Pick a model per operation. Default uses the built-in choice for it."),
-        );
+        let theme = cx.theme().clone();
+        let head = |w: f32, t: &'static str| div().w(px(w)).child(t);
+        let mut col = v_flex()
+            .gap_1()
+            .child(div().text_sm().text_color(theme.muted_foreground).pb_2().child(
+                "The tasks pabrica runs, in pipeline order. Pick the model and effort for each, and whether it starts a clean session or carries on the row's earlier one. The order itself is set by pabrica.",
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(head(200.0, "Task"))
+                    .child(head(150.0, "Model"))
+                    .child(head(150.0, "Effort"))
+                    .child("Clean session"),
+            );
         for kind in CLAUDE_KINDS {
-            let help = resolved_text(&self.config, kind);
-            col = col.child(self.model_row(Some(kind), kind.label(), &help, window, cx));
+            col = col.child(self.pipeline_row(kind, cx));
         }
         col.child(self.section_title("Ask Claude", cx))
             .child(self.model_row(None, "Ask Claude", "The chat panel's model.", window, cx))
+    }
+
+    fn pipeline_row(&mut self, kind: TaskKind, cx: &mut Context<Self>) -> gpui::Div {
+        let a = &self.config.agents;
+        let default_model = pabrica_core::default_model(kind);
+        let models: Vec<(String, Value)> = form::TASK_MODELS
+            .iter()
+            .map(|m| match *m == default_model {
+                true => (format!("{m} (default)"), Value::Null),
+                false => ((*m).to_owned(), json!(m)),
+            })
+            .collect();
+        let model = a.model_for(kind);
+        let model_shown = models
+            .iter()
+            .find(|(l, _)| l.split(' ').next() == Some(model.as_str()))
+            .map_or(model.clone(), |(l, _)| l.clone());
+        let efforts: Vec<(String, Value)> =
+            std::iter::once(("Claude default".to_owned(), Value::Null))
+                .chain(Effort::ALL.map(|e| (e.as_str().to_owned(), json!(e.as_str()))))
+                .collect();
+        let effort_shown = a
+            .effort
+            .get(&kind)
+            .map_or("Claude default".to_owned(), |e| e.as_str().to_owned());
+        let clean = a.clean_session(kind);
+        let clean_path = form::kind_path("clean_session", kind);
+        let default_clean = pabrica_core::default_clean_session(kind);
+        let switch = Switch::new(SharedString::from(format!("clean-{clean_path}")))
+            .checked(clean)
+            .tooltip(if default_clean {
+                "On by default: it judges the work without the author's context"
+            } else {
+                "Off by default: it carries on the row's earlier session (Plan: Research's; fixes: Develop's)"
+            })
+            .on_click(cx.listener(move |p, on: &bool, _, cx| {
+                let patch = form::override_patch(&p.value, &clean_path, json!(on), json!(default_clean));
+                p.apply(clean_path.clone(), patch, cx);
+            }));
+        let model_pick = self.kind_picker(form::kind_path("models", kind), model_shown, models, cx);
+        let effort_pick =
+            self.kind_picker(form::kind_path("effort", kind), effort_shown, efforts, cx);
+        h_flex()
+            .gap_2()
+            .py_1()
+            .items_center()
+            .child(div().w(px(200.0)).text_sm().child(kind.label()))
+            .child(div().w(px(150.0)).child(model_pick))
+            .child(div().w(px(150.0)).child(effort_pick))
+            .child(switch)
+    }
+
+    /// A dropdown over `choices`; a `Null` value removes the override.
+    fn kind_picker(
+        &self,
+        path: String,
+        shown: String,
+        choices: Vec<(String, Value)>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        Button::new(SharedString::from(format!("pick-{path}")))
+            .label(shown.clone())
+            .outline()
+            .small()
+            .dropdown_menu(move |mut menu, _, _| {
+                for (label, value) in choices.clone() {
+                    let (this, key) = (this.clone(), path.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .checked(shown == label)
+                            .on_click(move |_, _, cx| {
+                                let _ = this.update(cx, |p, cx| {
+                                    let patch = form::edit(&p.value, &key, value.clone());
+                                    p.apply(key.clone(), patch, cx);
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
+    /// Writes `patch`, or shows its error under `path`.
+    fn apply(&mut self, path: String, patch: Result<Value, String>, cx: &mut Context<Self>) {
+        self.fields.remove(&path);
+        match patch {
+            Ok(patch) => self.patch(path, patch, cx),
+            Err(e) => {
+                self.errors.insert(path, e);
+                cx.notify();
+            }
+        }
     }
 
     /// A picker plus a text field for any other alias.
@@ -313,15 +413,6 @@ mod tests {
         assert_eq!(cost_text(0.1295206), "$0.13");
         assert_eq!(cost_text(0.001), "<$0.01");
         assert_eq!(cost_text(0.0), "$0.00");
-    }
-
-    #[test]
-    fn the_models_section_says_which_model_runs_each_operation() {
-        let mut c = Config::default();
-        assert_eq!(resolved_text(&c, TaskKind::Develop), "Runs on opus.");
-        c.agents.models.insert(TaskKind::Develop, "fable".into());
-        assert_eq!(resolved_text(&c, TaskKind::Develop), "Runs on fable.");
-        assert_eq!(resolved_text(&c, TaskKind::Research), "Runs on fable.");
     }
 
     #[test]

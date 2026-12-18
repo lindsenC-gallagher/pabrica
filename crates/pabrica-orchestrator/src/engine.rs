@@ -1136,6 +1136,7 @@ impl Core {
                 resume: l.resume.clone(),
                 cwd: workspace.path.clone(),
                 model: l.session.model.clone(),
+                effort: cfg.agents.effort.get(&l.task.kind).map(|e| e.as_str().to_owned()),
                 prompt: l.prompt.clone(),
                 system_append: match &workspace.brief {
                     Some(b) => format!("{}\n\n{b}", pabrica_agents::system_rules(&l.task)),
@@ -2468,6 +2469,7 @@ impl Core {
                 resume: l.resume,
                 cwd,
                 model: crate::chat::chat_model(&cfg.agents.chat_model),
+                effort: None,
                 prompt: l.prompt,
                 system_append: crate::chat::system_prompt(),
                 permission_mode: PermissionMode::Default,

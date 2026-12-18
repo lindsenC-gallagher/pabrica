@@ -2415,13 +2415,15 @@ async fn a_chat_error_is_reported_and_the_chat_can_be_deleted() {
 // ---- models and context ----
 
 #[tokio::test]
-async fn dynamic_agents_take_the_model_from_config() {
+async fn agents_take_the_model_and_effort_from_config() {
     let mut cfg = config();
     cfg.agents.models.insert(TaskKind::Research, "opus".into());
+    cfg.agents.effort.insert(TaskKind::Research, pabrica_config::Effort::Xhigh);
     let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
     h.feature("Export").await;
     h.sessions(1).await;
     assert_eq!(h.driver.spec(0).model, "opus", "config override");
+    assert_eq!(h.driver.spec(0).effort.as_deref(), Some("xhigh"));
     h.finish(0).await;
     h.sessions(2).await;
     assert_eq!(h.driver.spec(1).model, "fable", "built-in default for Plan");

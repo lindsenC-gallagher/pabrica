@@ -50,7 +50,7 @@ impl SettingsPage {
         match self.section {
             Section::General => self.general(cx).into_any_element(),
             Section::Agents => self.agents(window, cx).into_any_element(),
-            Section::Models => self.models(window, cx).into_any_element(),
+            Section::Pipeline => self.pipeline(window, cx).into_any_element(),
             Section::Usage => self.usage_section(cx).into_any_element(),
             Section::Repositories => self.repos(window, cx).into_any_element(),
             Section::Notifications => self.notifications(window, cx).into_any_element(),

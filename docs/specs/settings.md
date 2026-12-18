@@ -12,7 +12,7 @@ The page has a section list on the left and a form on the right. `Alt+S` opens i
 |---|---|
 | **General** | Launch at login. Start the queue on launch (`auto_start`). Default page. |
 | **Agents** | How many agents. Max active rows. Context thresholds. Permission mode. Path to the `claude` executable. |
-| **Models** | One model per operation (every task kind a Claude agent runs, plus Ask Claude): role default, fable, opus, or any alias typed in. Each line says which agent runs it and on what model. |
+| **Pipeline** | Each task kind a Claude agent runs, in pipeline order: model (fable, opus, sonnet, haiku), effort (Claude default, low to max) and Clean session. Plus the Ask Claude model. The order itself is fixed by pabrica. |
 | **Usage** | Claude tokens and cost of the sessions pabrica ran, for today, 7 days, 30 days or all time: totals, cost per day, and tables by model, operation and row. |
 | **Repositories** | Local repos agents may work in: path, default branch, isolation mode, clone pool. "Scan C:\Dev" adds every clone in that folder (in place) and groups sibling clones into one entry with a pool (see `config-and-secrets.md`). |
 | **GitHub** | Accounts: host and token. Your login comes from the token (`/user`) and shows in the account header. Auto-track review requests. Ignore bot comments. Test-check pattern. |
@@ -38,9 +38,14 @@ The page has a section list on the left and a form on the right. `Alt+S` opens i
 - **"Me"** is always present.
 - **Lowering it** does not stop running sessions; it stops new ones from starting until the count drops.
 
-**Models**
+**Pipeline**
 
-- **Default** removes `agents.models.<kind>`, so the built-in model for it applies. Picking fable or opus, or typing an alias, writes `agents.models.<kind>` through `config.patch`. Ask Claude writes `agents.chat_model` and always needs a model.
+- **One line per task kind** with three controls: Model, Effort and Clean session.
+- **Only overrides are written.** Picking the built-in choice removes the key, so the file holds only what differs: `agents.models.<kind>`, `agents.effort.<kind>`, `agents.clean_session.<kind>`.
+- **Model** offers fable, opus, sonnet and haiku; the built-in one is marked "(default)".
+- **Effort** is passed to `claude --effort`. "Claude default" leaves the flag off.
+- **Clean session** on starts the task in a fresh session. Off carries on the row's earlier session: Plan carries on Research's and fixes carry on Develop's by default; any other kind takes the row's latest.
+- **Ask Claude** keeps fable and opus only, and always needs a model (`agents.chat_model`).
 
 **Usage**
 
