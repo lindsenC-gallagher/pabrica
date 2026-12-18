@@ -30,7 +30,7 @@ use crate::detail::{DETAIL_MIN_W, DetailEvent, DetailPane, DetailTarget};
 use crate::history::{HistoryPage, OpenEntity};
 use crate::keymap::{
     self, ActiveKeys, AskClaude, Dismiss, FocusPaneLeft, FocusPaneNext, FocusPanePrev,
-    FocusPaneRight, FocusSidebar, GoBack, GoForward, Leader, NewChat, OpenFeed, OpenPalette, Quit,
+    FocusPaneRight, FocusSidebar, GoBack, GoForward, Leader, NewChat, OpenFeed, OpenMentions, OpenOtherFeed, OpenPrFeed, OpenWaiting, OpenPalette, Quit,
     SHORTCUTS, ShowBoard, ShowHistory, ShowSettings, ShowTodo, ToggleKeyHints, TogglePinDetail,
     ToggleQueue, ToggleSidebar, VIM_SHORTCUTS, ZoomIn, ZoomOut, ZoomReset, display_keys,
 };
@@ -174,6 +174,10 @@ pub struct Workspace {
     tabs: Vec<(Entity<WebPane>, Subscription)>,
     /// The tab showing in place of the page; `None` shows the app.
     active_tab: Option<usize>,
+    /// Pinned pages opened so far, kept loaded; none sit in the tab strip.
+    pinned: Vec<(Entity<WebPane>, Subscription)>,
+    /// The pinned page in front, by index into `pinned`.
+    active_pin: Option<usize>,
     /// A temporary tab, shown over the others while it lasts.
     preview: Option<Preview>,
     chat_panel: Entity<ChatPanel>,
@@ -243,6 +247,14 @@ impl Workspace {
                 window,
                 |this, _, ev: &ChatPanelEvent, window, cx| match ev {
                     ChatPanelEvent::Close => this.close_chat(window, cx),
+                    ChatPanelEvent::Finished => {
+                        // Sent to the background: say so when the answer lands.
+                        if !this.chat_open {
+                            use gpui_component::WindowExt as _;
+                            window.push_notification("Claude answered. Open Ask Claude to read it.", cx);
+                        }
+                        cx.notify();
+                    }
                     ChatPanelEvent::Open(e) => this.go(Route::Entity(e.clone()), window, cx),
                     ChatPanelEvent::RowCreated(id) => {
                         if this.page != Page::Board {
@@ -261,6 +273,7 @@ impl Workspace {
                     SidebarEvent::AskClaude => this.run_action(&AskClaude, window, cx),
                     SidebarEvent::Search => this.run_action(&OpenPalette, window, cx),
                     SidebarEvent::Feed(g) => this.open_feed(Some(*g), window, cx),
+                    SidebarEvent::OpenPin(url) => this.open_pin(url.clone(), window, cx),
                     SidebarEvent::JumpToTask(id) => {
                         this.go(Route::Board, window, cx);
                         let id = id.clone();
@@ -279,6 +292,7 @@ impl Workspace {
                         PaletteEvent::Run(Run::Action(a)) => {
                             this.run_action(a().as_ref(), window, cx)
                         }
+                        PaletteEvent::Run(Run::Page(_, name)) => this.run_page_action(name, window, cx),
                         PaletteEvent::Run(Run::Theme(name)) => this.set_theme(name.clone(), cx),
                         PaletteEvent::Dismissed => {}
                     }
@@ -291,7 +305,7 @@ impl Workspace {
                     FeedEvent::Open(e) => this.open_preview(e.clone(), window, cx),
                     FeedEvent::Close => {
                         this.feed_open = false;
-                        window.focus(&this.focus, cx);
+                        this.focus_page(window, cx);
                         cx.notify();
                     }
                 },
@@ -342,6 +356,8 @@ impl Workspace {
             detail: None,
             tabs: Vec::new(),
             active_tab: None,
+            pinned: Vec::new(),
+            active_pin: None,
             preview: None,
             chat_panel,
             palette,
@@ -417,6 +433,29 @@ impl Workspace {
         self.switch_tab(Some(self.tabs.len() - 1), cx);
     }
 
+    /// Shows a pinned page in place of the page, with no tab. Its pane stays loaded when you leave.
+    fn open_pin(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let i = match self.pinned.iter().position(|(p, _)| p.read(cx).home() == url) {
+            Some(i) => i,
+            None => {
+                let pane = cx.new(|cx| WebPane::new(url.clone(), window, cx));
+                if !pane.read(cx).started() {
+                    return cx.open_url(&url);
+                }
+                // Links it opens in a new window become ordinary web tabs.
+                let sub = cx.subscribe_in(&pane, window, |ws, _, ev: &NewTab, window, cx| {
+                    ws.open_web(ev.0.clone(), window, cx)
+                });
+                self.pinned.push((pane, sub));
+                self.pinned.len() - 1
+            }
+        };
+        self.preview = None;
+        self.active_tab = None;
+        self.active_pin = Some(i);
+        cx.notify();
+    }
+
     /// Opens `e` in a temporary tab at the right end of the strip, as a notification's Open
     /// does. It replaces any other temporary tab and closes once you switch away (U10).
     /// Links and items with no detail pane (todos) open as usual.
@@ -434,7 +473,7 @@ impl Workspace {
             if *ev == DetailEvent::Close {
                 ws.close_preview(cx);
             }
-            window.focus(&ws.focus, cx);
+            ws.focus_page(window, cx);
         });
         window.focus(&pane.focus_handle(cx), cx);
         self.preview = Some(Preview { pane, _sub: sub });
@@ -449,6 +488,7 @@ impl Workspace {
     /// Shows tab `i`, or the app for `None`; a temporary tab closes as you leave it.
     fn switch_tab(&mut self, i: Option<usize>, cx: &mut Context<Self>) {
         self.preview = None;
+        self.active_pin = None;
         self.active_tab = i;
         cx.notify();
     }
@@ -546,6 +586,7 @@ impl Workspace {
     fn show(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         // Any page change shows the app; the tabs stay open.
         self.active_tab = None;
+        self.active_pin = None;
         self.preview = None;
         self.page = page_of(&route);
         self.open = match &route {
@@ -563,7 +604,7 @@ impl Workspace {
                 if *ev == DetailEvent::Close {
                     this.detail = None;
                 }
-                window.focus(&this.focus, cx);
+                this.focus_page(window, cx);
                 cx.notify();
             });
             window.focus(&pane.focus_handle(cx), cx);
@@ -581,12 +622,47 @@ impl Workspace {
             }
             (_, Page::Todo) => window.focus(&self.todo.focus_handle(cx), cx),
             (_, Page::History) => window.focus(&self.history.focus_handle(cx), cx),
+            (_, Page::Board) if self.active_tab.is_none() => window.focus(&self.board.focus_handle(cx), cx),
             _ => {}
         }
         let page = self.page;
         self.sidebar.update(cx, |s, cx| s.set_page(page, cx));
         self.report_screen(cx);
         cx.notify();
+    }
+
+    /// Runs an action by name, as its key would: app actions here, page actions on their page.
+    fn run_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match cx.build_action(name, None) {
+            Ok(a) if name.starts_with("pabrica::") => self.run_action(a.as_ref(), window, cx),
+            Ok(_) => self.run_page_action(name, window, cx),
+            Err(_) => eprintln!("pabrica: app.action: no action named {name}"),
+        }
+    }
+
+    /// Runs a page's own action such as `board::NewRow` on its page, going there first.
+    fn run_page_action(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let home = leader::page_menus()
+            .find(|(_, _, entries)| entries.iter().any(|e| e.action() == Some(name)))
+            .map(|(p, _, _)| p);
+        if let Some(page) = home.filter(|p| *p != self.page) {
+            self.go(sidebar::page_route(page), window, cx);
+        }
+        self.focus_page(window, cx);
+        if let Ok(a) = cx.build_action(name, None) {
+            window.dispatch_action(a, cx);
+        }
+    }
+
+    /// Hands focus back to the page on show, so its own keys (the board's hjkl, d d) work again.
+    fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.page {
+            _ if self.active_tab.is_some() || self.preview.is_some() => window.focus(&self.focus, cx),
+            Page::Board => window.focus(&self.board.focus_handle(cx), cx),
+            Page::Todo => window.focus(&self.todo.focus_handle(cx), cx),
+            Page::History => window.focus(&self.history.focus_handle(cx), cx),
+            _ => window.focus(&self.focus, cx),
+        }
     }
 
     /// The one handler behind every shell shortcut and palette command.
@@ -613,6 +689,12 @@ impl Workspace {
         } else if is(&ToggleSidebar) {
             let collapsed = panel::panels(cx).sidebar.collapsed;
             panel::set_sidebar_collapsed(!collapsed, window, cx);
+            // Opening it puts you in it; closing it hands focus back to the page.
+            if collapsed {
+                self.focus_sidebar(window, cx);
+            } else {
+                self.focus_page(window, cx);
+            }
         } else if is(&TogglePinDetail) {
             panel::toggle_pin(Side::Detail, window, cx);
         } else if let Some(step) = [(&ZoomIn as &dyn Action, 1), (&ZoomOut, -1), (&ZoomReset, 0)]
@@ -635,6 +717,8 @@ impl Workspace {
             self.chat_panel.update(cx, |c, cx| c.new_chat(cx));
         } else if is(&OpenFeed) {
             self.open_feed(None, window, cx);
+        } else if let Some(g) = feed_group(a) {
+            self.open_feed(Some(g), window, cx);
         } else if is(&ToggleQueue) {
             self.sidebar.update(cx, |s, cx| s.toggle_queue(cx));
         } else if is(&Dismiss) {
@@ -646,7 +730,7 @@ impl Workspace {
             self.chat_open = false;
             self.detail = None;
             if had_panel {
-                window.focus(&self.focus, cx);
+                self.focus_page(window, cx);
             }
             cx.notify();
         } else if let Some(j) = keymap::recent_index(a) {
@@ -689,17 +773,22 @@ impl Workspace {
         let Some(key) = leader::typed(ks) else {
             return false;
         };
-        match leader::step(menu, &key) {
+        // `w` opens the menu of the page on show.
+        let page = leader::page_menu(self.page).filter(|_| std::ptr::eq(menu, leader::ROOT) && key == "w");
+        let step = match page {
+            Some((title, entries)) => Step::Open(title, entries),
+            None => leader::step(menu, &key),
+        };
+        match step {
             Step::Open(title, entries) => self.leader = Some((title, entries)),
             Step::Close => self.leader = None,
             Step::Run(name) => {
                 self.leader = None;
                 if let Ok(a) = cx.build_action(name, None) {
-                    // Page actions such as `board::ToggleHold` go to the focused view.
                     if name.starts_with("pabrica::") {
                         self.run_action(a.as_ref(), window, cx);
                     } else {
-                        window.dispatch_action(a, cx);
+                        self.run_page_action(name, window, cx);
                     }
                 }
             }
@@ -712,8 +801,29 @@ impl Workspace {
     fn leader_menu(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
         let (title, menu) = self.leader?;
         let theme = cx.theme();
+        let page = leader::page_menu(self.page).filter(|_| std::ptr::eq(menu, leader::ROOT));
         let mut items = h_flex().flex_wrap().gap_1().w(px(440.0));
-        for e in menu {
+        // The root lists this page's keys too, under `w`.
+        let page_items = page.map(|(name, entries)| (name, entries.iter().map(move |e| (e, true))));
+        let rows = menu
+            .iter()
+            .filter(|e| !(page.is_some() && e.key == "w"))
+            .map(|e| (e, false))
+            .chain(page_items.into_iter().flat_map(|(_, it)| it));
+        let mut in_page = false;
+        for (e, of_page) in rows {
+            if of_page && !in_page {
+                in_page = true;
+                let name = page.map_or("", |p| p.0);
+                items = items.child(
+                    div()
+                        .w_full()
+                        .pt_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{name}: press w, then")),
+                );
+            }
             items = items.child(
                 h_flex()
                     .w(px(216.0))
@@ -889,7 +999,7 @@ impl Workspace {
             self.feed.update(cx, |f, cx| f.show_group(group, cx));
             window.focus(&self.feed.focus_handle(cx), cx);
         } else {
-            window.focus(&self.focus, cx);
+            self.focus_page(window, cx);
         }
         cx.notify();
     }
@@ -941,7 +1051,7 @@ impl Workspace {
                             .gap_4()
                             .text_sm()
                             .child(s.help)
-                            .child(Kbd::label(display_keys(keys.keys(s)))),
+                            .child(Kbd::label(display_keys(&keys.keys(s)))),
                     );
                 }
                 cols = cols.child(col);
@@ -989,6 +1099,7 @@ impl Workspace {
                 self.feed.update(cx, |f, cx| f.refresh(cx));
             }
             Event::Navigate { route } => self.go(route, window, cx),
+            Event::Action { name } => self.run_named(&name, window, cx),
             Event::Focus => window.activate_window(),
             Event::ConfirmRequest {
                 id,
@@ -1110,7 +1221,7 @@ impl Workspace {
 
     fn close_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chat_open = false;
-        window.focus(&self.focus, cx);
+        self.focus_page(window, cx);
         cx.notify();
     }
 
@@ -1146,7 +1257,7 @@ impl Workspace {
                     panel::init(ws.engine.clone(), Panels::from_config(&config), cx);
                     window.refresh();
                 }
-                ws.sidebar.update(cx, |_, cx| cx.notify());
+                ws.sidebar.update(cx, |s, cx| s.refresh(cx));
                 cx.notify();
                 let page = start_page(&config);
                 if starting && ws.nav == NavStack::start() && page != ws.page {
@@ -1154,6 +1265,10 @@ impl Workspace {
                     ws.nav = NavStack::start();
                     ws.nav.push(route.clone());
                     ws.show(route, window, cx);
+                }
+                // Start on the page, so its keys work before the first click.
+                if starting && ws.focus.is_focused(window) {
+                    ws.focus_page(window, cx);
                 }
             });
         })
@@ -1218,7 +1333,8 @@ impl Workspace {
                     .child(
                         Button::new("top-search")
                             .icon(IconName::Search)
-                            .label(format!("Search  {search_keys}"))
+                            .label("Search")
+                            .child(crate::keymap::key_hint(&search_keys))
                             .outline()
                             .small()
                             .on_click(cx.listener(|ws, _, window, cx| {
@@ -1228,7 +1344,9 @@ impl Workspace {
                     .child(
                         Button::new("ask-claude")
                             .icon(IconName::Bot)
-                            .label(format!("Ask Claude  {ask_keys}"))
+                            .label("Ask Claude")
+                            .loading(self.chat_panel.read(cx).busy())
+                            .child(crate::keymap::key_hint(&ask_keys))
                             .primary()
                             .small()
                             .on_click(cx.listener(|ws, _, window, cx| {
@@ -1405,11 +1523,17 @@ impl Render for Workspace {
         )
         .into_iter()
         .map(|d| d && detail_pinned);
+        let pin = self
+            .active_pin
+            .filter(|_| self.preview.is_none())
+            .and_then(|i| self.pinned.get(i))
+            .map(|(p, _)| p.clone());
         let web = self
             .active_tab
             .filter(|_| self.preview.is_none())
             .and_then(|i| self.tabs.get(i))
-            .map(|(p, _)| p.clone());
+            .map(|(p, _)| p.clone())
+            .or(pin);
         // A tab, web or temporary, shows in place of the page and its top bar.
         let in_tab = web.is_some() || self.preview.is_some();
         let mut row =
@@ -1435,7 +1559,7 @@ impl Render for Workspace {
                         .shadow_lg()
                         .on_mouse_down_out(cx.listener(|ws, _, window, cx| {
                             ws.detail = None;
-                            window.focus(&ws.focus, cx);
+                            ws.focus_page(window, cx);
                             cx.notify();
                         }))
                         .child(pane.clone()),
@@ -1455,6 +1579,10 @@ impl Render for Workspace {
         for (i, (pane, _)) in self.tabs.iter().enumerate() {
             pane.read(cx)
                 .set_shown(self.preview.is_none() && self.active_tab == Some(i) && !covered);
+        }
+        for (i, (pane, _)) in self.pinned.iter().enumerate() {
+            pane.read(cx)
+                .set_shown(self.preview.is_none() && self.active_tab.is_none() && self.active_pin == Some(i) && !covered);
         }
         let main = div()
             .relative()
@@ -1494,7 +1622,8 @@ impl Render for Workspace {
             .when(!in_tab, |p| p.child(self.top_bar(cx)))
             .child(main);
         let hints = self.page == Page::Board && !in_tab;
-        let status = crate::board::status_bar(self.board.read(cx), hints, cx);
+        let lights = self.sidebar.read(cx).service_lights(cx);
+        let status = crate::board::status_bar(self.board.read(cx), hints, lights, cx);
         let theme = cx.theme();
         let root = root.bg(theme.background).text_color(theme.foreground);
         // The status bar spans the window under the sidebar and the side panels.
@@ -1656,4 +1785,18 @@ mod tests {
         assert_eq!(ctx.summary, "Board, Row r1");
         assert_eq!(screen_context(Page::Todo, None).summary, "Todo");
     }
+}
+
+/// The notification tab a sidebar-button action opens.
+fn feed_group(action: &dyn gpui::Action) -> Option<pabrica_core::NotifyGroup> {
+    use pabrica_core::NotifyGroup::*;
+    let a = action.as_any();
+    [
+        (a.is::<OpenMentions>(), Mentions),
+        (a.is::<OpenWaiting>(), WaitingOnMe),
+        (a.is::<OpenPrFeed>(), Prs),
+        (a.is::<OpenOtherFeed>(), Other),
+    ]
+    .into_iter()
+    .find_map(|(hit, g)| hit.then_some(g))
 }

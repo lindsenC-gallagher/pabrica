@@ -49,6 +49,17 @@ impl PtySpec {
             env: Vec::new(),
         }
     }
+
+    /// The same command inside dev container `c`, where it is called `program` (`bash`, `claude`).
+    pub fn in_container(self, c: &crate::devcontainer::Container, program: &str) -> Self {
+        Self {
+            program: "docker".into(),
+            args: c.exec_args(program, &self.args, &self.env, true),
+            cwd: self.cwd,
+            size: self.size,
+            env: Vec::new(),
+        }
+    }
 }
 
 /// PowerShell 7 (`pwsh.exe` on PATH) on Windows, else `COMSPEC`; `SHELL` elsewhere.

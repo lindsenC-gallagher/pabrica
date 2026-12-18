@@ -162,6 +162,9 @@ pub struct RowDetail {
     /// Every status change of the row's tasks, oldest first.
     #[serde(default)]
     pub history: Vec<TaskStatusChange>,
+    /// Agents the row can be given to.
+    #[serde(default)]
+    pub roster: Vec<Agent>,
 }
 
 /// One task status change, kept for the row Timeline.
@@ -190,6 +193,12 @@ pub struct TaskDetail {
     /// Who it can be assigned to.
     #[serde(default)]
     pub roster: Vec<Agent>,
+    /// Its status changes, oldest first: who moved it, to what, and when.
+    #[serde(default)]
+    pub history: Vec<TaskStatusChange>,
+    /// Every session that ran it, oldest first, with model and effort.
+    #[serde(default)]
+    pub runs: Vec<Session>,
 }
 
 /// Everything needed to draw one row.

@@ -25,6 +25,18 @@ pub struct AgentProcesses(
 
 static SHARED: LazyLock<AgentProcesses> = LazyLock::new(AgentProcesses::default);
 
+static CONTAINER_API_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
+/// The loopback TCP port the API server opened for agents in dev containers; the engine passes it on.
+pub fn container_api_port() -> Option<u16> {
+    CONTAINER_API_PORT.get().copied()
+}
+
+/// Called once by the API server when its TCP port is bound.
+pub fn set_container_api_port(port: u16) {
+    let _ = CONTAINER_API_PORT.set(port);
+}
+
 impl AgentProcesses {
     /// The one table of this process: the engine fills it, the API server reads it.
     pub fn shared() -> AgentProcesses {

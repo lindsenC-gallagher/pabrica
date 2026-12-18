@@ -221,6 +221,11 @@ pub fn mentions_claude(body: &str) -> bool {
     RE.is_match(body)
 }
 
+/// A reply Claude Code posted under my account: it carries the robot marker, e.g. "🤖 **Claude Code**".
+fn is_ai_reply(body: &str) -> bool {
+    body.contains('🤖') && body.to_lowercase().contains("claude")
+}
+
 /// The Claude app first posts a "working" comment, then edits it into the answer.
 fn is_progress(body: &str) -> bool {
     let b = body.to_lowercase();
@@ -240,7 +245,7 @@ pub fn claude_events(
 ) -> Vec<IntegrationEvent> {
     let mut sorted: Vec<&Remark> = remarks.iter().collect();
     sorted.sort_by_key(|r| r.at);
-    let is_bot = |r: &Remark| r.author.eq_ignore_ascii_case(bot);
+    let is_bot = |r: &Remark| r.author.eq_ignore_ascii_case(bot) || (me.is(&r.author) && is_ai_reply(&r.body));
     let mut taken = vec![false; sorted.len()];
     let mut out = Vec::new();
     for (i, m) in sorted.iter().enumerate() {
@@ -268,6 +273,7 @@ pub fn claude_events(
                 author: a.author.clone(),
                 excerpt: excerpt(&a.body),
                 url: a.url.clone(),
+                body: a.body.clone(),
             };
             out.push(ev(target, kind, a.at));
         }
@@ -336,6 +342,7 @@ mod tests {
             open_threads: 0,
             updated_at: chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
             url: "https://github.com/o/r/pull/7".into(),
+            approvers: Vec::new(),
             in_merge_queue: false,
             my_review: None,
         }
@@ -693,6 +700,18 @@ mod claude_tests {
             .into_iter()
             .map(|e| e.kind)
             .collect()
+    }
+
+    #[test]
+    fn a_claude_code_reply_under_my_name_answers_and_is_no_mention() {
+        let remarks = [
+            remark("1", "octo-me", "@claude check the canary", 0),
+            remark("2", "octo-me", "> 🤖 **Claude Code**, acting on the `@claude` ask: done.", 1),
+        ];
+        let k = kinds(&remarks, false);
+        assert_eq!(k.len(), 2, "{k:?}");
+        assert!(matches!(&k[0], EventKind::ClaudeMention { comment_id, .. } if comment_id == "1"));
+        assert!(matches!(&k[1], EventKind::ClaudeAnswered { comment_id, .. } if comment_id == "1"));
     }
 
     #[test]

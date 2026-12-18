@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use pabrica_agents::{
     AgentControl, AgentDriver, AgentEvent, PermissionMode, SessionHandle, SessionSpec,
+    devcontainer::Container,
 };
 use pabrica_config::{ConfigApi, SecretStore, ThemeApi, secret_key_for};
 use pabrica_core::*;
@@ -101,6 +102,7 @@ enum Internal {
         session: SessionId,
         workspace: Workspace,
         handle: SessionHandle,
+        effort: Option<String>,
     },
     LaunchFailed {
         session: SessionId,
@@ -137,7 +139,14 @@ enum Internal {
     Limits(pabrica_core::ClaudeLimits),
     ShellReady {
         row: RowId,
-        workspace: Result<Workspace, String>,
+        workspace: Result<(Workspace, Option<Container>), String>,
+        size: PtySize,
+        reply: ReplyTx,
+    },
+    /// A take-over of a session that runs in a dev container, once the container is up.
+    TakeOverReady {
+        session: SessionId,
+        container: Result<Container, String>,
         size: PtySize,
         reply: ReplyTx,
     },
@@ -486,6 +495,20 @@ fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
+/// The repo's dev container for `folder`, when the repo runs in one (`repos[].devcontainer`).
+async fn in_container(repo: Option<&pabrica_config::RepoConfig>, folder: &std::path::Path) -> Result<Option<Container>, String> {
+    if !repo.is_some_and(|r| r.devcontainer) {
+        return Ok(None);
+    }
+    pabrica_agents::devcontainer::attach(folder).await.map(Some).map_err(|e| e.to_string())
+}
+
+/// Where `pabrica api` in a dev container reaches the app; set everywhere, used only in containers.
+fn container_api_env() -> Option<(String, String)> {
+    let host = pabrica_agents::devcontainer::HOST_FROM_CONTAINER;
+    pabrica_core::container_api_port().map(|p| ("PABRICA_API_TCP".into(), format!("{host}:{p}")))
+}
+
 fn permission_mode(s: &str) -> PermissionMode {
     match s {
         "acceptEdits" => PermissionMode::AcceptEdits,
@@ -660,19 +683,27 @@ impl Core {
         }
         for acct in accounts {
             let id = acct.id();
-            let token = match self
-                .deps
-                .secrets
-                .as_ref()
-                .map(|s| s.get(&secret_key_for(&id)))
-            {
-                Some(Ok(Some(t))) => t,
-                // A keystore hiccup keeps what runs; only a missing token stops it.
-                Some(Err(e)) => {
-                    tracing::warn!("could not read the token for {id}: {e}");
+            let token = match crate::providers::account_token(&acct, self.deps.secrets.as_deref()) {
+                Ok(Some(t)) => t,
+                // A keystore or gh hiccup keeps what runs; only a missing token stops it.
+                Err(e) => {
+                    tracing::warn!("could not get the token for {id}: {e}");
+                    if self.provider(&id).is_none() {
+                        self.state.health.insert(
+                            id.clone(),
+                            IntegrationHealth {
+                                id: id.clone(),
+                                state: HealthState::AuthFailed,
+                                identity: None,
+                                last_poll: None,
+                                rate: None,
+                                message: Some(e),
+                            },
+                        );
+                    }
                     continue;
                 }
-                _ => {
+                Ok(None) => {
                     if self
                         .providers
                         .get(&id)
@@ -804,6 +835,7 @@ impl Core {
     /// running provider that has none waits while the identity is fetched again.
     fn integration(&mut self, evs: Vec<IntegrationEvent>) {
         let now = self.now();
+        self.state.batch_mentions.clear();
         let mut missing: Vec<ProviderId> = Vec::new();
         for e in evs {
             let provider = match &e.target {
@@ -844,7 +876,13 @@ impl Core {
                 session,
                 workspace,
                 handle,
-            } => self.launched(session, workspace, handle, now),
+                effort,
+            } => {
+                if let Some(s) = self.state.sessions.iter_mut().find(|s| s.id == session) {
+                    s.effort = effort;
+                }
+                self.launched(session, workspace, handle, now)
+            }
             Internal::LaunchFailed { session, error } => {
                 self.state.session_failed(&session, error, now);
             }
@@ -975,12 +1013,27 @@ impl Core {
             } => {
                 let r = workspace
                     .map_err(|e| EngineError::new(ErrorCode::Internal, e))
-                    .and_then(|ws| {
+                    .and_then(|(ws, container)| {
                         let mut spec = PtySpec::shell(ws.path, size);
                         spec.env = vec![("PABRICA_ROW_ID".into(), row.to_string())];
                         spec.env.extend(ws.env);
+                        spec.env.extend(container_api_env());
+                        if let Some(c) = &container {
+                            spec = spec.in_container(c, "bash");
+                        }
                         self.start_terminal(spec, None, now)
                     });
+                let _ = reply.send(r);
+            }
+            Internal::TakeOverReady {
+                session,
+                container,
+                size,
+                reply,
+            } => {
+                let r = container
+                    .map_err(|e| EngineError::new(ErrorCode::Internal, e))
+                    .and_then(|c| self.open_session_terminal(session, size, Some(c), now));
                 let _ = reply.send(r);
             }
             Internal::Usage(u) => crate::usage::record(&mut self.state, &self.chats, u, now),
@@ -1099,6 +1152,7 @@ impl Core {
                 let me = self.state.me_on(&pr.provider).login;
                 Some((self.provider(&pr.provider)?, pr, me))
             });
+        let clone = self.state.agent_clones.get(&l.session.agent_id).cloned();
         tokio::spawn(async move {
             let cfg = deps.config.current();
             let repo = l.row.repo.as_ref().and_then(|r| cfg.repo(r)).cloned();
@@ -1117,7 +1171,7 @@ impl Core {
                     }
                 }
                 deps.workspaces
-                    .ensure(&l.row, repo.as_ref(), untrusted)
+                    .ensure(&l.row, repo.as_ref(), untrusted, clone.as_deref())
                     .await
             };
             let fail = |error: String| Internal::LaunchFailed {
@@ -1131,12 +1185,21 @@ impl Core {
                     return;
                 }
             };
+            let container = match in_container(repo.as_ref(), &workspace.path).await {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = tx.send(fail(e));
+                    return;
+                }
+            };
+            let effort = cfg.agents.effort.get(&l.task.kind).map(|e| e.as_str().to_owned());
             let spec = SessionSpec {
+                container,
                 session: l.session.id.clone(),
                 resume: l.resume.clone(),
                 cwd: workspace.path.clone(),
                 model: l.session.model.clone(),
-                effort: cfg.agents.effort.get(&l.task.kind).map(|e| e.as_str().to_owned()),
+                effort: effort.clone(),
                 prompt: l.prompt.clone(),
                 system_append: match &workspace.brief {
                     Some(b) => format!("{}\n\n{b}", pabrica_agents::system_rules(&l.task)),
@@ -1157,6 +1220,7 @@ impl Core {
                     ("PABRICA_SESSION_TOKEN".into(), token),
                 ]
                 .into_iter()
+                .chain(container_api_env())
                 .chain(workspace.env.iter().cloned())
                 .chain(deps.options.agent_env.iter().cloned())
                 .collect(),
@@ -1166,6 +1230,7 @@ impl Core {
                     session: l.session.id.clone(),
                     workspace,
                     handle,
+                    effort,
                 },
                 Err(e) => fail(e.to_string()),
             };
@@ -1203,14 +1268,11 @@ impl Core {
             .filter(|r| r.is_open())
             .map(|r| r.id.clone())
             .collect();
-        self.state.pool_free.clear();
-        self.state.pool_held.clear();
-        for r in &cfg.repos {
-            if let Some(s) = self.deps.workspaces.pool(r, &open) {
-                self.state.pool_free.insert(r.id.clone(), s.free);
-                self.state.pool_held.extend(s.held);
-            }
-        }
+        self.state.pools = cfg
+            .repos
+            .iter()
+            .filter_map(|r| Some((r.id.clone(), self.deps.workspaces.pool(r, &open)?)))
+            .collect();
     }
 
     async fn flush(&mut self) {
@@ -2098,7 +2160,24 @@ impl Core {
             TerminalOpen {
                 target: TerminalTarget::Session { id },
                 size,
-            } => self.open_session_terminal(id, size, now),
+            } => match self.container_folder(&id) {
+                Some(folder) => {
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        let container = pabrica_agents::devcontainer::attach(&folder)
+                            .await
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(Internal::TakeOverReady {
+                            session: id,
+                            container,
+                            size,
+                            reply,
+                        });
+                    });
+                    return;
+                }
+                None => self.open_session_terminal(id, size, None, now),
+            },
             TerminalInput { id, bytes } => self.to_terminal(id, PtyInput::Bytes(bytes)),
             TerminalResize { id, size } => {
                 let r = self.to_terminal(id, PtyInput::Resize(size));
@@ -2109,7 +2188,14 @@ impl Core {
                 r
             }
             TerminalClose { id } => self.to_terminal(id, PtyInput::Kill),
-            other => self.state.handle(other, now),
+            other => {
+                let mut r = self.state.handle(other, now);
+                // Temp runs live outside the state: chats here, set-up prompts in the registry.
+                if let Ok(Reply::Orchestrator(o)) = &mut r {
+                    o.temp = self.chats.temp().into_iter().chain(crate::temp::list()).collect();
+                }
+                r
+            }
         };
         let _ = reply.send(result);
     }
@@ -2334,11 +2420,15 @@ impl Core {
             let repo = row.repo.as_ref().and_then(|id| cfg.repo(id)).cloned();
             let ws = {
                 let _g = lock.lock().await;
-                deps.workspaces.ensure(&row, repo.as_ref(), untrusted).await
+                deps.workspaces.ensure(&row, repo.as_ref(), untrusted, None).await
+            };
+            let ws = match ws {
+                Ok(w) => in_container(repo.as_ref(), &w.path).await.map(|c| (w, c)),
+                Err(e) => Err(e.to_string()),
             };
             let _ = tx.send(Internal::ShellReady {
                 row: row.id,
-                workspace: ws.map_err(|e| e.to_string()),
+                workspace: ws,
                 size,
                 reply,
             });
@@ -2349,6 +2439,7 @@ impl Core {
         &mut self,
         id: SessionId,
         size: PtySize,
+        container: Option<Container>,
         now: Timestamp,
     ) -> Result<Reply, EngineError> {
         let t = self.state.take_over(&id, now)?;
@@ -2375,7 +2466,20 @@ impl Core {
         spec.env = t.env;
         spec.env
             .extend(self.git_envs.get(&id).into_iter().flatten().cloned());
+        spec.env.extend(container_api_env());
+        if let Some(c) = &container {
+            spec = spec.in_container(c, "claude");
+        }
         self.start_terminal(spec, Some(id), now)
+    }
+
+    /// The folder whose dev container a session runs in, when its repo runs in one.
+    fn container_folder(&self, id: &SessionId) -> Option<std::path::PathBuf> {
+        let s = self.state.session(id)?;
+        let row = self.state.task(s.task_id.as_ref()?).ok()?.row_id.clone();
+        let repo = self.state.row(&row).ok()?.repo.clone()?;
+        let on = self.deps.config.current().repo(&repo)?.devcontainer;
+        on.then(|| s.cwd.clone())
     }
 
     fn start_terminal(
@@ -2469,7 +2573,7 @@ impl Core {
                 resume: l.resume,
                 cwd,
                 model: crate::chat::chat_model(&cfg.agents.chat_model),
-                effort: None,
+                effort: cfg.agents.chat_effort.map(|e| e.as_str().to_owned()),
                 prompt: l.prompt,
                 system_append: crate::chat::system_prompt(),
                 permission_mode: PermissionMode::Default,
@@ -2483,6 +2587,7 @@ impl Core {
                 .into_iter()
                 .chain(deps.options.agent_env.iter().cloned())
                 .collect(),
+                container: None,
             };
             let (chat, epoch) = (l.chat, l.epoch);
             let msg = match deps.driver.start(spec).await {

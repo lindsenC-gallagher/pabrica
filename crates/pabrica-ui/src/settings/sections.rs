@@ -4,6 +4,7 @@ use gpui::{
     AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
+use gpui_component::Disableable as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::Input;
@@ -63,8 +64,10 @@ impl SettingsPage {
                 .into_any_element(),
             Section::Network => self.network(window, cx).into_any_element(),
             Section::Appearance => self.appearance(window, cx).into_any_element(),
+            Section::Pinned => self.pins(window, cx).into_any_element(),
             Section::Keyboard => self.keyboard(window, cx).into_any_element(),
             Section::Data => self.data(window, cx).into_any_element(),
+            Section::About => about(cx).into_any_element(),
         }
     }
 
@@ -402,9 +405,31 @@ impl SettingsPage {
                     .child(self.text_row(
                         &format!("{base}.pool"),
                         "Clone pool",
-                        "Full paths of existing clones rows take turns in, comma separated. Overrides isolation.",
+                        "Full paths of existing clones rows take turns in, comma separated. Overrides isolation. Each clone gets its own agent, named after it.",
                         FieldKind::List,
                         window,
+                        cx,
+                    ))
+                    .child(self.text_row(
+                        &format!("{base}.init_prompt"),
+                        "Clone set-up prompt",
+                        "Claude Code runs this in a pool clone with uncommitted changes before passing it over, e.g. stash work in progress but keep local set-up. The clone is used if it is clean afterwards.",
+                        FieldKind::Optional,
+                        window,
+                        cx,
+                    ))
+                    .child(self.text_row(
+                        &format!("{base}.agent_prefix"),
+                        "Agent name prefix",
+                        "Clone agents are named prefix-clone, e.g. ccws-3. Blank uses a short form of the repo id.",
+                        FieldKind::Optional,
+                        window,
+                        cx,
+                    ))
+                    .child(self.switch_row(
+                        &format!("{base}.devcontainer"),
+                        "Dev container",
+                        "Agents, take-overs and shells run inside the clone's dev container. Needs Docker and the devcontainer CLI.",
                         cx,
                     ))
                     .child(
@@ -773,7 +798,7 @@ impl SettingsPage {
             window,
             cx,
         ));
-        // Each event: in the app, an OS notification (when pabrica is not in front), both or neither.
+        // Each event: off (never shown), silent (in the feed, already read), in the app, and an OS notification (when pabrica is not in front).
         for group in NotifyGroup::ALL {
             let head = h_flex()
                 .child(div().flex_1().child(self.section_title(group.label(), cx)))
@@ -783,6 +808,8 @@ impl SettingsPage {
                         .pt_4()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
+                        .child(div().w(px(56.0)).child("Off"))
+                        .child(div().w(px(56.0)).child("Silent"))
                         .child(div().w(px(56.0)).child("In-app"))
                         .child(div().w(px(56.0)).child("OS")),
                 );
@@ -793,26 +820,31 @@ impl SettingsPage {
             {
                 let path = form::channel_path(kind);
                 let ch = form::channel_for(&self.value, kind);
-                let tick = |id: &str, on: bool, os: bool, cx: &mut Context<Self>| {
+                let tick = |id: &str, on: bool, which: u8, cx: &mut Context<Self>| {
                     let key = path.clone();
                     div().w(px(56.0)).child(
                         Checkbox::new(SharedString::from(format!("{id}-{path}")))
                             .checked(on)
+                            // Off silences everything, so the rest has nothing to say.
+                            .disabled(which != 0 && ch.off)
                             .on_click(cx.listener(move |p, on: &bool, _, cx| {
                                 let mut ch = form::channel_for(&p.value, kind);
-                                if os {
-                                    ch.os = *on;
-                                } else {
-                                    ch.in_app = *on;
+                                match which {
+                                    0 => ch.off = *on,
+                                    1 => ch.silent = *on,
+                                    2 => ch.in_app = *on,
+                                    _ => ch.os = *on,
                                 }
-                                p.set(&key, json!({ "in_app": ch.in_app, "os": ch.os }), cx);
+                                p.set(&key, json!({ "in_app": ch.in_app, "os": ch.os, "off": ch.off, "silent": ch.silent }), cx);
                             })),
                     )
                 };
                 let control = h_flex()
                     .gap_4()
-                    .child(tick("in-app", ch.in_app, false, cx))
-                    .child(tick("os", ch.os, true, cx));
+                    .child(tick("off", ch.off, 0, cx))
+                    .child(tick("silent", ch.silent, 1, cx))
+                    .child(tick("in-app", ch.in_app, 2, cx))
+                    .child(tick("os", ch.os, 3, cx));
                 col = col.child(self.row(&path, kind.label(), "", control, cx));
             }
         }
@@ -1162,5 +1194,88 @@ fn iso(i: Isolation) -> &'static str {
         Isolation::Worktree => "worktree",
         Isolation::Clone => "clone",
         Isolation::InPlace => "in_place",
+    }
+}
+
+/// The app's version, from the workspace's semver `version` in Cargo.toml.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn about(cx: &gpui::App) -> impl IntoElement {
+    let theme = cx.theme();
+    v_flex()
+        .gap_2()
+        .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child("pabrica"))
+        .child(div().text_sm().child(format!("Version {VERSION}")))
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Versions follow semantic versioning: major.minor.patch."),
+        )
+}
+
+#[cfg(test)]
+mod about_tests {
+    #[test]
+    fn the_version_is_semver() {
+        let parts: Vec<&str> = super::VERSION.split(['-', '+']).next().unwrap().split('.').collect();
+        assert_eq!(parts.len(), 3, "{}", super::VERSION);
+        assert!(parts.iter().all(|p| p.parse::<u64>().is_ok()), "{}", super::VERSION);
+    }
+}
+
+impl SettingsPage {
+    /// Pinned pages: web pages above Recent in the sidebar, each kept loaded once opened.
+    fn pins(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let pins = self.config.ui.pins.clone();
+        let mut col = v_flex()
+            .gap_2()
+            .child(div().text_lg().child("Pinned pages"))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Web pages above Recent in the sidebar. A click shows the page here, with no tab, and it stays loaded when you switch away.",
+            ));
+        for (i, pin) in pins.iter().enumerate() {
+            let base = format!("ui.pins.{i}");
+            let what = format!("the pin {}", pin.title);
+            col = col.child(
+                card(cx)
+                    .p_2()
+                    .gap_1()
+                    .child(self.text_row(&format!("{base}.title"), "Title", "The name in the sidebar.", FieldKind::Text, window, cx))
+                    .child(self.text_row(&format!("{base}.url"), "URL", "The page to open.", FieldKind::Url, window, cx))
+                    .child(self.text_row(
+                        &format!("{base}.icon"),
+                        "Icon",
+                        "An image URL. Blank uses the site's favicon.",
+                        FieldKind::Optional,
+                        window,
+                        cx,
+                    ))
+                    .child(
+                        h_flex().child(
+                            Button::new(SharedString::from(format!("remove-pin-{i}")))
+                                .label("Unpin")
+                                .danger()
+                                .small()
+                                .on_click(cx.listener(move |p, _, window, cx| {
+                                    p.confirm_remove("ui.pins", i, what.clone(), window, cx)
+                                })),
+                        ),
+                    ),
+            );
+        }
+        col.child(
+            h_flex().child(
+                Button::new("add-pin")
+                    .icon(IconName::Plus)
+                    .label("Pin a page")
+                    .outline()
+                    .small()
+                    .on_click(cx.listener(|p, _, _, cx| {
+                        p.add("ui.pins", json!({"title": "New page", "url": "https://example.com"}), cx)
+                    })),
+            ),
+        )
     }
 }

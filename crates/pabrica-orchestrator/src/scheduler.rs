@@ -1,8 +1,11 @@
 //! The pure scheduling pass. Owned by stream S8.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use pabrica_core::*;
+
+pub use crate::workspace::PoolSlots;
 
 pub struct SchedInput<'a> {
     pub rows: &'a [Row],
@@ -23,10 +26,10 @@ pub struct SchedInput<'a> {
     pub manual_kinds: &'a std::collections::BTreeSet<TaskKind>,
     /// Clean session per task kind from config; kinds not listed use `default_clean_session`.
     pub clean_session: &'a std::collections::BTreeMap<TaskKind, bool>,
-    /// Free clones per repo with a clone pool: a row new to the pool waits while there is none.
-    pub pool_free: &'a HashMap<RepoId, usize>,
-    /// Rows that need no new pool clone: they hold one, or run on someone else's code elsewhere.
-    pub pool_held: &'a HashSet<RowId>,
+    /// Each pooled repo's free clones and the clone each row holds.
+    pub pools: &'a HashMap<RepoId, PoolSlots>,
+    /// The clone each clone agent works in. Other agents take rows of repos with no pool.
+    pub agent_clones: &'a HashMap<AgentId, PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -132,17 +135,15 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
                 .map(|id| (id, r.clone()))
         })
         .collect();
-    let mut pool_free: HashMap<&RepoId, usize> =
-        input.pool_free.iter().map(|(k, n)| (k, *n)).collect();
-    let mut pool_held = input.pool_held.clone();
-    // A row in flight took a clone already, or is taking one now.
-    for r in &in_flight {
-        if let Some(n) = repo_of(r).and_then(|id| pool_free.get_mut(id))
-            && pool_held.insert(r.clone())
-        {
-            *n = n.saturating_sub(1);
-        }
-    }
+    // Clones taken this pass, or by an agent still busy before its row's clone is recorded.
+    let mut taken: HashSet<&PathBuf> = input
+        .tasks
+        .iter()
+        .filter(|t| in_flight.contains(&t.row_id))
+        .filter_map(|t| t.assignee.as_ref())
+        .chain(&busy)
+        .filter_map(|a| input.agent_clones.get(a))
+        .collect();
     let mut out = Vec::new();
 
     for t in ready {
@@ -165,18 +166,23 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
         if shared.is_some_and(|id| in_place_rows.get(id).is_some_and(|r| *r != t.row_id)) {
             continue;
         }
-        let pooled = repo_of(&t.row_id)
-            .filter(|id| pool_free.contains_key(*id) && !pool_held.contains(&t.row_id));
-        if pooled.is_some_and(|id| pool_free.get(id) == Some(&0)) {
-            continue;
-        }
-        let Some(agent) = pick_agent(t, input.agents, &busy) else {
+        // A pooled repo's row runs on the agent of the clone it holds, else of a free one.
+        let clone_of = |a: &Agent| input.agent_clones.get(&a.id);
+        let candidates: Vec<&Agent> = match repo_of(&t.row_id).and_then(|id| input.pools.get(id)) {
+            Some(pool) => {
+                let fits = |c: &PathBuf| match pool.held.get(&t.row_id) {
+                    Some(held) => held == c,
+                    None => pool.free.contains(c) && !taken.contains(c),
+                };
+                input.agents.iter().filter(|a| clone_of(a).is_some_and(fits)).collect()
+            }
+            None => input.agents.iter().filter(|a| clone_of(a).is_none()).collect(),
+        };
+        let row_agent = rows.get(&t.row_id).and_then(|r| r.agent.as_ref());
+        let Some(agent) = pick_agent(t, row_agent, &candidates, &busy) else {
             continue;
         };
-        if let Some(n) = pooled.and_then(|id| pool_free.get_mut(id)) {
-            *n -= 1;
-            pool_held.insert(t.row_id.clone());
-        }
+        taken.extend(clone_of(agent));
         busy.insert(agent.id.clone());
         in_flight.insert(t.row_id.clone());
         if let Some(id) = shared {
@@ -193,13 +199,19 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
     out
 }
 
-fn pick_agent<'a>(t: &Task, agents: &'a [Agent], busy: &HashSet<AgentId>) -> Option<&'a Agent> {
-    let idle = |a: &&Agent| a.enabled && !a.is_human() && !busy.contains(&a.id);
-    // An assignee that no longer exists (an old roster name) counts as unassigned.
-    if let Some(id) = t.assignee.as_ref().filter(|id| agents.iter().any(|a| &a.id == *id)) {
-        return agents.iter().filter(idle).find(|a| &a.id == id);
+/// The task's assignee, else its row's agent, else the best idle fit.
+fn pick_agent<'a>(
+    t: &Task,
+    row_agent: Option<&AgentId>,
+    agents: &[&'a Agent],
+    busy: &HashSet<AgentId>,
+) -> Option<&'a Agent> {
+    let idle = |a: &&&'a Agent| a.enabled && !a.is_human() && !busy.contains(&a.id);
+    // An assignee that no longer exists, or cannot take this row, counts as unassigned.
+    if let Some(id) = t.assignee.as_ref().or(row_agent).filter(|id| agents.iter().any(|a| &a.id == *id)) {
+        return agents.iter().filter(idle).find(|a| &a.id == id).copied();
     }
-    best_fit(agents.iter().filter(idle), t.kind)
+    best_fit(agents.iter().filter(idle).copied(), t.kind)
 }
 
 pub fn model_for(agent: &Agent, kind: TaskKind) -> String {
@@ -280,8 +292,8 @@ mod tests {
         snoozed: HashSet<TaskId>,
         manual_kinds: std::collections::BTreeSet<TaskKind>,
         clean_session: std::collections::BTreeMap<TaskKind, bool>,
-        pool_free: HashMap<RepoId, usize>,
-        pool_held: HashSet<RowId>,
+        pools: HashMap<RepoId, PoolSlots>,
+        agent_clones: HashMap<AgentId, PathBuf>,
     }
 
     fn agent(id: &str, role: AgentRole, model: &str) -> Agent {
@@ -316,8 +328,8 @@ mod tests {
                 snoozed: HashSet::new(),
                 manual_kinds: Default::default(),
                 clean_session: Default::default(),
-                pool_free: HashMap::new(),
-                pool_held: HashSet::new(),
+                pools: HashMap::new(),
+                agent_clones: HashMap::new(),
             }
         }
 
@@ -338,6 +350,7 @@ mod tests {
                 branch: None,
                 pr: None,
                 work_item: None,
+                agent: None,
                 created_at: t0(),
                 closed_at: None,
                 seq: 0,
@@ -378,6 +391,7 @@ mod tests {
                 agent_id: agent.into(),
                 cwd: ".".into(),
                 model: "opus".into(),
+                effort: None,
                 state,
                 context_tokens: 10,
                 context_limit: 100,
@@ -401,8 +415,8 @@ mod tests {
                 snoozed: &self.snoozed,
                 manual_kinds: &self.manual_kinds,
                 clean_session: &self.clean_session,
-                pool_free: &self.pool_free,
-                pool_held: &self.pool_held,
+                pools: &self.pools,
+                agent_clones: &self.agent_clones,
             })
         }
 
@@ -622,6 +636,16 @@ mod tests {
     }
 
     #[test]
+    fn the_row_agent_runs_its_tasks_unless_a_task_names_its_own() {
+        let mut w = World::new();
+        w.row("a", 1, &[Manual]);
+        w.rows[0].agent = Some("tester".into());
+        assert_eq!(w.run()[0].agent.0, "tester");
+        w.tasks[0].assignee = Some("reviewer".into());
+        assert_eq!(w.run()[0].agent.0, "reviewer");
+    }
+
+    #[test]
     fn an_assignee_that_no_longer_exists_lets_any_agent_take_it() {
         let mut w = World::new();
         w.row("a", 1, &[Manual]);
@@ -758,34 +782,56 @@ mod tests {
     }
 
     #[test]
-    fn a_full_clone_pool_keeps_new_rows_waiting() {
+    fn each_clone_has_its_own_agent_and_a_row_stays_on_its_clone() {
         let mut w = World::new();
         w.limits.max_parallel_agents = 10;
         w.limits.max_active_rows = 0;
-        w.agents
-            .push(agent("developer2", AgentRole::Developer, "opus"));
+        let (c1, c2) = (PathBuf::from("/app/1"), PathBuf::from("/app/2"));
+        for (id, c) in [("app-1", &c1), ("app-2", &c2)] {
+            w.agents.push(agent(id, AgentRole::Dynamic, "dynamic"));
+            w.agent_clones.insert(id.into(), c.clone());
+        }
         w.row("a", 1, &[Develop, Review]);
         w.row("b", 2, &[Develop]);
         w.row("c", 3, &[Develop]);
-        for r in &mut w.rows {
+        w.row("other", 4, &[Develop]);
+        for r in w.rows.iter_mut().filter(|r| r.id.0 != "other") {
             r.repo = Some("app".into());
         }
-        w.pool_free.insert("app".into(), 1);
-        // One clone: a takes it; b and c wait.
-        assert_eq!(w.started(), ["a_0"]);
-        // A row in flight counts even before its clone is recorded.
-        w.status("a_0", TaskStatus::InProgress);
-        assert!(w.started().is_empty());
-        // A row that holds a clone, or runs elsewhere, needs no free one.
-        w.pool_free.insert("app".into(), 0);
-        w.pool_held.extend(["a".into(), "c".into()]);
-        assert_eq!(w.started(), ["c_0"]);
-        // A freed clone lets the next row start.
-        w.pool_held.clear();
-        w.status("a_0", TaskStatus::Closed);
-        w.status("a_1", TaskStatus::Closed);
-        w.pool_free.insert("app".into(), 1);
-        assert_eq!(w.started(), ["b_0"]);
+        let pool = |free: &[&PathBuf], held: &[(&str, &PathBuf)]| PoolSlots {
+            free: free.iter().map(|p| (*p).clone()).collect(),
+            held: held.iter().map(|(r, p)| (RowId::from(*r), (*p).clone())).collect(),
+        };
+        w.pools.insert("app".into(), pool(&[&c1, &c2], &[]));
+        let who = |w: &World| -> Vec<(String, String)> {
+            w.run().into_iter().map(|a| (a.task.0, a.agent.0)).collect()
+        };
+        let pair = |t: &str, a: &str| (t.to_owned(), a.to_owned());
+        // Two free clones: their agents take a and b; c waits; a repo with no pool gets a general agent.
+        let first = who(&w);
+        assert_eq!(first[..2], [pair("a_0", "app-1"), pair("b_0", "app-2")]);
+        assert!(first.iter().all(|(t, a)| t != "c_0" && (t != "other_0" || !a.starts_with("app-"))), "{first:?}");
+        // a holds clone 2 now: only app-2 runs it, even with clone 1 free.
+        w.pools.insert("app".into(), pool(&[&c1], &[("a", &c2)]));
+        assert!(who(&w).contains(&pair("a_0", "app-2")));
+        // A busy clone agent is not given a second row.
+        w.sessions.push(Session {
+            id: "s1".into(),
+            claude_session_id: None,
+            task_id: Some("b_0".into()),
+            agent_id: "app-1".into(),
+            cwd: Default::default(),
+            model: "opus".into(),
+            effort: None,
+            state: SessionState::Running,
+            context_tokens: 0,
+            context_limit: 0,
+            cost_usd: 0.0,
+            last_action: None,
+            updated_at: chrono::Utc::now(),
+        });
+        w.status("b_0", TaskStatus::InProgress);
+        assert!(!who(&w).iter().any(|(t, _)| t == "c_0"), "c waits for a free clone");
     }
 
     #[test]

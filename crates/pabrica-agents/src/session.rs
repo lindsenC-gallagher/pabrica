@@ -43,13 +43,14 @@ pub fn resume_spec(
         resume: Some(stored.claude_session_id.clone()?),
         cwd: stored.cwd.clone(),
         model: stored.model.clone(),
-        effort: None,
+        effort: stored.effort.clone(),
         prompt: prompt.to_owned(),
         system_append,
         permission_mode,
         untrusted: false,
         allowed_tools: Vec::new(),
         env: Vec::new(),
+        container: None,
     })
 }
 
@@ -310,6 +311,7 @@ mod tests {
             agent_id: AgentId::from("developer"),
             cwd: PathBuf::from("C:/work/row"),
             model: "opus".into(),
+            effort: None,
             state,
             context_tokens: 0,
             context_limit: 0,

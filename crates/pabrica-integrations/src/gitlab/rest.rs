@@ -378,6 +378,7 @@ impl Mr {
             open_threads,
             updated_at: self.updated_at,
             url: self.web_url.clone(),
+            approvers: Vec::new(),
             in_merge_queue: false,
             my_review: None,
         }

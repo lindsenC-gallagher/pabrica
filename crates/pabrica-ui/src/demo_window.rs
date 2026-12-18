@@ -151,6 +151,7 @@ const EVENTS: [(&str, Make); 20] = [
             author: "claude[bot]".into(),
             excerpt: "(demo) Here is what I found: the list re-sorts on every poll.".into(),
             url: url(&format!("{id}-answer")),
+            body: String::new(),
         }
     }),
     ("Mentions me", |ids, text| {

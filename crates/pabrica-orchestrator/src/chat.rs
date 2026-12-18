@@ -82,6 +82,17 @@ pub struct Chats {
 }
 
 impl Chats {
+    /// Chats with a turn running, for the Agents list.
+    pub fn temp(&self) -> Vec<TempSession> {
+        self.list
+            .iter()
+            .filter(|c| self.runs.get(&c.detail.chat.id).is_some_and(|r| r.answer.is_some()))
+            .map(|c| TempSession {
+                label: format!("Ask Claude: {}", c.detail.chat.title),
+            })
+            .collect()
+    }
+
     pub fn new(list: Vec<StoredChat>) -> Self {
         Self {
             list,

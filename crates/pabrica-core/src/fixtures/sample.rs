@@ -143,6 +143,7 @@ fn row(id: &str, kind: RowKind, title: &str, rank: i64, now: Timestamp) -> Row {
         branch: None,
         pr: None,
         work_item: None,
+        agent: None,
         created_at: now - Duration::days(3) + Duration::minutes(rank),
         closed_at: None,
         seq: 0,
@@ -167,6 +168,7 @@ fn session(s: SessionSpec<'_>, now: Timestamp) -> Session {
         agent_id: AgentId::from(s.agent),
         cwd: "worktrees/doors".into(),
         model: s.model.into(),
+        effort: None,
         state: s.state,
         context_tokens: s.tokens,
         context_limit: 200_000,
@@ -419,6 +421,7 @@ pub fn state(now: Timestamp) -> FakeState {
             author: "claude[bot]".into(),
             excerpt: "The list re-sorts on every poll. Sorting by id keeps it stable.".into(),
             url: "https://github.com/example/doors/pull/42#issuecomment-22".into(),
+            body: String::new(),
             at: now,
         });
     }
@@ -537,6 +540,7 @@ pub fn state(now: Timestamp) -> FakeState {
             open_threads: 1,
             updated_at: now - Duration::minutes(20),
             url: "https://github.com/example/doors/pull/42".into(),
+            approvers: Vec::new(),
             in_merge_queue: false,
             my_review: None,
         },
@@ -554,6 +558,7 @@ pub fn state(now: Timestamp) -> FakeState {
             open_threads: 3,
             updated_at: now - Duration::hours(2),
             url: "https://github.com/example/doors/pull/57".into(),
+            approvers: Vec::new(),
             in_merge_queue: false,
             my_review: Some(MyReview {
                 state: MyReviewState::Dismissed,
@@ -572,10 +577,19 @@ pub fn state(now: Timestamp) -> FakeState {
         iteration: Some("Doors\\Sprint 42".into()),
         url: format!("https://tfs.example.com/tfs/DefaultCollection/Doors/_workitems/edit/{id}"),
         updated_at: now - Duration::days(1),
+        parent: None,
     };
     let work_items = vec![
         wi(1234, "Door schedule editor", "Feature Backlog"),
-        wi(5678, "Update controller firmware notes", "Task"),
+        WorkItemSnapshot {
+            parent: Some(crate::WorkItemParent {
+                wi: work_item(1234),
+                title: "Door schedule editor".into(),
+                kind: "Feature Backlog".into(),
+                url: "https://tfs.example.com/tfs/DefaultCollection/Doors/_workitems/edit/1234".into(),
+            }),
+            ..wi(5678, "Update controller firmware notes", "Task")
+        },
     ];
 
     let todo = |id: &str, title: &str, due: Option<Timestamp>, done: bool, order: i64| Todo {

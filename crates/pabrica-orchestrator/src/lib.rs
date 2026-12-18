@@ -22,6 +22,7 @@ mod short_refs;
 pub mod sim;
 mod sqlite;
 mod state;
+mod temp;
 mod terminal;
 mod usage;
 mod workspace;

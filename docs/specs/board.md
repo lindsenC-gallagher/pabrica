@@ -86,6 +86,30 @@ The board is the main page. It shows every open row as a lane and every task as 
 - Right-click a link (detail header button, task Source and answer links, work item links, timeline lines) for **Open here**, **Open in browser** and **Copy link**.
 - **Open** on a notification (toast or feed) shows the item in a **temporary tab** at the right end of the strip, titled in italics. Switching to any other tab, the app or a page closes it, and a second notification replaces it.
 
+**Pinned pages**
+
+- `ui.pins` lists web pages that show under **Pinned**, above Recent in the sidebar. Each has a title, a URL and an optional icon URL. With no icon, the site's `/favicon.ico` is used, and a globe shows while it loads or if it fails.
+- A click shows the page in place of the app page, with **no tab**. Going to the board and back does not reload it: each pinned page keeps its own web view once opened.
+- Settings > Appearance > **Pinned pages** adds, edits and unpins them.
+
+**Row header and cards (this round)**
+
+- Header lines link out: the ADO item opens its work item, the PR line its PR, the branch line the branch on GitHub. They open in the web view, without opening the row.
+- **Approved:** shows who approved on hover, from GitHub's latest review per reviewer (`PrSnapshot.approvers`).
+- A card's assignee (or "Unassigned") is a menu button with the same choices as the detail pane's Assignee menu, for open tasks.
+- Column headers always read `shown/all`, where all counts closed rows and filtered ones too.
+- The detail header's Open and Close are icon buttons with tooltips. Closing a task from the detail pane closes the pane.
+- Closing a row keeps its Waiting, Available and In progress tasks where they are; their live sessions stop. Reopening queues in-progress local tasks again.
+- A task that runs remotely (`@claude`) can be dragged to Closed.
+- A row whose work item is a Task shows its parent on the FBI line (`WorkItemSnapshot.parent`, fetched by the ADO poll in one extra batch), linked to the parent in TFS.
+- The sidebar logo puffs smoke while any agent is working.
+- The task pane's **Activity** lists each run (agent, model, effort, cost) and each status change with its time, who made it, and how long the task sat in the status it left.
+- A PR review row whose PR is already approved closes its not-started PR summary and Code review as superseded. One you move back out of Closed yourself runs anyway.
+- "Review again" (my approval reset) closes as superseded once anyone approves, or straight away if the PR is still approved by others.
+- The status bar's left end has Azure DevOps, GitHub and Claude icons: green when up, red on a sign-in failure, rate limit or refused usage window, grey when down or not set up. Hover for details.
+- **Temp:** rows at the bottom of Agents list short-lived Claude runs (an Ask Claude turn, a clone's set-up prompt) while they run.
+- Release builds open no console window; `pabrica api` attaches to the terminal it runs from. Child processes start with no window.
+
 Opening any detail records a history entry.
 
 ## Key types and interfaces
@@ -201,3 +225,21 @@ S11, 2026-12-16. Built in `pabrica-ui/src/board/**` and `pabrica-ui/src/detail/*
 - **Chip counts (2026-12-18):** each quick filter chip shows, in brackets after its label, how many rows it would show on its own, with the search and kinds still applied and the other chips ignored: "Has PR (3)". The shortcut number stays in its key badge. The board fetches a second snapshot with the chips cleared to count them (`nav::without_chips`, `nav::chip_counts`). Test: `each_chip_counts_the_rows_it_alone_would_show`.
 - **Counts in column headers (2026-12-18):** the counts line above the board is gone. Each column header carries its count instead: Work counts rows, In progress includes Blocked and Answered. While a filter hides some, a header reads shown/total, such as "Waiting 1/3". The total comes from the unfiltered board the view fetches alongside the filtered one, which also feeds the chip counts. Test: `column_headers_count_their_tasks_and_show_the_total_while_filtered`.
 - **New-row dialog (2026-12-18):** `n` (or New row) opens a dialog instead of the thin bar: Kind, Title, Details, Link (a PR or work item URL), Repo, Start, YOLO and Hold. Enter in the title or Add row creates it; Esc or Cancel closes it. Start shows only for feature and bug rows: "Auto: from the PR" (the default) or "At <step>" for work already under way. The repo starts on `app.default_repo`, else the first repo. A title is optional when there is a link. `board/new_row.rs`. Tests: `the_form_builds_a_row_and_needs_a_title_or_a_link`, `only_rows_with_a_pipeline_offer_a_start_step`, `new_rows_start_on_the_default_repo_or_the_first`.
+- **Most-used repos first (2026-12-18):** the new-row dialog lists repos by use, not config order. `rules::repo_ranking` scores each repo by the rows that use it, each row's weight halving every 30 days, so a repo used often outranks one used once today. The board fetches it with `app.repo_ranking` on load and after each new row; `nav::rank_repos` puts unused repos after, in config order. The default repo is still the one picked first. Tests: `repos_rank_by_use_with_old_rows_fading`, `the_new_row_repo_list_puts_the_most_used_first`.
+- **Title from the link (2026-12-18):** a row made with a blank title (or a URL as its title) takes its PR's title once the PR is fetched, else its work item's. A work item title that landed first gives way to the PR's. A title you typed is never replaced, and closed rows are left alone. `rules::inferred_title`, applied by `State::infer_titles` on row create and on each PR or work item fetch. Tests: `a_row_from_a_link_takes_the_pr_title_then_the_work_item_title`, `a_row_made_from_a_pr_link_takes_the_pr_title`.
+- **Detail tabs wrap (2026-12-18):** the row detail tab bar wraps onto a second line when the pane is too narrow, so Terminal is never cut off.
+- **Edit a row's title (2026-12-18):** clicking the title in the row detail header turns it into a text box. Enter saves it through `row.update`; leaving the box cancels; an empty or unchanged title is not sent.
+- **Close a row (2026-12-18):** the row detail header has **Close row** for open rows, and on the board `d d` (or `Space w d`) closes the selected row. Both ask first through `detail::confirm_close_row`, which names any agent the close would stop, then send `row.close`. Closed rows go to the graveyard.
+- **Graveyard layout (2026-12-18):** the wrapper that holds the "Graveyard (N)" line and the first closed row is full width, so that row's columns line up with the rest.
+- **Notification feed layout (2026-12-18):** a long title wraps instead of pushing **Snooze 1h** off the panel.
+- **Board keys after a panel closes (2026-12-18):** closing the detail pane, the notifications feed, chat or a preview, and `Esc`, used to hand focus to the app frame, so board keys stopped until the next click. `Workspace::focus_page` now focuses the page on show (board, todo or history; the frame only while a web tab or preview shows), and the app starts with the page focused. `Alt` shortcuts were never affected: they bind on the frame.
+- **Agents in the sidebar (2026-12-18):** the Agents list shows every enabled agent (`agent.list`, so each clone agent such as `ccw-3`), in roster order: the task it works on, or a muted `zzz` when no Claude Code runs for it. Anyone else working (the Claude app) follows. Recent items show their whole title on hover. Test: `every_agent_gets_a_line_and_idle_ones_have_no_task`.
+- **PR summary into the review task (2026-12-18):** when a PR summary task finishes, its summary becomes the body of the row's open Code review, Human review or Signoff task, unless that body has text already (`State::fill_human_review`). Test: `a_finished_pr_summary_fills_the_code_review_task`.
+- **Row header lines (2026-12-18):** under the title, the header shows labelled lines with plain values, not boxes: `ADO FBI:` (the row's work item when it is not a Task; the label follows its type, so a bug shows `ADO Bug:`), `ADO Task:` (the work item when it is a Task, else blank), the GitHub icon with `#<n> <PR title>` (grey while a draft, green when open for review, blank with no PR), and `branch: <repo>:<branch>` (`nav::branch_line`). The work item and PR lines open their tabs. Every other tag follows on its own line: the row kind, the PR state and checks, the work item state, needs, hold and YOLO. A Task's parent FBI is not fetched yet, so that line stays blank for a Task. Test: `work_item_types_shorten_to_initials`.
+- **Footer hint in vim style (2026-12-18):** the board footer names leader keys in vim style: "hjkl move · Enter open · n row · t task · c close · dd close row · Space w k/j rank · Space w t shell · Space menu". The board leader menu gained `k`/`j` (move the row up or down) and `t` (shell in the row's folder). The default style keeps the Alt and Ctrl hint.
+- **Row header order (2026-12-18):** the GitHub line comes first, then `Approved:` (green yes, grey no, red waiting or changes requested; open PRs only) and `Merge:` (red ci fail, green mergeable, amber blocked; or merged/closed). Then the ADO item, ADO task and branch. Labels sit in one fixed-width column so values line up, and the GitHub label reads icon then colon. The old PR status chip is gone. A PR line is green when open and not a draft, whatever its review state.
+- **Full header text:** hovering a cut-off line shows it whole; `Shift+K` on the board shows every line of the selected row in a dialog (it no longer moves panes while the board has focus).
+- **Keyboard cursor:** the selected row or card has a blue ring and tint.
+- **Drag preview:** a dragged card or row shows as a card (title, kind, colour bar), held where it was grabbed.
+- **Closing a row's last task** with `c` asks first when the engine would close the row with it (`nav::closing_ends_row` reuses `rules::row_should_close`).
+- **Row agent:** the row header's `Agent:` menu sets `Row.agent`. The scheduler gives the row's tasks to that agent unless a task names its own assignee; "Any free agent" clears it.

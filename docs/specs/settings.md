@@ -64,6 +64,9 @@ The page has a section list on the left and a form on the right. `Alt+S` opens i
 
 - **Text size**: A- and A+ buttons, 12 to 24 px, and Reset to 16. Writes `appearance.font_size`; the same as `Ctrl+=`, `Ctrl+-` and `Ctrl+Shift+0`.
 - **Open code links in pabrica**: the `ui.webview` switch, on by default.
+- **Pinned pages**: its own section, one card per `ui.pins` entry (title, URL, icon) with **Unpin**, and **Pin a page** to add one.
+- **About**: the last section. It shows the app version from Cargo.toml, which follows semantic versioning (`major.minor.patch`); a test checks the format.
+- **Repositories**: `agent_prefix` names a repo's clone agents (`ccws` gives ccws-1). `init_prompt` is a Claude prompt run in a dirty pool clone before reuse; the clone is used once `git status` is clean.
 
 **Launch at login**
 
@@ -161,3 +164,9 @@ pub trait Autostart: Send + Sync {
 - **Appearance additions (U7, 2026-12-17):** Text size (`appearance.font_size`, validated 12 to 24 by `Config::validate`) and the `ui.webview` switch. AC1 counts both.
 - **Repositories list (2026-12-18):** the page lists repos by id only. Clicking one opens its fields (id, path, default branch, isolation, clone pool, Remove) beneath it, one repo at a time; clicking again closes it. Add repo opens the new entry, which starts as `in_place`.
 - **Default repo (2026-12-18):** Repositories has a Default repo dropdown, writing `app.default_repo`; "First in the list" removes it. New rows start on it.
+- **Dev container switch (2026-12-18):** each repo's fields have a Dev container switch, writing `repos.<i>.devcontainer`. The Clone pool help says each clone gets its own agent.
+- **Vim style without Ctrl or Alt (2026-12-18):** in vim style every `Ctrl` or `Alt` shortcut whose action the leader menu has is unbound, and hints show the leader keys instead (`Alt+B` shows as `Space b`; `keymap::vim_leader`, `leader::path`). New leader keys: `[` back, `]` forward, `0` focus the sidebar, `Q` quit, `N` new row (from any page). `Ctrl+Q` and Text-box keys stay. An override in `keymap` still wins. Keys show case-sensitively: `n` is n, `N` (or `shift-n`) is Shift+N. Test: `vim_moves_ctrl_and_alt_keys_to_the_leader`.
+- **Leader menu per page (2026-12-18):** `Space` lists the app entries, then the page's own (`leader::page_menu`: Board, Todo, History), which `w` opens. A page action run from another page goes to its page first (`Workspace::run_page_action`). `Space e` opening the sidebar also focuses it.
+- **Everything in search (2026-12-18):** the palette lists every page action as "Board: Close the row", "Todo: Undo" and so on (`palette::Run::Page`), next to the app commands.
+- **Sidebar and feed keys (2026-12-18):** `j` and `k` move through the sidebar and the notification feed; `Enter` opens.
+- **Fewer inline key hints (2026-12-18):** the History footer hint line and the `Space r N` / `Alt+N` hints on sidebar Recent items are gone; they squeezed the titles. The keys still work and are listed in the shortcut sheet (`?`, or `Space ?` in vim style). The History footer shows only for an error.

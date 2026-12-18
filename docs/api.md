@@ -140,7 +140,7 @@ pabrica api row.get '{"id":"row_feature"}'
 
 #### `row.create`
 
-Create a row; its pipeline tasks are added. Changes state.
+Create a row; its pipeline tasks are added. `start`: "auto" (from its PR) or {"step":"develop"}. Changes state.
 
 ```sh
 pabrica api row.create '{"kind":"bug","title":"Crash on empty config"}'
@@ -242,6 +242,14 @@ Agents: ask the human a question and stop. Changes state.
 
 ```sh
 pabrica api task.block '{"id":"task_3","question":"Which auth library?"}'
+```
+
+#### `task.fail`
+
+Validate agents: the fix does not work; send it back to Fix with your findings. Changes state.
+
+```sh
+pabrica api task.fail '{"findings":"The crash still happens on save","id":"task_3"}'
 ```
 
 #### `task.reply`
@@ -912,6 +920,14 @@ Open a page or an item in the GUI. Read-only.
 pabrica api app.navigate '{"route":{"target":{"kind":"row","ref":"row_feature"},"type":"entity"}}'
 ```
 
+#### `app.action`
+
+Run a named UI action in the GUI, as its key would, e.g. pabrica::ShowTodo or board::CloseRow. Read-only.
+
+```sh
+pabrica api app.action '{"name":"pabrica::ShowTodo"}'
+```
+
 #### `app.screen`
 
 What is on screen now. Read-only.
@@ -942,6 +958,14 @@ GUI only: save the board filter for the next start. Changes state.
 
 ```sh
 pabrica api app.board_filter_set '{"filter":{"text":"login"}}'
+```
+
+#### `app.repo_ranking`
+
+Repos by how often rows use them, most used first. Read-only.
+
+```sh
+pabrica api app.repo_ranking
 ```
 
 #### `app.confirm`

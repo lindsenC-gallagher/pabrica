@@ -740,11 +740,16 @@ impl Provider for GithubProvider {
         }
         let resp: Response<graphql::DetailData> =
             self.graphql(&graphql::detail_request(pr)).await?;
+        // GitHub says why (no access, SSO, rate) in `errors`; keep it in the message.
+        let why: Vec<&str> = resp.errors.iter().map(|e| e.message.as_str()).collect();
         let mut node = resp
             .data
             .and_then(|d| d.repository)
             .and_then(|r| r.pull_request)
-            .ok_or_else(|| ProviderError::NotFound(pr.to_string()))?;
+            .ok_or_else(|| match why.is_empty() {
+                true => ProviderError::NotFound(pr.to_string()),
+                false => ProviderError::NotFound(format!("{pr} ({})", why.join("; "))),
+            })?;
         let parts = [Part::Threads, Part::Checks, Part::Comments];
         self.complete(pr, &mut node, &parts).await?;
         let detail = PrDetail {

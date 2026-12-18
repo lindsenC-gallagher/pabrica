@@ -7,7 +7,19 @@ use gpui::{AssetSource, Result, SharedString};
 
 gpui_kit_assets::icon_assets!(
     ExtraIcons,
-    [Factory, Pin, PinOff, AtSign, Hand, GitPullRequest, SlidersHorizontal]
+    [
+        Factory,
+        Pin,
+        PinOff,
+        AtSign,
+        Hand,
+        GitPullRequest,
+        SlidersHorizontal,
+        Container,
+        SquareArrowOutUpRight,
+        SquareKanban,
+        Hourglass
+    ]
 );
 
 /// The default component icons with pabrica's extras on top.
@@ -45,6 +57,7 @@ mod tests {
             IconName::Hand,
             IconName::GitPullRequest,
             IconName::SlidersHorizontal,
+            IconName::Container,
             IconName::Search,
         ] {
             let bytes = Assets.load(&icon.path()).unwrap().unwrap();

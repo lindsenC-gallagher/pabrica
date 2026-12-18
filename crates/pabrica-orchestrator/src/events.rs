@@ -146,7 +146,9 @@ impl State {
         };
         // Add follow-ups first: closing the merge task may otherwise close the row before cleanup exists.
         let new = tasks_for_event(&row, &self.tasks, ev, &me);
-        self.add_tasks(new, now);
+        let ids = self.add_tasks(new, now);
+        let mentions: Vec<TaskId> = ids.into_iter().filter(|id| self.task(id).is_ok_and(|t| t.kind == TaskKind::ClaudeMention)).collect();
+        self.batch_mentions.extend(mentions);
         if let Some((id, answer)) = claude_answer_for(row_id, &self.tasks, ev)
             && self
                 .move_task(
@@ -157,7 +159,14 @@ impl State {
                 )
                 .is_ok()
         {
-            self.notify_answered(&id, now);
+            // Made from this same poll: the answer was already there, so nothing is left to read.
+            let stale = self.batch_mentions.contains(&id);
+            if stale {
+                let done = TransitionCause::Close { resolution: pabrica_core::Resolution::Done };
+                let _ = self.move_task(&id, TaskStatus::Closed, done, now);
+            } else {
+                self.notify_answered(&id, now);
+            }
         }
         if let Some(check) = check_reply_for(row_id, &self.tasks, ev)
             && let Ok(i) = self.task_index(&check.id)
@@ -190,6 +199,17 @@ impl State {
             }
             EventKind::MyApproved { .. } => {
                 self.close_kind(row_id, TaskKind::ReReview, Resolution::Done, now)
+            }
+            // Someone else approved: my re-approval is no longer needed.
+            EventKind::PrApproved => {
+                self.skip_if_approved(row_id, now);
+                self.close_kind(row_id, TaskKind::ReReview, Resolution::Superseded, now)
+            }
+            // Reset while the PR is still approved by others: nothing for me to do.
+            EventKind::MyApprovalReset { .. }
+                if matches!(&ev.target, EntityRef::Pr(p) if self.pr_snapshot(p).is_some_and(|s| s.review == ReviewDecision::Approved)) =>
+            {
+                self.close_kind(row_id, TaskKind::ReReview, Resolution::Superseded, now)
             }
             EventKind::PrMergeReady { .. } => {
                 let url = match &ev.target {
@@ -287,6 +307,7 @@ impl State {
         }
         self.out.changes.push(Change::Pr(d.snapshot.clone()));
         self.board_changed(EntityRef::Pr(pr.clone()));
+        self.infer_titles();
         self.auto_start_from_pr(&d.snapshot, now);
         // New commits since merge-ready: that Merge task no longer matches what I would merge.
         if !d.from_cache
@@ -331,6 +352,7 @@ impl State {
             for ev in &waiting {
                 self.apply_to_row(row, ev, now);
             }
+            self.skip_if_approved(row, now);
             self.check_close(row, now);
         }
     }
@@ -412,6 +434,7 @@ impl State {
         }
         self.board_changed(EntityRef::WorkItem(s.wi.clone()));
         self.out.changes.push(Change::WorkItem(s));
+        self.infer_titles();
     }
 
     /// Records a poll's outcome for `integration.status`, and warns on sign-in or quota trouble.

@@ -389,7 +389,46 @@ impl AdoProvider {
                 .map(|p| p.display),
             iteration: text("System.IterationPath"),
             updated_at: item.changed_at().unwrap_or_else(Utc::now),
+            parent: None,
         }
+    }
+
+    /// Title and type of each item's parent, in one batch. Best effort: a failure gives none.
+    async fn parents(&self, items: &[WorkItem]) -> HashMap<u64, (String, String)> {
+        let info = |i: &WorkItem| {
+            let text = |f: &str| i.str(f).unwrap_or_default().to_owned();
+            (i.id, (text("System.Title"), text("System.WorkItemType")))
+        };
+        let mut out: HashMap<u64, (String, String)> = items.iter().map(info).collect();
+        let mut want: Vec<u64> = items.iter().filter_map(parent_id).filter(|p| !out.contains_key(p)).collect();
+        want.sort_unstable();
+        want.dedup();
+        if !want.is_empty() && let Ok(found) = self.fetch(&want).await {
+            out.extend(found.iter().map(info));
+        }
+        out
+    }
+
+    /// `item`'s parent, when its title is known.
+    fn parent_of(
+        &self,
+        wi: &WorkItemRef,
+        item: &WorkItem,
+        parents: &HashMap<u64, (String, String)>,
+    ) -> Option<pabrica_core::WorkItemParent> {
+        let id = parent_id(item)?;
+        let (title, kind) = parents.get(&id)?.clone();
+        let pwi = WorkItemRef {
+            provider: self.cfg.id.clone(),
+            project: wi.project.clone(),
+            id,
+        };
+        Some(pabrica_core::WorkItemParent {
+            url: self.web_url(&pwi),
+            wi: pwi,
+            title,
+            kind,
+        })
     }
 
     /// Discussion comments, oldest first. A server without the comments API gives none.
@@ -514,13 +553,16 @@ impl AdoProvider {
 
         let mut evs = Vec::new();
         let result = async {
-            for item in self.fetch(&ids).await? {
+            let items = self.fetch(&ids).await?;
+            let parents = self.parents(&items).await;
+            for item in items {
                 let wi = mine
                     .get(&item.id)
                     .map(|w| (*w).clone())
                     .unwrap_or_else(|| self.work_ref(&item));
                 let fields = item.watched_fields();
-                let snapshot = self.snapshot(wi.clone(), &item);
+                let mut snapshot = self.snapshot(wi.clone(), &item);
+                snapshot.parent = self.parent_of(&wi, &item, &parents);
                 let wants_changes = mine.contains_key(&item.id) || watch.contains(&item.id);
                 let check_comments = match self.store.get(&wi) {
                     Some(prev) if item.rev > prev.snapshot.rev => {
@@ -831,4 +873,12 @@ fn excerpt(body: &str) -> String {
         Some((i, _)) => format!("{}...", &flat[..i]),
         None => flat,
     }
+}
+
+/// The id an item's Parent link points at.
+fn parent_id(item: &WorkItem) -> Option<u64> {
+    item.relations
+        .iter()
+        .find(|r| r.rel == "System.LinkTypes.Hierarchy-Reverse")
+        .and_then(|r| wire::related_id(&r.url))
 }

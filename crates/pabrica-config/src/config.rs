@@ -317,6 +317,9 @@ pub struct AgentsConfig {
     pub context: ContextConfig,
     pub permission_mode: String,
     pub chat_model: String,
+    /// `claude --effort` for Ask Claude; unset leaves Claude's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_effort: Option<Effort>,
     /// The `claude` executable; unset means look it up on PATH.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude_path: Option<PathBuf>,
@@ -338,6 +341,7 @@ impl Default for AgentsConfig {
             context: ContextConfig::default(),
             permission_mode: "acceptEdits".into(),
             chat_model: "opus".into(),
+            chat_effort: None,
             claude_path: None,
             models: BTreeMap::new(),
             effort: BTreeMap::new(),
@@ -431,6 +435,17 @@ pub struct RepoConfig {
     /// `isolation`, except for rows on someone else's code.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pool: Vec<PathBuf>,
+    /// Agents, take-overs and shells run inside the folder's dev container (`.devcontainer/`),
+    /// started with `devcontainer up` when it is not running.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub devcontainer: bool,
+    /// Clone agents are named `<prefix>-<clone folder>`; unset, the prefix comes from the repo id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_prefix: Option<String>,
+    /// Run by Claude Code in a pool clone that has uncommitted changes, before the clone is passed
+    /// over: e.g. stash work in progress but keep local set-up. The clone is used if clean afterwards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init_prompt: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -493,6 +508,10 @@ pub struct GithubAccount {
     /// The Claude app's login. Its reply after an `@claude` comment marks that mention answered.
     #[serde(default = "github_claude_bot")]
     pub claude_bot: String,
+    /// A `gh` CLI login: the token comes from `gh auth token --user <login>`, not the keystore.
+    /// It has whatever scopes gh has; pabrica needs `repo` and `read:org`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gh_user: Option<String>,
 }
 
 fn test_check_pattern() -> String {
@@ -662,6 +681,9 @@ mod tests {
         assert!(c.allowed_tools(None).is_empty());
         c.agents.allowed_tools = vec!["Bash(git status)".into(), " ".into()];
         c.repos.push(RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "app".into(),
             path: ".".into(),
             default_branch: None,
@@ -682,6 +704,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = Config::default();
         c.repos.push(RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "app".into(),
             path: dir.path().into(),
             default_branch: None,
@@ -731,6 +756,9 @@ mod tests {
         c.orchestrator.max_parallel_agents = 0;
         c.agents.context.compact_at = 0.9;
         c.repos.push(RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "r".into(),
             path: "/definitely/not/here".into(),
             default_branch: None,
@@ -739,6 +767,7 @@ mod tests {
             pool: Vec::new(),
         });
         let gh = GithubAccount {
+            gh_user: None,
             id: "github:github.com".into(),
             host: "github.com".into(),
             auto_track_review_requests: true,
@@ -853,6 +882,19 @@ pub struct UiConfig {
     pub detail: PanelUiConfig,
     /// Open GitHub, GitLab and Azure DevOps links in pabrica's own web view, not the browser.
     pub webview: bool,
+    /// Web pages pinned above Recent in the sidebar.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<PinConfig>,
+}
+
+/// A web page pinned in the sidebar; it opens in the web view and stays loaded.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PinConfig {
+    pub title: String,
+    pub url: String,
+    /// An image URL for the icon; unset uses the site's favicon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 impl Default for UiConfig {
@@ -862,6 +904,7 @@ impl Default for UiConfig {
             sidebar: PanelUiConfig::default(),
             detail: PanelUiConfig::default(),
             webview: true,
+            pins: Vec::new(),
         }
     }
 }

@@ -23,7 +23,9 @@ use pabrica_core::{
     NotifyGroup, Reply,
 };
 
-use crate::keymap::{DismissSelected, OpenSelected, SelectNext, SelectPrev, SnoozeSelected};
+use crate::keymap::{
+    DismissSelected, NextTab, OpenSelected, PrevTab, SelectNext, SelectPrev, SnoozeSelected,
+};
 
 /// How long Snooze puts a notification away; it comes back unread with a new toast.
 const SNOOZE: chrono::Duration = chrono::Duration::hours(1);
@@ -96,6 +98,8 @@ pub struct ToastStack {
     open: OpenFn,
     items: Vec<Notification>,
     hovered: Option<NotificationId>,
+    /// The pointer is on one of the hovered toast's buttons: it stays opaque so you can read it.
+    on_button: bool,
 }
 
 impl ToastStack {
@@ -105,6 +109,7 @@ impl ToastStack {
             open,
             items: Vec::new(),
             hovered: None,
+            on_button: false,
         }
     }
 
@@ -220,9 +225,10 @@ impl ToastStack {
                 s.hovered = on.then(|| hover_id.clone());
                 cx.notify();
             }))
-            .when(hovered, |c| c.opacity(0.25))
-            .child(body.child(row))
-            .child(
+            .when(hovered && !self.on_button, |c| c.opacity(0.25))
+            .child(body.child(keep_opaque(format!("toast-row-{}", n.id.0), row, cx)))
+            .child(keep_opaque(
+                format!("toast-x-{}", n.id.0),
                 Button::new(SharedString::from(format!("toast-close-{}", n.id.0)))
                     .icon(gpui_component::IconName::Close)
                     .ghost()
@@ -231,8 +237,20 @@ impl ToastStack {
                         cx.stop_propagation();
                         s.dismiss(&close_id, cx);
                     })),
-            )
+                cx,
+            ))
     }
+}
+
+/// Wraps a toast's buttons so the pointer on them keeps the toast opaque.
+fn keep_opaque(id: String, child: impl IntoElement, cx: &mut Context<ToastStack>) -> impl IntoElement {
+    div()
+        .id(SharedString::from(id))
+        .on_hover(cx.listener(|s, on: &bool, _, cx| {
+            s.on_button = *on;
+            cx.notify();
+        }))
+        .child(child)
 }
 
 impl Render for ToastStack {
@@ -391,7 +409,7 @@ impl Render for Feed {
         }
         for (i, n) in self.items.iter().enumerate() {
             let selected = i == self.cursor;
-            let title = div().child(n.title.clone());
+            let title = div().flex_1().min_w_0().child(n.title.clone());
             let title = if n.read_at.is_none() {
                 title.font_weight(gpui::FontWeight::BOLD)
             } else {
@@ -410,9 +428,11 @@ impl Render for Feed {
                         f.open(i, cx);
                     }))
                     .child(
-                        h_flex().justify_between().gap_2().child(title).child(
+                        h_flex().items_start().gap_2().child(title).child(
                             Button::new(("feed-snooze", i))
-                                .label("Snooze 1h  s")
+                                .flex_none()
+                                .label("Snooze 1h")
+                                .child(crate::keymap::key_hint("s"))
                                 .xsmall()
                                 .ghost()
                                 .on_click(cx.listener(move |f, _, _, cx| {
@@ -449,6 +469,8 @@ impl Render for Feed {
             .on_action(cx.listener(|f, _: &OpenSelected, _, cx| f.open(f.cursor, cx)))
             .on_action(cx.listener(|f, _: &DismissSelected, _, cx| f.dismiss(f.cursor, cx)))
             .on_action(cx.listener(|f, _: &SnoozeSelected, _, cx| f.snooze(f.cursor, cx)))
+            .on_action(cx.listener(|f, _: &NextTab, _, cx| f.show_group(step_group(f.group, 1), cx)))
+            .on_action(cx.listener(|f, _: &PrevTab, _, cx| f.show_group(step_group(f.group, -1), cx)))
             .size_full()
             .gap_2()
             .child(
@@ -580,5 +602,25 @@ mod tests {
         assert_eq!(buttons(&plain), vec![ToastButton::Open]);
         plain.target = None;
         assert!(buttons(&plain).is_empty());
+    }
+}
+
+/// The feed tab `delta` steps from `group` (All first), wrapping round.
+fn step_group(group: Option<NotifyGroup>, delta: isize) -> Option<NotifyGroup> {
+    let tabs: Vec<Option<NotifyGroup>> = std::iter::once(None).chain(NotifyGroup::ALL.map(Some)).collect();
+    let at = tabs.iter().position(|g| *g == group).unwrap_or(0) as isize;
+    tabs[(at + delta).rem_euclid(tabs.len() as isize) as usize]
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::*;
+
+    #[test]
+    fn tabs_step_both_ways_and_wrap() {
+        let last = *NotifyGroup::ALL.last().unwrap();
+        assert_eq!(step_group(None, 1), Some(NotifyGroup::ALL[0]));
+        assert_eq!(step_group(None, -1), Some(last));
+        assert_eq!(step_group(Some(last), 1), None);
     }
 }

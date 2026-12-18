@@ -356,6 +356,9 @@ pub fn examples() -> Vec<Command> {
         AppNavigate {
             route: Route::Entity(EntityRef::Row(row())),
         },
+        AppAction {
+            name: "pabrica::ShowTodo".into(),
+        },
         AppScreen,
         AppScreenSet {
             context: ScreenContext::page_only(Page::Todo),
@@ -367,6 +370,7 @@ pub fn examples() -> Vec<Command> {
                 ..Default::default()
             },
         },
+        AppRepoRanking,
         AppConfirm {
             id: "confirm_1".into(),
             allow: true,

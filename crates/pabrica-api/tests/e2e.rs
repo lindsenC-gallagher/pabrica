@@ -278,3 +278,20 @@ fn socket_file_is_private() {
     let mode = std::fs::metadata(&s.name).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+#[test]
+fn the_container_port_refuses_calls_without_a_session_token() {
+    use std::io::{BufRead, BufReader, Write};
+    let port = pabrica_api::spawn_container_server(FakeEngine::start()).expect("tcp port binds");
+    let conn = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut out = conn.try_clone().unwrap();
+    let mut lines = BufReader::new(conn).lines();
+    let mut ask = |line: &str| {
+        writeln!(out, "{line}").unwrap();
+        serde_json::from_str::<serde_json::Value>(&lines.next().unwrap().unwrap()).unwrap()
+    };
+    let r = ask(r#"{"id":1,"method":"board.get"}"#);
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"]["message"].as_str().unwrap().contains("PABRICA_SESSION_TOKEN"), "{r}");
+    assert_eq!(pabrica_core::container_api_port(), Some(port));
+}

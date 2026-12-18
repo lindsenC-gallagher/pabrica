@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Textarea, TextareaState};
+use gpui_component::input::{Input, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
@@ -34,7 +34,7 @@ pub(super) fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
 }
 
 /// The Assignee menu: who a task can go to. Approvals and merges are only ever mine.
-pub(super) fn assign_choices(roster: &[Agent], kind: TaskKind) -> Vec<(String, Option<AgentId>)> {
+pub(crate) fn assign_choices(roster: &[Agent], kind: TaskKind) -> Vec<(String, Option<AgentId>)> {
     if kind.runs_remotely() {
         return Vec::new();
     }
@@ -198,30 +198,57 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
                         .child(kind)
                         .children(pane.short_ref().map(copy_ref)),
                 )
-                .child(
-                    div()
+                .child(match (&pane.title_edit, &pane.target) {
+                    (Some(input), _) => Input::new(input).into_any_element(),
+                    (None, DetailTarget::Row(_)) if pane.row.is_some() => div()
+                        .id("detail-title")
                         .text_lg()
-                        .child(title.unwrap_or_else(|| "Loading...".into())),
-                ),
+                        .cursor_text()
+                        .hover(|s| s.bg(theme.muted))
+                        .rounded_sm()
+                        .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Click to edit the title").build(w, cx))
+                        .on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)))
+                        .child(title.unwrap_or_default())
+                        .into_any_element(),
+                    _ => div()
+                        .text_lg()
+                        .child(title.unwrap_or_else(|| "Loading...".into()))
+                        .into_any_element(),
+                }),
         )
         .children(yolo)
+        .children(row_agent_button(pane, cx))
+        .children(
+            pane.row
+                .as_ref()
+                .filter(|r| matches!(pane.target, DetailTarget::Row(_)) && r.view.row.is_open())
+                .map(|_| {
+                    Button::new("detail-close-row")
+                        .label("Close row")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, window, cx| this.close_row(window, cx)))
+                }),
+        )
         .child(open_button(pane, cx))
         .child(crate::panel::pin_button(crate::panel::Side::Detail, cx))
         .child(
             Button::new("detail-close")
-                .label("Close")
+                .icon(gpui_component::IconName::Close)
                 .small()
                 .ghost()
-                .child(crate::keymap::key_hint("Esc"))
+                .tooltip("Close  Esc")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(DetailEvent::Close))),
         )
 }
 
 pub(super) fn tab_bar(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoElement {
     let tabs = pane.target.tabs();
+    // Wraps so the last tab is not cut off in a narrow pane.
     let mut bar = h_flex()
+        .flex_wrap()
         .px_2()
-        .gap_1()
+        .gap_x_1()
         .border_b_1()
         .border_color(cx.theme().border);
     if tabs.len() < 2 {
@@ -481,7 +508,12 @@ fn task_overview(
                         .text_color(green)
                         .child(format!("{} answered", a.author)),
                 )
-                .child(div().text_sm().child(a.excerpt.clone()))
+                // The whole reply when it was kept; older answers only have the excerpt.
+                .child(if a.body.is_empty() {
+                    div().text_sm().child(a.excerpt.clone()).into_any_element()
+                } else {
+                    markdown("task-answer", &a.body, cx).into_any_element()
+                })
                 .child(crate::webview::link("task-answer-url", url.clone(), cx)),
         );
     }
@@ -499,7 +531,44 @@ fn task_overview(
                 .child(markdown(format!("task-art-{i}"), &a.content_md, cx));
         }
     }
+    let lines = activity_lines(&t.history, &t.runs, &t.roster, *chrono::Local::now().offset());
+    if !lines.is_empty() {
+        body = body.child(section("Activity", cx));
+        for l in lines {
+            body = body.child(div().text_xs().child(l));
+        }
+    }
     body
+}
+
+/// The row's agent: runs its tasks unless a task names its own.
+fn row_agent_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> Option<gpui::AnyElement> {
+    let r = pane.row.as_ref().filter(|r| matches!(pane.target, DetailTarget::Row(_)) && r.view.row.is_open())?;
+    let current = r.view.row.agent.clone();
+    let name = |id: &AgentId| r.roster.iter().find(|a| &a.id == id).map_or(id.0.clone(), |a| a.name.clone());
+    let label = format!("Agent: {}", current.as_ref().map_or("any".to_owned(), name));
+    let choices: Vec<(String, Option<AgentId>)> = std::iter::once(("Any free agent".to_owned(), None))
+        .chain(r.roster.iter().filter(|a| a.enabled && !a.is_human()).map(|a| (a.name.clone(), Some(a.id.clone()))))
+        .collect();
+    let entity = cx.entity().downgrade();
+    Some(
+        Button::new("row-agent")
+            .label(label)
+            .small()
+            .ghost()
+            .tooltip("Which agent runs this row's tasks")
+            .dropdown_menu(move |mut menu, _, _| {
+                for (n, who) in &choices {
+                    let (pane, who) = (entity.clone(), who.clone());
+                    menu = menu.item(PopupMenuItem::new(n.clone()).checked(who == current).on_click(move |_, _, cx| {
+                        let who = who.clone();
+                        let _ = pane.update(cx, |p, cx| p.set_row_agent(who, cx));
+                    }));
+                }
+                menu
+            })
+            .into_any_element(),
+    )
 }
 
 /// The task's description, which agents read as extra context; Edit swaps in a text box.
@@ -709,17 +778,19 @@ fn task_actions(
 }
 
 fn reply_box(reply: Entity<TextareaState>, cx: &mut Context<DetailPane>) -> impl IntoElement {
-    h_flex()
+    v_flex()
         .w_full()
-        .items_end()
-        .gap_2()
-        .child(div().flex_1().child(Textarea::new(&reply).h(px(96.0))))
+        .gap_1()
+        .child(Textarea::new(&reply).h(px(72.0)))
         .child(
-            Button::new("send-reply")
-                .label("Send  Ctrl+Enter")
-                .small()
-                .primary()
-                .on_click(cx.listener(|this, _, window, cx| this.send_reply(window, cx))),
+            h_flex().justify_end().child(
+                Button::new("send-reply")
+                    .label("Send")
+                    .small()
+                    .primary()
+                    .child(crate::keymap::key_hint("Ctrl+Enter"))
+                    .on_click(cx.listener(|this, _, window, cx| this.send_reply(window, cx))),
+            ),
         )
 }
 
@@ -1137,10 +1208,10 @@ fn open_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> gpui::AnyElem
         .as_deref()
         .is_some_and(|u| crate::webview::policy(cx).opens_here(u));
     let button = Button::new("detail-browser")
-        .label(if here { "Open" } else { "Open in browser" })
+        .icon(gpui_kit_assets::IconName::SquareArrowOutUpRight)
         .small()
         .ghost()
-        .child(crate::keymap::key_hint("O"))
+        .tooltip(if here { "Open  O" } else { "Open in browser  O" })
         .disabled(url.is_none())
         .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx)));
     match url {
@@ -1193,5 +1264,79 @@ mod assign_tests {
             !lines.is_empty() && lines.len() < deps.len(),
             "closed ones are left out"
         );
+    }
+}
+
+/// The task's activity, oldest first: each run (agent, model, effort, cost), then each status
+/// change with when, who, and how long the task sat in the status it left.
+pub(crate) fn activity_lines(
+    history: &[pabrica_core::TaskStatusChange],
+    runs: &[pabrica_core::Session],
+    roster: &[pabrica_core::Agent],
+    tz: chrono::FixedOffset,
+) -> Vec<String> {
+    let name = |id: &str| roster.iter().find(|a| a.id.0 == id).map_or(id.to_owned(), |a| a.name.clone());
+    let span = |d: chrono::Duration| {
+        let s = d.num_seconds().max(0);
+        match s {
+            0..60 => format!("{s}s"),
+            60..3600 => format!("{}m {}s", s / 60, s % 60),
+            _ => format!("{}h {}m", s / 3600, s % 3600 / 60),
+        }
+    };
+    let mut out: Vec<String> = runs
+        .iter()
+        .map(|s| {
+            let effort = s.effort.as_deref().unwrap_or("default");
+            format!("Run on {} · model {} · effort {effort} · ${:.2}", name(&s.agent_id.0), s.model, s.cost_usd)
+        })
+        .collect();
+    for (i, c) in history.iter().enumerate() {
+        let when = c.at.with_timezone(&tz).format("%d %b %H:%M:%S");
+        let held = i.checked_sub(1).map(|p| format!(" after {}", span(c.at - history[p].at))).unwrap_or_default();
+        out.push(format!("{when} {} → {} by {}{held}", c.from.label(), c.to.label(), name(&c.by)));
+    }
+    out
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use chrono::{TimeZone, Utc};
+    use pabrica_core::{Session, SessionState, TaskStatus, TaskStatusChange};
+
+    #[test]
+    fn activity_names_the_run_and_times_each_step() {
+        let at = |m: u32, s: u32| Utc.with_ymd_and_hms(2026, 12, 18, 9, m, s).unwrap();
+        let change = |from, to, by: &str, at| TaskStatusChange {
+            task_id: "t".into(),
+            row_id: "r".into(),
+            from,
+            to,
+            at,
+            by: by.into(),
+        };
+        let history = [
+            change(TaskStatus::Waiting, TaskStatus::InProgress, "ccws-1", at(0, 0)),
+            change(TaskStatus::InProgress, TaskStatus::Closed, "ccws-1", at(3, 12)),
+        ];
+        let run = Session {
+            id: "s".into(),
+            claude_session_id: None,
+            task_id: Some("t".into()),
+            agent_id: "ccws-1".into(),
+            cwd: ".".into(),
+            model: "opus".into(),
+            effort: Some("high".into()),
+            state: SessionState::Ended,
+            context_tokens: 0,
+            context_limit: 0,
+            cost_usd: 0.42,
+            last_action: None,
+            updated_at: at(3, 12),
+        };
+        let lines = super::activity_lines(&history, &[run], &[], chrono::FixedOffset::east_opt(0).unwrap());
+        assert_eq!(lines[0], "Run on ccws-1 · model opus · effort high · $0.42");
+        assert_eq!(lines[1], "18 Dec 09:00:00 Waiting → In progress by ccws-1");
+        assert_eq!(lines[2], "18 Dec 09:03:12 In progress → Closed by ccws-1 after 3m 12s");
     }
 }

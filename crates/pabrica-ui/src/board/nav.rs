@@ -484,11 +484,11 @@ pub fn column_count(c: &BoardCounts, col: Option<Column>) -> u32 {
     }
 }
 
-/// "3", or "1/3" while a filter hides some.
+/// "2/5": shown on the board now, then everything including closed rows and filtered ones.
 pub fn count_label(shown: u32, total: Option<u32>) -> String {
     match total {
-        Some(t) if t != shown => format!("{shown}/{t}"),
-        _ => shown.to_string(),
+        Some(t) => format!("{shown}/{t}"),
+        None => shown.to_string(),
     }
 }
 
@@ -654,9 +654,24 @@ pub fn config_default_repo(config: &serde_json::Value, repos: &[RepoId]) -> Opti
         .cloned()
 }
 
+/// `repos` with the most used first, per `ranking`; unused ones keep their config order after.
+pub fn rank_repos(repos: &[RepoId], ranking: &[RepoId]) -> Vec<RepoId> {
+    let mut out = repos.to_vec();
+    out.sort_by_key(|r| ranking.iter().position(|x| x == r).unwrap_or(usize::MAX));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_new_row_repo_list_puts_the_most_used_first() {
+        let repos: Vec<RepoId> = vec!["a".into(), "b".into(), "c".into(), "d".into()];
+        let ranking: Vec<RepoId> = vec!["c".into(), "gone".into(), "a".into()];
+        let names: Vec<RepoId> = vec!["c".into(), "a".into(), "b".into(), "d".into()];
+        assert_eq!(rank_repos(&repos, &ranking), names);
+    }
     use pabrica_core::fixtures::FakeState;
     use pabrica_core::fixtures::sample;
 
@@ -723,7 +738,7 @@ mod tests {
         // Right: In progress, keeping the index: blocked Address comment, answered Claude
         // mention, then Develop.
         let s = grid.step(Some(&s), Dir::Right).unwrap();
-        assert_eq!(s, Sel::Task("task_27".into()));
+        assert_eq!(s, Sel::Task("task_29".into()));
         assert_eq!(
             grid.step(Some(&s), Dir::Up),
             Some(Sel::Task("task_7".into()))
@@ -772,7 +787,7 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            ["task_7", "task_27", "task_3"],
+            ["task_7", "task_29", "task_3"],
             "blocked Address comment, then the answered Claude mention, then Develop"
         );
     }
@@ -973,9 +988,10 @@ mod tests {
         // Down from the last open row reaches the graveyard only when it is shown.
         let last = Sel::Row(open[open.len() - 1].clone());
         let none = HashSet::new();
+        // Hidden: Down stops on the last open row.
         assert_eq!(
             Grid::build(&hidden, &none).step(Some(&last), Dir::Down),
-            None
+            Some(last.clone())
         );
         assert_eq!(
             Grid::build(&b, &none).step(Some(&last), Dir::Down),
@@ -1028,8 +1044,10 @@ mod tests {
         let mut state = base.clone();
         state.rows.clear();
         state.tasks.clear();
+        // Open rows only: the default filter hides closed ones.
+        let open: Vec<_> = base.rows.iter().filter(|r| r.is_open()).collect();
         for i in 0..rows {
-            let src = &base.rows[i % base.rows.len()];
+            let src = open[i % open.len()];
             let mut row = src.clone();
             row.id = RowId(format!("{}_{i}", src.id.0));
             row.rank = i as i64;
@@ -1202,7 +1220,7 @@ mod tests {
         assert_eq!(column_count(&c, None), 2);
         assert_eq!(column_count(&c, Some(Column::InProgress)), 4, "blocked and answered sit there");
         assert_eq!(count_label(1, Some(3)), "1/3");
-        assert_eq!(count_label(3, Some(3)), "3");
+        assert_eq!(count_label(3, Some(3)), "3/3");
         assert_eq!(count_label(3, None), "3");
     }
 
@@ -1215,4 +1233,169 @@ mod tests {
         assert_eq!(config_default_repo(&cfg(serde_json::Value::Null), &repos), Some("a".into()));
         assert_eq!(config_default_repo(&cfg("b".into()), &[]), None);
     }
+}
+
+/// A work item type as the row header labels it: "Feature Backlog Item" is "FBI", "Bug" stays.
+pub fn wi_short_kind(kind: &str) -> String {
+    let words: Vec<&str> = kind.split_whitespace().collect();
+    match words.len() {
+        0 => "FBI".into(),
+        1 => words[0].into(),
+        _ => words.iter().filter_map(|w| w.chars().next()).collect(),
+    }
+}
+
+/// `<repo>:<branch>` for the row header: the row's repo (else the PR's repo name), and the PR's
+/// head branch (else the row's own).
+pub fn branch_line(view: &pabrica_core::RowView) -> Option<String> {
+    let branch = view
+        .pr
+        .as_ref()
+        .map(|p| p.head_branch.clone())
+        .filter(|b| !b.is_empty())
+        .or_else(|| view.row.branch.clone())?;
+    let repo = view.row.repo.as_ref().map(ToString::to_string).or_else(|| {
+        let pr = view.row.pr.as_ref()?;
+        Some(pr.repo.rsplit('/').next().unwrap_or(&pr.repo).to_owned())
+    });
+    Some(match repo {
+        Some(r) => format!("{r}:{branch}"),
+        None => branch,
+    })
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+
+    #[test]
+    fn work_item_types_shorten_to_initials() {
+        assert_eq!(wi_short_kind("Feature Backlog Item"), "FBI");
+        assert_eq!(wi_short_kind("Bug"), "Bug");
+        assert_eq!(wi_short_kind(""), "FBI");
+    }
+
+    #[test]
+    fn only_the_last_open_task_of_a_row_without_a_pr_ends_the_row() {
+        let board = pabrica_core::fixtures::FakeState::sample().board(&pabrica_core::BoardFilter::default());
+        let mut view = board
+            .rows
+            .iter()
+            .find(|r| r.row.kind == pabrica_core::RowKind::Feature && r.row.pr.is_none() && r.tasks.len() >= 2)
+            .cloned()
+            .expect("a feature row with two tasks and no PR");
+        for t in &mut view.tasks {
+            t.task.status = TaskStatus::Waiting;
+        }
+        let (a, b) = (view.tasks[0].task.id.clone(), view.tasks[1].task.id.clone());
+        assert!(!closing_ends_row(&view, &a));
+        for t in view.tasks.iter_mut().skip(1) {
+            t.task.status = TaskStatus::Closed;
+        }
+        assert!(closing_ends_row(&view, &a));
+        assert!(!closing_ends_row(&view, &b), "b is already closed; a stays open");
+    }
+
+    #[test]
+    fn approved_and_merge_lines_read_the_pr() {
+        use pabrica_core::{CheckRollup as C, Mergeable as M, PrState, ReviewDecision as R};
+        let board = pabrica_core::fixtures::FakeState::sample().board(&pabrica_core::BoardFilter::default());
+        let mut pr = board.rows.iter().find_map(|r| r.pr.clone()).expect("a sample PR");
+        (pr.state, pr.draft, pr.mergeable, pr.review, pr.checks) = (PrState::Open, false, M::Mergeable, R::Approved, C::Success);
+        assert_eq!(approved_text(&pr).0, "yes");
+        assert_eq!(merge_text(&pr).0, "mergeable");
+        pr.review = R::ReviewRequired;
+        assert_eq!((approved_text(&pr).0, merge_text(&pr).0), ("waiting", "blocked"));
+        pr.checks = C::Failure;
+        assert_eq!(merge_text(&pr).0, "ci fail");
+        pr.review = R::None;
+        assert_eq!(approved_text(&pr).0, "no");
+        pr.state = PrState::Merged;
+        assert_eq!(merge_text(&pr).0, "merged");
+    }
+
+    #[test]
+    fn shift_k_lines_name_the_pr_in_full_and_skip_what_is_missing() {
+        use pabrica_core::fixtures::FakeState;
+        let board = FakeState::sample().board(&pabrica_core::BoardFilter::default());
+        let with_pr = board.rows.iter().find(|r| r.pr.is_some()).expect("a sample row with a PR");
+        let lines = header_lines(with_pr);
+        let pr = with_pr.pr.as_ref().unwrap();
+        assert!(lines.contains(&("PR".into(), format!("#{} {}", pr.pr.number, pr.title))));
+        let bare = board.rows.iter().find(|r| r.row.pr.is_none() && r.row.work_item.is_none() && r.row.branch.is_none()).expect("a bare sample row");
+        assert!(header_lines(bare).iter().all(|(k, _)| k != "PR" && !k.starts_with("ADO")));
+    }
+}
+
+/// The row header's lines in full, for Shift+K: label, then value.
+pub fn header_lines(view: &pabrica_core::RowView) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Some(w) = &view.row.work_item {
+        let snap = view.work_item.as_ref();
+        let kind = snap.map(|s| s.kind.clone()).unwrap_or_default();
+        let title = snap.map_or(String::new(), |s| format!(" {}", s.title));
+        out.push((format!("ADO {}", if kind.is_empty() { "item".into() } else { kind }), format!("AB#{}{title}", w.id)));
+    }
+    match (&view.pr, &view.row.pr) {
+        (Some(p), _) => out.push(("PR".into(), format!("#{} {}", p.pr.number, p.title))),
+        (None, Some(pr)) => out.push(("PR".into(), format!("#{}", pr.number))),
+        (None, None) => {}
+    }
+    out.extend(branch_line(view).map(|b| ("Branch".to_owned(), b)));
+    out
+}
+
+/// The row header's "Approved:" value: yes, no, waiting (a review is required) or changes requested.
+pub fn approved_text(pr: &pabrica_core::PrSnapshot) -> (&'static str, crate::detail::ChipTone) {
+    use crate::detail::ChipTone::*;
+    use pabrica_core::ReviewDecision as R;
+    match pr.review {
+        R::Approved => ("yes", Good),
+        R::ReviewRequired => ("waiting", Bad),
+        R::ChangesRequested => ("changes requested", Bad),
+        R::None => ("no", Plain),
+    }
+}
+
+/// The row header's "Merge:" value: ci fail, mergeable, or blocked (conflict, behind, checks or review pending).
+pub fn merge_text(pr: &pabrica_core::PrSnapshot) -> (&'static str, crate::detail::ChipTone) {
+    use crate::detail::ChipTone::*;
+    use pabrica_core::{CheckRollup as C, Mergeable as M, PrState as S, ReviewDecision as R};
+    match pr.state {
+        S::Merged => return ("merged", Good),
+        S::Closed => return ("closed", Plain),
+        S::Open => {}
+    }
+    if pr.checks == C::Failure {
+        return ("ci fail", Bad);
+    }
+    let review_ok = matches!(pr.review, R::Approved | R::None);
+    let checks_ok = matches!(pr.checks, C::Success | C::None);
+    if pr.mergeable == M::Mergeable && review_ok && checks_ok {
+        ("mergeable", Good)
+    } else {
+        ("blocked", Busy)
+    }
+}
+
+/// Whether closing `task` would make the engine close its whole row, by the engine's own rule.
+pub fn closing_ends_row(view: &RowView, task: &TaskId) -> bool {
+    let tasks: Vec<pabrica_core::Task> = view
+        .tasks
+        .iter()
+        .map(|t| {
+            let mut t = t.task.clone();
+            if &t.id == task {
+                t.status = TaskStatus::Closed;
+            }
+            t
+        })
+        .collect();
+    pabrica_core::rules::row_should_close(&view.row, &tasks, view.pr.as_ref())
+}
+
+/// The branch's page on the forge, from the PR's URL: `…/o/r/pull/7` gives `…/o/r/tree/<head>`.
+pub fn branch_url(pr: &pabrica_core::PrSnapshot) -> Option<String> {
+    let (repo, _) = pr.url.rsplit_once("/pull/")?;
+    (!pr.head_branch.is_empty()).then(|| format!("{repo}/tree/{}", pr.head_branch))
 }

@@ -259,6 +259,7 @@ mod tests {
             branch: Some("pabrica/dark-mode".into()),
             pr: None,
             work_item: None,
+            agent: None,
             created_at: now(),
             closed_at: None,
             seq: 7,

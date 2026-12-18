@@ -109,6 +109,8 @@ pub struct State {
     /// The open ask-the-user request per session.
     pub pending_questions: HashMap<SessionId, String>,
     pub retries: HashMap<TaskId, u32>,
+    /// Claude mention tasks made from the poll batch being placed; cleared per batch.
+    pub batch_mentions: HashSet<TaskId>,
     /// Integration events waiting for a PR's detail before they can be placed.
     pub unlinked: HashMap<PrRef, Vec<IntegrationEvent>>,
     /// Review-thread replies waiting for the row's branch push. Lost on restart: the thread stays open.
@@ -129,9 +131,10 @@ pub struct State {
     pub foreign_prs: HashSet<PrRef>,
     /// Repos checked out in place, from config.
     pub in_place: HashSet<RepoId>,
-    /// Free clones per pooled repo, and the rows holding one; the engine sets these before each plan.
-    pub pool_free: HashMap<RepoId, usize>,
-    pub pool_held: HashSet<RowId>,
+    /// Each pooled repo's free clones and the clone each row holds; the engine sets it before each plan.
+    pub pools: HashMap<RepoId, crate::scheduler::PoolSlots>,
+    /// The clone each clone agent works in, from config.
+    pub agent_clones: HashMap<AgentId, std::path::PathBuf>,
     /// `orchestrator.manual_kinds`: no auto pickup for these.
     pub manual_kinds: std::collections::BTreeSet<TaskKind>,
     pub clean_session: std::collections::BTreeMap<TaskKind, bool>,
@@ -221,6 +224,7 @@ impl State {
             pending_permissions: HashMap::new(),
             pending_questions: HashMap::new(),
             retries: HashMap::new(),
+            batch_mentions: HashSet::new(),
             unlinked: HashMap::new(),
             thread_replies: HashMap::new(),
             snoozed: HashMap::new(),
@@ -231,8 +235,8 @@ impl State {
             compacting: HashSet::new(),
             marked_ready: Default::default(),
             in_place: HashSet::new(),
-            pool_free: HashMap::new(),
-            pool_held: HashSet::new(),
+            pools: HashMap::new(),
+            agent_clones: HashMap::new(),
             manual_kinds: Default::default(),
             clean_session: Default::default(),
             auto_start_pending: HashMap::new(),
@@ -274,6 +278,10 @@ impl State {
 
     pub fn apply_config(&mut self, c: &Config) {
         self.agents = roster(c);
+        self.agent_clones = clone_agents(c)
+            .into_iter()
+            .map(|(id, _, clone)| (id, clone))
+            .collect();
         self.in_place = c
             .repos
             .iter()
@@ -437,6 +445,23 @@ impl State {
         self.prs.iter().find(|p| &p.pr == pr)
     }
 
+    /// Gives open rows made from a link their PR's or work item's title (`rules::inferred_title`).
+    pub(crate) fn infer_titles(&mut self) {
+        for i in 0..self.rows.len() {
+            let r = &self.rows[i];
+            if !r.is_open() {
+                continue;
+            }
+            let pr = r.pr.as_ref().and_then(|p| self.pr_snapshot(p)).map(|s| s.title.as_str());
+            let wi = r.work_item.as_ref().and_then(|w| self.work_items.iter().find(|s| &s.wi == w));
+            if let Some(t) = inferred_title(&r.title, pr, wi.map(|s| s.title.as_str())) {
+                self.rows[i].title = t;
+                self.save_row(i);
+                self.board_changed(EntityRef::Row(self.rows[i].id.clone()));
+            }
+        }
+    }
+
     /// The head I was asked to merge: the commit of the open Merge task's merge-ready event.
     ///
     /// If new commits landed since, the task is superseded: a fresh one comes with the next
@@ -500,6 +525,7 @@ impl State {
             active_rows: in_flight_rows(&self.tasks).len() as u32,
             max_active_rows: self.limits.max_active_rows as u32,
             claude_limits: self.claude_limits.clone(),
+            temp: Vec::new(),
         }
     }
 
@@ -512,6 +538,22 @@ impl State {
     pub(crate) fn save_row(&mut self, i: usize) {
         self.out.changes.push(Change::Row(self.rows[i].clone()));
         self.board_changed(EntityRef::Row(self.rows[i].id.clone()));
+    }
+
+    /// Puts a finished PR summary in the row's open review tasks (the PR review row's Code review,
+    /// a Human review or Signoff), unless something is written there already.
+    fn fill_human_review(&mut self, row: &RowId, summary: &str) {
+        let open = |t: &Task| {
+            &t.row_id == row
+                && matches!(t.kind, TaskKind::CodeReview | TaskKind::HumanReview | TaskKind::Signoff)
+                && t.status != TaskStatus::Closed
+                && t.body_md.trim().is_empty()
+        };
+        let hits: Vec<usize> = (0..self.tasks.len()).filter(|&i| open(&self.tasks[i])).collect();
+        for i in hits {
+            self.tasks[i].body_md = summary.to_owned();
+            self.save_task(i);
+        }
     }
 
     pub(crate) fn save_task(&mut self, i: usize) {
@@ -726,7 +768,8 @@ impl State {
         use TaskStatus::*;
         let task = self.task(id)?.clone();
         let rule = |m: &str| Err(EngineError::new(ErrorCode::Rule, m));
-        if task.kind.runs_remotely()
+        // A remote task (@claude on GitHub) may still be closed by hand: nothing local runs it.
+        if (task.kind.runs_remotely() && to != Closed)
             || matches!(
                 task.kind,
                 TaskKind::HumanReview | TaskKind::Signoff | TaskKind::Merge
@@ -982,6 +1025,7 @@ impl State {
             branch: pr_branch(new.kind, pr.as_ref().and_then(|p| self.pr_snapshot(p))),
             pr,
             work_item,
+            agent: None,
             created_at: now,
             closed_at: None,
             seq: self.next_row_seq(),
@@ -996,6 +1040,7 @@ impl State {
         let tasks = pipeline_for(&row, &self.templates);
         self.rows.push(row);
         self.save_row(self.rows.len() - 1);
+        self.infer_titles();
         self.add_tasks(tasks, now);
         match (new.start, self.rows.last().and_then(|r| r.pr.clone())) {
             (StartAt::Step(kind), _) => self.start_at(&id, kind, now),
@@ -1019,7 +1064,8 @@ impl State {
         id
     }
 
-    /// Closes a row and cancels its open tasks. `auto` means it closed itself after a merge.
+    /// Closes a row. Its tasks stay where they are; agents working on it stop. `auto` means it
+    /// closed itself after a merge.
     pub fn close_row(&mut self, id: &RowId, auto: bool, now: Timestamp) -> Result<(), EngineError> {
         let i = self.row_index(id)?;
         if !self.rows[i].is_open() {
@@ -1028,21 +1074,14 @@ impl State {
         self.rows[i].state = RowState::Closed;
         self.rows[i].closed_at = Some(now);
         self.save_row(i);
-        let open: Vec<TaskId> = self
+        let working: Vec<SessionId> = self
             .tasks
             .iter()
             .filter(|t| &t.row_id == id && t.is_open())
-            .map(|t| t.id.clone())
+            .filter_map(|t| t.session.clone())
             .collect();
-        for t in open {
-            self.move_task(
-                &t,
-                TaskStatus::Closed,
-                TransitionCause::Close {
-                    resolution: Resolution::Cancelled,
-                },
-                now,
-            )?;
+        for s in working {
+            self.stop_session(&s, now);
         }
         if auto {
             let row = self.rows[i].clone();
@@ -1119,12 +1158,6 @@ impl State {
 
     pub fn plan(&self) -> Vec<Assignment> {
         let snoozed: HashSet<TaskId> = self.task_snoozes.keys().cloned().collect();
-        // Rows on someone else's code never take a pool clone.
-        let mut pool_held = self.pool_held.clone();
-        if !self.pool_free.is_empty() {
-            let untrusted = self.rows.iter().filter(|r| self.untrusted(r));
-            pool_held.extend(untrusted.map(|r| r.id.clone()));
-        }
         crate::scheduler::plan(&SchedInput {
             rows: &self.rows,
             tasks: &self.tasks,
@@ -1138,8 +1171,8 @@ impl State {
             snoozed: &snoozed,
             manual_kinds: &self.manual_kinds,
             clean_session: &self.clean_session,
-            pool_free: &self.pool_free,
-            pool_held: &pool_held,
+            pools: &self.pools,
+            agent_clones: &self.agent_clones,
         })
         .into_iter()
         .map(|mut a| {
@@ -1213,6 +1246,7 @@ impl State {
             agent_id: a.agent.clone(),
             cwd: Default::default(),
             model: a.model.clone(),
+            effort: None,
             state: SessionState::Starting,
             context_tokens: 0,
             context_limit: 0,
@@ -1233,6 +1267,12 @@ impl State {
             self.end_session(id, now);
             return;
         };
+        // That agent's clone was busy or dirty: back to the queue, where another agent takes it.
+        if error.contains(NO_FREE_CLONE) && task.session.as_ref() == Some(id) {
+            self.end_session(id, now);
+            let _ = self.move_task(&task.id, TaskStatus::Waiting, TransitionCause::Requeue, now);
+            return;
+        }
         if task.status != TaskStatus::InProgress || task.session.as_ref() != Some(id) {
             let st = if task.is_open() {
                 SessionState::Interrupted
@@ -1348,6 +1388,17 @@ impl State {
                 self.rows[i].state = RowState::Open;
                 self.rows[i].closed_at = None;
                 self.save_row(i);
+                // A task whose agent stopped when the row closed goes back to the queue.
+                let orphans: Vec<TaskId> = self
+                    .tasks
+                    .iter()
+                    .filter(|t| t.row_id == id && t.status == TaskStatus::InProgress && !t.kind.runs_remotely())
+                    .filter(|t| t.session.as_ref().is_none_or(|s| !self.live.contains(s)))
+                    .map(|t| t.id.clone())
+                    .collect();
+                for t in orphans {
+                    let _ = self.move_task(&t, TaskStatus::Waiting, TransitionCause::Requeue, now);
+                }
                 Reply::Ok
             }
             RowSplit { id } => {
@@ -1382,6 +1433,8 @@ impl State {
                     artifacts,
                     deps,
                     roster: self.agents.clone(),
+                    history: self.task_status.iter().filter(|c| c.task_id == id).cloned().collect(),
+                    runs: self.sessions.iter().filter(|s| s.task_id.as_ref() == Some(&id)).cloned().collect(),
                 }))
             }
             TaskCreate(new) => {
@@ -1475,6 +1528,11 @@ impl State {
                     .any(|a| a.content_md.trim() == summary.content_md.trim());
                 let summary =
                     (!repeats && !summary.content_md.trim().is_empty()).then_some(summary);
+                if task.kind == TaskKind::PrSummary
+                    && let Some(s) = &summary
+                {
+                    self.fill_human_review(&row_id, &s.content_md);
+                }
                 for a in summary.into_iter().chain(artifacts) {
                     self.put_artifact(row_id.clone(), Some(id.clone()), a, now);
                 }
@@ -1723,7 +1781,10 @@ impl State {
                 let mut list: Vec<Notification> = self
                     .notifications
                     .iter()
+                    // Off kinds never show; silent ones never count as unread.
+                    .filter(|n| !self.prefs.channel(n.kind).off)
                     .filter(|n| !unread_only || n.read_at.is_none())
+                    .filter(|n| !unread_only || !self.prefs.channel(n.kind).silent)
                     .cloned()
                     .collect();
                 list.sort_by_key(|n| std::cmp::Reverse(n.created_at));
@@ -1790,6 +1851,10 @@ impl State {
                 self.out.events.push(Event::Navigate { route });
                 Reply::Ok
             }
+            AppAction { name } => {
+                self.out.events.push(Event::Action { name });
+                Reply::Ok
+            }
             AppFocus => {
                 self.out.events.push(Event::Focus);
                 Reply::Ok
@@ -1812,6 +1877,7 @@ impl State {
                 self.board_filter = filter;
                 Reply::Ok
             }
+            AppRepoRanking => Reply::RepoRanking(repo_ranking(&self.rows, now)),
             Version => Reply::Version(VersionInfo {
                 version: env!("CARGO_PKG_VERSION").into(),
                 protocol: PROTOCOL_VERSION,
@@ -1824,6 +1890,7 @@ impl State {
         let row = self.row(id)?;
         Ok(RowDetail {
             view: self.source().row_view(row),
+            roster: self.agents.clone(),
             artifacts: self
                 .artifacts
                 .iter()
@@ -2349,6 +2416,9 @@ pub fn roster(c: &Config) -> Vec<Agent> {
         enabled: true,
         skills: Default::default(),
     };
+    let clones = clone_agents(c)
+        .into_iter()
+        .map(|(id, name, _)| agent(id, name, AgentRole::Dynamic));
     (1..=n)
         .map(|i| {
             agent(
@@ -2357,9 +2427,29 @@ pub fn roster(c: &Config) -> Vec<Agent> {
                 AgentRole::Dynamic,
             )
         })
+        .chain(clones)
         .chain([agent(AgentId::me(), "Me".into(), AgentRole::Human)])
         .collect()
 }
+
+/// One agent per pool clone, named `<agent_prefix>-<clone>`, e.g. `ccw-3`, or after the repo when no prefix is set.
+/// Returns its id, name and clone.
+/// Starts the error when no pool clone could be had; the task waits for another agent.
+pub const NO_FREE_CLONE: &str = "no free clone in the pool of";
+
+pub fn clone_agents(c: &Config) -> Vec<(AgentId, String, std::path::PathBuf)> {
+    c.repos
+        .iter()
+        .flat_map(|r| {
+            r.pool.iter().map(move |p| {
+                let name = clone_agent_name(r.id.as_str(), r.agent_prefix.as_deref(), p);
+                (AgentId::from(name.clone()), name, p.clone())
+            })
+        })
+        .collect()
+}
+
+pub use pabrica_core::clone_agent_name;
 
 pub(crate) fn open_action(target: EntityRef) -> NotificationAction {
     NotificationAction {

@@ -168,6 +168,7 @@ impl FakeState {
             branch: None,
             pr: new.pr,
             work_item: new.work_item,
+            agent: None,
             created_at: Utc::now(),
             closed_at: None,
             seq: crate::next_seqs(&self.rows, &[]).0,
@@ -191,6 +192,7 @@ impl FakeState {
                 let row = self.row(&id)?;
                 let detail = RowDetail {
                     view: self.source().row_view(row),
+                    roster: self.agents.clone(),
                     artifacts: self
                         .artifacts
                         .iter()
@@ -312,6 +314,8 @@ impl FakeState {
                     artifacts,
                     deps,
                     roster: self.agents.clone(),
+                    history: Vec::new(),
+                    runs: self.sessions.iter().filter(|s| s.task_id.as_ref() == Some(&id)).cloned().collect(),
                 };
                 (Reply::Task(Box::new(detail)), vec![])
             }
@@ -800,6 +804,7 @@ impl FakeState {
                 )
             }
             AppNavigate { route } => (Reply::Ok, vec![Event::Navigate { route }]),
+            AppAction { name } => (Reply::Ok, vec![Event::Action { name }]),
             AppFocus => (Reply::Ok, vec![Event::Focus]),
             AppScreen => (
                 Reply::Screen(Box::new(
@@ -817,6 +822,10 @@ impl FakeState {
             AppBoardFilterSet { filter } => {
                 self.board_filter = filter;
                 (Reply::Ok, vec![])
+            }
+            AppRepoRanking => {
+                let now = self.rows.iter().map(|r| r.created_at).max().unwrap_or_default();
+                (Reply::RepoRanking(crate::rules::repo_ranking(&self.rows, now)), vec![])
             }
             WorkItemGet { wi, .. } => {
                 let snap = self
@@ -880,6 +889,9 @@ impl FakeState {
                     status: LimitStatus::AllowedWarning,
                 }),
             },
+            temp: vec![TempSession {
+                label: "Ask Claude: what is blocked?".into(),
+            }],
         }
     }
 

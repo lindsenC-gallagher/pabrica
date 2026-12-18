@@ -157,20 +157,32 @@ pub struct Channel {
     pub in_app: bool,
     /// Only while the window is not focused.
     pub os: bool,
+    /// Never raised: not in the feed, not counted, no toast. Wins over the rest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    /// In the feed but already read: no toast, no unread count.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub silent: bool,
 }
 
 impl Channel {
     pub const OFF: Channel = Channel {
         in_app: false,
         os: false,
+        off: false,
+        silent: false,
     };
     pub const IN_APP: Channel = Channel {
         in_app: true,
         os: false,
+        off: false,
+        silent: false,
     };
     pub const BOTH: Channel = Channel {
         in_app: true,
         os: true,
+        off: false,
+        silent: false,
     };
 }
 
@@ -184,13 +196,17 @@ enum ChannelRepr {
         in_app: bool,
         #[serde(default)]
         os: bool,
+        #[serde(default)]
+        off: bool,
+        #[serde(default)]
+        silent: bool,
     },
 }
 
 impl From<ChannelRepr> for Channel {
     fn from(r: ChannelRepr) -> Self {
         match r {
-            ChannelRepr::Switches { in_app, os } => Channel { in_app, os },
+            ChannelRepr::Switches { in_app, os, off, silent } => Channel { in_app, os, off, silent },
             ChannelRepr::Word(w) => match w.as_str() {
                 "in_app" => Channel::IN_APP,
                 "os_toast" => Channel::BOTH,
@@ -224,6 +240,16 @@ pub struct NotifyPrefs {
     pub per_kind: BTreeMap<NotificationKind, Channel>,
     #[serde(default)]
     pub quiet_hours: Option<QuietHours>,
+}
+
+impl NotifyPrefs {
+    /// The saved choice for a kind, else its default.
+    pub fn channel(&self, kind: NotificationKind) -> Channel {
+        self.per_kind
+            .get(&kind)
+            .copied()
+            .unwrap_or_else(|| default_channel(kind.default_level()))
+    }
 }
 
 pub fn default_channel(level: Level) -> Channel {
@@ -261,7 +287,7 @@ pub fn route(
         .get(&n.kind)
         .copied()
         .unwrap_or_else(|| default_channel(n.level));
-    if channel == Channel::OFF || state.dnd_until.is_some_and(|u| u > now) {
+    if channel.off || channel.silent || channel == Channel::OFF || state.dnd_until.is_some_and(|u| u > now) {
         return Delivery::default();
     }
     if let Some(q) = prefs.quiet_hours {
@@ -357,11 +383,26 @@ mod tests {
     }
 
     #[test]
+    fn off_and_silent_never_toast_even_with_both_switches_on() {
+        let mut p = NotifyPrefs::default();
+        for flag in ["off", "silent"] {
+            let ch: Channel = serde_json::from_value(
+                serde_json::json!({ "in_app": true, "os": true, flag: true }),
+            )
+            .unwrap();
+            p.per_kind.insert(NotificationKind::Mention, ch);
+            let d = route(&n(NotificationKind::Mention), &p, &state(false), now());
+            assert_eq!(d, Delivery::default(), "{flag}");
+        }
+    }
+
+    #[test]
     fn os_only_and_info_to_the_os_when_asked() {
         let mut p = NotifyPrefs::default();
         let os_only = Channel {
             in_app: false,
             os: true,
+            ..Channel::OFF
         };
         p.per_kind.insert(NotificationKind::Mention, os_only);
         p.per_kind.insert(NotificationKind::RowClosed, Channel::BOTH);

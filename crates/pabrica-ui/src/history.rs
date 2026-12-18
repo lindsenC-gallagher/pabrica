@@ -515,11 +515,8 @@ impl Render for HistoryPage {
         if let Some(e) = &self.error {
             footer = footer.child(div().text_color(theme.danger).child(e.clone()));
         }
-        footer = footer.child(div().flex_1()).child(
-            div()
-                .text_color(theme.muted_foreground)
-                .child("↑↓ move · Enter open · o browser · / filter · 1-5 kinds · Esc clear"),
-        );
+        // No key hint line: the keys are in the shortcut sheet (`?`, or Space ? in vim style).
+        let footer = self.error.is_some().then_some(footer);
 
         v_flex()
             .size_full()
@@ -554,7 +551,7 @@ impl Render for HistoryPage {
                     .on_action(cx.listener(|this, _: &Kind5, _, cx| this.toggle(KINDS[4], cx)))
                     .child(list),
             )
-            .child(footer)
+            .children(footer)
     }
 }
 

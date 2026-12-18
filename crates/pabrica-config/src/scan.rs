@@ -87,6 +87,9 @@ pub fn scan_repos(root: &Path, existing: &[RepoConfig]) -> ScanReport {
                 let id = RepoId::from(id.as_str());
                 report.added.push(id.clone());
                 report.repos.push(RepoConfig {
+                    devcontainer: false,
+                    agent_prefix: None,
+                    init_prompt: None,
                     id,
                     path: home,
                     default_branch: None,
@@ -229,6 +232,9 @@ mod tests {
 
     fn repo(id: &str, path: &Path) -> RepoConfig {
         RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: id.into(),
             path: path.into(),
             default_branch: None,

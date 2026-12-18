@@ -5,6 +5,7 @@
 
 pub mod contain;
 mod context;
+pub mod devcontainer;
 mod driver;
 mod model;
 mod prompt;

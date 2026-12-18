@@ -8,8 +8,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
-    Styled, Window, canvas,
-    div, px,
+    Styled, Window, canvas, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
@@ -29,6 +28,8 @@ pub struct NewTab(pub String);
 
 pub struct WebPane {
     url: String,
+    /// The URL it opened with; `url` follows navigation.
+    home: String,
     title: String,
     view: Rc<RefCell<Option<WebView>>>,
     /// Whether the native view is showing; tracked so each frame does not call the platform.
@@ -81,6 +82,7 @@ impl WebPane {
         platform::start_pump(cx);
         Self {
             title: url.clone(),
+            home: url.clone(),
             url,
             view,
             shown: Cell::new(true),
@@ -96,6 +98,11 @@ impl WebPane {
 
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// The URL it opened with.
+    pub fn home(&self) -> &str {
+        &self.home
     }
 
     /// Whether the platform web view started; if not, the caller opens the browser instead.

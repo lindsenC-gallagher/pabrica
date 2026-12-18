@@ -69,6 +69,8 @@ pub struct SessionSpec {
     /// Permission rules passed as `--allowedTools`; ignored for untrusted sessions.
     pub allowed_tools: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// Run `claude` inside this dev container instead of on the host.
+    pub container: Option<crate::devcontainer::Container>,
 }
 
 /// The `pabrica api` methods a task agent calls without asking: reporting and reading its row.
@@ -379,11 +381,20 @@ impl ClaudeDriver {
     }
 
     pub fn launch_spec(&self, spec: &SessionSpec) -> LaunchSpec {
+        let (program, args, env) = match &spec.container {
+            // The env goes into the container; `claude` there is the container's own.
+            Some(c) => (
+                PathBuf::from("docker"),
+                c.exec_args("claude", &claude_args(spec), &spec.env, false),
+                Vec::new(),
+            ),
+            None => (self.program.clone(), claude_args(spec), spec.env.clone()),
+        };
         LaunchSpec {
-            program: self.program.clone(),
-            args: claude_args(spec),
+            program,
+            args,
             cwd: spec.cwd.clone(),
-            env: spec.env.clone(),
+            env,
             session: Some(spec.session.clone()),
         }
     }
@@ -555,6 +566,7 @@ mod tests {
             untrusted: false,
             allowed_tools: Vec::new(),
             env: vec![],
+            container: None,
         }
     }
 

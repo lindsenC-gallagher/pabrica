@@ -21,6 +21,9 @@ pabrica-config.workspace = true
 pabrica-agents.workspace = true
 # In-app web view for GitHub, GitLab and Azure DevOps pages (U7): WebView2, WKWebView or WebKitGTK.
 wry = "0.58.2"
+# Pinned pages: fetch a site's favicon, and decode .ico, which gpui cannot.
+reqwest = { workspace = true, features = ["blocking"] }
+image = { version = "0.25", default-features = false, features = ["ico", "png"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }

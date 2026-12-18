@@ -149,6 +149,8 @@ struct FakeWorkspaces {
     brief: Mutex<Option<String>>,
     /// Whether each `ensure` was told the row holds someone else's code.
     untrusted: Mutex<Vec<bool>>,
+    /// Makes the next `ensure` fail with this error, once.
+    ensure_error: Mutex<Option<String>>,
 }
 
 #[async_trait]
@@ -158,9 +160,13 @@ impl Workspaces for Arc<FakeWorkspaces> {
         row: &Row,
         repo: Option<&RepoConfig>,
         untrusted: bool,
+        _clone: Option<&std::path::Path>,
     ) -> Result<Workspace, WorkspaceError> {
         self.branches.lock().unwrap().push(row.branch.clone());
         self.untrusted.lock().unwrap().push(untrusted);
+        if let Some(e) = self.ensure_error.lock().unwrap().take() {
+            return Err(WorkspaceError::Git(e));
+        }
         let delay = *self.delay.lock().unwrap();
         tokio::time::sleep(delay).await;
         Ok(Workspace {
@@ -338,6 +344,7 @@ fn detail(state: PrState, branch: &str, body: &str) -> PrDetail {
             open_threads: 0,
             updated_at: t0(),
             url: "https://github.com/o/app/pull/7".into(),
+            approvers: Vec::new(),
             in_merge_queue: false,
             my_review: None,
         },
@@ -471,6 +478,9 @@ impl ProviderFactory for FakeFactory {
 fn config() -> Config {
     let mut c = Config::default();
     c.repos.push(RepoConfig {
+        devcontainer: false,
+        agent_prefix: None,
+        init_prompt: None,
         id: "app".into(),
         path: "/repo".into(),
         default_branch: Some("main".into()),
@@ -1060,6 +1070,18 @@ async fn a_multi_line_command_is_shown_whole_and_has_no_one_click_allow() {
 }
 
 #[tokio::test]
+async fn a_clone_that_is_not_free_sends_the_task_back_to_the_queue_not_blocked() {
+    let h = H::new();
+    *h.ws.ensure_error.lock().unwrap() = Some(format!("{} app: C:\\c\\1: it has uncommitted changes", crate::state::NO_FREE_CLONE));
+    h.feature("dirty").await;
+    // The failed launch never reaches the driver; the requeued task starts on the next pass.
+    h.sessions(1).await;
+    let id = h.driver.task_of(0);
+    assert_ne!(h.task(&id).await.status, TaskStatus::Blocked);
+    assert!(h.task(&id).await.block.is_none());
+}
+
+#[tokio::test]
 async fn a_crash_retries_once_with_resume_then_blocks() {
     let h = H::new();
     h.feature("crash").await;
@@ -1205,6 +1227,7 @@ async fn my_claude_mention_runs_on_github_then_turns_answered_for_me() {
         author: "claude[bot]".into(),
         excerpt: "It sorts on every poll.".into(),
         url: "https://github.com/o/r/pull/7#issuecomment-3".into(),
+        body: String::new(),
     });
     h.status_is(&id, TaskStatus::Answered).await;
     let t = h.task(&id).await;
@@ -1276,6 +1299,7 @@ async fn my_claude_mention_on_an_issue_opens_a_row_that_closes_when_read() {
         author: "claude[bot]".into(),
         excerpt: "It loops on the redirect.".into(),
         url: format!("{ISSUE}#issuecomment-3"),
+        body: String::new(),
     });
     h.status_is(&id, TaskStatus::Answered).await;
 
@@ -1536,11 +1560,10 @@ async fn review_requests_become_pr_review_rows_that_close_on_merge() {
 #[tokio::test]
 async fn my_reset_approval_and_my_comments_on_someone_elses_pr_become_tasks() {
     let h = H::new();
-    h.provider
-        .details
-        .lock()
-        .unwrap()
-        .insert(pr_ref(), detail(PrState::Open, "feat", ""));
+    // Nobody else approves, so the reset needs me.
+    let mut waiting = detail(PrState::Open, "feat", "");
+    waiting.snapshot.review = ReviewDecision::ReviewRequired;
+    h.provider.details.lock().unwrap().insert(pr_ref(), waiting);
     // No row tracks the PR yet: the reset opens a PR review row, like a review request.
     h.integrate(EventKind::MyApprovalReset {
         head_sha: "abc1234".into(),
@@ -1659,11 +1682,10 @@ async fn someone_elses_pr_is_reviewed_read_only_after_i_release_it() {
     let h = H::new();
     // The workspace's note on where the PR's diff is reaches the reviewer.
     *h.ws.brief.lock().unwrap() = Some("The diff is in .pabrica-review/pr.diff".into());
-    h.provider
-        .details
-        .lock()
-        .unwrap()
-        .insert(pr_ref(), detail(PrState::Open, "feat", ""));
+    // Not approved yet, so the summary and review run.
+    let mut waiting = detail(PrState::Open, "feat", "");
+    waiting.snapshot.review = ReviewDecision::ReviewRequired;
+    h.provider.details.lock().unwrap().insert(pr_ref(), waiting);
     h.integrate(EventKind::ReviewRequested);
     h.until(|| async { h.board().await.rows.len() == 1 }).await;
     let row = h.board().await.rows.remove(0).row;
@@ -2693,7 +2715,7 @@ async fn merge_sends_the_approved_head_and_refuses_a_moved_one() {
         h.tasks()
             .await
             .iter()
-            .all(|t| t.kind != TaskKind::Merge || t.resolution == Some(Resolution::Superseded))
+            .any(|t| t.kind == TaskKind::Merge && t.resolution == Some(Resolution::Superseded))
     })
     .await;
     let err = h.engine.call(merge.clone()).await.unwrap_err();
@@ -2835,7 +2857,7 @@ async fn closing_a_task_the_engine_already_closed_is_not_an_error() {
         .tasks()
         .await
         .into_iter()
-        .find(|t| t.kind == TaskKind::Merge)
+        .find(|t| t.kind == TaskKind::Merge && t.is_open())
         .unwrap()
         .id;
     h.integrate(EventKind::PrMerged);
@@ -3003,10 +3025,11 @@ async fn a_finished_develop_task_pushes_the_branch_and_records_it() {
         h.artifacts(&row)
             .await
             .iter()
-            .any(|a| a.title == "Branch push")
+            .any(|a| a.title == "Draft PR")
     })
     .await;
-    assert_eq!(*h.ws.pushed.lock().unwrap(), std::slice::from_ref(&row));
+    // Develop pushes; Raise draft PR pushes again before it opens the PR.
+    assert_eq!(*h.ws.pushed.lock().unwrap(), [row.clone(), row.clone()]);
     let push: Vec<_> = h
         .artifacts(&row)
         .await
@@ -3019,7 +3042,9 @@ async fn a_finished_develop_task_pushes_the_branch_and_records_it() {
         "{}",
         push[0].content_md
     );
-    assert!(h.notifications().await.is_empty());
+    let n = h.notifications().await;
+    // No push problem; the plan review notice is unrelated.
+    assert!(n.iter().all(|x| x.kind != NotificationKind::IntegrationProblem), "{n:?}");
 }
 
 #[tokio::test]
@@ -3030,8 +3055,9 @@ async fn review_and_test_push_their_commits_too() {
         h.sessions(n + 1).await;
         h.finish(n).await;
     }
-    // Develop, Review and Test each may commit (E2E run 2: a Review commit stayed local).
-    h.until(|| async { h.ws.pushed.lock().unwrap().len() == 3 })
+    // Develop, Review and Test each may commit (E2E run 2: a Review commit stayed local);
+    // Raise draft PR pushes too, before it opens the PR.
+    h.until(|| async { h.ws.pushed.lock().unwrap().len() == 4 })
         .await;
     assert!(h.ws.pushed.lock().unwrap().iter().all(|r| r == &row));
 }
@@ -3153,11 +3179,12 @@ async fn a_snoozed_merge_task_hides_until_its_time_then_comes_back() {
     let store = Arc::new(MemoryStore::new());
     let h = H::with(store.clone(), LiveDriver::default(), config());
     merge_ready(&h).await;
+    // The open Merge; the pipeline's own closed with the rest of the row.
     let merge = h
         .tasks()
         .await
         .into_iter()
-        .find(|t| t.kind == TaskKind::Merge)
+        .find(|t| t.kind == TaskKind::Merge && t.is_open())
         .unwrap();
     h.status_is(&merge.id, TaskStatus::Blocked).await;
     let open = |n: &[Notification]| {
@@ -3424,6 +3451,10 @@ async fn a_refused_task_complete_pushes_nothing_and_adds_no_artifacts() {
         note: None,
     })
     .await;
+    // Closing Develop lets Raise draft PR run, which pushes on its own; let it finish first.
+    h.until(|| async { h.artifacts(&row).await.iter().any(|a| a.title == "Draft PR") }).await;
+    let pushes = h.ws.pushed.lock().unwrap().len();
+    let artifacts = h.artifacts(&row).await.len();
     let r = h
         .engine
         .call(Command::TaskComplete {
@@ -3434,8 +3465,8 @@ async fn a_refused_task_complete_pushes_nothing_and_adds_no_artifacts() {
         .await;
     assert_eq!(r.unwrap_err().code, ErrorCode::Rule);
     tokio::time::sleep(Duration::from_millis(30)).await;
-    assert!(h.ws.pushed.lock().unwrap().is_empty());
-    assert!(h.artifacts(&row).await.is_empty());
+    assert_eq!(h.ws.pushed.lock().unwrap().len(), pushes);
+    assert_eq!(h.artifacts(&row).await.len(), artifacts);
 }
 
 #[tokio::test]
@@ -4360,4 +4391,108 @@ async fn a_row_can_start_part_way_by_hand_or_from_its_draft_pr() {
         r => panic!("{r:?}"),
     };
     assert!(!row.view.row.hold, "the hold lifts once the PR state is known");
+}
+
+#[tokio::test]
+async fn a_row_made_from_a_pr_link_takes_the_pr_title() {
+    let h = H::new();
+    h.provider
+        .details
+        .lock()
+        .unwrap()
+        .insert(pr_ref(), detail(PrState::Open, "feat/x", ""));
+    let url = "https://github.com/o/app/pull/7";
+    let mut n = NewRow::new(RowKind::Feature, url);
+    n.url = Some(url.into());
+    let Reply::Created { id } = h.call(Command::RowCreate(n)).await else {
+        panic!()
+    };
+    let title = || async {
+        match h.call(Command::RowGet { id: RowId(id.clone()) }).await {
+            Reply::Row(r) => r.view.row.title,
+            r => panic!("{r:?}"),
+        }
+    };
+    h.until(|| async { title().await == "Login fix" }).await;
+
+    // A title I typed stays.
+    let mut n = NewRow::new(RowKind::Feature, "My own words");
+    n.url = Some(url.into());
+    let Reply::Created { id } = h.call(Command::RowCreate(n)).await else {
+        panic!()
+    };
+    match h.call(Command::RowGet { id: RowId(id) }).await {
+        Reply::Row(r) => assert_eq!(r.view.row.title, "My own words"),
+        r => panic!("{r:?}"),
+    }
+}
+
+#[test]
+fn each_pool_clone_gets_an_agent_named_after_its_repo_and_folder() {
+    use crate::state::clone_agent_name;
+    use std::path::Path;
+    assert_eq!(clone_agent_name("cc-workspaces", None, Path::new(r"C:\Dev\cc-workspaces\3")), "ccw-3");
+    assert_eq!(clone_agent_name("cc-workspaces", Some("ccws"), Path::new(r"C:\Dev\cc-workspaces\3")), "ccws-3");
+    assert_eq!(clone_agent_name("app", None, Path::new("/src/app/7")), "app-7");
+    assert_eq!(clone_agent_name("my_big.repo", None, Path::new("/r/2")), "mybr-2");
+}
+
+#[tokio::test]
+async fn review_again_closes_once_anyone_approves() {
+    let h = H::new();
+    let mut waiting = detail(PrState::Open, "feat", "");
+    waiting.snapshot.review = ReviewDecision::ReviewRequired;
+    h.provider.details.lock().unwrap().insert(pr_ref(), waiting);
+    h.integrate(EventKind::MyApprovalReset { head_sha: "abc1234".into() });
+    let open = || async { h.tasks().await.iter().any(|t| t.kind == TaskKind::ReReview && t.is_open()) };
+    h.until(open).await;
+    h.integrate(EventKind::PrApproved);
+    h.until(|| async {
+        h.tasks()
+            .await
+            .iter()
+            .any(|t| t.kind == TaskKind::ReReview && t.resolution == Some(Resolution::Superseded))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_reset_while_others_still_approve_asks_nothing_of_me() {
+    let h = H::new();
+    let mut approved = detail(PrState::Open, "feat", "");
+    approved.snapshot.review = ReviewDecision::Approved;
+    h.provider.details.lock().unwrap().insert(pr_ref(), approved);
+    h.integrate(EventKind::ReviewRequested);
+    h.until(|| async { h.board().await.rows.len() == 1 }).await;
+    h.call(Command::PrRefresh { pr: pr_ref() }).await;
+    h.integrate(EventKind::MyApprovalReset { head_sha: "abc1234".into() });
+    h.until(|| async {
+        h.tasks()
+            .await
+            .iter()
+            .any(|t| t.kind == TaskKind::ReReview && t.resolution == Some(Resolution::Superseded))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_approved_pr_skips_summary_and_code_review_unless_i_bring_one_back() {
+    let h = H::new();
+    let mut approved = detail(PrState::Open, "feat", "");
+    approved.snapshot.review = ReviewDecision::Approved;
+    h.provider.details.lock().unwrap().insert(pr_ref(), approved);
+    h.call(Command::OrchestratorPause).await;
+    h.integrate(EventKind::ReviewRequested);
+    let skipped = |k: TaskKind| move |t: &Task| t.kind == k && t.resolution == Some(Resolution::Superseded);
+    h.until(|| async {
+        let ts = h.tasks().await;
+        ts.iter().any(skipped(TaskKind::PrSummary)) && ts.iter().any(skipped(TaskKind::CodeReview))
+    })
+    .await;
+    // Dragged back: it runs anyway, even when the PR is seen as approved again.
+    let review = h.tasks().await.into_iter().find(|t| t.kind == TaskKind::CodeReview).unwrap();
+    h.call(Command::TaskMove { id: review.id.clone(), to: TaskStatus::Waiting }).await;
+    h.call(Command::PrRefresh { pr: pr_ref() }).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(h.task(&review.id).await.is_open());
 }

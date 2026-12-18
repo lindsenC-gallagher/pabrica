@@ -300,6 +300,7 @@ mod tests {
             branch: None,
             pr: None,
             work_item: None,
+            agent: None,
             created_at: now,
             closed_at: None,
             seq: 0,

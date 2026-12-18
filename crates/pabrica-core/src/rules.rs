@@ -542,7 +542,7 @@ pub fn tasks_for_event(
             ..
         } if me.is(author) => Some((
             TaskKind::ClaudeMention,
-            format!("@claude from {author}: {}", short(excerpt)),
+            short(&mention_question(excerpt)),
             excerpt.clone(),
             Some(url.clone()),
         )),
@@ -602,6 +602,7 @@ pub fn claude_answer_for(
         author,
         excerpt,
         url,
+        body,
     } = &ev.kind
     else {
         return None;
@@ -618,6 +619,7 @@ pub fn claude_answer_for(
         excerpt: excerpt.clone(),
         url: url.clone(),
         at: ev.at,
+        body: body.clone(),
     };
     Some((task.id.clone(), answer))
 }
@@ -802,11 +804,61 @@ pub fn best_fit<'a>(agents: impl IntoIterator<Item = &'a Agent>, kind: TaskKind)
         .min_by_key(|a| a.skill_set().len())
 }
 
+/// Repos ranked by how often rows use them, each row's weight halving every 30 days.
+/// Often beats latest: three rows last month outrank one row today.
+pub fn repo_ranking<'a>(rows: impl IntoIterator<Item = &'a Row>, now: Timestamp) -> Vec<RepoId> {
+    let mut score: Vec<(RepoId, f64, Timestamp)> = Vec::new();
+    for r in rows {
+        let Some(repo) = &r.repo else { continue };
+        let days = (now - r.created_at).num_seconds().max(0) as f64 / 86_400.0;
+        let w = 0.5f64.powf(days / 30.0);
+        match score.iter_mut().find(|(id, ..)| id == repo) {
+            Some((_, s, last)) => (*s, *last) = (*s + w, (*last).max(r.created_at)),
+            None => score.push((repo.clone(), w, r.created_at)),
+        }
+    }
+    score.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.2.cmp(&a.2)));
+    score.into_iter().map(|(id, ..)| id).collect()
+}
+
+/// The title a row made from a link should take: its PR's, else its work item's.
+/// Only a blank or URL title is replaced, plus a work item's title once the PR's arrives.
+pub fn inferred_title(title: &str, pr: Option<&str>, wi: Option<&str>) -> Option<String> {
+    let t = title.trim();
+    let placeholder = t.is_empty() || t.starts_with("http://") || t.starts_with("https://");
+    let pick = if placeholder { pr.or(wi) } else { pr.filter(|_| wi == Some(t)) };
+    pick.filter(|p| !p.trim().is_empty() && *p != t).map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::refs::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn a_row_from_a_link_takes_the_pr_title_then_the_work_item_title() {
+        let url = "https://github.com/o/app/pull/7";
+        assert_eq!(inferred_title(url, Some("Fix login"), Some("Bug 12")).as_deref(), Some("Fix login"));
+        assert_eq!(inferred_title(url, None, Some("Bug 12")).as_deref(), Some("Bug 12"));
+        assert_eq!(inferred_title("", Some("Fix login"), None).as_deref(), Some("Fix login"));
+        assert_eq!(inferred_title("Bug 12", Some("Fix login"), Some("Bug 12")).as_deref(), Some("Fix login"), "the PR beats a work item title that landed first");
+        assert_eq!(inferred_title("My title", Some("Fix login"), Some("Bug 12")), None, "a typed title stays");
+        assert_eq!(inferred_title(url, None, None), None);
+    }
+
+    #[test]
+    fn repos_rank_by_use_with_old_rows_fading() {
+        let at = |repo: &str, days: i64| Row {
+            repo: Some(repo.into()),
+            created_at: now() - chrono::Duration::days(days),
+            ..row(RowKind::Feature)
+        };
+        let rows = [at("often", 20), at("often", 25), at("often", 30), at("latest", 0), at("old", 400), at("old", 410)];
+        let ranked = repo_ranking(&rows, now());
+        assert_eq!(ranked, vec!["often".into(), "latest".into(), "old".into()] as Vec<RepoId>);
+        assert!(repo_ranking(&[row(RowKind::Personal)], now()).is_empty(), "rows with no repo do not count");
+    }
 
     fn now() -> Timestamp {
         chrono::Utc
@@ -830,6 +882,7 @@ mod tests {
             branch: None,
             pr: None,
             work_item: None,
+            agent: None,
             created_at: now(),
             closed_at: None,
             seq: 1,
@@ -1018,7 +1071,7 @@ mod tests {
         assert_eq!(tasks.len(), 2);
         assert_eq!(tasks[1].title, "Build");
         // Kinds the override does not mention keep their default.
-        assert_eq!(pipeline_for(&row(RowKind::Bug), &t).len(), 5);
+        assert_eq!(pipeline_for(&row(RowKind::Bug), &t).len(), 10);
     }
 
     #[test]
@@ -1051,11 +1104,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(derive_phase(&r, &t), Phase::Research);
+        // Research, Plan, Develop, RaiseDraftPr, Review, Test, HumanReview, MarkReady, Merge.
         let expected = [
             Phase::Plan,
             Phase::Development,
+            Phase::Development,
             Phase::Review,
             Phase::Test,
+            Phase::HumanReview,
+            Phase::HumanReview,
             Phase::HumanReview,
             Phase::Complete,
         ];
@@ -1069,7 +1126,7 @@ mod tests {
     fn phase_follows_a_reopened_task() {
         let r = row(RowKind::Feature);
         let mut t = start(&r);
-        for i in 0..4 {
+        for i in 0..5 {
             close(&mut t, i);
         }
         assert_eq!(derive_phase(&r, &t), Phase::Test);
@@ -1382,7 +1439,9 @@ mod tests {
         ];
         for (kind, task_kind, assignee) in cases {
             let r = row(RowKind::Feature);
-            let mut t = start(&r);
+            // The default pipeline has its own Merge; merge-ready only adds one to a row without it.
+            let merge = matches!(kind, EventKind::PrMergeReady { .. });
+            let mut t = if merge { Vec::new() } else { start(&r) };
             let made = apply(&r, &mut t, &ev(kind.clone()));
             assert_eq!(made.len(), 1, "{kind:?}");
             assert_eq!(made[0].kind, task_kind);
@@ -1394,7 +1453,8 @@ mod tests {
     #[test]
     fn merge_and_mention_land_blocked_on_me() {
         let r = row(RowKind::Feature);
-        let mut t = start(&r);
+        // No pipeline Merge, as with a custom pipeline, so merge-ready makes one.
+        let mut t = Vec::new();
         let made = apply(
             &r,
             &mut t,
@@ -1548,6 +1608,7 @@ mod tests {
             author: "claude[bot]".into(),
             excerpt: "Fixed in abc123".into(),
             url: format!("https://x/c/{id}-reply"),
+            body: String::new(),
         })
     }
 
@@ -1564,7 +1625,8 @@ mod tests {
             assert_eq!(m.status, TaskStatus::InProgress);
             assert_eq!(m.assignee, None);
             assert_eq!(m.url.as_deref(), Some("https://x/c/C1"));
-            assert!(m.title.starts_with("@claude from octo-me: "));
+            assert!(!m.title.contains("from octo-me"), "{}", m.title);
+            assert!(!m.title.starts_with("@claude"), "{}", m.title);
         }
     }
 
@@ -1632,6 +1694,7 @@ mod tests {
             author: "claude[bot]".into(),
             excerpt: "x".into(),
             url: "u".into(),
+            body: String::new(),
             at: now(),
         };
         assert!(
@@ -1690,6 +1753,7 @@ mod tests {
             open_threads: 0,
             updated_at: now(),
             url: "u".into(),
+            approvers: Vec::new(),
             in_merge_queue: false,
             my_review: None,
         }
@@ -1948,5 +2012,27 @@ mod tests {
         let target = EntityRef::Pr(pr_ref());
         assert_eq!(my_comment_tasks(&r.id, &t, &target, "T1"), vec![t[0].id.clone()]);
         assert!(my_comment_tasks(&r.id, &t, &target, "T9").is_empty());
+    }
+}
+
+/// A mention's title: the question itself, without the leading `@claude` that asked it.
+pub fn mention_question(text: &str) -> String {
+    let t = text.trim_start();
+    let rest = match t.get(..7) {
+        Some(head) if head.eq_ignore_ascii_case("@claude") => &t[7..],
+        _ => t,
+    };
+    rest.trim_start_matches([',', ':', ' ']).trim().to_owned()
+}
+
+#[cfg(test)]
+mod mention_title_tests {
+    use super::mention_question;
+
+    #[test]
+    fn the_title_is_the_question_without_the_leading_mention() {
+        assert_eq!(mention_question("@claude check the canary"), "check the canary");
+        assert_eq!(mention_question("@Claude: why?"), "why?");
+        assert_eq!(mention_question("thoughts, @claude?"), "thoughts, @claude?");
     }
 }

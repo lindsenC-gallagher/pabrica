@@ -93,6 +93,9 @@ pub enum EventKind {
         author: String,
         excerpt: String,
         url: String,
+        /// The whole reply, for the task detail; `excerpt` is for notifications.
+        #[serde(default)]
+        body: String,
     },
     /// My approval on someone else's PR stopped counting: dismissed, vote reset, or removed.
     MyApprovalReset {
@@ -287,6 +290,9 @@ pub struct PrSnapshot {
     /// Waiting in the provider's merge queue (GitHub), not merged yet.
     #[serde(default)]
     pub in_merge_queue: bool,
+    /// Who approved it, by their latest review.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvers: Vec<String>,
 }
 
 impl PrSnapshot {
@@ -376,6 +382,18 @@ pub struct WorkItemSnapshot {
     pub iteration: Option<String>,
     pub url: String,
     pub updated_at: Timestamp,
+    /// The parent item (a Task's FBI), with its title, for the row header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<WorkItemParent>,
+}
+
+/// A work item's parent, as the poll last saw it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkItemParent {
+    pub wi: WorkItemRef,
+    pub title: String,
+    pub kind: String,
+    pub url: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -550,6 +568,7 @@ mod tests {
                 author: "claude[bot]".into(),
                 excerpt: "Done".into(),
                 url: "v".into(),
+                body: String::new(),
             },
             at,
         );

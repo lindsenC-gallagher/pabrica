@@ -25,6 +25,11 @@ impl State {
         if self.yolo_quiet(kind, target.as_ref()) {
             return None;
         }
+        let channel = self.prefs.channel(kind);
+        if channel.off {
+            return None;
+        }
+        let read_at = channel.silent.then_some(now);
         // A task that waits on me again (after a send-back rerun) shows its cleared notification again.
         let needs_me = matches!(
             kind,
@@ -40,14 +45,14 @@ impl State {
                 .find(|n| n.dedupe_key == dedupe_key && n.resolved_at.is_some())
         {
             n.resolved_at = None;
-            n.read_at = None;
+            n.read_at = read_at;
             let n = n.clone();
             let id = n.id.clone();
             self.out.changes.push(Change::Notification(n.clone()));
             self.out.events.push(Event::Notified {
                 notification: Box::new(n),
                 delivery: Delivery {
-                    in_app: true,
+                    in_app: read_at.is_none(),
                     os_toast: false,
                 },
             });
@@ -79,7 +84,7 @@ impl State {
             actions,
             dedupe_key,
             created_at: now,
-            read_at: None,
+            read_at,
             resolved_at: None,
         };
         Some(self.raise(n, now))
@@ -418,5 +423,75 @@ impl State {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{TimeZone, Utc};
+    use pabrica_config::Config;
+
+    use super::*;
+
+    fn raise(s: &mut State, kind: NotificationKind, key: &str) -> Option<NotificationId> {
+        let now = Utc.with_ymd_and_hms(2026, 12, 18, 9, 0, 0).unwrap();
+        s.notify(kind, "t".into(), String::new(), None, vec![], key.into(), now)
+    }
+
+    fn list(s: &mut State, unread_only: bool) -> Vec<Notification> {
+        let now = Utc.with_ymd_and_hms(2026, 12, 18, 9, 1, 0).unwrap();
+        match s.handle(Command::NotificationList { unread_only, limit: 50 }, now) {
+            Ok(Reply::Notifications(l)) => l,
+            r => panic!("{r:?}"),
+        }
+    }
+
+    #[test]
+    fn an_off_kind_is_never_kept_and_a_silent_one_arrives_read() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 18, 8, 0, 0).unwrap();
+        let mut s = State::new(Default::default(), &Config::default(), now);
+        let wi = NotificationKind::WorkItemChanged;
+        // Raised before it was turned off: hidden from then on too.
+        raise(&mut s, wi, "old");
+        s.prefs.per_kind.insert(wi, Channel { off: true, ..Channel::BOTH });
+        assert_eq!(raise(&mut s, wi, "new"), None);
+        assert!(list(&mut s, false).is_empty());
+
+        let m = NotificationKind::Mention;
+        s.prefs.per_kind.insert(m, Channel { silent: true, ..Channel::BOTH });
+        assert!(raise(&mut s, m, "m").is_some());
+        let all = list(&mut s, false);
+        assert_eq!(all.len(), 1);
+        assert!(all[0].read_at.is_some(), "silent arrives read");
+        assert!(list(&mut s, true).is_empty(), "and never counts as unread");
+    }
+}
+
+#[cfg(test)]
+mod pr_summary_tests {
+    use chrono::{TimeZone, Utc};
+    use pabrica_config::Config;
+
+    use super::*;
+
+    #[test]
+    fn a_finished_pr_summary_fills_the_code_review_task() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 18, 8, 0, 0).unwrap();
+        let mut s = State::new(Default::default(), &Config::default(), now);
+        let row = s.create_row(NewRow::new(RowKind::PrReview, "Review: x"), now);
+        let task = |s: &State, k: TaskKind| {
+            s.tasks.iter().find(|t| t.row_id == row && t.kind == k).cloned().unwrap()
+        };
+        let summary = task(&s, TaskKind::PrSummary);
+        s.handle(
+            Command::TaskComplete {
+                id: summary.id,
+                summary: "## What it does\nAdds X.".into(),
+                artifacts: vec![],
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(task(&s, TaskKind::CodeReview).body_md, "## What it does\nAdds X.");
     }
 }

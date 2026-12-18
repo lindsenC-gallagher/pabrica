@@ -90,6 +90,7 @@ async fn an_injected_mention_and_answer_reach_the_board_like_a_poll() {
             author: "claude[bot]".into(),
             excerpt: "It re-sorts on every poll.".into(),
             url: "https://github.com/o/r/pull/7#issuecomment-2".into(),
+            body: String::new(),
         },
     }))
     .await;
@@ -253,7 +254,8 @@ async fn simulated_agents_on_a_yolo_row_decide_for_me_until_the_signoff() {
         ts.iter().any(|t| t.kind == TaskKind::Signoff)
             && ts
                 .iter()
-                .filter(|t| !matches!(t.kind, TaskKind::Signoff | TaskKind::Merge))
+                // Mark ready and Merge come after the Signoff.
+                .filter(|t| !matches!(t.kind, TaskKind::Signoff | TaskKind::MarkReady | TaskKind::Merge))
                 .all(|t| t.status == TaskStatus::Closed)
     };
     for _ in 0..300 {

@@ -239,8 +239,8 @@ pub fn pin_button(side: Side, cx: &App) -> gpui_component::button::Button {
     })
     .icon(icon)
     .ghost()
-    // 28 px button, 21 px glyph: the size of the other header buttons.
-    .with_size(px(28.0))
+    // The same small size as the header's other icon buttons.
+    .small()
     .tooltip(format!("{tip}  {keys}"))
     .on_click(move |_, window, cx| toggle_pin(side, window, cx))
 }

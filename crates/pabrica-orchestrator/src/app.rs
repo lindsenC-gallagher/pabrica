@@ -85,14 +85,15 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
         .thread_name("pabrica-engine")
         .build()
         .context("starting the engine runtime")?;
+    let config: Arc<dyn pabrica_config::ConfigApi> = Arc::new(config);
     let accounts: Arc<dyn ProviderFactory> = Arc::new(StoreProviders(store.clone()));
     let deps = EngineDeps {
         store: Arc::new(SqliteEngineStore::new(store, clock.clone())),
-        config: Arc::new(config),
+        config: config.clone(),
         providers: Vec::new(),
         accounts: Some(accounts),
         driver,
-        workspaces: Arc::new(GitWorkspaces::new(&paths.data_dir)),
+        workspaces: Arc::new(GitWorkspaces::new(&paths.data_dir).with_config(config.clone())),
         clock,
         notifier: Arc::new(DesktopNotifier),
         autostart,

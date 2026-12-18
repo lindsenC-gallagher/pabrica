@@ -371,7 +371,8 @@ fn unknown_keys(raw: &Value, typed: &Value, prefix: &str, out: &mut Vec<String>)
             for (k, rv) in r {
                 match t.get(k) {
                     Some(tv) => unknown_keys(rv, tv, &join(k), out),
-                    None if !rv.is_null() => out.push(join(k)),
+                    // Empty values (`[]`, `{}`) are skipped when the typed config is written, not unknown.
+                    None if !is_empty(rv) => out.push(join(k)),
                     None => {}
                 }
             }
@@ -761,6 +762,14 @@ mod tests {
     }
 
     #[test]
+    fn empty_known_values_are_not_unknown() {
+        let (_dir, s) = store();
+        std::fs::write(s.path(), "orchestrator:\n  manual_kinds: []\n").unwrap();
+        assert!(s.reload());
+        assert!(s.problems().iter().all(|p| p.key.is_none()), "{:?}", s.problems());
+    }
+
+    #[test]
     fn unknown_keys_are_kept_with_a_warning() {
         let (_dir, s) = store();
         std::fs::write(
@@ -876,5 +885,14 @@ mod tests {
         let mut v = json!({ "a": { "b": 1, "c": 2 }, "d": [1] });
         merge_patch(&mut v, &json!({ "a": { "b": null, "e": 3 }, "d": [2, 3] }));
         assert_eq!(v, json!({ "a": { "c": 2, "e": 3 }, "d": [2, 3] }));
+    }
+}
+
+fn is_empty(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+        _ => false,
     }
 }

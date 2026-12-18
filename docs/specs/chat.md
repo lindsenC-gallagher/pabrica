@@ -26,6 +26,14 @@ A global "Ask Claude" button opens a chat with Claude that already knows what is
 | Todo page | "Remind me to follow up with Sam on Friday" | Calls `todo.create` and `reminder.set` |
 | Settings | "Make me a theme like Solarized" | Calls `theme.save` then `theme.set` |
 
+**The panel (this round)**
+
+- Your messages sit in a soft bubble on the right. Claude's answers have no bubble and use small text.
+- The input sits in a rounded box. Under it, on the right: **Stop** while a turn runs, the **model** menu (fable, opus), the **effort** menu (default, low to max) and a round send button. Picks save to `agents.chat_model` and `agents.chat_effort`.
+- You can send while Claude is answering. The engine queues the message and runs it next.
+- The top bar's Ask Claude button spins while a turn runs. A turn that ends while the panel is closed shows a notification.
+- The Inbox menu refetches the chat list after each turn and on a new chat, so past chats are always there.
+
 ## How it works
 
 A chat is a Claude Code session run by the same driver as agent sessions (`agents-claude.md`), with `task_id: None`.

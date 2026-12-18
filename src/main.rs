@@ -1,3 +1,6 @@
+// Release builds open no console window; the CLI attaches to the terminal it was run from.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use clap::{Parser, Subcommand};
 use pabrica_config::{Paths, Profile};
 
@@ -37,6 +40,9 @@ enum Command {
 }
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args().len() > 1 {
+        attach_console();
+    }
     let cli = Cli::parse();
     // Before anything reads a path or the keystore: every later lookup follows the profile.
     if cli.demo {
@@ -73,6 +79,10 @@ fn main() -> anyhow::Result<()> {
             let app = pabrica_orchestrator::start_app(&paths)?;
             let engine = app.handle.clone();
             pabrica_api::spawn_server(engine.clone(), &socket)?;
+            // Only agents in dev containers use it; without it they cannot report back.
+            if let Err(e) = pabrica_api::spawn_container_server(engine.clone()) {
+                eprintln!("pabrica: no API port for dev containers: {e}");
+            }
             pabrica_ui::run(engine);
             drop(app);
         }
@@ -99,3 +109,24 @@ fn main() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// With the GUI subsystem there is no console: print to the terminal that ran us, unless output
+/// is already going somewhere (a pipe or a file), which must be left alone.
+#[cfg(windows)]
+fn attach_console() {
+    unsafe extern "system" {
+        fn AttachConsole(pid: u32) -> i32;
+        fn GetStdHandle(which: u32) -> isize;
+    }
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    // SAFETY: plain Win32 calls with constant arguments.
+    unsafe {
+        if GetStdHandle(STD_OUTPUT_HANDLE) == 0 {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_console() {}

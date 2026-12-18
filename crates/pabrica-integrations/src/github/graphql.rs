@@ -23,6 +23,7 @@ fragment Poll on PullRequest {
     comments(first: 20) { nodes { id author { login __typename } body url createdAt } } } }
   comments(last: 50) { nodes { id author { login __typename } body url createdAt } }
   reviews(last: 20) { nodes { id author { login __typename } body url createdAt } }
+  latestReviews(first: 20) { nodes { author { login __typename } state } }
 }
 "#;
 
@@ -41,6 +42,7 @@ query($owner: String!, $name: String!, $number: Int!) {
     } } } } } }
     reviewThreads(first: 100) { pageInfo { hasNextPage endCursor } nodes { id isResolved isOutdated path line
       comments(first: 50) { nodes { id author { login __typename } body url createdAt } } } }
+    latestReviews(first: 20) { nodes { author { login __typename } state } }
   } }
 }
 "#;
@@ -289,6 +291,14 @@ impl Actor {
     }
 }
 
+/// One reviewer's latest review.
+#[derive(Debug, Deserialize)]
+pub struct LatestReview {
+    #[serde(default)]
+    pub author: Option<Actor>,
+    pub state: String,
+}
+
 /// A deleted account shows as `ghost` on GitHub.
 fn login(a: &Option<Actor>) -> String {
     a.as_ref()
@@ -328,6 +338,9 @@ pub struct PrNode {
     /// Review bodies; only the poll asks for them, to find `@claude`.
     #[serde(default)]
     pub reviews: Conn<CommentNode>,
+    /// Each reviewer's latest review state, for who approved.
+    #[serde(default)]
+    pub latest_reviews: Conn<LatestReview>,
     /// My latest opinionated review, when the poll asked with my login.
     #[serde(default)]
     pub my_reviews: Conn<MyReviewNode>,
@@ -565,6 +578,12 @@ impl PrNode {
             url: self.url.clone(),
             in_merge_queue: self.is_in_merge_queue,
             my_review: None,
+            approvers: self
+                .latest_reviews
+                .iter()
+                .filter(|r| r.state == "APPROVED")
+                .map(|r| login(&r.author))
+                .collect(),
         }
     }
 

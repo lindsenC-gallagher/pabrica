@@ -393,6 +393,9 @@ pub enum Command {
     AppFocus,
     #[serde(rename = "app.navigate")]
     AppNavigate { route: Route },
+    /// Runs a named UI action, as its key or the search list would.
+    #[serde(rename = "app.action")]
+    AppAction { name: String },
     /// What is on screen now.
     #[serde(rename = "app.screen")]
     AppScreen,
@@ -405,6 +408,9 @@ pub enum Command {
     /// The GUI saves the board filter in the store, not in `config.yaml`.
     #[serde(rename = "app.board_filter_set")]
     AppBoardFilterSet { filter: BoardFilter },
+    /// Repos by how often rows use them, most used first (`rules::repo_ranking`).
+    #[serde(rename = "app.repo_ranking")]
+    AppRepoRanking,
     /// Answer to an `Event::ConfirmRequest`.
     #[serde(rename = "app.confirm")]
     AppConfirm {
@@ -706,6 +712,11 @@ impl Command {
         m("terminal.close", "Close a terminal", true),
         m("app.focus", "Bring the window to the front", false),
         m("app.navigate", "Open a page or an item in the GUI", false),
+        m(
+            "app.action",
+            "Run a named UI action in the GUI, as its key would, e.g. pabrica::ShowTodo or board::CloseRow",
+            false,
+        ),
         m("app.screen", "What is on screen now", false),
         m(
             "app.screen_set",
@@ -721,6 +732,11 @@ impl Command {
             "app.board_filter_set",
             "GUI only: save the board filter for the next start",
             true,
+        ),
+        m(
+            "app.repo_ranking",
+            "Repos by how often rows use them, most used first",
+            false,
         ),
         m(
             "app.confirm",
@@ -837,10 +853,12 @@ impl Command {
             TerminalClose { .. } => "terminal.close",
             AppFocus => "app.focus",
             AppNavigate { .. } => "app.navigate",
+            AppAction { .. } => "app.action",
             AppScreen => "app.screen",
             AppScreenSet { .. } => "app.screen_set",
             AppBoardFilter => "app.board_filter",
             AppBoardFilterSet { .. } => "app.board_filter_set",
+            AppRepoRanking => "app.repo_ranking",
             AppConfirm { .. } => "app.confirm",
             EventsSubscribe { .. } => "events.subscribe",
             Version => "version",
@@ -915,6 +933,7 @@ pub enum Reply {
     },
     Board(BoardSnapshot),
     BoardFilter(BoardFilter),
+    RepoRanking(Vec<RepoId>),
     Row(Box<RowDetail>),
     Task(Box<TaskDetail>),
     Agents(Vec<Agent>),
@@ -1011,6 +1030,15 @@ pub struct OrchestratorState {
     /// The latest Claude rate-limit report per window, for the header banner.
     #[serde(default)]
     pub claude_limits: crate::limits::ClaudeLimits,
+    /// Short-lived Claude runs outside tasks (Ask Claude turns, clone set-up), for the Agents list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub temp: Vec<TempSession>,
+}
+
+/// A short-lived Claude run: what it is doing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TempSession {
+    pub label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1077,6 +1105,10 @@ pub enum Event {
     Navigate {
         route: Route,
     },
+    /// `app.action`: the GUI runs this action, e.g. `board::CloseRow`.
+    Action {
+        name: String,
+    },
     /// `app.focus`, or a second launch.
     Focus,
     /// The human must confirm `command`, e.g. a merge requested over the socket.
@@ -1117,7 +1149,7 @@ impl Event {
             Event::TerminalOutput { id, .. } | Event::TerminalExited { id, .. } => {
                 Topic::Terminal(*id)
             }
-            Event::Navigate { .. } | Event::Focus | Event::ConfirmRequest { .. } => Topic::App,
+            Event::Navigate { .. } | Event::Action { .. } | Event::Focus | Event::ConfirmRequest { .. } => Topic::App,
             Event::OrchestratorChanged { .. } => Topic::Orchestrator,
             Event::Activity { .. } => Topic::Board,
         }

@@ -73,14 +73,28 @@ pub static ROOT: &[Entry] = &[
     run("t", "pabrica::ShowTodo"),
     run("h", "pabrica::ShowHistory"),
     run("s", "pabrica::ShowSettings"),
-    run("n", "pabrica::OpenFeed"),
+    group("n", "Notifications", FEED),
     run("q", "pabrica::ToggleQueue"),
     run("e", "pabrica::ToggleSidebar"),
     run("p", "pabrica::TogglePinDetail"),
     run("?", "pabrica::ToggleKeyHints"),
+    run("[", "pabrica::GoBack"),
+    run("]", "pabrica::GoForward"),
+    run("0", "pabrica::FocusSidebar"),
+    run("Q", "pabrica::Quit"),
+    named("N", "New row", "board::NewRow"),
     group("r", "Recent", RECENT),
     group("w", "Board", BOARD),
     group("z", "Zoom", ZOOM),
+];
+
+/// One key per sidebar notification button.
+static FEED: &[Entry] = &[
+    run("n", "pabrica::OpenFeed"),
+    run("m", "pabrica::OpenMentions"),
+    run("w", "pabrica::OpenWaiting"),
+    run("p", "pabrica::OpenPrFeed"),
+    run("o", "pabrica::OpenOtherFeed"),
 ];
 
 static RECENT: &[Entry] = &[
@@ -103,13 +117,78 @@ static BOARD: &[Entry] = &[
     named("s", "Split the row", "board::SplitRow"),
     named("x", "Show or hide closed tasks", "board::ToggleClosed"),
     named("g", "Show or hide the graveyard", "board::ToggleGraveyard"),
+    named("d", "Close the row", "board::CloseRow"),
+    named("k", "Move the row up", "board::MoveRowUp"),
+    named("j", "Move the row down", "board::MoveRowDown"),
+    named("t", "Open a shell in the row's folder", "board::OpenShell"),
 ];
+
+static TODO: &[Entry] = &[
+    named("n", "New todo", "todo::AddTodo"),
+    named("e", "Edit", "todo::Edit"),
+    named("x", "Done or not done", "todo::ToggleDone"),
+    named("d", "Set a due date", "todo::SetDue"),
+    named("r", "Add a reminder", "todo::AddReminder"),
+    named("s", "Snooze", "todo::Snooze"),
+    named("l", "Add a link", "todo::AddLink"),
+    named("o", "Open the link", "todo::OpenLink"),
+    named("p", "Promote to a row", "todo::Promote"),
+    named("u", "Undo", "todo::Undo"),
+    named("/", "Filter", "todo::Filter"),
+    named("D", "Show or hide done", "todo::ToggleDoneSection"),
+];
+
+static HISTORY: &[Entry] = &[
+    named("o", "Open in the browser", "history::OpenInBrowser"),
+    named("/", "Filter", "history::FocusFilter"),
+    named("c", "Clear the filters", "history::ClearFilters"),
+];
+
+/// Every page menu, for the palette: page, name and entries.
+pub fn page_menus() -> impl Iterator<Item = (pabrica_core::Page, &'static str, &'static [Entry])> {
+    pabrica_core::Page::ALL
+        .into_iter()
+        .filter_map(|p| page_menu(p).map(|(name, e)| (p, name, e)))
+}
+
+impl Entry {
+    /// The action this entry runs, if it is not a group.
+    pub fn action(&self) -> Option<&'static str> {
+        match self.does {
+            Do::Run(n) => Some(n),
+            Do::Group(_) => None,
+        }
+    }
+}
+
+/// The page's own menu, which `w` opens and the root menu lists below its own entries.
+pub fn page_menu(page: pabrica_core::Page) -> Option<(&'static str, &'static [Entry])> {
+    use pabrica_core::Page;
+    match page {
+        Page::Board => Some(("Board", BOARD)),
+        Page::Todo => Some(("Todo", TODO)),
+        Page::History => Some(("History", HISTORY)),
+        _ => None,
+    }
+}
 
 static ZOOM: &[Entry] = &[
     run("=", "pabrica::ZoomIn"),
     run("-", "pabrica::ZoomOut"),
     run("0", "pabrica::ZoomReset"),
 ];
+
+/// The leader keys that run `action`, e.g. `space r 1`; `None` when the menu lacks it.
+pub fn path(action: &str) -> Option<String> {
+    fn find(menu: &'static [Entry], action: &str) -> Option<String> {
+        menu.iter().find_map(|e| match e.does {
+            Do::Run(n) if n == action => Some(e.key.to_owned()),
+            Do::Group(g) => find(g, action).map(|rest| format!("{} {rest}", e.key)),
+            Do::Run(_) => None,
+        })
+    }
+    find(ROOT, action).map(|p| format!("space {p}"))
+}
 
 /// What a key in an open menu does.
 #[derive(Debug, PartialEq)]

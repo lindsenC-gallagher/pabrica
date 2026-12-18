@@ -54,6 +54,12 @@ gpui::actions!(
     ]
 );
 
+/// What `u` reverses: the last delete or promote.
+enum UndoStep {
+    Deleted(TodoView),
+    Promoted { todo: TodoId, row: pabrica_core::RowId },
+}
+
 const LIST: &str = "TodoList";
 const PROMPT: &str = "TodoPrompt";
 const EDITOR: &str = "TodoEditor";
@@ -140,7 +146,7 @@ pub struct TodoPage {
     prompt: Option<Prompt>,
     editor: Option<Editor>,
     /// The last deleted todo, so `u` or Ctrl+Z can bring it back.
-    undo: Option<TodoView>,
+    undo: Option<UndoStep>,
     status: Option<String>,
     error: Option<String>,
     focus: FocusHandle,
@@ -341,7 +347,7 @@ impl TodoPage {
             self.editor = None;
         }
         self.step(1, cx);
-        self.undo = Some(t.clone());
+        self.undo = Some(UndoStep::Deleted(t.clone()));
         self.send(
             vec![Command::TodoDelete { id: t.todo.id }],
             format!("Deleted \"{}\". Press u to undo.", t.todo.title),
@@ -350,8 +356,15 @@ impl TodoPage {
     }
 
     fn undo_delete(&mut self, cx: &mut Context<Self>) {
-        let Some(t) = self.undo.take() else {
-            return;
+        let t = match self.undo.take() {
+            Some(UndoStep::Deleted(t)) => t,
+            Some(UndoStep::Promoted { todo, row }) => {
+                // Close the new row and drop the todo's link to it.
+                let rid = row.clone();
+                self.send(vec![Command::RowClose { id: rid }], "Promote undone", cx);
+                return self.remove_link(todo, EntityRef::Row(row), cx);
+            }
+            None => return,
         };
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
@@ -407,11 +420,13 @@ impl TodoPage {
         };
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
+            let todo = id.clone();
             let result = engine.call(Command::TodoPromote { id }).await;
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(Reply::RowCreated { id }) => {
-                        this.status = Some("Promoted to a personal row".into());
+                        this.undo = Some(UndoStep::Promoted { todo: todo.clone(), row: id.clone() });
+                        this.status = Some("Promoted to a personal row. Press u on Todo to undo.".into());
                         cx.emit(OpenEntity(EntityRef::Row(id)));
                     }
                     Ok(other) => this.error = Some(format!("Unexpected reply: {other:?}")),
@@ -1042,12 +1057,23 @@ impl TodoPage {
         let t = self.view(&e.id).cloned();
         let mut meta = h_flex().gap_2().flex_wrap().text_xs();
         if let Some(t) = &t {
-            meta = meta.child(div().text_color(theme.muted_foreground).child(
-                t.todo.due_at.map_or_else(
-                    || "No due date (d)".to_string(),
-                    |d| format!("Due {} (d)", logic::due_label(d, now, tz)),
-                ),
-            ));
+            // Clickable, because `d` and `r` type into the editor's boxes.
+            let id = t.todo.id.clone();
+            let due = t.todo.due_at.map_or_else(
+                || "+ Due date".to_string(),
+                |d| format!("Due {}", logic::due_label(d, now, tz)),
+            );
+            meta = meta.child(chip("ed-due".into(), due, cx).on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, window, cx| this.open_prompt(PromptKind::Due(id.clone()), window, cx)
+            })));
+            meta = meta.child(
+                chip("ed-remind".into(), "+ Reminder".into(), cx).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.open_prompt(PromptKind::Reminder(id.clone()), window, cx)
+                    },
+                )),
+            );
             for r in &t.reminders {
                 let rid = r.id.clone();
                 meta = meta.child(

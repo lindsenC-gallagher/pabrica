@@ -26,6 +26,8 @@ use serde_json::Value;
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatPanelEvent {
     Close,
+    /// A turn ended: Claude answered or failed.
+    Finished,
     /// Open an item Claude linked to.
     Open(EntityRef),
     /// "Create + new row" made this Prompt row: show it on the board.
@@ -358,6 +360,9 @@ pub struct ChatPanel {
     /// Link clicks arrive here; the markdown view's handler must be `Send`.
     links: flume::Sender<String>,
     _links: Task<()>,
+    /// Ask Claude's model and effort, from `agents.chat_model` and `agents.chat_effort`.
+    model: String,
+    effort: Option<String>,
 }
 
 impl EventEmitter<ChatPanelEvent> for ChatPanel {}
@@ -435,9 +440,44 @@ impl ChatPanel {
             _events: watch,
             links,
             _links: open_links,
+            model: "opus".into(),
+            effort: None,
         };
         panel.load_latest(cx);
+        panel.load_model(cx);
         panel
+    }
+
+    /// Reads the chat model and effort from config.
+    fn load_model(&self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Reply::Config(v)) = engine.call(Command::ConfigGet).await {
+                let _ = this.update(cx, |this, cx| {
+                    let a = &v["agents"];
+                    this.model = a["chat_model"].as_str().unwrap_or("opus").to_owned();
+                    this.effort = a["chat_effort"].as_str().map(str::to_owned);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Saves a model or effort pick; the next turn uses it.
+    fn set_model(&mut self, model: Option<String>, effort: Option<Option<String>>, cx: &mut Context<Self>) {
+        let mut agents = serde_json::Map::new();
+        if let Some(m) = model {
+            agents.insert("chat_model".into(), m.clone().into());
+            self.model = m;
+        }
+        if let Some(e) = effort {
+            agents.insert("chat_effort".into(), e.clone().map_or(serde_json::Value::Null, Into::into));
+            self.effort = e;
+        }
+        let patch = serde_json::json!({ "agents": agents });
+        self.call(Command::ConfigPatch { patch }, cx);
+        cx.notify();
     }
 
     /// The screen your next message describes. Call it when the page or the open item changes.
@@ -454,10 +494,30 @@ impl ChatPanel {
         self.input.update(cx, |s, cx| s.focus(window, cx));
     }
 
+    /// A turn is running.
+    pub fn busy(&self) -> bool {
+        self.convo.busy
+    }
+
     /// Starts an empty chat; the engine creates it on the first message.
     pub fn new_chat(&mut self, cx: &mut Context<Self>) {
         self.convo = Conversation::default();
+        self.refresh_chats(cx);
         cx.notify();
+    }
+
+    /// Refetches the past chats the Inbox menu lists.
+    fn refresh_chats(&self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Reply::Chats(c)) = engine.call(Command::ChatList).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.chats = c;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn load_latest(&mut self, cx: &mut Context<Self>) {
@@ -504,17 +564,23 @@ impl ChatPanel {
         let Event::ChatDelta { chat, delta } = ev else {
             return;
         };
+        let was_busy = self.convo.busy;
         if self.convo.apply(&chat, &delta) {
             // The engine's copy has the final ids and tool call states.
             self.open_chat(chat, cx);
         }
         self.scroll.scroll_to_bottom();
         cx.notify();
+        if was_busy && !self.convo.busy {
+            self.refresh_chats(cx);
+            cx.emit(ChatPanelEvent::Finished);
+        }
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_owned();
-        if text.is_empty() || self.convo.busy {
+        // Mid-turn sends queue in the engine; a chat not created yet must wait for its id.
+        if text.is_empty() || (self.convo.busy && self.convo.id().is_none()) {
             return;
         }
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -524,7 +590,7 @@ impl ChatPanel {
     /// Sends, then closes the panel; Claude keeps answering and the chat is there on reopen.
     fn send_in_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_owned();
-        if text.is_empty() || self.convo.busy {
+        if text.is_empty() || (self.convo.busy && self.convo.id().is_none()) {
             return;
         }
         self.send(window, cx);
@@ -740,8 +806,8 @@ impl ChatPanel {
                         .max_w(px(300.0))
                         .px_3()
                         .py_2()
-                        .rounded_lg()
-                        .bg(theme.secondary)
+                        .rounded_xl()
+                        .bg(theme.muted)
                         .text_sm()
                         .child(m.text_md.clone()),
                 )
@@ -752,7 +818,8 @@ impl ChatPanel {
         }
         if !m.text_md.is_empty() {
             let links = self.links.clone();
-            col = col.child(
+            // Answers sit on the page with no bubble, a size down from the default.
+            col = col.child(div().text_sm().child(
                 TextView::markdown(
                     SharedString::from(format!("chat-md-{ix}")),
                     m.text_md.clone(),
@@ -761,7 +828,7 @@ impl ChatPanel {
                 .on_link_click(move |url, _, _, _| {
                     let _ = links.send(url.to_string());
                 }),
-            );
+            ));
         }
         col.into_any_element()
     }
@@ -880,31 +947,75 @@ impl ChatPanel {
             (None, _) => div().into_any_element(),
         };
         let allow = self.convo.chat.as_ref().is_some_and(|c| c.allow_writes);
-        let send = if self.convo.busy {
+        let busy = self.convo.busy;
+        let this = cx.entity().downgrade();
+        // Model and effort sit under the box, as in Claude Desktop.
+        let model = {
+            let (this, current) = (this.clone(), self.model.clone());
+            Button::new("chat-model")
+                .label(self.model.clone())
+                .ghost()
+                .xsmall()
+                .tooltip("Model for Ask Claude")
+                .dropdown_menu(move |mut menu, _, _| {
+                    for m in crate::settings::OPERATION_MODELS {
+                        let this = this.clone();
+                        menu = menu.item(PopupMenuItem::new(m).checked(current == m).on_click(move |_, _, cx| {
+                            let _ = this.update(cx, |p, cx| p.set_model(Some(m.to_owned()), None, cx));
+                        }));
+                    }
+                    menu
+                })
+        };
+        let effort = {
+            let (this, current) = (this.clone(), self.effort.clone());
+            let label = current.clone().map_or("Default effort".to_owned(), |e| {
+                let mut c = e.chars();
+                c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+            });
+            Button::new("chat-effort")
+                .label(label)
+                .ghost()
+                .xsmall()
+                .tooltip("Effort for Ask Claude")
+                .dropdown_menu(move |mut menu, _, _| {
+                    let picks = std::iter::once(None)
+                        .chain(pabrica_config::Effort::ALL.iter().map(|e| Some(e.as_str().to_owned())));
+                    for pick in picks {
+                        let this = this.clone();
+                        let name = pick.clone().unwrap_or_else(|| "default".into());
+                        menu = menu.item(PopupMenuItem::new(name).checked(current == pick).on_click(move |_, _, cx| {
+                            let _ = this.update(cx, |p, cx| p.set_model(None, Some(pick.clone()), cx));
+                        }));
+                    }
+                    menu
+                })
+        };
+        let send = Button::new("chat-send")
+            .icon(IconName::ArrowUp)
+            .primary()
+            .small()
+            .tooltip("Send  Enter")
+            .on_click(cx.listener(|p, _, window, cx| p.send(window, cx)));
+        let stop = busy.then(|| {
             Button::new("chat-stop")
                 .label("Stop")
-                .outline()
-                .small()
+                .ghost()
+                .xsmall()
                 .on_click(cx.listener(|p, _, _, cx| p.stop(cx)))
-        } else {
-            Button::new("chat-send")
-                .label("Send  Enter")
-                .primary()
-                .small()
-                .on_click(cx.listener(|p, _, window, cx| p.send(window, cx)))
-        };
+        });
         let send_bg = Button::new("chat-send-bg")
-            .label("Send (background)  Ctrl+Enter")
-            .outline()
-            .small()
-            .disabled(self.convo.busy)
+            .label("Send in background")
+            .child(crate::keymap::key_hint("Ctrl+Enter"))
+            .ghost()
+            .xsmall()
             .tooltip("Sends and closes the panel. Claude keeps answering; reopen to read it.")
             .on_click(cx.listener(|p, _, window, cx| p.send_in_background(window, cx)));
         let create_row = Button::new("chat-create-row")
             .label("Create + new row")
             .child(crate::keymap::key_hint("Ctrl+Shift+Enter"))
-            .outline()
-            .small()
+            .ghost()
+            .xsmall()
             .tooltip("Makes a Prompt row from this text. Claude plans the tasks it needs and the agents do them.")
             .on_click(cx.listener(|p, _, window, cx| p.create_row(window, cx)));
         v_flex()
@@ -919,16 +1030,27 @@ impl ChatPanel {
                         .on_click(cx.listener(|p, on: &bool, _, cx| p.set_allow_writes(*on, cx))),
                 ),
             )
-            .child(Input::new(&self.input).small())
             .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .justify_end()
-                    .child(create_row)
-                    .child(send_bg)
-                    .child(send),
+                v_flex()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .px_2()
+                    .py_1p5()
+                    .gap_1()
+                    .child(Input::new(&self.input).appearance(false))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .justify_end()
+                            .children(stop)
+                            .child(model)
+                            .child(effort)
+                            .child(send),
+                    ),
             )
+            .child(h_flex().flex_wrap().gap_1().justify_end().child(create_row).child(send_bg))
     }
 }
 

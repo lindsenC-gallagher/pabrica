@@ -4,7 +4,7 @@
 //! `Command::Search`. Ranking is pure (`rank`) so it is unit tested.
 
 use gpui::{
-    Action, App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
+    Action, App, AppContext, Context, InteractiveElement, Entity, EventEmitter, IntoElement, ParentElement, Render,
     Styled, Task, Window, div,
 };
 use gpui_component::{
@@ -20,6 +20,46 @@ use pabrica_core::{
 };
 
 use crate::keymap::{ActiveKeys, SHORTCUTS, display_keys};
+
+gpui::actions!(palette, [Normal, Next, Prev, Open, Close, Insert]);
+
+/// The palette's context; normal mode is the palette focused outside its text box.
+pub const CONTEXT: &str = "Palette";
+
+/// Normal-mode keys. Vim style's Esc in the text box (`keymap::VIM_SHORTCUTS`) gets you there.
+fn bind(cx: &mut App) {
+    let normal = Some("Palette && !Input");
+    cx.bind_keys([
+        gpui::KeyBinding::new("j", Next, normal),
+        gpui::KeyBinding::new("down", Next, normal),
+        gpui::KeyBinding::new("k", Prev, normal),
+        gpui::KeyBinding::new("up", Prev, normal),
+        gpui::KeyBinding::new("enter", Open, normal),
+        gpui::KeyBinding::new("escape", Close, normal),
+        gpui::KeyBinding::new("i", Insert, normal),
+        gpui::KeyBinding::new("/", Insert, normal),
+    ]);
+}
+
+/// The entry `delta` steps from `current`, in display order, stopping at the ends.
+pub fn step_path(entries: &[Entry], current: Option<IndexPath>, delta: isize) -> Option<IndexPath> {
+    let mut groups: Vec<Group> = entries.iter().map(|e| e.group).collect();
+    groups.dedup();
+    let paths: Vec<IndexPath> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(section, g)| {
+            let n = entries.iter().filter(|e| e.group == *g).count();
+            (0..n).map(move |row| IndexPath { section, row, column: 0 })
+        })
+        .collect();
+    let at = current.and_then(|c| paths.iter().position(|p| p.section == c.section && p.row == c.row));
+    let next = match at {
+        Some(i) => i.saturating_add_signed(delta).min(paths.len().saturating_sub(1)),
+        None => 0,
+    };
+    paths.get(next).copied()
+}
 
 /// Result groups, in display order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -135,6 +175,8 @@ impl Query {
 #[derive(Clone)]
 pub enum Run {
     Action(fn() -> Box<dyn Action>),
+    /// A page's own action, e.g. `board::CloseRow`, run on that page.
+    Page(pabrica_core::Page, &'static str),
     Theme(String),
 }
 
@@ -152,9 +194,18 @@ pub fn commands(themes: &[String], keys: &ActiveKeys) -> Vec<PaletteCommand> {
         .filter(|s| s.command)
         .map(|s| PaletteCommand {
             label: s.help.to_owned(),
-            keys: Some(keys.keys(s).to_owned()),
+            keys: Some(keys.keys(s)),
             run: Run::Action(s.action),
         })
+        .chain(crate::leader::page_menus().flat_map(|(page, name, entries)| {
+            entries.iter().filter_map(move |e| {
+                Some(PaletteCommand {
+                    label: format!("{name}: {}", e.label()),
+                    keys: Some(format!("space w {}", e.key)),
+                    run: Run::Page(page, e.action()?),
+                })
+            })
+        }))
         .chain(themes.iter().map(|t| PaletteCommand {
             label: format!("Theme: {t}"),
             keys: None,
@@ -332,12 +383,15 @@ pub struct Palette {
     recent: Vec<RecentItem>,
     entries: Vec<Entry>,
     _search: Option<Task<()>>,
+    /// Focused in "normal mode": out of the text box, so j and k move the selection.
+    focus: gpui::FocusHandle,
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
     pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        bind(cx);
         let state = cx.new(|cx| CommandState::new(window, cx));
         let mut p = Self {
             engine,
@@ -349,6 +403,7 @@ impl Palette {
             recent: Vec::new(),
             entries: Vec::new(),
             _search: None,
+            focus: cx.focus_handle(),
         };
         p.rerank();
         p
@@ -489,7 +544,32 @@ impl Render for Palette {
                     .text_color(cx.theme().muted_foreground)
                     .child("Nothing matches")
             });
-        v_flex().w_full().child(view)
+        v_flex()
+            .w_full()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|p, _: &Normal, window, cx| window.focus(&p.focus, cx)))
+            .on_action(cx.listener(|p, _: &Insert, window, cx| {
+                p.state.update(cx, |s, cx| s.focus(window, cx))
+            }))
+            .on_action(cx.listener(|p, _: &Next, window, cx| p.step(1, window, cx)))
+            .on_action(cx.listener(|p, _: &Prev, window, cx| p.step(-1, window, cx)))
+            .on_action(cx.listener(|p, _: &Open, _, cx| {
+                if let Some(path) = p.state.read(cx).selected_index() {
+                    p.confirm(path, cx);
+                }
+            }))
+            .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(PaletteEvent::Dismissed)))
+            .child(view)
+    }
+}
+
+impl Palette {
+    /// Normal mode: moves the highlight `delta` entries, as j and k do.
+    fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.state.read(cx).selected_index();
+        let next = step_path(&self.entries, current, delta);
+        self.state.update(cx, |s, cx| s.set_selected_index(next, window, cx));
     }
 }
 

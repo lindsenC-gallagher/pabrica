@@ -91,7 +91,6 @@ pub fn spawn_server(
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
 
 async fn handle_conn(conn: Stream, engine: EngineHandle) {
-    let engine = engine.with_connection(NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed));
     let agents = AgentProcesses::shared();
     // Worked out at accept, before any request is read: a client that writes and exits, or
     // hides its process, is `Unknown` rather than plain (review 3, finding 3). An agent's
@@ -107,8 +106,58 @@ async fn handle_conn(conn: Stream, engine: EngineHandle) {
             Standing::of(caller.as_ref(), &agents)
         }
     };
-    let mut lines = BufReader::new(&conn).lines();
-    let mut out = &conn;
+    serve_lines(BufReader::new(&conn).lines(), &conn, standing, engine).await;
+}
+
+/// Binds a loopback TCP port for agents in dev containers, which cannot open this user's pipe.
+/// Its callers are never known processes, so every call must carry a valid session token.
+pub fn spawn_container_server(engine: EngineHandle) -> Result<u16, ApiError> {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    std::thread::Builder::new()
+        .name("pabrica-api-tcp".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(rt) => rt,
+                Err(e) => return tracing::warn!("api tcp runtime: {e}"),
+            };
+            rt.block_on(async move {
+                let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
+                    return;
+                };
+                loop {
+                    match listener.accept().await {
+                        Ok((conn, _)) => {
+                            let engine = engine.for_socket();
+                            tokio::spawn(async move {
+                                let (r, w) = conn.into_split();
+                                serve_lines(BufReader::new(r).lines(), w, Standing::Unknown, engine)
+                                    .await;
+                            });
+                        }
+                        Err(e) => {
+                            tracing::warn!("api tcp accept failed: {e}");
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    }
+                }
+            });
+        })?;
+    pabrica_core::set_container_api_port(port);
+    Ok(port)
+}
+
+async fn serve_lines<R, W>(
+    mut lines: tokio::io::Lines<R>,
+    mut out: W,
+    standing: Standing,
+    engine: EngineHandle,
+) where
+    R: tokio::io::AsyncBufRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let engine = engine.with_connection(NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed));
     while let Ok(Some(line)) = lines.next_line().await {
         if line.trim().is_empty() {
             continue;
@@ -175,12 +224,13 @@ fn topics_or_all(topics: Topics) -> Topics {
 }
 
 /// Forwards events until the client hangs up. The bus drops events for a slow client.
-async fn stream_events<R>(
+async fn stream_events<R, W>(
     lines: &mut tokio::io::Lines<R>,
-    out: &mut &Stream,
+    out: &mut W,
     rx: flume::Receiver<Event>,
 ) where
     R: tokio::io::AsyncBufRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
 {
     loop {
         tokio::select! {
@@ -196,7 +246,10 @@ async fn stream_events<R>(
     }
 }
 
-async fn write_json<T: serde::Serialize>(out: &mut &Stream, value: &T) -> io::Result<()> {
+async fn write_json<T: serde::Serialize, W: tokio::io::AsyncWrite + Unpin>(
+    out: &mut W,
+    value: &T,
+) -> io::Result<()> {
     let mut buf = serde_json::to_vec(value).map_err(io::Error::other)?;
     buf.push(b'\n');
     out.write_all(&buf).await?;

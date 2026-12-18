@@ -53,7 +53,7 @@ agents:
 repos: []
 
 # Accounts. Each id is also the name of its token in the keystore.
-#   github: id, host, user, auto_track_review_requests, ignore_bot_comments, test_check_pattern
+#   github: id, host, auto_track_review_requests, ignore_bot_comments, test_check_pattern
 #   ado: id, base_url, project, api_version, tls_ca_file
 #   gitlab: id, base_url, tls_ca_file
 integrations:

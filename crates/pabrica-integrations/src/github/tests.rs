@@ -416,6 +416,7 @@ async fn my_claude_mentions_then_the_bot_reply_become_events() {
             author: "claude[bot]".into(),
             excerpt: "The redirect drops the state param.".into(),
             url: "https://github.com/acme/web/pull/12#issuecomment-IC_3".into(),
+            body: "The redirect drops the state param.".into(),
         }],
         "the mention is not sent twice"
     );

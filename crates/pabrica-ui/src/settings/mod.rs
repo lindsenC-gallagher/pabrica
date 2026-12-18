@@ -25,7 +25,7 @@ use pabrica_core::{
 };
 use serde_json::Value;
 
-pub use form::{FieldKind, Provider, Section};
+pub use form::{FieldKind, OPERATION_MODELS, Provider, Section};
 
 pub use crate::history::OpenEntity;
 
@@ -770,8 +770,10 @@ fn screen_context(section: Section, value: &Value) -> ScreenContext {
         Section::Gitlab => &["integrations.gitlab"],
         Section::Network => &["network"],
         Section::Appearance => &["app.theme", "appearance", "ui.webview"],
+        Section::Pinned => &["ui.pins"],
         Section::Keyboard => &["keymap"],
         Section::Data => &["data"],
+        Section::About => &[],
     };
     let detail: serde_json::Map<String, Value> = keys
         .iter()
@@ -870,6 +872,7 @@ mod tests {
     fn the_screen_context_is_the_section_and_its_config() {
         let mut c = Config::default();
         c.integrations.github.push(pabrica_config::GithubAccount {
+            gh_user: None,
             id: "github:github.com".into(),
             host: "github.com".into(),
             auto_track_review_requests: true,

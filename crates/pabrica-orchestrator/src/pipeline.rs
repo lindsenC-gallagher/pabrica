@@ -552,3 +552,32 @@ impl State {
         skip
     }
 }
+
+impl State {
+    /// A PR review row whose PR is already approved needs no summary or code review: close the
+    /// ones not started. One I moved back out of Closed myself runs anyway.
+    pub(crate) fn skip_if_approved(&mut self, row: &RowId, now: Timestamp) {
+        let Ok(r) = self.row(row) else { return };
+        let approved = r.kind == RowKind::PrReview
+            && r.pr.as_ref().and_then(|p| self.pr_snapshot(p)).is_some_and(|s| s.review == ReviewDecision::Approved);
+        if !approved {
+            return;
+        }
+        let me = AgentId::me().0;
+        let redo = |id: &TaskId| {
+            self.task_status
+                .iter()
+                .any(|c| &c.task_id == id && c.from == TaskStatus::Closed && c.by == me)
+        };
+        let skip: Vec<TaskId> = self
+            .tasks
+            .iter()
+            .filter(|t| &t.row_id == row && matches!(t.kind, TaskKind::PrSummary | TaskKind::CodeReview))
+            .filter(|t| t.status == TaskStatus::Waiting && !redo(&t.id))
+            .map(|t| t.id.clone())
+            .collect();
+        for id in skip {
+            self.engine_close(&id, Resolution::Superseded, now);
+        }
+    }
+}

@@ -42,6 +42,47 @@ pub fn accounts(cfg: &Config) -> Vec<Account> {
     gh.chain(gl).chain(ado).collect()
 }
 
+/// The account's token: from the `gh` CLI when it names a gh login, else from the keystore.
+/// `Ok(None)`: none saved yet.
+pub(crate) fn account_token(
+    acct: &Account,
+    secrets: Option<&dyn pabrica_config::SecretStore>,
+) -> Result<Option<String>, String> {
+    if let Account::Github(GithubAccount { host, gh_user: Some(user), .. }) = acct {
+        return gh_token(host, user).map(Some);
+    }
+    let Some(s) = secrets else { return Ok(None) };
+    s.get(&pabrica_config::secret_key_for(&acct.id()))
+        .map_err(|e| format!("could not read the saved token: {e}"))
+}
+
+/// `gh auth token` for one login, without switching gh's active account.
+fn gh_token(host: &str, user: &str) -> Result<String, String> {
+    let mut cmd = std::process::Command::new("gh");
+    cmd.args(gh_token_args(host, user))
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // No console window flashing up from the GUI.
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().map_err(|e| format!("could not run gh: {e}"))?;
+    let token = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if !out.status.success() || token.is_empty() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "gh has no token for {user} on {host}: {}. Run `gh auth login --hostname {host}`.",
+            err.trim()
+        ));
+    }
+    Ok(token)
+}
+
+pub(crate) fn gh_token_args(host: &str, user: &str) -> [String; 6] {
+    ["auth", "token", "--hostname", host, "--user", user].map(str::to_owned)
+}
+
 /// Tells tokens apart without keeping a second copy of them.
 pub(crate) fn token_hash(token: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();

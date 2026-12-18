@@ -2,7 +2,7 @@
 
 mod keys;
 mod new_row;
-mod nav;
+pub(crate) mod nav;
 mod view;
 
 pub(crate) use view::{status_bar, yolo_chip};
@@ -24,7 +24,7 @@ use pabrica_core::{
     Topics,
 };
 
-use crate::detail::{DetailEvent, DetailPane, DetailTarget, ROW_TAB_PR, ROW_TAB_WI};
+use crate::detail::{DetailEvent, DetailPane, DetailTarget, ROW_TAB_WI};
 use nav::{Chip, Column, Dir, Grid, Sel, column_widths, scroll_to_show};
 
 /// What the quick-add bar is creating.
@@ -63,6 +63,8 @@ pub struct BoardView {
     /// Repos from config, for the new-row form, and the one picked there.
     repos: Vec<RepoId>,
     new_row_repo: Option<RepoId>,
+    /// Repos by use, most used first, to sort the new-row repo list.
+    repo_ranking: Vec<RepoId>,
     /// The new-row form's YOLO switch (U9); only feature and bug rows take it.
     new_row_yolo: bool,
     search: Option<Entity<InputState>>,
@@ -165,6 +167,7 @@ impl BoardView {
             new_row_kind: RowKind::Feature,
             repos: Vec::new(),
             new_row_repo: None,
+            repo_ranking: Vec::new(),
             new_row_yolo: false,
             search: None,
             restore_text: None,
@@ -196,8 +199,9 @@ impl BoardView {
         self.busy_changed(cx);
         cx.spawn(async move |this, cx| {
             let result = engine.call(Command::BoardGet { filter }).await;
+            // Totals take in closed rows too: headers read active/all.
             let everything = BoardFilter {
-                include_closed: base.include_closed,
+                include_closed: true,
                 ..BoardFilter::default()
             };
             let all = engine.call(Command::BoardGet { filter: everything }).await;
@@ -309,6 +313,7 @@ impl BoardView {
                             // The refetch from the engine's event may have landed first.
                             this.reveal_new_row(cx);
                         }
+                        this.load_repo_ranking(cx);
                     }
                     Err(e) => this.error = Some(e.to_string()),
                 }
@@ -356,8 +361,20 @@ impl BoardView {
             .position(|r| &r.row.id == id)
     }
 
+    /// Fetches which repos rows use most, for the new-row repo list.
+    fn load_repo_ranking(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Reply::RepoRanking(ranking)) = engine.call(Command::AppRepoRanking).await {
+                let _ = this.update(cx, |this, _| this.repo_ranking = ranking);
+            }
+        })
+        .detach();
+    }
+
     /// Reads the repos for the new-row form from config, and the saved filter unless you filtered already.
     fn load_saved_filter(&mut self, cx: &mut Context<Self>) {
+        self.load_repo_ranking(cx);
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let Ok(Reply::Config(config)) = engine.call(Command::ConfigGet).await else {
@@ -606,7 +623,8 @@ impl BoardView {
 
     /// The new-row dialog, starting on the last kind and the default repo.
     fn open_new_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (kind, repos, repo) = (self.new_row_kind, self.repos.clone(), self.new_row_repo.clone());
+        let repos = nav::rank_repos(&self.repos, &self.repo_ranking);
+        let (kind, repo) = (self.new_row_kind, self.new_row_repo.clone());
         let form = cx.new(|cx| new_row::NewRowForm::new(kind, repos, repo, window, cx));
         let sub = cx.subscribe_in(&form, window, |this, _, ev: &new_row::NewRowEvent, window, cx| {
             if let new_row::NewRowEvent::Create(row) = ev {
@@ -676,15 +694,36 @@ impl BoardView {
         cx.notify();
     }
 
-    fn close_task(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.selected_task() {
-            let cmd = Command::TaskClose {
-                id,
-                resolution: Resolution::Done,
-                note: None,
-            };
+    fn close_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_task() else { return };
+        let ends_row = self.task_view(&id).is_some_and(|(r, _)| nav::closing_ends_row(r, &id));
+        let cmd = Command::TaskClose { id, resolution: Resolution::Done, note: None };
+        if !ends_row {
             self.send(vec![cmd], "Task closed", cx);
+            return;
         }
+        // The last open task: closing it closes the row too, so ask first.
+        let board = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (board, cmd) = (board.clone(), cmd.clone());
+            let buttons = gpui_component::h_flex()
+                .gap_2()
+                .justify_end()
+                .child(gpui_component::button::Button::new("last-task-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                .child(
+                    gpui_component::button::Button::new("last-task-ok")
+                        .label("Close task and row")
+                        .danger()
+                        .on_click(move |_, window, cx| {
+                            let _ = board.update(cx, |b, cx| b.send(vec![cmd.clone()], "Task and row closed", cx));
+                            window.close_dialog(cx);
+                        }),
+                );
+            alert
+                .title("Close the row too?")
+                .description("This is the row's last open task. Closing it closes the row; you can reopen it from the graveyard.")
+                .footer(buttons)
+        });
     }
 
     fn reopen(&mut self, cx: &mut Context<Self>) {
@@ -1043,10 +1082,6 @@ impl BoardView {
         self.open_detail(DetailTarget::Row(id), Some(tab), cx);
     }
 
-    pub(crate) fn open_pr_tab(&mut self, id: RowId, cx: &mut Context<Self>) {
-        self.open_row_tab(id, ROW_TAB_PR, cx);
-    }
-
     pub(crate) fn open_wi_tab(&mut self, id: RowId, cx: &mut Context<Self>) {
         self.open_row_tab(id, ROW_TAB_WI, cx);
     }
@@ -1080,5 +1115,44 @@ mod tests {
             "another one: switch"
         );
         assert!(!BoardView::shows(None, &task), "nothing open: open");
+    }
+}
+
+impl BoardView {
+    /// `d d`: closes the selected open row after asking.
+    /// Shift+K: the selected row's header lines in full, as hovering them shows.
+    pub(crate) fn show_row_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.selected_row().and_then(|id| self.row_view(&id)).cloned() else {
+            return;
+        };
+        let lines = nav::header_lines(&view);
+        let title = format!("{} {}", view.row.short_ref(), view.row.title);
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let muted = gpui_component::ActiveTheme::theme(cx).muted_foreground;
+            let mut body = gpui_component::v_flex().gap_2();
+            for (k, v) in &lines {
+                body = body.child(
+                    gpui_component::h_flex()
+                        .items_start()
+                        .gap_3()
+                        .child(gpui::div().flex_none().w(gpui::px(80.0)).text_color(muted).child(k.clone()))
+                        .child(gpui::div().flex_1().min_w_0().child(v.clone())),
+                );
+            }
+            dialog.title(title.clone()).child(body)
+        });
+    }
+
+    pub(crate) fn close_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.selected_row().and_then(|id| self.row_view(&id)).cloned() else {
+            return;
+        };
+        if !view.row.is_open() {
+            return;
+        }
+        let board = cx.entity().downgrade();
+        crate::detail::confirm_close_row(&view, window, cx, move |cmd, cx| {
+            let _ = board.update(cx, |b, cx| b.send(vec![cmd], "Row closed", cx));
+        });
     }
 }

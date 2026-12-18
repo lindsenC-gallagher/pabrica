@@ -202,7 +202,12 @@ impl Render for NewRowForm {
             .w_full()
             .child(div().text_lg().child("New row"))
             .child(Self::field("Kind", None, kinds, cx))
-            .child(Self::field("Title", None, Input::new(&self.title), cx))
+            .child(Self::field(
+                "Title",
+                Some("Leave it blank with a link to take the PR's title, else the work item's."),
+                Input::new(&self.title),
+                cx,
+            ))
             .child(Self::field("Details", None, Textarea::new(&self.body).h(px(110.0)), cx))
             .child(Self::field(
                 "Link",

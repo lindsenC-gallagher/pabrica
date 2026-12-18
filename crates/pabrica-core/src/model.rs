@@ -37,6 +37,9 @@ pub struct Row {
     pub pr: Option<PrRef>,
     #[serde(default)]
     pub work_item: Option<WorkItemRef>,
+    /// The agent that runs this row's tasks unless a task names its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentId>,
     pub created_at: Timestamp,
     #[serde(default)]
     pub closed_at: Option<Timestamp>,
@@ -192,6 +195,9 @@ pub struct ClaudeAnswer {
     pub excerpt: String,
     pub url: String,
     pub at: Timestamp,
+    /// The whole reply; empty for answers saved before it was kept.
+    #[serde(default)]
+    pub body: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -526,6 +532,9 @@ pub struct Session {
     pub agent_id: AgentId,
     pub cwd: PathBuf,
     pub model: String,
+    /// `--effort` it ran with; `None` is Claude's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub state: SessionState,
     #[serde(default)]
     pub context_tokens: u64,
@@ -940,6 +949,13 @@ pub struct RowPatch {
     pub parent: Option<Option<RowId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depends_on: Option<Vec<RowId>>,
+    /// `null` clears it: tasks go to any free agent again.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
+    pub agent: Option<Option<AgentId>>,
 }
 
 impl RowPatch {
@@ -973,6 +989,9 @@ impl RowPatch {
         }
         if let Some(v) = &self.depends_on {
             row.depends_on = v.clone();
+        }
+        if let Some(v) = &self.agent {
+            row.agent = v.clone();
         }
     }
 }
@@ -1169,4 +1188,17 @@ mod tests {
             serde_json::json!({"type": "question", "text": "Which DB?"})
         );
     }
+}
+
+/// A pool clone's agent name: the repo id's first word, the first letter of each word after,
+/// then the clone's folder, so `cc-workspaces` clone `C:\Dev\cc-workspaces\3` is `ccw-3`.
+pub fn clone_agent_name(repo: &str, prefix: Option<&str>, clone: &std::path::Path) -> String {
+    let folder = clone.file_name().map_or_else(|| "?".into(), |f| f.to_string_lossy());
+    if let Some(p) = prefix.filter(|p| !p.is_empty()) {
+        return format!("{p}-{folder}");
+    }
+    let mut words = repo.split(['-', '_', '.', ' ']).filter(|w| !w.is_empty());
+    let mut short = words.next().unwrap_or(repo).to_lowercase();
+    short.extend(words.filter_map(|w| w.chars().next()).map(|c| c.to_ascii_lowercase()));
+    format!("{short}-{folder}")
 }

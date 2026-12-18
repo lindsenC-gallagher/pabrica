@@ -18,12 +18,14 @@ pub enum Section {
     Gitlab,
     Network,
     Appearance,
+    Pinned,
     Keyboard,
     Data,
+    About,
 }
 
 impl Section {
-    pub const ALL: [Section; 13] = [
+    pub const ALL: [Section; 15] = [
         Section::General,
         Section::Agents,
         Section::Pipeline,
@@ -35,8 +37,10 @@ impl Section {
         Section::Gitlab,
         Section::Network,
         Section::Appearance,
+        Section::Pinned,
         Section::Keyboard,
         Section::Data,
+        Section::About,
     ];
 
     pub fn title(self) -> &'static str {
@@ -52,8 +56,10 @@ impl Section {
             Section::Gitlab => "GitLab",
             Section::Network => "Network",
             Section::Appearance => "Appearance",
+            Section::Pinned => "Pinned pages",
             Section::Keyboard => "Keyboard",
             Section::Data => "Data",
+            Section::About => "About",
         }
     }
 
@@ -71,8 +77,10 @@ impl Section {
             Section::Gitlab => "gitlab",
             Section::Network => "network",
             Section::Appearance => "appearance",
+            Section::Pinned => "pinned",
             Section::Keyboard => "keyboard",
             Section::Data => "data",
+            Section::About => "about",
         }
     }
 
@@ -100,8 +108,10 @@ impl Section {
             Section::Appearance => {
                 "theme dark light colour color system font text size zoom web view link browser"
             }
+            Section::Pinned => "pin pinned sidebar page web favicon icon",
             Section::Keyboard => "keymap shortcut key binding",
             Section::Data => "folder path cache history retention logs config file",
+            Section::About => "version release build semver",
         }
     }
 
@@ -509,6 +519,11 @@ pub const CONTROLLED: &[&str] = &[
     "agents.effort.**",
     "agents.clean_session.**",
     "agents.claude_path",
+    "agents.chat_effort",
+    "ui.pins",
+    "ui.pins.*.title",
+    "ui.pins.*.url",
+    "ui.pins.*.icon",
     "agents.allowed_tools",
     "notifications.**",
     "repos.*.id",
@@ -516,6 +531,9 @@ pub const CONTROLLED: &[&str] = &[
     "repos.*.default_branch",
     "repos.*.isolation",
     "repos.*.pool.**",
+    "repos.*.devcontainer",
+    "repos.*.agent_prefix",
+    "repos.*.init_prompt",
     "integrations.github.*.id",
     "integrations.github.*.host",
     "integrations.github.*.auto_track_review_requests",
@@ -843,6 +861,7 @@ mod tests {
         let os_only = Channel {
             in_app: false,
             os: true,
+            ..Channel::OFF
         };
         assert_eq!(channel_for(&saved, kind), os_only);
     }
@@ -857,6 +876,9 @@ mod tests {
             dark: "pabrica-dark".into(),
         };
         c.repos.push(RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "r".into(),
             path: ".".into(),
             default_branch: Some("main".into()),
@@ -865,6 +887,7 @@ mod tests {
             pool: vec!["C:/clones/1".into()],
         });
         c.integrations.github.push(GithubAccount {
+            gh_user: None,
             id: "github:github.com".into(),
             host: "github.com".into(),
             auto_track_review_requests: true,

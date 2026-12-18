@@ -878,6 +878,7 @@ async fn my_claude_mentions_then_the_bot_reply_become_events() {
             author: "claude".into(),
             excerpt: "Added `refresh.test.ts`.".into(),
             url: url(4003),
+            body: "Added `refresh.test.ts`.".into(),
         }]
     );
 }

@@ -8,7 +8,7 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
@@ -25,7 +25,7 @@ use pabrica_core::{
 };
 
 use crate::keymap::{
-    self, ActiveKeys, AskClaude, OpenFeed, OpenPalette, OpenSelected, SelectNext, SelectPrev,
+    self, ActiveKeys, AskClaude, OpenPalette, OpenSelected, SelectNext, SelectPrev,
     ShowBoard, ShowHistory, ShowSettings, ShowTodo, TogglePin,
 };
 use crate::panel::{self, Side};
@@ -40,6 +40,8 @@ pub enum SidebarEvent {
     Feed(NotifyGroup),
     /// Show this task on the board: a click on an active agent.
     JumpToTask(TaskId),
+    /// Show this pinned page: its URL.
+    OpenPin(String),
 }
 
 /// Agent work that runs without being asked, so it spends tokens (the Agents menu, U24).
@@ -82,10 +84,21 @@ pub struct ActiveAgent {
 
 pub struct Sidebar {
     engine: EngineHandle,
+    /// Every agent but me, from `agent.list`, so idle ones show too.
+    roster: Vec<pabrica_core::Agent>,
+    /// Clone agents whose repo runs in a dev container: they show a container icon.
+    container_agents: HashMap<String, std::path::PathBuf>,
+    /// Container agents whose dev container runs now, from `docker ps` every 15 seconds.
+    containers_up: std::collections::HashSet<String>,
+    _docker: Option<Task<()>>,
     pub page: Page,
     cursor: usize,
     focus: FocusHandle,
     recent: Vec<RecentItem>,
+    /// Pinned web pages, from `ui.pins`, above Recent.
+    pins: Vec<pabrica_config::PinConfig>,
+    /// Icons by image URL; `None` while loading or when it failed.
+    favicons: HashMap<String, Option<std::sync::Arc<gpui::Image>>>,
     blocked: u32,
     answered: u32,
     todo_due: u32,
@@ -95,6 +108,8 @@ pub struct Sidebar {
     /// `orchestrator.manual_kinds`: token-spending work switched off.
     manual_kinds: BTreeSet<TaskKind>,
     queue: Option<OrchestratorState>,
+    /// Each integration's health, for the status bar lights.
+    health: Vec<pabrica_core::IntegrationHealth>,
     active: Vec<ActiveAgent>,
     _watch: Task<()>,
 }
@@ -134,6 +149,9 @@ impl Sidebar {
             cursor: 0,
             focus: cx.focus_handle(),
             recent: Vec::new(),
+            pins: Vec::new(),
+            health: Vec::new(),
+            favicons: HashMap::new(),
             blocked: 0,
             answered: 0,
             todo_due: 0,
@@ -142,6 +160,10 @@ impl Sidebar {
             manual_kinds: BTreeSet::new(),
             queue: None,
             active: Vec::new(),
+            roster: Vec::new(),
+            container_agents: Default::default(),
+            containers_up: Default::default(),
+            _docker: None,
             _watch: watch,
         };
         s.refresh(cx);
@@ -169,12 +191,20 @@ impl Sidebar {
                 })
                 .await;
             let queue = engine.call(Command::OrchestratorStatus).await;
+            let roster = engine.call(Command::AgentList).await;
             let config = engine.call(Command::ConfigGet).await;
+            let health = engine.call(Command::IntegrationStatus).await;
             let _ = this.update(cx, |s, cx| {
                 if let Ok(Reply::Board(b)) = board {
                     s.blocked = b.counts.blocked;
                     s.answered = b.counts.answered;
                     s.active = active_agents(&b);
+                }
+                if let Ok(Reply::Agents(a)) = roster {
+                    s.roster = a
+                        .into_iter()
+                        .filter(|a| a.enabled && a.role != pabrica_core::AgentRole::Human)
+                        .collect();
                 }
                 if let Ok(Reply::Recent(r)) = recent {
                     s.recent = r;
@@ -188,7 +218,15 @@ impl Sidebar {
                     s.unread = unread_by_group(&n);
                     s.unread_titles = titles_by_group(&n);
                 }
+                if let Ok(Reply::Integrations(h)) = health {
+                    s.health = h;
+                }
                 if let Ok(Reply::Config(c)) = config {
+                    s.set_pins(&c, cx);
+                    s.container_agents = container_agents(&c);
+                    if s._docker.is_none() && !s.container_agents.is_empty() {
+                        s._docker = Some(s.watch_containers(cx));
+                    }
                     s.manual_kinds = c
                         .pointer("/orchestrator/manual_kinds")
                         .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -276,6 +314,31 @@ impl Sidebar {
             })
     }
 
+    /// `Some(running)` for a dev container agent, `None` for any other.
+    fn container_up(&self, name: &str) -> Option<bool> {
+        self.container_agents.contains_key(name).then(|| self.containers_up.contains(name))
+    }
+
+    /// Polls Docker every 15 seconds for which agents' dev containers run.
+    fn watch_containers(&self, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| loop {
+            let labels = cx.background_executor().spawn(async { running_container_folders() }).await;
+            let alive = this.update(cx, |s, cx| {
+                s.containers_up = s
+                    .container_agents
+                    .iter()
+                    .filter(|(_, p)| labels.iter().any(|l| pabrica_agents::devcontainer::same_folder(l, p)))
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                cx.notify();
+            });
+            if alive.is_err() {
+                return;
+            }
+            cx.background_executor().timer(std::time::Duration::from_secs(15)).await;
+        })
+    }
+
     pub fn toggle_queue(&mut self, cx: &mut Context<Self>) {
         let cmd = if self.queue.as_ref().is_some_and(|q| q.paused) {
             Command::OrchestratorResume
@@ -290,14 +353,19 @@ impl Sidebar {
         .detach();
     }
 
-    /// Pages, then recent items.
+    /// Pages, then pinned pages, then recent items.
     fn len(&self) -> usize {
-        Page::ALL.len() + self.recent.len()
+        self.recent_start() + self.recent.len()
+    }
+
+    /// The index of the first recent item.
+    fn recent_start(&self) -> usize {
+        Page::ALL.len() + self.pins.len()
     }
 
     /// Where recent item `j` (0-based) goes, for `Alt+1` to `Alt+9`.
     pub fn recent_route(&self, j: usize) -> Option<Route> {
-        self.route_at(Page::ALL.len() + j)
+        self.route_at(self.recent_start() + j)
     }
 
     fn route_at(&self, ix: usize) -> Option<Route> {
@@ -305,13 +373,16 @@ impl Sidebar {
             Some(p) => Some(page_route(*p)),
             None => self
                 .recent
-                .get(ix - Page::ALL.len())
+                .get(ix.checked_sub(self.recent_start())?)
                 .map(|r| Route::Entity(r.target.clone())),
         }
     }
 
     fn open(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.cursor = ix;
+        if let Some(pin) = ix.checked_sub(Page::ALL.len()).and_then(|p| self.pins.get(p)) {
+            return cx.emit(SidebarEvent::OpenPin(pin.url.clone()));
+        }
         if let Some(r) = self.route_at(ix) {
             cx.emit(SidebarEvent::Go(r));
         }
@@ -320,7 +391,7 @@ impl Sidebar {
     fn toggle_pin(&mut self, cx: &mut Context<Self>) {
         let Some(item) = self
             .cursor
-            .checked_sub(Page::ALL.len())
+            .checked_sub(self.recent_start())
             .and_then(|i| self.recent.get(i))
         else {
             return;
@@ -411,6 +482,112 @@ pub fn active_agents(b: &BoardSnapshot) -> Vec<ActiveAgent> {
     out
 }
 
+/// Names of the clone agents of repos with `devcontainer` on, from a `config.get` reply.
+pub fn container_agents(config: &serde_json::Value) -> HashMap<String, std::path::PathBuf> {
+    let repos = config.get("repos").and_then(|r| r.as_array()).cloned().unwrap_or_default();
+    repos
+        .iter()
+        .filter(|r| r.get("devcontainer").and_then(|d| d.as_bool()) == Some(true))
+        .flat_map(|r| {
+            let id = r.get("id").and_then(|i| i.as_str()).unwrap_or_default().to_owned();
+            let prefix = r.get("agent_prefix").and_then(|p| p.as_str()).map(str::to_owned);
+            let pool = r.get("pool").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+            pool.into_iter().filter_map(move |p| {
+                let path = std::path::PathBuf::from(p.as_str()?);
+                Some((pabrica_core::clone_agent_name(&id, prefix.as_deref(), &path), path))
+            })
+        })
+        .collect()
+}
+
+/// What an agent is doing, as its icon shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// No Claude Code running, or its session is idle: zzz.
+    Asleep,
+    /// Working: an orbit ring spins round the icon.
+    Busy,
+    /// Waiting on me: a red circle behind the icon.
+    Blocked,
+}
+
+pub fn look(state: Option<SessionState>) -> Look {
+    match state {
+        Some(SessionState::WaitingHuman) => Look::Blocked,
+        Some(SessionState::Starting | SessionState::Running | SessionState::Interactive) => Look::Busy,
+        _ => Look::Asleep,
+    }
+}
+
+/// Dev container folders running now, as `docker ps` labels them. Empty when Docker is down.
+fn running_container_folders() -> Vec<String> {
+    let mut cmd = std::process::Command::new("docker");
+    cmd.args(["ps", "--filter", "label=devcontainer.local_folder", "--format", "{{.Label \"devcontainer.local_folder\"}}"]);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    cmd.output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+/// An agent's icon. A dev container agent's is green while its container runs, grey when it is
+/// down; the look adds zzz, an orbit ring or a red circle.
+fn agent_icon(container: Option<bool>, look: Look, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let color = match (look, container) {
+        (Look::Blocked, _) => theme.danger_foreground,
+        (_, Some(true)) => theme.success,
+        (_, Some(false)) => theme.muted_foreground,
+        (Look::Asleep, None) => theme.muted_foreground,
+        (_, None) => theme.foreground,
+    };
+    let (ring, red) = (theme.info, theme.danger);
+    let asleep = look == Look::Asleep;
+    let icon = if container.is_some() { Icon::new(gpui_kit_assets::IconName::Container) } else { Icon::new(IconName::Bot) };
+    let z = |left: f32, top: f32, size: f32| {
+        div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .text_size(px(size))
+            .line_height(px(size))
+            .font_weight(gpui::FontWeight::BOLD)
+            .child("z")
+    };
+    div()
+        .relative()
+        .flex_none()
+        .size(px(14.0))
+        .when(look == Look::Blocked, |d| d.rounded_full().bg(red))
+        .when(look == Look::Busy, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(px(-4.0))
+                    .top(px(-4.0))
+                    .child(gpui_component::spinner::Spinner::new().icon(IconName::LoaderCircle).color(ring).with_size(px(22.0))),
+            )
+        })
+        .child(icon.xsmall().text_color(color))
+        .when(asleep, |d| {
+            d.child(z(10.0, 2.0, 6.0)).child(z(13.0, -2.0, 7.0)).child(z(17.0, -7.0, 8.0))
+        })
+}
+
+/// One line per agent: the roster in order with its active task, if any, then anyone else working.
+pub fn agent_lines<'a>(
+    roster: &'a [pabrica_core::Agent],
+    active: &'a [ActiveAgent],
+) -> Vec<(&'a str, Option<&'a ActiveAgent>)> {
+    let mut out: Vec<_> = roster
+        .iter()
+        .map(|a| (a.name.as_str(), active.iter().find(|x| x.agent == a.name)))
+        .collect();
+    let others = active.iter().filter(|x| !roster.iter().any(|a| a.name == x.agent));
+    out.extend(others.map(|x| (x.agent.as_str(), Some(x))));
+    out
+}
+
 /// Unread notifications counted under each sidebar icon.
 pub fn unread_by_group(unread: &[Notification]) -> BTreeMap<NotifyGroup, u32> {
     let mut out = BTreeMap::new();
@@ -472,7 +649,7 @@ fn collapse_button(collapsed: bool, cx: &App) -> Button {
     Button::new("sidebar-collapse")
         .icon(icon)
         .ghost()
-        .with_size(px(28.0))
+        .small()
         .tooltip(format!("{tip}  {keys}"))
         .on_click(move |_, window, cx| panel::set_sidebar_collapsed(!collapsed, window, cx))
 }
@@ -537,6 +714,23 @@ impl Render for Sidebar {
         }
 
         let mut recent = v_flex().gap_0p5();
+        if !self.pins.is_empty() && !collapsed {
+            recent = recent.child(section("Pinned", cx));
+        }
+        for (j, pin) in self.pins.iter().enumerate() {
+            let icon = match self.favicons.get(&pin_icon_url(pin)).cloned().flatten() {
+                Some(image) => gpui::img(image).size(px(16.0)).into_any_element(),
+                None => Icon::new(IconName::Globe).small().text_color(muted).into_any_element(),
+            };
+            let title = SharedString::from(pin.title.clone());
+            let url = pin.url.clone();
+            let line = self.row(Page::ALL.len() + j, focused, icon, title, h_flex(), cx).text_sm();
+            recent = recent.child(if collapsed {
+                line
+            } else {
+                line.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(url.clone()).build(window, cx))
+            });
+        }
         if !collapsed {
             if !self.recent.is_empty() {
                 recent = recent.child(section("Recent", cx));
@@ -554,19 +748,25 @@ impl Render for Sidebar {
                             .bg(remote_state_color(state, cx)),
                     );
                 }
-                if let Some(keys) = keymap::open_recent(j).and_then(|a| keys_of(a.as_ref(), cx)) {
-                    right = right.child(div().text_xs().text_color(muted).child(keys));
-                }
+                // No key hint: it squeezed the title; the keys are in the shortcut sheet.
                 let icon = Icon::new(entity_icon(&item.target))
                     .small()
                     .text_color(muted)
                     .into_any_element();
-                let i = Page::ALL.len() + j;
+                let i = self.recent_start() + j;
                 let title = SharedString::from(item.title.clone());
-                recent = recent.child(self.row(i, focused, icon, title, right, cx).text_sm());
+                let mut line = self.row(i, focused, icon, title.clone(), right, cx).text_sm();
+                // The title is cut to fit; hover shows all of it.
+                if !self.is_collapsed(cx) {
+                    line = line.tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+                    });
+                }
+                recent = recent.child(line);
             }
         }
 
+        let working = self.active.iter().any(|a| look(Some(a.state)) == Look::Busy);
         let theme = cx.theme();
         let mut title = h_flex()
             .px_2()
@@ -577,7 +777,7 @@ impl Render for Sidebar {
                 h_flex()
                     .gap_1p5()
                     .when(!collapsed, |t| {
-                        t.child(Icon::new(gpui_kit_assets::IconName::Factory))
+                        t.child(factory_logo(working, theme.muted_foreground))
                             .child("pabrica")
                     })
                     .when(!collapsed && pabrica_config::profile().is_demo(), |t| {
@@ -683,7 +883,7 @@ impl Sidebar {
         let paused = self.queue.as_ref().is_some_and(|q| q.paused);
         let ask_keys = keys_of(&AskClaude, cx).unwrap_or_default();
         let search_keys = keys_of(&OpenPalette, cx).unwrap_or_default();
-        let feed_keys = keys_of(&OpenFeed, cx).unwrap_or_default();
+
 
         let queue_button = Button::new("queue-toggle")
             .icon(if paused {
@@ -714,10 +914,13 @@ impl Sidebar {
                 NotifyGroup::Other => IconName::Bell.into(),
             };
             let n = self.unread.get(&group).copied().unwrap_or(0);
-            let head = match group {
-                NotifyGroup::Other => format!("Other notifications  {feed_keys}"),
-                g => g.label().to_owned(),
+            let action: Box<dyn gpui::Action> = match group {
+                NotifyGroup::Mentions => Box::new(keymap::OpenMentions),
+                NotifyGroup::WaitingOnMe => Box::new(keymap::OpenWaiting),
+                NotifyGroup::Prs => Box::new(keymap::OpenPrFeed),
+                NotifyGroup::Other => Box::new(keymap::OpenOtherFeed),
             };
+            let head = format!("{}  {}", group.label(), keys_of(action.as_ref(), cx).unwrap_or_default());
             let tip = hover_list(&head, self.unread_titles.get(&group));
             let button = Button::new(SharedString::from(format!("feed-{group:?}")))
                 .icon(icon)
@@ -762,38 +965,51 @@ impl Sidebar {
             .as_ref()
             .map_or((0, 0), |q| (q.running_sessions, q.max_parallel_agents));
         let mut agents = v_flex().gap_0p5();
-        for (i, a) in self.active.iter().take(4).enumerate() {
-            let id = a.task_id.clone();
-            let dot = if a.state == SessionState::WaitingHuman {
-                status_color(TaskStatus::Blocked, cx)
-            } else {
-                status_color(TaskStatus::InProgress, cx)
-            };
-            agents =
-                agents.child(
-                    h_flex()
-                        .id(("active-agent", i))
-                        .gap_2()
-                        .px_2()
-                        .rounded_sm()
-                        .text_xs()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(cx.theme().sidebar_accent))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SidebarEvent::JumpToTask(id.clone()))
-                        }))
-                        .child(div().flex_none().size(px(6.0)).rounded_full().bg(dot))
-                        .child(div().flex_none().child(a.agent.clone()))
-                        .child(div().truncate().text_color(muted).child(a.task.clone())),
+        for (i, (name, a)) in agent_lines(&self.roster, &self.active).into_iter().enumerate() {
+            let line = h_flex()
+                .id(("agent-line", i))
+                .gap_2()
+                .px_2()
+                .rounded_sm()
+                .text_xs();
+            let Some(a) = a else {
+                // No Claude Code running for this agent.
+                agents = agents.child(
+                    line.text_color(muted)
+                        .child(agent_icon(self.container_up(name), Look::Asleep, cx))
+                        .child(div().flex_none().pl_2().child(name.to_owned())),
                 );
-        }
-        if self.active.len() > 4 {
+                continue;
+            };
+            let id = a.task_id.clone();
             agents = agents.child(
-                div()
+                line.cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().sidebar_accent))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(SidebarEvent::JumpToTask(id.clone()))
+                    }))
+                    .child(agent_icon(self.container_up(name), look(Some(a.state)), cx))
+                    .child(div().flex_none().pl_2().child(name.to_owned()))
+                    .child(div().truncate().text_color(muted).child(a.task.clone())),
+            );
+        }
+        // Short-lived Claude runs (Ask Claude, clone set-up) at the bottom; they come and go.
+        for (i, t) in self.queue.iter().flat_map(|q| q.temp.iter()).enumerate() {
+            let label = SharedString::from(format!("Temp: {}", t.label));
+            agents = agents.child(
+                h_flex()
+                    .id(("temp-line", i))
+                    .gap_2()
                     .px_2()
                     .text_xs()
                     .text_color(muted)
-                    .child(format!("and {} more", self.active.len() - 4)),
+                    .child(
+                        Icon::new(gpui_kit_assets::IconName::Hourglass)
+                            .small()
+                            .text_color(cx.theme().info),
+                    )
+                    .child(div().truncate().pl_2().child(label.clone()))
+                    .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(label.clone()).build(window, cx)),
             );
         }
 
@@ -857,6 +1073,48 @@ mod tests {
     }
 
     #[test]
+    fn the_session_state_picks_the_look() {
+        assert_eq!(look(None), Look::Asleep);
+        assert_eq!(look(Some(SessionState::Idle)), Look::Asleep);
+        assert_eq!(look(Some(SessionState::Running)), Look::Busy);
+        assert_eq!(look(Some(SessionState::WaitingHuman)), Look::Blocked);
+    }
+
+    #[test]
+    fn only_dev_container_repos_give_container_agents() {
+        let cfg = serde_json::json!({ "repos": [
+            { "id": "cc-workspaces", "devcontainer": true, "pool": ["C:\\Dev\\cc-workspaces\\1"] },
+            { "id": "gss", "pool": ["C:\\Dev\\gss\\2"] },
+        ]});
+        let names = container_agents(&cfg);
+        assert!(names.contains_key("ccw-1"));
+        assert!(!names.contains_key("gss-2"));
+    }
+
+    #[test]
+    fn every_agent_gets_a_line_and_idle_ones_have_no_task() {
+        let agent = |name: &str| pabrica_core::Agent {
+            id: pabrica_core::AgentId::from(name),
+            name: name.into(),
+            role: pabrica_core::AgentRole::Dynamic,
+            model: pabrica_core::ModelPolicy::Dynamic,
+            enabled: true,
+            skills: Default::default(),
+        };
+        let roster = [agent("ccw-1"), agent("ccw-2")];
+        let busy = |who: &str| ActiveAgent {
+            task_id: TaskId::from("task_1"),
+            agent: who.into(),
+            task: "Review".into(),
+            state: SessionState::Running,
+        };
+        let active = [busy("ccw-2"), busy("Claude app")];
+        let lines = agent_lines(&roster, &active);
+        let names: Vec<_> = lines.iter().map(|(n, a)| (*n, a.is_some())).collect();
+        assert_eq!(names, [("ccw-1", false), ("ccw-2", true), ("Claude app", true)]);
+    }
+
+    #[test]
     fn unread_is_counted_per_group_and_skips_resolved() {
         use pabrica_core::NotificationKind as K;
         let note = |kind: K, resolved: bool| {
@@ -911,5 +1169,231 @@ mod tests {
             let r = page_route(p);
             assert!(!matches!(r, Route::Entity(_)));
         }
+    }
+}
+
+/// The pabrica logo: a factory that puffs smoke while any agent is working.
+fn factory_logo(working: bool, smoke: gpui::Hsla) -> impl IntoElement {
+    use gpui::{Animation, AnimationExt as _};
+    // One puff, starting `phase` of the way through the cycle, rising and fading from the chimney.
+    let puff = |i: usize, phase: f32| {
+        div()
+            .absolute()
+            .left(px(3.0 + i as f32 * 2.0))
+            .top(px(0.0))
+            .size(px(3.0))
+            .rounded_full()
+            .bg(smoke)
+            .with_animation(
+                ("smoke", i),
+                Animation::new(std::time::Duration::from_millis(1800)).repeat(),
+                move |d, delta| {
+                    let t = (delta + phase) % 1.0;
+                    d.top(px(-1.0 - t * 9.0)).left(px(3.0 + i as f32 * 2.0 + t * 3.0)).opacity(0.8 * (1.0 - t))
+                },
+            )
+    };
+    div()
+        .relative()
+        .flex_none()
+        .child(Icon::new(gpui_kit_assets::IconName::Factory))
+        .when(working, |d| d.child(puff(0, 0.0)).child(puff(1, 0.33)).child(puff(2, 0.66)))
+}
+
+/// The image a pin shows: its own icon, else `/favicon.ico` on its site.
+fn pin_icon_url(pin: &pabrica_config::PinConfig) -> String {
+    if let Some(icon) = pin.icon.as_ref().filter(|i| !i.trim().is_empty()) {
+        return icon.clone();
+    }
+    match pin.url.find("://").map(|i| i + 3) {
+        Some(start) => {
+            let end = pin.url[start..].find('/').map_or(pin.url.len(), |e| start + e);
+            format!("{}/favicon.ico", &pin.url[..end])
+        }
+        None => String::new(),
+    }
+}
+
+/// Downloads an icon and returns it as PNG, which gpui draws; `.ico` files are converted.
+fn fetch_icon(url: &str) -> Option<Vec<u8>> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .ok()?;
+    let resp = client.get(url).send().ok()?.error_for_status().ok()?;
+    let bytes = resp.bytes().ok()?;
+    let decoded = image::load_from_memory(&bytes).ok()?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    decoded.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
+}
+
+impl Sidebar {
+    /// Takes `ui.pins` from config and starts loading any icon not seen yet.
+    fn set_pins(&mut self, config: &serde_json::Value, cx: &mut Context<Self>) {
+        self.pins = config
+            .pointer("/ui/pins")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        for pin in self.pins.clone() {
+            let url = pin_icon_url(&pin);
+            if url.is_empty() || self.favicons.contains_key(&url) {
+                continue;
+            }
+            self.favicons.insert(url.clone(), None);
+            cx.spawn(async move |this, cx| {
+                let fetch = url.clone();
+                let png = cx.background_executor().spawn(async move { fetch_icon(&fetch) }).await;
+                let image = png.map(|b| std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, b)));
+                let _ = this.update(cx, |s, cx| {
+                    s.favicons.insert(url, image);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::*;
+
+    #[test]
+    fn a_pin_uses_its_own_icon_or_its_site_favicon() {
+        let pin = |url: &str, icon: Option<&str>| pabrica_config::PinConfig {
+            title: "x".into(),
+            url: url.into(),
+            icon: icon.map(Into::into),
+        };
+        assert_eq!(pin_icon_url(&pin("https://loop.cloud.microsoft/p/abc", None)), "https://loop.cloud.microsoft/favicon.ico");
+        assert_eq!(pin_icon_url(&pin("https://example.com", None)), "https://example.com/favicon.ico");
+        assert_eq!(pin_icon_url(&pin("https://example.com/a", Some("https://cdn/i.png"))), "https://cdn/i.png");
+        assert_eq!(pin_icon_url(&pin("https://example.com/a", Some(" "))), "https://example.com/favicon.ico");
+    }
+}
+
+/// A service light in the status bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Light {
+    /// Not set up, or not reachable: grey.
+    Down,
+    /// Signed out, rate limited or refused: red.
+    Error,
+    /// Working: green.
+    Up,
+}
+
+/// The worst light among the accounts whose provider id starts with `prefix`, and why.
+pub fn provider_light(health: &[pabrica_core::IntegrationHealth], prefix: &str) -> (Light, String) {
+    use pabrica_core::HealthState as H;
+    let mine: Vec<_> = health.iter().filter(|h| h.id.as_str().starts_with(prefix)).collect();
+    if mine.is_empty() {
+        return (Light::Down, "not set up".into());
+    }
+    let light = |h: &pabrica_core::IntegrationHealth| match h.state {
+        H::Connected => Light::Up,
+        H::AuthFailed | H::RateLimited => Light::Error,
+        H::Unreachable => Light::Down,
+    };
+    let worst = mine
+        .iter()
+        .map(|h| light(h))
+        .min_by_key(|l| match l {
+            Light::Error => 0,
+            Light::Down => 1,
+            Light::Up => 2,
+        })
+        .unwrap_or(Light::Down);
+    let why = mine
+        .iter()
+        .map(|h| {
+            let state = match h.state {
+                H::Connected => "connected",
+                H::AuthFailed => "sign-in failed",
+                H::RateLimited => "rate limited",
+                H::Unreachable => "unreachable",
+            };
+            let who = h.identity.as_deref().map(|i| format!(" as {i}")).unwrap_or_default();
+            let msg = h.message.as_deref().map(|m| format!(": {m}")).unwrap_or_default();
+            format!("{}: {state}{who}{msg}", h.id.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (worst, why)
+}
+
+/// Claude's light: red when a usage window refuses, green once limits are known, else grey.
+pub fn claude_light(limits: Option<&pabrica_core::limits::ClaudeLimits>) -> (Light, String) {
+    use pabrica_core::limits::LimitStatus as S;
+    let Some(l) = limits.filter(|l| !l.is_empty()) else {
+        return (Light::Down, "no usage reported yet".into());
+    };
+    let windows = [("5 hour", &l.five_hour), ("7 day", &l.seven_day)];
+    let refused = windows.iter().any(|(_, w)| w.as_ref().is_some_and(|w| w.status == S::Rejected));
+    let why = windows
+        .iter()
+        .filter_map(|(name, w)| w.as_ref().map(|w| format!("{name}: {}% used", w.used_pct.unwrap_or(0))))
+        .collect::<Vec<_>>()
+        .join(", ");
+    (if refused { Light::Error } else { Light::Up }, why)
+}
+
+impl Sidebar {
+    /// TFS, GitHub and Claude icons for the status bar, coloured by their light.
+    pub fn service_lights(&self, cx: &gpui::App) -> AnyElement {
+        let theme = cx.theme();
+        let color = |l: Light| match l {
+            Light::Up => theme.success,
+            Light::Error => theme.danger,
+            Light::Down => theme.muted_foreground,
+        };
+        let lights = [
+            ("svc-ado", Icon::new(gpui_kit_assets::IconName::SquareKanban), "Azure DevOps", provider_light(&self.health, "ado")),
+            ("svc-github", Icon::new(IconName::Github), "GitHub", provider_light(&self.health, "github")),
+            ("svc-claude", Icon::new(IconName::Bot), "Claude", claude_light(self.queue.as_ref().map(|q| &q.claude_limits))),
+        ];
+        let mut row = h_flex().gap_2().items_center();
+        for (id, icon, name, (light, why)) in lights {
+            let tip = format!("{name}\n{why}");
+            row = row.child(
+                div()
+                    .id(id)
+                    .child(icon.xsmall().text_color(color(light)))
+                    .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)),
+            );
+        }
+        row.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod light_tests {
+    use super::*;
+    use pabrica_core::{HealthState, IntegrationHealth};
+
+    fn h(id: &str, state: HealthState) -> IntegrationHealth {
+        IntegrationHealth { id: id.into(), state, identity: None, last_poll: None, rate: None, message: None }
+    }
+
+    #[test]
+    fn a_provider_shows_its_worst_account() {
+        assert_eq!(provider_light(&[], "github").0, Light::Down);
+        let up = [h("github:github.com", HealthState::Connected)];
+        assert_eq!(provider_light(&up, "github").0, Light::Up);
+        assert_eq!(provider_light(&up, "ado").0, Light::Down);
+        let mixed = [h("ado:tfs", HealthState::Connected), h("ado:tfs2", HealthState::AuthFailed)];
+        assert_eq!(provider_light(&mixed, "ado").0, Light::Error);
+        assert_eq!(provider_light(&[h("ado:tfs", HealthState::Unreachable)], "ado").0, Light::Down);
+    }
+
+    #[test]
+    fn claude_is_red_only_when_a_window_refuses() {
+        use pabrica_core::limits::{ClaudeLimits, LimitStatus, LimitWindow};
+        assert_eq!(claude_light(None).0, Light::Down);
+        let mut l = ClaudeLimits { five_hour: Some(LimitWindow::default()), seven_day: None };
+        assert_eq!(claude_light(Some(&l)).0, Light::Up);
+        l.five_hour.as_mut().unwrap().status = LimitStatus::Rejected;
+        assert_eq!(claude_light(Some(&l)).0, Light::Error);
     }
 }

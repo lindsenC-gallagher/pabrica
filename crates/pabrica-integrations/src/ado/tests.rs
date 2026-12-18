@@ -618,3 +618,22 @@ async fn attachment_images_are_fetched_with_the_pat_from_the_collection_host_onl
     );
     assert_eq!(fake.requests().len(), 1);
 }
+
+#[tokio::test]
+async fn the_poll_keeps_each_items_parent_with_its_title() {
+    let fake = FakeTransport::new();
+    discovery(&fake);
+    fake.on(Method::Get, &batch_url("100,101,102,103", "7.0"), batch(|_| {}));
+    let parent = json!({ "count": 1, "value": [{
+        "id": 90, "rev": 1, "relations": [],
+        "fields": { "System.Title": "Door schedule editor", "System.WorkItemType": "Feature Backlog Item" }
+    }]});
+    fake.on(Method::Get, &batch_url("90", "7.0"), json(200, &parent.to_string()));
+    let p = provider(&fake);
+    p.poll(&tracked()).await.unwrap();
+
+    let got = p.last_snapshot(&wi(100)).unwrap().parent.unwrap();
+    assert_eq!((got.wi.id, got.title.as_str(), got.kind.as_str()), (90, "Door schedule editor", "Feature Backlog Item"));
+    assert_eq!(got.url, format!("{PROJ}/_workitems/edit/90"));
+    assert_eq!(p.last_snapshot(&wi(101)).unwrap().parent, None);
+}

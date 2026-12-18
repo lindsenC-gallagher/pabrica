@@ -1,6 +1,6 @@
 //! One git worktree and branch per row. Owned by stream S8.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -40,11 +40,13 @@ const FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 #[async_trait]
 pub trait Workspaces: Send + Sync {
     /// The row's folder. With no repo, a scratch folder. `untrusted`: it holds someone else's code.
+    /// `clone`: the pool clone of the agent that runs it, which a row new to the pool takes.
     async fn ensure(
         &self,
         row: &Row,
         repo: Option<&RepoConfig>,
         untrusted: bool,
+        clone: Option<&Path>,
     ) -> Result<Workspace, WorkspaceError>;
     /// Deletes the folder, unless it holds uncommitted work, or commits that are not pushed
     /// and not `merged`.
@@ -84,8 +86,9 @@ pub trait Workspaces: Send + Sync {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PoolSlots {
     /// Clones on disk that no row holds.
-    pub free: usize,
-    pub held: Vec<RowId>,
+    pub free: Vec<PathBuf>,
+    /// The clone each row holds.
+    pub held: BTreeMap<RowId, PathBuf>,
 }
 
 /// Which row holds which pool clone.
@@ -134,14 +137,65 @@ pub struct GitWorkspaces {
     pub root: PathBuf,
     /// Read from [`POOL_FILE`] on first use.
     pool: Mutex<Option<PoolMap>>,
+    /// Clones last seen with uncommitted changes, and when: not offered as free for [`DIRTY_FOR`].
+    dirty: Mutex<HashMap<PathBuf, std::time::Instant>>,
+    /// For the Claude path the clone set-up prompt runs with; none in tests.
+    config: Option<std::sync::Arc<dyn pabrica_config::ConfigApi>>,
 }
+
+/// How long a clone with uncommitted changes stays off the free list before it is checked again.
+const DIRTY_FOR: std::time::Duration = std::time::Duration::from_secs(120);
+/// The longest a clone set-up prompt may run.
+const SET_UP_FOR: std::time::Duration = std::time::Duration::from_secs(300);
 
 impl GitWorkspaces {
     pub fn new(data_dir: &Path) -> Self {
         Self {
             root: data_dir.to_path_buf(),
             pool: Mutex::new(None),
+            dirty: Mutex::default(),
+            config: None,
         }
+    }
+
+    /// Reads the Claude path from `config`, for repos with a clone set-up prompt.
+    pub fn with_config(mut self, config: std::sync::Arc<dyn pabrica_config::ConfigApi>) -> Self {
+        self.config = Some(config);
+        self
+    }
+
+    /// Runs the repo's clone set-up prompt in a dirty clone, once per [`DIRTY_FOR`], and says
+    /// whether the clone is clean afterwards. The prompt decides what to stash and what to keep.
+    async fn set_up_clone(&self, clone: &Path, repo: &RepoConfig) -> bool {
+        let Some(prompt) = repo.init_prompt.as_deref().filter(|p| !p.trim().is_empty()) else {
+            return false;
+        };
+        let recent = self.dirty.lock().unwrap_or_else(PoisonError::into_inner).get(clone).is_some_and(|at| at.elapsed() < DIRTY_FOR);
+        if recent {
+            return false;
+        }
+        let claude = self
+            .config
+            .as_ref()
+            .and_then(|c| c.current().agents.claude_path.clone())
+            .map_or_else(|| "claude".to_owned(), |p| p.to_string_lossy().into_owned());
+        tracing::info!("pool clone {}: running the clone set-up prompt", clone.display());
+        let name = clone.file_name().map_or_else(|| clone.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let _temp = crate::temp::start(format!("set up clone {name}"));
+        let mut cmd = Command::new(&claude);
+        cmd.args(["-p", prompt, "--allowedTools", "Bash(git:*)"])
+            .current_dir(clone)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        match tokio::time::timeout(SET_UP_FOR, cmd.output()).await {
+            Ok(Ok(out)) if out.status.success() => {}
+            Ok(Ok(out)) => tracing::warn!("clone set-up in {} failed: {}", clone.display(), String::from_utf8_lossy(&out.stderr).trim()),
+            Ok(Err(e)) => tracing::warn!("clone set-up in {} did not start: {e}", clone.display()),
+            Err(_) => tracing::warn!("clone set-up in {} timed out", clone.display()),
+        }
+        matches!(git(clone, &["status", "--porcelain"]).await, Ok(s) if s.is_empty())
     }
 
     /// Runs `f` on the row-to-clone map, and saves the map when `f` changed it.
@@ -182,6 +236,7 @@ impl GitWorkspaces {
         row: &Row,
         repo: &RepoConfig,
         branch: Option<String>,
+        want: Option<&Path>,
     ) -> Result<Workspace, WorkspaceError> {
         let ws = |path| Workspace {
             path,
@@ -198,15 +253,26 @@ impl GitWorkspaces {
         for p in repo
             .pool
             .iter()
+            // The agent's own clone when it has one, else any free one.
+            .filter(|p| want.is_none_or(|w| w == p.as_path()))
             .filter(|p| p.is_dir() && !taken.contains(p))
         {
             // Someone's half-done work: never switch it away.
             let why = match git(p, &["status", "--porcelain"]).await {
                 Ok(s) if s.is_empty() => {
+                    self.dirty.lock().unwrap_or_else(PoisonError::into_inner).remove(p);
                     picked = Some(p.clone());
                     break;
                 }
-                Ok(_) => "it has uncommitted changes".to_owned(),
+                Ok(_) if self.set_up_clone(p, repo).await => {
+                    picked = Some(p.clone());
+                    break;
+                }
+                Ok(_) => {
+                    let now = std::time::Instant::now();
+                    self.dirty.lock().unwrap_or_else(PoisonError::into_inner).insert(p.clone(), now);
+                    "it has uncommitted changes".to_owned()
+                }
                 Err(e) => e.to_string(),
             };
             tracing::info!("pool clone {} skipped: {why}", p.display());
@@ -219,7 +285,8 @@ impl GitWorkspaces {
                 skipped.join("; ")
             };
             return Err(WorkspaceError::Git(format!(
-                "no free clone in the pool of {}: {why}",
+                "{} {}: {why}",
+                crate::state::NO_FREE_CLONE,
                 repo.id
             )));
         };
@@ -289,8 +356,8 @@ async fn default_branch(g: Git<'_>, repo: &RepoConfig, path: &Path) -> Option<St
 /// and an `in_place` repo gives it a worktree.
 fn sandboxed(repo: Option<&RepoConfig>, untrusted: bool) -> Option<RepoConfig> {
     let mut r = repo?.clone();
+    // Pool clones take untrusted rows too, with hooks and filters off (`git_env`).
     if untrusted {
-        r.pool.clear();
         if r.isolation == Isolation::InPlace {
             r.isolation = Isolation::Worktree;
         }
@@ -416,7 +483,11 @@ async fn run_git(
     args: &[&str],
     env: &[(String, String)],
 ) -> Result<String, WorkspaceError> {
-    let out = Command::new("git")
+    let mut cmd = Command::new("git");
+    // No console window per git call: the app has none of its own to share.
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = cmd
         .args(args)
         .current_dir(cwd)
         // A credential prompt would hang the engine; fail instead.
@@ -641,6 +712,7 @@ impl Workspaces for GitWorkspaces {
         row: &Row,
         repo: Option<&RepoConfig>,
         untrusted: bool,
+        clone: Option<&Path>,
     ) -> Result<Workspace, WorkspaceError> {
         let review = row.kind == pabrica_core::RowKind::PrReview;
         let untrusted = untrusted || review;
@@ -687,7 +759,23 @@ impl Workspaces for GitWorkspaces {
                 .unwrap_or_else(|| format!("pabrica/{}", row_slug(row)))
         });
         if !repo.pool.is_empty() {
-            return self.pooled(row, repo, branch).await;
+            let mut ws = self.pooled(row, repo, branch, clone).await?;
+            // A review checks out the PR's head, detached; freeing the clone goes back to the default branch.
+            if let (true, Some(head)) = (review, pr_head_ref(row)) {
+                let base = default_branch(g, repo, &ws.path)
+                    .await
+                    .map_or_else(|| "HEAD".to_owned(), |b| format!("origin/{b}"));
+                g.run(&ws.path, &["fetch", "origin", &head]).await?;
+                g.run(&ws.path, &["checkout", "-q", "--detach", "FETCH_HEAD"])
+                    .await?;
+                ws.brief = Some(
+                    write_review_files(g, &ws.path, &base, "HEAD")
+                        .await
+                        .unwrap_or_else(|| HEAD_ONLY.to_owned()),
+                );
+            }
+            ws.env = env;
+            return Ok(ws);
         }
         if repo.isolation == Isolation::InPlace {
             return check_out_in_place(row, repo, branch).await;
@@ -714,32 +802,45 @@ impl Workspaces for GitWorkspaces {
         };
         if repo.isolation == Isolation::Clone {
             let src = repo.path.to_string_lossy().to_string();
-            g.run(&self.root, &["clone", "--branch", &base, &src, &p])
-                .await?;
-            // Pushes go where the source repo pushes, never back into the local folder.
-            match g.run(&repo.path, &["remote", "get-url", "origin"]).await {
-                Ok(url) => g.run(&path, &["remote", "set-url", "origin", &url]).await?,
-                Err(_) => g.run(&path, &["remote", "remove", "origin"]).await?,
-            };
-            if let Some(b) = &branch {
-                let start = match g.run(&path, &["fetch", "origin", b]).await {
-                    Ok(_) => "FETCH_HEAD",
-                    Err(_) => "HEAD",
+            let made = async {
+                // Workspace paths are deep; without long paths a checkout on Windows stops at 260 characters.
+                let clone = ["clone", "-c", "core.longpaths=true", "--branch", &base, &src, &p];
+                g.run(&self.root, &clone).await?;
+                // Pushes go where the source repo pushes, never back into the local folder.
+                match g.run(&repo.path, &["remote", "get-url", "origin"]).await {
+                    Ok(url) => g.run(&path, &["remote", "set-url", "origin", &url]).await?,
+                    Err(_) => g.run(&path, &["remote", "remove", "origin"]).await?,
                 };
-                g.run(&path, &["checkout", "-B", b, start]).await?;
+                if let Some(b) = &branch {
+                    let start = match g.run(&path, &["fetch", "origin", b]).await {
+                        Ok(_) => "FETCH_HEAD",
+                        Err(_) => "HEAD",
+                    };
+                    g.run(&path, &["checkout", "-B", b, start]).await?;
+                }
+                let mut brief = None;
+                if let (true, Some(head)) = (review, pr_head_ref(row)) {
+                    let base_sha = g.run(&path, &["rev-parse", "HEAD"]).await?;
+                    g.run(&path, &["fetch", "origin", &head]).await?;
+                    g.run(&path, &["checkout", "-q", "--detach", "FETCH_HEAD"])
+                        .await?;
+                    brief = Some(
+                        write_review_files(g, &path, &base_sha, "HEAD")
+                            .await
+                            .unwrap_or_else(|| HEAD_ONLY.to_owned()),
+                    );
+                }
+                Ok::<_, WorkspaceError>(brief)
             }
-            let mut brief = None;
-            if let (true, Some(head)) = (review, pr_head_ref(row)) {
-                let base_sha = g.run(&path, &["rev-parse", "HEAD"]).await?;
-                g.run(&path, &["fetch", "origin", &head]).await?;
-                g.run(&path, &["checkout", "-q", "--detach", "FETCH_HEAD"])
-                    .await?;
-                brief = Some(
-                    write_review_files(g, &path, &base_sha, "HEAD")
-                        .await
-                        .unwrap_or_else(|| HEAD_ONLY.to_owned()),
-                );
-            }
+            .await;
+            // A half-made clone would be reused as is next time (`path.exists()` above).
+            let brief = match made {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = tokio::fs::remove_dir_all(&path).await;
+                    return Err(e);
+                }
+            };
             return Ok(Workspace {
                 path,
                 branch,
@@ -961,19 +1062,22 @@ impl Workspaces for GitWorkspaces {
         if repo.pool.is_empty() {
             return None;
         }
+        let dirty = self.dirty.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let is_dirty = |p: &PathBuf| dirty.get(p).is_some_and(|at| at.elapsed() < DIRTY_FOR);
         Some(self.with_pool(|m| {
             // A row closed by hand never asks for removal.
             m.retain(|row, _| open.contains(row));
             let held = m
                 .iter()
                 .filter(|(_, p)| repo.pool.contains(p))
-                .map(|(r, _)| r.clone())
+                .map(|(r, p)| (r.clone(), p.clone()))
                 .collect();
             let free = repo
                 .pool
                 .iter()
-                .filter(|p| p.is_dir() && !m.values().any(|h| h == *p))
-                .count();
+                .filter(|p| p.is_dir() && !is_dirty(p) && !m.values().any(|h| h == *p))
+                .cloned()
+                .collect();
             PoolSlots { free, held }
         }))
     }
@@ -1000,6 +1104,7 @@ mod tests {
             branch: None,
             pr: None,
             work_item: None,
+            agent: None,
             created_at: chrono::Utc::now(),
             closed_at: None,
             seq: 0,
@@ -1047,6 +1152,9 @@ mod tests {
             git(&repo_path, &args).await.unwrap();
         }
         let repo = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "app".into(),
             path: repo_path.clone(),
             default_branch: Some("main".into()),
@@ -1056,8 +1164,8 @@ mod tests {
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let (a, b) = (row("First"), row("Second"));
-        let wa = ws.ensure(&a, Some(&repo), false).await.unwrap();
-        let wb = ws.ensure(&b, Some(&repo), false).await.unwrap();
+        let wa = ws.ensure(&a, Some(&repo), false, None).await.unwrap();
+        let wb = ws.ensure(&b, Some(&repo), false, None).await.unwrap();
         assert_ne!(wa.path, wb.path);
         assert_ne!(wa.branch, wb.branch);
         assert!(wa.path.join(".git").exists());
@@ -1066,7 +1174,7 @@ mod tests {
             .unwrap();
         assert_eq!(Some(head), wb.branch);
         // Ensuring again is a no-op.
-        assert_eq!(ws.ensure(&a, Some(&repo), false).await.unwrap(), wa);
+        assert_eq!(ws.ensure(&a, Some(&repo), false, None).await.unwrap(), wa);
         ws.remove(&a, Some(&repo), false, false).await.unwrap();
         assert!(!wa.path.exists());
     }
@@ -1099,6 +1207,9 @@ mod tests {
         .await
         .unwrap();
         let repo = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "app".into(),
             path: repo_path.clone(),
             default_branch: Some("main".into()),
@@ -1108,7 +1219,7 @@ mod tests {
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let (a, b) = (row("First"), row("Second"));
-        let wa = ws.ensure(&a, Some(&repo), false).await.unwrap();
+        let wa = ws.ensure(&a, Some(&repo), false, None).await.unwrap();
         assert_eq!(wa.path, repo_path);
         let head = git(&repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])
             .await
@@ -1116,8 +1227,8 @@ mod tests {
         assert_eq!(Some(head), wa.branch);
         std::fs::write(repo_path.join("wip.txt"), "half done").unwrap();
         // Same row: stays put. Another row: refused, the work stays on the first branch.
-        assert_eq!(ws.ensure(&a, Some(&repo), false).await.unwrap(), wa);
-        let err = ws.ensure(&b, Some(&repo), false).await.unwrap_err();
+        assert_eq!(ws.ensure(&a, Some(&repo), false, None).await.unwrap(), wa);
+        let err = ws.ensure(&b, Some(&repo), false, None).await.unwrap_err();
         assert!(err.to_string().contains("uncommitted"), "{err}");
         let head = git(&repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])
             .await
@@ -1141,6 +1252,9 @@ mod tests {
         args.extend(["--allow-empty", "-m", "i"]);
         git(&repo_path, &args).await.unwrap();
         let repo = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "app".into(),
             path: repo_path.clone(),
             default_branch: Some("main".into()),
@@ -1150,7 +1264,7 @@ mod tests {
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let a = row("Keep me");
-        let w = ws.ensure(&a, Some(&repo), false).await.unwrap();
+        let w = ws.ensure(&a, Some(&repo), false, None).await.unwrap();
         std::fs::write(w.path.join("wip.txt"), "half done").unwrap();
         let kept = ws.remove(&a, Some(&repo), false, false).await.unwrap_err();
         assert!(kept.to_string().contains("uncommitted"), "{kept}");
@@ -1185,6 +1299,9 @@ mod tests {
             .unwrap();
         git(&repo_path, &args).await.unwrap();
         let repo = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "app".into(),
             path: repo_path.clone(),
             default_branch: Some("main".into()),
@@ -1194,7 +1311,7 @@ mod tests {
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let a = row("Push me");
-        let w = ws.ensure(&a, Some(&repo), false).await.unwrap();
+        let w = ws.ensure(&a, Some(&repo), false, None).await.unwrap();
         let mut args = commit.to_vec();
         args.extend(["--allow-empty", "-m", "work"]);
         git(&w.path, &args).await.unwrap();
@@ -1230,6 +1347,9 @@ mod tests {
         let mut main_row = row("On main");
         main_row.branch = Some("main".into());
         let in_place = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             isolation: Isolation::InPlace,
             ..repo.clone()
         };
@@ -1271,6 +1391,9 @@ mod tests {
             .await
             .unwrap();
         let repo = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "app".into(),
             path: repo_path.clone(),
             default_branch: Some("main".into()),
@@ -1281,7 +1404,7 @@ mod tests {
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let mut r = row("My PR");
         r.branch = Some("feat-x".into());
-        let w = ws.ensure(&r, Some(&repo), false).await.unwrap();
+        let w = ws.ensure(&r, Some(&repo), false, None).await.unwrap();
         assert_eq!(git(&w.path, &["rev-parse", "HEAD"]).await.unwrap(), head);
     }
 
@@ -1314,6 +1437,9 @@ mod tests {
             git(&repo_path, &args).await.unwrap();
         }
         let repo = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "app".into(),
             path: repo_path.clone(),
             default_branch: Some("main".into()),
@@ -1323,7 +1449,7 @@ mod tests {
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let lone = ws
-            .ensure(&row("No origin"), Some(&repo), false)
+            .ensure(&row("No origin"), Some(&repo), false, None)
             .await
             .unwrap();
         assert!(
@@ -1334,7 +1460,7 @@ mod tests {
         git(&repo_path, &["remote", "add", "origin", &o])
             .await
             .unwrap();
-        let w = ws.ensure(&row("Cloned"), Some(&repo), false).await.unwrap();
+        let w = ws.ensure(&row("Cloned"), Some(&repo), false, None).await.unwrap();
         let url = git(&w.path, &["remote", "get-url", "origin"])
             .await
             .unwrap();
@@ -1372,6 +1498,9 @@ mod tests {
             git(&repo_path, &args).await.unwrap();
         }
         let repo = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "app".into(),
             path: repo_path.clone(),
             default_branch: Some("main".into()),
@@ -1382,7 +1511,7 @@ mod tests {
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let mut r = row("Their PR");
         r.kind = RowKind::PrReview;
-        let w = ws.ensure(&r, Some(&repo), false).await.unwrap();
+        let w = ws.ensure(&r, Some(&repo), false, None).await.unwrap();
         assert_ne!(w.path, repo_path);
         assert!(w.path.join(".git").exists());
         ws.remove(&r, Some(&repo), false, false).await.unwrap();
@@ -1511,16 +1640,16 @@ mod tests {
             repo: "org/proj".into(),
             number: 57,
         });
-        let w = ws.ensure(&r, None, false).await.unwrap();
+        let w = ws.ensure(&r, None, false, None).await.unwrap();
         let brief = w.brief.unwrap();
         assert!(brief.contains("could not get the code of PR"), "{brief}");
         assert!(brief.contains("task.block"), "{brief}");
         r.pr = None;
-        let brief = ws.ensure(&r, None, false).await.unwrap().brief.unwrap();
+        let brief = ws.ensure(&r, None, false, None).await.unwrap().brief.unwrap();
         assert!(brief.contains("the row has no PR"), "{brief}");
         // Rows of my own get no note.
         r.kind = RowKind::Feature;
-        assert_eq!(ws.ensure(&r, None, false).await.unwrap().brief, None);
+        assert_eq!(ws.ensure(&r, None, false, None).await.unwrap().brief, None);
     }
 
     #[tokio::test]
@@ -1568,6 +1697,9 @@ mod tests {
         assert!(Path::new(&control).join("hook-ran.txt").exists());
 
         let repo = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "app".into(),
             path: repo_path.clone(),
             default_branch: Some("main".into()),
@@ -1583,7 +1715,7 @@ mod tests {
             repo: "example/doors".into(),
             number: 57,
         });
-        let w = ws.ensure(&r, Some(&repo), false).await.unwrap();
+        let w = ws.ensure(&r, Some(&repo), false, None).await.unwrap();
         assert!(w.path.join("retry.rs").exists());
         assert!(!w.path.join("hook-ran.txt").exists(), "the PR's hook ran");
         let diff = std::fs::read_to_string(w.path.join(".pabrica-review/pr.diff")).unwrap();
@@ -1591,7 +1723,7 @@ mod tests {
         assert!(w.brief.unwrap().contains("pr.diff"));
         // Ensuring again keeps the brief, and the review files never block removal.
         assert!(
-            ws.ensure(&r, Some(&repo), false)
+            ws.ensure(&r, Some(&repo), false, None)
                 .await
                 .unwrap()
                 .brief
@@ -1695,6 +1827,9 @@ mod tests {
 
         // `in_place` would be my own checkout: an untrusted row gets a worktree.
         let repo = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "app".into(),
             path: repo_path.clone(),
             default_branch: Some("main".into()),
@@ -1705,7 +1840,7 @@ mod tests {
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let mut r = row("Their PR");
         r.branch = Some("their-fix".into());
-        let w = ws.ensure(&r, Some(&repo), true).await.unwrap();
+        let w = ws.ensure(&r, Some(&repo), true, None).await.unwrap();
         assert_ne!(w.path, repo_path);
         assert_eq!(
             std::fs::read_to_string(w.path.join("a.txt"))
@@ -1726,7 +1861,7 @@ mod tests {
         assert!(ran().is_empty(), "ran: {:?}", ran());
         // My own row still runs my hooks.
         assert!(
-            ws.ensure(&row("Mine"), Some(&repo), false)
+            ws.ensure(&row("Mine"), Some(&repo), false, None)
                 .await
                 .unwrap()
                 .env
@@ -1776,6 +1911,40 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_dirty_clone_runs_the_set_up_prompt_and_is_used_once_clean() {
+        if !have_git() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (main, clones) = origin_and_clones(dir.path()).await;
+        // A stand-in for Claude Code that does what the prompt asks: stash the work in progress.
+        let fake = dir.path().join("fake-claude.cmd");
+        std::fs::write(&fake, "@git stash push -u -q\r\n").unwrap();
+        let cfg_file = dir.path().join("config.yaml");
+        std::fs::write(&cfg_file, format!("agents:\n  claude_path: '{}'\n", fake.display())).unwrap();
+        let config: std::sync::Arc<dyn pabrica_config::ConfigApi> =
+            std::sync::Arc::new(pabrica_config::ConfigStore::open(&cfg_file).unwrap());
+        let repo = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: Some("Stash everything".into()),
+            id: "app".into(),
+            path: main.clone(),
+            default_branch: Some("main".into()),
+            isolation: Isolation::Worktree,
+            allowed_tools: Vec::new(),
+            pool: vec![clones[0].clone()],
+        };
+        std::fs::write(clones[0].join("wip.txt"), "half done").unwrap();
+        let ws = GitWorkspaces::new(&dir.path().join("data")).with_config(config);
+        let got = ws.ensure(&row("First"), Some(&repo), false, None).await.unwrap();
+        assert_eq!(got.path, clones[0]);
+        assert!(!clones[0].join("wip.txt").exists(), "the prompt stashed it");
+        assert!(git(&clones[0], &["stash", "list"]).await.unwrap().contains("stash"));
+    }
+
     #[tokio::test]
     async fn pool_rows_take_free_clean_clones_and_keep_them_across_a_restart() {
         if !have_git() {
@@ -1786,6 +1955,9 @@ mod tests {
         let mut pool = clones.clone();
         pool.push(dir.path().join("clones").join("9"));
         let repo = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "app".into(),
             path: main.clone(),
             default_branch: Some("main".into()),
@@ -1801,34 +1973,27 @@ mod tests {
         let open: HashSet<RowId> = [&a, &b, &c].iter().map(|r| r.id.clone()).collect();
         let slots = ws.pool(&repo, &open).unwrap();
         assert_eq!(
-            (slots.free, slots.held.len()),
+            (slots.free.len(), slots.held.len()),
             (3, 0),
             "the missing 9 is skipped"
         );
 
-        let wa = ws.ensure(&a, Some(&repo), false).await.unwrap();
+        let wa = ws.ensure(&a, Some(&repo), false, None).await.unwrap();
         assert_eq!(wa.path, clones[1]);
         assert_eq!(Some(head(&wa.path).await), wa.branch);
         assert!(wa.env.is_empty(), "my own clone keeps its hooks");
-        let wb = ws.ensure(&b, Some(&repo), false).await.unwrap();
+        let wb = ws.ensure(&b, Some(&repo), false, None).await.unwrap();
         assert_eq!(wb.path, clones[2]);
-        let err = ws.ensure(&c, Some(&repo), false).await.unwrap_err();
+        let err = ws.ensure(&c, Some(&repo), false, None).await.unwrap_err();
         assert!(err.to_string().contains("uncommitted"), "{err}");
         assert_eq!(head(&clones[0]).await, "main");
 
         // After a restart each row finds its own clone again.
         let ws = GitWorkspaces::new(&data);
-        assert_eq!(ws.ensure(&a, Some(&repo), false).await.unwrap(), wa);
+        assert_eq!(ws.ensure(&a, Some(&repo), false, None).await.unwrap(), wa);
         let slots = ws.pool(&repo, &open).unwrap();
-        assert_eq!(slots.free, 1);
+        assert_eq!(slots.free.len(), 1);
         assert_eq!(slots.held.len(), 2);
-
-        // Someone else's code never runs in my clones.
-        let mut theirs = row("Their PR");
-        theirs.branch = Some("their-fix".into());
-        let wt = ws.ensure(&theirs, Some(&repo), true).await.unwrap();
-        assert!(!repo.pool.contains(&wt.path), "{}", wt.path.display());
-        assert!(!wt.env.is_empty());
 
         // Removing frees the clone without deleting it, back on main when clean.
         ws.remove(&a, Some(&repo), false, false).await.unwrap();
@@ -1838,11 +2003,26 @@ mod tests {
         ws.remove(&b, Some(&repo), false, false).await.unwrap();
         assert_eq!(Some(head(&clones[2]).await), wb.branch);
         assert!(ws.pool(&repo, &open).unwrap().held.is_empty());
-        let wc = ws.ensure(&c, Some(&repo), false).await.unwrap();
-        assert_eq!(wc.path, clones[1]);
 
-        // A row closed by hand frees its clone at the next look.
-        assert_eq!(ws.pool(&repo, &HashSet::new()).unwrap().free, 3);
+        // Someone else's code takes the clone its agent owns, with hooks and filters off.
+        let mut theirs = row("Their PR");
+        theirs.branch = Some("their-fix".into());
+        let wt = ws
+            .ensure(&theirs, Some(&repo), true, Some(&clones[1]))
+            .await
+            .unwrap();
+        assert_eq!(wt.path, clones[1]);
+        assert!(!wt.env.is_empty());
+        let err = ws
+            .ensure(&c, Some(&repo), false, Some(&clones[2]))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("uncommitted"), "an agent's dirty clone is not switched: {err}");
+
+        // A row closed by hand frees its clone at the next look; the dirty clone 2 stays off the free list.
+        let free = ws.pool(&repo, &HashSet::new()).unwrap().free;
+        assert_eq!(free.len(), 2);
+        assert!(!free.contains(&clones[2]), "a clone just found dirty is not offered");
     }
 
     #[tokio::test]
@@ -1876,6 +2056,9 @@ mod tests {
             git(&repo_path, &args).await.unwrap();
         }
         let repo = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "app".into(),
             path: repo_path.clone(),
             default_branch: None,
@@ -1915,6 +2098,9 @@ mod tests {
             .await
             .unwrap();
         let repo = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
             id: "app".into(),
             path: repo_path.clone(),
             default_branch: Some("main".into()),
@@ -1924,7 +2110,7 @@ mod tests {
         };
         let ws = GitWorkspaces::new(&dir.path().join("data"));
         let a = row("Diverge");
-        let w = ws.ensure(&a, Some(&repo), false).await.unwrap();
+        let w = ws.ensure(&a, Some(&repo), false, None).await.unwrap();
         let b = w.branch.clone().unwrap();
         // Someone else put a different commit on origin's copy of the branch.
         git(&repo_path, &["branch", "other", "main"]).await.unwrap();

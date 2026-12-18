@@ -133,7 +133,7 @@ fn creating_a_row_adds_its_pipeline_and_announces_it() {
     let b = board(&h, BoardFilter::default());
     assert_eq!(b.rows.len(), 1);
     assert_eq!(b.rows[0].row.id.as_str(), id);
-    assert_eq!(b.rows[0].tasks.len(), 6);
+    assert_eq!(b.rows[0].tasks.len(), 9);
     assert_eq!(b.rows[0].phase, Phase::Proposed);
 }
 
@@ -172,7 +172,8 @@ fn closing_the_pipeline_blocks_human_review_on_me() {
         .iter()
         .map(|t| t.task.id.clone())
         .collect();
-    for id in &ids[..4] {
+    // Reproduce, Plan, FillTfs, Fix, RaiseDraftPr, Review, Validate; then HumanReview.
+    for id in &ids[..7] {
         h.call_blocking(Command::TaskClose {
             id: id.clone(),
             resolution: Resolution::Done,
@@ -182,7 +183,11 @@ fn closing_the_pipeline_blocks_human_review_on_me() {
     }
     let row = &board(&h, BoardFilter::default()).rows[0];
     assert_eq!(row.phase, Phase::HumanReview);
-    let human = row.tasks.last().expect("human review");
+    let human = row
+        .tasks
+        .iter()
+        .find(|t| t.task.kind == crate::TaskKind::HumanReview)
+        .expect("human review");
     assert_eq!(human.task.status, TaskStatus::Blocked);
     assert_eq!(human.assignee_name.as_deref(), Some("Me"));
 }
