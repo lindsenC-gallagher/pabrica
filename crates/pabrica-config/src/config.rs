@@ -529,8 +529,6 @@ pub struct GithubAccount {
     /// Also the token's keystore name, e.g. `github:github.com`.
     pub id: String,
     pub host: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user: Option<String>,
     /// PRs that ask for your review become PR review rows.
     #[serde(default = "yes")]
     pub auto_track_review_requests: bool,
@@ -814,7 +812,6 @@ mod tests {
         let gh = GithubAccount {
             id: "github:github.com".into(),
             host: "github.com".into(),
-            user: None,
             auto_track_review_requests: true,
             ignore_bot_comments: false,
             test_check_pattern: test_check_pattern(),

@@ -15,7 +15,7 @@ The page has a section list on the left and a form on the right. `Alt+S` opens i
 | **Models** | One model per operation (every task kind a Claude agent runs, plus Ask Claude): role default, fable, opus, or any alias typed in. Each line says which agent runs it and on what model. |
 | **Usage** | Claude tokens and cost of the sessions pabrica ran, for today, 7 days, 30 days or all time: totals, cost per day, and tables by model, operation and row. |
 | **Repositories** | Local repos agents may work in: path, default branch, isolation mode, clone pool. "Scan C:\Dev" adds every clone in that folder and groups sibling clones into one entry with a pool (see `config-and-secrets.md`). |
-| **GitHub** | Accounts: host, user, token. Auto-track review requests. Ignore bot comments. Test-check pattern. |
+| **GitHub** | Accounts: host and token. Your login comes from the token (`/user`) and shows in the account header. Auto-track review requests. Ignore bot comments. Test-check pattern. |
 | **Azure DevOps** | Servers: base URL, project, API version, CA file, token. |
 | **GitLab** | Instances: base URL, CA file, token. |
 | **Appearance** | Theme picker with preview. Follow system. Open themes folder. |

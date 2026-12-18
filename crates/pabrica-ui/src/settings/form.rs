@@ -545,7 +545,6 @@ pub const CONTROLLED: &[&str] = &[
     "repos.*.pool.**",
     "integrations.github.*.id",
     "integrations.github.*.host",
-    "integrations.github.*.user",
     "integrations.github.*.auto_track_review_requests",
     "integrations.github.*.ignore_bot_comments",
     "integrations.github.*.test_check_pattern",
@@ -921,7 +920,6 @@ mod tests {
         c.integrations.github.push(GithubAccount {
             id: "github:github.com".into(),
             host: "github.com".into(),
-            user: Some("me".into()),
             auto_track_review_requests: true,
             ignore_bot_comments: false,
             test_check_pattern: "test".into(),

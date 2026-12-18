@@ -572,14 +572,6 @@ impl SettingsPage {
                             window,
                             cx,
                         ))
-                        .child(self.text_row(
-                            &format!("{base}.user"),
-                            "User",
-                            "Your login, for mentions and \"not by me\".",
-                            FieldKind::Optional,
-                            window,
-                            cx,
-                        ))
                         .child(self.switch_row(
                             &format!("{base}.auto_track_review_requests"),
                             "Track review requests",

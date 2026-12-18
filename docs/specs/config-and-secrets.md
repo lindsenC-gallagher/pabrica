@@ -47,7 +47,7 @@ repos:
       allowed_tools: ["Bash(cargo test *)", "Bash(cargo build *)"] }   # added to agents.allowed_tools
 integrations:
   github:
-    - { id: "github:github.com", host: github.com, user: octo-me, auto_track_review_requests: true,
+    - { id: "github:github.com", host: github.com, auto_track_review_requests: true,
         claude_bot: "claude[bot]" }   # GitLab accounts: claude_bot defaults to "claude"
   ado:
     - { id: "ado:work", base_url: "https://tfs.example.com/tfs/DefaultCollection", project: MyProject, api_version: "6.0" }
