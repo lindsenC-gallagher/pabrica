@@ -1147,3 +1147,22 @@ async fn my_own_pr_has_no_review_of_mine_and_no_my_comment_events() {
     let snap = gh.snapshots.get(&pr("acme/web", 12)).unwrap();
     assert_eq!(snap.my_review, None);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_token_that_cannot_read_notifications_still_polls_the_rest() {
+    let fake = FakeTransport::new();
+    let refused = r#"{"message":"Resource not accessible by personal access token"}"#;
+    fake.on(Method::Get, &format!("{API}/user"), ok("user"))
+        .on(Method::Get, NOTIFS, json(403, refused))
+        .on(Method::Get, REVIEW, ok("search_review_requested"))
+        .on(Method::Get, AUTHORED, json(200, r#"{"items":[]}"#))
+        .on(Method::Get, ISSUES, json(200, r#"{"items":[]}"#));
+    let gh = provider(&fake);
+    let empty = Tracked::default();
+
+    let evs = gh.poll(&empty).await.expect("the poll goes on without notifications");
+    assert!(!evs.is_empty(), "review requests still arrive");
+    tokio::time::advance(std::time::Duration::from_secs(3600)).await;
+    gh.poll(&empty).await.unwrap();
+    assert_eq!(fake.count(Method::Get, NOTIFS), 1, "asked once, then left alone");
+}

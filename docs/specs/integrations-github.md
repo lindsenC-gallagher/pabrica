@@ -103,7 +103,10 @@ pub struct Cached<T> { pub value: T, pub from_cache: bool, pub fetched_at: Times
 
 ## Auth
 
-A personal access token per account, stored in the keyring (see `config-and-secrets.md`). It needs repo read, notifications read, and PR write for mark-ready and merge.
+A personal access token per account, stored in the keyring (see `config-and-secrets.md`). Classic or fine-grained both work.
+
+- **Fine-grained:** resource owner is the org (one owner per token). Repository permissions: **Contents** read and write (merge), **Pull requests** read and write (draft PR, mark ready, reply and resolve), **Issues** read, **Metadata** read. Fine-grained tokens cannot read notifications, so @mentions are off: on a 403 from `/notifications` the provider stops asking for the rest of the run and the poll carries on (test `a_token_that_cannot_read_notifications_still_polls_the_rest`).
+- **Classic:** `repo` and `notifications`. Authorize it for the org's SSO.
 
 ## Acceptance criteria
 

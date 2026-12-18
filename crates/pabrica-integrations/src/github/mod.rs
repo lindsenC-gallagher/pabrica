@@ -113,6 +113,8 @@ struct State {
     last_cold: Option<Instant>,
     last_discovery: Option<Instant>,
     next_notifications: Option<Instant>,
+    /// Set when the token cannot read notifications (fine-grained tokens): mentions are skipped.
+    notifications_off: bool,
     /// Issues read at least once by this process; before that, answered mentions are history.
     issues_seen: crate::provider::SeenKeys,
     /// Each searched issue's `updated_at`; an unchanged issue's comments are not fetched again.
@@ -439,10 +441,20 @@ impl GithubProvider {
         me: &Identity,
     ) -> Result<Vec<IntegrationEvent>, ProviderError> {
         let url = self.api("/notifications?participating=true");
-        let got = self
+        let got = match self
             .client
             .get_json::<Vec<rest::Notification>>(CachedRequest::new(url))
-            .await?;
+            .await
+        {
+            Ok(got) => got,
+            // Fine-grained tokens cannot read notifications; the rest of the poll still works.
+            Err(crate::http::HttpError::Status { status: 403, .. }) => {
+                tracing::warn!("GitHub token cannot read notifications; @mentions are off");
+                state!(self).notifications_off = true;
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(e.into()),
+        };
         let wait = got
             .header("x-poll-interval")
             .and_then(|v| v.parse::<u64>().ok())
@@ -606,7 +618,7 @@ impl GithubProvider {
             (
                 due(st.last_cold, self.cfg.cold_interval),
                 due(st.last_discovery, self.cfg.discovery_interval),
-                st.next_notifications.is_none_or(|t| now >= t),
+                !st.notifications_off && st.next_notifications.is_none_or(|t| now >= t),
             )
         };
         let cold = tracked.cold_prs.iter().filter(|_| cold_due);
