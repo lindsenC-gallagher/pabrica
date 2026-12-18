@@ -71,6 +71,44 @@ impl State {
         }
     }
 
+    /// Work already done before the row came to pabrica: closes the pipeline steps before `kind`.
+    pub(crate) fn start_at(&mut self, row: &RowId, kind: TaskKind, now: Timestamp) {
+        let steps = |s: &Self| -> Vec<(TaskId, TaskKind, i64)> {
+            s.tasks
+                .iter()
+                .filter(|t| &t.row_id == row && t.origin == TaskOrigin::Pipeline && t.is_open())
+                .map(|t| (t.id.clone(), t.kind, t.order))
+                .collect()
+        };
+        let all = steps(self);
+        let Some(from) = all.iter().filter(|s| s.1 == kind).map(|s| s.2).min() else {
+            return;
+        };
+        for (id, ..) in all.into_iter().filter(|s| s.2 < from) {
+            self.engine_close(&id, Resolution::Done, now);
+        }
+    }
+
+    /// An `Auto` row waiting on its PR's state: start where the PR says, then let it run.
+    pub(crate) fn auto_start_from_pr(&mut self, pr: &PrSnapshot, now: Timestamp) {
+        let waiting: Vec<(RowId, bool)> = self
+            .auto_start_pending
+            .iter()
+            .filter(|(id, _)| self.row(id).is_ok_and(|r| r.pr.as_ref() == Some(&pr.pr)))
+            .map(|(id, hold)| (id.clone(), *hold))
+            .collect();
+        for (id, hold) in waiting {
+            self.auto_start_pending.remove(&id);
+            let Ok(i) = self.row_index(&id) else { continue };
+            self.rows[i].hold = hold;
+            self.save_row(i);
+            if let Some(kind) = auto_start(self.rows[i].kind, pr) {
+                self.start_at(&id, kind, now);
+            }
+            self.board_changed(EntityRef::Row(id));
+        }
+    }
+
     /// An engine task failed: blocked on me with the error. Replying to it tries again.
     fn engine_failed(&mut self, id: &TaskId, error: String, now: Timestamp) {
         let Ok(i) = self.task_index(id) else { return };

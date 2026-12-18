@@ -817,9 +817,22 @@ pub struct NewRow {
     /// Start in YOLO mode (U9). Only feature and bug rows take it.
     #[serde(default)]
     pub yolo: bool,
+    /// Where a feature or bug row starts in its pipeline, for work already partly done.
+    #[serde(default)]
+    pub start: StartAt,
     /// Insert before this row; default is the bottom of the board.
     #[serde(default)]
     pub before: Option<RowId>,
+}
+
+/// Where a new row starts. `Auto` reads the PR: a draft starts at Review, a ready one at Human review.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartAt {
+    #[default]
+    Auto,
+    /// Every pipeline step before this one is already done.
+    Step(TaskKind),
 }
 
 impl NewRow {
@@ -837,6 +850,7 @@ impl NewRow {
             hold: false,
             yolo: false,
             before: None,
+            start: StartAt::Auto,
         }
     }
 }

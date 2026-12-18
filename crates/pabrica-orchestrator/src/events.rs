@@ -287,6 +287,7 @@ impl State {
         }
         self.out.changes.push(Change::Pr(d.snapshot.clone()));
         self.board_changed(EntityRef::Pr(pr.clone()));
+        self.auto_start_from_pr(&d.snapshot, now);
         // New commits since merge-ready: that Merge task no longer matches what I would merge.
         if !d.from_cache
             && self

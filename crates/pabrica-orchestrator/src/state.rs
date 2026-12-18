@@ -135,6 +135,8 @@ pub struct State {
     /// `orchestrator.manual_kinds`: no auto pickup for these.
     pub manual_kinds: std::collections::BTreeSet<TaskKind>,
     pub clean_session: std::collections::BTreeMap<TaskKind, bool>,
+    /// `Auto` rows held until their PR's state is known, with the hold they asked for.
+    pub(crate) auto_start_pending: HashMap<RowId, bool>,
     /// The latest Claude rate-limit report per window; never saved.
     pub claude_limits: pabrica_core::ClaudeLimits,
     pub last_toast: HashMap<RowId, Timestamp>,
@@ -233,6 +235,7 @@ impl State {
             pool_held: HashSet::new(),
             manual_kinds: Default::default(),
             clean_session: Default::default(),
+            auto_start_pending: HashMap::new(),
             claude_limits: Default::default(),
             task_snoozes: loaded
                 .kv
@@ -994,6 +997,25 @@ impl State {
         self.rows.push(row);
         self.save_row(self.rows.len() - 1);
         self.add_tasks(tasks, now);
+        match (new.start, self.rows.last().and_then(|r| r.pr.clone())) {
+            (StartAt::Step(kind), _) => self.start_at(&id, kind, now),
+            (StartAt::Auto, Some(pr)) => match self.pr_snapshot(&pr).cloned() {
+                Some(snap) => {
+                    if let Some(kind) = auto_start(new.kind, &snap) {
+                        self.start_at(&id, kind, now);
+                    }
+                }
+                // Held until the PR's state arrives, so Research does not start on finished work.
+                None if new.kind.takes_yolo() => {
+                    let i = self.rows.len() - 1;
+                    self.auto_start_pending.insert(id.clone(), self.rows[i].hold);
+                    self.rows[i].hold = true;
+                    self.save_row(i);
+                }
+                None => {}
+            },
+            (StartAt::Auto, None) => {}
+        }
         id
     }
 

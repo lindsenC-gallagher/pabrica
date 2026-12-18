@@ -469,7 +469,7 @@ impl Command {
         ),
         m(
             "row.create",
-            "Create a row; its pipeline tasks are added",
+            "Create a row; its pipeline tasks are added. `start`: \"auto\" (from its PR) or {\"step\":\"develop\"}",
             true,
         ),
         m(

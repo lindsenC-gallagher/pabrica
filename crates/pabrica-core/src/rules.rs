@@ -739,6 +739,15 @@ pub fn writes_worktree(kind: TaskKind) -> bool {
     )
 }
 
+/// The step an `Auto` feature or bug row starts at, from its PR: a draft is written and up
+/// for Review, a ready one waits on my Human review. `None` runs the whole pipeline.
+pub fn auto_start(row: RowKind, pr: &PrSnapshot) -> Option<TaskKind> {
+    if !matches!(row, RowKind::Feature | RowKind::Bug) || pr.state != PrState::Open {
+        return None;
+    }
+    Some(if pr.draft { TaskKind::Review } else { TaskKind::HumanReview })
+}
+
 /// Whether a task starts a fresh Claude session by default; config can override it. Plan carries
 /// on Research's session and repairs carry on Develop's, so they keep the context.
 pub fn default_clean_session(kind: TaskKind) -> bool {
@@ -1654,6 +1663,17 @@ mod tests {
     }
 
     // ---- closing rows ----
+
+    #[test]
+    fn auto_start_reads_where_the_pr_is() {
+        let mut pr = snap(PrState::Open);
+        pr.draft = true;
+        assert_eq!(auto_start(RowKind::Feature, &pr), Some(TaskKind::Review));
+        pr.draft = false;
+        assert_eq!(auto_start(RowKind::Bug, &pr), Some(TaskKind::HumanReview));
+        assert_eq!(auto_start(RowKind::PrReview, &pr), None, "only my own work");
+        assert_eq!(auto_start(RowKind::Feature, &snap(PrState::Merged)), None);
+    }
 
     fn snap(state: PrState) -> PrSnapshot {
         PrSnapshot {

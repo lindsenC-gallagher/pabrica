@@ -4315,3 +4315,49 @@ async fn a_feature_plan_waits_for_my_review_and_send_back_reworks_it_before_deve
     h.sessions(4).await;
     assert_eq!(h.task(&h.driver.task_of(3)).await.kind, TaskKind::Develop);
 }
+
+#[tokio::test]
+async fn a_row_can_start_part_way_by_hand_or_from_its_draft_pr() {
+    let h = H::new();
+    let open_kinds = |row: RowId| {
+        let h = &h;
+        async move {
+            h.tasks()
+                .await
+                .into_iter()
+                .filter(|t| t.row_id == row && t.is_open())
+                .map(|t| t.kind)
+                .collect::<Vec<_>>()
+        }
+    };
+    // Manual: everything before Develop is already done.
+    let mut n = NewRow::new(RowKind::Feature, "half done");
+    n.repo = Some("app".into());
+    n.start = StartAt::Step(TaskKind::Develop);
+    let Reply::Created { id } = h.call(Command::RowCreate(n)).await else {
+        panic!()
+    };
+    let manual = RowId(id);
+    assert_eq!(open_kinds(manual.clone()).await.first(), Some(&TaskKind::Develop));
+    h.sessions(1).await;
+    assert_eq!(h.task(&h.driver.task_of(0)).await.kind, TaskKind::Develop);
+
+    // Auto: a draft PR is written already, so the row waits for its state, then starts at Review.
+    let mut d = detail(PrState::Open, "feat/x", "");
+    d.snapshot.draft = true;
+    h.provider.details.lock().unwrap().insert(pr_ref(), d);
+    let mut n = NewRow::new(RowKind::Feature, "draft up");
+    n.repo = Some("app".into());
+    n.pr = Some(pr_ref());
+    let Reply::Created { id } = h.call(Command::RowCreate(n)).await else {
+        panic!()
+    };
+    let auto = RowId(id);
+    h.until(|| async { open_kinds(auto.clone()).await.first() == Some(&TaskKind::Review) })
+        .await;
+    let row = match h.call(Command::RowGet { id: auto.clone() }).await {
+        Reply::Row(r) => r,
+        r => panic!("{r:?}"),
+    };
+    assert!(!row.view.row.hold, "the hold lifts once the PR state is known");
+}
