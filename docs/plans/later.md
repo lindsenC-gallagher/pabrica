@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Agent loading ring (2026-12-19).** In the sidebar Agents list, make the spinning ring around a working agent thinner, and centre the agent icon inside it.
+
 - **Record every action for analytics (2026-12-19).** Log every action in the app, whoever made it (me, an agent, Ask Claude, an integration), as History does for visits: commands run, navigation, clicks on actions, task moves, agent tool calls, config changes, with who, when, target and outcome. Keep as much as we can for later data analysis. Likely one append-only `actions` table in the store fed from the engine's command path plus UI events; no secrets in payloads.
 
 - **Vimium-style keys in the web view (2026-12-19).** Keyboard browsing inside the in-app web view, like the Vimium extension: `f` shows link hints to click by letter, `j`/`k` scroll, `gg`/`G` top and bottom, `H`/`L` back and forward, `/` find, `yy` copy URL, `x` close tab. Likely an injected script through wry's init script, with Esc and text boxes left alone. First check for an existing script or library to reuse.
