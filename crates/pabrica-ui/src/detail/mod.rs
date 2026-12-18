@@ -16,7 +16,6 @@ use gpui::{
     IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme, v_flex};
 use pabrica_core::{
     AgentEventRecord, Command, EngineError, EngineHandle, EntityRef, PrDetail, PrRef, PrSnapshot,

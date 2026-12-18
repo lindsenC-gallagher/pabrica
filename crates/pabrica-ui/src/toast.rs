@@ -10,7 +10,6 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
     div, prelude::FluentBuilder, px,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},

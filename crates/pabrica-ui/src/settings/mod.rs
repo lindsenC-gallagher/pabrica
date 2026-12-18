@@ -16,7 +16,6 @@ use gpui::{
     Styled, Subscription, Task, Window, div, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
 use pabrica_config::{Config, Paths, lookup, secret_key_for};
 use pabrica_core::{
