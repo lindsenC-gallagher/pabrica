@@ -90,7 +90,12 @@ pub fn scan_repos(root: &Path, existing: &[RepoConfig]) -> ScanReport {
                     id,
                     path: home,
                     default_branch: None,
-                    isolation: Isolation::Worktree,
+                    // A lone checkout is mine to work in; a pool gives each row its own clone instead.
+                    isolation: if clones.is_empty() {
+                        Isolation::InPlace
+                    } else {
+                        Isolation::Worktree
+                    },
                     allowed_tools: Vec::new(),
                     pool: clones,
                 });
@@ -261,6 +266,12 @@ mod tests {
         assert_eq!(cc.path, ws.join("main"));
         assert_eq!(cc.pool, [ws.join("1"), ws.join("2"), ws.join("10")]);
         assert!(r.repos[1].pool.is_empty());
+        assert_eq!(
+            r.repos[1].isolation,
+            Isolation::InPlace,
+            "a lone checkout runs in place"
+        );
+        assert_eq!(cc.isolation, Isolation::Worktree);
         assert_eq!(r.added.len(), 3);
     }
 
