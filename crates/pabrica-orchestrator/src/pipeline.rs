@@ -284,12 +284,12 @@ impl State {
         }
     }
 
-    /// Whether `task.complete` should wait for me instead of closing: a bug's plan (outside
-    /// YOLO), or a Fill in TFS that drafted changes.
+    /// Whether `task.complete` should wait for me instead of closing: a feature or bug plan
+    /// (outside YOLO), or a Fill in TFS that drafted changes.
     pub(crate) fn review_before_close(&self, task: &Task) -> Option<BlockReason> {
         let row = self.row(&task.row_id).ok()?;
         match task.kind {
-            TaskKind::Plan if row.kind == RowKind::Bug && !row.yolo => {
+            TaskKind::Plan if matches!(row.kind, RowKind::Feature | RowKind::Bug) && !row.yolo => {
                 Some(BlockReason::PlanReview)
             }
             TaskKind::FillTfs => self.draft_of(&task.id).map(|_| BlockReason::WorkItemDraft),
@@ -323,7 +323,7 @@ impl State {
         }
         let row = self.row(&self.tasks[i].row_id).map(|r| r.title.clone()).unwrap_or_default();
         let what = match self.tasks[i].kind {
-            TaskKind::Plan => "Plan ready for your pick",
+            TaskKind::Plan => "Plan ready for your review",
             _ => "Work item changes ready for your review",
         };
         let target = EntityRef::Task(id.clone());
@@ -369,7 +369,7 @@ impl State {
                 if let Some(choice) = note {
                     let d = NewDecision {
                         row_id: task.row_id.clone(),
-                        question: "Which plan should the fix follow?".into(),
+                        question: "What should the plan keep in mind?".into(),
                         choice,
                         why: String::new(),
                         made_by: Some(AgentId::me()),

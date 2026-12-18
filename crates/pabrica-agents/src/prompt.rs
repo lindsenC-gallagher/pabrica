@@ -29,12 +29,18 @@ pub fn system_rules(task: &Task) -> String {
 pub fn kind_brief(kind: TaskKind) -> Option<&'static str> {
     Some(match kind {
         TaskKind::Research => {
-            "This is the research phase only. Read the code and find out what the row needs. \
-             Do not change, create or commit any files. Report your findings as a `research` artifact."
+            "This is the research phase only. Read the code, the work item and any linked PRs first, \
+             so you only ask what you cannot find out yourself. Then question the human about every \
+             open decision, one question at a time: call `task.block` with the question, your \
+             recommended answer and the options, and stop. Their reply resumes this session; ask the \
+             next question until nothing important is left open. Do not change, create or commit \
+             any files. Report your findings and every answer as a `research` artifact. \
+             The plan is written next, in this same session."
         }
         TaskKind::Plan => {
-            "This is the planning phase only. Turn the research into a short step-by-step plan. \
-             Do not change, create or commit any files. Report it as a `plan` artifact."
+            "This is the planning phase only. Turn the research and the human's answers into a short \
+             step-by-step plan. Do not change, create or commit any files. Report it as a `plan` \
+             artifact. The human reviews it next: they approve it, or send it back here with notes."
         }
         TaskKind::Investigate => {
             "This is the investigation phase only. Find the cause of the bug and propose a fix. \
@@ -433,5 +439,14 @@ mod tests {
         ] {
             assert!(p.contains(s), "missing {s:?} in\n{p}");
         }
+    }
+
+    #[test]
+    fn research_questions_the_human_one_at_a_time_and_plan_follows_in_its_session() {
+        let r = kind_brief(TaskKind::Research).unwrap();
+        assert!(r.contains("one question at a time") && r.contains("`task.block`"), "{r}");
+        assert!(r.contains("recommended answer"), "{r}");
+        let p = kind_brief(TaskKind::Plan).unwrap();
+        assert!(p.contains("answers") && p.contains("send it back"), "{p}");
     }
 }

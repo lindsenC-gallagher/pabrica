@@ -51,13 +51,6 @@ New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
 - **Terminal icon next to each agent in the sidebar:** opens that agent's Claude Code session in a terminal in a new tab.
 - **CPU and memory per agent:** an indicator for each running agent session.
 - **New-tab button:** opens a website, a PowerShell terminal, or a Claude Code session with its working folder set to `C:\Dev`.
-- **Plan review task:** a `PlanReview` task kind, assigned to me, right after Plan in the Feature and Bug pipelines. Develop waits on it.
-  - **Red when ready:** "Ready for your plan review", with the plan artifact on the Overview.
-  - **Send back with note:** reopens Plan with the note. Plan resumes its own session (`scheduler.rs` `session_plan` already does this) and completes again, and Plan review turns red again.
-  - **Approve plan:** closes Plan review, and Develop starts.
-  - **Reopening Plan resets what follows:** add `TaskKind::Plan` to the `requeue_after` kinds in `state.rs` `TaskReopen`.
-  - **Skipped on YOLO and Prompt rows.**
-  - **Check first:** the Bug pipeline's Plan already "blocks for my review" (partly-done table above). Fold that into this.
 - **Agents menu stays open while ticking:** the sliders menu on the sidebar's Agents header (`sidebar.rs` `token_menu`) closes on every click. It should stay open so I can tick and untick several kinds in one go.
   - **Ticks must update live:** the menu builds each item's tick from `manual` and `paused` when it opens, so an open menu would show stale ticks.
   - **Check first:** whether `gpui-component =1.0.0` `PopupMenu` can keep itself open after a click. If not, use a popover with checkboxes.
@@ -94,3 +87,4 @@ Fix those first.
 - Update the specs: notifications.md (groups, two switches, toast stack, snooze, hover lists), board.md and settings.md.
 - Add a DECISIONS entry for U24.
 - Run `cargo fmt`, workspace clippy and all tests.
+- **Research questions me, Plan waits for my review (2026-12-18, part 1 of the pipeline rework):** Research reads first, then asks me one question at a time through `task.block`, each with a recommended answer; my reply resumes its session. Plan continues that session. On a feature or bug row (not YOLO, not Prompt) a finished Plan holds for me (`BlockReason::PlanReview`) instead of closing, with **Approve plan** and **Send back** on the task. Send back needs a note and reruns Plan in its own session; Approve closes it and Develop starts. Built as Plan holding itself rather than a separate Plan review kind. Next: general agents instead of the roster, then the Pipeline page (model, effort, clean session per task kind).

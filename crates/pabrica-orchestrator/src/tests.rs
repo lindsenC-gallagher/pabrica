@@ -725,6 +725,15 @@ impl H {
             artifacts: vec![],
         })
         .await;
+        // These tests are about later phases: I approve the plan straight away.
+        if self.task(&id).await.block == Some(BlockReason::PlanReview) {
+            self.call(Command::TaskTriage {
+                id,
+                fix: true,
+                note: None,
+            })
+            .await;
+        }
     }
 }
 
@@ -3049,8 +3058,9 @@ async fn a_failed_push_is_recorded_and_notifies_me() {
     })
     .await;
     let n = h.notifications().await;
-    assert!(n[0].title.contains("Could not push"), "{}", n[0].title);
-    assert!(n[0].body.contains("non-fast-forward"));
+    let push = n.iter().find(|n| n.kind == NotificationKind::IntegrationProblem).unwrap();
+    assert!(push.title.contains("Could not push"), "{}", push.title);
+    assert!(push.body.contains("non-fast-forward"));
     let a = h.artifacts(&row).await;
     assert!(
         a.iter()
@@ -4256,4 +4266,57 @@ async fn a_queued_merge_waits_in_the_queue_comes_back_if_dropped_and_closes_on_m
             .any(|t| t.kind == TaskKind::Merge && t.resolution == Some(Resolution::Done))
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_feature_plan_waits_for_my_review_and_send_back_reworks_it_before_develop() {
+    let h = H::new();
+    h.feature("Export").await;
+    h.sessions(1).await;
+    h.complete(0).await; // Research
+    h.sessions(2).await;
+    let plan = h.driver.task_of(1);
+    let started = |n: usize| {
+        h.driver.emit(n, AgentEvent::Started { claude_session_id: format!("claude-{n}") })
+    };
+    started(1);
+    let report = |id: &TaskId| Command::TaskComplete {
+        id: id.clone(),
+        summary: "plan".into(),
+        artifacts: vec![],
+    };
+    h.call(report(&plan)).await;
+    h.until(|| async { h.task(&plan).await.block == Some(BlockReason::PlanReview) })
+        .await;
+    assert!(h.task(&plan).await.is_assigned_to_me());
+    let r = h
+        .engine
+        .call(Command::TaskTriage {
+            id: plan.clone(),
+            fix: false,
+            note: None,
+        })
+        .await;
+    assert!(matches!(r, Err(e) if e.code == ErrorCode::Rule), "send back needs a note");
+    h.call(Command::TaskTriage {
+        id: plan.clone(),
+        fix: false,
+        note: Some("Split the export by month".into()),
+    })
+    .await;
+    h.sessions(3).await;
+    assert_eq!(h.driver.task_of(2), plan, "the plan is reworked, Develop waits");
+    assert!(h.driver.spec(2).prompt.contains("Split the export by month"));
+    started(2);
+    h.call(report(&plan)).await;
+    h.until(|| async { h.task(&plan).await.status == TaskStatus::Blocked })
+        .await;
+    h.call(Command::TaskTriage {
+        id: plan.clone(),
+        fix: true,
+        note: None,
+    })
+    .await;
+    h.sessions(4).await;
+    assert_eq!(h.task(&h.driver.task_of(3)).await.kind, TaskKind::Develop);
 }

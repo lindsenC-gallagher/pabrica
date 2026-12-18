@@ -573,6 +573,24 @@ fn task_actions(
                         .on_click(cx.listener(|this, _, _, cx| this.send_back(cx))),
                 );
         }
+        (TaskKind::Plan, true) if task.block == Some(BlockReason::PlanReview) => {
+            row = row
+                .child(
+                    Button::new("plan-approve")
+                        .label("Approve plan")
+                        .small()
+                        .primary()
+                        .tooltip("Locks the plan in and starts Develop; the reply box adds a note for it")
+                        .on_click(cx.listener(|this, _, _, cx| this.triage(true, cx))),
+                )
+                .child(
+                    Button::new("plan-send-back")
+                        .label("Send back")
+                        .small()
+                        .tooltip("The agent reworks the plan in the same session, with the note in the reply box")
+                        .on_click(cx.listener(|this, _, _, cx| this.triage(false, cx))),
+                );
+        }
         // A person's comment, judged by an agent: I decide (U23).
         (TaskKind::TriageComment, true) if task.status == TaskStatus::Blocked => {
             row = row

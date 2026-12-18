@@ -171,7 +171,7 @@ async fn simulated_agents_complete_block_and_fail_without_claude() {
 }
 
 #[tokio::test]
-async fn auto_play_moves_a_row_through_two_phases() {
+async fn auto_play_runs_research_then_stops_at_my_plan_review() {
     let h = H::demo(config());
     h.call(demo(DemoCommand::AutoPlay { secs: Some(1) })).await;
     assert_eq!(h.demo_status().await.autoplay_secs, Some(1));
@@ -183,13 +183,20 @@ async fn auto_play_moves_a_row_through_two_phases() {
             .filter(|t| t.row_id == row && t.status == TaskStatus::Closed)
             .count()
     };
+    let plan_waits = || async {
+        h.tasks()
+            .await
+            .iter()
+            .any(|t| t.row_id == row && t.block == Some(pabrica_core::BlockReason::PlanReview))
+    };
     for _ in 0..60 {
-        if closed().await >= 2 {
+        if closed().await >= 1 && plan_waits().await {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(closed().await >= 2, "research and plan close on their own");
+    assert!(closed().await >= 1, "research closes on its own");
+    assert!(plan_waits().await, "the plan waits for my review");
 }
 
 #[tokio::test]

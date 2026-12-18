@@ -784,10 +784,12 @@ impl DetailPane {
             fix,
             note,
         };
-        let msg = if fix {
-            "Sent to an agent to fix"
-        } else {
-            "Dismissed"
+        let plan = t.view.task.kind == pabrica_core::TaskKind::Plan;
+        let msg = match (plan, fix) {
+            (true, true) => "Plan approved",
+            (true, false) => "Sent back to the agent",
+            (false, true) => "Sent to an agent to fix",
+            (false, false) => "Dismissed",
         };
         self.run(vec![cmd], msg, cx);
     }
