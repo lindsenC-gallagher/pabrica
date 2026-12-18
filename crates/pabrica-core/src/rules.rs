@@ -60,6 +60,13 @@ pub fn default_pipelines() -> PipelineTemplates {
     t
 }
 
+/// The built-in pipelines with `overrides` (config `pipelines`) put over them per row kind.
+pub fn effective_pipelines(overrides: &PipelineTemplates) -> PipelineTemplates {
+    let mut t = default_pipelines();
+    t.0.extend(overrides.0.iter().map(|(k, v)| (*k, v.clone())));
+    t
+}
+
 /// Tasks a new row starts with, each depending on the one before unless marked parallel.
 /// `templates` overrides the defaults per row kind.
 pub fn pipeline_for(row: &Row, templates: &PipelineTemplates) -> Vec<NewTask> {

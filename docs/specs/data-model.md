@@ -151,7 +151,7 @@ Phase mapping: `Research`/`Investigate` show as research, `Plan` as plan, `Devel
 ## Acceptance criteria
 
 1. Every type derives `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq`.
-2. `pipeline_for` returns the pipelines in `PLAN.md`. They are not configurable.
+2. `pipeline_for` returns the pipelines in `PLAN.md`, unless config `pipelines` sets a row kind's list (2026-12-19).
 3. `derive_phase` is covered for every row kind, including a reopened task.
 4. `tasks_for_event` creates one task per origin key and never a duplicate.
 5. `transition` rejects illegal moves with a typed error.

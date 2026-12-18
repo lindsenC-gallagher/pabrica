@@ -299,7 +299,7 @@ impl State {
             max_active_rows: c.orchestrator.max_active_rows as usize,
             resume_below: c.agents.context.compact_at as f32,
         };
-        self.templates = default_pipelines();
+        self.templates = effective_pipelines(&c.pipelines);
         self.prefs = c.notifications.clone();
         self.models = ModelTable(c.agents.models.clone());
         self.context_policy = ContextPolicy {

@@ -9,7 +9,7 @@ use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaSta
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
-use pabrica_core::{NewRow, RepoId, RowKind, StartAt, TaskKind};
+use pabrica_core::{NewRow, PipelineTemplates, RepoId, RowKind, StartAt, TaskKind};
 
 pub enum NewRowEvent {
     Create(NewRow),
@@ -26,6 +26,8 @@ pub struct NewRowForm {
     start: StartAt,
     yolo: bool,
     hold: bool,
+    /// The pipelines in use, for the Start choices.
+    pipelines: PipelineTemplates,
     error: Option<String>,
     _subs: Vec<Subscription>,
 }
@@ -38,14 +40,20 @@ impl Focusable for NewRowForm {
     }
 }
 
-/// The pipeline steps a feature or bug row can start at, in order. Other kinds start at the top.
+/// The built-in pipeline steps a feature or bug row can start at, in order.
 pub fn start_steps(kind: RowKind) -> Vec<TaskKind> {
+    start_steps_in(kind, &pabrica_core::default_pipelines())
+}
+
+/// The steps a feature or bug row can start at in `pipelines`. Other kinds start at the top.
+pub fn start_steps_in(kind: RowKind, pipelines: &PipelineTemplates) -> Vec<TaskKind> {
     if !kind.takes_yolo() {
         return Vec::new();
     }
-    pabrica_core::default_pipelines()
+    pipelines
         .0
-        .remove(&kind)
+        .get(&kind)
+        .cloned()
         .unwrap_or_default()
         .into_iter()
         .map(|s| s.kind)
@@ -111,9 +119,15 @@ impl NewRowForm {
             start: StartAt::Auto,
             yolo: false,
             hold: false,
+            pipelines: pabrica_core::default_pipelines(),
             error: None,
             _subs: vec![enter],
         }
+    }
+
+    /// Uses `pipelines` (the config's) for the Start choices.
+    pub fn set_pipelines(&mut self, pipelines: PipelineTemplates) {
+        self.pipelines = pipelines;
     }
 
     /// Fills the Link box, as when a link pasted in search starts the row.
@@ -208,7 +222,7 @@ impl Render for NewRowForm {
                 menu
             });
 
-        let steps = start_steps(self.kind);
+        let steps = start_steps_in(self.kind, &self.pipelines);
         let mut col = v_flex()
             .gap_3()
             .p_4()

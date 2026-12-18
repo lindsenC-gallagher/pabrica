@@ -4567,6 +4567,30 @@ fn a_task_kind_set_to_a_skill_tells_its_agent_to_run_it() {
 }
 
 #[test]
+fn a_pipeline_set_in_config_replaces_that_kinds_built_in_tasks() {
+    let cfg: Config = serde_json::from_value(serde_json::json!({
+        "pipelines": { "feature": ["develop", { "kind": "review", "parallel": true }] }
+    }))
+    .unwrap();
+    let mut s = crate::state::State::new(Default::default(), &cfg, chrono::Utc::now());
+    let kinds = |s: &crate::state::State, id: &RowId| -> Vec<TaskKind> {
+        s.tasks
+            .iter()
+            .filter(|t| &t.row_id == id)
+            .map(|t| t.kind)
+            .collect()
+    };
+    let feature = s.create_row(NewRow::new(RowKind::Feature, "F"), chrono::Utc::now());
+    assert_eq!(kinds(&s, &feature), [TaskKind::Develop, TaskKind::Review]);
+    let bug = s.create_row(NewRow::new(RowKind::Bug, "B"), chrono::Utc::now());
+    assert_eq!(
+        kinds(&s, &bug)[0],
+        TaskKind::Reproduce,
+        "bugs keep the built-in list"
+    );
+}
+
+#[test]
 fn each_pool_clone_gets_an_agent_named_after_its_repo_and_folder() {
     use crate::state::clone_agent_name;
     use std::path::Path;

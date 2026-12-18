@@ -654,6 +654,15 @@ pub fn config_default_repo(config: &serde_json::Value, repos: &[RepoId]) -> Opti
         .cloned()
 }
 
+/// The pipelines in use: config `pipelines` over the built-ins.
+pub fn config_pipelines(config: &serde_json::Value) -> pabrica_core::PipelineTemplates {
+    let set = config
+        .get("pipelines")
+        .and_then(|p| serde_json::from_value(p.clone()).ok())
+        .unwrap_or_default();
+    pabrica_core::effective_pipelines(&set)
+}
+
 /// `repos` with the most used first, per `ranking`; unused ones keep their config order after.
 pub fn rank_repos(repos: &[RepoId], ranking: &[RepoId]) -> Vec<RepoId> {
     let mut out = repos.to_vec();

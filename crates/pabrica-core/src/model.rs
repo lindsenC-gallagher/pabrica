@@ -1074,7 +1074,7 @@ pub struct NewDecision {
     pub yolo: OnBehalf,
 }
 
-/// Task lists per row kind. The app sets them; they are not configurable.
+/// Task lists per row kind: the built-ins, with config `pipelines` over them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PipelineTemplates(pub BTreeMap<RowKind, Vec<PipelineStep>>);

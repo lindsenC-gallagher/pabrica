@@ -63,6 +63,8 @@ pub struct BoardView {
     /// Repos from config, for the new-row form, and the one picked there.
     repos: Vec<RepoId>,
     new_row_repo: Option<RepoId>,
+    /// The pipelines in use (config over built-ins), for the new-row Start choices.
+    pipelines: pabrica_core::PipelineTemplates,
     /// Repos by use, most used first, to sort the new-row repo list.
     repo_ranking: Vec<RepoId>,
     /// The new-row form's YOLO switch (U9); only feature and bug rows take it.
@@ -167,6 +169,7 @@ impl BoardView {
             new_row_kind: RowKind::Feature,
             repos: Vec::new(),
             new_row_repo: None,
+            pipelines: pabrica_core::default_pipelines(),
             repo_ranking: Vec::new(),
             new_row_yolo: false,
             search: None,
@@ -387,6 +390,7 @@ impl BoardView {
             };
             let _ = this.update(cx, |this, cx| {
                 this.new_row_repo = nav::config_default_repo(&config, &repos);
+                this.pipelines = nav::config_pipelines(&config);
                 this.repos = repos;
                 if this.filter.is_empty() && !saved.is_empty() {
                     this.restore_text = saved.text.clone();
@@ -646,8 +650,10 @@ impl BoardView {
     ) {
         let repos = nav::rank_repos(&self.repos, &self.repo_ranking);
         let repo = self.new_row_repo.clone();
+        let pipelines = self.pipelines.clone();
         let form = cx.new(|cx| {
             let mut f = new_row::NewRowForm::new(kind, repos, repo, window, cx);
+            f.set_pipelines(pipelines);
             if let Some(l) = link {
                 f.set_link(l, window, cx);
             }

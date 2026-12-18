@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use pabrica_core::{
-    Appearance, BoardFilter, ConfigProblem, NotifyPrefs, Page, ProviderId, RepoId, SecretKey,
-    TaskKind, default_model,
+    Appearance, BoardFilter, ConfigProblem, NotifyPrefs, Page, PipelineTemplates, ProviderId,
+    RepoId, SecretKey, TaskKind, default_model,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +28,13 @@ pub struct Config {
     pub ui: UiConfig,
     /// How the window looks, beyond the theme.
     pub appearance: AppearanceConfig,
+    /// The tasks a new row of each kind gets, in order; kinds not listed use the built-in list.
+    #[serde(skip_serializing_if = "pipelines_empty")]
+    pub pipelines: PipelineTemplates,
+}
+
+fn pipelines_empty(p: &PipelineTemplates) -> bool {
+    p.0.is_empty()
 }
 
 impl Config {
@@ -656,6 +663,17 @@ pub trait ConfigApi: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pipelines_take_bare_kinds_or_full_steps_and_save_only_when_set() {
+        let yaml = "pipelines:\n  feature: [research, develop, { kind: review, parallel: true }]\n";
+        let c: Config = serde_saphyr::from_str(yaml).unwrap();
+        let steps = &c.pipelines.0[&pabrica_core::RowKind::Feature];
+        assert_eq!(steps.len(), 3);
+        assert!(steps[2].parallel && steps[2].kind == TaskKind::Review);
+        let saved = serde_json::to_value(Config::default()).unwrap();
+        assert!(saved.get("pipelines").is_none());
+    }
 
     #[test]
     fn defaults_are_valid_and_match_the_spec() {
