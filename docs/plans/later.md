@@ -2,7 +2,7 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
-- **Filter the board by row kind (2026-12-19).** Add a filter for row kind (Feature, Bug, PR review, Work item, Personal, Prompt) next to the existing board filters such as "Assigned to me" and "Has PR". Pick one kind or several; it combines with the text filter and the other filters.
+- **Filter the board by row kind (2026-12-19).** Show it as a submenu under Board in the sidebar nav: All, Features, Bugs, PR reviews, Work items, Personal, Prompts (one entry per row kind). Picking one shows the board with only that kind; All shows everything. It combines with the text filter and the other board filters such as "Assigned to me".
 
 - **Column totals leave out the hidden graveyard (2026-12-19).** In a column heading like "Work 0/21" or "Closed 0/44", the second number counts graveyard rows even while "Show graveyard" is off. Count only what the board can show: leave graveyard rows out of the total while it is hidden.
 
