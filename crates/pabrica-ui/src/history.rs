@@ -9,6 +9,7 @@ use gpui::{
     InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
@@ -426,6 +427,7 @@ impl Render for HistoryPage {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .vertical_scrollbar(&self.scroll)
             .px_3()
             .pb_3();
         if self.entries.is_empty() {

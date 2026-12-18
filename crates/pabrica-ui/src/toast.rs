@@ -10,6 +10,7 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
     div, prelude::FluentBuilder, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
@@ -34,7 +35,6 @@ fn snooze(engine: &EngineHandle, id: NotificationId, cx: &mut App) {
 
 /// Opens an entity in the app; the shell supplies it.
 pub type OpenFn = Rc<dyn Fn(EntityRef, &mut Window, &mut App)>;
-
 
 /// The toast style for a notification.
 pub fn toast_type(n: &Notification) -> NotificationType {
@@ -85,7 +85,6 @@ pub enum ToastButton {
     Open,
     Run(String, Box<Command>),
 }
-
 
 /// How long an Info toast stays.
 const AUTOHIDE: std::time::Duration = std::time::Duration::from_secs(5);
@@ -190,16 +189,12 @@ impl ToastStack {
         );
         let close_id = n.id.clone();
         let hover_id = n.id.clone();
-        let mut body = v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_0p5()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(n.title.clone()),
-            );
+        let mut body = v_flex().flex_1().min_w_0().gap_0p5().child(
+            div()
+                .text_sm()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(n.title.clone()),
+        );
         if !n.body.is_empty() {
             body = body.child(
                 div()
@@ -414,20 +409,16 @@ impl Render for Feed {
                         f.open(i, cx);
                     }))
                     .child(
-                        h_flex()
-                            .justify_between()
-                            .gap_2()
-                            .child(title)
-                            .child(
-                                Button::new(("feed-snooze", i))
-                                    .label("Snooze 1h  s")
-                                    .xsmall()
-                                    .ghost()
-                                    .on_click(cx.listener(move |f, _, _, cx| {
-                                        cx.stop_propagation();
-                                        f.snooze(i, cx);
-                                    })),
-                            ),
+                        h_flex().justify_between().gap_2().child(title).child(
+                            Button::new(("feed-snooze", i))
+                                .label("Snooze 1h  s")
+                                .xsmall()
+                                .ghost()
+                                .on_click(cx.listener(move |f, _, _, cx| {
+                                    cx.stop_propagation();
+                                    f.snooze(i, cx);
+                                })),
+                        ),
                     )
                     .child(
                         div()
@@ -484,7 +475,11 @@ impl Render for Feed {
                         .label(g.map_or("All", NotifyGroup::label))
                         .xsmall()
                         .on_click(cx.listener(move |f, _, _, cx| f.show_group(g, cx)));
-                    tabs = tabs.child(if self.group == g { b.primary() } else { b.ghost() });
+                    tabs = tabs.child(if self.group == g {
+                        b.primary()
+                    } else {
+                        b.ghost()
+                    });
                 }
                 tabs
             })
@@ -492,7 +487,7 @@ impl Render for Feed {
                 div()
                     .id("feed-list")
                     .flex_1()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .px_2()
                     .min_h(px(0.0))
                     .child(list),

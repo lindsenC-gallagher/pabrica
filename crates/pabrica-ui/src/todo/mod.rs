@@ -12,6 +12,7 @@ use gpui::{
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, prelude::*, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Paste, Textarea, TextareaState};
@@ -981,6 +982,7 @@ impl TodoPage {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .vertical_scrollbar(&self.scroll)
             .px_3()
             .pb_3();
         if groups.is_empty() {
@@ -1100,7 +1102,7 @@ impl TodoPage {
             .flex_1()
             .min_w_0()
             .h_full()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .p_2()
             .rounded_md()
             .border_1()

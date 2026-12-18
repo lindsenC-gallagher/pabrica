@@ -10,6 +10,7 @@ use gpui::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
     ActiveTheme, Icon, IconName, Sizable,
     button::{Button, ButtonVariants},
@@ -56,7 +57,11 @@ pub const TOKEN_KINDS: [(TaskKind, &str); 10] = [
 ];
 
 /// The `orchestrator.manual_kinds` patch after switching `kind` on or off.
-pub fn manual_kinds_patch(current: &BTreeSet<TaskKind>, kind: TaskKind, on: bool) -> serde_json::Value {
+pub fn manual_kinds_patch(
+    current: &BTreeSet<TaskKind>,
+    kind: TaskKind,
+    on: bool,
+) -> serde_json::Value {
     let mut next = current.clone();
     if on {
         next.remove(&kind);
@@ -417,7 +422,8 @@ pub fn unread_by_group(unread: &[Notification]) -> BTreeMap<NotifyGroup, u32> {
 
 /// Unread titles per group, newest first.
 pub fn titles_by_group(unread: &[Notification]) -> BTreeMap<NotifyGroup, Vec<String>> {
-    let mut sorted: Vec<&Notification> = unread.iter().filter(|n| n.resolved_at.is_none()).collect();
+    let mut sorted: Vec<&Notification> =
+        unread.iter().filter(|n| n.resolved_at.is_none()).collect();
     sorted.sort_by_key(|n| std::cmp::Reverse(n.created_at));
     let mut out: BTreeMap<NotifyGroup, Vec<String>> = BTreeMap::new();
     for n in sorted {
@@ -622,7 +628,7 @@ impl Render for Sidebar {
                     .id("sidebar-recent")
                     .flex_1()
                     .min_h(px(0.0))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .child(recent),
             )
             .child(self.footer(cx));
@@ -763,22 +769,23 @@ impl Sidebar {
             } else {
                 status_color(TaskStatus::InProgress, cx)
             };
-            agents = agents.child(
-                h_flex()
-                    .id(("active-agent", i))
-                    .gap_2()
-                    .px_2()
-                    .rounded_sm()
-                    .text_xs()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(cx.theme().sidebar_accent))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(SidebarEvent::JumpToTask(id.clone()))
-                    }))
-                    .child(div().flex_none().size(px(6.0)).rounded_full().bg(dot))
-                    .child(div().flex_none().child(a.agent.clone()))
-                    .child(div().truncate().text_color(muted).child(a.task.clone())),
-            );
+            agents =
+                agents.child(
+                    h_flex()
+                        .id(("active-agent", i))
+                        .gap_2()
+                        .px_2()
+                        .rounded_sm()
+                        .text_xs()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(cx.theme().sidebar_accent))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(SidebarEvent::JumpToTask(id.clone()))
+                        }))
+                        .child(div().flex_none().size(px(6.0)).rounded_full().bg(dot))
+                        .child(div().flex_none().child(a.agent.clone()))
+                        .child(div().truncate().text_color(muted).child(a.task.clone())),
+                );
         }
         if self.active.len() > 4 {
             agents = agents.child(
@@ -881,10 +888,16 @@ mod tests {
     #[test]
     fn token_switches_patch_manual_kinds() {
         let off = manual_kinds_patch(&BTreeSet::new(), TaskKind::CodeReview, false);
-        assert_eq!(off, serde_json::json!({ "orchestrator": { "manual_kinds": ["code_review"] } }));
+        assert_eq!(
+            off,
+            serde_json::json!({ "orchestrator": { "manual_kinds": ["code_review"] } })
+        );
         let current: BTreeSet<_> = [TaskKind::CodeReview].into();
         let on = manual_kinds_patch(&current, TaskKind::CodeReview, true);
-        assert_eq!(on, serde_json::json!({ "orchestrator": { "manual_kinds": [] } }));
+        assert_eq!(
+            on,
+            serde_json::json!({ "orchestrator": { "manual_kinds": [] } })
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -16,7 +17,7 @@ use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use pabrica_core::{
     BoardFilter, Chat, ChatDeltaKind, ChatDetail, ChatId, ChatMessage, ChatRole, Command,
-    EngineError, EngineHandle, EntityRef, Event, MessageId, NewRow, Page, PrRef, RepoId, Reply,
+    EngineError, EngineHandle, EntityRef, Event, MessageId, NewRow, Page, PrRef, Reply, RepoId,
     RowId, RowKind, ScreenContext, ToolCallState, ToolCallView, Topic, Topics,
 };
 use serde_json::Value;
@@ -66,8 +67,7 @@ async fn prompt_repo(engine: &EngineHandle, context: Option<&ScreenContext>) -> 
             Ok(Reply::Row(d)) => d.view.row.repo,
             _ => None,
         },
-        Some(EntityRef::Task(id)) => match engine.call(Command::TaskGet { id: id.clone() }).await
-        {
+        Some(EntityRef::Task(id)) => match engine.call(Command::TaskGet { id: id.clone() }).await {
             Ok(Reply::Task(d)) => d.row.repo,
             _ => None,
         },
@@ -385,9 +385,11 @@ impl ChatPanel {
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Ask about the board or what is on screen")
         });
-        let subs = vec![
-            cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-                match ev {
+        let subs =
+            vec![cx.subscribe_in(
+                &input,
+                window,
+                |this, _, ev: &InputEvent, window, cx| match ev {
                     InputEvent::PressEnter {
                         shift: true,
                         secondary: true,
@@ -398,9 +400,8 @@ impl ChatPanel {
                     } => this.send_in_background(window, cx),
                     InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
                     _ => {}
-                }
-            }),
-        ];
+                },
+            )];
         let events = engine.subscribe(Topics::of(&[Topic::Chat]));
         let watch = cx.spawn(async move |this, cx| {
             while let Ok(ev) = events.recv_async().await {
@@ -548,7 +549,8 @@ impl ChatPanel {
             let _ = this.update(cx, |this, cx| match reply {
                 Ok(Reply::Created { id }) => cx.emit(ChatPanelEvent::RowCreated(RowId(id))),
                 other => {
-                    this.convo.error = Some(format!("Could not create the row: {}", describe(other)));
+                    this.convo.error =
+                        Some(format!("Could not create the row: {}", describe(other)));
                     cx.notify();
                 }
             });
@@ -948,6 +950,7 @@ impl Render for ChatPanel {
             .min_w(px(0.0))
             .min_h(px(0.0))
             .overflow_y_scroll()
+            .vertical_scrollbar(&self.scroll)
             .gap_3();
         if self.convo.messages.is_empty() {
             list = list.child(self.empty_state(cx));
@@ -1081,7 +1084,10 @@ mod tests {
 
     #[test]
     fn a_prompt_row_is_titled_by_its_first_line_and_carries_the_whole_prompt() {
-        assert_eq!(prompt_title("\n  Fix the login page  \nthen test it"), "Fix the login page");
+        assert_eq!(
+            prompt_title("\n  Fix the login page  \nthen test it"),
+            "Fix the login page"
+        );
         let long = "a".repeat(80);
         assert_eq!(prompt_title(&long), format!("{}...", "a".repeat(60)));
         assert_eq!(prompt_title("   "), "");
@@ -1092,7 +1098,11 @@ mod tests {
         assert_eq!(row.title, "Review this PR");
         assert_eq!(row.repo, Some(RepoId::from("app")));
         assert!(row.body_md.starts_with(text), "{}", row.body_md);
-        assert!(row.body_md.contains("Showing: PR #482 o/r"), "{}", row.body_md);
+        assert!(
+            row.body_md.contains("Showing: PR #482 o/r"),
+            "{}",
+            row.body_md
+        );
         assert_eq!(prompt_row(text, None, None).body_md, text);
     }
 

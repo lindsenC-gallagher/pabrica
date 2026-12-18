@@ -15,6 +15,7 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, Window, div, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
 use pabrica_config::{Config, Paths, lookup, secret_key_for};
@@ -842,7 +843,7 @@ impl Render for SettingsPage {
                     .flex_1()
                     .h_full()
                     .min_w(px(0.0))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .child(body),
             )
     }

@@ -4,6 +4,7 @@ use gpui::{
     AnyElement, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -138,7 +139,9 @@ fn copy_ref(text: String) -> impl IntoElement {
         .tooltip(|window, cx| {
             gpui_component::tooltip::Tooltip::new("Copy the short ref").build(window, cx)
         })
-        .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone())))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()))
+        })
         .child(text)
 }
 
@@ -1041,7 +1044,7 @@ fn command_block(id: &'static str, text: &str, cx: &Context<DetailPane>) -> impl
     div()
         .id(id)
         .max_h(px(240.0))
-        .overflow_y_scroll()
+        .overflow_y_scrollbar()
         .p_2()
         .rounded_md()
         .bg(theme.muted)

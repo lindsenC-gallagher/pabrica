@@ -121,3 +121,4 @@ Protocol commands: `ThemeList`, `ThemeGet { name }`, `ThemeSet { name }`, `Theme
 
 **Done (U7, 2026-12-17):** `zoom::apply` runs after every `apply_theme`, so `appearance.font_size` wins over a theme's `font.size`. The kit's rem is that size, so every rem-based size scales.
 - **Catppuccin Mocha (2026-12-18):** a third built-in, `pabrica-catppuccin-mocha` (`BUILTIN_MOCHA`), on the Catppuccin Mocha palette (MIT): base background, surface0 cards, mauve accent. It passes the contrast test. A themes folder made before it existed lists it from the embedded copy.
+- **Scroll bars (2026-12-18):** `apply_theme` sets the UI kit's `scrollbar_mode` to `Always`. Every vertical list (chat, history, todo, detail pane, settings, sidebar, notifications, demo window) shows a scroll bar you can drag: `overflow_y_scrollbar()`, or `vertical_scrollbar(handle)` where the list tracks its own scroll handle.

@@ -38,7 +38,11 @@ pub fn apply_theme(theme: &Theme, cx: &mut App) {
     match serde_json::from_value::<ThemeConfig>(config) {
         Ok(config) => {
             let config = Rc::new(config);
-            KitTheme::update(cx, |t| t.apply_config(&config));
+            KitTheme::update(cx, |t| {
+                t.apply_config(&config);
+                // Long lists show where you are and can be dragged.
+                t.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Always;
+            });
             // `appearance.font_size` wins over the theme file's `font.size`.
             crate::zoom::apply(cx);
         }

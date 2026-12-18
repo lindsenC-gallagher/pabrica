@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, Global, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task,
+    KeyBinding, ParentElement, Render, SharedString, Styled, Task,
     TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div, point, px, size,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
 use gpui_component::{ActiveTheme, Root, Sizable, h_flex, v_flex};
@@ -790,7 +791,7 @@ impl Render for DemoControls {
         v_flex()
             .id("demo-controls")
             .size_full()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .p_3()
             .bg(bg)
             .text_color(fg)

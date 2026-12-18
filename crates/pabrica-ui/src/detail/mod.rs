@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, prelude::*, px,
+    IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::{ActiveTheme, v_flex};
 use pabrica_core::{
@@ -859,14 +860,16 @@ impl Render for DetailPane {
                 .min_h_0()
                 .overflow_hidden()
                 .child(body)
+                .into_any_element()
         } else {
             div()
                 .id("detail-body")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .overflow_y_scrollbar()
                 .p_3()
                 .child(body)
+                .into_any_element()
         };
         let layout = panel::panels(cx);
         let w = layout.width(Side::Detail, f32::from(window.viewport_size().width));
