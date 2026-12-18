@@ -61,6 +61,10 @@ New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
 - **Agents menu stays open while ticking:** the sliders menu on the sidebar's Agents header (`sidebar.rs` `token_menu`) closes on every click. It should stay open so I can tick and untick several kinds in one go.
   - **Ticks must update live:** the menu builds each item's tick from `manual` and `paused` when it opens, so an open menu would show stale ticks.
   - **Check first:** whether `gpui-component =1.0.0` `PopupMenu` can keep itself open after a click. If not, use a popover with checkboxes.
+- **Connection icons in the status bar:** TFS, GitHub and Claude icons at the bottom left of the status bar (`board::status_bar`, placed in `shell.rs`). Each shows connected, not connected or errors.
+  - **TFS and GitHub:** read `integration.status`, which Settings already calls (`settings/mod.rs`).
+  - **Claude:** no health call yet. Decide what counts as an error (CLI missing, sign-in failed, last session failed to start, usage limit hit).
+  - **Hover** shows the detail, such as the last error and when. **Click** opens that section of Settings.
 
 ## Tests: 28 fail (mid-work, expected)
 
