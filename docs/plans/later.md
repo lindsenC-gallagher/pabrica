@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Column totals leave out the hidden graveyard (2026-12-19).** In a column heading like "Work 0/21" or "Closed 0/44", the second number counts graveyard rows even while "Show graveyard" is off. Count only what the board can show: leave graveyard rows out of the total while it is hidden.
+
 - **Humanizer pass over the UI text (2026-12-19).** Run the `humanizer` skill over every string a user sees: labels, setting descriptions, placeholders, empty states, toasts, notifications, errors, tooltips, the help in `Command::METHODS` and `docs/api.md`. Plain, short, no AI-sounding filler. Keep meaning and key terms; update tests that match on the old text.
 
 - **Multi-line boxes for long settings (2026-12-19).** A setting whose value is expected to be long, such as "Clone set-up prompt" and the other prompts, gets a multi-line text box that grows with its text, not a one-line field that cuts it off. Find every prompt or template setting in `settings/` and switch it over.
