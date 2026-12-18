@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use pabrica_core::{
-    Activity, Agent, AgentId, BoardFilter, BoardSnapshot, NewRow, NewTask, RepoId, RowId, RowKind,
+    Activity, Agent, AgentId, BoardCounts, BoardFilter, BoardSnapshot, NewRow, NewTask, RepoId, RowId, RowKind,
     RowView, SessionState, TaskId, TaskPatch, TaskStatus, TaskView,
 };
 
@@ -470,6 +470,25 @@ impl Chip {
     pub fn toggle(self, f: &mut BoardFilter) {
         let v = self.flag(f);
         *v = !*v;
+    }
+}
+
+/// A column header's count: `None` is the Work column (rows). Blocked and Answered sit in In progress.
+pub fn column_count(c: &BoardCounts, col: Option<Column>) -> u32 {
+    match col {
+        None => c.rows,
+        Some(Column::Waiting) => c.waiting,
+        Some(Column::Available) => c.available,
+        Some(Column::InProgress) => c.in_progress + c.blocked + c.answered,
+        Some(Column::Closed) => c.closed,
+    }
+}
+
+/// "3", or "1/3" while a filter hides some.
+pub fn count_label(shown: u32, total: Option<u32>) -> String {
+    match total {
+        Some(t) if t != shown => format!("{shown}/{t}"),
+        _ => shown.to_string(),
     }
 }
 
@@ -1160,5 +1179,22 @@ mod tests {
             assert_eq!(counts[i], b.rows.iter().filter(|r| one.matches(r)).count());
         }
         assert!(counts.iter().any(|&n| n > 0) && counts.iter().any(|&n| n < b.rows.len()));
+    }
+
+    #[test]
+    fn column_headers_count_their_tasks_and_show_the_total_while_filtered() {
+        let c = BoardCounts {
+            rows: 2,
+            waiting: 1,
+            in_progress: 1,
+            blocked: 2,
+            answered: 1,
+            ..Default::default()
+        };
+        assert_eq!(column_count(&c, None), 2);
+        assert_eq!(column_count(&c, Some(Column::InProgress)), 4, "blocked and answered sit there");
+        assert_eq!(count_label(1, Some(3)), "1/3");
+        assert_eq!(count_label(3, Some(3)), "3");
+        assert_eq!(count_label(3, None), "3");
     }
 }

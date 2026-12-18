@@ -144,17 +144,6 @@ fn toolbar(
             .tooltip("Finished rows, below the open ones")
             .on_click(cx.listener(|this, _, _, cx| this.toggle_graveyard(cx))),
     );
-    let counts = this.snapshot.as_ref().map(|s| {
-        format!(
-            "{} rows · {} waiting · {} available · {} in progress · {} blocked · {} answered",
-            s.counts.rows,
-            s.counts.waiting,
-            s.counts.available,
-            s.counts.in_progress,
-            s.counts.blocked,
-            s.counts.answered
-        )
-    });
     v_flex()
         .px_3()
         .py_2()
@@ -164,12 +153,6 @@ fn toolbar(
         .child(
             h_flex()
                 .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(counts.unwrap_or_default()),
-                )
                 .child(div().flex_1())
                 .child(div().w(px(200.0)).child(Input::new(&search).small()))
                 .child(
@@ -281,17 +264,25 @@ fn form_bar(
 
 fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
     let theme = cx.theme().clone();
+    let head = |label: &str, col: Option<Column>| {
+        let Some(s) = &this.snapshot else {
+            return label.to_owned();
+        };
+        let shown = super::nav::column_count(&s.counts, col);
+        let total = this.totals.as_ref().map(|t| super::nav::column_count(t, col));
+        format!("{label}  {}", super::nav::count_label(shown, total))
+    };
     let mut header = h_flex()
         .border_b_1()
         .border_color(theme.border)
-        .child(column(0, div()).p_2().text_sm().child("Work"));
+        .child(column(0, div()).p_2().text_sm().child(head("Work", None)));
     for (i, col) in Column::ALL.into_iter().enumerate() {
         header = header.child(
             column(i + 1, div())
                 .p_2()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(col.label()),
+                .child(head(col.label(), Some(col))),
         );
     }
 

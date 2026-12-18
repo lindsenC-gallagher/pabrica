@@ -18,7 +18,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::h_flex;
 use gpui_component::input::{InputEvent, InputState};
 use pabrica_core::{
-    Activity, Agent, BoardFilter, BoardSnapshot, Command, EngineHandle, Event, NewRow, Reply,
+    Activity, Agent, BoardCounts, BoardFilter, BoardSnapshot, Command, EngineHandle, Event, NewRow, Reply,
     RepoId, Resolution, RowId, RowKind, RowPatch, RowView, TaskId, TaskPatch, TaskStatus, TaskView,
     Topics,
 };
@@ -44,6 +44,8 @@ pub struct BoardView {
     snapshot: Option<BoardSnapshot>,
     /// Rows each quick filter chip would show on its own.
     chip_counts: [usize; 7],
+    /// Counts over the whole board, for the "1/3" in column headers while a filter is on.
+    totals: Option<BoardCounts>,
     error: Option<String>,
     status: Option<String>,
     sel: Option<Sel>,
@@ -143,6 +145,7 @@ impl BoardView {
             filter: BoardFilter::default(),
             snapshot: None,
             chip_counts: [0; 7],
+            totals: None,
             error: None,
             status: None,
             sel: None,
@@ -192,10 +195,15 @@ impl BoardView {
         self.busy_changed(cx);
         cx.spawn(async move |this, cx| {
             let result = engine.call(Command::BoardGet { filter }).await;
-            let all = engine.call(Command::BoardGet { filter: base.clone() }).await;
+            let everything = BoardFilter {
+                include_closed: base.include_closed,
+                ..BoardFilter::default()
+            };
+            let all = engine.call(Command::BoardGet { filter: everything }).await;
             let _ = this.update(cx, |this, cx| {
                 if let Ok(Reply::Board(a)) = &all {
                     this.chip_counts = nav::chip_counts(&a.rows, &base);
+                    this.totals = Some(a.counts.clone());
                 }
                 this.fetching = false;
                 this.busy_changed(cx);
