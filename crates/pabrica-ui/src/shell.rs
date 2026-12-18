@@ -30,9 +30,10 @@ use crate::detail::{DETAIL_MIN_W, DetailEvent, DetailPane, DetailTarget};
 use crate::history::{HistoryPage, OpenEntity};
 use crate::keymap::{
     self, ActiveKeys, AskClaude, Dismiss, FocusPaneLeft, FocusPaneNext, FocusPanePrev,
-    FocusPaneRight, FocusSidebar, GoBack, GoForward, Leader, NewChat, OpenFeed, OpenMentions, OpenOtherFeed, OpenPrFeed, OpenWaiting, OpenPalette, Quit,
-    SHORTCUTS, ShowBoard, ShowHistory, ShowSettings, ShowTodo, ToggleKeyHints, TogglePinDetail,
-    ToggleQueue, ToggleSidebar, VIM_SHORTCUTS, ZoomIn, ZoomOut, ZoomReset, display_keys,
+    FocusPaneRight, FocusSidebar, GoBack, GoForward, Leader, NewChat, OpenFeed, OpenMentions,
+    OpenOtherFeed, OpenPalette, OpenPrFeed, OpenWaiting, Quit, SHORTCUTS, ShowBoard, ShowHistory,
+    ShowSettings, ShowTodo, ToggleKeyHints, TogglePinDetail, ToggleQueue, ToggleSidebar,
+    VIM_SHORTCUTS, ZoomIn, ZoomOut, ZoomReset, display_keys,
 };
 use crate::leader::{self, Step};
 use crate::palette::{Palette, PaletteEvent, Run, kind_label};
@@ -251,7 +252,10 @@ impl Workspace {
                         // Sent to the background: say so when the answer lands.
                         if !this.chat_open {
                             use gpui_component::WindowExt as _;
-                            window.push_notification("Claude answered. Open Ask Claude to read it.", cx);
+                            window.push_notification(
+                                "Claude answered. Open Ask Claude to read it.",
+                                cx,
+                            );
                         }
                         cx.notify();
                     }
@@ -292,7 +296,9 @@ impl Workspace {
                         PaletteEvent::Run(Run::Action(a)) => {
                             this.run_action(a().as_ref(), window, cx)
                         }
-                        PaletteEvent::Run(Run::Page(_, name)) => this.run_page_action(name, window, cx),
+                        PaletteEvent::Run(Run::Page(_, name)) => {
+                            this.run_page_action(name, window, cx)
+                        }
                         PaletteEvent::Run(Run::Theme(name)) => this.set_theme(name.clone(), cx),
                         PaletteEvent::Dismissed => {}
                     }
@@ -435,7 +441,11 @@ impl Workspace {
 
     /// Shows a pinned page in place of the page, with no tab. Its pane stays loaded when you leave.
     fn open_pin(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
-        let i = match self.pinned.iter().position(|(p, _)| p.read(cx).home() == url) {
+        let i = match self
+            .pinned
+            .iter()
+            .position(|(p, _)| p.read(cx).home() == url)
+        {
             Some(i) => i,
             None => {
                 let pane = cx.new(|cx| WebPane::new(url.clone(), window, cx));
@@ -622,7 +632,9 @@ impl Workspace {
             }
             (_, Page::Todo) => window.focus(&self.todo.focus_handle(cx), cx),
             (_, Page::History) => window.focus(&self.history.focus_handle(cx), cx),
-            (_, Page::Board) if self.active_tab.is_none() => window.focus(&self.board.focus_handle(cx), cx),
+            (_, Page::Board) if self.active_tab.is_none() => {
+                window.focus(&self.board.focus_handle(cx), cx)
+            }
             _ => {}
         }
         let page = self.page;
@@ -657,7 +669,9 @@ impl Workspace {
     /// Hands focus back to the page on show, so its own keys (the board's hjkl, d d) work again.
     fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
         match self.page {
-            _ if self.active_tab.is_some() || self.preview.is_some() => window.focus(&self.focus, cx),
+            _ if self.active_tab.is_some() || self.preview.is_some() => {
+                window.focus(&self.focus, cx)
+            }
             Page::Board => window.focus(&self.board.focus_handle(cx), cx),
             Page::Todo => window.focus(&self.todo.focus_handle(cx), cx),
             Page::History => window.focus(&self.history.focus_handle(cx), cx),
@@ -774,7 +788,8 @@ impl Workspace {
             return false;
         };
         // `w` opens the menu of the page on show.
-        let page = leader::page_menu(self.page).filter(|_| std::ptr::eq(menu, leader::ROOT) && key == "w");
+        let page =
+            leader::page_menu(self.page).filter(|_| std::ptr::eq(menu, leader::ROOT) && key == "w");
         let step = match page {
             Some((title, entries)) => Step::Open(title, entries),
             None => leader::step(menu, &key),
@@ -1581,8 +1596,12 @@ impl Render for Workspace {
                 .set_shown(self.preview.is_none() && self.active_tab == Some(i) && !covered);
         }
         for (i, (pane, _)) in self.pinned.iter().enumerate() {
-            pane.read(cx)
-                .set_shown(self.preview.is_none() && self.active_tab.is_none() && self.active_pin == Some(i) && !covered);
+            pane.read(cx).set_shown(
+                self.preview.is_none()
+                    && self.active_tab.is_none()
+                    && self.active_pin == Some(i)
+                    && !covered,
+            );
         }
         let main = div()
             .relative()

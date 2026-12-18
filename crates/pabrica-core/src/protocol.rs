@@ -1149,7 +1149,10 @@ impl Event {
             Event::TerminalOutput { id, .. } | Event::TerminalExited { id, .. } => {
                 Topic::Terminal(*id)
             }
-            Event::Navigate { .. } | Event::Action { .. } | Event::Focus | Event::ConfirmRequest { .. } => Topic::App,
+            Event::Navigate { .. }
+            | Event::Action { .. }
+            | Event::Focus
+            | Event::ConfirmRequest { .. } => Topic::App,
             Event::OrchestratorChanged { .. } => Topic::Orchestrator,
             Event::Activity { .. } => Topic::Board,
         }

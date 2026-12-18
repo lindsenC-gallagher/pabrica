@@ -243,7 +243,11 @@ impl ToastStack {
 }
 
 /// Wraps a toast's buttons so the pointer on them keeps the toast opaque.
-fn keep_opaque(id: String, child: impl IntoElement, cx: &mut Context<ToastStack>) -> impl IntoElement {
+fn keep_opaque(
+    id: String,
+    child: impl IntoElement,
+    cx: &mut Context<ToastStack>,
+) -> impl IntoElement {
     div()
         .id(SharedString::from(id))
         .on_hover(cx.listener(|s, on: &bool, _, cx| {
@@ -469,8 +473,12 @@ impl Render for Feed {
             .on_action(cx.listener(|f, _: &OpenSelected, _, cx| f.open(f.cursor, cx)))
             .on_action(cx.listener(|f, _: &DismissSelected, _, cx| f.dismiss(f.cursor, cx)))
             .on_action(cx.listener(|f, _: &SnoozeSelected, _, cx| f.snooze(f.cursor, cx)))
-            .on_action(cx.listener(|f, _: &NextTab, _, cx| f.show_group(step_group(f.group, 1), cx)))
-            .on_action(cx.listener(|f, _: &PrevTab, _, cx| f.show_group(step_group(f.group, -1), cx)))
+            .on_action(
+                cx.listener(|f, _: &NextTab, _, cx| f.show_group(step_group(f.group, 1), cx)),
+            )
+            .on_action(
+                cx.listener(|f, _: &PrevTab, _, cx| f.show_group(step_group(f.group, -1), cx)),
+            )
             .size_full()
             .gap_2()
             .child(
@@ -607,7 +615,9 @@ mod tests {
 
 /// The feed tab `delta` steps from `group` (All first), wrapping round.
 fn step_group(group: Option<NotifyGroup>, delta: isize) -> Option<NotifyGroup> {
-    let tabs: Vec<Option<NotifyGroup>> = std::iter::once(None).chain(NotifyGroup::ALL.map(Some)).collect();
+    let tabs: Vec<Option<NotifyGroup>> = std::iter::once(None)
+        .chain(NotifyGroup::ALL.map(Some))
+        .collect();
     let at = tabs.iter().position(|g| *g == group).unwrap_or(0) as isize;
     tabs[(at + delta).rem_euclid(tabs.len() as isize) as usize]
 }

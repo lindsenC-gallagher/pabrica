@@ -48,7 +48,12 @@ pub(crate) fn account_token(
     acct: &Account,
     secrets: Option<&dyn pabrica_config::SecretStore>,
 ) -> Result<Option<String>, String> {
-    if let Account::Github(GithubAccount { host, gh_user: Some(user), .. }) = acct {
+    if let Account::Github(GithubAccount {
+        host,
+        gh_user: Some(user),
+        ..
+    }) = acct
+    {
         return gh_token(host, user).map(Some);
     }
     let Some(s) = secrets else { return Ok(None) };

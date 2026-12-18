@@ -86,7 +86,11 @@ impl Chats {
     pub fn temp(&self) -> Vec<TempSession> {
         self.list
             .iter()
-            .filter(|c| self.runs.get(&c.detail.chat.id).is_some_and(|r| r.answer.is_some()))
+            .filter(|c| {
+                self.runs
+                    .get(&c.detail.chat.id)
+                    .is_some_and(|r| r.answer.is_some())
+            })
             .map(|c| TempSession {
                 label: format!("Ask Claude: {}", c.detail.chat.title),
             })

@@ -31,7 +31,9 @@ use crate::http::{
     Auth, CachedClient, CachedRequest, HttpCache, HttpError, HttpTransport, Method,
     ReqwestTransport, TransportOptions,
 };
-use crate::provider::{ActOutcome, Provider, ProviderAction, ProviderError, SnapshotStore, Tracked};
+use crate::provider::{
+    ActOutcome, Provider, ProviderAction, ProviderError, SnapshotStore, Tracked,
+};
 
 pub use rest::{encode_path, pr_from_url};
 
@@ -297,8 +299,8 @@ impl GitlabProvider {
             other => other?,
         };
         // Only someone else's MR has a review of mine worth tracking.
-        let theirs = !me.login.is_empty()
-            && o.mr.author.as_ref().is_some_and(|a| !me.is(&a.username));
+        let theirs =
+            !me.login.is_empty() && o.mr.author.as_ref().is_some_and(|a| !me.is(&a.username));
         if theirs {
             o.snap.my_review = o.approvals.mine(me);
         }

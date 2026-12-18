@@ -170,7 +170,12 @@ impl GitWorkspaces {
         let Some(prompt) = repo.init_prompt.as_deref().filter(|p| !p.trim().is_empty()) else {
             return false;
         };
-        let recent = self.dirty.lock().unwrap_or_else(PoisonError::into_inner).get(clone).is_some_and(|at| at.elapsed() < DIRTY_FOR);
+        let recent = self
+            .dirty
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(clone)
+            .is_some_and(|at| at.elapsed() < DIRTY_FOR);
         if recent {
             return false;
         }
@@ -179,8 +184,14 @@ impl GitWorkspaces {
             .as_ref()
             .and_then(|c| c.current().agents.claude_path.clone())
             .map_or_else(|| "claude".to_owned(), |p| p.to_string_lossy().into_owned());
-        tracing::info!("pool clone {}: running the clone set-up prompt", clone.display());
-        let name = clone.file_name().map_or_else(|| clone.display().to_string(), |n| n.to_string_lossy().into_owned());
+        tracing::info!(
+            "pool clone {}: running the clone set-up prompt",
+            clone.display()
+        );
+        let name = clone.file_name().map_or_else(
+            || clone.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
         let _temp = crate::temp::start(format!("set up clone {name}"));
         let mut cmd = Command::new(&claude);
         cmd.args(["-p", prompt, "--allowedTools", "Bash(git:*)"])
@@ -191,7 +202,11 @@ impl GitWorkspaces {
         cmd.creation_flags(0x0800_0000);
         match tokio::time::timeout(SET_UP_FOR, cmd.output()).await {
             Ok(Ok(out)) if out.status.success() => {}
-            Ok(Ok(out)) => tracing::warn!("clone set-up in {} failed: {}", clone.display(), String::from_utf8_lossy(&out.stderr).trim()),
+            Ok(Ok(out)) => tracing::warn!(
+                "clone set-up in {} failed: {}",
+                clone.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
             Ok(Err(e)) => tracing::warn!("clone set-up in {} did not start: {e}", clone.display()),
             Err(_) => tracing::warn!("clone set-up in {} timed out", clone.display()),
         }
@@ -260,7 +275,10 @@ impl GitWorkspaces {
             // Someone's half-done work: never switch it away.
             let why = match git(p, &["status", "--porcelain"]).await {
                 Ok(s) if s.is_empty() => {
-                    self.dirty.lock().unwrap_or_else(PoisonError::into_inner).remove(p);
+                    self.dirty
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(p);
                     picked = Some(p.clone());
                     break;
                 }
@@ -270,7 +288,10 @@ impl GitWorkspaces {
                 }
                 Ok(_) => {
                     let now = std::time::Instant::now();
-                    self.dirty.lock().unwrap_or_else(PoisonError::into_inner).insert(p.clone(), now);
+                    self.dirty
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(p.clone(), now);
                     "it has uncommitted changes".to_owned()
                 }
                 Err(e) => e.to_string(),
@@ -804,7 +825,15 @@ impl Workspaces for GitWorkspaces {
             let src = repo.path.to_string_lossy().to_string();
             let made = async {
                 // Workspace paths are deep; without long paths a checkout on Windows stops at 260 characters.
-                let clone = ["clone", "-c", "core.longpaths=true", "--branch", &base, &src, &p];
+                let clone = [
+                    "clone",
+                    "-c",
+                    "core.longpaths=true",
+                    "--branch",
+                    &base,
+                    &src,
+                    &p,
+                ];
                 g.run(&self.root, &clone).await?;
                 // Pushes go where the source repo pushes, never back into the local folder.
                 match g.run(&repo.path, &["remote", "get-url", "origin"]).await {
@@ -1062,7 +1091,11 @@ impl Workspaces for GitWorkspaces {
         if repo.pool.is_empty() {
             return None;
         }
-        let dirty = self.dirty.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let dirty = self
+            .dirty
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let is_dirty = |p: &PathBuf| dirty.get(p).is_some_and(|at| at.elapsed() < DIRTY_FOR);
         Some(self.with_pool(|m| {
             // A row closed by hand never asks for removal.
@@ -1460,7 +1493,10 @@ mod tests {
         git(&repo_path, &["remote", "add", "origin", &o])
             .await
             .unwrap();
-        let w = ws.ensure(&row("Cloned"), Some(&repo), false, None).await.unwrap();
+        let w = ws
+            .ensure(&row("Cloned"), Some(&repo), false, None)
+            .await
+            .unwrap();
         let url = git(&w.path, &["remote", "get-url", "origin"])
             .await
             .unwrap();
@@ -1645,7 +1681,12 @@ mod tests {
         assert!(brief.contains("could not get the code of PR"), "{brief}");
         assert!(brief.contains("task.block"), "{brief}");
         r.pr = None;
-        let brief = ws.ensure(&r, None, false, None).await.unwrap().brief.unwrap();
+        let brief = ws
+            .ensure(&r, None, false, None)
+            .await
+            .unwrap()
+            .brief
+            .unwrap();
         assert!(brief.contains("the row has no PR"), "{brief}");
         // Rows of my own get no note.
         r.kind = RowKind::Feature;
@@ -1923,7 +1964,11 @@ mod tests {
         let fake = dir.path().join("fake-claude.cmd");
         std::fs::write(&fake, "@git stash push -u -q\r\n").unwrap();
         let cfg_file = dir.path().join("config.yaml");
-        std::fs::write(&cfg_file, format!("agents:\n  claude_path: '{}'\n", fake.display())).unwrap();
+        std::fs::write(
+            &cfg_file,
+            format!("agents:\n  claude_path: '{}'\n", fake.display()),
+        )
+        .unwrap();
         let config: std::sync::Arc<dyn pabrica_config::ConfigApi> =
             std::sync::Arc::new(pabrica_config::ConfigStore::open(&cfg_file).unwrap());
         let repo = RepoConfig {
@@ -1939,10 +1984,18 @@ mod tests {
         };
         std::fs::write(clones[0].join("wip.txt"), "half done").unwrap();
         let ws = GitWorkspaces::new(&dir.path().join("data")).with_config(config);
-        let got = ws.ensure(&row("First"), Some(&repo), false, None).await.unwrap();
+        let got = ws
+            .ensure(&row("First"), Some(&repo), false, None)
+            .await
+            .unwrap();
         assert_eq!(got.path, clones[0]);
         assert!(!clones[0].join("wip.txt").exists(), "the prompt stashed it");
-        assert!(git(&clones[0], &["stash", "list"]).await.unwrap().contains("stash"));
+        assert!(
+            git(&clones[0], &["stash", "list"])
+                .await
+                .unwrap()
+                .contains("stash")
+        );
     }
 
     #[tokio::test]
@@ -2017,12 +2070,18 @@ mod tests {
             .ensure(&c, Some(&repo), false, Some(&clones[2]))
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("uncommitted"), "an agent's dirty clone is not switched: {err}");
+        assert!(
+            err.to_string().contains("uncommitted"),
+            "an agent's dirty clone is not switched: {err}"
+        );
 
         // A row closed by hand frees its clone at the next look; the dirty clone 2 stays off the free list.
         let free = ws.pool(&repo, &HashSet::new()).unwrap().free;
         assert_eq!(free.len(), 2);
-        assert!(!free.contains(&clones[2]), "a clone just found dirty is not offered");
+        assert!(
+            !free.contains(&clones[2]),
+            "a clone just found dirty is not offered"
+        );
     }
 
     #[tokio::test]

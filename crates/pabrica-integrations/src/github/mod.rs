@@ -26,7 +26,9 @@ use crate::diff::{
 use crate::http::{
     Auth, CachedClient, CachedRequest, HttpCache, Method, ReqwestTransport, TransportOptions,
 };
-use crate::provider::{ActOutcome, NewPr, Provider, ProviderAction, ProviderError, SnapshotStore, Tracked};
+use crate::provider::{
+    ActOutcome, NewPr, Provider, ProviderAction, ProviderError, SnapshotStore, Tracked,
+};
 
 use graphql::{Part, PrNode, RepoNode, Response};
 
@@ -671,7 +673,10 @@ impl GithubProvider {
                 .map(str::to_owned)
         };
         let (Some(id), Some(base)) = (field("id"), field("baseRefName")) else {
-            return Err(ProviderError::NotFound(format!("{}#{}", pr.repo, pr.number)));
+            return Err(ProviderError::NotFound(format!(
+                "{}#{}",
+                pr.repo, pr.number
+            )));
         };
         let resp: Response<Value> = self
             .graphql(&graphql::merge_queue_request(pr, &base))
@@ -900,7 +905,11 @@ impl Provider for GithubProvider {
             repo: new.repo.clone(),
             number,
         };
-        match self.client.send_json::<rest::PullNumber>(Method::Post, &url, Some(&body)).await {
+        match self
+            .client
+            .send_json::<rest::PullNumber>(Method::Post, &url, Some(&body))
+            .await
+        {
             Ok(p) => Ok(as_ref(p.number)),
             Err(crate::HttpError::Status { status: 422, body }) => {
                 let owner = new.repo.split('/').next().unwrap_or_default();
@@ -909,7 +918,9 @@ impl Provider for GithubProvider {
                     self.client.send_json(Method::Get, &list, None).await?;
                 open.first()
                     .map(|p| as_ref(p.number))
-                    .ok_or(ProviderError::Other(format!("GitHub refused the PR: {body}")))
+                    .ok_or(ProviderError::Other(format!(
+                        "GitHub refused the PR: {body}"
+                    )))
             }
             Err(e) => Err(e.into()),
         }

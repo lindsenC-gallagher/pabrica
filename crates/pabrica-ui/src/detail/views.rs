@@ -4,10 +4,10 @@ use gpui::{
     AnyElement, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use pabrica_core::{
@@ -206,7 +206,10 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
                         .cursor_text()
                         .hover(|s| s.bg(theme.muted))
                         .rounded_sm()
-                        .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Click to edit the title").build(w, cx))
+                        .tooltip(|w, cx| {
+                            gpui_component::tooltip::Tooltip::new("Click to edit the title")
+                                .build(w, cx)
+                        })
                         .on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)))
                         .child(title.unwrap_or_default())
                         .into_any_element(),
@@ -531,7 +534,12 @@ fn task_overview(
                 .child(markdown(format!("task-art-{i}"), &a.content_md, cx));
         }
     }
-    let lines = activity_lines(&t.history, &t.runs, &t.roster, *chrono::Local::now().offset());
+    let lines = activity_lines(
+        &t.history,
+        &t.runs,
+        &t.roster,
+        *chrono::Local::now().offset(),
+    );
     if !lines.is_empty() {
         body = body.child(section("Activity", cx));
         for l in lines {
@@ -543,13 +551,27 @@ fn task_overview(
 
 /// The row's agent: runs its tasks unless a task names its own.
 fn row_agent_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> Option<gpui::AnyElement> {
-    let r = pane.row.as_ref().filter(|r| matches!(pane.target, DetailTarget::Row(_)) && r.view.row.is_open())?;
+    let r = pane
+        .row
+        .as_ref()
+        .filter(|r| matches!(pane.target, DetailTarget::Row(_)) && r.view.row.is_open())?;
     let current = r.view.row.agent.clone();
-    let name = |id: &AgentId| r.roster.iter().find(|a| &a.id == id).map_or(id.0.clone(), |a| a.name.clone());
+    let name = |id: &AgentId| {
+        r.roster
+            .iter()
+            .find(|a| &a.id == id)
+            .map_or(id.0.clone(), |a| a.name.clone())
+    };
     let label = format!("Agent: {}", current.as_ref().map_or("any".to_owned(), name));
-    let choices: Vec<(String, Option<AgentId>)> = std::iter::once(("Any free agent".to_owned(), None))
-        .chain(r.roster.iter().filter(|a| a.enabled && !a.is_human()).map(|a| (a.name.clone(), Some(a.id.clone()))))
-        .collect();
+    let choices: Vec<(String, Option<AgentId>)> =
+        std::iter::once(("Any free agent".to_owned(), None))
+            .chain(
+                r.roster
+                    .iter()
+                    .filter(|a| a.enabled && !a.is_human())
+                    .map(|a| (a.name.clone(), Some(a.id.clone()))),
+            )
+            .collect();
     let entity = cx.entity().downgrade();
     Some(
         Button::new("row-agent")
@@ -560,10 +582,14 @@ fn row_agent_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> Option<g
             .dropdown_menu(move |mut menu, _, _| {
                 for (n, who) in &choices {
                     let (pane, who) = (entity.clone(), who.clone());
-                    menu = menu.item(PopupMenuItem::new(n.clone()).checked(who == current).on_click(move |_, _, cx| {
-                        let who = who.clone();
-                        let _ = pane.update(cx, |p, cx| p.set_row_agent(who, cx));
-                    }));
+                    menu = menu.item(
+                        PopupMenuItem::new(n.clone())
+                            .checked(who == current)
+                            .on_click(move |_, _, cx| {
+                                let who = who.clone();
+                                let _ = pane.update(cx, |p, cx| p.set_row_agent(who, cx));
+                            }),
+                    );
                 }
                 menu
             })
@@ -1211,7 +1237,11 @@ fn open_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> gpui::AnyElem
         .icon(gpui_kit_assets::IconName::SquareArrowOutUpRight)
         .small()
         .ghost()
-        .tooltip(if here { "Open  O" } else { "Open in browser  O" })
+        .tooltip(if here {
+            "Open  O"
+        } else {
+            "Open in browser  O"
+        })
         .disabled(url.is_none())
         .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx)));
     match url {
@@ -1275,7 +1305,12 @@ pub(crate) fn activity_lines(
     roster: &[pabrica_core::Agent],
     tz: chrono::FixedOffset,
 ) -> Vec<String> {
-    let name = |id: &str| roster.iter().find(|a| a.id.0 == id).map_or(id.to_owned(), |a| a.name.clone());
+    let name = |id: &str| {
+        roster
+            .iter()
+            .find(|a| a.id.0 == id)
+            .map_or(id.to_owned(), |a| a.name.clone())
+    };
     let span = |d: chrono::Duration| {
         let s = d.num_seconds().max(0);
         match s {
@@ -1288,13 +1323,26 @@ pub(crate) fn activity_lines(
         .iter()
         .map(|s| {
             let effort = s.effort.as_deref().unwrap_or("default");
-            format!("Run on {} · model {} · effort {effort} · ${:.2}", name(&s.agent_id.0), s.model, s.cost_usd)
+            format!(
+                "Run on {} · model {} · effort {effort} · ${:.2}",
+                name(&s.agent_id.0),
+                s.model,
+                s.cost_usd
+            )
         })
         .collect();
     for (i, c) in history.iter().enumerate() {
         let when = c.at.with_timezone(&tz).format("%d %b %H:%M:%S");
-        let held = i.checked_sub(1).map(|p| format!(" after {}", span(c.at - history[p].at))).unwrap_or_default();
-        out.push(format!("{when} {} → {} by {}{held}", c.from.label(), c.to.label(), name(&c.by)));
+        let held = i
+            .checked_sub(1)
+            .map(|p| format!(" after {}", span(c.at - history[p].at)))
+            .unwrap_or_default();
+        out.push(format!(
+            "{when} {} → {} by {}{held}",
+            c.from.label(),
+            c.to.label(),
+            name(&c.by)
+        ));
     }
     out
 }
@@ -1316,8 +1364,18 @@ mod activity_tests {
             by: by.into(),
         };
         let history = [
-            change(TaskStatus::Waiting, TaskStatus::InProgress, "ccws-1", at(0, 0)),
-            change(TaskStatus::InProgress, TaskStatus::Closed, "ccws-1", at(3, 12)),
+            change(
+                TaskStatus::Waiting,
+                TaskStatus::InProgress,
+                "ccws-1",
+                at(0, 0),
+            ),
+            change(
+                TaskStatus::InProgress,
+                TaskStatus::Closed,
+                "ccws-1",
+                at(3, 12),
+            ),
         ];
         let run = Session {
             id: "s".into(),
@@ -1334,9 +1392,17 @@ mod activity_tests {
             last_action: None,
             updated_at: at(3, 12),
         };
-        let lines = super::activity_lines(&history, &[run], &[], chrono::FixedOffset::east_opt(0).unwrap());
+        let lines = super::activity_lines(
+            &history,
+            &[run],
+            &[],
+            chrono::FixedOffset::east_opt(0).unwrap(),
+        );
         assert_eq!(lines[0], "Run on ccws-1 · model opus · effort high · $0.42");
         assert_eq!(lines[1], "18 Dec 09:00:00 Waiting → In progress by ccws-1");
-        assert_eq!(lines[2], "18 Dec 09:03:12 In progress → Closed by ccws-1 after 3m 12s");
+        assert_eq!(
+            lines[2],
+            "18 Dec 09:03:12 In progress → Closed by ccws-1 after 3m 12s"
+        );
     }
 }

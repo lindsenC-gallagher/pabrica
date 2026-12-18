@@ -4,8 +4,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use pabrica_config::{
-    ConfigApi, ConfigStore, Env, OsKeyring, Paths, Profile, SecretStore, SystemEnv,
-    secret_key_for,
+    ConfigApi, ConfigStore, Env, OsKeyring, Paths, Profile, SecretStore, SystemEnv, secret_key_for,
 };
 use pabrica_core::{AgentId, TaskKind, TaskStatus};
 use pabrica_store::Store;

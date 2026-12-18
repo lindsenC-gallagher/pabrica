@@ -1204,7 +1204,12 @@ fn about(cx: &gpui::App) -> impl IntoElement {
     let theme = cx.theme();
     v_flex()
         .gap_2()
-        .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child("pabrica"))
+        .child(
+            div()
+                .text_lg()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("pabrica"),
+        )
         .child(div().text_sm().child(format!("Version {VERSION}")))
         .child(
             div()
@@ -1218,9 +1223,18 @@ fn about(cx: &gpui::App) -> impl IntoElement {
 mod about_tests {
     #[test]
     fn the_version_is_semver() {
-        let parts: Vec<&str> = super::VERSION.split(['-', '+']).next().unwrap().split('.').collect();
+        let parts: Vec<&str> = super::VERSION
+            .split(['-', '+'])
+            .next()
+            .unwrap()
+            .split('.')
+            .collect();
         assert_eq!(parts.len(), 3, "{}", super::VERSION);
-        assert!(parts.iter().all(|p| p.parse::<u64>().is_ok()), "{}", super::VERSION);
+        assert!(
+            parts.iter().all(|p| p.parse::<u64>().is_ok()),
+            "{}",
+            super::VERSION
+        );
     }
 }
 
@@ -1242,8 +1256,22 @@ impl SettingsPage {
                 card(cx)
                     .p_2()
                     .gap_1()
-                    .child(self.text_row(&format!("{base}.title"), "Title", "The name in the sidebar.", FieldKind::Text, window, cx))
-                    .child(self.text_row(&format!("{base}.url"), "URL", "The page to open.", FieldKind::Url, window, cx))
+                    .child(self.text_row(
+                        &format!("{base}.title"),
+                        "Title",
+                        "The name in the sidebar.",
+                        FieldKind::Text,
+                        window,
+                        cx,
+                    ))
+                    .child(self.text_row(
+                        &format!("{base}.url"),
+                        "URL",
+                        "The page to open.",
+                        FieldKind::Url,
+                        window,
+                        cx,
+                    ))
                     .child(self.text_row(
                         &format!("{base}.icon"),
                         "Icon",
@@ -1273,7 +1301,11 @@ impl SettingsPage {
                     .outline()
                     .small()
                     .on_click(cx.listener(|p, _, _, cx| {
-                        p.add("ui.pins", json!({"title": "New page", "url": "https://example.com"}), cx)
+                        p.add(
+                            "ui.pins",
+                            json!({"title": "New page", "url": "https://example.com"}),
+                            cx,
+                        )
                     })),
             ),
         )

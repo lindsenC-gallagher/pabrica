@@ -35,11 +35,17 @@ pub(crate) async fn raise_pr(
         Ok(PushOutcome::Pushed { branch, .. }) => branch.clone(),
         Ok(PushOutcome::Skipped(why)) => {
             let result = Ok(Raised::Skipped(why.clone()));
-            return RaiseResult { pushed: Some(pushed), result };
+            return RaiseResult {
+                pushed: Some(pushed),
+                result,
+            };
         }
         Err(e) => {
             let result = Err(format!("the push failed: {e}"));
-            return RaiseResult { pushed: Some(pushed), result };
+            return RaiseResult {
+                pushed: Some(pushed),
+                result,
+            };
         }
     };
     let result = async {
@@ -48,7 +54,9 @@ pub(crate) async fn raise_pr(
             .await
             .map_err(|e| e.to_string())?;
         let Some(target) = target else {
-            return Ok(Raised::Skipped("the folder has no origin to open a PR on".into()));
+            return Ok(Raised::Skipped(
+                "the folder has no origin to open a PR on".into(),
+            ));
         };
         let (host, slug) = parse_remote(&target.origin)
             .ok_or_else(|| format!("cannot read the origin URL {}", target.origin))?;
@@ -62,7 +70,10 @@ pub(crate) async fn raise_pr(
             body,
             draft: true,
         };
-        p.create_pr(&new).await.map(Raised::Opened).map_err(|e| e.to_string())
+        p.create_pr(&new)
+            .await
+            .map(Raised::Opened)
+            .map_err(|e| e.to_string())
     }
     .await;
     RaiseResult {
@@ -91,7 +102,10 @@ fn provider_for_host(
 ) -> Option<Arc<dyn Provider>> {
     let i = &cfg.integrations;
     let host_of = |base: &str| parse_remote(&format!("{base}/x/y")).map(|(h, _)| h);
-    let github = i.github.iter().filter(|a| a.host.eq_ignore_ascii_case(host));
+    let github = i
+        .github
+        .iter()
+        .filter(|a| a.host.eq_ignore_ascii_case(host));
     let gitlab = i
         .gitlab
         .iter()

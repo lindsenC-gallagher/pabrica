@@ -4,8 +4,8 @@
 //! `Command::Search`. Ranking is pure (`rank`) so it is unit tested.
 
 use gpui::{
-    Action, App, AppContext, Context, InteractiveElement, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    Styled, Task, Window, div,
+    Action, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Task, Window, div,
 };
 use gpui_component::{
     ActiveTheme, IndexPath, Sizable,
@@ -50,12 +50,22 @@ pub fn step_path(entries: &[Entry], current: Option<IndexPath>, delta: isize) ->
         .enumerate()
         .flat_map(|(section, g)| {
             let n = entries.iter().filter(|e| e.group == *g).count();
-            (0..n).map(move |row| IndexPath { section, row, column: 0 })
+            (0..n).map(move |row| IndexPath {
+                section,
+                row,
+                column: 0,
+            })
         })
         .collect();
-    let at = current.and_then(|c| paths.iter().position(|p| p.section == c.section && p.row == c.row));
+    let at = current.and_then(|c| {
+        paths
+            .iter()
+            .position(|p| p.section == c.section && p.row == c.row)
+    });
     let next = match at {
-        Some(i) => i.saturating_add_signed(delta).min(paths.len().saturating_sub(1)),
+        Some(i) => i
+            .saturating_add_signed(delta)
+            .min(paths.len().saturating_sub(1)),
         None => 0,
     };
     paths.get(next).copied()
@@ -197,15 +207,17 @@ pub fn commands(themes: &[String], keys: &ActiveKeys) -> Vec<PaletteCommand> {
             keys: Some(keys.keys(s)),
             run: Run::Action(s.action),
         })
-        .chain(crate::leader::page_menus().flat_map(|(page, name, entries)| {
-            entries.iter().filter_map(move |e| {
-                Some(PaletteCommand {
-                    label: format!("{name}: {}", e.label()),
-                    keys: Some(format!("space w {}", e.key)),
-                    run: Run::Page(page, e.action()?),
+        .chain(
+            crate::leader::page_menus().flat_map(|(page, name, entries)| {
+                entries.iter().filter_map(move |e| {
+                    Some(PaletteCommand {
+                        label: format!("{name}: {}", e.label()),
+                        keys: Some(format!("space w {}", e.key)),
+                        run: Run::Page(page, e.action()?),
+                    })
                 })
-            })
-        }))
+            }),
+        )
         .chain(themes.iter().map(|t| PaletteCommand {
             label: format!("Theme: {t}"),
             keys: None,
@@ -569,7 +581,8 @@ impl Palette {
     fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.state.read(cx).selected_index();
         let next = step_path(&self.entries, current, delta);
-        self.state.update(cx, |s, cx| s.set_selected_index(next, window, cx));
+        self.state
+            .update(cx, |s, cx| s.set_selected_index(next, window, cx));
     }
 }
 

@@ -604,17 +604,22 @@ async fn create_pr_posts_a_draft() {
 async fn create_pr_links_the_open_one_for_the_branch() {
     let fake = FakeTransport::new();
     let url = format!("{API}/repos/acme/web/pulls");
-    fake.on(Method::Post, &url, json(422, r#"{"message":"A pull request already exists"}"#))
-        .on(
-            Method::Get,
-            &format!("{url}?state=open&head=acme:pabrica/fix-crash"),
-            json(200, r#"[{"number":30}]"#),
-        );
+    fake.on(
+        Method::Post,
+        &url,
+        json(422, r#"{"message":"A pull request already exists"}"#),
+    )
+    .on(
+        Method::Get,
+        &format!("{url}?state=open&head=acme:pabrica/fix-crash"),
+        json(200, r#"[{"number":30}]"#),
+    );
     let made = provider(&fake).create_pr(&new_pr()).await.unwrap();
     assert_eq!(made, pr("acme/web", 30));
 }
 
-const PR_BASE: &str = r#"{"data":{"repository":{"pullRequest":{"id":"PR_node12","baseRefName":"main"}}}}"#;
+const PR_BASE: &str =
+    r#"{"data":{"repository":{"pullRequest":{"id":"PR_node12","baseRefName":"main"}}}}"#;
 
 /// PR 12 targets `main`, which has a merge queue when `queue` is true.
 fn base_branch(fake: &FakeTransport, queue: bool) {
@@ -622,7 +627,10 @@ fn base_branch(fake: &FakeTransport, queue: bool) {
     fake.on(Method::Post, GQL, json(200, PR_BASE)).on(
         Method::Post,
         GQL,
-        json(200, &format!(r#"{{"data":{{"repository":{{"mergeQueue":{mq}}}}}}}"#)),
+        json(
+            200,
+            &format!(r#"{{"data":{{"repository":{{"mergeQueue":{mq}}}}}}}"#),
+        ),
     );
 }
 
@@ -1081,7 +1089,8 @@ fn reviewing(state: &str, sha: &str, reply: bool) -> crate::http::HttpResponse {
             "id": "PRRT_mine", "isResolved": false, "isOutdated": false, "path": "src/retry.rs",
             "line": 9, "comments": {"nodes": notes}
         }]);
-        p["myReviews"] = serde_json::json!({"nodes": [{"state": state, "commit": {"oid": "a1b2c3d"}}]});
+        p["myReviews"] =
+            serde_json::json!({"nodes": [{"state": state, "commit": {"oid": "a1b2c3d"}}]});
     })
 }
 
@@ -1100,16 +1109,27 @@ async fn my_review_on_someone_elses_pr_tracks_approval_and_my_threads() {
 
     let first: Vec<_> = kinds(&gh.poll(&t).await.unwrap())
         .into_iter()
-        .filter(|k| matches!(k, EventKind::MyReviewComment { .. } | EventKind::MyCommentAnswered { .. }))
+        .filter(|k| {
+            matches!(
+                k,
+                EventKind::MyReviewComment { .. } | EventKind::MyCommentAnswered { .. }
+            )
+        })
         .collect();
-    assert!(matches!(
-        &first[..],
-        [EventKind::MyReviewComment { thread_id, wants_change: true, .. }] if thread_id == "PRRT_mine"
-    ), "{first:?}");
+    assert!(
+        matches!(
+            &first[..],
+            [EventKind::MyReviewComment { thread_id, wants_change: true, .. }] if thread_id == "PRRT_mine"
+        ),
+        "{first:?}"
+    );
     let snap = gh.snapshots.get(&pr("acme/web", 12)).unwrap();
     assert_eq!(
         snap.my_review.map(|r| (r.state, r.commit)),
-        Some((pabrica_core::MyReviewState::Approved, Some("a1b2c3d".into())))
+        Some((
+            pabrica_core::MyReviewState::Approved,
+            Some("a1b2c3d".into())
+        ))
     );
 
     let second = kinds(&gh.poll(&t).await.unwrap());
@@ -1121,13 +1141,20 @@ async fn my_review_on_someone_elses_pr_tracks_approval_and_my_threads() {
         EventKind::MyCommentAnswered { reply_id, author, .. } if reply_id == "RC_2" && author == "sam"
     )));
     assert!(
-        !second.iter().any(|k| matches!(k, EventKind::MyReviewComment { .. })),
+        !second
+            .iter()
+            .any(|k| matches!(k, EventKind::MyReviewComment { .. })),
         "the comment was already sent"
     );
 
     let third: Vec<_> = kinds(&gh.poll(&t).await.unwrap())
         .into_iter()
-        .filter(|k| !matches!(k, EventKind::CiFailed { .. } | EventKind::TestsFailed { .. }))
+        .filter(|k| {
+            !matches!(
+                k,
+                EventKind::CiFailed { .. } | EventKind::TestsFailed { .. }
+            )
+        })
         .collect();
     assert_eq!(
         third,
@@ -1177,11 +1204,18 @@ async fn a_token_that_cannot_read_notifications_still_polls_the_rest() {
     let gh = provider(&fake);
     let empty = Tracked::default();
 
-    let evs = gh.poll(&empty).await.expect("the poll goes on without notifications");
+    let evs = gh
+        .poll(&empty)
+        .await
+        .expect("the poll goes on without notifications");
     assert!(!evs.is_empty(), "review requests still arrive");
     tokio::time::advance(std::time::Duration::from_secs(3600)).await;
     gh.poll(&empty).await.unwrap();
-    assert_eq!(fake.count(Method::Get, NOTIFS), 1, "asked once, then left alone");
+    assert_eq!(
+        fake.count(Method::Get, NOTIFS),
+        1,
+        "asked once, then left alone"
+    );
 }
 
 #[tokio::test]
@@ -1191,7 +1225,10 @@ async fn a_branch_with_a_merge_queue_gets_the_pr_queued_not_merged() {
     fake.on(
         Method::Post,
         GQL,
-        json(200, r#"{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"position":2}}}}"#),
+        json(
+            200,
+            r#"{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"position":2}}}}"#,
+        ),
     );
     let got = provider(&fake)
         .act(ProviderAction::Merge {
@@ -1203,9 +1240,17 @@ async fn a_branch_with_a_merge_queue_gets_the_pr_queued_not_merged() {
         .unwrap();
     assert_eq!(got, crate::ActOutcome::Queued);
     let reqs = fake.requests();
-    assert!(reqs.iter().all(|r| r.method != Method::Put), "no direct merge");
+    assert!(
+        reqs.iter().all(|r| r.method != Method::Put),
+        "no direct merge"
+    );
     let enqueue: Value = serde_json::from_slice(reqs[2].body.as_ref().unwrap()).unwrap();
-    assert!(enqueue["query"].as_str().unwrap().contains("enqueuePullRequest"));
+    assert!(
+        enqueue["query"]
+            .as_str()
+            .unwrap()
+            .contains("enqueuePullRequest")
+    );
     assert_eq!(
         enqueue["variables"],
         serde_json::json!({ "id": "PR_node12", "sha": "abc123" })

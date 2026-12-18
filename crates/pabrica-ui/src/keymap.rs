@@ -312,10 +312,38 @@ pub static SHORTCUTS: &[Shortcut] = &[
         "Notifications",
         true,
     ),
-    s("ctrl-alt-m", None, || Box::new(OpenMentions), TOOLS, "Notifications: mentions", true),
-    s("ctrl-alt-w", None, || Box::new(OpenWaiting), TOOLS, "Notifications: waiting on you", true),
-    s("ctrl-alt-p", None, || Box::new(OpenPrFeed), TOOLS, "Notifications: pull requests", true),
-    s("ctrl-alt-o", None, || Box::new(OpenOtherFeed), TOOLS, "Notifications: other", true),
+    s(
+        "ctrl-alt-m",
+        None,
+        || Box::new(OpenMentions),
+        TOOLS,
+        "Notifications: mentions",
+        true,
+    ),
+    s(
+        "ctrl-alt-w",
+        None,
+        || Box::new(OpenWaiting),
+        TOOLS,
+        "Notifications: waiting on you",
+        true,
+    ),
+    s(
+        "ctrl-alt-p",
+        None,
+        || Box::new(OpenPrFeed),
+        TOOLS,
+        "Notifications: pull requests",
+        true,
+    ),
+    s(
+        "ctrl-alt-o",
+        None,
+        || Box::new(OpenOtherFeed),
+        TOOLS,
+        "Notifications: other",
+        true,
+    ),
     s(
         "ctrl-shift-p",
         None,
@@ -388,8 +416,22 @@ pub static SHORTCUTS: &[Shortcut] = &[
         "Next item",
         false,
     ),
-    s("k", Some(SIDEBAR), || Box::new(SelectPrev), SIDEBAR_GROUP, "Previous item", false),
-    s("j", Some(SIDEBAR), || Box::new(SelectNext), SIDEBAR_GROUP, "Next item", false),
+    s(
+        "k",
+        Some(SIDEBAR),
+        || Box::new(SelectPrev),
+        SIDEBAR_GROUP,
+        "Previous item",
+        false,
+    ),
+    s(
+        "j",
+        Some(SIDEBAR),
+        || Box::new(SelectNext),
+        SIDEBAR_GROUP,
+        "Next item",
+        false,
+    ),
     s(
         "enter",
         Some(SIDEBAR),
@@ -422,12 +464,54 @@ pub static SHORTCUTS: &[Shortcut] = &[
         "Next notification",
         false,
     ),
-    s("k", Some(FEED), || Box::new(SelectPrev), FEED_GROUP, "Previous notification", false),
-    s("j", Some(FEED), || Box::new(SelectNext), FEED_GROUP, "Next notification", false),
-    s("l", Some(FEED), || Box::new(NextTab), FEED_GROUP, "Next tab", false),
-    s("h", Some(FEED), || Box::new(PrevTab), FEED_GROUP, "Previous tab", false),
-    s("right", Some(FEED), || Box::new(NextTab), FEED_GROUP, "Next tab", false),
-    s("left", Some(FEED), || Box::new(PrevTab), FEED_GROUP, "Previous tab", false),
+    s(
+        "k",
+        Some(FEED),
+        || Box::new(SelectPrev),
+        FEED_GROUP,
+        "Previous notification",
+        false,
+    ),
+    s(
+        "j",
+        Some(FEED),
+        || Box::new(SelectNext),
+        FEED_GROUP,
+        "Next notification",
+        false,
+    ),
+    s(
+        "l",
+        Some(FEED),
+        || Box::new(NextTab),
+        FEED_GROUP,
+        "Next tab",
+        false,
+    ),
+    s(
+        "h",
+        Some(FEED),
+        || Box::new(PrevTab),
+        FEED_GROUP,
+        "Previous tab",
+        false,
+    ),
+    s(
+        "right",
+        Some(FEED),
+        || Box::new(NextTab),
+        FEED_GROUP,
+        "Next tab",
+        false,
+    ),
+    s(
+        "left",
+        Some(FEED),
+        || Box::new(PrevTab),
+        FEED_GROUP,
+        "Previous tab",
+        false,
+    ),
     s(
         "enter",
         Some(FEED),
@@ -523,14 +607,12 @@ pub struct Moved {
 }
 
 /// Shift+H is pane left in vim style. Ctrl and Alt keys move by rule: see [`vim_leader`].
-pub static VIM_MOVED: &[Moved] = &[
-    Moved {
-        keys: "shift-h",
-        context: Some("Board"),
-        action: "board::ToggleHold",
-        leader: "space w h",
-    },
-];
+pub static VIM_MOVED: &[Moved] = &[Moved {
+    keys: "shift-h",
+    context: Some("Board"),
+    action: "board::ToggleHold",
+    leader: "space w h",
+}];
 
 /// Registers every shortcut in [`SHORTCUTS`] and the app-level actions.
 pub fn bind(cx: &mut App) {
@@ -677,7 +759,9 @@ pub fn apply(raw: &BTreeMap<String, String>, style: KeymapStyle, cx: &mut App) -
         // Ctrl and Alt keys the leader menu covers go, unless overridden.
         let modifiers = SHORTCUTS
             .iter()
-            .filter(|s| vim_leader(s).is_some() && !active.overrides.contains_key((s.action)().name()))
+            .filter(|s| {
+                vim_leader(s).is_some() && !active.overrides.contains_key((s.action)().name())
+            })
             .map(|s| {
                 let unbind = Box::new(Unbind((s.action)().name().into()));
                 KeyBinding::load(s.keys, unbind, predicate(s), false, None, cx)
@@ -698,7 +782,9 @@ pub fn apply(raw: &BTreeMap<String, String>, style: KeymapStyle, cx: &mut App) -
 /// In vim style a Ctrl or Alt shortcut moves to the leader menu, when the menu has its action.
 fn vim_leader(s: &Shortcut) -> Option<String> {
     let modifier = s.keys.starts_with("ctrl-") || s.keys.starts_with("alt-");
-    modifier.then(|| crate::leader::path((s.action)().name())).flatten()
+    modifier
+        .then(|| crate::leader::path((s.action)().name()))
+        .flatten()
 }
 
 fn predicate(s: &Shortcut) -> Option<Rc<KeyBindingContextPredicate>> {
@@ -731,7 +817,10 @@ fn display_key(keys: &str) -> String {
     if keys.chars().count() == 1 {
         return keys.to_owned();
     }
-    if let Some(c) = keys.strip_prefix("shift-").filter(|c| c.len() == 1 && c.chars().all(char::is_alphabetic)) {
+    if let Some(c) = keys
+        .strip_prefix("shift-")
+        .filter(|c| c.len() == 1 && c.chars().all(char::is_alphabetic))
+    {
         return c.to_uppercase();
     }
     keys.split('-')
@@ -833,7 +922,11 @@ mod tests {
             Keystroke::parse(s.keys).unwrap_or_else(|_| panic!("bad keys {}", s.keys));
             let c = s.context.unwrap_or_default();
             KeyBindingContextPredicate::parse(c).unwrap_or_else(|_| panic!("bad context {c}"));
-            assert!(c.contains("!Terminal") || c == SEARCH_BOX, "{} reaches the terminal", s.keys);
+            assert!(
+                c.contains("!Terminal") || c == SEARCH_BOX,
+                "{} reaches the terminal",
+                s.keys
+            );
             if !s.keys.starts_with("ctrl-") && c != SEARCH_BOX {
                 assert!(c.contains("!Input"), "{} reaches text boxes", s.keys);
             }

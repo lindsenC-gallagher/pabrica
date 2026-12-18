@@ -15,13 +15,17 @@ pub struct TempGuard(u64);
 
 impl Drop for TempGuard {
     fn drop(&mut self) {
-        RUNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.0);
+        RUNS.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.0);
     }
 }
 
 pub fn start(label: impl Into<String>) -> TempGuard {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    RUNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, label.into());
+    RUNS.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(id, label.into());
     TempGuard(id)
 }
 
@@ -30,7 +34,9 @@ pub fn list() -> Vec<TempSession> {
     RUNS.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .values()
-        .map(|label| TempSession { label: label.clone() })
+        .map(|label| TempSession {
+            label: label.clone(),
+        })
         .collect()
 }
 

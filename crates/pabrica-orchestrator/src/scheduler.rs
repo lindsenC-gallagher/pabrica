@@ -174,9 +174,17 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
                     Some(held) => held == c,
                     None => pool.free.contains(c) && !taken.contains(c),
                 };
-                input.agents.iter().filter(|a| clone_of(a).is_some_and(fits)).collect()
+                input
+                    .agents
+                    .iter()
+                    .filter(|a| clone_of(a).is_some_and(fits))
+                    .collect()
             }
-            None => input.agents.iter().filter(|a| clone_of(a).is_none()).collect(),
+            None => input
+                .agents
+                .iter()
+                .filter(|a| clone_of(a).is_none())
+                .collect(),
         };
         let row_agent = rows.get(&t.row_id).and_then(|r| r.agent.as_ref());
         let Some(agent) = pick_agent(t, row_agent, &candidates, &busy) else {
@@ -208,7 +216,12 @@ fn pick_agent<'a>(
 ) -> Option<&'a Agent> {
     let idle = |a: &&&'a Agent| a.enabled && !a.is_human() && !busy.contains(&a.id);
     // An assignee that no longer exists, or cannot take this row, counts as unassigned.
-    if let Some(id) = t.assignee.as_ref().or(row_agent).filter(|id| agents.iter().any(|a| &a.id == *id)) {
+    if let Some(id) = t
+        .assignee
+        .as_ref()
+        .or(row_agent)
+        .filter(|id| agents.iter().any(|a| &a.id == *id))
+    {
         return agents.iter().filter(idle).find(|a| &a.id == id).copied();
     }
     best_fit(agents.iter().filter(idle).copied(), t.kind)
@@ -605,15 +618,27 @@ mod tests {
             ..agent(id, AgentRole::Dynamic, model)
         };
         w.agents = vec![
-            with("opus", "opus", &[Skill::Plan, Skill::Develop, Skill::Review]),
-            with("cheap", "sonnet", &[Skill::Test, Skill::Validate, Skill::Chore]),
+            with(
+                "opus",
+                "opus",
+                &[Skill::Plan, Skill::Develop, Skill::Review],
+            ),
+            with(
+                "cheap",
+                "sonnet",
+                &[Skill::Test, Skill::Validate, Skill::Chore],
+            ),
             with("all", "dynamic", &[]),
         ];
         w.row("a", 1, &[CleanupMerged]);
         w.row("b", 2, &[Develop]);
         w.row("c", 3, &[Merge]);
         let got = w.run();
-        let by_task = |t: &str| got.iter().find(|a| a.task.0 == t).map(|a| a.agent.0.as_str());
+        let by_task = |t: &str| {
+            got.iter()
+                .find(|a| a.task.0 == t)
+                .map(|a| a.agent.0.as_str())
+        };
         assert_eq!(by_task("a_0"), Some("cheap"));
         assert_eq!(by_task("b_0"), Some("opus"));
         assert_eq!(by_task("c_0"), None);
@@ -727,9 +752,17 @@ mod tests {
         w.row("a", 1, &[Review]);
         w.task("a", "dev", Develop, TaskStatus::Closed);
         w.session("sd", "dev", "developer", SessionState::Ended);
-        assert_eq!(w.run()[0].session, SessionPlan::Fresh, "Review is clean by default");
+        assert_eq!(
+            w.run()[0].session,
+            SessionPlan::Fresh,
+            "Review is clean by default"
+        );
         w.clean_session.insert(Review, false);
-        assert_eq!(w.run()[0].session, SessionPlan::Resume("sd".into()), "the row's latest");
+        assert_eq!(
+            w.run()[0].session,
+            SessionPlan::Resume("sd".into()),
+            "the row's latest"
+        );
     }
 
     #[test]
@@ -800,7 +833,10 @@ mod tests {
         }
         let pool = |free: &[&PathBuf], held: &[(&str, &PathBuf)]| PoolSlots {
             free: free.iter().map(|p| (*p).clone()).collect(),
-            held: held.iter().map(|(r, p)| (RowId::from(*r), (*p).clone())).collect(),
+            held: held
+                .iter()
+                .map(|(r, p)| (RowId::from(*r), (*p).clone()))
+                .collect(),
         };
         w.pools.insert("app".into(), pool(&[&c1, &c2], &[]));
         let who = |w: &World| -> Vec<(String, String)> {
@@ -810,7 +846,12 @@ mod tests {
         // Two free clones: their agents take a and b; c waits; a repo with no pool gets a general agent.
         let first = who(&w);
         assert_eq!(first[..2], [pair("a_0", "app-1"), pair("b_0", "app-2")]);
-        assert!(first.iter().all(|(t, a)| t != "c_0" && (t != "other_0" || !a.starts_with("app-"))), "{first:?}");
+        assert!(
+            first
+                .iter()
+                .all(|(t, a)| t != "c_0" && (t != "other_0" || !a.starts_with("app-"))),
+            "{first:?}"
+        );
         // a holds clone 2 now: only app-2 runs it, even with clone 1 free.
         w.pools.insert("app".into(), pool(&[&c1], &[("a", &c2)]));
         assert!(who(&w).contains(&pair("a_0", "app-2")));
@@ -831,7 +872,10 @@ mod tests {
             updated_at: chrono::Utc::now(),
         });
         w.status("b_0", TaskStatus::InProgress);
-        assert!(!who(&w).iter().any(|(t, _)| t == "c_0"), "c waits for a free clone");
+        assert!(
+            !who(&w).iter().any(|(t, _)| t == "c_0"),
+            "c waits for a free clone"
+        );
     }
 
     #[test]

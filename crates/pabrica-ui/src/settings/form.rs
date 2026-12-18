@@ -360,8 +360,17 @@ pub fn kind_path(map: &str, kind: TaskKind) -> String {
 }
 
 /// Sets `path`, or removes it when `value` is the built-in default, so the file keeps only overrides.
-pub fn override_patch(current: &Value, path: &str, value: Value, default: Value) -> Result<Value, String> {
-    edit(current, path, if value == default { Value::Null } else { value })
+pub fn override_patch(
+    current: &Value,
+    path: &str,
+    value: Value,
+    default: Value,
+) -> Result<Value, String> {
+    edit(
+        current,
+        path,
+        if value == default { Value::Null } else { value },
+    )
 }
 
 /// The config key that sets the model of `kind`, or of Ask Claude when `None`.

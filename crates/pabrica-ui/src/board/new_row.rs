@@ -93,9 +93,8 @@ impl NewRowForm {
         let body = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder("Details for the agents (optional)")
         });
-        let link = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("PR or work item URL (optional)")
-        });
+        let link =
+            cx.new(|cx| InputState::new(window, cx).placeholder("PR or work item URL (optional)"));
         title.update(cx, |s, cx| s.focus(window, cx));
         let enter = cx.subscribe_in(&title, window, |this, _, ev: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { .. } = ev {
@@ -166,13 +165,21 @@ impl Render for NewRowForm {
                     this.start = StartAt::Auto;
                     cx.notify();
                 }));
-            kinds = kinds.child(if this_kind(self, k) { b.primary() } else { b.ghost() });
+            kinds = kinds.child(if this_kind(self, k) {
+                b.primary()
+            } else {
+                b.ghost()
+            });
         }
 
         let me = cx.entity().downgrade();
-        let repo_label = self.repo.as_ref().map_or("No repo".to_owned(), |r| r.0.clone());
-        let picks: Vec<Option<RepoId>> =
-            std::iter::once(None).chain(self.repos.iter().cloned().map(Some)).collect();
+        let repo_label = self
+            .repo
+            .as_ref()
+            .map_or("No repo".to_owned(), |r| r.0.clone());
+        let picks: Vec<Option<RepoId>> = std::iter::once(None)
+            .chain(self.repos.iter().cloned().map(Some))
+            .collect();
         let current = self.repo.clone();
         let repo = Button::new("nr-repo")
             .label(repo_label)
@@ -208,7 +215,12 @@ impl Render for NewRowForm {
                 Input::new(&self.title),
                 cx,
             ))
-            .child(Self::field("Details", None, Textarea::new(&self.body).h(px(110.0)), cx))
+            .child(Self::field(
+                "Details",
+                None,
+                Textarea::new(&self.body).h(px(110.0)),
+                cx,
+            ))
             .child(Self::field(
                 "Link",
                 Some("A PR or work item this row is about."),
@@ -276,7 +288,12 @@ impl Render for NewRowForm {
         );
         col = col.child(switches);
         if let Some(e) = &self.error {
-            col = col.child(div().text_sm().text_color(cx.theme().danger).child(e.clone()));
+            col = col.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(e.clone()),
+            );
         }
         col.child(
             h_flex()
@@ -325,11 +342,33 @@ mod tests {
         assert_eq!(row.start, StartAt::Step(TaskKind::Develop));
         assert!(row.yolo);
         let url = "https://github.com/o/app/pull/7";
-        let row = build_row(RowKind::Personal, "", "", url, None, StartAt::Auto, true, true).unwrap();
+        let row = build_row(
+            RowKind::Personal,
+            "",
+            "",
+            url,
+            None,
+            StartAt::Auto,
+            true,
+            true,
+        )
+        .unwrap();
         assert_eq!((row.title.as_str(), row.url.as_deref()), (url, Some(url)));
         assert!(!row.yolo, "only feature and bug rows take YOLO");
         assert!(row.hold);
-        assert!(build_row(RowKind::Feature, " ", "", "", None, StartAt::Auto, false, false).is_err());
+        assert!(
+            build_row(
+                RowKind::Feature,
+                " ",
+                "",
+                "",
+                None,
+                StartAt::Auto,
+                false,
+                false
+            )
+            .is_err()
+        );
     }
 
     #[test]

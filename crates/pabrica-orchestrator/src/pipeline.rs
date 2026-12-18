@@ -23,12 +23,17 @@ impl State {
     pub(crate) fn start_engine_task(&mut self, id: &TaskId, now: Timestamp) {
         let (Ok(task), Some(row)) = (
             self.task(id).cloned(),
-            self.task(id).ok().and_then(|t| self.row(&t.row_id).ok()).cloned(),
+            self.task(id)
+                .ok()
+                .and_then(|t| self.row(&t.row_id).ok())
+                .cloned(),
         ) else {
             return;
         };
         match task.kind {
-            TaskKind::RaiseDraftPr if row.pr.is_some() => self.engine_close(id, Resolution::Done, now),
+            TaskKind::RaiseDraftPr if row.pr.is_some() => {
+                self.engine_close(id, Resolution::Done, now)
+            }
             TaskKind::RaiseDraftPr if row.repo.is_none() => {
                 self.engine_close(id, Resolution::Cancelled, now)
             }
@@ -118,7 +123,12 @@ impl State {
             error: error.clone(),
         };
         if self
-            .move_task(id, TaskStatus::Blocked, TransitionCause::Block { reason }, now)
+            .move_task(
+                id,
+                TaskStatus::Blocked,
+                TransitionCause::Block { reason },
+                now,
+            )
             .is_err()
         {
             return;
@@ -198,7 +208,11 @@ impl State {
     /// The row's Mark PR ready task closes, and so does a Human review waiting on me, since
     /// marking it ready myself means I reviewed it.
     pub(crate) fn on_pr_ready(&mut self, pr: &PrRef, now: Timestamp) {
-        let by = if self.marked_ready.contains(pr) { "pabrica" } else { "me" };
+        let by = if self.marked_ready.contains(pr) {
+            "pabrica"
+        } else {
+            "me"
+        };
         let rows: Vec<RowId> = self
             .rows
             .iter()
@@ -283,11 +297,18 @@ impl State {
                     .into(),
             };
             back |= self
-                .move_task(&id, TaskStatus::Blocked, TransitionCause::Block { reason }, now)
+                .move_task(
+                    &id,
+                    TaskStatus::Blocked,
+                    TransitionCause::Block { reason },
+                    now,
+                )
                 .is_ok();
         }
         if back {
-            let title = self.row(row).map_or_else(|_| pr.to_string(), |r| r.title.clone());
+            let title = self
+                .row(row)
+                .map_or_else(|_| pr.to_string(), |r| r.title.clone());
             self.notify(
                 NotificationKind::MergeReady,
                 format!("Left the merge queue: {title}"),
@@ -359,7 +380,10 @@ impl State {
         if let Some(s) = self.tasks[i].session.clone() {
             self.finish_session(&s, now);
         }
-        let row = self.row(&self.tasks[i].row_id).map(|r| r.title.clone()).unwrap_or_default();
+        let row = self
+            .row(&self.tasks[i].row_id)
+            .map(|r| r.title.clone())
+            .unwrap_or_default();
         let what = match self.tasks[i].kind {
             TaskKind::Plan => "Plan ready for your review",
             _ => "Work item changes ready for your review",
@@ -428,7 +452,13 @@ impl State {
                 let Some(wi) = self.row(&task.row_id)?.work_item.clone() else {
                     return rule("the row has no work item to write to");
                 };
-                self.move_task_as(id, TaskStatus::InProgress, TransitionCause::Resume, me(), now)?;
+                self.move_task_as(
+                    id,
+                    TaskStatus::InProgress,
+                    TransitionCause::Resume,
+                    me(),
+                    now,
+                )?;
                 self.out.effects.push(Effect::WriteWorkItem {
                     task: id.clone(),
                     wi,
@@ -525,15 +555,32 @@ impl State {
             // No fix to send back to, or it keeps failing: the human decides.
             let text = format!("Validation failed again; the fix is not working.\n\n{findings}");
             let reason = BlockReason::Question { text };
-            return self.move_task(id, TaskStatus::Blocked, TransitionCause::Block { reason }, now);
+            return self.move_task(
+                id,
+                TaskStatus::Blocked,
+                TransitionCause::Block { reason },
+                now,
+            );
         };
         // Back to Waiting, not Closed, so Human review never looks ready in between.
         let pabrica = || Some("pabrica".to_owned());
-        self.move_task_as(id, TaskStatus::Waiting, TransitionCause::Requeue, pabrica(), now)?;
+        self.move_task_as(
+            id,
+            TaskStatus::Waiting,
+            TransitionCause::Requeue,
+            pabrica(),
+            now,
+        )?;
         if let Some(s) = &task.session {
             self.finish_session(s, now);
         }
-        self.move_task_as(&fix, TaskStatus::Waiting, TransitionCause::Reopen, pabrica(), now)?;
+        self.move_task_as(
+            &fix,
+            TaskStatus::Waiting,
+            TransitionCause::Reopen,
+            pabrica(),
+            now,
+        )?;
         self.pending_prompt.insert(
             fix.clone(),
             format!("Validation found the bug is still there. Fix it again.\n\n{findings}"),
@@ -559,7 +606,10 @@ impl State {
     pub(crate) fn skip_if_approved(&mut self, row: &RowId, now: Timestamp) {
         let Ok(r) = self.row(row) else { return };
         let approved = r.kind == RowKind::PrReview
-            && r.pr.as_ref().and_then(|p| self.pr_snapshot(p)).is_some_and(|s| s.review == ReviewDecision::Approved);
+            && r.pr
+                .as_ref()
+                .and_then(|p| self.pr_snapshot(p))
+                .is_some_and(|s| s.review == ReviewDecision::Approved);
         if !approved {
             return;
         }
@@ -572,7 +622,9 @@ impl State {
         let skip: Vec<TaskId> = self
             .tasks
             .iter()
-            .filter(|t| &t.row_id == row && matches!(t.kind, TaskKind::PrSummary | TaskKind::CodeReview))
+            .filter(|t| {
+                &t.row_id == row && matches!(t.kind, TaskKind::PrSummary | TaskKind::CodeReview)
+            })
             .filter(|t| t.status == TaskStatus::Waiting && !redo(&t.id))
             .map(|t| t.id.clone())
             .collect();

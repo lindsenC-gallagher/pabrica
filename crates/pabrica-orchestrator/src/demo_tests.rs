@@ -255,7 +255,12 @@ async fn simulated_agents_on_a_yolo_row_decide_for_me_until_the_signoff() {
             && ts
                 .iter()
                 // Mark ready and Merge come after the Signoff.
-                .filter(|t| !matches!(t.kind, TaskKind::Signoff | TaskKind::MarkReady | TaskKind::Merge))
+                .filter(|t| {
+                    !matches!(
+                        t.kind,
+                        TaskKind::Signoff | TaskKind::MarkReady | TaskKind::Merge
+                    )
+                })
                 .all(|t| t.status == TaskStatus::Closed)
     };
     for _ in 0..300 {

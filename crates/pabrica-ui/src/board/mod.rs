@@ -1,8 +1,8 @@
 //! The board: rows as lanes, tasks as cards in four status columns. Owned by stream S11.
 
 mod keys;
-mod new_row;
 pub(crate) mod nav;
+mod new_row;
 mod view;
 
 pub(crate) use view::{status_bar, yolo_chip};
@@ -19,9 +19,9 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::h_flex;
 use gpui_component::input::{InputEvent, InputState};
 use pabrica_core::{
-    Activity, Agent, BoardCounts, BoardFilter, BoardSnapshot, Command, EngineHandle, Event, NewRow, Reply,
-    RepoId, Resolution, RowId, RowKind, RowPatch, RowView, TaskId, TaskPatch, TaskStatus, TaskView,
-    Topics,
+    Activity, Agent, BoardCounts, BoardFilter, BoardSnapshot, Command, EngineHandle, Event, NewRow,
+    Reply, RepoId, Resolution, RowId, RowKind, RowPatch, RowView, TaskId, TaskPatch, TaskStatus,
+    TaskView, Topics,
 };
 
 use crate::detail::{DetailEvent, DetailPane, DetailTarget, ROW_TAB_WI};
@@ -626,14 +626,18 @@ impl BoardView {
         let repos = nav::rank_repos(&self.repos, &self.repo_ranking);
         let (kind, repo) = (self.new_row_kind, self.new_row_repo.clone());
         let form = cx.new(|cx| new_row::NewRowForm::new(kind, repos, repo, window, cx));
-        let sub = cx.subscribe_in(&form, window, |this, _, ev: &new_row::NewRowEvent, window, cx| {
-            if let new_row::NewRowEvent::Create(row) = ev {
-                this.new_row_kind = row.kind;
-                this.create_row(row.clone(), cx);
-            }
-            window.close_dialog(cx);
-            window.focus(&this.focus, cx);
-        });
+        let sub = cx.subscribe_in(
+            &form,
+            window,
+            |this, _, ev: &new_row::NewRowEvent, window, cx| {
+                if let new_row::NewRowEvent::Create(row) = ev {
+                    this.new_row_kind = row.kind;
+                    this.create_row(row.clone(), cx);
+                }
+                window.close_dialog(cx);
+                window.focus(&this.focus, cx);
+            },
+        );
         self._subs.push(sub);
         window.open_dialog(cx, move |d, _, _| {
             d.w(px(560.0)).close_button(false).p_0().child(form.clone())
@@ -695,9 +699,17 @@ impl BoardView {
     }
 
     fn close_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected_task() else { return };
-        let ends_row = self.task_view(&id).is_some_and(|(r, _)| nav::closing_ends_row(r, &id));
-        let cmd = Command::TaskClose { id, resolution: Resolution::Done, note: None };
+        let Some(id) = self.selected_task() else {
+            return;
+        };
+        let ends_row = self
+            .task_view(&id)
+            .is_some_and(|(r, _)| nav::closing_ends_row(r, &id));
+        let cmd = Command::TaskClose {
+            id,
+            resolution: Resolution::Done,
+            note: None,
+        };
         if !ends_row {
             self.send(vec![cmd], "Task closed", cx);
             return;
@@ -1122,7 +1134,11 @@ impl BoardView {
     /// `d d`: closes the selected open row after asking.
     /// Shift+K: the selected row's header lines in full, as hovering them shows.
     pub(crate) fn show_row_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.selected_row().and_then(|id| self.row_view(&id)).cloned() else {
+        let Some(view) = self
+            .selected_row()
+            .and_then(|id| self.row_view(&id))
+            .cloned()
+        else {
             return;
         };
         let lines = nav::header_lines(&view);
@@ -1135,7 +1151,13 @@ impl BoardView {
                     gpui_component::h_flex()
                         .items_start()
                         .gap_3()
-                        .child(gpui::div().flex_none().w(gpui::px(80.0)).text_color(muted).child(k.clone()))
+                        .child(
+                            gpui::div()
+                                .flex_none()
+                                .w(gpui::px(80.0))
+                                .text_color(muted)
+                                .child(k.clone()),
+                        )
                         .child(gpui::div().flex_1().min_w_0().child(v.clone())),
                 );
             }
@@ -1144,7 +1166,11 @@ impl BoardView {
     }
 
     pub(crate) fn close_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.selected_row().and_then(|id| self.row_view(&id)).cloned() else {
+        let Some(view) = self
+            .selected_row()
+            .and_then(|id| self.row_view(&id))
+            .cloned()
+        else {
             return;
         };
         if !view.row.is_open() {

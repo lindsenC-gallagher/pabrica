@@ -14,8 +14,8 @@ use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, px,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme, v_flex};
 use pabrica_core::{
     AgentEventRecord, Command, EngineError, EngineHandle, EntityRef, PrDetail, PrRef, PrSnapshot,
@@ -610,10 +610,7 @@ impl DetailPane {
         if let Some(i) = &self.reply {
             return i.clone();
         }
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("Reply to the agent")
-        });
+        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("Reply to the agent"));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter {
                 secondary: true, ..
@@ -693,14 +690,18 @@ impl DetailPane {
             s.set_value(text, window, cx);
             s
         });
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
-            InputEvent::PressEnter { .. } => this.save_title(window, cx),
-            InputEvent::Blur => {
-                this.title_edit = None;
-                cx.notify();
-            }
-            _ => {}
-        });
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => this.save_title(window, cx),
+                InputEvent::Blur => {
+                    this.title_edit = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
         self._subs.push(sub);
         input.update(cx, |s, cx| s.focus(window, cx));
         self.title_edit = Some(input);
@@ -853,10 +854,24 @@ impl DetailPane {
     }
 
     /// `task.assign` from the Assignee menu: an agent, me, or `None` to let pabrica pick.
-    pub(super) fn set_row_agent(&mut self, agent: Option<pabrica_core::AgentId>, cx: &mut Context<Self>) {
+    pub(super) fn set_row_agent(
+        &mut self,
+        agent: Option<pabrica_core::AgentId>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(r) = &self.row else { return };
-        let patch = pabrica_core::RowPatch { agent: Some(agent), ..Default::default() };
-        self.run(vec![Command::RowUpdate { id: r.view.row.id.clone(), patch }], "Row agent set", cx);
+        let patch = pabrica_core::RowPatch {
+            agent: Some(agent),
+            ..Default::default()
+        };
+        self.run(
+            vec![Command::RowUpdate {
+                id: r.view.row.id.clone(),
+                patch,
+            }],
+            "Row agent set",
+            cx,
+        );
     }
 
     fn assign(&mut self, agent: Option<pabrica_core::AgentId>, cx: &mut Context<Self>) {
@@ -1034,7 +1049,11 @@ pub(crate) fn confirm_close_row(
     cx: &mut gpui::App,
     send: impl Fn(Command, &mut gpui::App) + 'static,
 ) {
-    use gpui_component::{WindowExt as _, button::{Button, ButtonVariants as _}, h_flex};
+    use gpui_component::{
+        WindowExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+    };
     let working: Vec<String> = row
         .tasks
         .iter()
@@ -1044,7 +1063,10 @@ pub(crate) fn confirm_close_row(
     let description = if working.is_empty() {
         "Its open tasks are cancelled. You can reopen it from the graveyard.".to_owned()
     } else {
-        format!("This stops {} and cancels its open tasks.", working.join(", "))
+        format!(
+            "This stops {} and cancels its open tasks.",
+            working.join(", ")
+        )
     };
     let (id, send) = (row.row.id.clone(), std::rc::Rc::new(send));
     window.open_alert_dialog(cx, move |alert, _, _| {
@@ -1057,12 +1079,15 @@ pub(crate) fn confirm_close_row(
                     .label("Cancel")
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             )
-            .child(Button::new("row-close-ok").label("Close row").danger().on_click(
-                move |_, window, cx| {
-                    send(Command::RowClose { id: id.clone() }, cx);
-                    window.close_dialog(cx);
-                },
-            ));
+            .child(
+                Button::new("row-close-ok")
+                    .label("Close row")
+                    .danger()
+                    .on_click(move |_, window, cx| {
+                        send(Command::RowClose { id: id.clone() }, cx);
+                        window.close_dialog(cx);
+                    }),
+            );
         alert
             .title("Close this row?")
             .description(description.clone())

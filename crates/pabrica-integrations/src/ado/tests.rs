@@ -460,15 +460,26 @@ async fn pull_requests_and_writes_are_unsupported() {
 async fn an_approved_draft_patches_the_fields_and_the_history() {
     let fake = FakeTransport::new();
     let url = format!("{BASE}/_apis/wit/workitems/100?api-version=7.0");
-    fake.on(Method::Patch, &url, json(200, r#"{"id":100,"rev":5,"fields":{}}"#));
+    fake.on(
+        Method::Patch,
+        &url,
+        json(200, r#"{"id":100,"rev":5,"fields":{}}"#),
+    );
     let mut draft = WorkItemDraft::default();
-    draft
-        .fields
-        .insert("Microsoft.VSTS.TCM.ReproSteps".into(), "<p>Steps</p>".into());
+    draft.fields.insert(
+        "Microsoft.VSTS.TCM.ReproSteps".into(),
+        "<p>Steps</p>".into(),
+    );
     draft.comment = Some("<p>Root cause: a race.</p>".into());
-    provider(&fake).update_work_item(&wi(100), &draft).await.unwrap();
+    provider(&fake)
+        .update_work_item(&wi(100), &draft)
+        .await
+        .unwrap();
     let req = &fake.requests()[0];
-    assert_eq!(req.header("content-type"), Some("application/json-patch+json"));
+    assert_eq!(
+        req.header("content-type"),
+        Some("application/json-patch+json")
+    );
     let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
     assert_eq!(
         body,
@@ -623,17 +634,28 @@ async fn attachment_images_are_fetched_with_the_pat_from_the_collection_host_onl
 async fn the_poll_keeps_each_items_parent_with_its_title() {
     let fake = FakeTransport::new();
     discovery(&fake);
-    fake.on(Method::Get, &batch_url("100,101,102,103", "7.0"), batch(|_| {}));
+    fake.on(
+        Method::Get,
+        &batch_url("100,101,102,103", "7.0"),
+        batch(|_| {}),
+    );
     let parent = json!({ "count": 1, "value": [{
         "id": 90, "rev": 1, "relations": [],
         "fields": { "System.Title": "Door schedule editor", "System.WorkItemType": "Feature Backlog Item" }
     }]});
-    fake.on(Method::Get, &batch_url("90", "7.0"), json(200, &parent.to_string()));
+    fake.on(
+        Method::Get,
+        &batch_url("90", "7.0"),
+        json(200, &parent.to_string()),
+    );
     let p = provider(&fake);
     p.poll(&tracked()).await.unwrap();
 
     let got = p.last_snapshot(&wi(100)).unwrap().parent.unwrap();
-    assert_eq!((got.wi.id, got.title.as_str(), got.kind.as_str()), (90, "Door schedule editor", "Feature Backlog Item"));
+    assert_eq!(
+        (got.wi.id, got.title.as_str(), got.kind.as_str()),
+        (90, "Door schedule editor", "Feature Backlog Item")
+    );
     assert_eq!(got.url, format!("{PROJ}/_workitems/edit/90"));
     assert_eq!(p.last_snapshot(&wi(101)).unwrap().parent, None);
 }

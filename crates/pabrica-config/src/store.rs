@@ -735,7 +735,9 @@ mod tests {
 
         block_on(s.set("agents.models.develop", json!("sonnet"))).unwrap();
         assert_eq!(
-            s.current().agents.model_for(pabrica_core::TaskKind::Develop),
+            s.current()
+                .agents
+                .model_for(pabrica_core::TaskKind::Develop),
             "sonnet"
         );
 
@@ -766,7 +768,11 @@ mod tests {
         let (_dir, s) = store();
         std::fs::write(s.path(), "orchestrator:\n  manual_kinds: []\n").unwrap();
         assert!(s.reload());
-        assert!(s.problems().iter().all(|p| p.key.is_none()), "{:?}", s.problems());
+        assert!(
+            s.problems().iter().all(|p| p.key.is_none()),
+            "{:?}",
+            s.problems()
+        );
     }
 
     #[test]

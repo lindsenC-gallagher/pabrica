@@ -57,8 +57,8 @@ pub const CLAUDE_KINDS: [TaskKind; 19] = [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pabrica_core::{AgentId, AgentRole};
     use pabrica_core::role_for;
+    use pabrica_core::{AgentId, AgentRole};
 
     fn dynamic() -> Agent {
         Agent {

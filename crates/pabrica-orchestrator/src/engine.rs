@@ -496,11 +496,17 @@ fn short(sha: &str) -> &str {
 }
 
 /// The repo's dev container for `folder`, when the repo runs in one (`repos[].devcontainer`).
-async fn in_container(repo: Option<&pabrica_config::RepoConfig>, folder: &std::path::Path) -> Result<Option<Container>, String> {
+async fn in_container(
+    repo: Option<&pabrica_config::RepoConfig>,
+    folder: &std::path::Path,
+) -> Result<Option<Container>, String> {
     if !repo.is_some_and(|r| r.devcontainer) {
         return Ok(None);
     }
-    pabrica_agents::devcontainer::attach(folder).await.map(Some).map_err(|e| e.to_string())
+    pabrica_agents::devcontainer::attach(folder)
+        .await
+        .map(Some)
+        .map_err(|e| e.to_string())
 }
 
 /// Where `pabrica api` in a dev container reaches the app; set everywhere, used only in containers.
@@ -1192,7 +1198,11 @@ impl Core {
                     return;
                 }
             };
-            let effort = cfg.agents.effort.get(&l.task.kind).map(|e| e.as_str().to_owned());
+            let effort = cfg
+                .agents
+                .effort
+                .get(&l.task.kind)
+                .map(|e| e.as_str().to_owned());
             let spec = SessionSpec {
                 container,
                 session: l.session.id.clone(),
@@ -1394,7 +1404,8 @@ impl Core {
                     });
                 } else {
                     let error = format!("no signed-in account for {}", pr.provider);
-                    self.state.mark_ready_failed(&pr, error, false, self.deps.clock.now());
+                    self.state
+                        .mark_ready_failed(&pr, error, false, self.deps.clock.now());
                 }
             }
             Effect::RaisePr {
@@ -2192,7 +2203,12 @@ impl Core {
                 let mut r = self.state.handle(other, now);
                 // Temp runs live outside the state: chats here, set-up prompts in the registry.
                 if let Ok(Reply::Orchestrator(o)) = &mut r {
-                    o.temp = self.chats.temp().into_iter().chain(crate::temp::list()).collect();
+                    o.temp = self
+                        .chats
+                        .temp()
+                        .into_iter()
+                        .chain(crate::temp::list())
+                        .collect();
                 }
                 r
             }
@@ -2420,7 +2436,9 @@ impl Core {
             let repo = row.repo.as_ref().and_then(|id| cfg.repo(id)).cloned();
             let ws = {
                 let _g = lock.lock().await;
-                deps.workspaces.ensure(&row, repo.as_ref(), untrusted, None).await
+                deps.workspaces
+                    .ensure(&row, repo.as_ref(), untrusted, None)
+                    .await
             };
             let ws = match ws {
                 Ok(w) => in_container(repo.as_ref(), &w.path).await.map(|c| (w, c)),

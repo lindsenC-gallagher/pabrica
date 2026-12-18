@@ -18,7 +18,8 @@ use async_trait::async_trait;
 use chrono::Utc;
 use pabrica_core::{
     Comment, EntityRef, EventKind, Identity, IntegrationEvent, PrDetail, PrRef, ProviderId,
-    RateState, RemoteHit, RemoteState, WorkItemDetail, WorkItemDraft, WorkItemRef, WorkItemSnapshot,
+    RateState, RemoteHit, RemoteState, WorkItemDetail, WorkItemDraft, WorkItemRef,
+    WorkItemSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -400,10 +401,16 @@ impl AdoProvider {
             (i.id, (text("System.Title"), text("System.WorkItemType")))
         };
         let mut out: HashMap<u64, (String, String)> = items.iter().map(info).collect();
-        let mut want: Vec<u64> = items.iter().filter_map(parent_id).filter(|p| !out.contains_key(p)).collect();
+        let mut want: Vec<u64> = items
+            .iter()
+            .filter_map(parent_id)
+            .filter(|p| !out.contains_key(p))
+            .collect();
         want.sort_unstable();
         want.dedup();
-        if !want.is_empty() && let Ok(found) = self.fetch(&want).await {
+        if !want.is_empty()
+            && let Ok(found) = self.fetch(&want).await
+        {
             out.extend(found.iter().map(info));
         }
         out
@@ -816,7 +823,9 @@ impl Provider for AdoProvider {
             .map(|(f, v)| serde_json::json!({ "op": "add", "path": format!("/fields/{f}"), "value": v }))
             .collect();
         if let Some(c) = draft.comment.as_ref().filter(|c| !c.trim().is_empty()) {
-            ops.push(serde_json::json!({ "op": "add", "path": "/fields/System.History", "value": c }));
+            ops.push(
+                serde_json::json!({ "op": "add", "path": "/fields/System.History", "value": c }),
+            );
         }
         let url = format!(
             "{}/_apis/wit/workitems/{}?api-version={}",
@@ -824,7 +833,12 @@ impl Provider for AdoProvider {
         );
         let body = serde_json::Value::Array(ops);
         self.client
-            .send_as(Method::Patch, &url, Some(&body), "application/json-patch+json")
+            .send_as(
+                Method::Patch,
+                &url,
+                Some(&body),
+                "application/json-patch+json",
+            )
             .await?;
         Ok(())
     }

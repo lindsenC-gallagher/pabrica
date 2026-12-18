@@ -1133,7 +1133,12 @@ fn thread_note(id: u64, user: &str, body: &str, at: &str) -> Value {
 async fn my_approval_removed_by_a_push_and_my_thread_answered_on_someone_elses_mr() {
     let fake = FakeTransport::new();
     quiet(&fake);
-    let mine = thread_note(5001, "riley", "Rename this to retry_after", "2026-12-16T09:00:00Z");
+    let mine = thread_note(
+        5001,
+        "riley",
+        "Rename this to retry_after",
+        "2026-12-16T09:00:00Z",
+    );
     let reply = thread_note(5002, "sam", "Renamed", "2026-12-16T09:30:00Z");
     let open = serde_json::json!([{"id": "dmine", "individual_note": false, "notes": [mine]}]);
     let answered =
@@ -1146,7 +1151,11 @@ async fn my_approval_removed_by_a_push_and_my_thread_answered_on_someone_elses_m
     };
     fake.on(Method::Get, P42, sams())
         .on(Method::Get, P42, sams())
-        .on(Method::Get, &format!("{P42}/approvals"), approved_by("riley"))
+        .on(
+            Method::Get,
+            &format!("{P42}/approvals"),
+            approved_by("riley"),
+        )
         .on(Method::Get, &format!("{P42}/approvals"), ok("approvals_42"))
         .on(
             Method::Get,
@@ -1174,10 +1183,13 @@ async fn my_approval_removed_by_a_push_and_my_thread_answered_on_someone_elses_m
             .collect()
     };
     let first = mine_only(gl.poll(&hot42()).await.unwrap());
-    assert!(matches!(
-        &first[..],
-        [EventKind::MyReviewComment { thread_id, wants_change: true, .. }] if thread_id == "dmine"
-    ), "{first:?}");
+    assert!(
+        matches!(
+            &first[..],
+            [EventKind::MyReviewComment { thread_id, wants_change: true, .. }] if thread_id == "dmine"
+        ),
+        "{first:?}"
+    );
     let second = mine_only(gl.poll(&hot42()).await.unwrap());
     assert_eq!(second.len(), 2, "{second:?}");
     assert!(matches!(&second[0], EventKind::MyApprovalReset { .. }));

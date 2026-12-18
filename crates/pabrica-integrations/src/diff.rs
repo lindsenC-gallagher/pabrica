@@ -70,8 +70,12 @@ pub fn diff_pr(
         }
         // Providers fill `my_review` only on others' PRs, so this never fires on mine.
         match (approved_by_me(p), approved_by_me(next)) {
-            (true, false) => push(EventKind::MyApprovalReset { head_sha: next.head_sha.clone() }),
-            (false, true) => push(EventKind::MyApproved { head_sha: next.head_sha.clone() }),
+            (true, false) => push(EventKind::MyApprovalReset {
+                head_sha: next.head_sha.clone(),
+            }),
+            (false, true) => push(EventKind::MyApproved {
+                head_sha: next.head_sha.clone(),
+            }),
             _ => {}
         }
     }
@@ -128,7 +132,6 @@ fn approved_by_me(s: &PrSnapshot) -> bool {
         .as_ref()
         .is_some_and(|r| r.state == MyReviewState::Approved)
 }
-
 
 /// A review thread as the my-comment scan needs it. Providers leave out bots' replies.
 #[derive(Clone, Debug)]
@@ -245,7 +248,9 @@ pub fn claude_events(
 ) -> Vec<IntegrationEvent> {
     let mut sorted: Vec<&Remark> = remarks.iter().collect();
     sorted.sort_by_key(|r| r.at);
-    let is_bot = |r: &Remark| r.author.eq_ignore_ascii_case(bot) || (me.is(&r.author) && is_ai_reply(&r.body));
+    let is_bot = |r: &Remark| {
+        r.author.eq_ignore_ascii_case(bot) || (me.is(&r.author) && is_ai_reply(&r.body))
+    };
     let mut taken = vec![false; sorted.len()];
     let mut out = Vec::new();
     for (i, m) in sorted.iter().enumerate() {
@@ -457,7 +462,10 @@ mod tests {
     fn leaving_the_merge_queue_unmerged_fires_once_and_merging_from_it_is_a_merge() {
         let mut queued = base();
         queued.in_merge_queue = true;
-        assert_eq!(kinds(&queued, &base(), &[]), vec![EventKind::MergeQueueLeft]);
+        assert_eq!(
+            kinds(&queued, &base(), &[]),
+            vec![EventKind::MergeQueueLeft]
+        );
         assert!(kinds(&base(), &queued, &[]).is_empty());
         let mut merged = base();
         merged.state = PrState::Merged;
@@ -616,7 +624,10 @@ mod my_thread_tests {
 
     #[test]
     fn my_open_comment_then_the_authors_reply() {
-        let waiting = thread("T1", vec![note("1", "octo-me", "Cap the backoff at 30s", 0)]);
+        let waiting = thread(
+            "T1",
+            vec![note("1", "octo-me", "Cap the backoff at 30s", 0)],
+        );
         let got = kinds(std::slice::from_ref(&waiting));
         assert_eq!(got.len(), 1);
         assert!(matches!(
@@ -706,7 +717,12 @@ mod claude_tests {
     fn a_claude_code_reply_under_my_name_answers_and_is_no_mention() {
         let remarks = [
             remark("1", "octo-me", "@claude check the canary", 0),
-            remark("2", "octo-me", "> 🤖 **Claude Code**, acting on the `@claude` ask: done.", 1),
+            remark(
+                "2",
+                "octo-me",
+                "> 🤖 **Claude Code**, acting on the `@claude` ask: done.",
+                1,
+            ),
         ];
         let k = kinds(&remarks, false);
         assert_eq!(k.len(), 2, "{k:?}");

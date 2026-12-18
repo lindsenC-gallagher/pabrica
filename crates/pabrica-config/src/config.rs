@@ -737,7 +737,10 @@ mod tests {
         assert_eq!(a.effort[&TaskKind::Plan].as_str(), "max");
         assert!(a.clean_session(TaskKind::Plan), "set");
         assert!(a.clean_session(TaskKind::Develop), "default: fresh");
-        assert!(!a.clean_session(TaskKind::FixCi), "default: carries on Develop");
+        assert!(
+            !a.clean_session(TaskKind::FixCi),
+            "default: carries on Develop"
+        );
         assert!(serde_saphyr::from_str::<AgentsConfig>("effort: { develop: huge }").is_err());
     }
 

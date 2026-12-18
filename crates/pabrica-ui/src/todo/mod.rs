@@ -12,10 +12,10 @@ use gpui::{
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, prelude::*, px,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Paste, Textarea, TextareaState};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use pabrica_core::{
     Command, EngineHandle, EntityRef, NewTodo, Reply, TodoId, TodoPatch, TodoSection, TodoView,
@@ -57,7 +57,10 @@ gpui::actions!(
 /// What `u` reverses: the last delete or promote.
 enum UndoStep {
     Deleted(TodoView),
-    Promoted { todo: TodoId, row: pabrica_core::RowId },
+    Promoted {
+        todo: TodoId,
+        row: pabrica_core::RowId,
+    },
 }
 
 const LIST: &str = "TodoList";
@@ -425,8 +428,12 @@ impl TodoPage {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(Reply::RowCreated { id }) => {
-                        this.undo = Some(UndoStep::Promoted { todo: todo.clone(), row: id.clone() });
-                        this.status = Some("Promoted to a personal row. Press u on Todo to undo.".into());
+                        this.undo = Some(UndoStep::Promoted {
+                            todo: todo.clone(),
+                            row: id.clone(),
+                        });
+                        this.status =
+                            Some("Promoted to a personal row. Press u on Todo to undo.".into());
                         cx.emit(OpenEntity(EntityRef::Row(id)));
                     }
                     Ok(other) => this.error = Some(format!("Unexpected reply: {other:?}")),
@@ -1067,13 +1074,11 @@ impl TodoPage {
                 let id = id.clone();
                 move |this, _, window, cx| this.open_prompt(PromptKind::Due(id.clone()), window, cx)
             })));
-            meta = meta.child(
-                chip("ed-remind".into(), "+ Reminder".into(), cx).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.open_prompt(PromptKind::Reminder(id.clone()), window, cx)
-                    },
-                )),
-            );
+            meta = meta.child(chip("ed-remind".into(), "+ Reminder".into(), cx).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.open_prompt(PromptKind::Reminder(id.clone()), window, cx)
+                }),
+            ));
             for r in &t.reminders {
                 let rid = r.id.clone();
                 meta = meta.child(

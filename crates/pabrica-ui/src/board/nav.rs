@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use pabrica_core::{
-    Activity, Agent, AgentId, BoardCounts, BoardFilter, BoardSnapshot, NewRow, NewTask, RepoId, RowId, RowKind,
-    RowView, SessionState, TaskId, TaskPatch, TaskStatus, TaskView,
+    Activity, Agent, AgentId, BoardCounts, BoardFilter, BoardSnapshot, NewRow, NewTask, RepoId,
+    RowId, RowKind, RowView, SessionState, TaskId, TaskPatch, TaskStatus, TaskView,
 };
 
 /// What the keyboard cursor is on: a row header or a card.
@@ -1196,7 +1196,10 @@ mod tests {
         let mut f = BoardFilter::default();
         Chip::HasPr.toggle(&mut f);
         let base = without_chips(&f);
-        assert!(!Chip::HasPr.is_on(&base), "counts ignore the chips that are on");
+        assert!(
+            !Chip::HasPr.is_on(&base),
+            "counts ignore the chips that are on"
+        );
         let b = board();
         let counts = chip_counts(&b.rows, &base);
         for (i, c) in Chip::ALL.into_iter().enumerate() {
@@ -1218,7 +1221,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(column_count(&c, None), 2);
-        assert_eq!(column_count(&c, Some(Column::InProgress)), 4, "blocked and answered sit there");
+        assert_eq!(
+            column_count(&c, Some(Column::InProgress)),
+            4,
+            "blocked and answered sit there"
+        );
         assert_eq!(count_label(1, Some(3)), "1/3");
         assert_eq!(count_label(3, Some(3)), "3/3");
         assert_eq!(count_label(3, None), "3");
@@ -1228,9 +1235,18 @@ mod tests {
     fn new_rows_start_on_the_default_repo_or_the_first() {
         let repos: Vec<RepoId> = vec!["a".into(), "b".into()];
         let cfg = |d: serde_json::Value| serde_json::json!({"app": {"default_repo": d}});
-        assert_eq!(config_default_repo(&cfg("b".into()), &repos), Some("b".into()));
-        assert_eq!(config_default_repo(&cfg("gone".into()), &repos), Some("a".into()));
-        assert_eq!(config_default_repo(&cfg(serde_json::Value::Null), &repos), Some("a".into()));
+        assert_eq!(
+            config_default_repo(&cfg("b".into()), &repos),
+            Some("b".into())
+        );
+        assert_eq!(
+            config_default_repo(&cfg("gone".into()), &repos),
+            Some("a".into())
+        );
+        assert_eq!(
+            config_default_repo(&cfg(serde_json::Value::Null), &repos),
+            Some("a".into())
+        );
         assert_eq!(config_default_repo(&cfg("b".into()), &[]), None);
     }
 }
@@ -1277,11 +1293,16 @@ mod header_tests {
 
     #[test]
     fn only_the_last_open_task_of_a_row_without_a_pr_ends_the_row() {
-        let board = pabrica_core::fixtures::FakeState::sample().board(&pabrica_core::BoardFilter::default());
+        let board = pabrica_core::fixtures::FakeState::sample()
+            .board(&pabrica_core::BoardFilter::default());
         let mut view = board
             .rows
             .iter()
-            .find(|r| r.row.kind == pabrica_core::RowKind::Feature && r.row.pr.is_none() && r.tasks.len() >= 2)
+            .find(|r| {
+                r.row.kind == pabrica_core::RowKind::Feature
+                    && r.row.pr.is_none()
+                    && r.tasks.len() >= 2
+            })
             .cloned()
             .expect("a feature row with two tasks and no PR");
         for t in &mut view.tasks {
@@ -1293,19 +1314,31 @@ mod header_tests {
             t.task.status = TaskStatus::Closed;
         }
         assert!(closing_ends_row(&view, &a));
-        assert!(!closing_ends_row(&view, &b), "b is already closed; a stays open");
+        assert!(
+            !closing_ends_row(&view, &b),
+            "b is already closed; a stays open"
+        );
     }
 
     #[test]
     fn approved_and_merge_lines_read_the_pr() {
         use pabrica_core::{CheckRollup as C, Mergeable as M, PrState, ReviewDecision as R};
-        let board = pabrica_core::fixtures::FakeState::sample().board(&pabrica_core::BoardFilter::default());
-        let mut pr = board.rows.iter().find_map(|r| r.pr.clone()).expect("a sample PR");
-        (pr.state, pr.draft, pr.mergeable, pr.review, pr.checks) = (PrState::Open, false, M::Mergeable, R::Approved, C::Success);
+        let board = pabrica_core::fixtures::FakeState::sample()
+            .board(&pabrica_core::BoardFilter::default());
+        let mut pr = board
+            .rows
+            .iter()
+            .find_map(|r| r.pr.clone())
+            .expect("a sample PR");
+        (pr.state, pr.draft, pr.mergeable, pr.review, pr.checks) =
+            (PrState::Open, false, M::Mergeable, R::Approved, C::Success);
         assert_eq!(approved_text(&pr).0, "yes");
         assert_eq!(merge_text(&pr).0, "mergeable");
         pr.review = R::ReviewRequired;
-        assert_eq!((approved_text(&pr).0, merge_text(&pr).0), ("waiting", "blocked"));
+        assert_eq!(
+            (approved_text(&pr).0, merge_text(&pr).0),
+            ("waiting", "blocked")
+        );
         pr.checks = C::Failure;
         assert_eq!(merge_text(&pr).0, "ci fail");
         pr.review = R::None;
@@ -1318,12 +1351,24 @@ mod header_tests {
     fn shift_k_lines_name_the_pr_in_full_and_skip_what_is_missing() {
         use pabrica_core::fixtures::FakeState;
         let board = FakeState::sample().board(&pabrica_core::BoardFilter::default());
-        let with_pr = board.rows.iter().find(|r| r.pr.is_some()).expect("a sample row with a PR");
+        let with_pr = board
+            .rows
+            .iter()
+            .find(|r| r.pr.is_some())
+            .expect("a sample row with a PR");
         let lines = header_lines(with_pr);
         let pr = with_pr.pr.as_ref().unwrap();
         assert!(lines.contains(&("PR".into(), format!("#{} {}", pr.pr.number, pr.title))));
-        let bare = board.rows.iter().find(|r| r.row.pr.is_none() && r.row.work_item.is_none() && r.row.branch.is_none()).expect("a bare sample row");
-        assert!(header_lines(bare).iter().all(|(k, _)| k != "PR" && !k.starts_with("ADO")));
+        let bare = board
+            .rows
+            .iter()
+            .find(|r| r.row.pr.is_none() && r.row.work_item.is_none() && r.row.branch.is_none())
+            .expect("a bare sample row");
+        assert!(
+            header_lines(bare)
+                .iter()
+                .all(|(k, _)| k != "PR" && !k.starts_with("ADO"))
+        );
     }
 }
 
@@ -1334,7 +1379,10 @@ pub fn header_lines(view: &pabrica_core::RowView) -> Vec<(String, String)> {
         let snap = view.work_item.as_ref();
         let kind = snap.map(|s| s.kind.clone()).unwrap_or_default();
         let title = snap.map_or(String::new(), |s| format!(" {}", s.title));
-        out.push((format!("ADO {}", if kind.is_empty() { "item".into() } else { kind }), format!("AB#{}{title}", w.id)));
+        out.push((
+            format!("ADO {}", if kind.is_empty() { "item".into() } else { kind }),
+            format!("AB#{}{title}", w.id),
+        ));
     }
     match (&view.pr, &view.row.pr) {
         (Some(p), _) => out.push(("PR".into(), format!("#{} {}", p.pr.number, p.title))),

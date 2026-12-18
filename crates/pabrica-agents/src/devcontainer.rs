@@ -25,12 +25,23 @@ const CLI_PATH: &str = "/usr/local/bin/pabrica";
 impl Container {
     /// `docker exec` arguments that run `program args` in the container's folder with `env`.
     /// `tty` for a terminal, else stdin and stdout are piped (an agent's stream-json).
-    pub fn exec_args(&self, program: &str, args: &[String], env: &[(String, String)], tty: bool) -> Vec<String> {
+    pub fn exec_args(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        tty: bool,
+    ) -> Vec<String> {
         let mut a: Vec<String> = vec!["exec".into(), "-i".into()];
         if tty {
             a.push("-t".into());
         }
-        a.extend(["-u".into(), self.user.clone(), "-w".into(), self.workdir.clone()]);
+        a.extend([
+            "-u".into(),
+            self.user.clone(),
+            "-w".into(),
+            self.workdir.clone(),
+        ]);
         for (k, v) in env {
             a.extend(["-e".into(), format!("{k}={v}")]);
         }
@@ -50,15 +61,27 @@ pub async fn attach(folder: &Path) -> Result<Container, AgentError> {
             folder.display()
         )));
     }
-    let config = devcontainer(&["read-configuration", "--workspace-folder", &path_arg(folder)]).await?;
-    let (workdir, user) = parse_configuration(&config)
-        .ok_or_else(|| AgentError::Other(format!("could not read the dev container config of {}", folder.display())))?;
+    let config = devcontainer(&[
+        "read-configuration",
+        "--workspace-folder",
+        &path_arg(folder),
+    ])
+    .await?;
+    let (workdir, user) = parse_configuration(&config).ok_or_else(|| {
+        AgentError::Other(format!(
+            "could not read the dev container config of {}",
+            folder.display()
+        ))
+    })?;
     let id = match find_container(folder).await? {
         Some(id) => id,
         None => {
             devcontainer(&["up", "--workspace-folder", &path_arg(folder)]).await?;
             find_container(folder).await?.ok_or_else(|| {
-                AgentError::Other(format!("devcontainer up ran, but no container is labelled with {}", folder.display()))
+                AgentError::Other(format!(
+                    "devcontainer up ran, but no container is labelled with {}",
+                    folder.display()
+                ))
             })?
         }
     };
@@ -70,8 +93,14 @@ pub async fn attach(folder: &Path) -> Result<Container, AgentError> {
 /// The workspace folder inside the container and the user to run as, from `devcontainer read-configuration`.
 pub fn parse_configuration(json: &str) -> Option<(String, String)> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    let s = |p: &str| v.pointer(p).and_then(|x| x.as_str()).filter(|x| !x.is_empty()).map(str::to_owned);
-    let workdir = s("/workspace/workspaceFolder").or_else(|| s("/configuration/workspaceFolder"))?;
+    let s = |p: &str| {
+        v.pointer(p)
+            .and_then(|x| x.as_str())
+            .filter(|x| !x.is_empty())
+            .map(str::to_owned)
+    };
+    let workdir =
+        s("/workspace/workspaceFolder").or_else(|| s("/configuration/workspaceFolder"))?;
     let user = s("/configuration/remoteUser")
         .or_else(|| s("/configuration/containerUser"))
         .unwrap_or_else(|| "root".into());
@@ -190,7 +219,9 @@ case "$line" in *'"ok":true'*) exit 0 ;; *) exit 1 ;; esac
 /// `devcontainer` is a `.cmd` on Windows, which `Command` runs only by its full name.
 async fn devcontainer(args: &[&str]) -> Result<String, AgentError> {
     let exe = which::which("devcontainer").map_err(|e| {
-        AgentError::NotFound(format!("devcontainer CLI ({e}); install it with `npm i -g @devcontainers/cli`"))
+        AgentError::NotFound(format!(
+            "devcontainer CLI ({e}); install it with `npm i -g @devcontainers/cli`"
+        ))
     })?;
     run(&exe.to_string_lossy(), args).await
 }
@@ -205,8 +236,16 @@ async fn run(program: &str, args: &[&str]) -> Result<String, AgentError> {
         .map_err(|e| AgentError::Other(format!("{program}: {e}")))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
-        return Err(AgentError::Other(format!("{program} {} failed: {last}", args.join(" "))));
+        let last = err
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim();
+        return Err(AgentError::Other(format!(
+            "{program} {} failed: {last}",
+            args.join(" ")
+        )));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -223,17 +262,29 @@ mod tests {
     fn the_config_gives_the_folder_inside_and_the_user() {
         let json = r#"{"configuration":{"workspaceFolder":"/workspaces/x","remoteUser":"dev"},
                        "workspace":{"workspaceFolder":"/workspaces/app"}}"#;
-        assert_eq!(parse_configuration(json), Some(("/workspaces/app".into(), "dev".into())));
+        assert_eq!(
+            parse_configuration(json),
+            Some(("/workspaces/app".into(), "dev".into()))
+        );
         let bare = r#"{"configuration":{"workspaceFolder":"/w"}}"#;
-        assert_eq!(parse_configuration(bare), Some(("/w".into(), "root".into())));
+        assert_eq!(
+            parse_configuration(bare),
+            Some(("/w".into(), "root".into()))
+        );
         assert_eq!(parse_configuration(r#"{"configuration":{}}"#), None);
     }
 
     #[test]
     fn a_container_label_matches_its_folder_whatever_the_case_or_slashes() {
-        assert!(same_folder(r"c:\Dev\cc-workspaces\2", Path::new(r"C:\Dev\cc-workspaces\2")));
+        assert!(same_folder(
+            r"c:\Dev\cc-workspaces\2",
+            Path::new(r"C:\Dev\cc-workspaces\2")
+        ));
         assert!(same_folder("C:/Dev/app/", Path::new(r"C:\Dev\app")));
-        assert!(!same_folder(r"c:\Dev\cc-workspaces\2", Path::new(r"C:\Dev\cc-workspaces\3")));
+        assert!(!same_folder(
+            r"c:\Dev\cc-workspaces\2",
+            Path::new(r"C:\Dev\cc-workspaces\3")
+        ));
     }
 
     #[test]
@@ -247,9 +298,24 @@ mod tests {
         let a = c.exec_args("claude", &["-p".into()], &env, false);
         assert_eq!(
             a,
-            ["exec", "-i", "-u", "dev", "-w", "/workspaces/app", "-e", "PABRICA_TASK_ID=t1", "abc", "claude", "-p"]
+            [
+                "exec",
+                "-i",
+                "-u",
+                "dev",
+                "-w",
+                "/workspaces/app",
+                "-e",
+                "PABRICA_TASK_ID=t1",
+                "abc",
+                "claude",
+                "-p"
+            ]
         );
-        assert!(c.exec_args("bash", &[], &[], true).contains(&"-t".to_owned()));
+        assert!(
+            c.exec_args("bash", &[], &[], true)
+                .contains(&"-t".to_owned())
+        );
     }
 
     #[test]

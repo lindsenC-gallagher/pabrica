@@ -452,8 +452,14 @@ impl State {
             if !r.is_open() {
                 continue;
             }
-            let pr = r.pr.as_ref().and_then(|p| self.pr_snapshot(p)).map(|s| s.title.as_str());
-            let wi = r.work_item.as_ref().and_then(|w| self.work_items.iter().find(|s| &s.wi == w));
+            let pr =
+                r.pr.as_ref()
+                    .and_then(|p| self.pr_snapshot(p))
+                    .map(|s| s.title.as_str());
+            let wi = r
+                .work_item
+                .as_ref()
+                .and_then(|w| self.work_items.iter().find(|s| &s.wi == w));
             if let Some(t) = inferred_title(&r.title, pr, wi.map(|s| s.title.as_str())) {
                 self.rows[i].title = t;
                 self.save_row(i);
@@ -545,11 +551,16 @@ impl State {
     fn fill_human_review(&mut self, row: &RowId, summary: &str) {
         let open = |t: &Task| {
             &t.row_id == row
-                && matches!(t.kind, TaskKind::CodeReview | TaskKind::HumanReview | TaskKind::Signoff)
+                && matches!(
+                    t.kind,
+                    TaskKind::CodeReview | TaskKind::HumanReview | TaskKind::Signoff
+                )
                 && t.status != TaskStatus::Closed
                 && t.body_md.trim().is_empty()
         };
-        let hits: Vec<usize> = (0..self.tasks.len()).filter(|&i| open(&self.tasks[i])).collect();
+        let hits: Vec<usize> = (0..self.tasks.len())
+            .filter(|&i| open(&self.tasks[i]))
+            .collect();
         for i in hits {
             self.tasks[i].body_md = summary.to_owned();
             self.save_task(i);
@@ -1053,7 +1064,8 @@ impl State {
                 // Held until the PR's state arrives, so Research does not start on finished work.
                 None if new.kind.takes_yolo() => {
                     let i = self.rows.len() - 1;
-                    self.auto_start_pending.insert(id.clone(), self.rows[i].hold);
+                    self.auto_start_pending
+                        .insert(id.clone(), self.rows[i].hold);
                     self.rows[i].hold = true;
                     self.save_row(i);
                 }
@@ -1392,7 +1404,11 @@ impl State {
                 let orphans: Vec<TaskId> = self
                     .tasks
                     .iter()
-                    .filter(|t| t.row_id == id && t.status == TaskStatus::InProgress && !t.kind.runs_remotely())
+                    .filter(|t| {
+                        t.row_id == id
+                            && t.status == TaskStatus::InProgress
+                            && !t.kind.runs_remotely()
+                    })
                     .filter(|t| t.session.as_ref().is_none_or(|s| !self.live.contains(s)))
                     .map(|t| t.id.clone())
                     .collect();
@@ -1433,8 +1449,18 @@ impl State {
                     artifacts,
                     deps,
                     roster: self.agents.clone(),
-                    history: self.task_status.iter().filter(|c| c.task_id == id).cloned().collect(),
-                    runs: self.sessions.iter().filter(|s| s.task_id.as_ref() == Some(&id)).cloned().collect(),
+                    history: self
+                        .task_status
+                        .iter()
+                        .filter(|c| c.task_id == id)
+                        .cloned()
+                        .collect(),
+                    runs: self
+                        .sessions
+                        .iter()
+                        .filter(|s| s.task_id.as_ref() == Some(&id))
+                        .cloned()
+                        .collect(),
                 }))
             }
             TaskCreate(new) => {

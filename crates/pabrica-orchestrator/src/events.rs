@@ -147,7 +147,13 @@ impl State {
         // Add follow-ups first: closing the merge task may otherwise close the row before cleanup exists.
         let new = tasks_for_event(&row, &self.tasks, ev, &me);
         let ids = self.add_tasks(new, now);
-        let mentions: Vec<TaskId> = ids.into_iter().filter(|id| self.task(id).is_ok_and(|t| t.kind == TaskKind::ClaudeMention)).collect();
+        let mentions: Vec<TaskId> = ids
+            .into_iter()
+            .filter(|id| {
+                self.task(id)
+                    .is_ok_and(|t| t.kind == TaskKind::ClaudeMention)
+            })
+            .collect();
         self.batch_mentions.extend(mentions);
         if let Some((id, answer)) = claude_answer_for(row_id, &self.tasks, ev)
             && self
@@ -162,7 +168,9 @@ impl State {
             // Made from this same poll: the answer was already there, so nothing is left to read.
             let stale = self.batch_mentions.contains(&id);
             if stale {
-                let done = TransitionCause::Close { resolution: pabrica_core::Resolution::Done };
+                let done = TransitionCause::Close {
+                    resolution: pabrica_core::Resolution::Done,
+                };
                 let _ = self.move_task(&id, TaskStatus::Closed, done, now);
             } else {
                 self.notify_answered(&id, now);
@@ -206,14 +214,14 @@ impl State {
                 self.close_kind(row_id, TaskKind::ReReview, Resolution::Superseded, now)
             }
             // Reset while the PR is still approved by others: nothing for me to do.
-            EventKind::MyApprovalReset { .. }
-                if matches!(&ev.target, EntityRef::Pr(p) if self.pr_snapshot(p).is_some_and(|s| s.review == ReviewDecision::Approved)) =>
-            {
+            EventKind::MyApprovalReset { .. } if matches!(&ev.target, EntityRef::Pr(p) if self.pr_snapshot(p).is_some_and(|s| s.review == ReviewDecision::Approved)) => {
                 self.close_kind(row_id, TaskKind::ReReview, Resolution::Superseded, now)
             }
             EventKind::PrMergeReady { .. } => {
                 let url = match &ev.target {
-                    EntityRef::Pr(p) => self.pr_snapshot(p).map_or_else(|| p.to_string(), |s| s.url.clone()),
+                    EntityRef::Pr(p) => self
+                        .pr_snapshot(p)
+                        .map_or_else(|| p.to_string(), |s| s.url.clone()),
                     _ => String::new(),
                 };
                 self.arm_merge(row_id, url, now);

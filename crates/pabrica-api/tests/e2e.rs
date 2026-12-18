@@ -292,6 +292,12 @@ fn the_container_port_refuses_calls_without_a_session_token() {
     };
     let r = ask(r#"{"id":1,"method":"board.get"}"#);
     assert_eq!(r["ok"], false, "{r}");
-    assert!(r["error"]["message"].as_str().unwrap().contains("PABRICA_SESSION_TOKEN"), "{r}");
+    assert!(
+        r["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("PABRICA_SESSION_TOKEN"),
+        "{r}"
+    );
     assert_eq!(pabrica_core::container_api_port(), Some(port));
 }

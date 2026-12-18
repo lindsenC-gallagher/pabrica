@@ -435,12 +435,26 @@ mod tests {
 
     fn raise(s: &mut State, kind: NotificationKind, key: &str) -> Option<NotificationId> {
         let now = Utc.with_ymd_and_hms(2026, 12, 18, 9, 0, 0).unwrap();
-        s.notify(kind, "t".into(), String::new(), None, vec![], key.into(), now)
+        s.notify(
+            kind,
+            "t".into(),
+            String::new(),
+            None,
+            vec![],
+            key.into(),
+            now,
+        )
     }
 
     fn list(s: &mut State, unread_only: bool) -> Vec<Notification> {
         let now = Utc.with_ymd_and_hms(2026, 12, 18, 9, 1, 0).unwrap();
-        match s.handle(Command::NotificationList { unread_only, limit: 50 }, now) {
+        match s.handle(
+            Command::NotificationList {
+                unread_only,
+                limit: 50,
+            },
+            now,
+        ) {
             Ok(Reply::Notifications(l)) => l,
             r => panic!("{r:?}"),
         }
@@ -453,12 +467,24 @@ mod tests {
         let wi = NotificationKind::WorkItemChanged;
         // Raised before it was turned off: hidden from then on too.
         raise(&mut s, wi, "old");
-        s.prefs.per_kind.insert(wi, Channel { off: true, ..Channel::BOTH });
+        s.prefs.per_kind.insert(
+            wi,
+            Channel {
+                off: true,
+                ..Channel::BOTH
+            },
+        );
         assert_eq!(raise(&mut s, wi, "new"), None);
         assert!(list(&mut s, false).is_empty());
 
         let m = NotificationKind::Mention;
-        s.prefs.per_kind.insert(m, Channel { silent: true, ..Channel::BOTH });
+        s.prefs.per_kind.insert(
+            m,
+            Channel {
+                silent: true,
+                ..Channel::BOTH
+            },
+        );
         assert!(raise(&mut s, m, "m").is_some());
         let all = list(&mut s, false);
         assert_eq!(all.len(), 1);
@@ -480,7 +506,11 @@ mod pr_summary_tests {
         let mut s = State::new(Default::default(), &Config::default(), now);
         let row = s.create_row(NewRow::new(RowKind::PrReview, "Review: x"), now);
         let task = |s: &State, k: TaskKind| {
-            s.tasks.iter().find(|t| t.row_id == row && t.kind == k).cloned().unwrap()
+            s.tasks
+                .iter()
+                .find(|t| t.row_id == row && t.kind == k)
+                .cloned()
+                .unwrap()
         };
         let summary = task(&s, TaskKind::PrSummary);
         s.handle(
@@ -492,6 +522,9 @@ mod pr_summary_tests {
             now,
         )
         .unwrap();
-        assert_eq!(task(&s, TaskKind::CodeReview).body_md, "## What it does\nAdds X.");
+        assert_eq!(
+            task(&s, TaskKind::CodeReview).body_md,
+            "## What it does\nAdds X."
+        );
     }
 }

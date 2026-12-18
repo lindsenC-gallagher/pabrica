@@ -308,8 +308,15 @@ impl Provider for FakeProvider {
             return Err(ProviderError::Http("502 Bad Gateway".into()));
         }
         let queued = *self.queue_merges.lock().unwrap()
-            && matches!(self.actions.lock().unwrap().last(), Some(ProviderAction::Merge { .. }));
-        Ok(if queued { ActOutcome::Queued } else { ActOutcome::Done })
+            && matches!(
+                self.actions.lock().unwrap().last(),
+                Some(ProviderAction::Merge { .. })
+            );
+        Ok(if queued {
+            ActOutcome::Queued
+        } else {
+            ActOutcome::Done
+        })
     }
     fn rate(&self) -> RateState {
         RateState::default()
@@ -812,9 +819,15 @@ async fn a_prompt_row_plans_its_own_tasks_then_the_agents_run_them() {
     let row = RowId(id);
     h.sessions(1).await;
     let plan = h.task(&h.driver.task_of(0)).await;
-    assert_eq!((plan.kind, plan.row_id.clone()), (TaskKind::Plan, row.clone()));
+    assert_eq!(
+        (plan.kind, plan.row_id.clone()),
+        (TaskKind::Plan, row.clone())
+    );
     let prompt = h.driver.spec(0).prompt;
-    assert!(prompt.contains("Add a CSV export to the history page"), "{prompt}");
+    assert!(
+        prompt.contains("Add a CSV export to the history page"),
+        "{prompt}"
+    );
     assert!(prompt.contains("task.create"), "{prompt}");
 
     // The planner creates the tasks through the API, as its own session.
@@ -852,7 +865,11 @@ async fn a_prompt_row_plans_its_own_tasks_then_the_agents_run_them() {
     assert_eq!(made.origin, TaskOrigin::Agent);
     assert!(made.depends_on.contains(&plan.id), "waits for the planner");
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(h.driver.count(), 1, "nothing starts while the planner works");
+    assert_eq!(
+        h.driver.count(),
+        1,
+        "nothing starts while the planner works"
+    );
 
     // Once the plan is done, the scheduler runs what it created, in order.
     h.finish(0).await;
@@ -1072,7 +1089,10 @@ async fn a_multi_line_command_is_shown_whole_and_has_no_one_click_allow() {
 #[tokio::test]
 async fn a_clone_that_is_not_free_sends_the_task_back_to_the_queue_not_blocked() {
     let h = H::new();
-    *h.ws.ensure_error.lock().unwrap() = Some(format!("{} app: C:\\c\\1: it has uncommitted changes", crate::state::NO_FREE_CLONE));
+    *h.ws.ensure_error.lock().unwrap() = Some(format!(
+        "{} app: C:\\c\\1: it has uncommitted changes",
+        crate::state::NO_FREE_CLONE
+    ));
     h.feature("dirty").await;
     // The failed launch never reaches the driver; the requeued task starts on the next pass.
     h.sessions(1).await;
@@ -1556,7 +1576,6 @@ async fn review_requests_become_pr_review_rows_that_close_on_merge() {
         .await;
 }
 
-
 #[tokio::test]
 async fn my_reset_approval_and_my_comments_on_someone_elses_pr_become_tasks() {
     let h = H::new();
@@ -1583,8 +1602,11 @@ async fn my_reset_approval_and_my_comments_on_someone_elses_pr_become_tasks() {
     assert!(again.is_assigned_to_me());
     assert_eq!(again.block, Some(BlockReason::HumanReview));
     let n = h.notifications().await;
-    assert!(n.iter().any(|n| n.kind == NotificationKind::HumanReviewReady
-        && n.title.starts_with("Your approval was reset")));
+    assert!(
+        n.iter()
+            .any(|n| n.kind == NotificationKind::HumanReviewReady
+                && n.title.starts_with("Your approval was reset"))
+    );
 
     // My comments: an FYI makes nothing, a change request waits on the author.
     let comment = |id: &str, text: &str| EventKind::MyReviewComment {
@@ -1605,7 +1627,11 @@ async fn my_reset_approval_and_my_comments_on_someone_elses_pr_become_tasks() {
         .unwrap();
     assert_eq!(waiting.status, TaskStatus::Waiting);
     assert_eq!(
-        h.tasks().await.iter().filter(|t| t.origin != TaskOrigin::Pipeline).count(),
+        h.tasks()
+            .await
+            .iter()
+            .filter(|t| t.origin != TaskOrigin::Pipeline)
+            .count(),
         2,
         "the FYI made no task"
     );
@@ -1651,7 +1677,10 @@ async fn my_reset_approval_and_my_comments_on_someone_elses_pr_become_tasks() {
     let t = h.task(&waiting.id).await;
     assert_eq!(t.kind, TaskKind::CheckReply);
     assert!(t.body_md.contains("Capped it at 30s"));
-    assert!(h.driver.spec(check).untrusted, "someone else's code: read only");
+    assert!(
+        h.driver.spec(check).untrusted,
+        "someone else's code: read only"
+    );
     let verdict = "1. Made? Yes.\n2. Right? Yes, the cap is applied in backoff().";
     h.call(Command::TaskBlock {
         id: waiting.id.clone(),
@@ -1661,20 +1690,26 @@ async fn my_reset_approval_and_my_comments_on_someone_elses_pr_become_tasks() {
     let t = h.task(&waiting.id).await;
     assert_eq!(t.status, TaskStatus::Blocked);
     assert!(t.is_assigned_to_me(), "mine to verify");
-    let arts = match h.call(Command::ArtifactList { row: row.id.clone() }).await {
+    let arts = match h
+        .call(Command::ArtifactList {
+            row: row.id.clone(),
+        })
+        .await
+    {
         Reply::Artifacts(a) => a,
         r => panic!("{r:?}"),
     };
-    assert!(arts.iter().any(|a| a.title == "Reply verdict" && a.content_md == verdict));
+    assert!(
+        arts.iter()
+            .any(|a| a.title == "Reply verdict" && a.content_md == verdict)
+    );
 
     // I approve again: the review-again task is done.
     h.integrate(EventKind::MyApproved {
         head_sha: "abc1234".into(),
     });
-    h.until(|| async {
-        h.task(&again.id).await.resolution == Some(Resolution::Done)
-    })
-    .await;
+    h.until(|| async { h.task(&again.id).await.resolution == Some(Resolution::Done) })
+        .await;
 }
 
 #[tokio::test]
@@ -2440,7 +2475,9 @@ async fn a_chat_error_is_reported_and_the_chat_can_be_deleted() {
 async fn agents_take_the_model_and_effort_from_config() {
     let mut cfg = config();
     cfg.agents.models.insert(TaskKind::Research, "opus".into());
-    cfg.agents.effort.insert(TaskKind::Research, pabrica_config::Effort::Xhigh);
+    cfg.agents
+        .effort
+        .insert(TaskKind::Research, pabrica_config::Effort::Xhigh);
     let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
     h.feature("Export").await;
     h.sessions(1).await;
@@ -2944,14 +2981,24 @@ async fn rate_limit_reports_reach_orchestrator_status_latest_per_window() {
             r => panic!("{r:?}"),
         }
     };
-    h.until(|| async { limits().await.seven_day.is_some_and(|w| w.used_pct == Some(86)) })
-        .await;
+    h.until(|| async {
+        limits()
+            .await
+            .seven_day
+            .is_some_and(|w| w.used_pct == Some(86))
+    })
+    .await;
     let l = limits().await;
     assert_eq!(l.five_hour.as_ref().and_then(|w| w.used_pct), Some(50));
     assert!(
-        pabrica_core::limit_warning(&l, 0.8, h.clock.now(), chrono::FixedOffset::east_opt(0).unwrap())
-            .unwrap()
-            .starts_with("Claude usage at 86% of the weekly limit")
+        pabrica_core::limit_warning(
+            &l,
+            0.8,
+            h.clock.now(),
+            chrono::FixedOffset::east_opt(0).unwrap()
+        )
+        .unwrap()
+        .starts_with("Claude usage at 86% of the weekly limit")
     );
 }
 
@@ -3044,7 +3091,11 @@ async fn a_finished_develop_task_pushes_the_branch_and_records_it() {
     );
     let n = h.notifications().await;
     // No push problem; the plan review notice is unrelated.
-    assert!(n.iter().all(|x| x.kind != NotificationKind::IntegrationProblem), "{n:?}");
+    assert!(
+        n.iter()
+            .all(|x| x.kind != NotificationKind::IntegrationProblem),
+        "{n:?}"
+    );
 }
 
 #[tokio::test]
@@ -3079,7 +3130,10 @@ async fn a_failed_push_is_recorded_and_notifies_me() {
     })
     .await;
     let n = h.notifications().await;
-    let push = n.iter().find(|n| n.kind == NotificationKind::IntegrationProblem).unwrap();
+    let push = n
+        .iter()
+        .find(|n| n.kind == NotificationKind::IntegrationProblem)
+        .unwrap();
     assert!(push.title.contains("Could not push"), "{}", push.title);
     assert!(push.body.contains("non-fast-forward"));
     let a = h.artifacts(&row).await;
@@ -3452,7 +3506,13 @@ async fn a_refused_task_complete_pushes_nothing_and_adds_no_artifacts() {
     })
     .await;
     // Closing Develop lets Raise draft PR run, which pushes on its own; let it finish first.
-    h.until(|| async { h.artifacts(&row).await.iter().any(|a| a.title == "Draft PR") }).await;
+    h.until(|| async {
+        h.artifacts(&row)
+            .await
+            .iter()
+            .any(|a| a.title == "Draft PR")
+    })
+    .await;
     let pushes = h.ws.pushed.lock().unwrap().len();
     let artifacts = h.artifacts(&row).await.len();
     let r = h
@@ -3988,10 +4048,7 @@ async fn task_assign_is_kept_by_the_orchestrator_and_checked() {
         .unwrap();
     assert_eq!(running.task.assignee, None);
     assert_eq!(running.assignee_name.as_deref(), Some("Agent 1"));
-    assert_eq!(
-        b.rows[0].agents,
-        [AgentId::from("agent-1"), AgentId::me()]
-    );
+    assert_eq!(b.rows[0].agents, [AgentId::from("agent-1"), AgentId::me()]);
     // Plan goes to Agent 2, not the free Agent 1 pabrica would pick.
     h.call(assign(&plan, Some("agent-2"))).await;
     // Develop is mine: no agent may pick it up.
@@ -4003,10 +4060,7 @@ async fn task_assign_is_kept_by_the_orchestrator_and_checked() {
         ErrorCode::NotFound
     );
     let human = of(TaskKind::HumanReview);
-    assert_eq!(
-        err(assign(&human, Some("agent-2"))).await,
-        ErrorCode::Rule
-    );
+    assert_eq!(err(assign(&human, Some("agent-2"))).await, ErrorCode::Rule);
     assert_eq!(
         err(assign(&research, Some("agent-3"))).await,
         ErrorCode::Conflict,
@@ -4303,7 +4357,12 @@ async fn a_feature_plan_waits_for_my_review_and_send_back_reworks_it_before_deve
     h.sessions(2).await;
     let plan = h.driver.task_of(1);
     let started = |n: usize| {
-        h.driver.emit(n, AgentEvent::Started { claude_session_id: format!("claude-{n}") })
+        h.driver.emit(
+            n,
+            AgentEvent::Started {
+                claude_session_id: format!("claude-{n}"),
+            },
+        )
     };
     started(1);
     let report = |id: &TaskId| Command::TaskComplete {
@@ -4323,7 +4382,10 @@ async fn a_feature_plan_waits_for_my_review_and_send_back_reworks_it_before_deve
             note: None,
         })
         .await;
-    assert!(matches!(r, Err(e) if e.code == ErrorCode::Rule), "send back needs a note");
+    assert!(
+        matches!(r, Err(e) if e.code == ErrorCode::Rule),
+        "send back needs a note"
+    );
     h.call(Command::TaskTriage {
         id: plan.clone(),
         fix: false,
@@ -4331,8 +4393,17 @@ async fn a_feature_plan_waits_for_my_review_and_send_back_reworks_it_before_deve
     })
     .await;
     h.sessions(3).await;
-    assert_eq!(h.driver.task_of(2), plan, "the plan is reworked, Develop waits");
-    assert!(h.driver.spec(2).prompt.contains("Split the export by month"));
+    assert_eq!(
+        h.driver.task_of(2),
+        plan,
+        "the plan is reworked, Develop waits"
+    );
+    assert!(
+        h.driver
+            .spec(2)
+            .prompt
+            .contains("Split the export by month")
+    );
     started(2);
     h.call(report(&plan)).await;
     h.until(|| async { h.task(&plan).await.status == TaskStatus::Blocked })
@@ -4369,7 +4440,10 @@ async fn a_row_can_start_part_way_by_hand_or_from_its_draft_pr() {
         panic!()
     };
     let manual = RowId(id);
-    assert_eq!(open_kinds(manual.clone()).await.first(), Some(&TaskKind::Develop));
+    assert_eq!(
+        open_kinds(manual.clone()).await.first(),
+        Some(&TaskKind::Develop)
+    );
     h.sessions(1).await;
     assert_eq!(h.task(&h.driver.task_of(0)).await.kind, TaskKind::Develop);
 
@@ -4390,7 +4464,10 @@ async fn a_row_can_start_part_way_by_hand_or_from_its_draft_pr() {
         Reply::Row(r) => r,
         r => panic!("{r:?}"),
     };
-    assert!(!row.view.row.hold, "the hold lifts once the PR state is known");
+    assert!(
+        !row.view.row.hold,
+        "the hold lifts once the PR state is known"
+    );
 }
 
 #[tokio::test]
@@ -4408,7 +4485,12 @@ async fn a_row_made_from_a_pr_link_takes_the_pr_title() {
         panic!()
     };
     let title = || async {
-        match h.call(Command::RowGet { id: RowId(id.clone()) }).await {
+        match h
+            .call(Command::RowGet {
+                id: RowId(id.clone()),
+            })
+            .await
+        {
             Reply::Row(r) => r.view.row.title,
             r => panic!("{r:?}"),
         }
@@ -4431,10 +4513,26 @@ async fn a_row_made_from_a_pr_link_takes_the_pr_title() {
 fn each_pool_clone_gets_an_agent_named_after_its_repo_and_folder() {
     use crate::state::clone_agent_name;
     use std::path::Path;
-    assert_eq!(clone_agent_name("cc-workspaces", None, Path::new(r"C:\Dev\cc-workspaces\3")), "ccw-3");
-    assert_eq!(clone_agent_name("cc-workspaces", Some("ccws"), Path::new(r"C:\Dev\cc-workspaces\3")), "ccws-3");
-    assert_eq!(clone_agent_name("app", None, Path::new("/src/app/7")), "app-7");
-    assert_eq!(clone_agent_name("my_big.repo", None, Path::new("/r/2")), "mybr-2");
+    assert_eq!(
+        clone_agent_name("cc-workspaces", None, Path::new(r"C:\Dev\cc-workspaces\3")),
+        "ccw-3"
+    );
+    assert_eq!(
+        clone_agent_name(
+            "cc-workspaces",
+            Some("ccws"),
+            Path::new(r"C:\Dev\cc-workspaces\3")
+        ),
+        "ccws-3"
+    );
+    assert_eq!(
+        clone_agent_name("app", None, Path::new("/src/app/7")),
+        "app-7"
+    );
+    assert_eq!(
+        clone_agent_name("my_big.repo", None, Path::new("/r/2")),
+        "mybr-2"
+    );
 }
 
 #[tokio::test]
@@ -4443,8 +4541,15 @@ async fn review_again_closes_once_anyone_approves() {
     let mut waiting = detail(PrState::Open, "feat", "");
     waiting.snapshot.review = ReviewDecision::ReviewRequired;
     h.provider.details.lock().unwrap().insert(pr_ref(), waiting);
-    h.integrate(EventKind::MyApprovalReset { head_sha: "abc1234".into() });
-    let open = || async { h.tasks().await.iter().any(|t| t.kind == TaskKind::ReReview && t.is_open()) };
+    h.integrate(EventKind::MyApprovalReset {
+        head_sha: "abc1234".into(),
+    });
+    let open = || async {
+        h.tasks()
+            .await
+            .iter()
+            .any(|t| t.kind == TaskKind::ReReview && t.is_open())
+    };
     h.until(open).await;
     h.integrate(EventKind::PrApproved);
     h.until(|| async {
@@ -4461,11 +4566,17 @@ async fn a_reset_while_others_still_approve_asks_nothing_of_me() {
     let h = H::new();
     let mut approved = detail(PrState::Open, "feat", "");
     approved.snapshot.review = ReviewDecision::Approved;
-    h.provider.details.lock().unwrap().insert(pr_ref(), approved);
+    h.provider
+        .details
+        .lock()
+        .unwrap()
+        .insert(pr_ref(), approved);
     h.integrate(EventKind::ReviewRequested);
     h.until(|| async { h.board().await.rows.len() == 1 }).await;
     h.call(Command::PrRefresh { pr: pr_ref() }).await;
-    h.integrate(EventKind::MyApprovalReset { head_sha: "abc1234".into() });
+    h.integrate(EventKind::MyApprovalReset {
+        head_sha: "abc1234".into(),
+    });
     h.until(|| async {
         h.tasks()
             .await
@@ -4480,18 +4591,32 @@ async fn an_approved_pr_skips_summary_and_code_review_unless_i_bring_one_back() 
     let h = H::new();
     let mut approved = detail(PrState::Open, "feat", "");
     approved.snapshot.review = ReviewDecision::Approved;
-    h.provider.details.lock().unwrap().insert(pr_ref(), approved);
+    h.provider
+        .details
+        .lock()
+        .unwrap()
+        .insert(pr_ref(), approved);
     h.call(Command::OrchestratorPause).await;
     h.integrate(EventKind::ReviewRequested);
-    let skipped = |k: TaskKind| move |t: &Task| t.kind == k && t.resolution == Some(Resolution::Superseded);
+    let skipped =
+        |k: TaskKind| move |t: &Task| t.kind == k && t.resolution == Some(Resolution::Superseded);
     h.until(|| async {
         let ts = h.tasks().await;
         ts.iter().any(skipped(TaskKind::PrSummary)) && ts.iter().any(skipped(TaskKind::CodeReview))
     })
     .await;
     // Dragged back: it runs anyway, even when the PR is seen as approved again.
-    let review = h.tasks().await.into_iter().find(|t| t.kind == TaskKind::CodeReview).unwrap();
-    h.call(Command::TaskMove { id: review.id.clone(), to: TaskStatus::Waiting }).await;
+    let review = h
+        .tasks()
+        .await
+        .into_iter()
+        .find(|t| t.kind == TaskKind::CodeReview)
+        .unwrap();
+    h.call(Command::TaskMove {
+        id: review.id.clone(),
+        to: TaskStatus::Waiting,
+    })
+    .await;
     h.call(Command::PrRefresh { pr: pr_ref() }).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(h.task(&review.id).await.is_open());

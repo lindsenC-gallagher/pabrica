@@ -58,7 +58,12 @@ impl Render for Ghost {
             .shadow_lg()
             .opacity(0.92)
             .child(div().text_sm().child(self.title.clone()))
-            .child(div().text_xs().text_color(theme.muted_foreground).child(self.meta.clone()))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(self.meta.clone()),
+            )
     }
 }
 
@@ -227,7 +232,10 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
             return label.to_owned();
         };
         let shown = super::nav::column_count(&s.counts, col);
-        let total = this.totals.as_ref().map(|t| super::nav::column_count(t, col));
+        let total = this
+            .totals
+            .as_ref()
+            .map(|t| super::nav::column_count(t, col));
         format!("{label}  {}", super::nav::count_label(shown, total))
     };
     let mut header = h_flex()
@@ -325,7 +333,9 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                             this.open_form(FormKind::Task(row), window, cx)
                         }
                     }))
-                    .on_action(cx.listener(|this, _: &CloseTask, window, cx| this.close_task(window, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &CloseTask, window, cx| this.close_task(window, cx)),
+                    )
                     .on_action(cx.listener(|this, _: &ReopenTask, _, cx| this.reopen(cx)))
                     .on_action(cx.listener(|this, _: &StartTask, _, cx| this.start_task(cx)))
                     .on_action(cx.listener(|this, _: &Reassign, _, cx| this.reassign(cx)))
@@ -349,8 +359,12 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                     .on_action(
                         cx.listener(|this, _: &ToggleGraveyard, _, cx| this.toggle_graveyard(cx)),
                     )
-                    .on_action(cx.listener(|this, _: &CloseRow, window, cx| this.close_row(window, cx)))
-        .on_action(cx.listener(|this, _: &ShowRowInfo, window, cx| this.show_row_info(window, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &CloseRow, window, cx| this.close_row(window, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &ShowRowInfo, window, cx| {
+                        this.show_row_info(window, cx)
+                    }))
                     .on_action(
                         cx.listener(|this, _: &OpenInBrowser, _, cx| this.open_in_browser(cx)),
                     )
@@ -430,7 +444,12 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
 
 /// The window's bottom bar: the board's busy line, errors and status, plus the board's keys
 /// when `hints`. The shell draws it across the whole window, so side panels never cover it.
-pub(crate) fn status_bar(this: &BoardView, hints: bool, lights: gpui::AnyElement, cx: &gpui::App) -> Div {
+pub(crate) fn status_bar(
+    this: &BoardView,
+    hints: bool,
+    lights: gpui::AnyElement,
+    cx: &gpui::App,
+) -> Div {
     let theme = cx.theme();
     let mut footer = h_flex()
         .flex_none()
@@ -724,10 +743,18 @@ fn row_header(
         Some(s) => format!("AB#{} {}", w.id, s.title),
         None => format!("AB#{}", w.id),
     };
-    let wi_kind = view.work_item.as_ref().map(|s| s.kind.clone()).unwrap_or_default();
+    let wi_kind = view
+        .work_item
+        .as_ref()
+        .map(|s| s.kind.clone())
+        .unwrap_or_default();
     let is_task = wi_kind.eq_ignore_ascii_case("task");
     let id_of_row = id.clone();
-    let wi_url = view.work_item.as_ref().map(|s| s.url.clone()).filter(|u| !u.is_empty());
+    let wi_url = view
+        .work_item
+        .as_ref()
+        .map(|s| s.url.clone())
+        .filter(|u| !u.is_empty());
     let wi_line = |id: &'static str, show: bool, cx: &mut Context<BoardView>| {
         let rid = id_of_row.clone();
         let url = wi_url.clone();
@@ -736,7 +763,9 @@ fn row_header(
                 .id((id, index))
                 .tooltip({
                     let full = wi_text(w);
-                    move |window, cx| gpui_component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                    move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                    }
                 })
                 .text_color(theme.info)
                 .cursor_pointer()
@@ -753,7 +782,11 @@ fn row_header(
             None => div().into_any_element(),
         }
     };
-    let parent = view.work_item.as_ref().and_then(|s| s.parent.clone()).filter(|_| is_task);
+    let parent = view
+        .work_item
+        .as_ref()
+        .and_then(|s| s.parent.clone())
+        .filter(|_| is_task);
     let item_label: SharedString = format!(
         "ADO {}:",
         super::nav::wi_short_kind(match (&parent, is_task) {
@@ -769,7 +802,9 @@ fn row_header(
             let full = format!("AB#{} {}", p.wi.id, p.title);
             value(full.clone())
                 .id(("wi-parent", index))
-                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(full.clone()).build(window, cx))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                })
                 .text_color(theme.info)
                 .cursor_pointer()
                 .hover(|s| s.underline())
@@ -781,7 +816,9 @@ fn row_header(
         }
         None => wi_line("wi-item", !is_task, cx),
     });
-    let ado_task = line().child(label("ADO Task:".into())).child(wi_line("wi-task", is_task, cx));
+    let ado_task = line()
+        .child(label("ADO Task:".into()))
+        .child(wi_line("wi-task", is_task, cx));
     let tone = |t: crate::detail::ChipTone| match t {
         crate::detail::ChipTone::Good => theme.success,
         crate::detail::ChipTone::Bad => theme.danger,
@@ -796,27 +833,44 @@ fn row_header(
             let open = p.state == pabrica_core::PrState::Open;
             let (a, at) = super::nav::approved_text(p);
             let (m, mt) = super::nav::merge_text(p);
-            let who = if p.approvers.is_empty() { "No approvals yet".to_owned() } else { format!("Approved by {}", p.approvers.join(", ")) };
+            let who = if p.approvers.is_empty() {
+                "No approvals yet".to_owned()
+            } else {
+                format!("Approved by {}", p.approvers.join(", "))
+            };
             let approved = open.then(|| {
                 line().child(label("Approved:".into())).child(
                     value(a.into())
                         .id(("approved-line", index))
                         .text_color(tone(at))
-                        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(who.clone()).build(window, cx)),
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(who.clone()).build(window, cx)
+                        }),
                 )
             });
-            approved.into_iter().chain([line().child(label("Merge:".into())).child(value(m.into()).text_color(tone(mt)))]).collect()
+            approved
+                .into_iter()
+                .chain([line()
+                    .child(label("Merge:".into()))
+                    .child(value(m.into()).text_color(tone(mt)))])
+                .collect()
         })
         .unwrap_or_default();
     let mut chips = v_flex().gap_0p5().items_start();
     let pr_value = match (&view.pr, &view.row.pr) {
         (Some(p), _) => {
             // Grey while a draft, green once open for review.
-            let color = if p.state == pabrica_core::PrState::Open && !p.draft { theme.success } else { theme.muted_foreground };
+            let color = if p.state == pabrica_core::PrState::Open && !p.draft {
+                theme.success
+            } else {
+                theme.muted_foreground
+            };
             let full = format!("#{} {}", p.pr.number, p.title);
             value(full.clone())
                 .id(("pr-line", index))
-                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(full.clone()).build(window, cx))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                })
                 .text_color(color)
                 .cursor_pointer()
                 .hover(|s| s.underline())
@@ -857,18 +911,26 @@ fn row_header(
                     let url = view.pr.as_ref().and_then(super::nav::branch_url);
                     value(b.clone())
                         .id(("branch-line", index))
-                        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(b.clone()).build(window, cx))
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(b.clone()).build(window, cx)
+                        })
                         .when_some(url, |d, url| {
-                            d.text_color(theme.info).cursor_pointer().hover(|s| s.underline()).on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                crate::webview::open(&url, cx);
-                            })
+                            d.text_color(theme.info)
+                                .cursor_pointer()
+                                .hover(|s| s.underline())
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    crate::webview::open(&url, cx);
+                                })
                         })
                 })),
         );
     chips = chips.child(chip(view.row.kind.label(), kind).bg(kind.opacity(0.12)));
     if let Some(w) = &view.work_item {
-        chips = chips.child(chip(format!("{} {}", super::nav::wi_short_kind(&w.kind), w.state), theme.info));
+        chips = chips.child(chip(
+            format!("{} {}", super::nav::wi_short_kind(&w.kind), w.state),
+            theme.info,
+        ));
     }
     for dep in &view.row.depends_on {
         let open = this
@@ -937,7 +999,11 @@ fn row_header(
                     cx.notify();
                 });
                 let meta: SharedString = row_kind_label.clone();
-                cx.new(|_| Ghost { title: d.1.clone(), meta, accent: kind })
+                cx.new(|_| Ghost {
+                    title: d.1.clone(),
+                    meta,
+                    accent: kind,
+                })
             }
         })
         .on_click(cx.listener(move |this, _, _, cx| this.click(Sel::Row(click_id.clone()), cx)))
@@ -1033,7 +1099,11 @@ fn card(
             .into_any_element()
     } else {
         use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-        let (board, task, current) = (cx.entity().downgrade(), t.task.id.clone(), t.task.assignee.clone());
+        let (board, task, current) = (
+            cx.entity().downgrade(),
+            t.task.id.clone(),
+            t.task.assignee.clone(),
+        );
         Button::new(SharedString::from(format!("assign-{}", t.task.id.0)))
             .label(label)
             .xsmall()
@@ -1042,10 +1112,15 @@ fn card(
             .dropdown_menu(move |mut menu, _, _| {
                 for (name, agent) in &choices {
                     let (board, task, agent) = (board.clone(), task.clone(), agent.clone());
-                    let item = PopupMenuItem::new(name.clone()).checked(agent == current).on_click(move |_, _, cx| {
-                        let cmd = pabrica_core::Command::TaskAssign { id: task.clone(), agent: agent.clone() };
-                        let _ = board.update(cx, |b, cx| b.send(vec![cmd], "Assigned", cx));
-                    });
+                    let item = PopupMenuItem::new(name.clone())
+                        .checked(agent == current)
+                        .on_click(move |_, _, cx| {
+                            let cmd = pabrica_core::Command::TaskAssign {
+                                id: task.clone(),
+                                agent: agent.clone(),
+                            };
+                            let _ = board.update(cx, |b, cx| b.send(vec![cmd], "Assigned", cx));
+                        });
                     menu = menu.item(item);
                 }
                 menu
@@ -1081,7 +1156,13 @@ fn card(
         .cursor_pointer()
         .on_drag(DragTask(id.clone(), title.clone()), {
             let meta: SharedString = t.task.kind.label().into();
-            move |d, _, _, cx| cx.new(|_| Ghost { title: d.1.clone(), meta: meta.clone(), accent: color })
+            move |d, _, _, cx| {
+                cx.new(|_| Ghost {
+                    title: d.1.clone(),
+                    meta: meta.clone(),
+                    accent: color,
+                })
+            }
         })
         .drag_over::<DragTask>(|s, _, _, cx| s.border_color(cx.theme().primary))
         .on_drop(cx.listener(move |this, d: &DragTask, window, cx| {

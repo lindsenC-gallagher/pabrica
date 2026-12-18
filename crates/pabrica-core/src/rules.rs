@@ -419,7 +419,8 @@ pub fn comment_wants_change(body: &str) -> bool {
         .take_while(|c| c.is_alphanumeric() || *c == '-')
         .collect();
     let rest = &start[head.len()..];
-    let labelled = rest.is_empty() || rest.starts_with([':', ')', ']', ',']) || rest.starts_with(" -");
+    let labelled =
+        rest.is_empty() || rest.starts_with([':', ')', ']', ',']) || rest.starts_with(" -");
     if labelled && SOFT.contains(&head.as_str()) {
         return false;
     }
@@ -428,7 +429,13 @@ pub fn comment_wants_change(body: &str) -> bool {
     }
     // A plain question is a question; "can you rename this?" is a request.
     const ASKS: [&str; 7] = [
-        "can you", "could you", "would you", "please", "should we", "should this", "why not",
+        "can you",
+        "could you",
+        "would you",
+        "please",
+        "should we",
+        "should this",
+        "why not",
     ];
     !(b.ends_with('?') && !ASKS.iter().any(|a| b.starts_with(a)))
 }
@@ -667,7 +674,12 @@ pub fn check_reply_for(row: &RowId, tasks: &[Task], ev: &IntegrationEvent) -> Op
 
 /// The row's open tasks for my thread `thread_id` that nobody works on yet, for closing when
 /// the thread is resolved.
-pub fn my_comment_tasks(row: &RowId, tasks: &[Task], target: &crate::refs::EntityRef, thread_id: &str) -> Vec<TaskId> {
+pub fn my_comment_tasks(
+    row: &RowId,
+    tasks: &[Task],
+    target: &crate::refs::EntityRef,
+    thread_id: &str,
+) -> Vec<TaskId> {
     let key = my_comment_key(target, thread_id);
     tasks
         .iter()
@@ -696,11 +708,13 @@ pub fn row_should_close(row: &Row, tasks: &[Task], pr: Option<&PrSnapshot>) -> b
     match row.kind {
         RowKind::PrReview => pr.is_some_and(PrSnapshot::is_done),
         RowKind::WorkItem => false,
-        RowKind::Feature | RowKind::Bug | RowKind::Personal | RowKind::Prompt => match (&row.pr, pr) {
-            (None, _) => has_tasks && !any_open,
-            (Some(_), Some(p)) => p.state == PrState::Merged && !any_open,
-            (Some(_), None) => false,
-        },
+        RowKind::Feature | RowKind::Bug | RowKind::Personal | RowKind::Prompt => {
+            match (&row.pr, pr) {
+                (None, _) => has_tasks && !any_open,
+                (Some(_), Some(p)) => p.state == PrState::Merged && !any_open,
+                (Some(_), None) => false,
+            }
+        }
     }
 }
 
@@ -747,7 +761,11 @@ pub fn auto_start(row: RowKind, pr: &PrSnapshot) -> Option<TaskKind> {
     if !matches!(row, RowKind::Feature | RowKind::Bug) || pr.state != PrState::Open {
         return None;
     }
-    Some(if pr.draft { TaskKind::Review } else { TaskKind::HumanReview })
+    Some(if pr.draft {
+        TaskKind::Review
+    } else {
+        TaskKind::HumanReview
+    })
 }
 
 /// Whether a task starts a fresh Claude session by default; config can override it. Plan carries
@@ -797,7 +815,10 @@ pub fn agent_fits(agent: &Agent, kind: TaskKind) -> bool {
 
 /// The fitting agent with the fewest skills, earliest in roster order on a tie.
 /// The specialist takes the work, so a broad (costly) agent stays free for work only it can do.
-pub fn best_fit<'a>(agents: impl IntoIterator<Item = &'a Agent>, kind: TaskKind) -> Option<&'a Agent> {
+pub fn best_fit<'a>(
+    agents: impl IntoIterator<Item = &'a Agent>,
+    kind: TaskKind,
+) -> Option<&'a Agent> {
     agents
         .into_iter()
         .filter(|a| agent_fits(a, kind))
@@ -826,8 +847,13 @@ pub fn repo_ranking<'a>(rows: impl IntoIterator<Item = &'a Row>, now: Timestamp)
 pub fn inferred_title(title: &str, pr: Option<&str>, wi: Option<&str>) -> Option<String> {
     let t = title.trim();
     let placeholder = t.is_empty() || t.starts_with("http://") || t.starts_with("https://");
-    let pick = if placeholder { pr.or(wi) } else { pr.filter(|_| wi == Some(t)) };
-    pick.filter(|p| !p.trim().is_empty() && *p != t).map(str::to_owned)
+    let pick = if placeholder {
+        pr.or(wi)
+    } else {
+        pr.filter(|_| wi == Some(t))
+    };
+    pick.filter(|p| !p.trim().is_empty() && *p != t)
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -839,11 +865,28 @@ mod tests {
     #[test]
     fn a_row_from_a_link_takes_the_pr_title_then_the_work_item_title() {
         let url = "https://github.com/o/app/pull/7";
-        assert_eq!(inferred_title(url, Some("Fix login"), Some("Bug 12")).as_deref(), Some("Fix login"));
-        assert_eq!(inferred_title(url, None, Some("Bug 12")).as_deref(), Some("Bug 12"));
-        assert_eq!(inferred_title("", Some("Fix login"), None).as_deref(), Some("Fix login"));
-        assert_eq!(inferred_title("Bug 12", Some("Fix login"), Some("Bug 12")).as_deref(), Some("Fix login"), "the PR beats a work item title that landed first");
-        assert_eq!(inferred_title("My title", Some("Fix login"), Some("Bug 12")), None, "a typed title stays");
+        assert_eq!(
+            inferred_title(url, Some("Fix login"), Some("Bug 12")).as_deref(),
+            Some("Fix login")
+        );
+        assert_eq!(
+            inferred_title(url, None, Some("Bug 12")).as_deref(),
+            Some("Bug 12")
+        );
+        assert_eq!(
+            inferred_title("", Some("Fix login"), None).as_deref(),
+            Some("Fix login")
+        );
+        assert_eq!(
+            inferred_title("Bug 12", Some("Fix login"), Some("Bug 12")).as_deref(),
+            Some("Fix login"),
+            "the PR beats a work item title that landed first"
+        );
+        assert_eq!(
+            inferred_title("My title", Some("Fix login"), Some("Bug 12")),
+            None,
+            "a typed title stays"
+        );
         assert_eq!(inferred_title(url, None, None), None);
     }
 
@@ -854,10 +897,23 @@ mod tests {
             created_at: now() - chrono::Duration::days(days),
             ..row(RowKind::Feature)
         };
-        let rows = [at("often", 20), at("often", 25), at("often", 30), at("latest", 0), at("old", 400), at("old", 410)];
+        let rows = [
+            at("often", 20),
+            at("often", 25),
+            at("often", 30),
+            at("latest", 0),
+            at("old", 400),
+            at("old", 410),
+        ];
         let ranked = repo_ranking(&rows, now());
-        assert_eq!(ranked, vec!["often".into(), "latest".into(), "old".into()] as Vec<RepoId>);
-        assert!(repo_ranking(&[row(RowKind::Personal)], now()).is_empty(), "rows with no repo do not count");
+        assert_eq!(
+            ranked,
+            vec!["often".into(), "latest".into(), "old".into()] as Vec<RepoId>
+        );
+        assert!(
+            repo_ranking(&[row(RowKind::Personal)], now()).is_empty(),
+            "rows with no repo do not count"
+        );
     }
 
     fn now() -> Timestamp {
@@ -1224,7 +1280,10 @@ mod tests {
         let mut t = start(&r);
         let rows = vec![r.clone()];
         let none = std::collections::HashSet::new();
-        let i = t.iter().position(|x| x.kind == TaskKind::RaiseDraftPr).unwrap();
+        let i = t
+            .iter()
+            .position(|x| x.kind == TaskKind::RaiseDraftPr)
+            .unwrap();
         for k in 0..i {
             close(&mut t, k);
         }
@@ -1858,7 +1917,11 @@ mod tests {
         ];
         for (kind, skill) in table {
             assert_eq!(skill_for(kind), skill, "{kind:?}");
-            assert_eq!(skill.is_none(), role_for(kind) == AgentRole::Human, "{kind:?}");
+            assert_eq!(
+                skill.is_none(),
+                role_for(kind) == AgentRole::Human,
+                "{kind:?}"
+            );
         }
     }
 
@@ -1884,7 +1947,10 @@ mod tests {
         assert_eq!(skills(AgentRole::Dynamic), Skill::ALL.into());
         assert!(skills(AgentRole::Human).is_empty());
         // A list replaces the role's set.
-        assert_eq!(agent(AgentRole::Developer, &[Test]).skill_set(), [Test].into());
+        assert_eq!(
+            agent(AgentRole::Developer, &[Test]).skill_set(),
+            [Test].into()
+        );
     }
 
     #[test]
@@ -1894,7 +1960,10 @@ mod tests {
         assert!(agent_fits(&cheap, TaskKind::UpdateBranch));
         assert!(!agent_fits(&cheap, TaskKind::Develop));
         assert!(!agent_fits(&cheap, TaskKind::Merge));
-        assert!(!agent_fits(&agent(AgentRole::Human, &[Skill::Develop]), TaskKind::Develop));
+        assert!(!agent_fits(
+            &agent(AgentRole::Human, &[Skill::Develop]),
+            TaskKind::Develop
+        ));
     }
 
     #[test]
@@ -1959,7 +2028,10 @@ mod tests {
         assert!(t[0].is_assigned_to_me());
         assert_eq!(t[0].status, TaskStatus::Blocked);
         assert_eq!(t[0].block, Some(BlockReason::HumanReview));
-        assert!(apply(&r, &mut t, &reset).is_empty(), "same event, same task");
+        assert!(
+            apply(&r, &mut t, &reset).is_empty(),
+            "same event, same task"
+        );
         let later = IntegrationEvent::new(
             EntityRef::Pr(pr_ref()),
             EventKind::MyApprovalReset {
@@ -2007,10 +2079,16 @@ mod tests {
         assert!(!writes_worktree(check.kind));
         t[0] = check;
         assert!(is_available(&t[0], &[r.clone()], &t, &none));
-        assert!(check_reply_for(&r.id, &t, &answered).is_none(), "already turned");
+        assert!(
+            check_reply_for(&r.id, &t, &answered).is_none(),
+            "already turned"
+        );
 
         let target = EntityRef::Pr(pr_ref());
-        assert_eq!(my_comment_tasks(&r.id, &t, &target, "T1"), vec![t[0].id.clone()]);
+        assert_eq!(
+            my_comment_tasks(&r.id, &t, &target, "T1"),
+            vec![t[0].id.clone()]
+        );
         assert!(my_comment_tasks(&r.id, &t, &target, "T9").is_empty());
     }
 }
@@ -2031,7 +2109,10 @@ mod mention_title_tests {
 
     #[test]
     fn the_title_is_the_question_without_the_leading_mention() {
-        assert_eq!(mention_question("@claude check the canary"), "check the canary");
+        assert_eq!(
+            mention_question("@claude check the canary"),
+            "check the canary"
+        );
         assert_eq!(mention_question("@Claude: why?"), "why?");
         assert_eq!(mention_question("thoughts, @claude?"), "thoughts, @claude?");
     }

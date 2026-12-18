@@ -8,10 +8,10 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
@@ -465,14 +465,22 @@ impl ChatPanel {
     }
 
     /// Saves a model or effort pick; the next turn uses it.
-    fn set_model(&mut self, model: Option<String>, effort: Option<Option<String>>, cx: &mut Context<Self>) {
+    fn set_model(
+        &mut self,
+        model: Option<String>,
+        effort: Option<Option<String>>,
+        cx: &mut Context<Self>,
+    ) {
         let mut agents = serde_json::Map::new();
         if let Some(m) = model {
             agents.insert("chat_model".into(), m.clone().into());
             self.model = m;
         }
         if let Some(e) = effort {
-            agents.insert("chat_effort".into(), e.clone().map_or(serde_json::Value::Null, Into::into));
+            agents.insert(
+                "chat_effort".into(),
+                e.clone().map_or(serde_json::Value::Null, Into::into),
+            );
             self.effort = e;
         }
         let patch = serde_json::json!({ "agents": agents });
@@ -819,16 +827,18 @@ impl ChatPanel {
         if !m.text_md.is_empty() {
             let links = self.links.clone();
             // Answers sit on the page with no bubble, a size down from the default.
-            col = col.child(div().text_sm().child(
-                TextView::markdown(
-                    SharedString::from(format!("chat-md-{ix}")),
-                    m.text_md.clone(),
-                )
-                .selectable(true)
-                .on_link_click(move |url, _, _, _| {
-                    let _ = links.send(url.to_string());
-                }),
-            ));
+            col = col.child(
+                div().text_sm().child(
+                    TextView::markdown(
+                        SharedString::from(format!("chat-md-{ix}")),
+                        m.text_md.clone(),
+                    )
+                    .selectable(true)
+                    .on_link_click(move |url, _, _, _| {
+                        let _ = links.send(url.to_string());
+                    }),
+                ),
+            );
         }
         col.into_any_element()
     }
@@ -960,9 +970,12 @@ impl ChatPanel {
                 .dropdown_menu(move |mut menu, _, _| {
                     for m in crate::settings::OPERATION_MODELS {
                         let this = this.clone();
-                        menu = menu.item(PopupMenuItem::new(m).checked(current == m).on_click(move |_, _, cx| {
-                            let _ = this.update(cx, |p, cx| p.set_model(Some(m.to_owned()), None, cx));
-                        }));
+                        menu = menu.item(PopupMenuItem::new(m).checked(current == m).on_click(
+                            move |_, _, cx| {
+                                let _ = this
+                                    .update(cx, |p, cx| p.set_model(Some(m.to_owned()), None, cx));
+                            },
+                        ));
                     }
                     menu
                 })
@@ -971,7 +984,9 @@ impl ChatPanel {
             let (this, current) = (this.clone(), self.effort.clone());
             let label = current.clone().map_or("Default effort".to_owned(), |e| {
                 let mut c = e.chars();
-                c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+                c.next()
+                    .map(|f| f.to_uppercase().chain(c).collect())
+                    .unwrap_or_default()
             });
             Button::new("chat-effort")
                 .label(label)
@@ -979,14 +994,22 @@ impl ChatPanel {
                 .xsmall()
                 .tooltip("Effort for Ask Claude")
                 .dropdown_menu(move |mut menu, _, _| {
-                    let picks = std::iter::once(None)
-                        .chain(pabrica_config::Effort::ALL.iter().map(|e| Some(e.as_str().to_owned())));
+                    let picks = std::iter::once(None).chain(
+                        pabrica_config::Effort::ALL
+                            .iter()
+                            .map(|e| Some(e.as_str().to_owned())),
+                    );
                     for pick in picks {
                         let this = this.clone();
                         let name = pick.clone().unwrap_or_else(|| "default".into());
-                        menu = menu.item(PopupMenuItem::new(name).checked(current == pick).on_click(move |_, _, cx| {
-                            let _ = this.update(cx, |p, cx| p.set_model(None, Some(pick.clone()), cx));
-                        }));
+                        menu =
+                            menu.item(PopupMenuItem::new(name).checked(current == pick).on_click(
+                                move |_, _, cx| {
+                                    let _ = this.update(cx, |p, cx| {
+                                        p.set_model(None, Some(pick.clone()), cx)
+                                    });
+                                },
+                            ));
                     }
                     menu
                 })
@@ -1050,7 +1073,14 @@ impl ChatPanel {
                             .child(send),
                     ),
             )
-            .child(h_flex().flex_wrap().gap_1().justify_end().child(create_row).child(send_bg))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .justify_end()
+                    .child(create_row)
+                    .child(send_bg),
+            )
     }
 }
 

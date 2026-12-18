@@ -118,7 +118,10 @@ pub fn spawn_container_server(engine: EngineHandle) -> Result<u16, ApiError> {
     std::thread::Builder::new()
         .name("pabrica-api-tcp".into())
         .spawn(move || {
-            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
                 Ok(rt) => rt,
                 Err(e) => return tracing::warn!("api tcp runtime: {e}"),
             };
@@ -132,8 +135,13 @@ pub fn spawn_container_server(engine: EngineHandle) -> Result<u16, ApiError> {
                             let engine = engine.for_socket();
                             tokio::spawn(async move {
                                 let (r, w) = conn.into_split();
-                                serve_lines(BufReader::new(r).lines(), w, Standing::Unknown, engine)
-                                    .await;
+                                serve_lines(
+                                    BufReader::new(r).lines(),
+                                    w,
+                                    Standing::Unknown,
+                                    engine,
+                                )
+                                .await;
                             });
                         }
                         Err(e) => {

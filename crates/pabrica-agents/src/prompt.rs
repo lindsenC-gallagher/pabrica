@@ -330,7 +330,9 @@ mod tests {
         assert!(task_prompt(&r, &t, &[], &[]).contains("reproduced, not reproduced or partly"));
         t.kind = TaskKind::FillTfs;
         let p = task_prompt(&r, &t, &[], &[]);
-        assert!(p.contains("`work_item_draft` artifact") && p.contains("do not write to the work item"));
+        assert!(
+            p.contains("`work_item_draft` artifact") && p.contains("do not write to the work item")
+        );
         t.kind = TaskKind::Validate;
         let p = task_prompt(&r, &t, &[], &[]);
         assert!(p.contains("pabrica api task.fail") && p.contains("Do not change"));
@@ -445,7 +447,10 @@ mod tests {
     #[test]
     fn research_questions_the_human_one_at_a_time_and_plan_follows_in_its_session() {
         let r = kind_brief(TaskKind::Research).unwrap();
-        assert!(r.contains("one question at a time") && r.contains("`task.block`"), "{r}");
+        assert!(
+            r.contains("one question at a time") && r.contains("`task.block`"),
+            "{r}"
+        );
         assert!(r.contains("recommended answer"), "{r}");
         let p = kind_brief(TaskKind::Plan).unwrap();
         assert!(p.contains("answers") && p.contains("send it back"), "{p}");

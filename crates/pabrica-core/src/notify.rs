@@ -206,7 +206,17 @@ enum ChannelRepr {
 impl From<ChannelRepr> for Channel {
     fn from(r: ChannelRepr) -> Self {
         match r {
-            ChannelRepr::Switches { in_app, os, off, silent } => Channel { in_app, os, off, silent },
+            ChannelRepr::Switches {
+                in_app,
+                os,
+                off,
+                silent,
+            } => Channel {
+                in_app,
+                os,
+                off,
+                silent,
+            },
             ChannelRepr::Word(w) => match w.as_str() {
                 "in_app" => Channel::IN_APP,
                 "os_toast" => Channel::BOTH,
@@ -287,7 +297,11 @@ pub fn route(
         .get(&n.kind)
         .copied()
         .unwrap_or_else(|| default_channel(n.level));
-    if channel.off || channel.silent || channel == Channel::OFF || state.dnd_until.is_some_and(|u| u > now) {
+    if channel.off
+        || channel.silent
+        || channel == Channel::OFF
+        || state.dnd_until.is_some_and(|u| u > now)
+    {
         return Delivery::default();
     }
     if let Some(q) = prefs.quiet_hours {
@@ -405,7 +419,8 @@ mod tests {
             ..Channel::OFF
         };
         p.per_kind.insert(NotificationKind::Mention, os_only);
-        p.per_kind.insert(NotificationKind::RowClosed, Channel::BOTH);
+        p.per_kind
+            .insert(NotificationKind::RowClosed, Channel::BOTH);
         let d = route(&n(NotificationKind::Mention), &p, &state(false), now());
         assert_eq!(
             d,
@@ -435,7 +450,10 @@ mod tests {
             assert!(NotifyGroup::ALL.contains(&k.group()));
         }
         assert_eq!(NotificationKind::Mention.group(), NotifyGroup::Mentions);
-        assert_eq!(NotificationKind::AgentQuestion.group(), NotifyGroup::WaitingOnMe);
+        assert_eq!(
+            NotificationKind::AgentQuestion.group(),
+            NotifyGroup::WaitingOnMe
+        );
         assert_eq!(NotificationKind::MergeReady.group(), NotifyGroup::Prs);
     }
 

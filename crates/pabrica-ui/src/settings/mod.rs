@@ -15,8 +15,8 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, Window, div, px,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
 use pabrica_config::{Config, Paths, lookup, secret_key_for};
 use pabrica_core::{
@@ -761,7 +761,12 @@ fn screen_context(section: Section, value: &Value) -> ScreenContext {
     let keys: &[&str] = match section {
         Section::General => &["app", "orchestrator"],
         Section::Agents => &["agents", "orchestrator"],
-        Section::Pipeline => &["agents.models", "agents.effort", "agents.clean_session", "agents.chat_model"],
+        Section::Pipeline => &[
+            "agents.models",
+            "agents.effort",
+            "agents.clean_session",
+            "agents.chat_model",
+        ],
         Section::Usage => &[],
         Section::Repositories => &["repos", "app.default_repo"],
         Section::Notifications => &["notifications"],

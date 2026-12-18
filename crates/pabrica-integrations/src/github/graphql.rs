@@ -2,8 +2,7 @@
 
 use pabrica_core::{
     CheckRollup, CheckRun, Comment, Mergeable, MyReview, MyReviewState, PrRef, PrSnapshot, PrState,
-    ReviewDecision,
-    ReviewThreadView, Timestamp,
+    ReviewDecision, ReviewThreadView, Timestamp,
 };
 use serde::Deserialize;
 

@@ -48,9 +48,27 @@ pub fn agents() -> Vec<Agent> {
         skills: skills.iter().copied().collect(),
     };
     vec![
-        a("architect", "Architect", AgentRole::Architect, "fable", &[Plan]),
-        a("developer", "Developer", AgentRole::Developer, "opus", &[Develop, Chore]),
-        a("reviewer", "Reviewer", AgentRole::Reviewer, "fable", &[Review]),
+        a(
+            "architect",
+            "Architect",
+            AgentRole::Architect,
+            "fable",
+            &[Plan],
+        ),
+        a(
+            "developer",
+            "Developer",
+            AgentRole::Developer,
+            "opus",
+            &[Develop, Chore],
+        ),
+        a(
+            "reviewer",
+            "Reviewer",
+            AgentRole::Reviewer,
+            "fable",
+            &[Review],
+        ),
         a("me", "Me", AgentRole::Human, "dynamic", &[]),
     ]
 }
@@ -586,7 +604,8 @@ pub fn state(now: Timestamp) -> FakeState {
                 wi: work_item(1234),
                 title: "Door schedule editor".into(),
                 kind: "Feature Backlog".into(),
-                url: "https://tfs.example.com/tfs/DefaultCollection/Doors/_workitems/edit/1234".into(),
+                url: "https://tfs.example.com/tfs/DefaultCollection/Doors/_workitems/edit/1234"
+                    .into(),
             }),
             ..wi(5678, "Update controller firmware notes", "Task")
         },

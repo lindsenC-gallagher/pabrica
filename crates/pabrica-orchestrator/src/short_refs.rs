@@ -91,10 +91,19 @@ mod tests {
     async fn old_rows_and_tasks_are_numbered_in_creation_order_once() {
         let store = Store::open_in_memory().unwrap();
         let mut s = reopen(&store).await;
-        let b = s.create_row(NewRow::new(RowKind::Personal, "b"), t0() + Duration::hours(1));
+        let b = s.create_row(
+            NewRow::new(RowKind::Personal, "b"),
+            t0() + Duration::hours(1),
+        );
         let a = s.create_row(NewRow::new(RowKind::Personal, "a"), t0());
-        s.add_tasks(vec![NewTask::manual(b.clone(), "b1")], t0() + Duration::hours(2));
-        s.add_tasks(vec![NewTask::manual(a.clone(), "a1")], t0() + Duration::hours(1));
+        s.add_tasks(
+            vec![NewTask::manual(b.clone(), "b1")],
+            t0() + Duration::hours(2),
+        );
+        s.add_tasks(
+            vec![NewTask::manual(a.clone(), "a1")],
+            t0() + Duration::hours(1),
+        );
         // Forget every number, as a database from before short refs would.
         let mut old = Loaded {
             rows: s.rows.clone(),
@@ -135,9 +144,12 @@ mod tests {
         flush(&es, &mut s).await;
         assert_eq!(s.ref_counters, (2, 2));
         // A number handed out but never saved on a row is still never reused.
-        es.apply(vec![Change::Kv(kv::REF_COUNTERS.into(), serde_json::json!([5, 9]))])
-            .await
-            .unwrap();
+        es.apply(vec![Change::Kv(
+            kv::REF_COUNTERS.into(),
+            serde_json::json!([5, 9]),
+        )])
+        .await
+        .unwrap();
         let mut s = reopen(&store).await;
         let r = s.create_row(NewRow::new(RowKind::Personal, "three"), t0());
         let t = s.add_tasks(vec![NewTask::manual(r.clone(), "z")], t0());

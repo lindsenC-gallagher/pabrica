@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, Global, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Render, SharedString, Styled, Task,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div, point, px, size,
+    KeyBinding, ParentElement, Render, SharedString, Styled, Task, TitlebarOptions, Window,
+    WindowBounds, WindowHandle, WindowOptions, div, point, px, size,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme, Root, Sizable, h_flex, v_flex};
 use pabrica_core::{
     BoardFilter, BoardSnapshot, Command, DemoAct, DemoCommand, DemoStatus, EngineHandle, EventKind,

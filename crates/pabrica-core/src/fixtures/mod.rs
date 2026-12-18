@@ -315,7 +315,12 @@ impl FakeState {
                     deps,
                     roster: self.agents.clone(),
                     history: Vec::new(),
-                    runs: self.sessions.iter().filter(|s| s.task_id.as_ref() == Some(&id)).cloned().collect(),
+                    runs: self
+                        .sessions
+                        .iter()
+                        .filter(|s| s.task_id.as_ref() == Some(&id))
+                        .cloned()
+                        .collect(),
                 };
                 (Reply::Task(Box::new(detail)), vec![])
             }
@@ -824,8 +829,16 @@ impl FakeState {
                 (Reply::Ok, vec![])
             }
             AppRepoRanking => {
-                let now = self.rows.iter().map(|r| r.created_at).max().unwrap_or_default();
-                (Reply::RepoRanking(crate::rules::repo_ranking(&self.rows, now)), vec![])
+                let now = self
+                    .rows
+                    .iter()
+                    .map(|r| r.created_at)
+                    .max()
+                    .unwrap_or_default();
+                (
+                    Reply::RepoRanking(crate::rules::repo_ranking(&self.rows, now)),
+                    vec![],
+                )
             }
             WorkItemGet { wi, .. } => {
                 let snap = self
@@ -965,8 +978,9 @@ impl FakeState {
             snippet: String::new(),
             score: 1.0,
         };
-        let mut out: Vec<SearchHit> =
-            crate::short_ref_hit(q, &self.rows, &self.tasks).into_iter().collect();
+        let mut out: Vec<SearchHit> = crate::short_ref_hit(q, &self.rows, &self.tasks)
+            .into_iter()
+            .collect();
         if wants(SearchKind::Row) {
             out.extend(
                 self.rows

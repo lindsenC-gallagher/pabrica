@@ -542,9 +542,14 @@ fn short_refs_resolve_in_any_id_param_and_unknown_is_not_found() {
     let Ok(Reply::Task(d)) = h.call_blocking(Command::TaskGet { id: id.into() }) else {
         panic!("new task")
     };
-    assert_eq!((d.row.id, d.view.task.title.as_str()), (row.id.clone(), "T1"));
+    assert_eq!(
+        (d.row.id, d.view.task.title.as_str()),
+        (row.id.clone(), "T1")
+    );
     let err = h
-        .call_blocking(Command::TaskGet { id: "T99999".into() })
+        .call_blocking(Command::TaskGet {
+            id: "T99999".into(),
+        })
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);
 }

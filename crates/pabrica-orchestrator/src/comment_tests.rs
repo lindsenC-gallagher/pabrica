@@ -250,7 +250,7 @@ async fn fix_it_hands_the_verdict_to_an_agent_as_an_address_comment_task() {
             })
             .await;
     }
-    let next =|| (n + 1..h.driver.count()).find(|m| h.driver.task_of(*m) == id);
+    let next = || (n + 1..h.driver.count()).find(|m| h.driver.task_of(*m) == id);
     h.until(|| async { next().is_some() }).await;
     let prompt = h.driver.spec(next().unwrap()).prompt;
     assert!(prompt.contains("drop the second redirect"), "{prompt}");
