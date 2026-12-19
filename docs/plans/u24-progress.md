@@ -51,9 +51,6 @@ New token-spending task kinds still need adding to `sidebar.rs` `TOKEN_KINDS`.
 - **Terminal icon next to each agent in the sidebar:** opens that agent's Claude Code session in a terminal in a new tab.
 - **CPU and memory per agent:** an indicator for each running agent session.
 - **New-tab button:** opens a website, a PowerShell terminal, or a Claude Code session with its working folder set to `C:\Dev`.
-- **Agents menu stays open while ticking:** the sliders menu on the sidebar's Agents header (`sidebar.rs` `token_menu`) closes on every click. It should stay open so I can tick and untick several kinds in one go.
-  - **Ticks must update live:** the menu builds each item's tick from `manual` and `paused` when it opens, so an open menu would show stale ticks.
-  - **Check first:** whether `gpui-component =1.0.0` `PopupMenu` can keep itself open after a click. If not, use a popover with checkboxes.
 - **Connection icons in the status bar:** TFS, GitHub and Claude icons at the bottom left of the status bar (`board::status_bar`, placed in `shell.rs`). Each shows connected, not connected or errors.
   - **TFS and GitHub:** read `integration.status`, which Settings already calls (`settings/mod.rs`).
   - **Claude:** no health call yet. Decide what counts as an error (CLI missing, sign-in failed, last session failed to start, usage limit hit).

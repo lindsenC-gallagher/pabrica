@@ -13,8 +13,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use gpui_component::{
     ActiveTheme, Icon, IconName, Sizable,
     button::{Button, ButtonVariants},
+    checkbox::Checkbox,
     h_flex,
-    menu::{DropdownMenu, PopupMenuItem},
+    popover::Popover,
     v_flex,
 };
 use pabrica_core::{
@@ -64,12 +65,30 @@ pub fn manual_kinds_patch(
     on: bool,
 ) -> serde_json::Value {
     let mut next = current.clone();
-    if on {
-        next.remove(&kind);
-    } else {
-        next.insert(kind);
-    }
+    set_manual(&mut next, kind, on);
     serde_json::json!({ "orchestrator": { "manual_kinds": next } })
+}
+
+fn set_manual(manual: &mut BTreeSet<TaskKind>, kind: TaskKind, on: bool) {
+    if on {
+        manual.remove(&kind);
+    } else {
+        manual.insert(kind);
+    }
+}
+
+/// The Agents menu's boxes, top to bottom: the queue switch (`None`), then each kind, with its tick.
+pub fn token_ticks(
+    manual: &BTreeSet<TaskKind>,
+    paused: bool,
+) -> Vec<(Option<TaskKind>, &'static str, bool)> {
+    let mut out = vec![(None, "Agents pick up work on their own", !paused)];
+    out.extend(
+        TOKEN_KINDS
+            .iter()
+            .map(|(k, label)| (Some(*k), *label, !manual.contains(k))),
+    );
+    out
 }
 
 /// A live session on the board, for the agents summary.
@@ -272,9 +291,11 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// Pauses a running queue or resumes a paused one.
+    /// Switches one kind of token-spending work on or off; the open menu ticks at once.
     fn set_token_kind(&mut self, kind: TaskKind, on: bool, cx: &mut Context<Self>) {
         let patch = manual_kinds_patch(&self.manual_kinds, kind, on);
+        set_manual(&mut self.manual_kinds, kind, on);
+        cx.notify();
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let _ = engine.call(Command::ConfigPatch { patch }).await;
@@ -283,37 +304,47 @@ impl Sidebar {
         .detach();
     }
 
-    /// The Agents header's menu: what runs by itself and spends tokens.
+    /// The Agents header's menu: what runs by itself and spends tokens. A popover of boxes, not a
+    /// menu, so it stays open while you tick; Esc or a click outside closes it.
     fn token_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        let manual = self.manual_kinds.clone();
-        let paused = self.queue.as_ref().is_some_and(|q| q.paused);
-        Button::new("token-menu")
+        let trigger = Button::new("token-menu")
             .icon(gpui_kit_assets::IconName::SlidersHorizontal)
             .ghost()
             .xsmall()
-            .tooltip("What agents do on their own (spends tokens)")
-            .dropdown_menu(move |mut menu, _, _| {
-                let queue = this.clone();
-                menu = menu
-                    .item(
-                        PopupMenuItem::new("Agents pick up work on their own")
-                            .checked(!paused)
-                            .on_click(move |_, _, cx| {
-                                let _ = queue.update(cx, |s, cx| s.toggle_queue(cx));
-                            }),
-                    )
-                    .separator();
-                for (kind, label) in TOKEN_KINDS {
-                    let on = !manual.contains(&kind);
+            .tooltip("What agents do on their own (spends tokens)");
+        Popover::new("token-popover")
+            .anchor(gpui::Anchor::BottomLeft)
+            .trigger(trigger)
+            .content(move |_, _, cx| {
+                // Read on every draw, so a tick shows as soon as it lands.
+                let Some(s) = this.upgrade() else {
+                    return v_flex();
+                };
+                let s = s.read(cx);
+                let paused = s.queue.as_ref().is_some_and(|q| q.paused);
+                let mut list = v_flex().gap_2().min_w(px(260.0)).text_sm();
+                for (i, (kind, label, on)) in
+                    token_ticks(&s.manual_kinds, paused).into_iter().enumerate()
+                {
                     let this = this.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(on).on_click(
-                        move |_, _, cx| {
-                            let _ = this.update(cx, |s, cx| s.set_token_kind(kind, !on, cx));
-                        },
-                    ));
+                    list = list.child(
+                        Checkbox::new(("token-kind", i))
+                            .label(label)
+                            .checked(on)
+                            .on_click(move |on, _, cx| {
+                                let on = *on;
+                                let _ = this.update(cx, |s, cx| match kind {
+                                    Some(kind) => s.set_token_kind(kind, on, cx),
+                                    None => s.toggle_queue(cx),
+                                });
+                            }),
+                    );
+                    if kind.is_none() {
+                        list = list.child(div().h(px(1.0)).bg(cx.theme().border));
+                    }
                 }
-                menu
+                list
             })
     }
 
@@ -361,6 +392,10 @@ impl Sidebar {
         } else {
             Command::OrchestratorPause
         };
+        if let Some(q) = self.queue.as_mut() {
+            q.paused = !q.paused;
+        }
+        cx.notify();
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let _ = engine.call(cmd).await;
@@ -1282,6 +1317,21 @@ mod tests {
             on,
             serde_json::json!({ "orchestrator": { "manual_kinds": [] } })
         );
+    }
+
+    #[test]
+    fn the_agents_menu_ticks_follow_the_state_it_reads() {
+        let mut manual = BTreeSet::new();
+        let ticks = token_ticks(&manual, true);
+        assert_eq!(ticks.len(), TOKEN_KINDS.len() + 1);
+        assert_eq!(ticks[0], (None, "Agents pick up work on their own", false));
+        assert!(ticks[1..].iter().all(|t| t.2));
+        // Ticking off one kind changes only its own box, as the open menu redraws.
+        set_manual(&mut manual, TaskKind::FixCi, false);
+        let ticks = token_ticks(&manual, false);
+        assert!(ticks[0].2);
+        let off: Vec<_> = ticks.iter().filter(|t| !t.2).map(|t| t.0).collect();
+        assert_eq!(off, [Some(TaskKind::FixCi)]);
     }
 
     #[test]
