@@ -7,9 +7,10 @@ use gpui::{App, ClipboardItem, Global, InteractiveElement, ParentElement, Styled
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use serde_json::Value;
 
+pub mod keys;
 mod pane;
 
-pub use pane::{NewTab, WebPane};
+pub use pane::{CloseTab, NewTab, WebPane};
 
 /// Hosts that are always code hosts, with or without an account for them.
 const KNOWN: &[&str] = &["github.com", "gitlab.com", "dev.azure.com"];
@@ -24,6 +25,8 @@ pub struct LinkPolicy {
     pub hosts: Vec<String>,
     /// Azure DevOps hosts, allowed Windows sign-in in the web view.
     pub ado_hosts: Vec<String>,
+    /// Vim-style keys in the page (`ui.web_keys`).
+    pub keys: pabrica_config::WebKeysConfig,
 }
 
 impl Default for LinkPolicy {
@@ -32,6 +35,7 @@ impl Default for LinkPolicy {
             enabled: true,
             hosts: Vec::new(),
             ado_hosts: Vec::new(),
+            keys: Default::default(),
         }
     }
 }
@@ -63,6 +67,10 @@ impl LinkPolicy {
                 .unwrap_or(true),
             hosts,
             ado_hosts,
+            keys: config
+                .pointer("/ui/web_keys")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
         }
     }
 
@@ -105,6 +113,10 @@ pub fn host_of(url: &str) -> Option<String> {
 pub enum PageMessage {
     /// The page's `<link rel="icon">` URLs, in page order.
     Icons(Vec<String>),
+    /// `yy`: copy this text, the page's URL.
+    Copy(String),
+    /// `x`: close the tab.
+    Close,
 }
 
 impl PageMessage {
@@ -119,6 +131,8 @@ impl PageMessage {
                     .filter_map(|h| h.as_str().map(str::to_owned))
                     .collect(),
             )),
+            "copy" => Some(PageMessage::Copy(v.get("text")?.as_str()?.to_owned())),
+            "close" => Some(PageMessage::Close),
             _ => None,
         }
     }
@@ -182,8 +196,29 @@ pub fn policy(cx: &App) -> LinkPolicy {
 }
 
 /// Sets the policy from a `config.get` reply; called at start and after each config change.
-pub fn init(config: &Value, cx: &mut App) {
+pub fn init(config: &Value, engine: pabrica_core::EngineHandle, cx: &mut App) {
     cx.set_global(LinkPolicy::from_config(config));
+    cx.set_global(Engine(engine));
+}
+
+/// The engine, for the web view's own config changes.
+struct Engine(pabrica_core::EngineHandle);
+
+impl Global for Engine {}
+
+/// Turns the vim-style keys on or off for `host`, in `ui.web_keys.off_sites`.
+pub fn toggle_keys(host: &str, cx: &mut App) {
+    let Some(engine) = cx.try_global::<Engine>().map(|e| e.0.clone()) else {
+        return;
+    };
+    let sites = keys::toggle_site(&policy(cx).keys, host);
+    let patch = serde_json::json!({ "ui": { "web_keys": { "off_sites": sites } } });
+    cx.spawn(async move |_| {
+        let _ = engine
+            .call(pabrica_core::Command::ConfigPatch { patch })
+            .await;
+    })
+    .detach();
 }
 
 /// Opens `url`: code links in the web view, the rest in the browser.
@@ -381,10 +416,29 @@ mod tests {
     }
 
     #[test]
+    fn web_keys_come_from_config() {
+        assert!(LinkPolicy::from_config(&config()).keys.enabled);
+        let mut c = config();
+        c["ui"] = json!({ "web_keys": { "off_sites": ["mail.example.com"], "off_keys": ["x"] } });
+        let keys = LinkPolicy::from_config(&c).keys;
+        assert!(keys.enabled);
+        assert_eq!(keys.off_sites, ["mail.example.com"]);
+        assert_eq!(keys.off_keys, ["x"]);
+    }
+
+    #[test]
     fn page_messages_parse_and_junk_is_ignored() {
         assert_eq!(
             PageMessage::parse(r#"{"kind":"icons","hrefs":["https://a/i.png",3]}"#),
             Some(PageMessage::Icons(vec!["https://a/i.png".into()]))
+        );
+        assert_eq!(
+            PageMessage::parse(r#"{"kind":"copy","text":"https://a/b"}"#),
+            Some(PageMessage::Copy("https://a/b".into()))
+        );
+        assert_eq!(
+            PageMessage::parse(r#"{"kind":"close"}"#),
+            Some(PageMessage::Close)
         );
         assert_eq!(PageMessage::parse(r#"{"kind":"nope"}"#), None);
         assert_eq!(PageMessage::parse("not json"), None);

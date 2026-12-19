@@ -920,6 +920,43 @@ pub struct UiConfig {
     /// Web pages pinned above Recent in the sidebar.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<PinConfig>,
+    /// Vim-style keys in the web view, like the Vimium extension.
+    #[serde(skip_serializing_if = "WebKeysConfig::is_default")]
+    pub web_keys: WebKeysConfig,
+}
+
+/// Vim-style keys in the web view, with ways to turn them off where they clash with a site's.
+/// Keys are `f`, `j`, `k`, `gg`, `G`, `H`, `L`, `/`, `yy` and `x`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebKeysConfig {
+    pub enabled: bool,
+    /// Sites where every key is off, e.g. `mail.google.com`; subdomains count too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub off_sites: Vec<String>,
+    /// Keys off on every site.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub off_keys: Vec<String>,
+    /// Keys off on one site: site to keys.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub site_off_keys: BTreeMap<String, Vec<String>>,
+}
+
+impl Default for WebKeysConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            off_sites: Vec::new(),
+            off_keys: Vec::new(),
+            site_off_keys: BTreeMap::new(),
+        }
+    }
+}
+
+impl WebKeysConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// A web page pinned in the sidebar; it opens in the web view and stays loaded.
@@ -940,6 +977,7 @@ impl Default for UiConfig {
             detail: PanelUiConfig::default(),
             webview: true,
             pins: Vec::new(),
+            web_keys: WebKeysConfig::default(),
         }
     }
 }

@@ -43,7 +43,7 @@ use crate::sidebar::{self, Sidebar, SidebarEvent};
 use crate::theme::{apply_theme, builtin};
 use crate::toast::{Feed, FeedEvent, ToastStack};
 use crate::todo::TodoPage;
-use crate::webview::{NewTab, WebPane};
+use crate::webview::{CloseTab, NewTab, WebPane};
 
 /// In-memory back/forward stack for this run.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -443,7 +443,12 @@ impl Workspace {
         let sub = cx.subscribe_in(&pane, window, |ws, _, ev: &NewTab, window, cx| {
             ws.open_web(ev.0.clone(), window, cx)
         });
-        self.tabs.push((pane, sub));
+        let close = cx.subscribe(&pane, |ws, pane, _: &CloseTab, cx| {
+            if let Some(i) = ws.tabs.iter().position(|(p, _)| *p == pane) {
+                ws.close_tab(i, cx);
+            }
+        });
+        self.tabs.push((pane, Subscription::join(sub, close)));
         self.switch_tab(Some(self.tabs.len() - 1), cx);
     }
 
@@ -1309,7 +1314,7 @@ impl Workspace {
                     window,
                     cx,
                 );
-                crate::webview::init(&config, cx);
+                crate::webview::init(&config, ws.engine.clone(), cx);
                 if starting {
                     panel::init(ws.engine.clone(), Panels::from_config(&config), cx);
                     window.refresh();

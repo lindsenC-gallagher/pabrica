@@ -29,6 +29,9 @@ enum Report {
 /// A link in the page asked for a new window: the shell opens it in a new tab.
 pub struct NewTab(pub String);
 
+/// The page asked to close its tab (`x`).
+pub struct CloseTab;
+
 pub struct WebPane {
     url: String,
     /// The URL it opened with; `url` follows navigation.
@@ -42,9 +45,13 @@ pub struct WebPane {
     /// Kept alive as long as the web view; it names the profile folder.
     _context: WebContext,
     _pump: gpui::Task<()>,
+    /// The key settings the page last got, so only a change is sent.
+    keys: pabrica_config::WebKeysConfig,
+    _keys: gpui::Subscription,
 }
 
 impl EventEmitter<NewTab> for WebPane {}
+impl EventEmitter<CloseTab> for WebPane {}
 
 /// The profile folder: one per pabrica profile, so `--demo` signs in separately.
 fn data_dir() -> PathBuf {
@@ -86,6 +93,14 @@ impl WebPane {
             }
         });
         platform::start_pump(cx);
+        let keys = cx.observe_global::<super::LinkPolicy>(|this, cx| {
+            let keys = super::policy(cx).keys;
+            if keys != this.keys {
+                this.with_view(|v| v.evaluate_script(&super::keys::update_script(&keys)));
+                this.keys = keys;
+                cx.notify();
+            }
+        });
         Self {
             title: url.clone(),
             icon: None,
@@ -95,6 +110,8 @@ impl WebPane {
             shown: Cell::new(true),
             _context: context,
             _pump: pump,
+            keys: super::policy(cx).keys,
+            _keys: keys,
         }
     }
 
@@ -114,6 +131,10 @@ impl WebPane {
 
     fn on_page(&mut self, message: super::PageMessage, cx: &mut Context<Self>) {
         match message {
+            super::PageMessage::Copy(text) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
+            }
+            super::PageMessage::Close => cx.emit(CloseTab),
             super::PageMessage::Icons(hrefs) => {
                 let Some(url) = super::pick_icon(&self.url, &hrefs) else {
                     return;
@@ -173,6 +194,28 @@ impl WebPane {
         }
     }
 
+    /// Turns the vim-style keys on or off for this site; hidden when they are off everywhere.
+    fn keys_button(&self) -> Option<impl IntoElement> {
+        let host = super::host_of(&self.url)?;
+        if !self.keys.enabled {
+            return None;
+        }
+        let on = super::keys::site_on(&self.keys, &host);
+        let tip = if on {
+            "Vim keys work on this site (f, j, k, gg, G, H, L, /, yy, x). Click to turn them off here."
+        } else {
+            "Vim keys are off on this site. Click to turn them on."
+        };
+        Some(
+            Button::new("web-keys")
+                .label(if on { "Keys on" } else { "Keys off" })
+                .ghost()
+                .small()
+                .tooltip(tip)
+                .on_click(move |_, _, cx| super::toggle_keys(&host, cx)),
+        )
+    }
+
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let url = self.url.clone();
@@ -226,6 +269,7 @@ impl WebPane {
                     .truncate()
                     .child(url.clone()),
             )
+            .children(self.keys_button())
             .child(
                 Button::new("web-browser")
                     .icon(IconName::ExternalLink)
@@ -278,6 +322,7 @@ fn build(
     let builder = WebViewBuilder::new_with_web_context(context)
         .with_url(url)
         .with_initialization_script(super::ICON_SCRIPT)
+        .with_initialization_script(super::keys::script(&super::policy(cx).keys))
         .with_ipc_handler(move |req| {
             if let Some(m) = super::PageMessage::parse(req.body()) {
                 let _ = page.send(Report::Page(m));
