@@ -15,7 +15,7 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, Window, div, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
 use pabrica_config::{Config, Paths, lookup, secret_key_for};
 use pabrica_core::{
@@ -30,9 +30,24 @@ pub use crate::history::OpenEntity;
 
 /// A text field bound to one dotted config path.
 struct Field {
-    state: Entity<InputState>,
+    state: FieldState,
     kind: FieldKind,
     _sub: Subscription,
+}
+
+/// A one-line input, or a multi-line box for long text such as prompts.
+enum FieldState {
+    Line(Entity<InputState>),
+    Area(Entity<TextareaState>),
+}
+
+impl FieldState {
+    fn text(&self, cx: &gpui::App) -> SharedString {
+        match self {
+            FieldState::Line(s) => s.read(cx).value(),
+            FieldState::Area(s) => s.read(cx).value(),
+        }
+    }
 }
 
 /// The result of the last "Test" press for an account.
@@ -220,7 +235,7 @@ impl SettingsPage {
             .filter(|(path, f)| {
                 Some(*path) != self.editing.as_ref()
                     && !path.starts_with("token:")
-                    && f.state.read(cx).value().as_ref() != text_at(&self.value, path)
+                    && f.state.text(cx).as_ref() != text_at(&self.value, path)
             })
             .map(|(p, _)| p.clone())
             .collect();
@@ -303,8 +318,12 @@ impl SettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
-        if let Some(f) = self.fields.get(path) {
-            return f.state.clone();
+        if let Some(Field {
+            state: FieldState::Line(s),
+            ..
+        }) = self.fields.get(path)
+        {
+            return s.clone();
         }
         let masked = path.starts_with("token:");
         let text = if masked {
@@ -318,28 +337,66 @@ impl SettingsPage {
                 .default_value(text)
         });
         let key = path.to_owned();
-        let sub = cx.subscribe_in(
-            &state,
-            window,
-            move |this, _, ev: &InputEvent, _, cx| match ev {
-                InputEvent::Focus => this.editing = Some(key.clone()),
-                InputEvent::Blur => {
-                    this.editing = None;
-                    this.commit(&key, cx);
-                }
-                InputEvent::PressEnter { .. } => this.commit(&key, cx),
-                InputEvent::Change => {}
-            },
-        );
+        let sub = cx.subscribe_in(&state, window, move |this, _, ev: &InputEvent, _, cx| {
+            this.on_input(&key, ev, false, cx)
+        });
+        self.bind(path, FieldState::Line(state.clone()), kind, sub);
+        state
+    }
+
+    /// A multi-line box bound to `path` that grows with its text. Saves on blur or Ctrl+Enter.
+    fn area_state(
+        &mut self,
+        path: &str,
+        kind: FieldKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextareaState> {
+        if let Some(Field {
+            state: FieldState::Area(s),
+            ..
+        }) = self.fields.get(path)
+        {
+            return s.clone();
+        }
+        let text = text_at(&self.value, path);
+        let state = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(3, 16)
+                .default_value(text)
+        });
+        let key = path.to_owned();
+        let sub = cx.subscribe_in(&state, window, move |this, _, ev: &InputEvent, _, cx| {
+            this.on_input(&key, ev, true, cx)
+        });
+        self.bind(path, FieldState::Area(state.clone()), kind, sub);
+        state
+    }
+
+    fn bind(&mut self, path: &str, state: FieldState, kind: FieldKind, sub: Subscription) {
         self.fields.insert(
             path.to_owned(),
             Field {
-                state: state.clone(),
+                state,
                 kind,
                 _sub: sub,
             },
         );
-        state
+    }
+
+    /// Enter saves a one-line field; in a multi-line box Enter is a new line, so only Ctrl+Enter saves.
+    fn on_input(&mut self, key: &str, ev: &InputEvent, multi: bool, cx: &mut Context<Self>) {
+        match ev {
+            InputEvent::Focus => self.editing = Some(key.to_owned()),
+            InputEvent::Blur => {
+                self.editing = None;
+                self.commit(key, cx);
+            }
+            InputEvent::PressEnter { secondary, .. } if *secondary || !multi => {
+                self.commit(key, cx)
+            }
+            _ => {}
+        }
     }
 
     /// Validates the field's text and, if it changed, sends the patch.
@@ -347,7 +404,7 @@ impl SettingsPage {
         let Some(f) = self.fields.get(path) else {
             return;
         };
-        let raw = f.state.read(cx).value().to_string();
+        let raw = f.state.text(cx).to_string();
         if let Some(id) = path.strip_prefix("token:") {
             if !raw.trim().is_empty() {
                 self.save_token(id.to_owned(), cx);
@@ -428,7 +485,7 @@ impl SettingsPage {
         let Some(f) = self.fields.remove(&key) else {
             return;
         };
-        let value = f.state.read(cx).value().trim().to_owned();
+        let value = f.state.text(cx).trim().to_owned();
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let reply = engine
@@ -488,7 +545,7 @@ impl SettingsPage {
         let typed = self
             .fields
             .get(&format!("token:{id}"))
-            .map(|f| f.state.read(cx).value().to_string())
+            .map(|f| f.state.text(cx).to_string())
             .unwrap_or_default();
         let Some(draft) = form::draft(&self.config, provider, index, &typed) else {
             return;

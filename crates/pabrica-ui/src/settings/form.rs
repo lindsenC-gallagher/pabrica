@@ -359,6 +359,11 @@ pub fn kind_path(map: &str, kind: TaskKind) -> String {
     format!("agents.{map}.{}", pabrica_core::operation_of(kind))
 }
 
+/// Whether the setting at `path` holds long text such as a prompt, so it gets a multi-line box.
+pub fn is_long_text(path: &str) -> bool {
+    path.ends_with(".init_prompt")
+}
+
 /// One change to a row kind's pipeline in Settings → Pipeline.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StepEdit {
@@ -1035,5 +1040,29 @@ mod tests {
             missing.is_empty(),
             "config keys with no control: {missing:?}"
         );
+    }
+
+    /// Every prompt or template setting gets a multi-line box.
+    #[test]
+    fn prompt_settings_get_a_multi_line_box() {
+        let mut c = Config::default();
+        c.repos.push(RepoConfig {
+            init_prompt: Some("Stash work in progress.".into()),
+            ..serde_json::from_value(json!({ "id": "r", "path": "." })).unwrap()
+        });
+        let long: Vec<String> = leaf_paths(&serde_json::to_value(&c).unwrap())
+            .into_iter()
+            .filter(|p| {
+                let last = p.rsplit('.').next().unwrap_or_default();
+                ["prompt", "template", "instructions"]
+                    .iter()
+                    .any(|w| last.contains(w))
+            })
+            .collect();
+        assert!(!long.is_empty());
+        for p in long {
+            assert!(is_long_text(&p), "{p} should be multi-line");
+        }
+        assert!(!is_long_text("repos.0.agent_prefix"));
     }
 }

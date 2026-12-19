@@ -7,7 +7,7 @@ use gpui::{
 use gpui_component::Disableable as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::input::Input;
+use gpui_component::input::{Input, Textarea};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
@@ -129,6 +129,9 @@ impl SettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        if form::is_long_text(path) {
+            return self.area_row(path, title, help, kind, window, cx);
+        }
         let width = match kind {
             FieldKind::Count { .. } | FieldKind::Fraction => 90.0,
             FieldKind::Url | FieldKind::Optional | FieldKind::List => 360.0,
@@ -136,6 +139,46 @@ impl SettingsPage {
         };
         let input = self.text(path, kind, width, window, cx);
         self.row(path, title, help, input, cx)
+    }
+
+    /// A multi-line box that grows with its text, under the title and help, full width.
+    pub(super) fn area(
+        &mut self,
+        path: &str,
+        kind: FieldKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let state = self.area_state(path, kind, window, cx);
+        div().w_full().child(Textarea::new(&state))
+    }
+
+    fn area_row(
+        &mut self,
+        path: &str,
+        title: &str,
+        help: &str,
+        kind: FieldKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let theme = cx.theme().clone();
+        let help = format!("{help} Ctrl+Enter saves.").trim().to_owned();
+        let mut col = v_flex()
+            .gap_1()
+            .py_2()
+            .child(div().text_sm().child(title.to_owned()))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(help),
+            )
+            .child(self.area(path, kind, window, cx));
+        if let Some(e) = self.errors.get(path) {
+            col = col.child(div().text_xs().text_color(theme.danger).child(e.clone()));
+        }
+        col
     }
 
     fn switch(&self, path: &str, cx: &mut Context<Self>) -> Switch {
