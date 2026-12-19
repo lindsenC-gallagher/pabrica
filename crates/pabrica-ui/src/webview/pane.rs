@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, Bounds, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
@@ -21,6 +22,8 @@ enum Report {
     Url(String),
     /// A link asked for a new window.
     Open(String),
+    /// A message the page's injected script posted.
+    Page(super::PageMessage),
 }
 
 /// A link in the page asked for a new window: the shell opens it in a new tab.
@@ -31,6 +34,8 @@ pub struct WebPane {
     /// The URL it opened with; `url` follows navigation.
     home: String,
     title: String,
+    /// The favicon's URL and, once fetched, its image.
+    icon: Option<(String, Option<Arc<gpui::Image>>)>,
     view: Rc<RefCell<Option<WebView>>>,
     /// Whether the native view is showing; tracked so each frame does not call the platform.
     shown: Cell<bool>,
@@ -73,6 +78,7 @@ impl WebPane {
                         cx.notify();
                     }
                     Report::Open(u) => cx.emit(NewTab(u)),
+                    Report::Page(m) => this.on_page(m, cx),
                 });
                 if done.is_err() {
                     break;
@@ -82,6 +88,7 @@ impl WebPane {
         platform::start_pump(cx);
         Self {
             title: url.clone(),
+            icon: None,
             home: url.clone(),
             url,
             view,
@@ -98,6 +105,43 @@ impl WebPane {
 
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// The site's favicon, once fetched; the tab shows a globe until then.
+    pub fn icon(&self) -> Option<Arc<gpui::Image>> {
+        self.icon.as_ref().and_then(|(_, image)| image.clone())
+    }
+
+    fn on_page(&mut self, message: super::PageMessage, cx: &mut Context<Self>) {
+        match message {
+            super::PageMessage::Icons(hrefs) => {
+                let Some(url) = super::pick_icon(&self.url, &hrefs) else {
+                    return;
+                };
+                if self.icon.as_ref().is_some_and(|(u, _)| *u == url) {
+                    return;
+                }
+                self.icon = Some((url.clone(), None));
+                cx.spawn(async move |this, cx| {
+                    let fetch = url.clone();
+                    let image = cx
+                        .background_executor()
+                        .spawn(async move { super::fetch_icon(&fetch) })
+                        .await
+                        .map(|(format, bytes)| Arc::new(gpui::Image::from_bytes(format, bytes)));
+                    let _ = this.update(cx, |this, cx| {
+                        // Only if the page has not moved on to another icon meanwhile.
+                        if let Some((u, slot)) = this.icon.as_mut()
+                            && *u == url
+                        {
+                            *slot = image;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
     }
 
     /// The URL it opened with.
@@ -230,9 +274,15 @@ fn build(
     cx: &App,
 ) -> anyhow::Result<WebView> {
     platform::init()?;
-    let (title, nav, open) = (tx.clone(), tx.clone(), tx);
+    let (title, nav, open, page) = (tx.clone(), tx.clone(), tx.clone(), tx);
     let builder = WebViewBuilder::new_with_web_context(context)
         .with_url(url)
+        .with_initialization_script(super::ICON_SCRIPT)
+        .with_ipc_handler(move |req| {
+            if let Some(m) = super::PageMessage::parse(req.body()) {
+                let _ = page.send(Report::Page(m));
+            }
+        })
         .with_bounds(rect(Bounds::default()))
         .with_document_title_changed_handler(move |t| {
             let _ = title.send(Report::Title(t));

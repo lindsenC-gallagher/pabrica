@@ -556,10 +556,19 @@ impl Workspace {
             );
         for (i, (pane, _)) in self.tabs.iter().enumerate() {
             let title = pane.read(cx).title().to_owned();
+            let icon = match pane.read(cx).icon() {
+                Some(image) => gpui::img(image).size(px(16.0)).into_any_element(),
+                None => Icon::new(IconName::Globe).small().into_any_element(),
+            };
             strip = strip.child(
                 tab(
                     ("tab-web", i).into(),
-                    div().min_w_0().truncate().child(title).into_any_element(),
+                    h_flex()
+                        .min_w_0()
+                        .gap_1p5()
+                        .child(div().flex_none().child(icon))
+                        .child(div().min_w_0().truncate().child(title))
+                        .into_any_element(),
                     self.preview.is_none() && self.active_tab == Some(i),
                 )
                 .on_click(cx.listener(move |ws, _, _, cx| ws.switch_tab(Some(i), cx)))

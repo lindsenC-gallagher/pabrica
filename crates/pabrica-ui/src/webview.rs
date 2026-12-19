@@ -100,6 +100,82 @@ pub fn host_of(url: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
+/// A message from the script pabrica injects into every page, sent with `window.ipc`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PageMessage {
+    /// The page's `<link rel="icon">` URLs, in page order.
+    Icons(Vec<String>),
+}
+
+impl PageMessage {
+    /// Reads a message like `{"kind":"icons","hrefs":[...]}`; anything else is ignored.
+    pub fn parse(body: &str) -> Option<Self> {
+        let v: Value = serde_json::from_str(body).ok()?;
+        match v.get("kind")?.as_str()? {
+            "icons" => Some(PageMessage::Icons(
+                v.get("hrefs")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|h| h.as_str().map(str::to_owned))
+                    .collect(),
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// Reports the page's favicon links once the page has its head.
+pub const ICON_SCRIPT: &str = r#"(() => {
+  if (window.top !== window) return;
+  const send = () => {
+    const hrefs = [...document.querySelectorAll('link[rel~="icon" i]')].map(l => l.href).filter(Boolean);
+    window.ipc.postMessage(JSON.stringify({ kind: 'icons', hrefs }));
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', send);
+  else send();
+})();"#;
+
+/// The icon a page shows: its first `http(s)` icon link, else `/favicon.ico` on its site.
+pub fn pick_icon(page: &str, hrefs: &[String]) -> Option<String> {
+    let is_web = |u: &str| {
+        let l = u.to_ascii_lowercase();
+        l.starts_with("https://") || l.starts_with("http://")
+    };
+    if let Some(h) = hrefs.iter().find(|h| is_web(h)) {
+        return Some(h.clone());
+    }
+    if !is_web(page) {
+        return None;
+    }
+    let start = page.find("://")? + 3;
+    let end = page[start..]
+        .find(['/', '?', '#'])
+        .map_or(page.len(), |e| start + e);
+    Some(format!("{}/favicon.ico", &page[..end]))
+}
+
+/// Downloads an icon: PNG and ICO come back as PNG, SVG as is. `None` if it is neither.
+pub fn fetch_icon(url: &str) -> Option<(gpui::ImageFormat, Vec<u8>)> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .ok()?;
+    let resp = client.get(url).send().ok()?.error_for_status().ok()?;
+    icon_bytes(resp.bytes().ok()?.to_vec())
+}
+
+/// Turns downloaded icon bytes into something gpui draws.
+pub fn icon_bytes(bytes: Vec<u8>) -> Option<(gpui::ImageFormat, Vec<u8>)> {
+    if let Ok(decoded) = image::load_from_memory(&bytes) {
+        let mut png = std::io::Cursor::new(Vec::new());
+        decoded.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        return Some((gpui::ImageFormat::Png, png.into_inner()));
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
+    head.contains("<svg")
+        .then_some((gpui::ImageFormat::Svg, bytes))
+}
+
 /// The policy in force; the default until the config has loaded.
 pub fn policy(cx: &App) -> LinkPolicy {
     cx.try_global::<LinkPolicy>().cloned().unwrap_or_default()
@@ -277,6 +353,48 @@ mod tests {
                 LinkAction::CopyLink
             ]
         );
+    }
+
+    #[test]
+    fn a_page_icon_is_its_link_or_the_site_favicon() {
+        let hrefs = |h: &[&str]| h.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            pick_icon(
+                "https://github.com/o/r",
+                &hrefs(&[
+                    "data:image/png;base64,AA",
+                    "https://github.githubassets.com/f.svg"
+                ])
+            )
+            .as_deref(),
+            Some("https://github.githubassets.com/f.svg")
+        );
+        assert_eq!(
+            pick_icon("https://example.com:8443/a/b?c", &[]).as_deref(),
+            Some("https://example.com:8443/favicon.ico")
+        );
+        assert_eq!(
+            pick_icon("http://localhost:3000", &[]).as_deref(),
+            Some("http://localhost:3000/favicon.ico")
+        );
+        assert_eq!(pick_icon("about:blank", &[]), None);
+    }
+
+    #[test]
+    fn page_messages_parse_and_junk_is_ignored() {
+        assert_eq!(
+            PageMessage::parse(r#"{"kind":"icons","hrefs":["https://a/i.png",3]}"#),
+            Some(PageMessage::Icons(vec!["https://a/i.png".into()]))
+        );
+        assert_eq!(PageMessage::parse(r#"{"kind":"nope"}"#), None);
+        assert_eq!(PageMessage::parse("not json"), None);
+    }
+
+    #[test]
+    fn icon_bytes_keep_svg_and_reject_html() {
+        let svg = br#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>"#.to_vec();
+        assert_eq!(icon_bytes(svg.clone()), Some((gpui::ImageFormat::Svg, svg)));
+        assert_eq!(icon_bytes(b"<html>404</html>".to_vec()), None);
     }
 
     #[test]
