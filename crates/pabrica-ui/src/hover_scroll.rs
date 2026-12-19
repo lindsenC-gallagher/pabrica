@@ -44,10 +44,14 @@ pub fn hover_scroll(
                         .id(SharedString::from(format!("{id}-bar")))
                         .mode(ScrollbarMode::Always)
                         .styles(|s| {
-                            s.track(|t| t.width(px(GUTTER)))
-                                .thumb(|t| t.width(px(4.0)).inset(px(2.0)).radius(px(2.0)))
-                                .thumb_hover(|t| t.width(px(6.0)).inset(px(1.0)).radius(px(3.0)))
-                                .thumb_active(|t| t.width(px(6.0)).inset(px(1.0)).radius(px(3.0)))
+                            s.track(|t| {
+                                t.width(px(GUTTER))
+                                    .bg(gpui::transparent_black())
+                                    .border_color(gpui::transparent_black())
+                            })
+                            .thumb(|t| t.width(px(4.0)).inset(px(2.0)).radius(px(2.0)))
+                            .thumb_hover(|t| t.width(px(6.0)).inset(px(1.0)).radius(px(3.0)))
+                            .thumb_active(|t| t.width(px(6.0)).inset(px(1.0)).radius(px(3.0)))
                         }),
                 ),
         )
