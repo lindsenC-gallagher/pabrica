@@ -301,6 +301,17 @@ pub fn examples() -> Vec<Command> {
         UsageSummary {
             range: crate::usage::UsageRange::Month,
         },
+        ActionsList(crate::actions::ActionFilter {
+            actor: Some("agent".into()),
+            limit: 50,
+            ..Default::default()
+        }),
+        ActionLog {
+            kind: crate::actions::ActionKind::UiAction,
+            name: "pabrica::ShowBoard".into(),
+            target: None,
+            payload: serde_json::Value::Null,
+        },
         OrchestratorStatus,
         OrchestratorPause,
         OrchestratorResume,

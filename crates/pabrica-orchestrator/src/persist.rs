@@ -62,6 +62,8 @@ pub enum Change {
     Usage(UsageRecord),
     /// A task moved between statuses.
     TaskStatus(TaskStatusChange),
+    /// One line of the action log.
+    Action(ActionRecord),
 }
 
 /// A chat as saved: what the UI shows, plus the Claude session to resume.
@@ -92,6 +94,10 @@ pub trait EngineStore: Send + Sync {
     }
     /// Usage records at or after `since` (all when `None`).
     async fn usage(&self, since: Option<Timestamp>) -> Result<Vec<UsageRecord>, PersistError>;
+    /// The action log, newest first; a store without one has none.
+    async fn actions(&self, _f: &ActionFilter) -> Result<Vec<ActionRecord>, PersistError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Keeps everything in memory. Used by tests, and by `main` until the SQLite store lands.
@@ -99,6 +105,7 @@ pub trait EngineStore: Send + Sync {
 pub struct MemoryStore {
     inner: Mutex<(Loaded, BTreeMap<SessionId, Vec<AgentEventRecord>>)>,
     usage: Mutex<Vec<UsageRecord>>,
+    actions: Mutex<Vec<ActionRecord>>,
 }
 
 impl MemoryStore {
@@ -161,6 +168,11 @@ impl EngineStore for MemoryStore {
                 Change::DeleteChat(id) => s.chats.retain(|x| x.detail.chat.id != id),
                 Change::Usage(r) => self.usage.lock().unwrap_or_else(|e| e.into_inner()).push(r),
                 Change::TaskStatus(c) => s.task_status.push(c),
+                Change::Action(mut a) => {
+                    let mut all = self.actions.lock().unwrap_or_else(|e| e.into_inner());
+                    a.id = all.len() as i64 + 1;
+                    all.push(a);
+                }
             }
         }
         Ok(())
@@ -195,5 +207,14 @@ impl EngineStore for MemoryStore {
             .filter(|r| since.is_none_or(|s| r.at >= s))
             .cloned()
             .collect())
+    }
+
+    async fn actions(&self, f: &ActionFilter) -> Result<Vec<ActionRecord>, PersistError> {
+        let all = self.actions.lock().unwrap_or_else(|e| e.into_inner());
+        let found = all.iter().rev().filter(|a| f.matches(a)).cloned();
+        Ok(match f.limit {
+            0 => found.collect(),
+            n => found.take(n as usize).collect(),
+        })
     }
 }

@@ -698,6 +698,13 @@ impl Workspace {
 
     /// The one handler behind every shell shortcut and palette command.
     pub fn run_action(&mut self, a: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
+        let log = Command::ActionLog {
+            kind: pabrica_core::ActionKind::UiAction,
+            name: a.name().to_owned(),
+            target: None,
+            payload: serde_json::Value::Null,
+        };
+        self.call(log, cx);
         let is = |b: &dyn Action| a.partial_eq(b);
         if is(&ShowBoard) {
             self.go(Route::Board, window, cx);

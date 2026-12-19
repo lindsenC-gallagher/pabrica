@@ -1,0 +1,301 @@
+//! The action log: one record per thing done in the app, for later analysis.
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::*;
+
+/// Who did it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Actor {
+    /// Me, in the app window.
+    Me,
+    /// A task's agent session.
+    Agent { agent: AgentId, session: SessionId },
+    /// An Ask Claude chat.
+    AskClaude { chat: ChatId },
+    /// A poller reporting a change on a host such as GitHub.
+    Integration { provider: ProviderId },
+    /// A `pabrica api` client without a session.
+    Api {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection: Option<u64>,
+    },
+}
+
+impl Actor {
+    /// The `type` tag, as stored and filtered on.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Actor::Me => "me",
+            Actor::Agent { .. } => "agent",
+            Actor::AskClaude { .. } => "ask_claude",
+            Actor::Integration { .. } => "integration",
+            Actor::Api { .. } => "api",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionKind {
+    /// Any other API method.
+    Command,
+    /// A page, entity or screen change.
+    Navigation,
+    /// A shortcut, palette command or button the window ran.
+    UiAction,
+    TaskMove,
+    AgentToolCall,
+    /// Config, secrets, theme or autostart.
+    ConfigChange,
+    /// An event a host reported.
+    Integration,
+}
+
+impl ActionKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ActionKind::Command => "command",
+            ActionKind::Navigation => "navigation",
+            ActionKind::UiAction => "ui_action",
+            ActionKind::TaskMove => "task_move",
+            ActionKind::AgentToolCall => "agent_tool_call",
+            ActionKind::ConfigChange => "config_change",
+            ActionKind::Integration => "integration",
+        }
+    }
+
+    /// The kind of an API method.
+    pub fn of_method(method: &str) -> ActionKind {
+        match method {
+            "app.navigate" | "app.screen_set" | "history.record" | "app.focus" => {
+                ActionKind::Navigation
+            }
+            "app.action" => ActionKind::UiAction,
+            "task.move" | "row.move" | "task.assign" => ActionKind::TaskMove,
+            m if m == "config.patch"
+                || m.starts_with("secret.")
+                || m == "theme.set"
+                || m == "theme.save"
+                || m == "autostart.set" =>
+            {
+                ActionKind::ConfigChange
+            }
+            _ => ActionKind::Command,
+        }
+    }
+}
+
+/// One logged action. `id` is set by the store.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActionRecord {
+    #[serde(default)]
+    pub id: i64,
+    pub at: Timestamp,
+    pub actor: Actor,
+    pub kind: ActionKind,
+    /// The API method, UI action or tool name.
+    pub name: String,
+    /// The row, task, page or key it was about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// `None` when it worked, else the error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The params with secrets and long text taken out.
+    #[serde(default)]
+    pub payload: serde_json::Value,
+}
+
+/// `actions.list` filters. Everything is optional.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
+    /// An actor type: `me`, `agent`, `ask_claude`, `integration` or `api`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ActionKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Newest first, at most this many; 0 means all. Default 1000.
+    #[serde(default = "thousand")]
+    pub limit: u32,
+}
+
+fn thousand() -> u32 {
+    1000
+}
+
+impl Default for ActionFilter {
+    fn default() -> Self {
+        Self {
+            since: None,
+            until: None,
+            actor: None,
+            kind: None,
+            name: None,
+            limit: thousand(),
+        }
+    }
+}
+
+impl ActionFilter {
+    pub fn matches(&self, a: &ActionRecord) -> bool {
+        self.since.is_none_or(|s| a.at >= s)
+            && self.until.is_none_or(|u| a.at < u)
+            && self.actor.as_deref().is_none_or(|k| a.actor.kind() == k)
+            && self.kind.is_none_or(|k| a.kind == k)
+            && self.name.as_deref().is_none_or(|n| a.name == n)
+    }
+}
+
+/// Longest string kept in a payload; longer ones become a length.
+pub const PAYLOAD_TEXT_MAX: usize = 500;
+
+const REDACTED: &str = "(hidden)";
+
+fn secret_name(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    [
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "api_key",
+        "apikey",
+        "authorization",
+        "cookie",
+        "credential",
+        "private_key",
+    ]
+    .iter()
+    .any(|s| k.contains(s))
+        || k == "pat"
+        || k == "value"
+}
+
+fn secret_value(s: &str) -> bool {
+    [
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "github_pat_",
+        "glpat-",
+        "sk-",
+        "xoxb-",
+        "xoxp-",
+        "Bearer ",
+        "Basic ",
+        "-----BEGIN",
+    ]
+    .iter()
+    .any(|p| s.starts_with(p))
+}
+
+/// `params` safe to keep: secret-looking fields hidden, long text cut to its length.
+pub fn scrub_payload(params: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match params {
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, v)| {
+                    let v = if secret_name(k) && !v.is_null() {
+                        Value::from(REDACTED)
+                    } else {
+                        scrub_payload(v)
+                    };
+                    (k.clone(), v)
+                })
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.iter().map(scrub_payload).collect()),
+        Value::String(s) if secret_value(s) => Value::from(REDACTED),
+        Value::String(s) if s.chars().count() > PAYLOAD_TEXT_MAX => {
+            Value::from(format!("({} chars)", s.chars().count()))
+        }
+        v => v.clone(),
+    }
+}
+
+/// The dotted paths of every leaf in `patch`, for logging a config change without its values.
+pub fn changed_keys(patch: &serde_json::Value) -> Vec<String> {
+    fn walk(prefix: &str, v: &serde_json::Value, out: &mut Vec<String>) {
+        match v.as_object() {
+            Some(o) if !o.is_empty() => {
+                for (k, v) in o {
+                    let p = if prefix.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
+                    walk(&p, v, out);
+                }
+            }
+            _ => out.push(prefix.to_owned()),
+        }
+    }
+    let mut out = Vec::new();
+    walk("", patch, &mut out);
+    out.retain(|k| !k.is_empty());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn scrub_hides_secrets_and_cuts_long_text() {
+        let long = "x".repeat(PAYLOAD_TEXT_MAX + 1);
+        let p = json!({
+            "key": "github.token",
+            "value": "abc",
+            "nested": {"api_token": "t", "Password": "p", "title": "fine"},
+            "list": ["ghp_123", "ok"],
+            "body": long,
+        });
+        assert_eq!(
+            scrub_payload(&p),
+            json!({
+                "key": "github.token",
+                "value": "(hidden)",
+                "nested": {"api_token": "(hidden)", "Password": "(hidden)", "title": "fine"},
+                "list": ["(hidden)", "ok"],
+                "body": format!("({} chars)", PAYLOAD_TEXT_MAX + 1),
+            })
+        );
+    }
+
+    #[test]
+    fn changed_keys_lists_leaves_only() {
+        let patch = json!({"app": {"theme": "dark", "zoom": 1.1}, "agents": []});
+        assert_eq!(changed_keys(&patch), ["agents", "app.theme", "app.zoom"]);
+    }
+
+    #[test]
+    fn filter_matches_actor_kind_and_time() {
+        let at = chrono::Utc::now();
+        let a = ActionRecord {
+            id: 0,
+            at,
+            actor: Actor::Me,
+            kind: ActionKind::TaskMove,
+            name: "task.move".into(),
+            target: None,
+            error: None,
+            payload: json!(null),
+        };
+        let f = |j: serde_json::Value| serde_json::from_value::<ActionFilter>(j).unwrap();
+        assert!(f(json!({"actor": "me", "kind": "task_move"})).matches(&a));
+        assert!(!f(json!({"actor": "agent"})).matches(&a));
+        assert!(!f(json!({"since": at + chrono::Duration::seconds(1)})).matches(&a));
+        assert_eq!(f(json!({})).limit, 1000);
+    }
+}

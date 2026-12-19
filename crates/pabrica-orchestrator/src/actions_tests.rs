@@ -1,0 +1,176 @@
+//! The action log: who did what, with secrets left out (later.md "Record every action").
+
+use super::*;
+
+impl H {
+    async fn actions(&self, filter: serde_json::Value) -> Vec<ActionRecord> {
+        let f = serde_json::from_value(filter).unwrap();
+        match self.call(Command::ActionsList(f)).await {
+            Reply::Actions(a) => a,
+            r => panic!("{r:?}"),
+        }
+    }
+
+    /// Waits for an action named `name`, since a late answer is logged a moment after it.
+    async fn logged(&self, name: &str) -> ActionRecord {
+        let filter = serde_json::json!({ "name": name });
+        self.until(|| async { !self.actions(filter.clone()).await.is_empty() })
+            .await;
+        self.actions(filter).await.remove(0)
+    }
+}
+
+#[tokio::test]
+async fn commands_are_logged_with_who_sent_them() {
+    let h = H::new();
+    let row = h.feature("Log me").await;
+    h.sessions(1).await;
+    let own = h.driver.task_of(0);
+    let session = h.task(&own).await.session.unwrap();
+    let agent = h
+        .engine
+        .for_socket()
+        .as_session(Some(session.clone()))
+        .with_token(Some(h.driver.env_of(0, "PABRICA_SESSION_TOKEN")));
+    agent
+        .call(Command::TaskGet { id: own.clone() })
+        .await
+        .unwrap();
+    h.engine
+        .for_socket()
+        .call(Command::RowGet { id: row.clone() })
+        .await
+        .unwrap();
+    h.driver.emit(
+        0,
+        AgentEvent::ToolUse {
+            name: "Bash".into(),
+            summary: "Bash: ls".into(),
+        },
+    );
+
+    let created = h.logged("row.create").await;
+    assert_eq!(created.actor, Actor::Me);
+    assert_eq!(created.kind, ActionKind::Command);
+    assert_eq!(created.error, None);
+    let read = h.logged("task.get").await;
+    assert_eq!(read.target.as_deref(), Some(own.0.as_str()));
+    let Actor::Agent { session: by, .. } = read.actor else {
+        panic!("{:?}", read.actor)
+    };
+    assert_eq!(by, session);
+    assert!(matches!(h.logged("row.get").await.actor, Actor::Api { .. }));
+    let tool = h.logged("Bash").await;
+    assert_eq!(tool.kind, ActionKind::AgentToolCall);
+    assert_eq!(tool.target.as_deref(), Some(own.0.as_str()));
+    // The window's own reads are not logged; the log does not log reading itself.
+    assert!(
+        h.actions(serde_json::json!({"name": "board.get"}))
+            .await
+            .is_empty()
+    );
+    assert!(
+        h.actions(serde_json::json!({"name": "actions.list"}))
+            .await
+            .is_empty()
+    );
+    let agents = h.actions(serde_json::json!({"actor": "agent"})).await;
+    assert!(
+        agents
+            .iter()
+            .all(|a| matches!(a.actor, Actor::Agent { .. }))
+    );
+}
+
+#[tokio::test]
+async fn secrets_and_config_values_never_reach_the_log() {
+    let h = H::new();
+    h.call(Command::SecretSet {
+        key: SecretKey("github.token".into()),
+        value: "ghp_very_secret".into(),
+    })
+    .await;
+    h.engine
+        .call(Command::ConfigPatch {
+            patch: serde_json::json!({"app": {"default_page": "todo"}}),
+        })
+        .await
+        .ok();
+    let all = h
+        .actions(serde_json::json!({"kind": "config_change"}))
+        .await;
+    let text = serde_json::to_string(&all).unwrap();
+    assert!(!text.contains("ghp_very_secret"), "{text}");
+    let set = h.logged("secret.set").await;
+    assert_eq!(set.target.as_deref(), Some("github.token"));
+    let patch = h.logged("config.patch").await;
+    assert_eq!(
+        patch.payload,
+        serde_json::json!({"keys": ["app.default_page"]})
+    );
+}
+
+#[tokio::test]
+async fn a_failed_command_still_answers_and_its_error_is_logged() {
+    let h = H::new();
+    let err = h
+        .engine
+        .call(Command::TaskReopen {
+            id: TaskId("T-missing".into()),
+            note: None,
+        })
+        .await
+        .unwrap_err();
+    let logged = h.logged("task.reopen").await;
+    assert_eq!(logged.error.as_deref(), Some(err.message.as_str()));
+    assert_eq!(logged.target.as_deref(), Some("T-missing"));
+}
+
+#[tokio::test]
+async fn an_answer_given_later_is_logged_when_it_comes() {
+    let h = H::new();
+    let socket = h.engine.for_socket();
+    let pending = tokio::spawn(async move {
+        socket
+            .call(Command::ConfigPatch {
+                patch: serde_json::json!({"app": {"default_page": "todo"}}),
+            })
+            .await
+    });
+    let confirm = loop {
+        if let Ok(Event::ConfirmRequest { id, .. }) = h.events.recv_async().await {
+            break id;
+        }
+    };
+    assert!(
+        h.actions(serde_json::json!({"name": "config.patch"}))
+            .await
+            .is_empty()
+    );
+    h.call(Command::AppConfirm {
+        id: confirm,
+        allow: false,
+        for_connection: false,
+    })
+    .await;
+    let answer = pending.await.unwrap();
+    let logged = h.logged("config.patch").await;
+    assert!(matches!(logged.actor, Actor::Api { .. }));
+    assert_eq!(logged.error, answer.err().map(|e| e.message));
+    assert!(logged.error.is_some());
+}
+
+#[tokio::test]
+async fn the_window_logs_its_own_shortcuts() {
+    let h = H::new();
+    h.call(Command::ActionLog {
+        kind: ActionKind::UiAction,
+        name: "pabrica::ShowTodo".into(),
+        target: None,
+        payload: serde_json::json!({"token": "abc"}),
+    })
+    .await;
+    let a = h.logged("pabrica::ShowTodo").await;
+    assert_eq!((a.actor, a.kind), (Actor::Me, ActionKind::UiAction));
+    assert_eq!(a.payload, serde_json::json!({"token": "(hidden)"}));
+}

@@ -112,6 +112,20 @@ Theme keys:
 
 Colours are `#rrggbb` or `#rrggbbaa`. A file with only `name`, `appearance` and one colour is valid: the rest comes from the base theme.
 
+## Read the action log
+
+pabrica logs every command, page change, shortcut, task move, agent tool call, config change and host event, with who did it and whether it worked. Your window's own reads (board refreshes) and terminal keystrokes are left out. Secrets are left out too: config changes keep only the changed keys, `secret.*` keeps only the key, and any field named like a token or password reads `(hidden)`.
+
+- **Read it:** `actions.list`, newest first. Every filter is optional: `since` and `until` (RFC 3339 times), `actor` (`me`, `agent`, `ask_claude`, `integration` or `api`), `kind` (`command`, `navigation`, `ui_action`, `task_move`, `agent_tool_call`, `config_change` or `integration`), `name` (a method, UI action or tool name) and `limit` (default 1000, `0` for all).
+- **Each line** has `id`, `at`, `actor` (with the agent and session, chat, provider or API connection), `kind`, `name`, `target`, `error` (absent when it worked) and `payload`.
+- **Export it:** `actions.export` takes the same filters plus `format` (`jsonl`, the default, or `csv`) and prints one line per action, oldest first. It runs in `pabrica api` only.
+- **Add to it:** `actions.record` logs something that sends no other command, such as a shortcut.
+
+```sh
+pabrica api actions.list '{"actor":"agent","since":"2026-12-01T00:00:00Z"}' --pretty
+pabrica api actions.export '{"format":"csv","limit":0}' > actions.csv
+```
+
 ## Methods
 
 Every method, in `pabrica api --list` order. Each example is generated from the protocol's own test fixtures, so its params are valid.
@@ -728,6 +742,24 @@ Claude tokens and cost by model, operation, row and day. Read-only.
 
 ```sh
 pabrica api usage.summary '{"range":"30d"}'
+```
+
+### actions
+
+#### `actions.list`
+
+Logged actions, newest first: filter by since, until, actor, kind, name, limit. Read-only.
+
+```sh
+pabrica api actions.list '{"actor":"agent","limit":50}'
+```
+
+#### `actions.record`
+
+Log an action that sends no other command, such as a shortcut. Read-only.
+
+```sh
+pabrica api actions.record '{"kind":"ui_action","name":"pabrica::ShowBoard"}'
 ```
 
 ### orchestrator

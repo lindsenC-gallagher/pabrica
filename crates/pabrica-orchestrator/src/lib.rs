@@ -2,6 +2,7 @@
 //!
 //! Owned by stream S8. See `docs/specs/orchestrator.md`, `notifications.md` and `history.md`.
 
+mod actions;
 mod app;
 mod autostart;
 mod chat;

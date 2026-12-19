@@ -4065,6 +4065,9 @@ mod yolo_tests;
 #[path = "comment_tests.rs"]
 mod comment_tests;
 
+#[path = "actions_tests.rs"]
+mod actions_tests;
+
 #[tokio::test]
 async fn task_assign_is_kept_by_the_orchestrator_and_checked() {
     let h = H::new();

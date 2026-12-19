@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use crate::actions::*;
 use crate::board::*;
 use crate::demo::*;
 use crate::history::*;
@@ -309,6 +310,21 @@ pub enum Command {
     UsageSummary {
         #[serde(default)]
         range: UsageRange,
+    },
+
+    // ---- action log ----
+    /// Logged actions, newest first.
+    #[serde(rename = "actions.list")]
+    ActionsList(ActionFilter),
+    /// The window logs something that sends no other command, such as a shortcut.
+    #[serde(rename = "actions.record")]
+    ActionLog {
+        kind: ActionKind,
+        name: String,
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        payload: serde_json::Value,
     },
 
     // ---- orchestrator ----
@@ -670,6 +686,16 @@ impl Command {
             false,
         ),
         m(
+            "actions.list",
+            "Logged actions, newest first: filter by since, until, actor, kind, name, limit",
+            false,
+        ),
+        m(
+            "actions.record",
+            "Log an action that sends no other command, such as a shortcut",
+            false,
+        ),
+        m(
             "orchestrator.status",
             "Queue state, running agents and limits",
             false,
@@ -839,6 +865,8 @@ impl Command {
             AutostartSet { .. } => "autostart.set",
             CacheClear => "cache.clear",
             UsageSummary { .. } => "usage.summary",
+            ActionsList(_) => "actions.list",
+            ActionLog { .. } => "actions.record",
             OrchestratorStatus => "orchestrator.status",
             OrchestratorPause => "orchestrator.pause",
             OrchestratorResume => "orchestrator.resume",
@@ -995,6 +1023,7 @@ pub enum Reply {
     Chats(Vec<Chat>),
     Chat(Box<ChatDetail>),
     Usage(Box<UsageSummary>),
+    Actions(Vec<ActionRecord>),
     Terminal {
         id: TerminalId,
     },

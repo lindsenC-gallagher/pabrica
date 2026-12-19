@@ -105,6 +105,11 @@ pub fn run_cli_on(
             }
         }
     };
+    // `actions.export` is `actions.list` printed one action per line, for analysis tools.
+    let (method, params, export) = match export_format(&method, params) {
+        Ok((params, format)) => ("actions.list".to_owned(), params, Some(format)),
+        Err(params) => (method, params, None),
+    };
     // Check locally first, so a typo fails fast even when the app is not running.
     if let Err(e) = Command::from_method(&method, params.clone()) {
         print_response(out, &Response::from_engine(0, e), args.pretty);
@@ -146,6 +151,14 @@ pub fn run_cli_on(
 
     let mut client = client;
     match client.request(&method, params) {
+        Ok(r) if r.ok && export.is_some() => {
+            let rows = r
+                .result
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            write_export(out, rows, export == Some(Export::Csv));
+            EXIT_OK
+        }
         Ok(r) => {
             let code = if r.ok { EXIT_OK } else { EXIT_API_ERROR };
             print_response(out, &r, args.pretty);
@@ -219,4 +232,131 @@ fn to_json(v: &serde_json::Value, pretty: bool) -> String {
         serde_json::to_string(v)
     };
     s.unwrap_or_default()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Export {
+    Jsonl,
+    Csv,
+}
+
+/// For `actions.export`: the `actions.list` params and the format; any other method gets its params back.
+fn export_format(
+    method: &str,
+    mut params: serde_json::Value,
+) -> Result<(serde_json::Value, Export), serde_json::Value> {
+    if method != "actions.export" {
+        return Err(params);
+    }
+    let format = params
+        .as_object_mut()
+        .and_then(|o| o.remove("format"))
+        .and_then(|f| f.as_str().map(str::to_owned));
+    let format = match format.as_deref() {
+        Some("csv") => Export::Csv,
+        _ => Export::Jsonl,
+    };
+    Ok((params, format))
+}
+
+const CSV_COLUMNS: [&str; 9] = [
+    "id", "at", "actor", "actor_id", "kind", "name", "target", "error", "payload",
+];
+
+/// Oldest first, one action per line.
+fn write_export(out: &mut dyn Write, rows: Vec<serde_json::Value>, csv: bool) {
+    if csv {
+        let _ = writeln!(out, "{}", CSV_COLUMNS.join(","));
+    }
+    for a in rows.iter().rev() {
+        let line = if csv {
+            csv_line(a)
+        } else {
+            serde_json::to_string(a).unwrap_or_default()
+        };
+        if writeln!(out, "{line}").is_err() {
+            return;
+        }
+    }
+}
+
+fn csv_line(a: &serde_json::Value) -> String {
+    let text = |v: Option<&serde_json::Value>| match v {
+        None | Some(serde_json::Value::Null) => String::new(),
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    };
+    let actor = a.get("actor");
+    // The agent, chat, provider or connection behind the actor, joined when there are two.
+    let actor_id = actor
+        .and_then(|x| x.as_object())
+        .map(|o| {
+            o.iter()
+                .filter(|(k, _)| k.as_str() != "type")
+                .map(|(_, v)| text(Some(v)))
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .unwrap_or_default();
+    let cells = [
+        text(a.get("id")),
+        text(a.get("at")),
+        text(actor.and_then(|x| x.get("type"))),
+        actor_id,
+        text(a.get("kind")),
+        text(a.get("name")),
+        text(a.get("target")),
+        text(a.get("error")),
+        text(a.get("payload")),
+    ];
+    cells
+        .iter()
+        .map(|c| csv_cell(c))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn csv_cell(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn export_takes_the_format_out_and_lists_instead() {
+        let (p, f) = export_format("actions.export", json!({"format": "csv", "limit": 0})).unwrap();
+        assert_eq!((p, f), (json!({"limit": 0}), Export::Csv));
+        assert_eq!(
+            export_format("actions.export", json!(null)).unwrap().1,
+            Export::Jsonl
+        );
+        assert!(export_format("board.get", json!({})).is_err());
+    }
+
+    #[test]
+    fn csv_is_oldest_first_and_quoted() {
+        let rows = vec![
+            json!({"id": 2, "at": "t2", "actor": {"type": "agent", "agent": "developer", "session": "s1"},
+                   "kind": "command", "name": "task.complete", "target": "T1", "payload": {"summary": "a, b"}}),
+            json!({"id": 1, "at": "t1", "actor": {"type": "me"}, "kind": "navigation",
+                   "name": "app.screen_set", "error": "nope", "payload": null}),
+        ];
+        let mut out = Vec::new();
+        write_export(&mut out, rows, true);
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], CSV_COLUMNS.join(","));
+        assert_eq!(lines[1], "1,t1,me,,navigation,app.screen_set,,nope,");
+        assert_eq!(
+            lines[2],
+            r#"2,t2,agent,developer/s1,command,task.complete,T1,,"{""summary"":""a, b""}""#
+        );
+    }
 }

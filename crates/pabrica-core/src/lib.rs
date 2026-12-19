@@ -2,6 +2,7 @@
 //!
 //! See `docs/specs/data-model.md`. Only stream S0 edits this crate.
 
+pub mod actions;
 pub mod agent_procs;
 pub mod base64;
 pub mod board;
@@ -25,6 +26,7 @@ pub mod usage;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
 
+pub use actions::*;
 pub use agent_procs::*;
 pub use board::*;
 pub use demo::*;

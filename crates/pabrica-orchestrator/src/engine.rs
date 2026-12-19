@@ -16,7 +16,7 @@ use pabrica_integrations::{ActOutcome, Provider, ProviderAction, ProviderError, 
 use tokio::sync::watch;
 
 use crate::chat::{ChatLaunch, Chats};
-use crate::persist::EngineStore;
+use crate::persist::{Change, EngineStore};
 use crate::state::{Effect, Launch, State};
 use crate::{Autostart, Clock, OsNotifier, Ptys, Workspace, Workspaces};
 use pabrica_agents::{PtyInput, PtySpec};
@@ -136,6 +136,8 @@ enum Internal {
     Revalidated(EntityRef),
     TerminalGone(TerminalId),
     Usage(pabrica_agents::TurnUsage),
+    /// A logged command whose answer came after `execute` returned.
+    Action(ActionRecord),
     Limits(pabrica_core::ClaudeLimits),
     ShellReady {
         row: RowId,
@@ -865,6 +867,10 @@ impl Core {
                 }
                 self.held.push(e);
             } else {
+                // Logged here, not above: held events come back through this loop.
+                let from = provider.unwrap_or_else(|| ProviderId("unknown".into()));
+                let logged = crate::actions::integration(&e, from);
+                self.state.out.changes.push(Change::Action(logged));
                 self.state.on_integration(e, now);
             }
         }
@@ -937,6 +943,17 @@ impl Core {
                 if matches!(event, AgentEvent::Exited { .. }) {
                     self.controls.remove(&session);
                     forget_process(&session, pid);
+                }
+                if let AgentEvent::ToolUse { name, summary } = &event
+                    && let Some(s) = self.state.session(&session)
+                {
+                    let actor = Actor::Agent {
+                        agent: s.agent_id.clone(),
+                        session: session.clone(),
+                    };
+                    let task = s.task_id.as_ref().map(|t| t.0.clone());
+                    let a = crate::actions::tool_call(actor, task, name, summary, now);
+                    self.state.out.changes.push(Change::Action(a));
                 }
                 self.state.on_agent_event(&session, event, now);
             }
@@ -1043,6 +1060,7 @@ impl Core {
                 let _ = reply.send(r);
             }
             Internal::Usage(u) => crate::usage::record(&mut self.state, &self.chats, u, now),
+            Internal::Action(a) => self.state.out.changes.push(Change::Action(a)),
             Internal::Limits(l) => self.state.claude_limits.merge(l, now),
             Internal::TerminalGone(id) => {
                 if let Some(s) = self.terminals.remove(&id).and_then(|t| t.session) {
@@ -1059,6 +1077,11 @@ impl Core {
             }
             Internal::ChatEvent { chat, epoch, event } => {
                 self.chats.fresh_at = self.state.context_policy.fresh_at;
+                if let AgentEvent::ToolUse { name, summary } = &event {
+                    let actor = Actor::AskClaude { chat: chat.clone() };
+                    let a = crate::actions::tool_call(actor, None, name, summary, now);
+                    self.state.out.changes.push(Change::Action(a));
+                }
                 self.chats.on_event(&chat, epoch, event, now)
             }
             Internal::ChatGone { chat, epoch } => {
@@ -1744,7 +1767,61 @@ impl Core {
         Command::DecisionAdd(d)
     }
 
-    async fn command(&mut self, env: Envelope) {
+    /// Answers one request and logs it with who sent it. Logging never changes the answer.
+    async fn command(&mut self, mut env: Envelope) {
+        let actor = self.actor_of(&env);
+        let Some(draft) = crate::actions::draft(&env.command, env.origin, actor, self.now()) else {
+            return self.command_checked(env).await;
+        };
+        let (tx, rx) = flume::bounded(1);
+        let reply = std::mem::replace(&mut env.reply, tx);
+        self.command_checked(env).await;
+        match rx.try_recv() {
+            Ok(r) => {
+                let a = crate::actions::finish(draft, &r);
+                self.state.out.changes.push(Change::Action(a));
+                let _ = reply.send(r);
+            }
+            // Answered later (a confirm, a shell, a clone): log it when the answer comes.
+            Err(_) => {
+                let internal = self.tx.clone();
+                tokio::spawn(async move {
+                    let r = rx
+                        .recv_async()
+                        .await
+                        .unwrap_or_else(|_| Err(EngineError::new(ErrorCode::Stopped, "no answer")));
+                    let _ = internal.send(Internal::Action(crate::actions::finish(draft, &r)));
+                    let _ = reply.send(r);
+                });
+            }
+        }
+    }
+
+    /// Who sent `env`: me in the window, an agent or chat by its session, or an API client.
+    fn actor_of(&self, env: &Envelope) -> Actor {
+        let claimed = self
+            .state
+            .claimed_session(env.session.as_ref(), env.token.as_deref());
+        match (claimed, env.origin) {
+            (Ok(Some(s)), _) => match self.chats.by_session(&s) {
+                Some(chat) => Actor::AskClaude { chat },
+                None => Actor::Agent {
+                    agent: self
+                        .state
+                        .session(&s)
+                        .map(|x| x.agent_id.clone())
+                        .unwrap_or_else(|| AgentId("unknown".into())),
+                    session: s,
+                },
+            },
+            (Ok(None), Origin::Ui) => Actor::Me,
+            _ => Actor::Api {
+                connection: env.connection,
+            },
+        }
+    }
+
+    async fn command_checked(&mut self, env: Envelope) {
         let Envelope {
             command,
             origin,
@@ -2159,6 +2236,15 @@ impl Core {
             UsageSummary { range } => {
                 crate::usage::summary(&self.deps.store, &self.state, range, now).await
             }
+            ActionsList(f) => self
+                .deps
+                .store
+                .actions(&f)
+                .await
+                .map(Reply::Actions)
+                .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string())),
+            // `command` already logged it.
+            ActionLog { .. } => Ok(Reply::Ok),
             RowFolder { id } => match self.state.row(&id) {
                 Ok(r) => {
                     self.row_folder(r.clone(), reply);

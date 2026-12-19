@@ -2,6 +2,7 @@
 //!
 //! Owned by stream S1. See `docs/specs/store-and-search.md`.
 
+mod actions;
 mod api;
 mod board;
 mod http_cache;

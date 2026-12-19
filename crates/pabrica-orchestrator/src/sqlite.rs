@@ -163,6 +163,7 @@ fn apply(s: &Store, c: &Change) -> Result<(), StoreError> {
         Change::DeleteChat(id) => delete_chat(s, id),
         Change::Usage(r) => s.add_usage(r),
         Change::TaskStatus(c) => s.add_task_status(c),
+        Change::Action(a) => s.add_action(a).map(|_| ()),
     }
 }
 
@@ -211,6 +212,11 @@ impl EngineStore for SqliteEngineStore {
 
     async fn usage(&self, since: Option<Timestamp>) -> Result<Vec<UsageRecord>, PersistError> {
         self.blocking(move |s| s.usage_since(since)).await
+    }
+
+    async fn actions(&self, f: &ActionFilter) -> Result<Vec<ActionRecord>, PersistError> {
+        let f = f.clone();
+        self.blocking(move |s| s.actions(&f)).await
     }
 }
 
