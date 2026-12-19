@@ -274,7 +274,7 @@ pub fn phase_of(kind: TaskKind) -> Phase {
         Research | Investigate | Split | Reproduce => Phase::Research,
         Plan | FillTfs => Phase::Plan,
         Review | CodeReview | PrSummary | AwaitAuthor | CheckReply => Phase::Review,
-        Test | Validate => Phase::Test,
+        Test | Validate | Evidence => Phase::Test,
         HumanReview | Signoff | Merge | ReReview | MarkReady => Phase::HumanReview,
         Develop | Fix | AddressComment | FixCi | FixTests | ResolveConflict | UpdateBranch
         | Mention | ClaudeMention | CleanupReady | CleanupMerged | Manual | TriageComment
@@ -753,7 +753,7 @@ pub fn role_for(kind: TaskKind) -> AgentRole {
         Review | CodeReview | PrSummary | TriageComment | AwaitAuthor | CheckReply => {
             AgentRole::Reviewer
         }
-        Test | FixTests | Reproduce | Validate => AgentRole::Tester,
+        Test | FixTests | Reproduce | Validate | Evidence => AgentRole::Tester,
         HumanReview | Signoff | Mention | Merge | ClaudeMention | ReReview => AgentRole::Human,
         Manual => AgentRole::Dynamic,
     }
@@ -823,7 +823,7 @@ pub fn skill_for(kind: TaskKind) -> Option<Skill> {
             Some(Skill::Develop)
         }
         Review | CodeReview | TriageComment | CheckReply | AwaitAuthor => Some(Skill::Review),
-        Test | Reproduce => Some(Skill::Test),
+        Test | Reproduce | Evidence => Some(Skill::Test),
         Validate => Some(Skill::Validate),
         UpdateBranch | CleanupReady | CleanupMerged | PrSummary | RaiseDraftPr | MarkReady => {
             Some(Skill::Chore)
@@ -1925,6 +1925,7 @@ mod tests {
             (AwaitAuthor, Some(S::Review)),
             (Test, Some(S::Test)),
             (Reproduce, Some(S::Test)),
+            (Evidence, Some(S::Test)),
             (Validate, Some(S::Validate)),
             (UpdateBranch, Some(S::Chore)),
             (CleanupReady, Some(S::Chore)),

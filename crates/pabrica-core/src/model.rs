@@ -253,6 +253,9 @@ pub enum TaskKind {
     RaiseDraftPr,
     /// The engine marks the row's PR ready for review once Human review closes. No agent.
     MarkReady,
+    /// Capture evidence for the change: screenshots before and after, request and response logs,
+    /// CLI output. Saved as `evidence` artifacts for the PR's evidence section.
+    Evidence,
 }
 
 impl TaskKind {
@@ -290,6 +293,7 @@ impl TaskKind {
             TaskKind::Validate => "Validate",
             TaskKind::RaiseDraftPr => "Raise draft PR",
             TaskKind::MarkReady => "Mark PR ready for review",
+            TaskKind::Evidence => "Evidence",
         }
     }
 
@@ -658,6 +662,8 @@ pub enum ArtifactKind {
     Link,
     /// Work item field changes for me to review; see [`WorkItemDraft`].
     WorkItemDraft,
+    /// Evidence for the PR: a screenshot, a request and response log or CLI output.
+    Evidence,
 }
 
 /// Field changes for a work item, carried in a `work_item_draft` artifact as a ```json block.

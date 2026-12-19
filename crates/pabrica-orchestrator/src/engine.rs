@@ -392,6 +392,7 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
         revalidating: Default::default(),
         revalidated_at: HashMap::new(),
     };
+    core.state.evidence_root = deps.options.data_dir.join("evidence");
     for l in core.state.recover(now) {
         core.launch(l);
     }

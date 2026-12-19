@@ -4664,6 +4664,46 @@ fn a_pipeline_set_in_config_replaces_that_kinds_built_in_tasks() {
 }
 
 #[test]
+fn an_evidence_step_saves_into_its_rows_folder_and_fills_the_pr_evidence_section() {
+    let cfg: Config = serde_json::from_value(serde_json::json!({
+        "pipelines": { "feature": ["develop", "evidence", "raise_draft_pr"] }
+    }))
+    .unwrap();
+    let now = chrono::Utc::now();
+    let mut s = crate::state::State::new(Default::default(), &cfg, now);
+    s.evidence_root = std::path::Path::new("data").join("evidence");
+    let id = s.create_row(NewRow::new(RowKind::Feature, "F"), now);
+    let row = s.rows.iter().find(|r| r.id == id).unwrap().clone();
+    let ev = s
+        .tasks
+        .iter()
+        .find(|t| t.row_id == id && t.kind == TaskKind::Evidence)
+        .unwrap()
+        .clone();
+    let p = s.task_prompt(&row, &ev);
+    let folder = s.evidence_root.join(id.as_str()).display().to_string();
+    assert!(p.contains(&folder), "{p}");
+    assert_eq!(s.evidence_md(&id), "", "no evidence yet");
+    s.handle(
+        Command::ArtifactAdd(NewArtifact {
+            row_id: None,
+            task_id: Some(ev.id.clone()),
+            kind: ArtifactKind::Evidence,
+            title: "After: the new button".into(),
+            content_md: "The Save button shows on the toolbar.".into(),
+            path: Some(s.evidence_root.join(id.as_str()).join("after.png")),
+        }),
+        now,
+    )
+    .unwrap();
+    assert_eq!(
+        s.evidence_md(&id),
+        "\n\n## Evidence\n\n### After: the new button\n\nThe Save button shows on the toolbar.\n\nFile: `after.png`"
+    );
+}
+
+
+#[test]
 fn each_pool_clone_gets_an_agent_named_after_its_repo_and_folder() {
     use crate::state::clone_agent_name;
     use std::path::Path;

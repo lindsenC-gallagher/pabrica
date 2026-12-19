@@ -144,6 +144,8 @@ pub struct State {
     pub task_skills: std::collections::BTreeMap<TaskKind, String>,
     /// `agents.instructions`: my extra text for a task kind, after the built-in prompt.
     pub task_instructions: std::collections::BTreeMap<TaskKind, String>,
+    /// Where Evidence tasks save their files, one folder per row: `<data_dir>/evidence`.
+    pub evidence_root: std::path::PathBuf,
     /// `Auto` rows held until their PR's state is known, with the hold they asked for.
     pub(crate) auto_start_pending: HashMap<RowId, bool>,
     /// The latest Claude rate-limit report per window; never saved.
@@ -248,6 +250,7 @@ impl State {
             clean_session: Default::default(),
             task_skills: Default::default(),
             task_instructions: Default::default(),
+            evidence_root: std::path::PathBuf::from("evidence"),
             auto_start_pending: HashMap::new(),
             claude_limits: Default::default(),
             task_snoozes: loaded
@@ -2568,7 +2571,11 @@ impl State {
             .filter(|d| d.row_id == row.id)
             .cloned()
             .collect();
-        let p = pabrica_agents::task_prompt(row, task, &arts, &decs);
+        let mut p = pabrica_agents::task_prompt(row, task, &arts, &decs);
+        if task.kind == TaskKind::Evidence {
+            let dir = self.evidence_root.join(row.id.as_str());
+            p = pabrica_agents::with_evidence_folder(p, &dir);
+        }
         let p = match self.task_skills.get(&task.kind) {
             Some(skill) => pabrica_agents::with_skill(p, skill),
             None => p,

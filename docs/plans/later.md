@@ -8,8 +8,6 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **PagerDuty alerts (2026-12-20).** Show PagerDuty incidents in pabrica. Each new alert can start automated actions and an agent investigation (logs, recent deploys, likely cause) that reports back on the row.
 
-- **Evidence collection task (2026-12-20).** A task kind that captures evidence for a change: screenshots before and after, request and response logs, CLI output. It saves them on the row for the PR's evidence section.
-
 - **Verification on Justin's test environment (2026-12-20).** A verification step that runs a change against Justin's test environment: several Command Centre versions, cloud and on-prem, and different devices and screen sizes.
 
 - **Smoother, slower column animation (2026-12-20).** When a task moves between columns, slow the slide down and ease it, so you can see where the card went.

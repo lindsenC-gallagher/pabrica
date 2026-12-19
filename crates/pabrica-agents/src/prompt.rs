@@ -11,7 +11,7 @@ pub fn system_rules(task: &Task) -> String {
         "You are an agent working inside pabrica, on task {id}.\n\
          Rules:\n\
          1. When the task is done, run `pabrica api task.complete '{{\"id\":\"{id}\",\"summary\":\"...\",\"artifacts\":[{{\"kind\":\"summary\",\"title\":\"...\",\"content_md\":\"...\"}}]}}'`. \
-         Artifact kinds: research, plan, summary, review_report, file, link, work_item_draft.\n\
+         Artifact kinds: research, plan, summary, review_report, file, link, work_item_draft, evidence.\n\
          2. If you need the human, run `pabrica api task.block '{{\"id\":\"{id}\",\"question\":\"...\"}}'` and stop. \
          Ending your turn without either call also asks the human, with your last message.\n\
          3. Record choices that could have gone another way with `pabrica api decision.add '{{\"row_id\":\"{row}\",\"question\":\"...\",\"choice\":\"...\",\"why\":\"...\"}}'`. \
@@ -70,6 +70,17 @@ pub fn kind_brief(kind: TaskKind) -> Option<&'static str> {
              If the bug is gone, report the evidence with `task.complete`. If it is still there, run \
              `pabrica api task.fail` with `{\"id\":\"<this task id>\",\"findings\":\"...\"}` instead: \
              the Fix task runs again with your findings."
+        }
+        TaskKind::Evidence => {
+            "Collect evidence that the change works, for the PR's evidence section. Do not change, \
+             create or commit any files in the repo. Pick what fits the change: screenshots before and \
+             after for a UI change (before from the default branch, after from your branch; leave the \
+             folder on your branch when done), the request and response for an API change, the command \
+             and its output for a CLI or behaviour change. Save every file in the evidence folder named \
+             below. Report each piece as an `evidence` artifact: a title saying what it shows, a \
+             one-line caption in `content_md` with any text evidence (logs, output) in a code block, \
+             and `path` set to the file when there is one. If you cannot run something, say what is \
+             missing in your summary."
         }
         TaskKind::Develop => {
             "Build what the plan describes, with tests. Run the tests, then commit to your branch."
@@ -158,6 +169,14 @@ pub fn with_skill(prompt: String, skill: &str) -> String {
         Some((head, rest)) => format!("{head}\n{line}\n{rest}"),
         None => format!("{prompt}\n{line}\n"),
     }
+}
+
+/// Names the folder an Evidence task saves its files in. It sits outside the repo, so nothing is committed.
+pub fn with_evidence_folder(prompt: String, dir: &std::path::Path) -> String {
+    format!(
+        "{prompt}\n## Evidence folder\n\nSave every file in `{}`, creating it if needed. It is the one place outside your working folder you may write to.\n",
+        dir.display()
+    )
 }
 
 /// Adds my own instructions for this kind of task (Settings → Pipeline) after the built-in prompt.
@@ -336,6 +355,20 @@ mod tests {
         assert!(p.contains("This is task T42 in row R7."));
         let plain = task_prompt(&row(), &task(), &[], &[]);
         assert_eq!(with_skill(plain.clone(), "  "), plain);
+    }
+
+    #[test]
+    fn an_evidence_task_reports_evidence_artifacts_saved_in_its_folder() {
+        let mut t = task();
+        t.kind = TaskKind::Evidence;
+        let p = task_prompt(&row(), &t, &[], &[]);
+        assert!(p.contains("`evidence` artifact"), "{p}");
+        assert!(p.contains("screenshots before and after"), "{p}");
+        let dir = std::path::Path::new("data").join("evidence").join("R7");
+        let p = with_evidence_folder(p, &dir);
+        assert!(p.contains("## Evidence folder"), "{p}");
+        assert!(p.contains(&dir.display().to_string()), "{p}");
+        assert!(system_rules(&t).contains("work_item_draft, evidence."));
     }
 
     #[test]

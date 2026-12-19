@@ -158,10 +158,33 @@ impl State {
         let mut body = latest(ArtifactKind::Plan)
             .or_else(|| latest(ArtifactKind::Summary))
             .unwrap_or_default();
+        body.push_str(&self.evidence_md(&row.id));
         if let Some(wi) = &row.work_item {
             body.push_str(&format!("\n\nAB#{}", wi.id));
         }
         body.trim().to_owned()
+    }
+
+    /// The row's `evidence` artifacts as the PR's Evidence section, or nothing when there are none.
+    pub(crate) fn evidence_md(&self, row: &RowId) -> String {
+        let mut out = String::new();
+        for a in self
+            .artifacts
+            .iter()
+            .filter(|a| &a.row_id == row && a.kind == ArtifactKind::Evidence)
+        {
+            out.push_str(&format!("\n\n### {}\n", a.title));
+            if !a.content_md.trim().is_empty() {
+                out.push_str(&format!("\n{}\n", a.content_md.trim()));
+            }
+            if let Some(name) = a.path.as_deref().and_then(|p| p.file_name()) {
+                out.push_str(&format!("\nFile: `{}`\n", name.to_string_lossy()));
+            }
+        }
+        match out.is_empty() {
+            true => out,
+            false => format!("\n\n## Evidence{}", out.trim_end()),
+        }
     }
 
     /// The engine's Raise draft PR attempt ended.
