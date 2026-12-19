@@ -2,6 +2,22 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **DevOps page: Kubernetes (2026-12-20).** A new DevOps page that connects to a Kubernetes cluster: list pods with their status, restarts and age, and let you build custom dashboards from them.
+
+- **DevOps page: logs with tracing across CloudWatch (2026-12-20).** On the DevOps page, search logs from several CloudWatch log groups at once and join them into one timeline by trace id, so one request can be followed across services.
+
+- **PagerDuty alerts (2026-12-20).** Show PagerDuty incidents in pabrica. Each new alert can start automated actions and an agent investigation (logs, recent deploys, likely cause) that reports back on the row.
+
+- **Evidence collection task (2026-12-20).** A task kind that captures evidence for a change: screenshots before and after, request and response logs, CLI output. It saves them on the row for the PR's evidence section.
+
+- **Verification on Justin's test environment (2026-12-20).** A verification step that runs a change against Justin's test environment: several Command Centre versions, cloud and on-prem, and different devices and screen sizes.
+
+- **Custom prompts per task (2026-12-20).** Let you edit the prompt for each task kind, for example "use this skill", on top of the built-in prompt.
+
+- **Side panel copies the TFS layout (2026-12-20).** The work item side panel lays out its fields the way TFS does: title, state and assignee up top, then description, acceptance criteria and the details fields.
+
+- **Smoother, slower column animation (2026-12-20).** When a task moves between columns, slow the slide down and ease it, so you can see where the card went.
+
 - **Agents menu stays open while ticking (2026-12-19).** The menu behind the Agents section's settings button ("Agents pick up work on their own", "Summarise PRs you review", "Fix failing CI" and so on) closes after each click. Keep it open so you can tick several items in a row; close it on Esc or a click outside.
 
 - **Collapse sidebar sections (2026-12-19).** Click a sidebar section title (Pinned, Recent, Agents) to collapse or expand it, with a small chevron to show which. A collapsed section shows only its title, and the others take the room. Remember each section's state in config.
