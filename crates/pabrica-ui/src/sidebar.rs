@@ -598,7 +598,7 @@ fn agent_icon(container: Option<bool>, look: Look, cx: &App) -> impl IntoElement
     } else {
         Icon::new(IconName::Bot)
     };
-    let z = |left: f32, top: f32, size: f32| {
+    let z = |(left, top, size): (f32, f32, f32)| {
         div()
             .absolute()
             .left(px(left))
@@ -624,12 +624,14 @@ fn agent_icon(container: Option<bool>, look: Look, cx: &App) -> impl IntoElement
             )
         })
         .child(icon.xsmall().text_color(color))
-        .when(asleep, |d| {
-            d.child(z(10.0, 2.0, 6.0))
-                .child(z(13.0, -2.0, 7.0))
-                .child(z(17.0, -7.0, 8.0))
-        })
+        .when(asleep, |d| d.children(ZZZ.map(z)))
 }
+
+/// The idle marks as (left, top, size) from the icon's corner, rising to the right.
+const ZZZ: [(f32, f32, f32); 3] = [(10.0, 3.0, 5.0), (13.0, 0.0, 6.0), (16.0, -3.0, 7.0)];
+
+/// Room above the first agent line, so the top "z" is not clipped by the scroll area.
+const AGENTS_TOP_ROOM: f32 = 4.0;
 
 /// One line per agent: the roster in order with its active task, if any, then anyone else working.
 pub fn agent_lines<'a>(
@@ -1037,7 +1039,7 @@ impl Sidebar {
             .queue
             .as_ref()
             .map_or((0, 0), |q| (q.running_sessions, q.max_parallel_agents));
-        let mut agents = v_flex().gap_0p5();
+        let mut agents = v_flex().gap_0p5().pt(px(AGENTS_TOP_ROOM));
         for (i, (name, a)) in agent_lines(&self.roster, &self.active)
             .into_iter()
             .enumerate()
@@ -1180,6 +1182,13 @@ mod tests {
         let names = container_agents(&cfg);
         assert!(names.contains_key("ccw-1"));
         assert!(!names.contains_key("gss-2"));
+    }
+
+    #[test]
+    fn the_idle_zzz_fits_in_the_room_above_the_list() {
+        // The icon sits 1px down in its line; anything above that comes out of the list's top room.
+        let top = ZZZ.iter().map(|z| z.1).fold(f32::MAX, f32::min);
+        assert!(top + 1.0 >= -AGENTS_TOP_ROOM, "top z at {top}");
     }
 
     #[test]
