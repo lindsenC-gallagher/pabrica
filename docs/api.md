@@ -744,6 +744,46 @@ Claude tokens and cost by model, operation, row and day. Read-only.
 pabrica api usage.summary '{"range":"30d"}'
 ```
 
+### devops
+
+Read-only calls to Kubernetes (kube-rs and your kubeconfig) and CloudWatch Logs (the AWS SDK and your `~/.aws/config` profiles). They never change the cluster or AWS. Sources and contexts come from `devops.*` in the config. A failing context or source shows up in `errors`; the rest still answers.
+
+#### `devops.pods`
+
+Kubernetes pods across the configured contexts. Read-only. Rows look like `kubectl get pods`. Every filter field is optional; no `context` means every context in `devops.kube_contexts`, or the current one.
+
+```sh
+pabrica api devops.pods '{"filter":{"context":"dev","namespace":"doors","selector":"app=doors-api"}}'
+```
+
+Returns `{pods: [{context, namespace, name, ready, status, restarts, created, node, labels}], errors}`.
+
+#### `devops.pod`
+
+One pod: its containers, recent events and the last log lines. Read-only. `tail` is lines per container (default 100).
+
+```sh
+pabrica api devops.pod '{"context":"dev","namespace":"doors","name":"doors-api-7d9c5b6f4-abcde","tail":200}'
+```
+
+#### `devops.logs.query`
+
+Search CloudWatch log groups and merge them into one timeline by time. Read-only. Oldest line first. `sources` are names from `devops.cloudwatch.sources` (empty means all). `mode` is `insights` (Logs Insights, the default) or `filter` (`FilterLogEvents` per group). `minutes` (default 60) counts back from `end` (default now). `limit` caps lines per source (default 500).
+
+```sh
+pabrica api devops.logs.query '{"sources":["api"],"filter":"ERROR","minutes":30}'
+```
+
+Returns `{lines: [{at, source, group, stream, message, trace}], traces: [{id, lines, groups, first, last}], errors}`. An expired SSO sign-in comes back in `errors` with the `aws sso login --profile X` to run.
+
+#### `devops.trace`
+
+Every CloudWatch line for one trace id, across the chosen sources. Read-only. In time order. `query` takes the same fields as `devops.logs.query`; its `filter` is replaced by the id.
+
+```sh
+pabrica api devops.trace '{"id":"1-6765a1b2-0123456789abcdef01234567","query":{"minutes":120}}'
+```
+
 ### actions
 
 #### `actions.list`

@@ -4,6 +4,7 @@
 //! to S4, `gitlab/` to S5. See `docs/specs/integrations-*.md`.
 
 pub mod ado;
+pub mod devops;
 pub mod diff;
 pub mod github;
 pub mod gitlab;

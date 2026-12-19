@@ -86,3 +86,14 @@ network: {}
 #   font_size: UI text size in px, 12 to 24 (Ctrl+= and Ctrl+- change it).
 appearance:
   font_size: 16.0
+
+# DevOps page. No credentials here: kubectl's kubeconfig and the aws CLI's ~/.aws/config are used.
+#   kube_contexts: [{ name: my-context, namespaces: [default] }]; empty uses the current context.
+#   cloudwatch.sources: [{ name: api, profile: my-sso-profile, region: us-east-1, log_groups: [/ecs/api] }]
+#   cloudwatch.trace_field: the field holding the trace id; unset tries traceId, trace_id,
+#     @xrayTraceId and X-Amzn-Trace-Id.
+#   dashboards: [{ name: Doors, panels: [{ type: pods, namespace: doors }, { type: logs, filter: ERROR }] }]
+#   refresh_secs: seconds between pod refreshes while the page shows; 0 turns it off.
+devops:
+  cloudwatch: {}
+  refresh_secs: 15

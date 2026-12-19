@@ -1,0 +1,145 @@
+//! [`LogsApi`] over the AWS SDK for Rust, signed in through the user's `~/.aws/config`
+//! profiles (SSO included). Only StartQuery, GetQueryResults and FilterLogEvents.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use aws_config::BehaviorVersion;
+use aws_sdk_cloudwatchlogs::Client;
+use aws_sdk_cloudwatchlogs::config::Region;
+use aws_sdk_cloudwatchlogs::error::DisplayErrorContext;
+use aws_sdk_cloudwatchlogs::types::QueryStatus;
+use pabrica_config::CloudWatchSource;
+use tokio::sync::Mutex;
+
+use super::{InsightsRequest, InsightsRow, LogsApi, RawEvent};
+
+/// Seconds to wait for an Insights query before giving up.
+const QUERY_WAIT_SECS: u64 = 60;
+/// Pages of `filter-log-events` read per group at most.
+const MAX_PAGES: usize = 10;
+
+/// One client per profile and region, made on first use.
+#[derive(Default)]
+pub struct AwsLogs {
+    clients: Mutex<HashMap<(String, String), Client>>,
+}
+
+impl AwsLogs {
+    async fn client(&self, s: &CloudWatchSource) -> Client {
+        let key = (s.profile.clone(), s.region.clone());
+        let mut map = self.clients.lock().await;
+        if let Some(c) = map.get(&key) {
+            return c.clone();
+        }
+        let mut loader = aws_config::defaults(BehaviorVersion::latest());
+        if !s.profile.is_empty() {
+            loader = loader.profile_name(&s.profile);
+        }
+        if !s.region.is_empty() {
+            loader = loader.region(Region::new(s.region.clone()));
+        }
+        let client = Client::new(&loader.load().await);
+        map.insert(key, client.clone());
+        client
+    }
+}
+
+fn err<E: std::error::Error>(e: E) -> String {
+    DisplayErrorContext(e).to_string()
+}
+
+#[async_trait]
+impl LogsApi for AwsLogs {
+    async fn insights(
+        &self,
+        source: &CloudWatchSource,
+        req: &InsightsRequest,
+    ) -> Result<Vec<InsightsRow>, String> {
+        let client = self.client(source).await;
+        let started = client
+            .start_query()
+            .set_log_group_names(Some(req.groups.clone()))
+            .start_time(req.start_secs)
+            .end_time(req.end_secs)
+            .query_string(&req.query)
+            .limit(i32::try_from(req.limit).unwrap_or(10_000))
+            .send()
+            .await
+            .map_err(err)?;
+        let id = started
+            .query_id()
+            .ok_or("CloudWatch gave no query id")?
+            .to_owned();
+        for _ in 0..QUERY_WAIT_SECS {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let out = client
+                .get_query_results()
+                .query_id(&id)
+                .send()
+                .await
+                .map_err(err)?;
+            match out.status() {
+                Some(QueryStatus::Complete) => {
+                    return Ok(out
+                        .results()
+                        .iter()
+                        .map(|row| {
+                            row.iter()
+                                .filter_map(|f| {
+                                    Some((f.field()?.to_owned(), f.value()?.to_owned()))
+                                })
+                                .collect()
+                        })
+                        .collect());
+                }
+                Some(QueryStatus::Running | QueryStatus::Scheduled) | None => {}
+                Some(other) => return Err(format!("the query ended as {}", other.as_str())),
+            }
+        }
+        Err(format!(
+            "the query took longer than {QUERY_WAIT_SECS} s; try a shorter time range"
+        ))
+    }
+
+    async fn filter(
+        &self,
+        source: &CloudWatchSource,
+        group: &str,
+        pattern: Option<&str>,
+        start_ms: i64,
+        end_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<RawEvent>, String> {
+        let client = self.client(source).await;
+        let mut out = Vec::new();
+        let mut token: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let page = client
+                .filter_log_events()
+                .log_group_name(group)
+                .start_time(start_ms)
+                .end_time(end_ms)
+                .set_filter_pattern(pattern.map(str::to_owned))
+                .limit(i32::try_from(limit).unwrap_or(10_000))
+                .set_next_token(token.take())
+                .send()
+                .await
+                .map_err(err)?;
+            out.extend(page.events().iter().filter_map(|e| {
+                Some(RawEvent {
+                    at_ms: e.timestamp()?,
+                    stream: e.log_stream_name().map(str::to_owned),
+                    message: e.message()?.to_owned(),
+                })
+            }));
+            token = page.next_token().map(str::to_owned);
+            if token.is_none() || out.len() >= limit as usize {
+                break;
+            }
+        }
+        out.truncate(limit as usize);
+        Ok(out)
+    }
+}

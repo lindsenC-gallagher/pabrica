@@ -50,6 +50,15 @@ integrations:
 network:
   proxy: "http://proxy.corp:8080"   # leave out to use HTTPS_PROXY/HTTP_PROXY/NO_PROXY, then the OS proxy
 keymap: {}           # override shortcuts: action -> keystroke
+devops:              # the DevOps page (docs/specs/devops.md); no credentials here
+  kube_contexts: [{ name: dev, namespaces: [doors] }]   # empty: kubeconfig's current context
+  cloudwatch:
+    sources: [{ name: api, profile: dev-readonly, region: ap-southeast-2, log_groups: [/ecs/doors-api] }]
+    trace_field: traceId   # unset tries traceId, trace_id, @xrayTraceId, X-Amzn-Trace-Id
+  dashboards:
+    - { name: Doors, panels: [{ type: pods, namespace: doors, selector: app=doors-api },
+                              { type: logs, title: Errors, sources: [api], filter: ERROR, minutes: 30 }] }
+  refresh_secs: 15     # pod refresh while the page shows; 0 is off
 ```
 
 ## Key types

@@ -1,0 +1,27 @@
+{
+  "status": "Complete",
+  "statistics": { "recordsMatched": 3.0, "recordsScanned": 120.0, "bytesScanned": 9000.0 },
+  "results": [
+    [
+      { "field": "@timestamp", "value": "2026-12-20 02:00:03.250" },
+      { "field": "@message", "value": "{\"level\":\"error\",\"msg\":\"door 7 did not open\",\"traceId\":\"1-6765a1b2-0123456789abcdef01234567\"}" },
+      { "field": "@logStream", "value": "api/api/abc" },
+      { "field": "@log", "value": "111122223333:/ecs/doors-api" },
+      { "field": "traceId", "value": "1-6765a1b2-0123456789abcdef01234567" },
+      { "field": "@ptr", "value": "CmAKJwoj" }
+    ],
+    [
+      { "field": "@timestamp", "value": "2026-12-20 02:00:01.000" },
+      { "field": "@message", "value": "START RequestId: 9f1 Version: $LATEST" },
+      { "field": "@logStream", "value": "2026/12/20/[$LATEST]def" },
+      { "field": "@log", "value": "111122223333:/aws/lambda/alarms" },
+      { "field": "@xrayTraceId", "value": "1-6765a1b2-0123456789abcdef01234567" }
+    ],
+    [
+      { "field": "@timestamp", "value": "2026-12-20 01:59:00.000" },
+      { "field": "@message", "value": "GET /health 200" },
+      { "field": "@logStream", "value": "api/api/abc" },
+      { "field": "@log", "value": "111122223333:/ecs/doors-api" }
+    ]
+  ]
+}

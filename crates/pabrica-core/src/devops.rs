@@ -1,0 +1,257 @@
+//! DevOps page types: Kubernetes pods and CloudWatch log lines joined by trace id.
+//! See `docs/specs/devops.md`.
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::Timestamp;
+
+/// Which pods to list. Every field empty means every configured context, all namespaces.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PodFilter {
+    /// A kubeconfig context; `None` means every context in `devops.kube_contexts`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    /// `None` means all namespaces (or the context's configured ones).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    /// A label selector, as `kubectl -l` takes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+}
+
+/// One pod as `kubectl get pods` shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pod {
+    pub context: String,
+    pub namespace: String,
+    pub name: String,
+    /// Ready containers over all, e.g. `1/2`.
+    pub ready: String,
+    /// The phase, or the reason a container is stuck (`CrashLoopBackOff`), or `Terminating`.
+    pub status: String,
+    pub restarts: u32,
+    #[serde(default)]
+    pub created: Option<Timestamp>,
+    #[serde(default)]
+    pub node: Option<String>,
+    #[serde(default)]
+    pub labels: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PodList {
+    pub pods: Vec<Pod>,
+    /// One line per context that failed, so the others still show.
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContainerStatus {
+    pub name: String,
+    pub image: String,
+    pub ready: bool,
+    pub restarts: u32,
+    /// `running`, `waiting` or `terminated`.
+    pub state: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KubeEvent {
+    #[serde(default)]
+    pub at: Option<Timestamp>,
+    /// `Normal` or `Warning`.
+    pub kind: String,
+    pub reason: String,
+    pub message: String,
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PodDetail {
+    pub pod: Pod,
+    pub containers: Vec<ContainerStatus>,
+    pub events: Vec<KubeEvent>,
+    /// The last lines of every container's log.
+    pub logs: String,
+    /// Why a part could not be fetched; the rest still shows.
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
+/// How to search CloudWatch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogMode {
+    /// One Logs Insights query per source over all its groups.
+    #[default]
+    Insights,
+    /// `filter-log-events` per group: no Insights cost, plain text match.
+    Filter,
+}
+
+/// A CloudWatch search over one or more configured sources.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LogQuery {
+    /// Source names from `devops.cloudwatch.sources`; empty means all.
+    pub sources: Vec<String>,
+    /// Text to look for; empty matches everything.
+    pub filter: String,
+    /// How far back from `end`.
+    pub minutes: u32,
+    /// Defaults to now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end: Option<Timestamp>,
+    pub mode: LogMode,
+    /// Most lines per source.
+    pub limit: u32,
+}
+
+impl Default for LogQuery {
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            filter: String::new(),
+            minutes: 60,
+            end: None,
+            mode: LogMode::Insights,
+            limit: 500,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogLine {
+    pub at: Timestamp,
+    /// The configured source name.
+    pub source: String,
+    pub group: String,
+    #[serde(default)]
+    pub stream: Option<String>,
+    pub message: String,
+    #[serde(default)]
+    pub trace: Option<String>,
+}
+
+/// One trace id seen in a result, with where it showed up.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceSummary {
+    pub id: String,
+    pub lines: u32,
+    pub groups: Vec<String>,
+    pub first: Timestamp,
+    pub last: Timestamp,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogResult {
+    /// Every source's lines in one timeline, oldest first.
+    pub lines: Vec<LogLine>,
+    pub traces: Vec<TraceSummary>,
+    /// One line per source or group that failed, so the others still show.
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
+/// Joins several sources' lines into one timeline, oldest first. Ties keep source order.
+pub fn merge_timeline(parts: Vec<Vec<LogLine>>) -> Vec<LogLine> {
+    let mut all: Vec<LogLine> = parts.into_iter().flatten().collect();
+    all.sort_by_key(|l| l.at);
+    all
+}
+
+/// Every trace id in `lines`, the one with most lines first, then the newest.
+pub fn group_traces(lines: &[LogLine]) -> Vec<TraceSummary> {
+    let mut out: Vec<TraceSummary> = Vec::new();
+    for l in lines {
+        let Some(id) = l.trace.as_deref() else {
+            continue;
+        };
+        match out.iter_mut().find(|t| t.id == id) {
+            Some(t) => {
+                t.lines += 1;
+                t.first = t.first.min(l.at);
+                t.last = t.last.max(l.at);
+                if !t.groups.contains(&l.group) {
+                    t.groups.push(l.group.clone());
+                }
+            }
+            None => out.push(TraceSummary {
+                id: id.to_owned(),
+                lines: 1,
+                groups: vec![l.group.clone()],
+                first: l.at,
+                last: l.at,
+            }),
+        }
+    }
+    out.sort_by(|a, b| b.lines.cmp(&a.lines).then(b.last.cmp(&a.last)));
+    out
+}
+
+/// The result for `lines`, with its trace groups worked out.
+impl LogResult {
+    pub fn new(parts: Vec<Vec<LogLine>>, errors: Vec<String>) -> Self {
+        let lines = merge_timeline(parts);
+        let traces = group_traces(&lines);
+        Self {
+            lines,
+            traces,
+            errors,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{TimeZone, Utc};
+
+    use super::*;
+
+    fn line(secs: i64, group: &str, trace: Option<&str>) -> LogLine {
+        LogLine {
+            at: Utc.timestamp_opt(1_700_000_000 + secs, 0).unwrap(),
+            source: "api".into(),
+            group: group.into(),
+            stream: None,
+            message: format!("{group} at {secs}"),
+            trace: trace.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn merges_sources_by_time() {
+        let a = vec![line(1, "/a", None), line(5, "/a", None)];
+        let b = vec![line(3, "/b", None), line(0, "/b", None)];
+        let merged = merge_timeline(vec![a, b]);
+        let secs: Vec<String> = merged.iter().map(|l| l.message.clone()).collect();
+        assert_eq!(secs, ["/b at 0", "/a at 1", "/b at 3", "/a at 5"]);
+    }
+
+    #[test]
+    fn groups_lines_by_trace() {
+        let lines = merge_timeline(vec![
+            vec![line(1, "/a", Some("t1")), line(9, "/a", Some("t2"))],
+            vec![line(4, "/b", Some("t1")), line(5, "/b", None)],
+        ]);
+        let traces = group_traces(&lines);
+        assert_eq!(traces.len(), 2);
+        assert_eq!(traces[0].id, "t1");
+        assert_eq!(traces[0].lines, 2);
+        assert_eq!(traces[0].groups, ["/a", "/b"]);
+        assert_eq!(traces[0].first, lines[0].at);
+        assert_eq!(traces[1].id, "t2");
+    }
+
+    #[test]
+    fn query_defaults_to_the_last_hour_with_insights() {
+        let q: LogQuery = serde_json::from_str("{}").unwrap();
+        assert_eq!(q.minutes, 60);
+        assert_eq!(q.mode, LogMode::Insights);
+        assert!(q.sources.is_empty());
+    }
+}

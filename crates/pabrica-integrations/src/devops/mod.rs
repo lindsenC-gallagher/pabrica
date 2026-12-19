@@ -1,0 +1,569 @@
+//! The DevOps page's reads: Kubernetes pods through kube-rs and CloudWatch logs through the
+//! AWS SDK. Read-only calls only. See `docs/specs/devops.md`.
+
+mod cloudwatch;
+mod kube_api;
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::{NaiveDateTime, TimeZone, Utc};
+use futures::future::join_all;
+use k8s_openapi::api::core::v1::{Event as K8sEvent, Pod as K8sPod};
+use pabrica_config::{CloudWatchSource, DevopsConfig};
+use pabrica_core::{
+    ContainerStatus, KubeEvent, LogLine, LogMode, LogQuery, LogResult, Pod, PodDetail, PodFilter,
+    PodList, Timestamp,
+};
+
+pub use cloudwatch::AwsLogs;
+pub use kube_api::KubeClients;
+
+/// Read-only Kubernetes calls, one kubeconfig context at a time.
+#[async_trait]
+pub trait KubeApi: Send + Sync {
+    async fn current_context(&self) -> Result<String, String>;
+    async fn pods(
+        &self,
+        context: &str,
+        namespace: Option<&str>,
+        selector: Option<&str>,
+    ) -> Result<Vec<K8sPod>, String>;
+    async fn pod(&self, context: &str, namespace: &str, name: &str) -> Result<K8sPod, String>;
+    async fn events(
+        &self,
+        context: &str,
+        namespace: &str,
+        name: &str,
+    ) -> Result<Vec<K8sEvent>, String>;
+    async fn logs(
+        &self,
+        context: &str,
+        namespace: &str,
+        name: &str,
+        container: &str,
+        tail: u32,
+    ) -> Result<String, String>;
+}
+
+/// One Logs Insights query over a source's groups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InsightsRequest {
+    pub groups: Vec<String>,
+    pub query: String,
+    pub start_secs: i64,
+    pub end_secs: i64,
+    pub limit: u32,
+}
+
+/// One `filter-log-events` hit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawEvent {
+    pub at_ms: i64,
+    pub stream: Option<String>,
+    pub message: String,
+}
+
+/// A row of Insights results: field name and value pairs.
+pub type InsightsRow = Vec<(String, String)>;
+
+/// Read-only CloudWatch Logs calls.
+#[async_trait]
+pub trait LogsApi: Send + Sync {
+    async fn insights(
+        &self,
+        source: &CloudWatchSource,
+        req: &InsightsRequest,
+    ) -> Result<Vec<InsightsRow>, String>;
+    async fn filter(
+        &self,
+        source: &CloudWatchSource,
+        group: &str,
+        pattern: Option<&str>,
+        start_ms: i64,
+        end_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<RawEvent>, String>;
+}
+
+/// The DevOps reads, over swappable backends.
+#[derive(Clone)]
+pub struct Devops {
+    kube: Arc<dyn KubeApi>,
+    logs: Arc<dyn LogsApi>,
+}
+
+impl Default for Devops {
+    fn default() -> Self {
+        Self::new(
+            Arc::new(KubeClients::default()),
+            Arc::new(AwsLogs::default()),
+        )
+    }
+}
+
+impl Devops {
+    pub fn new(kube: Arc<dyn KubeApi>, logs: Arc<dyn LogsApi>) -> Self {
+        Self { kube, logs }
+    }
+
+    /// Pods for every context and namespace the filter and config name, each failure as a line.
+    pub async fn pods(&self, cfg: &DevopsConfig, filter: &PodFilter) -> PodList {
+        let mut errors = Vec::new();
+        let contexts: Vec<(String, Vec<String>)> = match &filter.context {
+            Some(c) => vec![(c.clone(), configured_namespaces(cfg, c))],
+            None if !cfg.kube_contexts.is_empty() => cfg
+                .kube_contexts
+                .iter()
+                .map(|k| (k.name.clone(), k.namespaces.clone()))
+                .collect(),
+            None => match self.kube.current_context().await {
+                Ok(c) => vec![(c, Vec::new())],
+                Err(e) => {
+                    return PodList {
+                        pods: Vec::new(),
+                        errors: vec![e],
+                    };
+                }
+            },
+        };
+        let mut calls = Vec::new();
+        for (ctx, namespaces) in &contexts {
+            let namespaces: Vec<Option<String>> = match &filter.namespace {
+                Some(ns) => vec![Some(ns.clone())],
+                None if namespaces.is_empty() => vec![None],
+                None => namespaces.iter().cloned().map(Some).collect(),
+            };
+            for ns in namespaces {
+                let (kube, ctx, sel) = (self.kube.clone(), ctx.clone(), filter.selector.clone());
+                calls.push(async move {
+                    let got = kube.pods(&ctx, ns.as_deref(), sel.as_deref()).await;
+                    (ctx, got)
+                });
+            }
+        }
+        let mut pods = Vec::new();
+        for (ctx, got) in join_all(calls).await {
+            match got {
+                Ok(list) => pods.extend(list.iter().map(|p| pod_row(&ctx, p))),
+                Err(e) => errors.push(format!("{ctx}: {e}")),
+            }
+        }
+        pods.sort_by(|a, b| {
+            (&a.context, &a.namespace, &a.name).cmp(&(&b.context, &b.namespace, &b.name))
+        });
+        PodList { pods, errors }
+    }
+
+    /// One pod with its containers, recent events and each container's last `tail` log lines.
+    pub async fn pod(
+        &self,
+        context: &str,
+        namespace: &str,
+        name: &str,
+        tail: u32,
+    ) -> Result<PodDetail, String> {
+        let raw = self.kube.pod(context, namespace, name).await?;
+        let containers = containers(&raw);
+        let mut errors = Vec::new();
+        let events = match self.kube.events(context, namespace, name).await {
+            Ok(list) => {
+                let mut ev: Vec<KubeEvent> = list.iter().map(kube_event).collect();
+                ev.sort_by_key(|e| e.at);
+                ev
+            }
+            Err(e) => {
+                errors.push(format!("events: {e}"));
+                Vec::new()
+            }
+        };
+        let mut logs = String::new();
+        for c in &containers {
+            match self
+                .kube
+                .logs(context, namespace, name, &c.name, tail)
+                .await
+            {
+                Ok(text) if containers.len() == 1 => logs = text,
+                Ok(text) => {
+                    for l in text.lines() {
+                        logs.push_str(&format!("[{}] {l}\n", c.name));
+                    }
+                }
+                Err(e) => errors.push(format!("logs of {}: {e}", c.name)),
+            }
+        }
+        Ok(PodDetail {
+            pod: pod_row(context, &raw),
+            containers,
+            events,
+            logs,
+            errors,
+        })
+    }
+
+    /// Runs `q` over its sources and joins every line into one timeline.
+    pub async fn query(
+        &self,
+        cfg: &DevopsConfig,
+        q: &LogQuery,
+        now: Timestamp,
+    ) -> Result<LogResult, String> {
+        let (sources, mut errors) = pick_sources(cfg, &q.sources)?;
+        let end = q.end.unwrap_or(now);
+        let start = end - chrono::Duration::minutes(i64::from(q.minutes.max(1)));
+        let fields = cfg.trace_fields();
+        let limit = q.limit.clamp(1, 10_000);
+        let mut parts = Vec::new();
+        match q.mode {
+            LogMode::Insights => {
+                let calls = sources.iter().map(|s| {
+                    let req = InsightsRequest {
+                        groups: s.log_groups.clone(),
+                        query: insights_query(&q.filter, &fields, limit),
+                        start_secs: start.timestamp(),
+                        end_secs: end.timestamp(),
+                        limit,
+                    };
+                    let logs = self.logs.clone();
+                    async move { (s, logs.insights(s, &req).await) }
+                });
+                for (s, got) in join_all(calls).await {
+                    match got {
+                        Ok(rows) => parts.push(
+                            rows.iter()
+                                .filter_map(|r| insights_line(&s.name, r, &fields))
+                                .collect(),
+                        ),
+                        Err(e) => errors.push(aws_error(&s.name, &s.profile, &e)),
+                    }
+                }
+            }
+            LogMode::Filter => {
+                let pattern = filter_pattern(&q.filter);
+                let pattern = pattern.as_deref();
+                let calls = sources.iter().flat_map(|s| {
+                    s.log_groups.iter().map(move |g| {
+                        let logs = self.logs.clone();
+                        async move {
+                            let got = logs
+                                .filter(
+                                    s,
+                                    g,
+                                    pattern,
+                                    start.timestamp_millis(),
+                                    end.timestamp_millis(),
+                                    limit,
+                                )
+                                .await;
+                            (s, g, got)
+                        }
+                    })
+                });
+                for (s, g, got) in join_all(calls).await {
+                    match got {
+                        Ok(events) => parts.push(
+                            events
+                                .iter()
+                                .filter_map(|e| event_line(&s.name, g, e, &fields))
+                                .collect(),
+                        ),
+                        Err(e) => {
+                            errors.push(aws_error(&format!("{} {g}", s.name), &s.profile, &e))
+                        }
+                    }
+                }
+            }
+        }
+        Ok(LogResult::new(parts, errors))
+    }
+
+    /// Every line for trace `id` across the query's sources and time range.
+    pub async fn trace(
+        &self,
+        cfg: &DevopsConfig,
+        id: &str,
+        q: &LogQuery,
+        now: Timestamp,
+    ) -> Result<LogResult, String> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err("Give a trace id".into());
+        }
+        let q = LogQuery {
+            filter: id.to_owned(),
+            ..q.clone()
+        };
+        let found = self.query(cfg, &q, now).await?;
+        let lines = found
+            .lines
+            .into_iter()
+            .filter(|l| l.trace.as_deref() == Some(id) || l.message.contains(id))
+            .map(|l| LogLine {
+                trace: Some(id.to_owned()),
+                ..l
+            })
+            .collect();
+        Ok(LogResult::new(vec![lines], found.errors))
+    }
+}
+
+fn configured_namespaces(cfg: &DevopsConfig, context: &str) -> Vec<String> {
+    cfg.kube_contexts
+        .iter()
+        .find(|k| k.name == context)
+        .map(|k| k.namespaces.clone())
+        .unwrap_or_default()
+}
+
+fn pick_sources<'a>(
+    cfg: &'a DevopsConfig,
+    names: &[String],
+) -> Result<(Vec<&'a CloudWatchSource>, Vec<String>), String> {
+    let all = &cfg.cloudwatch.sources;
+    if all.is_empty() {
+        return Err(
+            "No CloudWatch sources set up. Add them under devops.cloudwatch.sources in the config."
+                .into(),
+        );
+    }
+    if names.is_empty() {
+        return Ok((all.iter().collect(), Vec::new()));
+    }
+    let mut errors = Vec::new();
+    let mut out = Vec::new();
+    for n in names {
+        match cfg.source(n) {
+            Some(s) => out.push(s),
+            None => errors.push(format!("No CloudWatch source named {n}")),
+        }
+    }
+    Ok((out, errors))
+}
+
+/// The pod as `kubectl get pods` lists it.
+pub fn pod_row(context: &str, p: &K8sPod) -> Pod {
+    let meta = &p.metadata;
+    let status = p.status.as_ref();
+    let statuses = status
+        .and_then(|s| s.container_statuses.as_deref())
+        .unwrap_or_default();
+    let total = p
+        .spec
+        .as_ref()
+        .map_or(statuses.len(), |s| s.containers.len());
+    let ready = statuses.iter().filter(|c| c.ready).count();
+    let restarts = statuses
+        .iter()
+        .map(|c| u32::try_from(c.restart_count).unwrap_or(0))
+        .sum();
+    let stuck = statuses.iter().find_map(|c| {
+        let st = c.state.as_ref()?;
+        st.waiting
+            .as_ref()
+            .and_then(|w| w.reason.clone())
+            .or_else(|| st.terminated.as_ref().and_then(|t| t.reason.clone()))
+    });
+    let phase = status.and_then(|s| s.phase.clone());
+    let status_text = if meta.deletion_timestamp.is_some() {
+        "Terminating".to_owned()
+    } else if let Some(r) = status.and_then(|s| s.reason.clone()) {
+        r
+    } else if phase.as_deref() == Some("Succeeded") {
+        "Completed".to_owned()
+    } else {
+        stuck.or(phase).unwrap_or_else(|| "Unknown".into())
+    };
+    Pod {
+        context: context.to_owned(),
+        namespace: meta.namespace.clone().unwrap_or_default(),
+        name: meta.name.clone().unwrap_or_default(),
+        ready: format!("{ready}/{total}"),
+        status: status_text,
+        restarts,
+        created: meta
+            .creation_timestamp
+            .as_ref()
+            .and_then(|t| from_jiff(&t.0)),
+        node: p.spec.as_ref().and_then(|s| s.node_name.clone()),
+        labels: meta.labels.clone().unwrap_or_default(),
+    }
+}
+
+fn from_jiff(t: &k8s_openapi::jiff::Timestamp) -> Option<Timestamp> {
+    Utc.timestamp_opt(t.as_second(), t.subsec_nanosecond().max(0) as u32)
+        .single()
+}
+
+pub fn containers(p: &K8sPod) -> Vec<ContainerStatus> {
+    let statuses = p
+        .status
+        .as_ref()
+        .and_then(|s| s.container_statuses.as_deref())
+        .unwrap_or_default();
+    let names: Vec<String> = match &p.spec {
+        Some(s) => s.containers.iter().map(|c| c.name.clone()).collect(),
+        None => statuses.iter().map(|c| c.name.clone()).collect(),
+    };
+    names
+        .into_iter()
+        .map(|name| {
+            let st = statuses.iter().find(|c| c.name == name);
+            let state = st.and_then(|c| c.state.as_ref());
+            let (state_name, reason) = match state {
+                Some(s) if s.running.is_some() => ("running", None),
+                Some(s) if s.waiting.is_some() => {
+                    ("waiting", s.waiting.as_ref().and_then(|w| w.reason.clone()))
+                }
+                Some(s) if s.terminated.is_some() => (
+                    "terminated",
+                    s.terminated.as_ref().and_then(|t| t.reason.clone()),
+                ),
+                _ => ("waiting", None),
+            };
+            ContainerStatus {
+                image: st.map(|c| c.image.clone()).unwrap_or_default(),
+                ready: st.is_some_and(|c| c.ready),
+                restarts: st.map_or(0, |c| u32::try_from(c.restart_count).unwrap_or(0)),
+                state: state_name.into(),
+                reason,
+                name,
+            }
+        })
+        .collect()
+}
+
+pub fn kube_event(e: &K8sEvent) -> KubeEvent {
+    let at = e
+        .last_timestamp
+        .as_ref()
+        .or(e.first_timestamp.as_ref())
+        .map(|t| &t.0)
+        .or(e.event_time.as_ref().map(|t| &t.0))
+        .and_then(from_jiff);
+    KubeEvent {
+        at,
+        kind: e.type_.clone().unwrap_or_else(|| "Normal".into()),
+        reason: e.reason.clone().unwrap_or_default(),
+        message: e.message.clone().unwrap_or_default(),
+        count: e.count.and_then(|c| u32::try_from(c).ok()).unwrap_or(1),
+    }
+}
+
+/// The Logs Insights query: newest `limit` lines matching `filter`, with the trace fields.
+pub fn insights_query(filter: &str, trace_fields: &[String], limit: u32) -> String {
+    let mut fields = vec!["@timestamp", "@message", "@logStream", "@log"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    for f in trace_fields {
+        let plain = f
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '@' | '.'));
+        fields.push(if plain { f.clone() } else { format!("`{f}`") });
+    }
+    let mut q = format!("fields {}", fields.join(", "));
+    let filter = filter.trim();
+    if !filter.is_empty() {
+        let re = regex::escape(filter).replace('/', "\\/");
+        q.push_str(&format!("\n| filter @message like /{re}/"));
+    }
+    q.push_str(&format!("\n| sort @timestamp desc\n| limit {limit}"));
+    q
+}
+
+/// A `filter-log-events` pattern matching `text` as one phrase.
+pub fn filter_pattern(text: &str) -> Option<String> {
+    let t = text.trim().replace('"', " ");
+    (!t.trim().is_empty()).then(|| format!("\"{}\"", t.trim()))
+}
+
+pub fn insights_line(source: &str, row: &InsightsRow, trace_fields: &[String]) -> Option<LogLine> {
+    let get = |k: &str| row.iter().find(|(f, _)| f == k).map(|(_, v)| v.as_str());
+    let at = NaiveDateTime::parse_from_str(get("@timestamp")?, "%Y-%m-%d %H:%M:%S%.f")
+        .ok()?
+        .and_utc();
+    let message = get("@message").unwrap_or_default().trim_end().to_owned();
+    // `@log` is `<account>:<group>`; keep only the group.
+    let group = get("@log")
+        .map(|l| l.split_once(':').map_or(l, |(_, g)| g))
+        .unwrap_or_default()
+        .to_owned();
+    let field_trace = trace_fields
+        .iter()
+        .find_map(|f| get(f).filter(|v| !v.is_empty()))
+        .map(normalise_trace);
+    Some(LogLine {
+        at,
+        source: source.to_owned(),
+        group,
+        stream: get("@logStream").map(str::to_owned),
+        trace: field_trace.or_else(|| trace_in_message(&message, trace_fields)),
+        message,
+    })
+}
+
+fn event_line(source: &str, group: &str, e: &RawEvent, trace_fields: &[String]) -> Option<LogLine> {
+    let at = Utc.timestamp_millis_opt(e.at_ms).single()?;
+    let message = e.message.trim_end().to_owned();
+    Some(LogLine {
+        at,
+        source: source.to_owned(),
+        group: group.to_owned(),
+        stream: e.stream.clone(),
+        trace: trace_in_message(&message, trace_fields),
+        message,
+    })
+}
+
+/// The trace id in a log message: a JSON field first, then an X-Ray id anywhere in the text.
+pub fn trace_in_message(message: &str, trace_fields: &[String]) -> Option<String> {
+    let json = message
+        .find('{')
+        .and_then(|i| serde_json::from_str::<serde_json::Value>(&message[i..]).ok());
+    if let Some(obj) = json.as_ref().and_then(|v| v.as_object()) {
+        for f in trace_fields {
+            let key = f.trim_start_matches('@');
+            let hit = obj
+                .get(f.as_str())
+                .or_else(|| obj.get(key))
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty());
+            if let Some(v) = hit {
+                return Some(normalise_trace(v));
+            }
+        }
+    }
+    xray_id(message)
+}
+
+/// `Root=1-abc-def;Parent=...` becomes `1-abc-def`, so an ALB header joins a Lambda's X-Ray id.
+fn normalise_trace(v: &str) -> String {
+    xray_id(v).unwrap_or_else(|| v.trim().to_owned())
+}
+
+fn xray_id(text: &str) -> Option<String> {
+    static RE: std::sync::LazyLock<Option<regex::Regex>> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b1-[0-9a-f]{8}-[0-9a-f]{24}\b").ok());
+    RE.as_ref()?.find(text).map(|m| m.as_str().to_owned())
+}
+
+/// The SDK's error with a hint when the SSO sign-in has run out. pabrica never signs in for you.
+pub fn aws_error(what: &str, profile: &str, err: &str) -> String {
+    let l = err.to_lowercase();
+    let sso = l.contains("sso")
+        || l.contains("token") && (l.contains("expired") || l.contains("refresh"));
+    let creds = l.contains("credential");
+    if sso || creds {
+        let profile = if profile.is_empty() {
+            "default"
+        } else {
+            profile
+        };
+        format!("{what}: {err}. Sign in with `aws sso login --profile {profile}`, then retry.")
+    } else {
+        format!("{what}: {err}")
+    }
+}

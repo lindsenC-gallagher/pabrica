@@ -312,6 +312,26 @@ pub fn examples() -> Vec<Command> {
             target: None,
             payload: serde_json::Value::Null,
         },
+        DevopsPods {
+            filter: crate::devops::PodFilter {
+                namespace: Some("doors".into()),
+                ..Default::default()
+            },
+        },
+        DevopsPod {
+            context: "dev".into(),
+            namespace: "doors".into(),
+            name: "doors-api-1".into(),
+            tail: 100,
+        },
+        DevopsLogsQuery(crate::devops::LogQuery {
+            filter: "ERROR".into(),
+            ..Default::default()
+        }),
+        DevopsTrace {
+            id: "1-6765a1b2-0123456789abcdef01234567".into(),
+            query: Default::default(),
+        },
         OrchestratorStatus,
         OrchestratorPause,
         OrchestratorResume,

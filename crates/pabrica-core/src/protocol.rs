@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::actions::*;
 use crate::board::*;
 use crate::demo::*;
+use crate::devops::*;
 use crate::history::*;
 use crate::ids::*;
 use crate::integration::*;
@@ -325,6 +326,31 @@ pub enum Command {
         target: Option<String>,
         #[serde(default)]
         payload: serde_json::Value,
+    },
+
+    // ---- devops (read-only Kubernetes and CloudWatch reads) ----
+    #[serde(rename = "devops.pods")]
+    DevopsPods {
+        #[serde(default)]
+        filter: PodFilter,
+    },
+    #[serde(rename = "devops.pod")]
+    DevopsPod {
+        context: String,
+        namespace: String,
+        name: String,
+        /// Log lines per container.
+        #[serde(default = "hundred")]
+        tail: u32,
+    },
+    #[serde(rename = "devops.logs.query")]
+    DevopsLogsQuery(LogQuery),
+    /// Every line carrying trace `id`, over the query's sources and time range.
+    #[serde(rename = "devops.trace")]
+    DevopsTrace {
+        id: String,
+        #[serde(default)]
+        query: LogQuery,
     },
 
     // ---- orchestrator ----
@@ -696,6 +722,26 @@ impl Command {
             false,
         ),
         m(
+            "devops.pods",
+            "Kubernetes pods across the configured contexts",
+            false,
+        ),
+        m(
+            "devops.pod",
+            "One pod: its containers, recent events and the last log lines",
+            false,
+        ),
+        m(
+            "devops.logs.query",
+            "Search CloudWatch log groups and merge them into one timeline by time",
+            false,
+        ),
+        m(
+            "devops.trace",
+            "Every CloudWatch line for one trace id, across the chosen sources",
+            false,
+        ),
+        m(
             "orchestrator.status",
             "Queue state, running agents and limits",
             false,
@@ -867,6 +913,10 @@ impl Command {
             UsageSummary { .. } => "usage.summary",
             ActionsList(_) => "actions.list",
             ActionLog { .. } => "actions.record",
+            DevopsPods { .. } => "devops.pods",
+            DevopsPod { .. } => "devops.pod",
+            DevopsLogsQuery(_) => "devops.logs.query",
+            DevopsTrace { .. } => "devops.trace",
             OrchestratorStatus => "orchestrator.status",
             OrchestratorPause => "orchestrator.pause",
             OrchestratorResume => "orchestrator.resume",
@@ -1024,6 +1074,9 @@ pub enum Reply {
     Chat(Box<ChatDetail>),
     Usage(Box<UsageSummary>),
     Actions(Vec<ActionRecord>),
+    Pods(Box<PodList>),
+    Pod(Box<PodDetail>),
+    Logs(Box<LogResult>),
     Terminal {
         id: TerminalId,
     },

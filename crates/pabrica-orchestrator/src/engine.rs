@@ -2236,6 +2236,10 @@ impl Core {
             UsageSummary { range } => {
                 crate::usage::summary(&self.deps.store, &self.state, range, now).await
             }
+            c if crate::devops::handles(&c) => {
+                crate::devops::spawn(c, self.deps.config.current(), now, reply);
+                return;
+            }
             ActionsList(f) => self
                 .deps
                 .store

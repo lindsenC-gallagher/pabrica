@@ -8,6 +8,7 @@ mod autostart;
 mod chat;
 mod clock;
 mod connect;
+mod devops;
 pub mod demo;
 mod engine;
 mod events;

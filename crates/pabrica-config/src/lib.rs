@@ -3,6 +3,7 @@
 //! Owned by stream S2. See `docs/specs/config-and-secrets.md` and `docs/specs/theming.md`.
 
 mod config;
+mod devops;
 mod paths;
 mod preset;
 mod profile;
@@ -13,6 +14,7 @@ mod theme;
 mod watch;
 
 pub use config::*;
+pub use devops::*;
 pub use paths::*;
 pub use preset::*;
 pub use profile::*;

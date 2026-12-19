@@ -31,6 +31,8 @@ pub struct Config {
     /// The tasks a new row of each kind gets, in order; kinds not listed use the built-in list.
     #[serde(skip_serializing_if = "pipelines_empty")]
     pub pipelines: PipelineTemplates,
+    /// The DevOps page: Kubernetes contexts, CloudWatch sources and dashboards.
+    pub devops: crate::devops::DevopsConfig,
 }
 
 fn pipelines_empty(p: &PipelineTemplates) -> bool {

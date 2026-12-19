@@ -1,0 +1,94 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "metadata": { "resourceVersion": "" },
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "doors-api-7d9c5b6f4-abcde",
+        "namespace": "doors",
+        "creationTimestamp": "2026-12-19T08:00:00Z",
+        "labels": { "app": "doors-api", "pod-template-hash": "7d9c5b6f4" }
+      },
+      "spec": {
+        "nodeName": "node-a",
+        "containers": [
+          { "name": "api", "image": "example.com/doors-api:1.4.2" },
+          { "name": "proxy", "image": "example.com/proxy:2.0" }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "containerStatuses": [
+          {
+            "name": "api", "image": "example.com/doors-api:1.4.2", "imageID": "", "ready": true,
+            "restartCount": 2, "state": { "running": { "startedAt": "2026-12-19T08:01:00Z" } }
+          },
+          {
+            "name": "proxy", "image": "example.com/proxy:2.0", "imageID": "", "ready": true,
+            "restartCount": 0, "state": { "running": { "startedAt": "2026-12-19T08:01:00Z" } }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "alarms-worker-5f8d7c9b8-xyz12",
+        "namespace": "alarms",
+        "creationTimestamp": "2026-12-20T01:30:00Z",
+        "labels": { "app": "alarms-worker" }
+      },
+      "spec": {
+        "nodeName": "node-b",
+        "containers": [{ "name": "worker", "image": "example.com/alarms:0.9" }]
+      },
+      "status": {
+        "phase": "Running",
+        "containerStatuses": [
+          {
+            "name": "worker", "image": "example.com/alarms:0.9", "imageID": "", "ready": false,
+            "restartCount": 14,
+            "state": { "waiting": { "reason": "CrashLoopBackOff", "message": "back-off 5m0s" } },
+            "lastState": { "terminated": { "exitCode": 1, "reason": "Error" } }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "db-migrate-29001-qq7rt",
+        "namespace": "doors",
+        "creationTimestamp": "2026-12-20T00:00:00Z"
+      },
+      "spec": { "containers": [{ "name": "migrate", "image": "example.com/migrate:3" }] },
+      "status": {
+        "phase": "Succeeded",
+        "containerStatuses": [
+          {
+            "name": "migrate", "image": "example.com/migrate:3", "imageID": "", "ready": false,
+            "restartCount": 0,
+            "state": { "terminated": { "exitCode": 0, "reason": "Completed" } }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "doors-api-old-11111",
+        "namespace": "doors",
+        "creationTimestamp": "2026-12-18T00:00:00Z",
+        "deletionTimestamp": "2026-12-20T02:00:00Z"
+      },
+      "spec": { "nodeName": "node-a", "containers": [{ "name": "api", "image": "example.com/doors-api:1.4.1" }] },
+      "status": { "phase": "Running" }
+    }
+  ]
+}
