@@ -4612,6 +4612,34 @@ fn a_task_kind_set_to_a_skill_tells_its_agent_to_run_it() {
 }
 
 #[test]
+fn a_task_kinds_instructions_are_added_to_its_prompt() {
+    let mut cfg = Config::default();
+    cfg.agents
+        .instructions
+        .insert(TaskKind::CodeReview, "Use the multi-review skill.".into());
+    let mut s = crate::state::State::new(Default::default(), &cfg, chrono::Utc::now());
+    let id = s.create_row(
+        NewRow::new(RowKind::PrReview, "Review it"),
+        chrono::Utc::now(),
+    );
+    let row = s.rows.iter().find(|r| r.id == id).unwrap().clone();
+    let task_of = |k: TaskKind| {
+        s.tasks
+            .iter()
+            .find(|t| t.row_id == id && t.kind == k)
+            .unwrap()
+            .clone()
+    };
+    let review = s.task_prompt(&row, &task_of(TaskKind::CodeReview));
+    assert!(
+        review.trim_end().ends_with("Use the multi-review skill."),
+        "{review}"
+    );
+    let summary = s.task_prompt(&row, &task_of(TaskKind::PrSummary));
+    assert!(!summary.contains("multi-review"), "{summary}");
+}
+
+#[test]
 fn a_pipeline_set_in_config_replaces_that_kinds_built_in_tasks() {
     let cfg: Config = serde_json::from_value(serde_json::json!({
         "pipelines": { "feature": ["develop", { "kind": "review", "parallel": true }] }

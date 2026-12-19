@@ -160,6 +160,15 @@ pub fn with_skill(prompt: String, skill: &str) -> String {
     }
 }
 
+/// Adds my own instructions for this kind of task (Settings → Pipeline) after the built-in prompt.
+pub fn with_instructions(prompt: String, instructions: &str) -> String {
+    let text = instructions.trim();
+    if text.is_empty() {
+        return prompt;
+    }
+    format!("{prompt}\n## Instructions from the human for this kind of task\n\n{text}\n")
+}
+
 /// The first user turn: the row, the task, and what earlier phases left behind.
 pub fn task_prompt(
     row: &Row,
@@ -327,6 +336,20 @@ mod tests {
         assert!(p.contains("This is task T42 in row R7."));
         let plain = task_prompt(&row(), &task(), &[], &[]);
         assert_eq!(with_skill(plain.clone(), "  "), plain);
+    }
+
+    #[test]
+    fn instructions_follow_the_built_in_prompt() {
+        let plain = task_prompt(&row(), &task(), &[], &[]);
+        let p = with_instructions(plain.clone(), "  Use the tdd skill.\nKeep it small.\n");
+        assert!(p.starts_with(&plain), "{p}");
+        assert!(
+            p.ends_with(
+                "## Instructions from the human for this kind of task\n\nUse the tdd skill.\nKeep it small.\n"
+            ),
+            "{p}"
+        );
+        assert_eq!(with_instructions(plain.clone(), " \n "), plain);
     }
 
     #[test]

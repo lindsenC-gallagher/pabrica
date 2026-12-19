@@ -63,7 +63,7 @@ impl SettingsPage {
         col = col
             .child(self.section_title("Each task", cx))
             .child(div().text_sm().text_color(muted).pb_2().child(
-                "Pick the model and effort for each task, whether it starts a clean session or carries on the row's earlier one, and a skill it should run (such as pr-summarise).",
+                "Pick the model and effort for each task, whether it starts a clean session or carries on the row's earlier one, a skill it should run (such as pr-summarise), and your own instructions, which go after the built-in prompt.",
             ))
             .child(
                 h_flex()
@@ -136,15 +136,34 @@ impl SettingsPage {
         );
         let effort_pick =
             self.kind_picker(form::kind_path("effort", kind), effort_shown, efforts, cx);
-        h_flex()
-            .gap_2()
+        let instructions_path = form::kind_path("instructions", kind);
+        let instructions = self.area(
+            &instructions_path,
+            FieldKind::Optional,
+            1,
+            "Extra instructions, added after the built-in prompt. Ctrl+Enter saves.",
+            window,
+            cx,
+        );
+        let error = self.errors.get(&instructions_path).cloned();
+        let danger = cx.theme().danger;
+        v_flex()
             .py_1()
-            .items_center()
-            .child(div().w(px(200.0)).text_sm().child(kind.label()))
-            .child(div().w(px(150.0)).child(model_pick))
-            .child(div().w(px(150.0)).child(effort_pick))
-            .child(div().w(px(110.0)).child(switch))
-            .child(skill)
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().w(px(200.0)).text_sm().child(kind.label()))
+                    .child(div().w(px(150.0)).child(model_pick))
+                    .child(div().w(px(150.0)).child(effort_pick))
+                    .child(div().w(px(110.0)).child(switch))
+                    .child(skill),
+            )
+            .child(div().pl(px(208.0)).child(instructions))
+            .when_some(error, |c, e| {
+                c.child(div().pl(px(208.0)).text_xs().text_color(danger).child(e))
+            })
     }
 
     /// A switch per task kind that events make; off stops events making it.

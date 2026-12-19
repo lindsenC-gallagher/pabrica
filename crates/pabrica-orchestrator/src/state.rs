@@ -142,6 +142,8 @@ pub struct State {
     pub clean_session: std::collections::BTreeMap<TaskKind, bool>,
     /// `agents.skills`: the skill a task kind's prompt tells the agent to run.
     pub task_skills: std::collections::BTreeMap<TaskKind, String>,
+    /// `agents.instructions`: my extra text for a task kind, after the built-in prompt.
+    pub task_instructions: std::collections::BTreeMap<TaskKind, String>,
     /// `Auto` rows held until their PR's state is known, with the hold they asked for.
     pub(crate) auto_start_pending: HashMap<RowId, bool>,
     /// The latest Claude rate-limit report per window; never saved.
@@ -245,6 +247,7 @@ impl State {
             event_tasks_off: Default::default(),
             clean_session: Default::default(),
             task_skills: Default::default(),
+            task_instructions: Default::default(),
             auto_start_pending: HashMap::new(),
             claude_limits: Default::default(),
             task_snoozes: loaded
@@ -298,6 +301,7 @@ impl State {
         self.event_tasks_off = c.orchestrator.event_tasks_off.clone();
         self.clean_session = c.agents.clean_session.clone();
         self.task_skills = c.agents.skills.clone();
+        self.task_instructions = c.agents.instructions.clone();
         self.limits = Limits {
             max_parallel_agents: c.orchestrator.max_parallel_agents as usize,
             max_active_rows: c.orchestrator.max_active_rows as usize,
@@ -2565,8 +2569,12 @@ impl State {
             .cloned()
             .collect();
         let p = pabrica_agents::task_prompt(row, task, &arts, &decs);
-        match self.task_skills.get(&task.kind) {
+        let p = match self.task_skills.get(&task.kind) {
             Some(skill) => pabrica_agents::with_skill(p, skill),
+            None => p,
+        };
+        match self.task_instructions.get(&task.kind) {
+            Some(text) => pabrica_agents::with_instructions(p, text),
             None => p,
         }
     }

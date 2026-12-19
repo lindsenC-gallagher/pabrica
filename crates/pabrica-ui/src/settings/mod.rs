@@ -349,6 +349,8 @@ impl SettingsPage {
         &mut self,
         path: &str,
         kind: FieldKind,
+        min_rows: usize,
+        placeholder: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TextareaState> {
@@ -362,7 +364,8 @@ impl SettingsPage {
         let text = text_at(&self.value, path);
         let state = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(3, 16)
+                .auto_grow(min_rows, 16)
+                .placeholder(placeholder.to_owned())
                 .default_value(text)
         });
         let key = path.to_owned();

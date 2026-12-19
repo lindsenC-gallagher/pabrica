@@ -146,10 +146,12 @@ impl SettingsPage {
         &mut self,
         path: &str,
         kind: FieldKind,
+        min_rows: usize,
+        placeholder: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let state = self.area_state(path, kind, window, cx);
+        let state = self.area_state(path, kind, min_rows, placeholder, window, cx);
         div().w_full().child(Textarea::new(&state))
     }
 
@@ -174,7 +176,7 @@ impl SettingsPage {
                     .text_color(theme.muted_foreground)
                     .child(help),
             )
-            .child(self.area(path, kind, window, cx));
+            .child(self.area(path, kind, 3, "", window, cx));
         if let Some(e) = self.errors.get(path) {
             col = col.child(div().text_xs().text_color(theme.danger).child(e.clone()));
         }

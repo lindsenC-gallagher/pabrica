@@ -361,7 +361,7 @@ pub fn kind_path(map: &str, kind: TaskKind) -> String {
 
 /// Whether the setting at `path` holds long text such as a prompt, so it gets a multi-line box.
 pub fn is_long_text(path: &str) -> bool {
-    path.ends_with(".init_prompt")
+    path.ends_with(".init_prompt") || path.starts_with("agents.instructions.")
 }
 
 /// One change to a row kind's pipeline in Settings → Pipeline.
@@ -594,6 +594,7 @@ pub const CONTROLLED: &[&str] = &[
     "agents.effort.**",
     "agents.clean_session.**",
     "agents.skills.**",
+    "agents.instructions.**",
     "pipelines.**",
     "orchestrator.event_tasks_off",
     "agents.claude_path",
@@ -1050,16 +1051,20 @@ mod tests {
             init_prompt: Some("Stash work in progress.".into()),
             ..serde_json::from_value(json!({ "id": "r", "path": "." })).unwrap()
         });
+        c.agents
+            .instructions
+            .insert(TaskKind::Develop, "Use the tdd skill.".into());
         let long: Vec<String> = leaf_paths(&serde_json::to_value(&c).unwrap())
             .into_iter()
             .filter(|p| {
-                let last = p.rsplit('.').next().unwrap_or_default();
-                ["prompt", "template", "instructions"]
-                    .iter()
-                    .any(|w| last.contains(w))
+                p.split('.').any(|seg| {
+                    ["prompt", "template", "instructions"]
+                        .iter()
+                        .any(|w| seg.contains(w))
+                })
             })
             .collect();
-        assert!(!long.is_empty());
+        assert_eq!(long.len(), 2, "{long:?}");
         for p in long {
             assert!(is_long_text(&p), "{p} should be multi-line");
         }

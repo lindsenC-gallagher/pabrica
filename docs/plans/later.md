@@ -12,8 +12,6 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Verification on Justin's test environment (2026-12-20).** A verification step that runs a change against Justin's test environment: several Command Centre versions, cloud and on-prem, and different devices and screen sizes.
 
-- **Custom prompts per task (2026-12-20).** Let you edit the prompt for each task kind, for example "use this skill", on top of the built-in prompt.
-
 - **Smoother, slower column animation (2026-12-20).** When a task moves between columns, slow the slide down and ease it, so you can see where the card went.
 
 - **Collapse sidebar sections (2026-12-19).** Click a sidebar section title (Pinned, Recent, Agents) to collapse or expand it, with a small chevron to show which. A collapsed section shows only its title, and the others take the room. Remember each section's state in config.
