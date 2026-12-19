@@ -56,6 +56,8 @@ pub struct WorkItemDetail {
     pub description_md: String, pub acceptance_md: String,
     pub comments: Vec<Comment>, pub parent: Option<WorkItemRef>, pub children: Vec<WorkItemRef>,
     pub area: Option<String>, pub links: Vec<WorkItemLink>,   // serde default
+    pub reason: Option<String>, pub repro_md: String, pub system_info_md: String,
+    pub details: Vec<WorkItemField>,   // serde default; WorkItemField { label, value }
 }
 ```
 
@@ -91,6 +93,7 @@ pub struct WorkItemDetail {
 - **Changes**: a raised `rev` gives one `WorkItemChanged` naming the changed fields (key `…:rev:N`). The first sighting is a baseline. Last-seen state sits behind the `WorkItemStore` trait (`MemoryWorkItems` for now).
 - **Mentions**: comments are read only when `System.CommentCount` moved, or on first sight of a recently-mentioned item. A mention by id or `@Name`, not by me, gives one `Mention` event.
 - **Detail**: the core `WorkItemDetail` carries the area path and every link (`WorkItemLink`: name, URL, and a native target: a work item, or a GitHub PR resolved from a hyperlink). `work_item()` still returns `AdoWorkItem` with the same two fields beside it. Description, repro steps, acceptance criteria and comments go through `htmd`. Cached copy first.
+- **TFS form fields (2026-12-20)**: the detail also carries `reason` (`System.Reason`), `repro_md` and `system_info_md` (a Bug's Repro Steps and System Info, each in its own field; `description_md` is now only `System.Description`, and the search index reads both) and `details`: the Details group in form order, built by `wire::details` from the fields the item fetch already returns. Covered: Priority, Severity, Story Points, Effort, Size, Original Estimate, Remaining Work, Completed Work, Activity, Value Area, Risk, Tags, Found In, any `*.FixedIn` custom field as Fixed In, and Integrated In. A missing or empty field is left out; `3.0` shows as `3`. No extra request. Tests: `details_keep_form_order_and_skip_missing_or_empty_fields`, `detail_converts_html_and_reads_links`.
 - **Search**: id, `AB#id` or URL fetches the item. Other text goes to the work item search API (`POST .../{project}/_apis/search/workitemsearchresults`, on `almsearch.dev.azure.com` in the cloud, `-preview.1` below 7.0), best match first. A server without it (any status but 401 or 429) falls back to a WIQL title search for the rest of the run; an index still building (non-zero `infoCode`, no results) falls back for that query only. Cached 5 min.
 - **Comments on 5.0 and older**: api-version `5.0` and below use the `preview.2` comments API, which keys comments by revision with `revisedBy` / `revisedDate`. Both shapes are read.
 - **Helpers**: `parse_work_item_id`, `ab_refs`, `html_to_markdown`, `assigned_to_me()`, `last_snapshot()`, `web_url()`.

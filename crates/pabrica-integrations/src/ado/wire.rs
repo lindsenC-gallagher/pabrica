@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use pabrica_core::{EntityRef, PrRef, ProviderId, Timestamp, WorkItemRef};
+use pabrica_core::{EntityRef, PrRef, ProviderId, Timestamp, WorkItemField, WorkItemRef};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -222,6 +222,63 @@ pub(super) fn changed_fields(
 
 pub use pabrica_core::WorkItemLink;
 
+/// The Details group fields in TFS form order. `*.FixedIn` covers custom "Fixed In" fields.
+const DETAILS: &[(&str, &str)] = &[
+    ("Microsoft.VSTS.Common.Priority", "Priority"),
+    ("Microsoft.VSTS.Common.Severity", "Severity"),
+    ("Microsoft.VSTS.Scheduling.StoryPoints", "Story Points"),
+    ("Microsoft.VSTS.Scheduling.Effort", "Effort"),
+    ("Microsoft.VSTS.Scheduling.Size", "Size"),
+    (
+        "Microsoft.VSTS.Scheduling.OriginalEstimate",
+        "Original Estimate",
+    ),
+    ("Microsoft.VSTS.Scheduling.RemainingWork", "Remaining Work"),
+    ("Microsoft.VSTS.Scheduling.CompletedWork", "Completed Work"),
+    ("Microsoft.VSTS.Common.Activity", "Activity"),
+    ("Microsoft.VSTS.Common.ValueArea", "Value Area"),
+    ("Microsoft.VSTS.Common.Risk", "Risk"),
+    ("System.Tags", "Tags"),
+    ("Microsoft.VSTS.Build.FoundIn", "Found In"),
+    ("*.FixedIn", "Fixed In"),
+    ("Microsoft.VSTS.Build.IntegrationBuild", "Integrated In"),
+];
+
+/// A field value as the form shows it: `3` not `3.0`, a person by name. Empty gives `None`.
+fn field_text(v: &Value) -> Option<String> {
+    let s = match v {
+        Value::String(s) => s.trim().to_owned(),
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{}", f as i64),
+            _ => n.to_string(),
+        },
+        Value::Bool(b) => if *b { "Yes" } else { "No" }.to_owned(),
+        Value::Object(_) => person(v)?.display,
+        _ => return None,
+    };
+    (!s.is_empty()).then_some(s)
+}
+
+/// The Details group of `fields`: only the fields the item has a value for.
+pub(super) fn details(fields: &Map<String, Value>) -> Vec<WorkItemField> {
+    DETAILS
+        .iter()
+        .filter_map(|(name, label)| {
+            let v = match name.strip_prefix('*') {
+                Some(suffix) => fields
+                    .iter()
+                    .find(|(k, _)| k.ends_with(suffix))
+                    .map(|(_, v)| v),
+                None => fields.get(*name),
+            }?;
+            Some(WorkItemField {
+                label: (*label).to_owned(),
+                value: field_text(v)?,
+            })
+        })
+        .collect()
+}
+
 static WI_API_URL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)/_apis/wit/workItems/(\d+)$").expect("constant regex"));
 static GITHUB_PR_URL: LazyLock<Regex> = LazyLock::new(|| {
@@ -427,5 +484,33 @@ mod tests {
             related_id("https://x.example.com/_apis/wit/workItems/42"),
             Some(42)
         );
+    }
+
+    #[test]
+    fn details_keep_form_order_and_skip_missing_or_empty_fields() {
+        let fields = json!({
+            "System.Tags": "ui",
+            "Microsoft.VSTS.Common.Priority": 1,
+            "Microsoft.VSTS.Scheduling.StoryPoints": 5.0,
+            "Microsoft.VSTS.Scheduling.OriginalEstimate": 2.5,
+            "Microsoft.VSTS.Common.Severity": "",
+            "Microsoft.VSTS.Common.Activity": null,
+            "Contoso.FixedIn": "9.50.100",
+            "System.Title": "not a detail"
+        });
+        let got: Vec<(String, String)> = details(fields.as_object().unwrap())
+            .into_iter()
+            .map(|f| (f.label, f.value))
+            .collect();
+        let want = [
+            ("Priority", "1"),
+            ("Story Points", "5"),
+            ("Original Estimate", "2.5"),
+            ("Tags", "ui"),
+            ("Fixed In", "9.50.100"),
+        ]
+        .map(|(l, v)| (l.to_owned(), v.to_owned()));
+        assert_eq!(got, want);
+        assert!(details(&Map::new()).is_empty());
     }
 }

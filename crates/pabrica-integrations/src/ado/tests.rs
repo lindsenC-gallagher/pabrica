@@ -289,7 +289,31 @@ async fn detail_converts_html_and_reads_links() {
     assert_eq!(full.area.as_deref(), Some("Door Works\\Locks"));
     assert_eq!(d.area, full.area, "the core detail carries the area too");
     assert_eq!(d.links, full.links);
-    let md = &d.description_md;
+    assert_eq!(
+        d.description_md, "",
+        "a Bug's repro steps stay in their own field"
+    );
+    assert_eq!(d.reason.as_deref(), Some("Approved"));
+    assert_eq!(d.system_info_md, "Firmware **2.4.1** on the LX controller");
+    let details: Vec<(&str, &str)> = d
+        .details
+        .iter()
+        .map(|f| (f.label.as_str(), f.value.as_str()))
+        .collect();
+    assert_eq!(
+        details,
+        [
+            ("Priority", "2"),
+            ("Severity", "2 - High"),
+            ("Effort", "3"),
+            ("Remaining Work", "4.5"),
+            ("Tags", "firmware; locks"),
+            ("Found In", "9.40.1"),
+            ("Fixed In", "door-firmware@abc1234"),
+        ],
+        "form order, empty Integrated In left out"
+    );
+    let md = &d.repro_md;
     assert!(md.contains("1.  Update the lock firmware"), "{md}");
     assert!(md.contains("| Front | Sticks |"), "{md}");
     assert!(md.contains("![lock]("), "{md}");

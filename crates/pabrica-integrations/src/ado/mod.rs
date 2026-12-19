@@ -661,10 +661,6 @@ impl AdoProvider {
         let comments = self.comments(wi).await?;
         let web = self.web_url(wi);
         let md = |f: &str| item.str(f).map(html_to_markdown).unwrap_or_default();
-        let mut description_md = md("System.Description");
-        if description_md.is_empty() {
-            description_md = md("Microsoft.VSTS.TCM.ReproSteps");
-        }
         let links: Vec<WorkItemLink> = item
             .relations
             .iter()
@@ -684,7 +680,11 @@ impl AdoProvider {
         };
         let detail = WorkItemDetail {
             snapshot: self.snapshot(wi.clone(), &item),
-            description_md,
+            description_md: md("System.Description"),
+            repro_md: md("Microsoft.VSTS.TCM.ReproSteps"),
+            system_info_md: md("Microsoft.VSTS.TCM.SystemInfo"),
+            reason: item.str("System.Reason").map(str::to_owned),
+            details: wire::details(&item.fields),
             acceptance_md: md("Microsoft.VSTS.Common.AcceptanceCriteria"),
             comments: comments
                 .into_iter()

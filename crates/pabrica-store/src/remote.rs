@@ -211,11 +211,12 @@ fn reindex_work_item(c: &Connection, wi: &WorkItemRef) -> Result<(), StoreError>
         )
     });
     let body = format!(
-        "{} {} {} {}",
+        "{} {} {} {} {}",
         wi.project,
         wi.id,
         state,
-        detail.as_ref().map_or("", |d| d.description_md.as_str())
+        detail.as_ref().map_or("", |d| d.description_md.as_str()),
+        detail.as_ref().map_or("", |d| d.repro_md.as_str())
     );
     index(
         c,

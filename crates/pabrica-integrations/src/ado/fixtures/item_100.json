@@ -18,7 +18,15 @@
     "System.Description": "",
     "Microsoft.VSTS.TCM.ReproSteps": "<div><ol><li>Update the lock firmware</li><li>Badge in at the <b>front</b> door</li></ol><table><tr><th>Door</th><th>Result</th></tr><tr><td>Front</td><td>Sticks</td></tr><tr><td>Back</td><td>Opens</td></tr></table><img src=\"https://tfs.example.com/tfs/DefaultCollection/_apis/wit/attachments/abc?fileName=lock.png\" alt=\"lock\"></div>",
     "Microsoft.VSTS.Common.AcceptanceCriteria": "<ul><li>The front door opens within <i>1 second</i></li></ul>",
-    "Microsoft.VSTS.Common.Priority": 2
+    "Microsoft.VSTS.Common.Priority": 2,
+    "Microsoft.VSTS.Common.Severity": "2 - High",
+    "Microsoft.VSTS.Scheduling.RemainingWork": 4.5,
+    "Microsoft.VSTS.Scheduling.Effort": 3.0,
+    "Microsoft.VSTS.TCM.SystemInfo": "<p>Firmware <b>2.4.1</b> on the LX controller</p>",
+    "Microsoft.VSTS.Build.FoundIn": "9.40.1",
+    "Microsoft.VSTS.Build.IntegrationBuild": "",
+    "GGL.FixedIn": "door-firmware@abc1234",
+    "System.Tags": "firmware; locks"
   },
   "relations": [
     { "rel": "System.LinkTypes.Hierarchy-Reverse", "url": "https://tfs.example.com/tfs/DefaultCollection/_apis/wit/workItems/90", "attributes": { "isLocked": false, "name": "Parent" } },

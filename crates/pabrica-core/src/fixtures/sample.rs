@@ -250,6 +250,22 @@ pub fn work_item_detail(snapshot: WorkItemSnapshot, now: Timestamp) -> WorkItemD
                 target: None,
             },
         ],
+        reason: Some("Approved".into()),
+        repro_md: "1. Open the **Front door** schedule\n2. Add a slot at 18:00\n3. Save".into(),
+        system_info_md: "Command Centre 9.40.1 on Windows Server 2022".into(),
+        details: [
+            ("Priority", "2"),
+            ("Severity", "2 - High"),
+            ("Remaining Work", "6"),
+            ("Tags", "schedules; regression"),
+            ("Found In", "9.40.1"),
+        ]
+        .into_iter()
+        .map(|(label, value)| WorkItemField {
+            label: label.into(),
+            value: value.into(),
+        })
+        .collect(),
         snapshot,
     }
 }

@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
@@ -247,6 +247,54 @@ fn comment(
         .child(markdown_with(id, &c.body_md, Some(images), cx))
 }
 
+/// The colour TFS gives a work item type, as `0xRRGGBB`; grey for a type it has no colour for.
+pub fn type_color(kind: &str) -> u32 {
+    let k = kind.to_ascii_lowercase();
+    match k.as_str() {
+        "bug" => 0xCC293D,
+        "task" => 0xF2CB1D,
+        "user story" | "product backlog item" | "requirement" => 0x009CCC,
+        "epic" => 0xFF7B00,
+        "issue" | "impediment" => 0xB4009E,
+        "test case" | "test plan" | "test suite" => 0x004B50,
+        _ if k.starts_with("feature") => 0x773B93,
+        _ => 0x6B7280,
+    }
+}
+
+/// Which box of the TFS form a link sits in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkGroup {
+    /// Pull requests, branches, commits and builds.
+    Development,
+    /// Other work items: parent, child, related, successor...
+    Related,
+    /// Hyperlinks and anything else.
+    Other,
+}
+
+pub fn link_group(l: &WorkItemLink) -> LinkGroup {
+    const DEV: &[&str] = &["pull request", "branch", "commit", "build"];
+    let name = l.name.to_ascii_lowercase();
+    match &l.target {
+        Some(EntityRef::Pr(_)) => LinkGroup::Development,
+        Some(EntityRef::WorkItem(_)) => LinkGroup::Related,
+        _ if DEV.iter().any(|d| name.contains(d)) => LinkGroup::Development,
+        _ => LinkGroup::Other,
+    }
+}
+
+/// `Label value` in the header line, label muted.
+fn meta_field(label: &'static str, value: String, cx: &Context<DetailPane>) -> Div {
+    h_flex()
+        .gap_1()
+        .min_w_0()
+        .text_xs()
+        .child(div().text_color(cx.theme().muted_foreground).child(label))
+        .child(div().truncate().child(value))
+}
+
+/// The work item laid out like the TFS form: header, main and side columns, then Discussion.
 pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoElement {
     let theme = cx.theme().clone();
     let cached = pane
@@ -258,50 +306,119 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
     let Some(snap) = &pane.wi_snap else {
         return body.child(muted("Loading the work item...", cx));
     };
+    let d = pane.wi.as_ref();
+    let color: Hsla = gpui::rgb(type_color(&snap.kind)).into();
     let mut meta = h_flex()
-        .gap_2()
+        .gap_x_3()
+        .gap_y_1()
         .flex_wrap()
-        .child(chip(format!("AB#{}", snap.wi.id), theme.primary))
-        .child(chip(snap.kind.clone(), theme.muted_foreground))
         .child(chip(snap.state.clone(), theme.info));
-    if let Some(a) = &snap.assigned_to {
-        meta = meta.child(chip(a.clone(), theme.muted_foreground));
+    for (label, value) in [
+        ("Assigned to", snap.assigned_to.as_ref()),
+        ("Reason", d.and_then(|d| d.reason.as_ref())),
+        ("Area", d.and_then(|d| d.area.as_ref())),
+        ("Iteration", snap.iteration.as_ref()),
+    ] {
+        if let Some(v) = value {
+            meta = meta.child(meta_field(label, v.clone(), cx));
+        }
     }
-    if let Some(i) = &snap.iteration {
-        meta = meta.child(chip(i.clone(), theme.muted_foreground));
-    }
-    body = body
-        .child(div().text_lg().child(snap.title.clone()))
-        .child(meta);
-    let Some(d) = &pane.wi else {
+    body = body.child(
+        v_flex()
+            .gap_1()
+            .pl_2()
+            .border_l_4()
+            .border_color(color)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().w_2p5().h_2p5().rounded_sm().bg(color))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} {}", snap.kind.to_uppercase(), snap.wi.id)),
+                    ),
+            )
+            .child(div().text_lg().child(snap.title.clone()))
+            .child(meta),
+    );
+    let Some(d) = d else {
         return body;
     };
     let images = RemoteImages::new(pane.engine.clone(), d.snapshot.wi.provider.clone());
-    if let Some(area) = &d.area {
-        body = body.child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format!("Area: {area}")),
-        );
-    }
-    if !d.links.is_empty() {
-        body = body.child(section("Links", cx));
-        for (i, l) in d.links.iter().enumerate() {
-            body = body.child(link_line(i, l, cx));
+
+    let mut main = v_flex().flex_grow(2.).flex_basis(px(300.)).min_w_0();
+    let texts: [(&'static str, &'static str, &str); 4] = [
+        ("Description", "wi-desc", &d.description_md),
+        ("Repro Steps", "wi-repro", &d.repro_md),
+        ("System Info", "wi-sysinfo", &d.system_info_md),
+        ("Acceptance Criteria", "wi-ac", &d.acceptance_md),
+    ];
+    let mut any_text = false;
+    for (title, id, text) in texts {
+        if !text.trim().is_empty() {
+            any_text = true;
+            main = main
+                .child(section(title, cx))
+                .child(markdown_with(id, text, Some(&images), cx));
         }
     }
-    body = body
-        .child(section("Description", cx))
-        .child(markdown_with(
-            "wi-desc",
-            &d.description_md,
-            Some(&images),
-            cx,
-        ))
-        .child(section("Acceptance criteria", cx))
-        .child(markdown_with("wi-ac", &d.acceptance_md, Some(&images), cx))
-        .child(section("Comments", cx));
+    if !any_text {
+        main = main
+            .child(section("Description", cx))
+            .child(muted("Nothing written yet.", cx));
+    }
+
+    let mut side = v_flex().flex_grow(1.).flex_basis(px(200.)).min_w_0();
+    if !d.details.is_empty() {
+        side = side.child(section("Details", cx));
+        for f in &d.details {
+            side = side.child(
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .flex_shrink_0()
+                            .text_color(theme.muted_foreground)
+                            .child(f.label.clone()),
+                    )
+                    .child(div().min_w_0().child(f.value.clone())),
+            );
+        }
+    }
+    for (group, title) in [
+        (LinkGroup::Development, "Development"),
+        (LinkGroup::Related, "Related Work"),
+        (LinkGroup::Other, "Links"),
+    ] {
+        let links: Vec<(usize, &WorkItemLink)> = d
+            .links
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| link_group(l) == group)
+            .collect();
+        if links.is_empty() {
+            continue;
+        }
+        side = side.child(section(title, cx));
+        for (i, l) in links {
+            side = side.child(link_line(i, l, cx));
+        }
+    }
+
+    body = body.child(
+        h_flex()
+            .flex_wrap()
+            .items_start()
+            .gap_x_4()
+            .child(main)
+            .child(side),
+    );
+    body = body.child(section("Discussion", cx));
     if d.comments.is_empty() {
         body = body.child(muted("No comments.", cx));
     }
@@ -388,6 +505,37 @@ mod tests {
             Some(DetailTarget::WorkItem(wi))
         );
         assert_eq!(link_target(&link(None)), None);
+    }
+
+    #[test]
+    fn links_sort_into_the_tfs_form_boxes() {
+        let link = |name: &str, target| WorkItemLink {
+            name: name.into(),
+            url: "vstfs:///Git/Ref/x".into(),
+            target,
+        };
+        let pr = Some(EntityRef::Pr(sample::pr(42)));
+        let wi = Some(EntityRef::WorkItem(sample::work_item(7)));
+        assert_eq!(
+            link_group(&link("GitHub Pull Request", pr)),
+            LinkGroup::Development
+        );
+        assert_eq!(link_group(&link("Branch", None)), LinkGroup::Development);
+        assert_eq!(
+            link_group(&link("Fixed in Commit", None)),
+            LinkGroup::Development
+        );
+        assert_eq!(link_group(&link("Parent", wi)), LinkGroup::Related);
+        assert_eq!(link_group(&link("Hyperlink", None)), LinkGroup::Other);
+    }
+
+    #[test]
+    fn work_item_types_get_their_tfs_colour() {
+        assert_eq!(type_color("Bug"), 0xCC293D);
+        assert_eq!(type_color("task"), 0xF2CB1D);
+        assert_eq!(type_color("User Story"), 0x009CCC);
+        assert_eq!(type_color("Feature Backlog Item"), 0x773B93);
+        assert_eq!(type_color("Spike"), 0x6B7280);
     }
 
     #[test]

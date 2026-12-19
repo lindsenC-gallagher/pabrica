@@ -532,6 +532,10 @@ fn remote_snapshots_and_details_round_trip() {
         fetched_at: None,
         area: None,
         links: vec![],
+        reason: None,
+        repro_md: String::new(),
+        system_info_md: String::new(),
+        details: vec![],
     };
     s.put_work_item_detail(&wi, now()).unwrap();
     assert_eq!(

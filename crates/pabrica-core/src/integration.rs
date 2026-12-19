@@ -417,6 +417,25 @@ pub struct WorkItemDetail {
     /// Every relation on the item: parent, children, related items, PRs, hyperlinks.
     #[serde(default)]
     pub links: Vec<WorkItemLink>,
+    /// Why the item is in its state, e.g. `Approved`.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// A Bug's repro steps; empty when the item has none.
+    #[serde(default)]
+    pub repro_md: String,
+    /// A Bug's system info; empty when the item has none.
+    #[serde(default)]
+    pub system_info_md: String,
+    /// The Details group (priority, effort, tags, builds), only the fields the item has.
+    #[serde(default)]
+    pub details: Vec<WorkItemField>,
+}
+
+/// One labelled value in a work item's Details group, e.g. `Priority: 2`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkItemField {
+    pub label: String,
+    pub value: String,
 }
 
 /// A link on a work item, ready for the detail pane.
