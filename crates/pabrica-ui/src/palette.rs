@@ -245,6 +245,8 @@ pub enum Target {
     NewRow(RowKind, String),
     /// The link in a web view tab.
     Web(String),
+    /// Pin the link in the sidebar, with this title, or one read from the page.
+    Pin(String, Option<String>),
 }
 
 /// What a pasted link points at, judged from its path alone.
@@ -338,7 +340,8 @@ fn is_domain(host: &str) -> bool {
 }
 
 /// The Link group's actions: new rows from the link, then open it in a web view tab.
-fn link_entries(link: &Link) -> Vec<Entry> {
+/// `item` is the PR or work item's title, when search found it.
+fn link_entries(link: &Link, item: Option<&str>) -> Vec<Entry> {
     let url = link.url.as_str();
     let kind = link.kind;
     let rows: &[(&str, RowKind)] = match kind {
@@ -362,12 +365,73 @@ fn link_entries(link: &Link) -> Vec<Entry> {
     };
     rows.iter()
         .map(|(t, k)| entry(t, "New row", Target::NewRow(*k, url.to_owned())))
-        .chain([entry(
-            &format!("Open {} in in-app browser", link.text),
-            "",
-            Target::Web(url.to_owned()),
-        )])
+        .chain([
+            entry(
+                &format!("Open {} in in-app browser", link.text),
+                "",
+                Target::Web(url.to_owned()),
+            ),
+            entry(
+                "Pin it",
+                "Sidebar",
+                Target::Pin(url.to_owned(), item.map(str::to_owned)),
+            ),
+        ])
         .collect()
+}
+
+/// The text of the page's `<title>`, with spaces tidied and common entities decoded.
+pub fn title_from_html(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let open = lower.find("<title")?;
+    let start = open + lower[open..].find('>')? + 1;
+    let end = start + lower[start..].find("</title")?;
+    let raw = html[start..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = raw
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&");
+    (!text.is_empty()).then_some(text)
+}
+
+/// A pin's title when the page gives none: its host, without `www.`.
+pub fn fallback_title(url: &str) -> String {
+    let host = crate::webview::host_of(url).unwrap_or_else(|| url.to_owned());
+    host.strip_prefix("www.").unwrap_or(&host).to_owned()
+}
+
+/// Reads the page's title; `None` when it cannot be fetched or has none.
+fn fetch_title(url: &str) -> Option<String> {
+    use std::io::Read;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let resp = client.get(url).send().ok()?.error_for_status().ok()?;
+    // The title sits in the head; no need for the whole page.
+    let mut head = Vec::new();
+    resp.take(256 * 1024).read_to_end(&mut head).ok()?;
+    title_from_html(&String::from_utf8_lossy(&head))
+}
+
+/// `pins` with a new pin for `url` at the end, or `None` if it is pinned already.
+pub fn with_pin(pins: &serde_json::Value, url: &str, title: &str) -> Option<serde_json::Value> {
+    let mut list = pins.as_array().cloned().unwrap_or_default();
+    if list
+        .iter()
+        .any(|p| p.get("url").and_then(serde_json::Value::as_str) == Some(url))
+    {
+        return None;
+    }
+    list.push(serde_json::json!({ "title": title, "url": url }));
+    Some(serde_json::Value::Array(list))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -449,7 +513,8 @@ pub fn rank(
             target: Target::Go(Route::Entity(h.target.clone())),
             score: 1.0,
         }));
-        out.extend(link_entries(link));
+        let item = hits.iter().find(is_item).map(|h| h.title.as_str());
+        out.extend(link_entries(link, item));
         // A plain link shows its one choice and nothing else.
         if link.kind == LinkKind::Other {
             return out;
@@ -678,6 +743,10 @@ impl Palette {
             },
             Target::NewRow(kind, url) => PaletteEvent::NewRow(*kind, url.clone()),
             Target::Web(url) => PaletteEvent::Web(url.clone()),
+            Target::Pin(url, title) => {
+                self.pin(url.clone(), title.clone(), cx);
+                PaletteEvent::Dismissed
+            }
         };
         cx.emit(event);
     }
@@ -746,6 +815,32 @@ impl Render for Palette {
 }
 
 impl Palette {
+    /// Adds `url` to `ui.pins`, as Settings → Pinned pages does, titled from the page if need be.
+    fn pin(&self, url: String, title: Option<String>, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |_, cx| {
+            let title = match title {
+                Some(t) => t,
+                None => {
+                    let fetch = url.clone();
+                    cx.background_executor()
+                        .spawn(async move { fetch_title(&fetch) })
+                        .await
+                        .unwrap_or_else(|| fallback_title(&url))
+                }
+            };
+            let Ok(Reply::Config(config)) = engine.call(Command::ConfigGet).await else {
+                return;
+            };
+            let pins = config.pointer("/ui/pins").cloned().unwrap_or_default();
+            if let Some(pins) = with_pin(&pins, &url, &title) {
+                let patch = serde_json::json!({ "ui": { "pins": pins } });
+                let _ = engine.call(Command::ConfigPatch { patch }).await;
+            }
+        })
+        .detach();
+    }
+
     /// Normal mode: moves the highlight `delta` entries, as j and k do.
     fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.state.read(cx).selected_index();
@@ -983,6 +1078,7 @@ mod tests {
                 "Review this PR",
                 "New feature from this PR",
                 &format!("Open {pr_url} in in-app browser"),
+                "Pin it",
             ]
         );
         assert_eq!(out[0].target, Target::Go(Route::Entity(pr)));
@@ -1001,7 +1097,7 @@ mod tests {
         assert_eq!(link_of(wi).map(|l| l.kind), Some(LinkKind::WorkItem));
         let out = rank(&parse_query(wi), &[], &[], &[], &[]);
         assert_eq!(out[0].target, Target::NewRow(RowKind::Feature, wi.into()));
-        assert_eq!(out.len(), 4);
+        assert_eq!(out.len(), 5);
 
         assert_eq!(link_of("see https://x.com"), None);
     }
@@ -1012,7 +1108,7 @@ mod tests {
         let hits = vec![hit(SearchKind::Row, row("r1"), "example", 1.0)];
         let cmds = commands(&[], &ActiveKeys::default());
         let out = rank(&parse_query(any), &hits, &[], &cmds, &[]);
-        assert_eq!(out.len(), 1);
+        assert_eq!(out.len(), 2);
         assert_eq!(out[0].title, format!("Open {any} in in-app browser"));
         assert_eq!(out[0].target, Target::Web(any.into()));
         assert!(parse_query(any).search().is_none());
@@ -1020,6 +1116,48 @@ mod tests {
         let out = rank(&parse_query("www.google.com"), &[], &[], &cmds, &[]);
         assert_eq!(out[0].title, "Open www.google.com in in-app browser");
         assert_eq!(out[0].target, Target::Web("https://www.google.com".into()));
+        assert_eq!(
+            out[1].target,
+            Target::Pin("https://www.google.com".into(), None)
+        );
+    }
+
+    #[test]
+    fn pinning_a_link_takes_the_item_or_page_title() {
+        use pabrica_core::PrRef;
+        let pr_url = "https://github.com/o/app/pull/7";
+        let pr = EntityRef::Pr(PrRef {
+            provider: "github:github.com".into(),
+            repo: "o/app".into(),
+            number: 7,
+        });
+        let hits = vec![hit(SearchKind::Pr, pr, "Login fix", 1000.0)];
+        let out = rank(&parse_query(pr_url), &hits, &[], &[], &[]);
+        let pin = out.iter().find(|e| e.title == "Pin it").map(|e| &e.target);
+        assert_eq!(
+            pin,
+            Some(&Target::Pin(pr_url.into(), Some("Login fix".into())))
+        );
+
+        let html = "<html><HEAD><Title data-x=1>\n  Docs &amp; notes\t- Example </title></head>";
+        assert_eq!(
+            title_from_html(html).as_deref(),
+            Some("Docs & notes - Example")
+        );
+        assert_eq!(title_from_html("<title> </title>"), None);
+        assert_eq!(title_from_html("<p>no title</p>"), None);
+        assert_eq!(fallback_title("https://www.google.com/a"), "google.com");
+    }
+
+    #[test]
+    fn a_pin_is_added_once() {
+        let pins = serde_json::json!([{ "title": "Loop", "url": "https://loop.example" }]);
+        let added = with_pin(&pins, "https://google.com", "Google").unwrap();
+        assert_eq!(added.as_array().map(Vec::len), Some(2));
+        assert_eq!(added[1]["title"], "Google");
+        assert!(with_pin(&pins, "https://loop.example", "Again").is_none());
+        let first = with_pin(&serde_json::Value::Null, "https://a.b", "A").unwrap();
+        assert_eq!(first[0]["url"], "https://a.b");
     }
 
     #[test]
