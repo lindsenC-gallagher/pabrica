@@ -611,20 +611,36 @@ fn agent_icon(container: Option<bool>, look: Look, cx: &App) -> impl IntoElement
     div()
         .relative()
         .flex_none()
-        .size(px(14.0))
+        .size(px(ICON_BOX))
+        .flex()
+        .items_center()
+        .justify_center()
         .when(look == Look::Blocked, |d| d.rounded_full().bg(red))
         .when(look == Look::Busy, |d| {
+            let at = px(ring_offset());
             d.child(
-                div().absolute().left(px(-4.0)).top(px(-4.0)).child(
+                div().absolute().left(at).top(at).child(
                     gpui_component::spinner::Spinner::new()
-                        .icon(IconName::LoaderCircle)
+                        .icon(Icon::empty().data(THIN_RING))
                         .color(ring)
-                        .with_size(px(22.0)),
+                        .with_size(px(RING)),
                 ),
             )
         })
         .child(icon.xsmall().text_color(color))
         .when(asleep, |d| d.children(ZZZ.map(z)))
+}
+
+/// An agent icon's box, and the working ring drawn round it.
+const ICON_BOX: f32 = 14.0;
+const RING: f32 = 20.0;
+
+/// Lucide's loader circle with a hairline stroke, so the ring does not crowd the icon.
+const THIN_RING: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>"#;
+
+/// Where the ring starts from the box's corner, so both share a centre.
+fn ring_offset() -> f32 {
+    -(RING - ICON_BOX) / 2.0
 }
 
 /// The idle marks as (left, top, size) from the icon's corner, rising to the right.
@@ -1189,6 +1205,13 @@ mod tests {
         // The icon sits 1px down in its line; anything above that comes out of the list's top room.
         let top = ZZZ.iter().map(|z| z.1).fold(f32::MAX, f32::min);
         assert!(top + 1.0 >= -AGENTS_TOP_ROOM, "top z at {top}");
+    }
+
+    #[test]
+    fn the_working_ring_is_thin_and_shares_the_icon_centre() {
+        assert_eq!(ring_offset() + RING / 2.0, ICON_BOX / 2.0);
+        let svg = std::str::from_utf8(THIN_RING).unwrap();
+        assert!(svg.starts_with("<svg") && svg.contains("stroke-width=\"1.2\""));
     }
 
     #[test]

@@ -254,3 +254,4 @@ S11, 2026-12-16. Built in `pabrica-ui/src/board/**` and `pabrica-ui/src/detail/*
   - A field the item does not have is left out, not shown empty. The Refresh button and the header's Open and Close stay.
   - Tests: `links_sort_into_the_tfs_form_boxes`, `work_item_types_get_their_tfs_colour`.
 - **Idle agent zzz not clipped (2026-12-20):** the three "z" marks sit lower and smaller (`sidebar::ZZZ`), and the agent list keeps 4 px free at its top (`AGENTS_TOP_ROOM`), so the top "z" of the first agent is no longer cut off. Test: `the_idle_zzz_fits_in_the_room_above_the_list`.
+- **Thin working ring (2026-12-20):** a working agent's ring is a 20 px hairline arc (`sidebar::THIN_RING`, stroke 1.2), centred on the 14 px icon box, and the icon is centred in its box. Test: `the_working_ring_is_thin_and_shares_the_icon_centre`.
