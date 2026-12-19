@@ -166,8 +166,15 @@ impl Query {
         if self.text.is_empty() {
             return None;
         }
+        let link = (self.scope == Scope::All)
+            .then(|| link_of(&self.text))
+            .flatten();
+        if link.as_ref().is_some_and(|l| l.kind == LinkKind::Other) {
+            return None;
+        }
         Some(SearchQuery {
-            text: self.text.clone(),
+            // The engine knows a PR or work item link by its full URL.
+            text: link.map_or_else(|| self.text.clone(), |l| l.url),
             kinds,
             limit: 50,
         })
@@ -238,8 +245,6 @@ pub enum Target {
     NewRow(RowKind, String),
     /// The link in a web view tab.
     Web(String),
-    /// The link in the system browser.
-    Browser(String),
 }
 
 /// What a pasted link points at, judged from its path alone.
@@ -250,14 +255,52 @@ pub enum LinkKind {
     Other,
 }
 
-/// The link in `text`, if the query is one, and what it points at.
-pub fn link_of(text: &str) -> Option<(&str, LinkKind)> {
-    let url = text.trim();
-    let is_url = url.starts_with("https://") || url.starts_with("http://");
-    if !is_url || url.contains(char::is_whitespace) {
+/// A link typed or pasted into search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    /// What was typed, e.g. `google.com`.
+    pub text: String,
+    /// The URL to open, with a scheme, e.g. `https://google.com`.
+    pub url: String,
+    pub kind: LinkKind,
+}
+
+/// File names that look like domains (`main.rs`); never treated as links.
+const FILE_ENDINGS: &[&str] = &[
+    "rs", "md", "ts", "tsx", "js", "jsx", "py", "cs", "json", "toml", "yaml", "yml", "txt", "sh",
+    "ps1", "html", "css", "cpp", "h", "hpp", "go", "rb", "java", "sql", "xml", "lock", "log",
+    "exe", "dll", "zip", "png", "jpg", "svg", "pdf",
+];
+
+/// The link in `text`, if the query is one. Spots loose links too: `google.com`,
+/// `www.google.com`, `localhost:3000` and `10.0.0.5:8080` get a scheme added.
+pub fn link_of(text: &str) -> Option<Link> {
+    let typed = text.trim();
+    if typed.is_empty() || typed.contains(char::is_whitespace) {
         return None;
     }
-    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let lower = typed.to_ascii_lowercase();
+    let url = if lower.starts_with("https://") || lower.starts_with("http://") {
+        typed.to_owned()
+    } else if lower.contains("://") || lower.contains('@') {
+        return None;
+    } else {
+        let authority = lower.split(['/', '?', '#']).next().unwrap_or_default();
+        let (host, port) = match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        };
+        if port.is_some_and(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+            return None;
+        }
+        let local = host == "localhost" || is_ipv4(host);
+        if !local && !is_domain(host) {
+            return None;
+        }
+        let scheme = if local { "http" } else { "https" };
+        format!("{scheme}://{typed}")
+    };
+    let path = url.split(['?', '#']).next().unwrap_or(&url);
     let kind = if path.contains("/_workitems/") {
         LinkKind::WorkItem
     } else if path.contains("/pull/") || path.contains("/merge_requests/") {
@@ -265,11 +308,39 @@ pub fn link_of(text: &str) -> Option<(&str, LinkKind)> {
     } else {
         LinkKind::Other
     };
-    Some((url, kind))
+    Some(Link {
+        text: typed.to_owned(),
+        url,
+        kind,
+    })
 }
 
-/// The Link group's actions: new rows from the link, then open it in a tab or the browser.
-fn link_entries(url: &str, kind: LinkKind) -> Vec<Entry> {
+fn is_ipv4(host: &str) -> bool {
+    host.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
+/// A dotted host whose last part is letters, like `google.com`, and not a file name.
+fn is_domain(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    let Some(tld) = labels.last() else {
+        return false;
+    };
+    labels.len() >= 2
+        && tld.len() >= 2
+        && tld.bytes().all(|b| b.is_ascii_alphabetic())
+        && (labels[0] == "www" || !FILE_ENDINGS.contains(tld))
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+/// The Link group's actions: new rows from the link, then open it in a web view tab.
+fn link_entries(link: &Link) -> Vec<Entry> {
+    let url = link.url.as_str();
+    let kind = link.kind;
     let rows: &[(&str, RowKind)] = match kind {
         LinkKind::Pr => &[
             ("Review this PR", RowKind::PrReview),
@@ -291,18 +362,11 @@ fn link_entries(url: &str, kind: LinkKind) -> Vec<Entry> {
     };
     rows.iter()
         .map(|(t, k)| entry(t, "New row", Target::NewRow(*k, url.to_owned())))
-        .chain([
-            entry(
-                "Open in a pabrica tab",
-                "Web view",
-                Target::Web(url.to_owned()),
-            ),
-            entry(
-                "Open in the browser",
-                "System browser",
-                Target::Browser(url.to_owned()),
-            ),
-        ])
+        .chain([entry(
+            &format!("Open {} in in-app browser", link.text),
+            "",
+            Target::Web(url.to_owned()),
+        )])
         .collect()
 }
 
@@ -376,7 +440,7 @@ pub fn rank(
         None
     };
     let is_item = |h: &&SearchHit| matches!(h.target, EntityRef::Pr(_) | EntityRef::WorkItem(_));
-    if let Some((url, kind)) = link {
+    if let Some(link) = &link {
         // The item itself, opened inside pabrica, heads the group.
         out.extend(hits.iter().filter(is_item).take(1).map(|h| Entry {
             group: Group::Link,
@@ -385,7 +449,11 @@ pub fn rank(
             target: Target::Go(Route::Entity(h.target.clone())),
             score: 1.0,
         }));
-        out.extend(link_entries(url, kind));
+        out.extend(link_entries(link));
+        // A plain link shows its one choice and nothing else.
+        if link.kind == LinkKind::Other {
+            return out;
+        }
     }
     if q.scope == Scope::All && q.text.is_empty() {
         out.extend(recent.iter().map(|r| Entry {
@@ -476,7 +544,6 @@ pub enum PaletteEvent {
     Go(Route),
     NewRow(RowKind, String),
     Web(String),
-    Browser(String),
     Run(Run),
     Dismissed,
 }
@@ -611,7 +678,6 @@ impl Palette {
             },
             Target::NewRow(kind, url) => PaletteEvent::NewRow(*kind, url.clone()),
             Target::Web(url) => PaletteEvent::Web(url.clone()),
-            Target::Browser(url) => PaletteEvent::Browser(url.clone()),
         };
         cx.emit(event);
     }
@@ -629,7 +695,11 @@ impl Render for Palette {
         let mut i = 0;
         while i < self.entries.len() {
             let group = self.entries[i].group;
-            let mut g = CommandGroup::new().label(group.label());
+            // A link's choices sit right under the box, with no heading.
+            let mut g = CommandGroup::new();
+            if group != Group::Link {
+                g = g.label(group.label());
+            }
             while i < self.entries.len() && self.entries[i].group == group {
                 g = g.item(item(&self.entries[i], cx));
                 i += 1;
@@ -912,8 +982,7 @@ mod tests {
                 "Open Login fix in pabrica",
                 "Review this PR",
                 "New feature from this PR",
-                "Open in a pabrica tab",
-                "Open in the browser"
+                &format!("Open {pr_url} in in-app browser"),
             ]
         );
         assert_eq!(out[0].target, Target::Go(Route::Entity(pr)));
@@ -929,18 +998,81 @@ mod tests {
         assert!(!out.iter().any(|e| e.group == Group::PullRequests));
 
         let wi = "https://dev.azure.com/acme/Proj/_workitems/edit/1234";
-        assert_eq!(link_of(wi), Some((wi, LinkKind::WorkItem)));
+        assert_eq!(link_of(wi).map(|l| l.kind), Some(LinkKind::WorkItem));
         let out = rank(&parse_query(wi), &[], &[], &[], &[]);
         assert_eq!(out[0].target, Target::NewRow(RowKind::Feature, wi.into()));
-        assert_eq!(out.len(), 5);
+        assert_eq!(out.len(), 4);
 
-        let any = "https://example.com/docs?a=b";
-        let out = rank(&parse_query(any), &[], &[], &[], &[]);
-        assert_eq!(
-            out.iter().map(|e| &e.target).collect::<Vec<_>>(),
-            [&Target::Web(any.into()), &Target::Browser(any.into())]
-        );
         assert_eq!(link_of("see https://x.com"), None);
+    }
+
+    #[test]
+    fn a_plain_link_offers_only_the_in_app_browser() {
+        let any = "https://example.com/docs?a=b";
+        let hits = vec![hit(SearchKind::Row, row("r1"), "example", 1.0)];
+        let cmds = commands(&[], &ActiveKeys::default());
+        let out = rank(&parse_query(any), &hits, &[], &cmds, &[]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].title, format!("Open {any} in in-app browser"));
+        assert_eq!(out[0].target, Target::Web(any.into()));
+        assert!(parse_query(any).search().is_none());
+
+        let out = rank(&parse_query("www.google.com"), &[], &[], &cmds, &[]);
+        assert_eq!(out[0].title, "Open www.google.com in in-app browser");
+        assert_eq!(out[0].target, Target::Web("https://www.google.com".into()));
+    }
+
+    #[test]
+    fn loose_links_are_spotted_and_get_a_scheme() {
+        let url = |t: &str| link_of(t).map(|l| l.url);
+        assert_eq!(url("google.com").as_deref(), Some("https://google.com"));
+        assert_eq!(
+            url("www.google.com/maps?q=x").as_deref(),
+            Some("https://www.google.com/maps?q=x")
+        );
+        assert_eq!(
+            url("localhost:3000").as_deref(),
+            Some("http://localhost:3000")
+        );
+        assert_eq!(
+            url("127.0.0.1:8080/a").as_deref(),
+            Some("http://127.0.0.1:8080/a")
+        );
+        assert_eq!(
+            url("HTTP://Example.com").as_deref(),
+            Some("HTTP://Example.com")
+        );
+        let pr = link_of("github.com/o/app/pull/7").unwrap();
+        assert_eq!(pr.kind, LinkKind::Pr);
+        assert_eq!(pr.text, "github.com/o/app/pull/7");
+        // The engine searches the full URL, so it finds the PR.
+        assert_eq!(
+            parse_query("github.com/o/app/pull/7")
+                .search()
+                .unwrap()
+                .text,
+            "https://github.com/o/app/pull/7"
+        );
+        for not in [
+            "login",
+            "t42",
+            "main.rs",
+            "docs/api.md",
+            "1.5",
+            "localhost:abc",
+            "me@example.com",
+            "ftp://x.com",
+            "a..com",
+            "-a.com",
+            "google.com fix",
+        ] {
+            assert_eq!(link_of(not), None, "{not}");
+        }
+        assert!(parse_query(">google.com").search().is_none());
+        assert_eq!(
+            parse_query("#google.com").search().unwrap().text,
+            "google.com"
+        );
     }
 
     #[test]

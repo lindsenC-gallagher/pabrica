@@ -308,7 +308,6 @@ impl Workspace {
                         }
                         // Any link opens in a tab on request, whatever `ui.webview` says.
                         PaletteEvent::Web(url) => this.open_web(url.clone(), window, cx),
-                        PaletteEvent::Browser(url) => cx.open_url(url),
                         PaletteEvent::Dismissed => {}
                     }
                 },

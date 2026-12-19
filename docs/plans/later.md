@@ -14,8 +14,6 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Custom prompts per task (2026-12-20).** Let you edit the prompt for each task kind, for example "use this skill", on top of the built-in prompt.
 
-- **Side panel copies the TFS layout (2026-12-20).** The work item side panel lays out its fields the way TFS does: title, state and assignee up top, then description, acceptance criteria and the details fields.
-
 - **Smoother, slower column animation (2026-12-20).** When a task moves between columns, slow the slide down and ease it, so you can see where the card went.
 
 - **Agents menu stays open while ticking (2026-12-19).** The menu behind the Agents section's settings button ("Agents pick up work on their own", "Summarise PRs you review", "Fix failing CI" and so on) closes after each click. Keep it open so you can tick several items in a row; close it on Esc or a click outside.
@@ -32,16 +30,12 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Humanizer pass over the UI text (2026-12-19).** Run the `humanizer` skill over every string a user sees: labels, setting descriptions, placeholders, empty states, toasts, notifications, errors, tooltips, the help in `Command::METHODS` and `docs/api.md`. Plain, short, no AI-sounding filler. Keep meaning and key terms; update tests that match on the old text.
 
-- **Multi-line boxes for long settings (2026-12-19).** A setting whose value is expected to be long, such as "Clone set-up prompt" and the other prompts, gets a multi-line text box that grows with its text, not a one-line field that cuts it off. Find every prompt or template setting in `settings/` and switch it over.
-
 - **Architecture, security and tester review (2026-12-19).** Run three separate review agents over the whole app: architecture (crate boundaries, engine vs UI split, protocol and store design), security (the API pipe, tokens and the keystore, web view, agent permissions, untrusted repo content, the planned extension endpoint) and a tester (find bugs by using the app through `pabrica api` and screenshots, never synthetic input). Triage what they find, fix the real issues in small commits with tests, and park the rest here.
 
 - **gh-plus features built into pabrica, no extension (2026-12-19).** Replaces the plan in `gh-plus-in-pabrica.md`, which kept the Edge extension and had pabrica serve its bridge API on 127.0.0.1:47821. New direction: pabrica does not talk to the extension or the bridge at all. Rebuild each gh-plus feature natively (the feature table in that plan is the checklist: Ask Claude on a PR or work item with draft-and-post replies, approve cards, robot task list, inbox colours and re-review, `@claude` on TFS items, checks on my TFS items, summary pages), mostly in the PR and work item detail views and the web view. Still never edit `C:\Dev\gh-plus`. Rust only.
   - **Then a pabrica extension (2026-12-19).** A new browser extension of pabrica's own (not gh-plus, not a fork of it) that gives github.com and TFS pages the same buttons and panels gh-plus does, but sends every request to pabrica's engine, which does the work with the native features above. The extension stays a thin front end, so pabrica is the one source of truth. Needs: a local, authenticated endpoint a browser can reach (the API pipe is not), and a decision on where the extension code lives.
 
 - **Web tab icon (2026-12-19).** A web view tab shows the site's favicon, or a generic globe icon when the site has none, in place of the current board-style icon.
-
-- **Pasted link in search: one choice, no browser (2026-12-19).** Drop "Open in the browser" from the Link group; you open your own browser yourself. A plain link shows just the typed text, a divider, then one row: `Open www.google.com in in-app browser`. Spot links loosely: `google.com`, `www.google.com` and `localhost:3000` count without `https://` (add it when opening). PR and work item links keep their review / new feature / new bug / track rows.
 
 - **Agent loading ring (2026-12-19).** In the sidebar Agents list, make the spinning ring around a working agent thinner, and centre the agent icon inside it.
 
