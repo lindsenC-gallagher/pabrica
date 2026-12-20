@@ -1642,6 +1642,10 @@ impl State {
                 self.reply(&id, text, now)?;
                 Reply::Ok
             }
+            TaskRetry { id, note, fresh } => {
+                self.retry(&id, note, fresh, now)?;
+                Reply::Ok
+            }
             TaskSnooze { id, until } => {
                 self.snooze_task(&id, until, now)?;
                 Reply::Ok
@@ -2223,6 +2227,51 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    /// `task.retry`: back to the queue after its agent failed, with the error and my note.
+    pub(crate) fn retry(
+        &mut self,
+        id: &TaskId,
+        note: Option<String>,
+        fresh: bool,
+        now: Timestamp,
+    ) -> Result<(), EngineError> {
+        let i = self.task_index(id)?;
+        let Some(BlockReason::AgentFailed { error }) = self.tasks[i].block.clone() else {
+            return Err(EngineError::new(
+                ErrorCode::Rule,
+                "only a task whose agent failed can be tried again",
+            ));
+        };
+        // A failed engine step was put on me; hand it back to the engine.
+        if self.tasks[i].kind.runs_in_engine() {
+            self.tasks[i].assignee = None;
+        }
+        let old = if fresh {
+            self.tasks[i].session.take()
+        } else {
+            None
+        };
+        self.save_task(i);
+        if let Some(s) = old {
+            self.end_session(&s, now);
+        }
+        self.retries.remove(id);
+        let note = note.filter(|n| !n.trim().is_empty());
+        // A fresh session gets the task prompt plus the note; a resumed one hears what failed.
+        let prompt = match (fresh, note) {
+            (true, note) => note,
+            (false, note) => Some(with_note(
+                format!("Your last run stopped with an error: {error}\nTry again."),
+                note,
+            )),
+        };
+        if let Some(p) = prompt {
+            self.pending_prompt.insert(id.clone(), p);
+        }
+        let me = Some("me".to_owned());
+        self.move_task_as(id, TaskStatus::Waiting, TransitionCause::Requeue, me, now)
     }
 
     /// The human answers a blocked task.

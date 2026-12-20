@@ -1157,6 +1157,79 @@ async fn a_multi_line_command_is_shown_whole_and_has_no_one_click_allow() {
     assert_eq!(labels, ["Open to review", "Deny"]);
 }
 
+/// Starts a feature and lets its first task crash twice, so it blocks as Agent failed.
+async fn failed_task(h: &H) -> TaskId {
+    h.feature("crash").await;
+    h.sessions(1).await;
+    let id = h.driver.task_of(0);
+    let started = AgentEvent::Started {
+        claude_session_id: "c0".into(),
+    };
+    h.driver.emit(0, started);
+    h.driver.emit(0, AgentEvent::Exited { code: Some(1) });
+    h.sessions(2).await;
+    h.driver.emit(1, AgentEvent::Exited { code: Some(1) });
+    h.status_is(&id, TaskStatus::Blocked).await;
+    id
+}
+
+#[tokio::test]
+async fn try_again_resumes_the_failed_session_with_the_error_and_my_note() {
+    let h = H::new();
+    let id = failed_task(&h).await;
+    let note = Some("The registry is back".to_owned());
+    let r = h.call(Command::TaskRetry {
+        id: id.clone(),
+        note,
+        fresh: false,
+    });
+    assert_eq!(r.await, Reply::Ok);
+    h.sessions(3).await;
+    let spec = h.driver.spec(2);
+    assert_eq!(h.driver.task_of(2), id);
+    assert_eq!(spec.resume.as_deref(), Some("c0"));
+    assert!(
+        spec.prompt.contains("stopped with an error"),
+        "{}",
+        spec.prompt
+    );
+    assert!(
+        spec.prompt.ends_with("The registry is back"),
+        "{}",
+        spec.prompt
+    );
+}
+
+#[tokio::test]
+async fn start_over_runs_the_failed_task_on_a_fresh_session() {
+    let h = H::new();
+    let id = failed_task(&h).await;
+    let r = h.call(Command::TaskRetry {
+        id: id.clone(),
+        note: None,
+        fresh: true,
+    });
+    assert_eq!(r.await, Reply::Ok);
+    h.sessions(3).await;
+    assert_eq!(h.driver.task_of(2), id);
+    assert_eq!(h.driver.spec(2).resume, None);
+    assert_ne!(h.driver.spec(2).session, h.driver.spec(0).session);
+}
+
+#[tokio::test]
+async fn only_a_failed_task_can_be_tried_again() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    h.feature("fine").await;
+    let id = h.tasks().await[0].id.clone();
+    let r = h.engine.call(Command::TaskRetry {
+        id,
+        note: None,
+        fresh: false,
+    });
+    assert_eq!(r.await.unwrap_err().code, ErrorCode::Rule);
+}
+
 #[tokio::test]
 async fn a_clone_that_is_not_free_sends_the_task_back_to_the_queue_not_blocked() {
     let h = H::new();

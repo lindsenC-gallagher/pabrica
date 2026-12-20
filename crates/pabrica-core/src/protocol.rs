@@ -101,6 +101,16 @@ pub enum Command {
     /// The human answers a blocked task.
     #[serde(rename = "task.reply")]
     TaskReply { id: TaskId, text: String },
+    /// The human tries a task whose agent failed again: on the same Claude session, or on a
+    /// fresh one with `fresh`. `note` goes to the agent with it. Agents may not call it.
+    #[serde(rename = "task.retry")]
+    TaskRetry {
+        id: TaskId,
+        #[serde(default)]
+        note: Option<String>,
+        #[serde(default)]
+        fresh: bool,
+    },
     /// The human starts a task assigned to them.
     #[serde(rename = "task.start")]
     TaskStart { id: TaskId },
@@ -712,6 +722,11 @@ impl Command {
             Access::Write,
         ),
         m("task.reply", "Answer a blocked task", Access::AgentDenied),
+        m(
+            "task.retry",
+            "Try a task whose agent failed again, on the same session or a fresh one",
+            Access::AgentDenied,
+        ),
         m("task.start", "Start a task assigned to you", Access::Write),
         m("task.snooze", "Snooze a task until a time", Access::Write),
         m(
@@ -1120,6 +1135,7 @@ impl Command {
             TaskBlock { .. } => "task.block",
             TaskFail { .. } => "task.fail",
             TaskReply { .. } => "task.reply",
+            TaskRetry { .. } => "task.retry",
             TaskSnooze { .. } => "task.snooze",
             TaskAssign { .. } => "task.assign",
             TaskMove { .. } => "task.move",

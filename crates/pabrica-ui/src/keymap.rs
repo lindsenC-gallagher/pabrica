@@ -115,6 +115,8 @@ pub mod detail {
             FocusReply,
             CloseTask,
             StartTask,
+            TryAgain,
+            StartOver,
             Close
         ]
     );
@@ -702,6 +704,22 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(detail::StartTask),
         DETAIL_GROUP,
         "Start my task",
+        false,
+    ),
+    s(
+        "t",
+        Some(DETAIL),
+        || Box::new(detail::TryAgain),
+        DETAIL_GROUP,
+        "Try a failed task again",
+        false,
+    ),
+    s(
+        "shift-t",
+        Some(DETAIL),
+        || Box::new(detail::StartOver),
+        DETAIL_GROUP,
+        "Start a failed task over, on a fresh session",
         false,
     ),
     s(

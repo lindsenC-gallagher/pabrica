@@ -1225,6 +1225,29 @@ fn card(
                 .child(block.summary()),
         );
     }
+    if matches!(
+        t.task.block,
+        Some(pabrica_core::BlockReason::AgentFailed { .. })
+    ) {
+        let retry_id = id.clone();
+        card = card.child(
+            h_flex().child(
+                Button::new(SharedString::from(format!("retry-{}", id.0)))
+                    .label("Try again")
+                    .xsmall()
+                    .ghost()
+                    .tooltip("Resume the same session. Open the task to add a note or start over.")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let cmd = pabrica_core::Command::TaskRetry {
+                            id: retry_id.clone(),
+                            note: None,
+                            fresh: false,
+                        };
+                        this.send(vec![cmd], "Trying again", cx);
+                    })),
+            ),
+        );
+    }
     if answered {
         card = card.child(div().text_xs().text_color(color).child("Claude answered"));
     }

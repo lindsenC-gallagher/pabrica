@@ -905,6 +905,36 @@ impl DetailPane {
         self.run(vec![cmd], "Snoozed", cx);
     }
 
+    /// A task whose agent failed: try it again, the reply box as a note; `fresh` starts over.
+    fn retry(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        let Some(t) = &self.task else { return };
+        if !matches!(
+            t.view.task.block,
+            Some(pabrica_core::BlockReason::AgentFailed { .. })
+        ) {
+            return;
+        }
+        let note = self
+            .reply
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let cmd = Command::TaskRetry {
+            id: t.view.task.id.clone(),
+            note,
+            fresh,
+        };
+        self.run(
+            vec![cmd],
+            if fresh {
+                "Starting over"
+            } else {
+                "Trying again"
+            },
+            cx,
+        );
+    }
+
     /// A blocked Triage comment: fix it (with the reply box as a note) or dismiss it.
     fn triage(&mut self, fix: bool, cx: &mut Context<Self>) {
         let Some(t) = &self.task else { return };
@@ -1047,6 +1077,8 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::FocusReply, w, cx| this.focus_reply(w, cx)))
             .on_action(cx.listener(|this, _: &k::CloseTask, _, cx| this.close_task(cx)))
             .on_action(cx.listener(|this, _: &k::StartTask, _, cx| this.start_task(cx)))
+            .on_action(cx.listener(|this, _: &k::TryAgain, _, cx| this.retry(false, cx)))
+            .on_action(cx.listener(|this, _: &k::StartOver, _, cx| this.retry(true, cx)))
             .on_action(cx.listener(|_, _: &k::Close, _, cx| cx.emit(DetailEvent::Close)))
             .h_full()
             .overflow_hidden()

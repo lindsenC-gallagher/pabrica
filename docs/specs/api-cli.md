@@ -52,7 +52,7 @@ Method names are the serde names of `core::protocol::Command` variants, so the A
 |---|---|
 | **board** | `board.get` |
 | **row** | `row.get`, `row.create`, `row.update`, `row.move`, `row.close`, `row.split` |
-| **task** | `task.get`, `task.create`, `task.update`, `task.close`, `task.reopen`, `task.complete`, `task.block`, `task.reply` |
+| **task** | `task.get`, `task.create`, `task.update`, `task.close`, `task.reopen`, `task.complete`, `task.block`, `task.reply`, `task.retry` |
 | **agent / session** | `agent.list`, `session.list`, `session.transcript`, `session.permission` |
 | **artifact / decision** | `artifact.add`, `artifact.list`, `decision.add`, `decision.list` |
 | **todo** | `todo.list`, `todo.create`, `todo.update`, `todo.done`, `todo.delete`, `reminder.set` |

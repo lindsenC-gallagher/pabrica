@@ -287,6 +287,14 @@ Answer a blocked task. Changes state. Not from an agent session; a chat always a
 pabrica api task.reply '{"id":"task_3","text":"Use the existing one"}'
 ```
 
+#### `task.retry`
+
+Try a task whose agent failed again, on the same session or a fresh one. Changes state. Not from an agent session; a chat always asks first.
+
+```sh
+pabrica api task.retry '{"id":"task_3","note":"The registry was down; it is back"}'
+```
+
 #### `task.start`
 
 Start a task assigned to you. Changes state.

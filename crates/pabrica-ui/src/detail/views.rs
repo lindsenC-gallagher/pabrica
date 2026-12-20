@@ -664,11 +664,26 @@ fn task_actions(
         (TaskKind::TriageComment, true) if task.status == TaskStatus::Blocked => {
             triage_actions(row, cx)
         }
+        (_, true) if matches!(task.block, Some(BlockReason::AgentFailed { .. })) => {
+            retry_actions(row, cx)
+        }
         (TaskKind::Signoff, true) => signoff_actions(row, cx),
         (TaskKind::Merge, true) => merge_actions(row, cx),
         (_, true) => open_actions(row, task, cx),
         (_, false) => closed_actions(row, task, cx),
     };
+    // A failed task's reply box is the note Try again sends; it has no Send of its own.
+    if matches!(task.block, Some(BlockReason::AgentFailed { .. }))
+        && let Some(reply) = reply
+    {
+        return h_flex().child(
+            v_flex()
+                .w_full()
+                .gap_2()
+                .child(row)
+                .child(Textarea::new(&reply).h(px(72.0))),
+        );
+    }
     // A question or a human review note is answered from the overview too.
     if matches!(
         task.block,
@@ -700,6 +715,33 @@ fn review_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
             .small()
             .tooltip("Reopens Develop with the note in the reply box")
             .on_click(cx.listener(|this, _, _, cx| this.send_back(cx))),
+    )
+}
+
+fn retry_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
+    row.child(
+        Button::new("try-again")
+            .label("Try again")
+            .small()
+            .primary()
+            .child(crate::keymap::key_hint("T"))
+            .tooltip("Resumes the same session; the box below goes with it as a note")
+            .on_click(cx.listener(|this, _, _, cx| this.retry(false, cx))),
+    )
+    .child(
+        Button::new("start-over")
+            .label("Start over")
+            .small()
+            .child(crate::keymap::key_hint("Shift+T"))
+            .tooltip("Starts a fresh session on the task, with the note below")
+            .on_click(cx.listener(|this, _, _, cx| this.retry(true, cx))),
+    )
+    .child(
+        Button::new("close-task")
+            .label("Close task")
+            .small()
+            .child(crate::keymap::key_hint("C"))
+            .on_click(cx.listener(|this, _, _, cx| this.close_task(cx))),
     )
 }
 

@@ -497,6 +497,11 @@ impl FakeState {
                 self.move_task(&id, to.0, to.1)?;
                 (Reply::Ok, board(vec![EntityRef::Task(id)]))
             }
+            // The fake has no agents: back to the queue is all a retry does.
+            TaskRetry { id, .. } => {
+                self.move_task(&id, TaskStatus::Waiting, TransitionCause::Requeue)?;
+                (Reply::Ok, board(vec![EntityRef::Task(id)]))
+            }
             TaskStart { id } => {
                 self.move_task(
                     &id,

@@ -99,6 +99,11 @@ pub fn examples() -> Vec<Command> {
             id: task(),
             text: "Use the existing one".into(),
         },
+        TaskRetry {
+            id: task(),
+            note: Some("The registry was down; it is back".into()),
+            fresh: false,
+        },
         TaskStart { id: task() },
         TaskSnooze {
             id: task(),
