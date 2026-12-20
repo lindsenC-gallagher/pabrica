@@ -224,18 +224,83 @@ impl DevopsPage {
         .detach();
     }
 
-    /// The environment every view but PagerDuty reads; `None` when none is set up.
+    /// The target every view but PagerDuty reads: `integration`, or `integration/US` when the
+    /// environment has regions. `None` when none is set up.
     fn env(&self) -> Option<String> {
-        self.cfg.current_env().map(|e| e.name.clone())
+        self.cfg.current_target()
     }
 
-    fn set_env(&mut self, name: String, cx: &mut Context<Self>) {
-        if self.env().as_deref() == Some(name.as_str()) {
+    pub fn set_env(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.cfg.current_env().map(|e| e.name.as_str()) == Some(name.as_str()) {
             return;
         }
         self.cfg.environment = Some(name.clone());
         self.remember(serde_json::json!({ "environment": name }), cx);
-        // Everything shown came from the old environment.
+        self.refetch(cx);
+    }
+
+    pub fn set_region(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.cfg.current_region().map(|r| r.name.as_str()) == Some(name.as_str()) {
+            return;
+        }
+        self.cfg.region = Some(name.clone());
+        self.remember(serde_json::json!({ "region": name }), cx);
+        self.refetch(cx);
+    }
+
+    /// The environment switcher for the top bar, shared by every view: one chip per environment,
+    /// then one per region when the picked environment has them.
+    pub fn switcher(page: &Entity<Self>, cx: &App) -> AnyElement {
+        let this = page.read(cx);
+        let theme = cx.theme();
+        if this.cfg.environments.is_empty() {
+            return muted("No environments yet. Add them in Settings → DevOps.", theme)
+                .into_any_element();
+        }
+        let env = this.cfg.current_env().map(|e| e.name.clone());
+        let mut bar = h_flex().gap_1();
+        for (i, e) in this.cfg.environments.iter().enumerate() {
+            let (name, page) = (e.name.clone(), page.clone());
+            bar = bar.child(
+                Button::new(SharedString::from(format!("devops-env-{i}")))
+                    .label(e.name.clone())
+                    .small()
+                    .selected(env.as_deref() == Some(e.name.as_str()))
+                    .on_click(move |_, _, cx| page.update(cx, |p, cx| p.set_env(name.clone(), cx))),
+            );
+        }
+        let regions = this
+            .cfg
+            .current_env()
+            .map(|e| e.regions.clone())
+            .unwrap_or_default();
+        if !regions.is_empty() {
+            let picked = this.cfg.current_region().map(|r| r.name.clone());
+            bar = bar.child(div().w(px(1.0)).h(px(16.0)).mx_1().bg(theme.border));
+            for (i, r) in regions.into_iter().enumerate() {
+                let page = page.clone();
+                let on = picked.as_deref() == Some(r.name.as_str());
+                let label = if r.region.is_empty() {
+                    r.name.clone()
+                } else {
+                    format!("{} · {}", r.name, r.region)
+                };
+                bar = bar.child(
+                    Button::new(SharedString::from(format!("devops-region-{i}")))
+                        .label(label)
+                        .small()
+                        .selected(on)
+                        .on_click(move |_, _, cx| {
+                            page.update(cx, |p, cx| p.set_region(r.name.clone(), cx))
+                        }),
+                );
+            }
+        }
+        bar.into_any_element()
+    }
+
+    /// Drops what the old environment or region showed and fetches the view again.
+    fn refetch(&mut self, cx: &mut Context<Self>) {
         self.pods = None;
         self.open_pod = None;
         self.detail = None;
@@ -593,44 +658,6 @@ impl DevopsPage {
             None => self.groups.push(name.to_owned()),
         }
         cx.notify();
-    }
-
-    /// The view's name, and the environment switcher for every view but PagerDuty.
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let mut bar = h_flex()
-            .px_3()
-            .py_2()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .pr_3()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(self.view.label()),
-            );
-        if !self.view.per_environment() {
-            return bar;
-        }
-        let current = self.env();
-        if self.cfg.environments.is_empty() {
-            return bar.child(muted(
-                "No environments yet. Add them in Settings → DevOps.",
-                theme,
-            ));
-        }
-        for (i, e) in self.cfg.environments.iter().enumerate() {
-            let name = e.name.clone();
-            bar = bar.child(
-                Button::new(SharedString::from(format!("devops-env-{i}")))
-                    .label(e.name.clone())
-                    .small()
-                    .selected(current.as_deref() == Some(e.name.as_str()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_env(name.clone(), cx))),
-            );
-        }
-        bar
     }
 
     /// The Dashboards view: a tab per dashboard, then the one picked.
@@ -1593,7 +1620,6 @@ impl Render for DevopsPage {
             .on_action(
                 cx.listener(|this, _: &ShowPagerduty, _, cx| this.go(DevopsView::Pagerduty, cx)),
             )
-            .child(self.render_header(cx))
             .child(div().flex_1().min_h_0().child(body))
             .children(footer)
     }

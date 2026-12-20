@@ -76,7 +76,8 @@ pub async fn run(
     config: &Config,
     now: Timestamp,
 ) -> Result<Reply, EngineError> {
-    let cfg = &config.devops;
+    // Regions become targets of their own (`integration/US`), so lookups by name and the lights see each.
+    let cfg = &config.devops.by_region();
     match command {
         Command::DevopsPods { filter } => Ok(Reply::Pods(Box::new(d.pods(cfg, &filter).await))),
         Command::DevopsPod {

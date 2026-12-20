@@ -8,7 +8,9 @@ The DevOps page reads your environments (such as integration and staging): their
 
 While the page is open, the sidebar shows a submenu under DevOps, styled like Board's: **Dashboards**, **Logs**, **AWS**, **Kubernetes**, **PagerDuty**. Each is a route (`{"type":"devops","target":"logs"}`), so the sidebar, the palette ("DevOps: Logs"), `Space w l` on the page, back and forward, and `app.navigate` all reach it. The page remembers the last view in `devops.view`; a route with no view reopens it.
 
-**Environment switcher.** Every view but PagerDuty shows the environments as buttons at the top. The one picked is saved in `devops.environment`; a name that no longer exists falls back to the first. Switching clears what the old environment showed and fetches the view again.
+**Environment switcher.** The top bar shows `DevOps / <view>`, then the environments as buttons, on every view. The one picked is saved in `devops.environment`; a name that no longer exists falls back to the first. Switching clears what the old environment showed and fetches the view again.
+
+**Regions.** An environment can list `regions`, each with a short `name` (such as `AU`), an AWS `region` and a kubeconfig `context`. The top bar then adds one button per region after the environments, saved in `devops.region` (falls back to the first). The engine treats each region as its own target named `<environment>/<region>`, such as `integration/US`, with that region and cluster in place of the environment's; profile, namespaces and log groups are shared. The status bar lights use the same names (`k8s:integration/US`). Settings → DevOps does not edit regions yet; edit `config.yaml`.
 
 **Kubernetes**
 

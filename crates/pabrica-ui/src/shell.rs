@@ -241,6 +241,8 @@ impl Workspace {
             cx.observe(&devops, |ws, devops, cx| {
                 let view = devops.read(cx).view();
                 ws.sidebar.update(cx, |s, cx| s.set_devops_view(view, cx));
+                // The top bar shows the view name and the environment switcher.
+                cx.notify();
             }),
             cx.subscribe(&board, |this, _, _: &crate::board::DetailOpened, cx| {
                 // The board's pane replaces one opened from search, history or a toast.
@@ -1486,8 +1488,13 @@ impl Workspace {
                 let name = loaded.unwrap_or_else(|| format!("{} {}", kind_label(e), e.key()));
                 format!("{}  /  {name}", self.page.label()).into()
             }
+            None if self.page == Page::Devops => {
+                format!("DevOps  /  {}", self.devops.read(cx).view().label()).into()
+            }
             None => self.page.label().into(),
         };
+        let switcher = (self.page == Page::Devops && self.open.is_none())
+            .then(|| DevopsPage::switcher(&self.devops, cx));
         let keys = ActiveKeys::get(cx);
         let search_keys = keys.label(&OpenPalette).unwrap_or_default();
         let ask_keys = keys.label(&AskClaude).unwrap_or_default();
@@ -1500,7 +1507,13 @@ impl Workspace {
             .bg(theme.title_bar)
             .border_b_1()
             .border_color(theme.title_bar_border)
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .child(
+                h_flex()
+                    .gap_4()
+                    .min_w_0()
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                    .children(switcher),
+            )
             .child(
                 h_flex()
                     .gap_2()

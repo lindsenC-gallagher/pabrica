@@ -182,6 +182,7 @@ fn env(name: &str, context: &str, profile: &str, groups: &[&str]) -> Environment
         },
         log_groups: groups.iter().map(|g| (*g).to_owned()).collect(),
         prometheus_url: None,
+        regions: Vec::new(),
     }
 }
 

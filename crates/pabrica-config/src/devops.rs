@@ -15,6 +15,9 @@ pub struct DevopsConfig {
     /// The environment the page shows; unset means the first.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
+    /// The region picked inside an environment with `regions`; unset means its first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
     /// The view the page opens at when no route names one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<DevopsView>,
@@ -37,6 +40,7 @@ impl Default for DevopsConfig {
 struct RawDevops {
     environments: Vec<Environment>,
     environment: Option<String>,
+    region: Option<String>,
     view: Option<DevopsView>,
     /// Before environments: read into them.
     kube_contexts: Vec<KubeContext>,
@@ -50,6 +54,7 @@ impl Default for RawDevops {
         Self {
             environments: Vec::new(),
             environment: None,
+            region: None,
             view: None,
             kube_contexts: Vec::new(),
             cloudwatch: RawCloudWatch::default(),
@@ -76,6 +81,7 @@ impl From<RawDevops> for DevopsConfig {
         Self {
             environments,
             environment: r.environment,
+            region: r.region,
             view: r.view,
             cloudwatch: CloudWatchConfig {
                 trace_field: r.cloudwatch.trace_field,
@@ -175,6 +181,55 @@ impl DevopsConfig {
             .or_else(|| self.environments.first())
     }
 
+    /// The region picked in the current environment: the remembered one if it has it, else its first.
+    pub fn current_region(&self) -> Option<&Region> {
+        let e = self.current_env()?;
+        self.region
+            .as_deref()
+            .and_then(|n| e.regions.iter().find(|r| r.name == n))
+            .or_else(|| e.regions.first())
+    }
+
+    /// The target name the engine is asked about: `integration`, or `integration/US` with regions.
+    pub fn current_target(&self) -> Option<String> {
+        let e = self.current_env()?;
+        Some(match self.current_region() {
+            Some(r) => format!("{}/{}", e.name, r.name),
+            None => e.name.clone(),
+        })
+    }
+
+    /// Every environment with regions split into one per region (`integration/US`), each with that
+    /// region's AWS region and cluster. The engine reads this, so each region is checked on its own.
+    pub fn by_region(&self) -> DevopsConfig {
+        let mut out = self.clone();
+        out.environments = self
+            .environments
+            .iter()
+            .flat_map(|e| {
+                if e.regions.is_empty() {
+                    return vec![e.clone()];
+                }
+                e.regions
+                    .iter()
+                    .map(|r| {
+                        let mut one = e.clone();
+                        one.name = format!("{}/{}", e.name, r.name);
+                        one.regions.clear();
+                        if !r.region.is_empty() {
+                            one.aws.region = r.region.clone();
+                        }
+                        if !r.context.is_empty() {
+                            one.kube.context = r.context.clone();
+                        }
+                        one
+                    })
+                    .collect()
+            })
+            .collect();
+        out
+    }
+
     /// Each environment with log groups, as a CloudWatch source named after it.
     pub fn sources(&self) -> Vec<CloudWatchSource> {
         self.environments
@@ -213,6 +268,21 @@ pub struct Environment {
     /// Kept for the Prometheus dashboards to come; nothing reads it yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prometheus_url: Option<String>,
+    /// The same environment in several AWS regions, each with its own cluster; the page shows one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<Region>,
+}
+
+/// One region of an environment: its AWS region and the kubeconfig context of its cluster.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Region {
+    /// Short label on the page, such as `AU` or `US`.
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub region: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub context: String,
 }
 
 impl Environment {
@@ -412,6 +482,43 @@ cloudwatch:
         c.environment = Some("gone".into());
         assert_eq!(c.current_env().unwrap().name, "integration");
         assert!(DevopsConfig::default().current_env().is_none());
+    }
+
+    #[test]
+    fn regions_split_into_one_target_each_and_the_picked_one_is_remembered() {
+        let v = serde_json::json!({"environment": "integration", "region": "US", "environments": [
+            {"name": "integration", "kube": {"namespaces": ["ns"]}, "aws": {"profile": "integration"},
+             "log_groups": ["/app"], "regions": [
+                {"name": "AU", "region": "ap-southeast-2", "context": "iau"},
+                {"name": "US", "region": "us-east-1", "context": "ius"}]},
+            {"name": "staging", "kube": {"context": "sau"}}]});
+        let c: DevopsConfig = serde_json::from_value(v).unwrap();
+        assert_eq!(c.current_target().as_deref(), Some("integration/US"));
+        let split = c.by_region();
+        let names: Vec<_> = split.environments.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["integration/AU", "integration/US", "staging"]);
+        let us = split.env("integration/US").unwrap();
+        assert_eq!(
+            (us.aws.region.as_str(), us.kube.context.as_str()),
+            ("us-east-1", "ius")
+        );
+        assert_eq!(
+            (
+                us.aws.profile.as_str(),
+                us.kube.namespaces.len(),
+                us.log_groups.len()
+            ),
+            ("integration", 1, 1)
+        );
+        let mut gone = c.clone();
+        gone.region = Some("EU".into());
+        assert_eq!(
+            gone.current_target().as_deref(),
+            Some("integration/AU"),
+            "falls back to the first"
+        );
+        gone.environment = Some("staging".into());
+        assert_eq!(gone.current_target().as_deref(), Some("staging"));
     }
 
     #[test]
