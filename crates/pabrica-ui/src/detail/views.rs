@@ -649,146 +649,26 @@ fn task_actions(
     reply: Option<Entity<TextareaState>>,
     cx: &mut Context<DetailPane>,
 ) -> impl IntoElement {
-    let mut row = h_flex().gap_2().pt_2().flex_wrap();
+    let row = h_flex().gap_2().pt_2().flex_wrap();
     let Some(t) = &pane.task else { return row };
     let task = &t.view.task;
     let open = task.status != TaskStatus::Closed;
-    match (task.kind, open) {
-        (TaskKind::HumanReview, true) => {
-            row = row
-                .child(
-                    Button::new("approve")
-                        .label("Approve and mark ready")
-                        .small()
-                        .primary()
-                        .on_click(cx.listener(|this, _, _, cx| this.approve(cx))),
-                )
-                .child(
-                    Button::new("send-back")
-                        .label("Send back")
-                        .small()
-                        .tooltip("Reopens Develop with the note in the reply box")
-                        .on_click(cx.listener(|this, _, _, cx| this.send_back(cx))),
-                );
-        }
+    // One fn per arm: a debug build gives every builder temporary its own slot, and as one fn
+    // this frame reached 640 KB and overflowed the 1 MB main thread stack.
+    let row = match (task.kind, open) {
+        (TaskKind::HumanReview, true) => review_actions(row, cx),
         (TaskKind::Plan, true) if task.block == Some(BlockReason::PlanReview) => {
-            row = row
-                .child(
-                    Button::new("plan-approve")
-                        .label("Approve plan")
-                        .small()
-                        .primary()
-                        .tooltip("Locks the plan in and starts Develop; the reply box adds a note for it")
-                        .on_click(cx.listener(|this, _, _, cx| this.triage(true, cx))),
-                )
-                .child(
-                    Button::new("plan-send-back")
-                        .label("Send back")
-                        .small()
-                        .tooltip("The agent reworks the plan in the same session, with the note in the reply box")
-                        .on_click(cx.listener(|this, _, _, cx| this.triage(false, cx))),
-                );
+            plan_actions(row, cx)
         }
         // A person's comment, judged by an agent: I decide (U23).
         (TaskKind::TriageComment, true) if task.status == TaskStatus::Blocked => {
-            row = row
-                .child(
-                    Button::new("triage-fix")
-                        .label("Fix it")
-                        .small()
-                        .primary()
-                        .tooltip("An agent applies the verdict's fix, replies and resolves the thread; the reply box adds a note")
-                        .on_click(cx.listener(|this, _, _, cx| this.triage(true, cx))),
-                )
-                .child(
-                    Button::new("triage-dismiss")
-                        .label("Dismiss")
-                        .small()
-                        .tooltip("Closes the task and leaves the thread on the PR as it is")
-                        .on_click(cx.listener(|this, _, _, cx| this.triage(false, cx))),
-                );
+            triage_actions(row, cx)
         }
-        (TaskKind::Signoff, true) => {
-            row = row.child(
-                Button::new("approve-all")
-                    .label("Approve all")
-                    .small()
-                    .primary()
-                    .tooltip("Accepts every decision still waiting, closes the Signoff and marks the PR ready")
-                    .on_click(cx.listener(|this, _, _, cx| this.approve(cx))),
-            );
-        }
-        (TaskKind::Merge, true) => {
-            row = row.child(
-                Button::new("merge")
-                    .label("Merge")
-                    .small()
-                    .primary()
-                    .on_click(cx.listener(|this, _, _, cx| this.merge(cx))),
-            );
-            let pane = cx.entity().downgrade();
-            row = row.child(
-                Button::new("not-yet")
-                    .label("Not yet")
-                    .small()
-                    .tooltip("Snooze the Merge task")
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for s in super::snooze::Snooze::ALL {
-                            let pane = pane.clone();
-                            menu = menu.item(PopupMenuItem::new(s.label()).on_click(
-                                move |_, _, cx| {
-                                    let _ = pane.update(cx, |p, cx| p.snooze(s, cx));
-                                },
-                            ));
-                        }
-                        menu
-                    }),
-            );
-        }
-        (_, true) => {
-            if task.is_assigned_to_me() && task.status == TaskStatus::Waiting {
-                let id = task.id.clone();
-                row = row.child(
-                    Button::new("start")
-                        .label("Start")
-                        .small()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.run(
-                                vec![pabrica_core::Command::TaskStart { id: id.clone() }],
-                                "Started",
-                                cx,
-                            )
-                        })),
-                );
-            }
-            row = row.child(
-                Button::new("close-task")
-                    .label("Close task")
-                    .small()
-                    .child(crate::keymap::key_hint("C"))
-                    .on_click(cx.listener(|this, _, _, cx| this.close_task(cx))),
-            );
-        }
-        (_, false) => {
-            let id = task.id.clone();
-            row = row.child(
-                Button::new("reopen-task")
-                    .label("Reopen")
-                    .small()
-                    .child(crate::keymap::key_hint("Shift+C"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.run(
-                            vec![pabrica_core::Command::TaskReopen {
-                                id: id.clone(),
-                                note: None,
-                            }],
-                            "Reopened",
-                            cx,
-                        )
-                    })),
-            );
-        }
-    }
+        (TaskKind::Signoff, true) => signoff_actions(row, cx),
+        (TaskKind::Merge, true) => merge_actions(row, cx),
+        (_, true) => open_actions(row, task, cx),
+        (_, false) => closed_actions(row, task, cx),
+    };
     // A question or a human review note is answered from the overview too.
     if matches!(
         task.block,
@@ -804,6 +684,145 @@ fn task_actions(
         );
     }
     row
+}
+
+fn review_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
+    row.child(
+        Button::new("approve")
+            .label("Approve and mark ready")
+            .small()
+            .primary()
+            .on_click(cx.listener(|this, _, _, cx| this.approve(cx))),
+    )
+    .child(
+        Button::new("send-back")
+            .label("Send back")
+            .small()
+            .tooltip("Reopens Develop with the note in the reply box")
+            .on_click(cx.listener(|this, _, _, cx| this.send_back(cx))),
+    )
+}
+
+fn plan_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
+    row.child(
+        Button::new("plan-approve")
+            .label("Approve plan")
+            .small()
+            .primary()
+            .tooltip("Locks the plan in and starts Develop; the reply box adds a note for it")
+            .on_click(cx.listener(|this, _, _, cx| this.triage(true, cx))),
+    )
+    .child(
+        Button::new("plan-send-back")
+            .label("Send back")
+            .small()
+            .tooltip(
+                "The agent reworks the plan in the same session, with the note in the reply box",
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.triage(false, cx))),
+    )
+}
+
+fn triage_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
+    row.child(
+        Button::new("triage-fix")
+            .label("Fix it")
+            .small()
+            .primary()
+            .tooltip("An agent applies the verdict's fix, replies and resolves the thread; the reply box adds a note")
+            .on_click(cx.listener(|this, _, _, cx| this.triage(true, cx))),
+    )
+    .child(
+        Button::new("triage-dismiss")
+            .label("Dismiss")
+            .small()
+            .tooltip("Closes the task and leaves the thread on the PR as it is")
+            .on_click(cx.listener(|this, _, _, cx| this.triage(false, cx))),
+    )
+}
+
+fn signoff_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
+    row.child(
+        Button::new("approve-all")
+            .label("Approve all")
+            .small()
+            .primary()
+            .tooltip(
+                "Accepts every decision still waiting, closes the Signoff and marks the PR ready",
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.approve(cx))),
+    )
+}
+
+fn merge_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
+    let pane = cx.entity().downgrade();
+    row.child(
+        Button::new("merge")
+            .label("Merge")
+            .small()
+            .primary()
+            .on_click(cx.listener(|this, _, _, cx| this.merge(cx))),
+    )
+    .child(
+        Button::new("not-yet")
+            .label("Not yet")
+            .small()
+            .tooltip("Snooze the Merge task")
+            .dropdown_menu(move |mut menu, _, _| {
+                for s in super::snooze::Snooze::ALL {
+                    let pane = pane.clone();
+                    menu = menu.item(PopupMenuItem::new(s.label()).on_click(move |_, _, cx| {
+                        let _ = pane.update(cx, |p, cx| p.snooze(s, cx));
+                    }));
+                }
+                menu
+            }),
+    )
+}
+
+fn open_actions(mut row: Div, task: &Task, cx: &mut Context<DetailPane>) -> Div {
+    if task.is_assigned_to_me() && task.status == TaskStatus::Waiting {
+        let id = task.id.clone();
+        row = row.child(
+            Button::new("start")
+                .label("Start")
+                .small()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.run(
+                        vec![pabrica_core::Command::TaskStart { id: id.clone() }],
+                        "Started",
+                        cx,
+                    )
+                })),
+        );
+    }
+    row.child(
+        Button::new("close-task")
+            .label("Close task")
+            .small()
+            .child(crate::keymap::key_hint("C"))
+            .on_click(cx.listener(|this, _, _, cx| this.close_task(cx))),
+    )
+}
+
+fn closed_actions(row: Div, task: &Task, cx: &mut Context<DetailPane>) -> Div {
+    let id = task.id.clone();
+    row.child(
+        Button::new("reopen-task")
+            .label("Reopen")
+            .small()
+            .child(crate::keymap::key_hint("Shift+C"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.run(
+                    vec![pabrica_core::Command::TaskReopen {
+                        id: id.clone(),
+                        note: None,
+                    }],
+                    "Reopened",
+                    cx,
+                )
+            })),
+    )
 }
 
 fn reply_box(reply: Entity<TextareaState>, cx: &mut Context<DetailPane>) -> impl IntoElement {

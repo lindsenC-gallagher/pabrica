@@ -1147,4 +1147,44 @@ mod tests {
         assert_eq!(flip(RowKind::PrReview, false), None);
         assert_eq!(flip(RowKind::Personal, false), None);
     }
+
+    /// Every sample task's pane, overview and session tab, drawn on a 768 KB stack. A debug
+    /// build's 1 MB main thread overflowed here once: `task_actions` alone took 640 KB.
+    #[test]
+    fn every_task_pane_draws_on_a_small_stack() {
+        let run = std::thread::Builder::new()
+            .stack_size(768 * 1024)
+            .spawn(|| {
+                let state = pabrica_core::fixtures::FakeState::sample();
+                let ids: Vec<TaskId> = state.tasks.iter().map(|t| t.id.clone()).collect();
+                let engine = pabrica_core::fixtures::FakeEngine::start_with(state);
+                let mut app = gpui::TestAppContext::single();
+                app.update(gpui_component::init);
+                for id in ids {
+                    let Ok(Reply::Task(detail)) =
+                        engine.call_blocking(Command::TaskGet { id: id.clone() })
+                    else {
+                        panic!("no detail for {id}");
+                    };
+                    let engine = engine.clone();
+                    let (pane, cx) = app.add_window_view(|_, cx| {
+                        DetailPane::new(engine, DetailTarget::Task(id), cx)
+                    });
+                    for tab in [0, TASK_TAB_SESSION] {
+                        pane.update(cx, |p, _| {
+                            p.task = Some((*detail).clone());
+                            p.tab = tab;
+                        });
+                        let pane = pane.clone();
+                        cx.draw(
+                            gpui::point(px(0.), px(0.)),
+                            gpui::size(px(900.), px(900.)),
+                            |_, _| pane.into_element(),
+                        );
+                    }
+                }
+            })
+            .unwrap();
+        run.join().unwrap();
+    }
 }

@@ -30,3 +30,7 @@ lsp-server = "0.10"
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 # wry's WebKitGTK needs gtk initialised and its loop pumped.
 gtk = "0.19"
+
+[dev-dependencies]
+# TestAppContext, to draw panes in tests.
+gpui = { workspace = true, features = ["test-support"] }
