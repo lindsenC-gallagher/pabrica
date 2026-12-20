@@ -1,6 +1,6 @@
 //! The row's Files tab: a file tree over the row's folder and the picked file, with syntax
-//! highlighting, and TypeScript code navigation from `typescript-language-server` (later.md,
-//! E1-E5 in DECISIONS).
+//! highlighting, TypeScript code navigation from `typescript-language-server`, and editing on
+//! trusted rows (later.md, E1-E6 in DECISIONS).
 
 #[path = "lsp.rs"]
 mod lsp;
@@ -14,17 +14,20 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyBinding, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, px,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{
-    DefinitionProvider, Editor, EditorState, GoToDefinition, HoverProvider, Rope, RopeExt,
+    DefinitionProvider, Editor, EditorState, GoToDefinition, HoverProvider, InputEvent, Rope,
+    RopeExt,
 };
-use gpui_component::{ActiveTheme, h_flex, v_flex};
+use gpui_component::{ActiveTheme, WindowExt as _, h_flex, v_flex};
 use lsp::LspClient;
 use lsp_types as lt;
 use pabrica_core::{Command, EngineHandle, Reply, RowId};
 
-gpui::actions!(files, [FindReferences]);
+gpui::actions!(files, [FindReferences, SaveFile]);
 
 const CONTEXT: &str = "FilesView";
 
@@ -203,6 +206,11 @@ enum Refs {
     Failed(String),
 }
 
+/// Unsaved text of files whose Files tab closed, so reopening one brings the edits back.
+#[derive(Default)]
+struct Drafts(HashMap<PathBuf, String>);
+impl gpui::Global for Drafts {}
+
 /// Marks the Files tab keys as bound, so they are bound once per app.
 struct KeysBound;
 impl gpui::Global for KeysBound {}
@@ -221,7 +229,13 @@ pub struct FilesView {
     doc: Option<lt::Uri>,
     refs: Option<Refs>,
     refs_scroll: ScrollHandle,
+    /// The open file has edits not yet saved.
+    dirty: bool,
+    /// The open file's version on the server, raised on each edit.
+    version: i32,
+    _editor_sub: Option<Subscription>,
     _idle: Task<()>,
+    _release: Subscription,
 }
 
 impl FilesView {
@@ -232,6 +246,7 @@ impl FilesView {
             cx.bind_keys([
                 KeyBinding::new("f12", GoToDefinition, Some(CONTEXT)),
                 KeyBinding::new("shift-f12", FindReferences, Some(CONTEXT)),
+                KeyBinding::new("secondary-s", SaveFile, Some(CONTEXT)),
             ]);
         }
         cx.spawn(async move |this, cx| {
@@ -259,6 +274,13 @@ impl FilesView {
                 }
             }
         });
+        // Unsaved edits outlive the tab as drafts; nothing is written without Ctrl+S.
+        let release = cx.on_release(|v: &mut Self, cx| {
+            if let (true, Some(path), Some(editor)) = (v.dirty, &v.selected, &v.editor) {
+                let text = editor.read(cx).value().to_string();
+                cx.default_global::<Drafts>().0.insert(path.clone(), text);
+            }
+        });
         Self {
             root: None,
             untrusted: false,
@@ -272,7 +294,11 @@ impl FilesView {
             doc: None,
             refs: None,
             refs_scroll: ScrollHandle::new(),
+            dirty: false,
+            version: 1,
+            _editor_sub: None,
             _idle: idle,
+            _release: release,
         }
     }
 
@@ -309,6 +335,9 @@ impl FilesView {
             None => path,
         };
         if self.selected.as_ref() != Some(&path) || self.editor.is_none() {
+            if self.dirty {
+                return self.confirm_leave(path, at, window, cx);
+            }
             self.load(&path, window, cx);
         }
         if let (Some(at), Some(editor)) = (at, &self.editor) {
@@ -328,16 +357,28 @@ impl FilesView {
         }
         self.close_doc();
         self.selected = Some(path.to_path_buf());
-        match read_text(path) {
+        self._editor_sub = None;
+        let draft = cx.default_global::<Drafts>().0.remove(path);
+        self.dirty = draft.is_some();
+        match draft.map(Ok).unwrap_or_else(|| read_text(path)) {
             Ok(text) => {
                 let lang = language_for(path);
-                self.editor = Some(cx.new(|cx| {
+                let editor = cx.new(|cx| {
                     EditorState::new(window, cx)
                         .language(lang)
                         .soft_wrap(false)
                         .default_value(text)
+                });
+                self._editor_sub = Some(cx.subscribe(&editor, |v, _, ev: &InputEvent, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        v.changed(cx);
+                    }
                 }));
-                self.note = None;
+                self.editor = Some(editor);
+                self.note = self
+                    .dirty
+                    .then(|| "Unsaved changes from before; Ctrl+S saves them.".into());
+                self.version = 1;
                 self.attach_lsp(window, cx);
             }
             Err(e) => {
@@ -345,6 +386,95 @@ impl FilesView {
                 self.note = Some(e);
             }
         }
+    }
+
+    /// After an edit: mark the file unsaved and send the new text to the server.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        if !self.dirty {
+            self.dirty = true;
+            cx.notify();
+        }
+        if let (LspState::Ready(client), Some(uri), Some(editor)) =
+            (&self.lsp, &self.doc, &self.editor)
+        {
+            self.version += 1;
+            let text = editor.read(cx).value().to_string();
+            client.did_change(uri.clone(), self.version, text);
+        }
+    }
+
+    fn save(&mut self, _: &SaveFile, _: &mut Window, cx: &mut Context<Self>) {
+        let (Some(path), Some(editor)) = (&self.selected, &self.editor) else {
+            return;
+        };
+        let text = editor.read(cx).value().to_string();
+        match save_file(path, &text, self.untrusted) {
+            Ok(()) => {
+                self.dirty = false;
+                self.note = None;
+            }
+            Err(e) => self.note = Some(format!("Could not save: {e}")),
+        }
+        cx.notify();
+    }
+
+    /// Asks before leaving a file with unsaved edits: save, drop them, or stay.
+    fn confirm_leave(
+        &mut self,
+        to: PathBuf,
+        at: Option<lt::Position>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self
+            .selected
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let go = |save: bool| {
+                let (this, to) = (this.clone(), to.clone());
+                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                    window.close_dialog(cx);
+                    let _ = this.update(cx, |v, cx| {
+                        if save {
+                            v.save(&SaveFile, window, cx);
+                        }
+                        // A failed save stays put, with its note.
+                        if !save || !v.dirty {
+                            v.dirty = false;
+                            v.open_at(to.clone(), at, window, cx);
+                        }
+                    });
+                }
+            };
+            let buttons = h_flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    Button::new("files-leave-cancel")
+                        .label("Cancel")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .child(
+                    Button::new("files-leave-drop")
+                        .label("Don't save")
+                        .danger()
+                        .on_click(go(false)),
+                )
+                .child(
+                    Button::new("files-leave-save")
+                        .label("Save")
+                        .primary()
+                        .on_click(go(true)),
+                );
+            alert
+                .title(format!("Save changes to {name}?"))
+                .description("Your edits are lost if you don't save them.")
+                .footer(buttons)
+        });
     }
 
     /// Tells the server about the open file and hooks the editor up to it, starting it if needed.
@@ -498,7 +628,7 @@ impl FilesView {
         cx.notify();
     }
 
-    fn status(&self) -> Option<String> {
+    fn lsp_status(&self) -> Option<String> {
         let path = self.selected.as_ref()?;
         lsp::ts_language_id(path)?;
         Some(match &self.lsp {
@@ -587,6 +717,14 @@ impl FilesView {
     }
 }
 
+/// Writes an edited file; never on someone else's code, where the editor is read only too.
+pub fn save_file(path: &Path, text: &str, untrusted: bool) -> Result<(), String> {
+    if untrusted {
+        return Err("this is someone else's code, so it is read only".into());
+    }
+    std::fs::write(path, text).map_err(|e| e.to_string())
+}
+
 /// The hits for a references reply, each with its line's text.
 fn ref_hits(locs: &[lt::Location]) -> Vec<RefHit> {
     let mut files: HashMap<PathBuf, Vec<String>> = HashMap::new();
@@ -669,28 +807,50 @@ impl Render for FilesView {
             (Some(state), _) => div()
                 .flex_1()
                 .min_h_0()
-                .child(Editor::new(state).readonly(true).bordered(false).h_full())
+                .child(
+                    Editor::new(state)
+                        .readonly(self.untrusted)
+                        .bordered(false)
+                        .h_full(),
+                )
                 .into_any_element(),
             (None, Some(n)) => muted(n.clone()).into_any_element(),
             (None, None) => muted("Pick a file on the left.".into()).into_any_element(),
         };
-        let status = self.status().map(|s| {
-            div()
-                .flex_none()
-                .px_3()
-                .py_1()
-                .text_xs()
-                .border_b_1()
-                .border_color(theme.border)
-                .text_color(theme.muted_foreground)
-                .child(s)
-        });
+        let status = self
+            .selected
+            .as_ref()
+            .filter(|_| self.editor.is_some())
+            .map(|path| {
+                let name = format!("{}{}", self.rel(path), if self.dirty { " ●" } else { "" });
+                let msg = self.note.clone().or_else(|| self.lsp_status());
+                h_flex()
+                    .flex_none()
+                    .gap_3()
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().flex_none().child(name))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .children(msg),
+                    )
+                    .when(self.untrusted, |d| {
+                        d.child(div().text_color(theme.muted_foreground).child("Read only"))
+                    })
+            });
         let refs = self.render_refs(cx);
         h_flex()
             .size_full()
             .items_start()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::find_references))
+            .on_action(cx.listener(Self::save))
             .child(
                 v_flex()
                     .w(px(260.0))
@@ -771,6 +931,21 @@ mod tests {
     fn someone_elses_code_never_gets_a_language_server() {
         assert_eq!(lsp_allowed(true), Err(UNTRUSTED_NOTE));
         assert_eq!(lsp_allowed(false), Ok(()));
+    }
+
+    #[test]
+    fn only_trusted_rows_save() {
+        let file = std::env::temp_dir().join(format!("pabrica-save-{}.ts", std::process::id()));
+        std::fs::write(&file, "a\r\nb").unwrap();
+        assert!(save_file(&file, "x\r\ny", true).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\r\nb");
+        save_file(&file, "x\r\ny", false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "x\r\ny",
+            "line endings kept"
+        );
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

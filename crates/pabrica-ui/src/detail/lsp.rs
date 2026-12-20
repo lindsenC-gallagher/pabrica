@@ -136,6 +136,18 @@ impl LspClient {
         });
     }
 
+    /// The whole text after an edit (full sync: simple, and fast enough for one open file).
+    pub fn did_change(&self, uri: lt::Uri, version: i32, text: String) {
+        self.notify::<lt::notification::DidChangeTextDocument>(lt::DidChangeTextDocumentParams {
+            text_document: lt::VersionedTextDocumentIdentifier::new(uri, version),
+            content_changes: vec![lt::TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text,
+            }],
+        });
+    }
+
     pub fn did_close(&self, uri: lt::Uri) {
         self.notify::<lt::notification::DidCloseTextDocument>(lt::DidCloseTextDocumentParams {
             text_document: lt::TextDocumentIdentifier::new(uri),
@@ -455,6 +467,7 @@ mod tests {
 
         let a = uri("file:///C:/r/a.ts");
         client.did_open(a.clone(), "typescript", "let x = 1".into());
+        client.did_change(a.clone(), 2, "let x = 2".into());
         let at = lt::Position::new(0, 4);
         let defs = block(client.definition(a.clone(), at)).unwrap();
         assert_eq!(defs.len(), 1);
@@ -475,6 +488,7 @@ mod tests {
         );
         let methods: Vec<String> = seen.drain().map(|(m, _)| m).collect();
         assert!(methods.contains(&"textDocument/didOpen".to_string()));
+        assert!(methods.contains(&"textDocument/didChange".to_string()));
     }
 
     #[test]
