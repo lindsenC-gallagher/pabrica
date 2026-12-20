@@ -25,6 +25,8 @@ sudo apt install build-essential pkg-config libfontconfig-dev libwayland-dev \
 
 On Windows the in-app web view uses the WebView2 runtime, which Windows 11 already has.
 
+**Watch mode (Windows, for working on pabrica):** `pwsh scripts/watch.ps1` rebuilds the debug app after you save a file under `crates/` or `src/` and starts it again. It checks the build first, so a broken build leaves the running app alone. A burst of saves is one rebuild. Ctrl+C stops it.
+
 ## Try it safely
 
 Two modes leave your real board, config and tokens alone:
