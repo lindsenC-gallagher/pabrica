@@ -101,6 +101,8 @@ pub(super) fn render(
                     .bottom_0()
                     .right_0()
                     .shadow_lg()
+                    // Else the board under it takes the click and the focus too.
+                    .occlude()
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_detail(cx)))
                     .child(d.clone()),
             )

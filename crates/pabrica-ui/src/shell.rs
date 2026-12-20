@@ -1859,6 +1859,8 @@ impl Render for Workspace {
                     div()
                         .h_full()
                         .shadow_lg()
+                        // Else the page under it takes the click and steals focus (Ask Claude's box).
+                        .occlude()
                         .on_mouse_down_out(cx.listener(|ws, _, window, cx| {
                             ws.detail = None;
                             ws.focus_page(window, cx);
@@ -1875,7 +1877,7 @@ impl Render for Workspace {
                 row = row.child(panel);
             } else {
                 covered = true;
-                overlay = overlay.child(panel.shadow_lg());
+                overlay = overlay.child(panel.shadow_lg().occlude());
             }
         }
         for (i, (pane, _)) in self.tabs.iter().enumerate() {

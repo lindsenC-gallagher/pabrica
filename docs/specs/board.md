@@ -213,7 +213,7 @@ S11, 2026-12-16. Built in `pabrica-ui/src/board/**` and `pabrica-ui/src/detail/*
 
 **Left**
 
-- **Layout with chat open (done):** the board keeps at least 480 px. A pinned detail pane narrows from its set width to 320 px first. A side panel (chat or notifications) docks only while the board and a detail pane still fit at their minimum widths; otherwise it overlays the detail pane from the right. The window cannot shrink below 1100 x 600.
+- **Layout with chat open (done):** the board keeps at least 480 px. A pinned detail pane narrows from its set width to 320 px first. A side panel (chat or notifications) docks only while the board and a detail pane still fit at their minimum widths; otherwise it overlays the detail pane from the right. The window cannot shrink below 1100 x 600. An overlaid panel or floating detail pane `.occlude()`s the page under it, so a click on it never reaches the page: before, the DevOps page and the board took focus back from the Ask Claude box on the same click (later.md item 1, 2026-12-21).
 
 - **Engine side of "Not yet" (S8):** handle `task.snooze`: keep the task out of the queue, toasts and the "blocked on me" count until `until`, then bring it back.
 - The Terminal tab waits for S7; "Take over in terminal" is disabled.
