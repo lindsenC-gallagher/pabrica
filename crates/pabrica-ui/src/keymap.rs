@@ -56,6 +56,9 @@ gpui::actions!(
         FocusPaneNext,
         FocusPanePrev,
         Leader,
+        NextAppTab,
+        PrevAppTab,
+        CloseAppTab,
     ]
 );
 
@@ -328,6 +331,31 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(AskClaude),
         TOOLS,
         "Ask Claude",
+        true,
+    ),
+    s(
+        "ctrl-tab",
+        None,
+        || Box::new(NextAppTab),
+        NAV,
+        "Next tab",
+        true,
+    ),
+    s(
+        "ctrl-shift-tab",
+        None,
+        || Box::new(PrevAppTab),
+        NAV,
+        "Previous tab",
+        true,
+    ),
+    s(
+        "ctrl-w",
+        // The terminal keeps Ctrl+W: delete the word before the cursor.
+        Some("!Terminal"),
+        || Box::new(CloseAppTab),
+        NAV,
+        "Close the tab",
         true,
     ),
     s(

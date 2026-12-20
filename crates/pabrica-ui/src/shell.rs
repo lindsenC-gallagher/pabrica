@@ -581,6 +581,23 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Ctrl+Tab: the next of the app and its web tabs, wrapping round.
+    fn step_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let at = self.active_tab.map_or(0, |i| i + 1);
+        self.switch_tab(step_slot(at, self.tabs.len() + 1, forward), cx);
+    }
+
+    /// Ctrl+W: closes the tab on show; the app itself never closes.
+    fn close_shown_tab(&mut self, cx: &mut Context<Self>) {
+        if self.preview.is_some() {
+            self.close_preview(cx);
+        } else if self.term_active {
+            self.close_term(cx);
+        } else if let Some(i) = self.active_tab {
+            self.close_tab(i, cx);
+        }
+    }
+
     fn close_preview(&mut self, cx: &mut Context<Self>) {
         self.preview = None;
         cx.notify();
@@ -939,6 +956,12 @@ impl Workspace {
             } else {
                 self.open_chat(window, cx);
             }
+        } else if is(&keymap::NextAppTab) {
+            self.step_tab(true, cx);
+        } else if is(&keymap::PrevAppTab) {
+            self.step_tab(false, cx);
+        } else if is(&keymap::CloseAppTab) {
+            self.close_shown_tab(cx);
         } else if is(&NewChat) {
             self.open_chat(window, cx);
             self.chat_panel.update(cx, |c, cx| c.new_chat(cx));
@@ -1771,6 +1794,16 @@ fn side_panel(w: f32, cx: &Context<Workspace>) -> gpui::Div {
         .border_color(theme.border)
 }
 
+/// Slot `at` of `n` (0 is the app, then each web tab) stepped once, as a tab index.
+pub fn step_slot(at: usize, n: usize, forward: bool) -> Option<usize> {
+    let next = if forward {
+        (at + 1) % n
+    } else {
+        (at + n - 1) % n
+    };
+    next.checked_sub(1)
+}
+
 /// The tab to show after closing tab `closed`, leaving `left` tabs: closing the shown tab shows
 /// the one now in its place, else the one before it, else the app; the others keep their tab.
 pub fn after_close(active: Option<usize>, closed: usize, left: usize) -> Option<usize> {
@@ -2103,6 +2136,15 @@ mod tests {
         assert_eq!(after_close(Some(2), 0, 2), Some(1));
         assert_eq!(after_close(Some(0), 1, 1), Some(0));
         assert_eq!(after_close(None, 0, 1), None);
+    }
+
+    #[test]
+    fn ctrl_tab_steps_through_the_app_and_its_tabs_and_wraps() {
+        // Slots: the app (None), then tabs 0 and 1.
+        assert_eq!(step_slot(0, 3, true), Some(0));
+        assert_eq!(step_slot(2, 3, true), None);
+        assert_eq!(step_slot(0, 3, false), Some(1));
+        assert_eq!(step_slot(0, 1, true), None);
     }
 
     #[test]
