@@ -40,6 +40,13 @@ enum Command {
 }
 
 fn main() -> anyhow::Result<()> {
+    // kube-rs hides the console of a kubeconfig sign-in command (`aws eks get-token`) only when
+    // asked; without it every token refresh flashes a window over the app.
+    #[cfg(windows)]
+    // SAFETY: the first line of main, before any other thread exists.
+    unsafe {
+        std::env::set_var("KUBE_RS_UNSTABLE_CREATE_NO_WINDOW", "1")
+    };
     if std::env::args().len() > 1 {
         attach_console();
     }
