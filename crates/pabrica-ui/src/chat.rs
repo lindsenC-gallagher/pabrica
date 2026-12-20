@@ -46,6 +46,11 @@ pub struct AskAbout {
 /// The key that sends the prompt off as a new Prompt row.
 const CREATE_ROW_KEYS: &str = "ctrl-shift-enter";
 
+/// Stops Claude's answer. Esc is the input's, so it cannot be Esc.
+const STOP_KEYS: &str = "ctrl-.";
+
+gpui::actions!(chat, [StopAnswer]);
+
 struct CreateRowBound;
 impl gpui::Global for CreateRowBound {}
 
@@ -433,14 +438,17 @@ impl ChatPanel {
         if !cx.has_global::<CreateRowBound>() {
             cx.set_global(CreateRowBound);
             // The input has no Ctrl+Shift+Enter of its own, so this one emits PressEnter with both flags.
-            cx.bind_keys([gpui::KeyBinding::new(
-                CREATE_ROW_KEYS,
-                gpui_component::input::Enter {
-                    secondary: true,
-                    shift: true,
-                },
-                Some("ChatPanel > Input"),
-            )]);
+            cx.bind_keys([
+                gpui::KeyBinding::new(
+                    CREATE_ROW_KEYS,
+                    gpui_component::input::Enter {
+                        secondary: true,
+                        shift: true,
+                    },
+                    Some("ChatPanel > Input"),
+                ),
+                gpui::KeyBinding::new(STOP_KEYS, StopAnswer, Some("ChatPanel")),
+            ]);
         }
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Ask about the board or what is on screen")
@@ -1283,6 +1291,7 @@ impl ChatPanel {
         let stop = busy.then(|| {
             Button::new("chat-stop")
                 .label("Stop")
+                .child(crate::keymap::key_hint("Ctrl+."))
                 .ghost()
                 .xsmall()
                 .on_click(cx.listener(|p, _, _, cx| p.stop(cx)))
@@ -1391,6 +1400,11 @@ impl Render for ChatPanel {
         }
         v_flex()
             .key_context("ChatPanel")
+            .on_action(cx.listener(|p, _: &StopAnswer, _, cx| {
+                if p.convo.busy {
+                    p.stop(cx)
+                }
+            }))
             .track_focus(&self.focus)
             .size_full()
             .min_w(px(0.0))

@@ -29,7 +29,7 @@ A global "Ask Claude" button opens a chat with Claude that already knows what is
 **The panel (this round)**
 
 - Your messages sit in a soft bubble on the right. Claude's answers have no bubble and use small text.
-- The input sits in a rounded box. Under it, on the right: **Stop** while a turn runs, the **model** menu (fable, opus, sonnet, haiku), the **effort** menu (default, low to max) and a round send button. Picks save to `agents.chat_model` and `agents.chat_effort`.
+- The input sits in a rounded box. Under it, on the right: **Stop** (`Ctrl+.`, since Esc belongs to the input) while a turn runs, the **model** menu (fable, opus, sonnet, haiku), the **effort** menu (default, low to max) and a round send button. Picks save to `agents.chat_model` and `agents.chat_effort`.
 - You can send while Claude is answering. The engine queues the message and runs it next.
 - The top bar's Ask Claude button spins while a turn runs. A turn that ends while the panel is closed shows a notification.
 - The Inbox menu refetches the chat list after each turn and on a new chat, so past chats are always there.
