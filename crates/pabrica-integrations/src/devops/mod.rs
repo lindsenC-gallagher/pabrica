@@ -14,8 +14,8 @@ use futures::future::join_all;
 use k8s_openapi::api::core::v1::{Event as K8sEvent, Pod as K8sPod};
 use pabrica_config::{CloudWatchSource, DevopsConfig};
 use pabrica_core::{
-    ContainerStatus, KubeEvent, LogLine, LogMode, LogQuery, LogResult, Pod, PodDetail, PodFilter,
-    PodList, Timestamp,
+    ContainerStatus, EngineError, ErrorCode, KubeEvent, LogLine, LogMode, LogQuery, LogResult, Pod,
+    PodDetail, PodFilter, PodList, Timestamp,
 };
 
 pub use cloudwatch::AwsLogs;
@@ -176,12 +176,12 @@ impl Devops {
         namespace: &str,
         name: &str,
         tail: u32,
-    ) -> Result<PodDetail, String> {
+    ) -> Result<PodDetail, EngineError> {
         let raw = self
             .kube
             .pod(context, namespace, name)
             .await
-            .map_err(|e| kube_error(context, &e))?;
+            .map_err(|e| kube_failed(context, &e))?;
         let containers = containers(&raw);
         let mut errors = Vec::new();
         let events = match self.kube.events(context, namespace, name).await {
@@ -226,7 +226,7 @@ impl Devops {
         cfg: &DevopsConfig,
         q: &LogQuery,
         now: Timestamp,
-    ) -> Result<LogResult, String> {
+    ) -> Result<LogResult, EngineError> {
         let (sources, mut errors) = pick_sources(cfg, &q.sources)?;
         let end = q.end.unwrap_or(now);
         let start = end - chrono::Duration::minutes(i64::from(q.minutes.max(1)));
@@ -303,10 +303,13 @@ impl Devops {
         id: &str,
         q: &LogQuery,
         now: Timestamp,
-    ) -> Result<LogResult, String> {
+    ) -> Result<LogResult, EngineError> {
         let id = id.trim();
         if id.is_empty() {
-            return Err("Give a trace id".into());
+            return Err(EngineError::new(
+                ErrorCode::InvalidParams,
+                "Give a trace id",
+            ));
         }
         let q = LogQuery {
             filter: id.to_owned(),
@@ -337,13 +340,13 @@ fn configured_namespaces(cfg: &DevopsConfig, context: &str) -> Vec<String> {
 fn pick_sources<'a>(
     cfg: &'a DevopsConfig,
     names: &[String],
-) -> Result<(Vec<&'a CloudWatchSource>, Vec<String>), String> {
+) -> Result<(Vec<&'a CloudWatchSource>, Vec<String>), EngineError> {
     let all = &cfg.cloudwatch.sources;
     if all.is_empty() {
-        return Err(
-            "No CloudWatch sources set up. Add them under devops.cloudwatch.sources in the config."
-                .into(),
-        );
+        return Err(EngineError::new(
+            ErrorCode::NotFound,
+            "No CloudWatch sources set up. Add them under devops.cloudwatch.sources in the config.",
+        ));
     }
     if names.is_empty() {
         return Ok((all.iter().collect(), Vec::new()));
@@ -587,7 +590,10 @@ pub fn aws_error(what: &str, profile: &str, err: &str) -> String {
 /// The kube error, with a hint when the kubeconfig's sign-in command (often `aws eks get-token`)
 /// failed. pabrica never signs in for you.
 pub fn kube_error(context: &str, err: &str) -> String {
-    if err.contains("auth exec command 'aws'") {
+    let err = &tidy(err);
+    if context.is_empty() || err.starts_with("No context named") {
+        err.clone()
+    } else if err.contains("auth exec command 'aws'") {
         format!(
             "{context}: the kubeconfig gets its token from the aws CLI, and that failed. Sign in with `aws sso login --profile <the profile this context uses>`, then refresh. ({err})"
         )
@@ -597,5 +603,34 @@ pub fn kube_error(context: &str, err: &str) -> String {
         )
     } else {
         format!("{context}: {err}")
+    }
+}
+
+/// A failed pod read: a context or pod that is not there is `not_found`, anything else `remote`.
+fn kube_failed(context: &str, err: &str) -> EngineError {
+    let missing = err.starts_with("No context named") || err.ends_with("not found");
+    let code = if missing {
+        ErrorCode::NotFound
+    } else {
+        ErrorCode::Remote
+    };
+    EngineError::new(code, kube_error(context, err))
+}
+
+/// Drops the raw `Output { .. }` dump kube adds when the sign-in command fails, keeping its stderr.
+fn tidy(err: &str) -> String {
+    let Some(i) = err.find("Output {") else {
+        return err.to_owned();
+    };
+    let head = err[..i].trim_end_matches([' ', ':']);
+    let stderr = err[i..]
+        .split("stderr: \"")
+        .nth(1)
+        .and_then(|s| s.rsplit_once('"'))
+        .map(|(s, _)| s.replace("\\r", "").replace("\\n", " ").trim().to_owned())
+        .filter(|s| !s.is_empty());
+    match stderr {
+        Some(s) => format!("{head}: {s}"),
+        None => head.to_owned(),
     }
 }

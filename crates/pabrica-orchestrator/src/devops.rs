@@ -39,7 +39,6 @@ pub async fn run(
     now: Timestamp,
 ) -> Result<Reply, EngineError> {
     let cfg = &config.devops;
-    let failed = |e: String| EngineError::new(ErrorCode::Remote, e);
     match command {
         Command::DevopsPods { filter } => Ok(Reply::Pods(Box::new(d.pods(cfg, &filter).await))),
         Command::DevopsPod {
@@ -54,18 +53,15 @@ pub async fn run(
             d.pod(&context, &namespace, &name, tail)
                 .await
                 .map(|p| Reply::Pod(Box::new(p)))
-                .map_err(failed)
         }
         Command::DevopsLogsQuery(q) => d
             .query(cfg, &q, now)
             .await
-            .map(|r| Reply::Logs(Box::new(r)))
-            .map_err(failed),
+            .map(|r| Reply::Logs(Box::new(r))),
         Command::DevopsTrace { id, query } => d
             .trace(cfg, &id, &query, now)
             .await
-            .map(|r| Reply::Logs(Box::new(r)))
-            .map_err(failed),
+            .map(|r| Reply::Logs(Box::new(r))),
         other => Err(EngineError::unsupported(other.method())),
     }
 }

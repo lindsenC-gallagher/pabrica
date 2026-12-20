@@ -54,3 +54,5 @@ Canned pod, event and Insights JSON behind the `KubeApi` and `LogsApi` traits. N
 ## Status
 
 Done: engine commands, page, dashboards, config, and Settings → DevOps for contexts, sources, the trace field and the refresh time (2026-12-20). Dashboards are edited on the page.
+
+Error codes (2026-12-20): a blank trace id is `invalid_params`; no CloudWatch sources, a context missing from the kubeconfig ("No context named dev in your kubeconfig") and a missing pod are `not_found`; other Kubernetes and AWS failures stay `remote`. kube's raw `Output { .. }` and `Status` dumps are dropped; a failed sign-in command keeps only its stderr.

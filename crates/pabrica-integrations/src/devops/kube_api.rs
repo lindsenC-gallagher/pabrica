@@ -23,6 +23,13 @@ impl KubeClients {
         if let Some(c) = map.get(context) {
             return Ok(c.clone());
         }
+        if context.trim().is_empty() {
+            return Err("A context in devops.kube_contexts has no name".into());
+        }
+        let file = Kubeconfig::read().map_err(|e| format!("could not read the kubeconfig: {e}"))?;
+        if !file.contexts.iter().any(|c| c.name == context) {
+            return Err(format!("No context named {context} in your kubeconfig"));
+        }
         let opts = KubeConfigOptions {
             context: Some(context.to_owned()),
             ..Default::default()
@@ -30,9 +37,17 @@ impl KubeClients {
         let config = Config::from_kubeconfig(&opts)
             .await
             .map_err(|e| format!("could not read the kubeconfig for {context}: {e}"))?;
-        let client = Client::try_from(config).map_err(|e| e.to_string())?;
+        let client = Client::try_from(config).map_err(describe)?;
         map.insert(context.to_owned(), client.clone());
         Ok(client)
+    }
+}
+
+/// kube's error without the debug dump it adds to API errors, e.g. `pods "x" not found`.
+fn describe(e: kube::Error) -> String {
+    match e {
+        kube::Error::Api(s) => s.message,
+        e => e.to_string(),
     }
 }
 
@@ -62,17 +77,14 @@ impl KubeApi for KubeClients {
         if let Some(s) = selector.filter(|s| !s.trim().is_empty()) {
             lp = lp.labels(s.trim());
         }
-        api.list(&lp)
-            .await
-            .map(|l| l.items)
-            .map_err(|e| e.to_string())
+        api.list(&lp).await.map(|l| l.items).map_err(describe)
     }
 
     async fn pod(&self, context: &str, namespace: &str, name: &str) -> Result<K8sPod, String> {
         pods_api(self.client(context).await?, Some(namespace))
             .get(name)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(describe)
     }
 
     async fn events(
@@ -83,10 +95,7 @@ impl KubeApi for KubeClients {
     ) -> Result<Vec<K8sEvent>, String> {
         let api: Api<K8sEvent> = Api::namespaced(self.client(context).await?, namespace);
         let lp = ListParams::default().fields(&format!("involvedObject.name={name}"));
-        api.list(&lp)
-            .await
-            .map(|l| l.items)
-            .map_err(|e| e.to_string())
+        api.list(&lp).await.map(|l| l.items).map_err(describe)
     }
 
     async fn logs(
@@ -105,6 +114,6 @@ impl KubeApi for KubeClients {
         pods_api(self.client(context).await?, Some(namespace))
             .logs(name, &lp)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(describe)
     }
 }

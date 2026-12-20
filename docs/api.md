@@ -27,7 +27,7 @@ pabrica api version --pretty                         # indented output
 
 ### Error codes
 
-`not_found`, `invalid_params`, `unknown_method`, `rule` (breaks a board rule, such as an illegal status change), `conflict`, `unsupported`, `denied` (you said no), `remote` (GitHub, ADO or GitLab failed), `internal`, `stopped` (the engine shut down), `forbidden` (only the pabrica window may do this, or an agent session reached past its own task).
+`not_found`, `invalid_params`, `unknown_method`, `rule` (breaks a board rule, such as an illegal status change), `conflict`, `unsupported`, `denied` (you said no), `remote` (GitHub, ADO, GitLab, PagerDuty, Kubernetes or AWS failed), `internal`, `stopped` (the engine shut down), `forbidden` (only the pabrica window may do this, or an agent session reached past its own task).
 
 `invalid_params` names the field it is about, such as `until must be an RFC 3339 time`. It also covers params that parse but make no sense: a blank title, a `before_due` reminder on a todo with no `due_at`, an `actions.list` actor that is not one of the five, an unknown key in a `board.get` or `actions.list` filter, or an `actions.export` format other than `jsonl` or `csv`.
 

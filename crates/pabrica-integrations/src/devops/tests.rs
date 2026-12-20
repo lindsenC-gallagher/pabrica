@@ -393,7 +393,13 @@ async fn no_sources_is_a_clear_error() {
         .query(&DevopsConfig::default(), &LogQuery::default(), now())
         .await
         .unwrap_err();
-    assert!(e.contains("devops.cloudwatch.sources"));
+    assert_eq!(e.code, pabrica_core::ErrorCode::NotFound);
+    assert!(e.message.contains("devops.cloudwatch.sources"));
+    let blank = d.trace(&cfg(), " ", &LogQuery::default(), now()).await;
+    assert_eq!(
+        blank.unwrap_err().code,
+        pabrica_core::ErrorCode::InvalidParams
+    );
     let q = LogQuery {
         sources: vec!["nope".into()],
         ..Default::default()
@@ -411,6 +417,22 @@ fn a_failed_aws_token_command_says_how_to_sign_in() {
     assert!(e.starts_with("dev: "), "{e}");
     assert!(e.contains("aws sso login"), "{e}");
     assert_eq!(kube_error("dev", "Unauthorized"), "dev: Unauthorized");
+}
+
+#[test]
+fn kube_errors_lose_the_raw_output_dump_and_never_start_with_a_blank_context() {
+    let raw = "auth exec command 'aws' failed with status exit status: 255: Output { status: ExitStatus(ExitStatus(255)), stdout: \"\", stderr: \"\" }";
+    let e = kube_error("dev", raw);
+    assert!(!e.contains("Output"), "{e}");
+    let with_err = raw.replace("stderr: \"\"", "stderr: \"Token has expired\\n\"");
+    assert!(
+        kube_error("dev", &with_err).contains(": Token has expired)"),
+        "{}",
+        kube_error("dev", &with_err)
+    );
+    let missing = "No context named dev in your kubeconfig";
+    assert_eq!(kube_error("dev", missing), missing);
+    assert_eq!(kube_error("", "boom"), "boom");
 }
 
 #[tokio::test]
