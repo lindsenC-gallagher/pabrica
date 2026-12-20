@@ -229,6 +229,11 @@ pub struct FilesView {
     untrusted: bool,
     error: Option<String>,
     open: BTreeSet<PathBuf>,
+    /// The tree as last read, built off the UI thread by `rebuild_tree`.
+    tree: Vec<TreeRow>,
+    _tree_task: Option<Task<()>>,
+    /// The file being read; replacing it drops an older read.
+    _load_task: Option<Task<()>>,
     selected: Option<PathBuf>,
     editor: Option<Entity<EditorState>>,
     note: Option<String>,
@@ -275,6 +280,7 @@ impl FilesView {
                     Ok(Reply::Folder { path, untrusted }) => {
                         v.root = Some(path);
                         v.untrusted = untrusted;
+                        v.rebuild_tree(cx);
                     }
                     Ok(_) => v.error = Some("The engine sent no folder.".into()),
                     Err(e) => v.error = Some(e.message),
@@ -288,7 +294,12 @@ impl FilesView {
                 cx.background_executor()
                     .timer(Duration::from_secs(60))
                     .await;
-                if this.update(cx, |v, cx| v.stop_if_idle(cx)).is_err() {
+                // Also picks up files that appeared since.
+                let tick = |v: &mut Self, cx: &mut Context<Self>| {
+                    v.stop_if_idle(cx);
+                    v.rebuild_tree(cx);
+                };
+                if this.update(cx, tick).is_err() {
                     break;
                 }
             }
@@ -305,6 +316,9 @@ impl FilesView {
             untrusted: false,
             error: None,
             open: BTreeSet::new(),
+            tree: Vec::new(),
+            _tree_task: None,
+            _load_task: None,
             selected: None,
             editor: None,
             note: None,
@@ -337,6 +351,7 @@ impl FilesView {
             if !self.open.remove(&row.path) {
                 self.open.insert(row.path.clone());
             }
+            self.rebuild_tree(cx);
             cx.notify();
         } else {
             self.open_at(row.path.clone(), None, window, cx);
@@ -359,7 +374,7 @@ impl FilesView {
             if self.dirty {
                 return self.confirm_leave(path, at, window, cx);
             }
-            self.load(&path, window, cx);
+            return self.load(&path, at, window, cx);
         }
         if let (Some(at), Some(editor)) = (at, &self.editor) {
             editor.update(cx, |e, cx| e.set_cursor_position(at, window, cx));
@@ -367,7 +382,31 @@ impl FilesView {
         cx.notify();
     }
 
-    fn load(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reads the tree on the background executor, then shows it.
+    fn rebuild_tree(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let open = self.open.clone();
+        self._tree_task = Some(cx.spawn(async move |this, cx| {
+            let rows = cx
+                .background_spawn(async move { tree_rows(&root, &open) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.tree = rows;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Opens `path`: a draft straight away, else read on the background executor.
+    fn load(
+        &mut self,
+        path: &Path,
+        at: Option<lt::Position>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(root) = &self.root {
             self.open.extend(
                 path.ancestors()
@@ -375,38 +414,65 @@ impl FilesView {
                     .take_while(|p| p.starts_with(root) && *p != root)
                     .map(Path::to_path_buf),
             );
+            self.rebuild_tree(cx);
         }
         self.close_doc();
         self.selected = Some(path.to_path_buf());
         self._editor_sub = None;
+        self.editor = None;
+        self.note = None;
         let draft = cx.default_global::<Drafts>().0.remove(path);
         self.dirty = draft.is_some();
-        match draft.map(Ok).unwrap_or_else(|| read_text(path)) {
-            Ok(text) => {
-                let lang = language_for(path);
-                let editor = cx.new(|cx| {
-                    EditorState::new(window, cx)
-                        .language(lang)
-                        .soft_wrap(false)
-                        .default_value(text)
-                });
-                self._editor_sub = Some(cx.subscribe(&editor, |v, _, ev: &InputEvent, cx| {
-                    if matches!(ev, InputEvent::Change) {
-                        v.changed(cx);
-                    }
-                }));
-                self.editor = Some(editor);
-                self.note = self
-                    .dirty
-                    .then(|| "Unsaved changes from before; Ctrl+S saves them.".into());
-                self.version = 1;
-                self.attach_lsp(window, cx);
-            }
-            Err(e) => {
-                self.editor = None;
-                self.note = Some(e);
-            }
+        if let Some(text) = draft {
+            self._load_task = None;
+            return self.show(path, text, at, window, cx);
         }
+        self.note = Some("Opening…".into());
+        let path = path.to_path_buf();
+        self._load_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let p = path.clone();
+            let read = cx.background_spawn(async move { read_text(&p) }).await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                match read {
+                    Ok(text) => v.show(&path, text, at, window, cx),
+                    Err(e) => v.note = Some(e),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Puts `text` in a new editor for `path`, with the cursor at `at`.
+    fn show(
+        &mut self,
+        path: &Path,
+        text: String,
+        at: Option<lt::Position>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = language_for(path);
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(lang)
+                .soft_wrap(false)
+                .default_value(text)
+        });
+        self._editor_sub = Some(cx.subscribe(&editor, |v, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                v.changed(cx);
+            }
+        }));
+        if let Some(at) = at {
+            editor.update(cx, |e, cx| e.set_cursor_position(at, window, cx));
+        }
+        self.editor = Some(editor);
+        self.note = self
+            .dirty
+            .then(|| "Unsaved changes from before; Ctrl+S saves them.".into());
+        self.version = 1;
+        self.attach_lsp(window, cx);
     }
 
     /// After an edit: mark the file unsaved and send the new text to the server.
@@ -424,19 +490,51 @@ impl FilesView {
         }
     }
 
-    fn save(&mut self, _: &SaveFile, _: &mut Window, cx: &mut Context<Self>) {
-        let (Some(path), Some(editor)) = (&self.selected, &self.editor) else {
+    fn save(&mut self, _: &SaveFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.write(None, window, cx);
+    }
+
+    /// Saves the open file on the background executor, then opens `then` if it saved.
+    fn write(
+        &mut self,
+        then: Option<(PathBuf, Option<lt::Position>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(path), Some(editor)) = (self.selected.clone(), &self.editor) else {
             return;
         };
         let text = editor.read(cx).value().to_string();
-        match save_file(path, &text, self.untrusted) {
-            Ok(()) => {
-                self.dirty = false;
-                self.note = None;
-            }
-            Err(e) => self.note = Some(format!("Could not save: {e}")),
-        }
-        cx.notify();
+        let untrusted = self.untrusted;
+        cx.spawn_in(window, async move |this, cx| {
+            let (p, t) = (path.clone(), text.clone());
+            let saved = cx
+                .background_spawn(async move { save_file(&p, &t, untrusted) })
+                .await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                if v.selected.as_ref() != Some(&path) {
+                    return;
+                }
+                match saved {
+                    Ok(()) => {
+                        // Edits typed while it saved are still unsaved.
+                        v.dirty = v
+                            .editor
+                            .as_ref()
+                            .is_some_and(|e| e.read(cx).value().as_ref() != text.as_str());
+                        v.note = None;
+                        if let Some((to, at)) = then {
+                            v.dirty = false;
+                            v.open_at(to, at, window, cx);
+                        }
+                    }
+                    // A failed save stays put, with its note.
+                    Err(e) => v.note = Some(format!("Could not save: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Asks before leaving a file with unsaved edits: save, drop them, or stay.
@@ -461,10 +559,8 @@ impl FilesView {
                     window.close_dialog(cx);
                     let _ = this.update(cx, |v, cx| {
                         if save {
-                            v.save(&SaveFile, window, cx);
-                        }
-                        // A failed save stays put, with its note.
-                        if !save || !v.dirty {
+                            v.write(Some((to.clone(), at)), window, cx);
+                        } else {
                             v.dirty = false;
                             v.open_at(to.clone(), at, window, cx);
                         }
@@ -853,15 +949,15 @@ impl Render for FilesView {
                 .text_color(theme.muted_foreground)
                 .child(t)
         };
-        let Some(root) = self.root.clone() else {
+        if self.root.is_none() {
             let text = match &self.error {
                 Some(e) => format!("Could not open the row's folder: {e}"),
                 None => "Getting the row's folder ready…".into(),
             };
             return div().size_full().child(muted(text)).into_any_element();
-        };
+        }
         let mut list = v_flex().py_1();
-        for (i, row) in tree_rows(&root, &self.open).into_iter().enumerate() {
+        for (i, row) in self.tree.iter().cloned().enumerate() {
             let name = row
                 .path
                 .file_name()
