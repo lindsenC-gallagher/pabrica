@@ -792,7 +792,7 @@ impl DevopsPage {
             );
         } else {
             body = body.child(div().px_3().child(muted(
-                "Pick sources and a time range, then Search. Leave the sources off to search them all.",
+                "Pick sources and a time range, then Search. With no source picked, it searches them all.",
                 &theme,
             )));
         }
