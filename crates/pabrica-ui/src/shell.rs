@@ -265,11 +265,6 @@ impl Workspace {
                         // Sent to the background: say so when the answer lands.
                         if !this.chat_open {
                             use gpui_component::WindowExt as _;
-                            window.push_notification(
-                                "Claude answered. Open Ask Claude to read it.",
-                                cx,
-                            );
-                        }
                             crate::telemetry::track(
                                 cx,
                                 pabrica_core::ActionKind::Notice,
@@ -277,6 +272,11 @@ impl Workspace {
                                 Some("chat.answered".into()),
                                 serde_json::Value::Null,
                             );
+                            window.push_notification(
+                                "Claude answered. Open Ask Claude to read it.",
+                                cx,
+                            );
+                        }
                         cx.notify();
                     }
                     ChatPanelEvent::Open(e) => this.go(Route::Entity(e.clone()), window, cx),
@@ -374,6 +374,12 @@ impl Workspace {
             })
         };
         subs.push(leader_keys);
+        subs.push(cx.observe_window_activation(window, |_, window, cx| {
+            crate::telemetry::window_activation(window, cx)
+        }));
+        subs.push(cx.observe_window_bounds(window, |_, window, cx| {
+            crate::telemetry::window_bounds(window, cx)
+        }));
         let events = engine.subscribe(Topics::of(&[
             Topic::Theme,
             Topic::Notifications,
@@ -387,12 +393,6 @@ impl Workspace {
                     .is_err()
                 {
                     break;
-        subs.push(cx.observe_window_activation(window, |_, window, cx| {
-            crate::telemetry::window_activation(window, cx)
-        }));
-        subs.push(cx.observe_window_bounds(window, |_, window, cx| {
-            crate::telemetry::window_bounds(window, cx)
-        }));
                 }
             }
         });
@@ -493,6 +493,12 @@ impl Workspace {
                 ws.close_tab(i, cx);
             }
         });
+        crate::telemetry::ui(
+            cx,
+            "web.tab_open",
+            Some(url.clone()),
+            serde_json::Value::Null,
+        );
         self.tabs.push((pane, Subscription::join(sub, close)));
         self.switch_tab(Some(self.tabs.len() - 1), cx);
     }
@@ -501,17 +507,12 @@ impl Workspace {
     fn open_page_tab(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         const MAX_TABS: usize = 20;
         if self.tabs.len() >= MAX_TABS {
+            crate::telemetry::error(cx, "web.too_many_tabs", &url);
             return eprintln!("pabrica: not opening {url}: {MAX_TABS} web tabs are open");
         }
         self.open_web(url, window, cx);
     }
 
-        crate::telemetry::ui(
-            cx,
-            "web.tab_open",
-            Some(url.clone()),
-            serde_json::Value::Null,
-        );
     /// Shows a pinned page in place of the page, with no tab. Its pane stays loaded when you leave.
     fn open_pin(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         if !crate::webview::web_scheme(&url) {
@@ -520,7 +521,6 @@ impl Workspace {
         let i = match self
             .pinned
             .iter()
-            crate::telemetry::error(cx, "web.too_many_tabs", &url);
             .position(|(p, _)| p.read(cx).home() == url)
         {
             Some(i) => i,
@@ -769,6 +769,7 @@ impl Workspace {
         }
         self.focus_page(window, cx);
         if let Ok(a) = cx.build_action(name, None) {
+            crate::telemetry::action(cx, a.as_ref(), "dispatch");
             window.dispatch_action(a, cx);
         }
     }
@@ -785,7 +786,6 @@ impl Workspace {
             Page::Devops => window.focus(&self.devops.focus_handle(cx), cx),
             _ => window.focus(&self.focus, cx),
         }
-            crate::telemetry::action(cx, a.as_ref(), "dispatch");
     }
 
     /// The one handler behind every shell shortcut and palette command.
@@ -1340,6 +1340,7 @@ impl Workspace {
         }
         if self.reported.as_ref() != Some(&ctx) {
             self.reported = Some(ctx.clone());
+            crate::telemetry::set_page(cx, &format!("{:?}", ctx.page).to_lowercase());
             self.call(Command::AppScreenSet { context: ctx }, cx);
         }
     }
@@ -1356,7 +1357,6 @@ impl Workspace {
                 RightPanel::Feed => self.feed_open = false,
             }
         }
-            crate::telemetry::set_page(cx, &format!("{:?}", ctx.page).to_lowercase());
         cx.notify();
     }
 
@@ -1409,6 +1409,7 @@ impl Workspace {
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or_default();
                 for problem in keymap::apply(&overrides, keymap::style_from_config(&config), cx) {
+                    crate::telemetry::error(cx, "keymap.problem", &problem.to_string());
                     eprintln!("pabrica: {problem}");
                 }
                 crate::zoom::init(
@@ -1425,7 +1426,6 @@ impl Workspace {
                 }
                 ws.sidebar.update(cx, |s, cx| s.refresh(cx));
                 cx.notify();
-                    crate::telemetry::error(cx, "keymap.problem", &problem.to_string());
                 let page = start_page(&config);
                 if starting && ws.nav == NavStack::start() && page != ws.page {
                     let route = sidebar::page_route(page);
@@ -1807,6 +1807,18 @@ impl Render for Workspace {
         let hints = self.page == Page::Board && !in_tab;
         let lights = Sidebar::service_lights(&self.sidebar, cx);
         let status = crate::board::status_bar(self.board.read(cx), hints, lights, cx);
+        crate::telemetry::panels(
+            cx,
+            &[
+                ("detail", self.detail.is_some() || board_detail),
+                ("chat", self.chat_open),
+                ("feed", self.feed_open),
+                ("sidebar", !layout.sidebar.collapsed),
+                ("tab", self.active_tab.is_some()),
+                ("preview", self.preview.is_some()),
+                ("leader", self.leader.is_some()),
+            ],
+        );
         let theme = cx.theme();
         let root = root.bg(theme.background).text_color(theme.foreground);
         // The status bar spans the window under the sidebar and the side panels.
@@ -1823,18 +1835,6 @@ impl Render for Workspace {
             .child(
                 div()
                     .absolute()
-        crate::telemetry::panels(
-            cx,
-            &[
-                ("detail", self.detail.is_some() || board_detail),
-                ("chat", self.chat_open),
-                ("feed", self.feed_open),
-                ("sidebar", !layout.sidebar.collapsed),
-                ("tab", self.active_tab.is_some()),
-                ("preview", self.preview.is_some()),
-                ("leader", self.leader.is_some()),
-            ],
-        );
                     .bottom(px(36.0))
                     .right_4()
                     .child(self.toasts.clone()),
@@ -1843,6 +1843,7 @@ impl Render for Workspace {
                 self.leader_menu(cx)
                     .map(|m| div().absolute().bottom(px(36.0)).right_4().child(m)),
             )
+            .child(crate::telemetry::mouse_layer())
     }
 }
 
@@ -1859,7 +1860,6 @@ fn feed_group(action: &dyn gpui::Action) -> Option<pabrica_core::NotifyGroup> {
     .into_iter()
     .find_map(|(hit, g)| hit.then_some(g))
 }
-            .child(crate::telemetry::mouse_layer())
 
 #[cfg(test)]
 mod tests {
