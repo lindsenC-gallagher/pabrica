@@ -512,6 +512,17 @@ impl State {
         }
     }
 
+    /// Kubernetes and CloudWatch health from an on-demand `devops.*` call. No notification: nothing
+    /// polls these, so a failure only shows on the status bar light.
+    pub fn on_devops_checked(&mut self, list: Vec<IntegrationHealth>) {
+        for h in list {
+            self.health.insert(h.id.clone(), h);
+        }
+        self.out
+            .events
+            .push(Event::changed(Topic::Integrations, vec![]));
+    }
+
     // ---- session outcomes ----
 
     pub fn on_agent_event(&mut self, id: &SessionId, ev: AgentEvent, now: Timestamp) {

@@ -3,8 +3,10 @@
 use std::sync::Arc;
 
 use pabrica_config::Config;
-use pabrica_core::{Command, EngineError, ErrorCode, Reply, Timestamp};
-use pabrica_integrations::devops::Devops;
+use pabrica_core::{
+    Command, EngineError, ErrorCode, HealthState, IntegrationHealth, ProviderId, Reply, Timestamp,
+};
+use pabrica_integrations::devops::{Check, Devops};
 
 type ReplyTx = flume::Sender<Result<Reply, EngineError>>;
 
@@ -19,17 +21,52 @@ pub fn handles(c: &Command) -> bool {
     )
 }
 
-/// Answers a `devops.*` command on its own task; calls can take many seconds.
+/// Answers a `devops.*` command on its own task; calls can take many seconds. `checked` gets
+/// the health of each cluster and source the call touched, for the status bar lights.
 pub fn spawn(
     devops: Arc<Devops>,
     command: Command,
     config: Arc<Config>,
     now: Timestamp,
     reply: ReplyTx,
+    checked: impl FnOnce(Vec<IntegrationHealth>) + Send + 'static,
 ) {
     tokio::spawn(async move {
         let _ = reply.send(run(&devops, command, &config, now).await);
+        let health = health_of(devops.take_checks(), now);
+        if !health.is_empty() {
+            checked(health);
+        }
     });
+}
+
+/// One health line per cluster or source; any failure in the batch wins over a success.
+pub fn health_of(checks: Vec<Check>, now: Timestamp) -> Vec<IntegrationHealth> {
+    let mut out: Vec<IntegrationHealth> = Vec::new();
+    for c in checks {
+        let id = ProviderId::from(c.id.as_str());
+        let failed = c.error.is_some();
+        if let Some(h) = out.iter_mut().find(|h| h.id == id) {
+            if failed && h.message.is_none() {
+                h.state = HealthState::Unreachable;
+                h.message = c.error;
+            }
+            continue;
+        }
+        out.push(IntegrationHealth {
+            id,
+            state: if failed {
+                HealthState::Unreachable
+            } else {
+                HealthState::Connected
+            },
+            identity: None,
+            last_poll: Some(now),
+            rate: None,
+            message: c.error,
+        });
+    }
+    out
 }
 
 pub async fn run(
@@ -63,5 +100,32 @@ pub async fn run(
             .await
             .map(|r| Reply::Logs(Box::new(r))),
         other => Err(EngineError::unsupported(other.method())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_in_the_batch_wins_and_each_target_gets_one_line() {
+        let now = chrono::Utc::now();
+        let c = |id: &str, e: Option<&str>| Check {
+            id: id.into(),
+            error: e.map(Into::into),
+        };
+        let h = health_of(
+            vec![
+                c("aws:prod", None),
+                c("aws:prod", Some("expired")),
+                c("k8s:dev", None),
+            ],
+            now,
+        );
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0].state, HealthState::Unreachable);
+        assert_eq!(h[0].message.as_deref(), Some("expired"));
+        assert_eq!(h[1].state, HealthState::Connected);
+        assert!(health_of(Vec::new(), now).is_empty());
     }
 }

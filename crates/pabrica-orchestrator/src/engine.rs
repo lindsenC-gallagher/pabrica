@@ -205,6 +205,8 @@ enum Internal {
     Incidents(crate::pagerduty::Polled),
     /// An acknowledge or resolve went through: poll PagerDuty now.
     PollPagerDuty,
+    /// A `devops.*` call reached these clusters and sources (status bar lights).
+    DevopsChecked(Vec<IntegrationHealth>),
     ChatGone {
         chat: ChatId,
         epoch: u64,
@@ -1235,6 +1237,7 @@ impl Core {
                 self.pagerduty.soon();
                 self.poll_pagerduty(now);
             }
+            Internal::DevopsChecked(list) => self.state.on_devops_checked(list),
             Internal::ChatGone { chat, epoch } => {
                 if self
                     .chat_controls
@@ -2509,7 +2512,12 @@ impl Core {
             }
             c if crate::devops::handles(&c) => {
                 let devops = self.deps.devops.clone();
-                crate::devops::spawn(devops, c, self.deps.config.current(), now, reply);
+                let tx = self.tx.clone();
+                let checked = move |h| {
+                    let _ = tx.send(Internal::DevopsChecked(h));
+                };
+                let cfg = self.deps.config.current();
+                crate::devops::spawn(devops, c, cfg, now, reply, checked);
                 return;
             }
             ActionsList(f) => self

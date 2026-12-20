@@ -93,6 +93,16 @@ pub trait LogsApi: Send + Sync {
 pub struct Devops {
     kube: Arc<dyn KubeApi>,
     logs: Arc<dyn LogsApi>,
+    /// Outcome of each cluster or source touched since the last [`Devops::take_checks`].
+    checks: Arc<std::sync::Mutex<Vec<Check>>>,
+}
+
+/// Whether one Kubernetes context (`k8s:<context>`) or CloudWatch source (`aws:<source>`)
+/// answered, for the status bar lights. Only made when a `devops.*` call runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Check {
+    pub id: String,
+    pub error: Option<String>,
 }
 
 impl Default for Devops {
@@ -106,7 +116,25 @@ impl Default for Devops {
 
 impl Devops {
     pub fn new(kube: Arc<dyn KubeApi>, logs: Arc<dyn LogsApi>) -> Self {
-        Self { kube, logs }
+        Self {
+            kube,
+            logs,
+            checks: Default::default(),
+        }
+    }
+
+    fn note(&self, id: String, error: Option<String>) {
+        if let Ok(mut c) = self.checks.lock() {
+            c.push(Check { id, error });
+        }
+    }
+
+    /// Every outcome since the last call, oldest first.
+    pub fn take_checks(&self) -> Vec<Check> {
+        self.checks
+            .lock()
+            .map(|mut c| std::mem::take(&mut *c))
+            .unwrap_or_default()
     }
 
     /// Pods for every context and namespace the filter and config name, each failure as a line.
@@ -122,6 +150,7 @@ impl Devops {
             None => match self.kube.current_context().await {
                 Ok(c) => vec![(c, Vec::new())],
                 Err(e) => {
+                    self.note("k8s:kubeconfig".into(), Some(e.clone()));
                     return PodList {
                         pods: Vec::new(),
                         errors: vec![e],
@@ -147,8 +176,15 @@ impl Devops {
         let mut pods = Vec::new();
         for (ctx, got) in join_all(calls).await {
             match got {
-                Ok(list) => pods.extend(list.iter().map(|p| pod_row(&ctx, p))),
-                Err(e) => errors.push(kube_error(&ctx, &e)),
+                Ok(list) => {
+                    self.note(format!("k8s:{ctx}"), None);
+                    pods.extend(list.iter().map(|p| pod_row(&ctx, p)))
+                }
+                Err(e) => {
+                    let e = kube_error(&ctx, &e);
+                    self.note(format!("k8s:{ctx}"), Some(e.clone()));
+                    errors.push(e)
+                }
             }
         }
         pods.sort_by(|a, b| {
@@ -177,11 +213,12 @@ impl Devops {
         name: &str,
         tail: u32,
     ) -> Result<PodDetail, EngineError> {
-        let raw = self
-            .kube
-            .pod(context, namespace, name)
-            .await
-            .map_err(|e| kube_failed(context, &e))?;
+        let got = self.kube.pod(context, namespace, name).await;
+        self.note(
+            format!("k8s:{context}"),
+            got.as_ref().err().map(|e| kube_error(context, e)),
+        );
+        let raw = got.map_err(|e| kube_failed(context, &e))?;
         let containers = containers(&raw);
         let mut errors = Vec::new();
         let events = match self.kube.events(context, namespace, name).await {
@@ -247,6 +284,12 @@ impl Devops {
                     async move { (s, logs.insights(s, &req).await) }
                 });
                 for (s, got) in join_all(calls).await {
+                    self.note(
+                        format!("aws:{}", s.name),
+                        got.as_ref()
+                            .err()
+                            .map(|e| aws_error(&s.name, &s.profile, e)),
+                    );
                     match got {
                         Ok(rows) => parts.push(
                             rows.iter()
@@ -279,6 +322,12 @@ impl Devops {
                     })
                 });
                 for (s, g, got) in join_all(calls).await {
+                    self.note(
+                        format!("aws:{}", s.name),
+                        got.as_ref()
+                            .err()
+                            .map(|e| aws_error(&format!("{} {g}", s.name), &s.profile, e)),
+                    );
                     match got {
                         Ok(events) => parts.push(
                             events

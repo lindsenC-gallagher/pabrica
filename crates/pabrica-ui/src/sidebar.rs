@@ -211,13 +211,15 @@ impl Focusable for Sidebar {
     }
 }
 
-const TOPICS: [Topic; 6] = [
+const TOPICS: [Topic; 7] = [
     Topic::Board,
     Topic::Sessions,
     Topic::History,
     Topic::Todo,
     Topic::Notifications,
     Topic::Orchestrator,
+    // Health changes, such as a DevOps fetch reaching a cluster, recolour the status bar lights.
+    Topic::Integrations,
 ];
 
 impl Sidebar {
@@ -1810,6 +1812,47 @@ pub fn provider_light(health: &[pabrica_core::IntegrationHealth], prefix: &str) 
     (worst, why)
 }
 
+/// Kubernetes (`k8s`) or AWS (`aws`) light from on-demand `devops.*` calls: grey until the
+/// DevOps page has fetched, red if any cluster or source failed last time, else green.
+pub fn devops_light(health: &[pabrica_core::IntegrationHealth], prefix: &str) -> (Light, String) {
+    use pabrica_core::HealthState as H;
+    let mine: Vec<_> = health
+        .iter()
+        .filter(|h| h.id.as_str().split(':').next() == Some(prefix))
+        .collect();
+    if mine.is_empty() {
+        return (
+            Light::Down,
+            "Not checked yet. Opening the DevOps page checks it.".into(),
+        );
+    }
+    let failed = mine.iter().any(|h| h.state != H::Connected);
+    let why = mine
+        .iter()
+        .map(|h| {
+            let name = h.id.as_str().split_once(':').map_or("", |(_, n)| n);
+            let when = h
+                .last_poll
+                .map(|t| {
+                    format!(
+                        " at {}",
+                        t.with_timezone(&chrono::Local).format("%-I:%M %p")
+                    )
+                })
+                .unwrap_or_default();
+            match &h.message {
+                Some(m) => format!("{name}: failed{when}: {m}"),
+                None => format!("{name}: connected{when}"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    (if failed { Light::Error } else { Light::Up }, why)
+}
+
 /// Claude's light: red when a usage window refuses, green once limits are known, else grey.
 pub fn claude_light(limits: Option<&pabrica_core::limits::ClaudeLimits>) -> (Light, String) {
     use pabrica_core::limits::LimitStatus as S;
@@ -1863,6 +1906,20 @@ impl Sidebar {
                 "Claude",
                 "usage",
                 claude_light(this.queue.as_ref().map(|q| &q.claude_limits)),
+            ),
+            (
+                "svc-k8s",
+                Icon::new(gpui_kit_assets::IconName::ShipWheel),
+                "Kubernetes",
+                "devops",
+                devops_light(&this.health, "k8s"),
+            ),
+            (
+                "svc-aws",
+                Icon::new(gpui_kit_assets::IconName::Cloud),
+                "AWS",
+                "devops",
+                devops_light(&this.health, "aws"),
             ),
         ];
         let mut row = h_flex().gap_2().items_center();
@@ -1930,6 +1987,27 @@ mod light_tests {
             provider_light(&[h("ado:tfs", HealthState::Unreachable)], "ado").0,
             Light::Down
         );
+    }
+
+    #[test]
+    fn devops_lights_are_grey_until_checked_then_red_on_any_failure() {
+        assert_eq!(devops_light(&[], "k8s").0, Light::Down);
+        let ok = h("k8s:dev", HealthState::Connected);
+        let mut bad = h("k8s:prod", HealthState::Unreachable);
+        bad.message = Some("sign in with aws sso login".into());
+        assert_eq!(devops_light(std::slice::from_ref(&ok), "k8s").0, Light::Up);
+        assert_eq!(
+            devops_light(&[ok.clone()], "aws").0,
+            Light::Down,
+            "other prefix"
+        );
+        let (light, why) = devops_light(&[ok, bad], "k8s");
+        assert_eq!(light, Light::Error);
+        assert!(
+            why.contains("prod: failed: sign in with aws sso login"),
+            "{why}"
+        );
+        assert!(why.contains("dev: connected"), "{why}");
     }
 
     #[test]
