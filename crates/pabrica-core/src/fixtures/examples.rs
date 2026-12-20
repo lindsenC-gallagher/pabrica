@@ -353,6 +353,21 @@ pub fn examples() -> Vec<Command> {
         DevopsAws {
             env: "staging".into(),
         },
+        DevopsResources {
+            kind: crate::devops::KubeKind::Services,
+            filter: crate::devops::PodFilter {
+                env: Some("staging".into()),
+                ..Default::default()
+            },
+        },
+        DevopsPodLogs {
+            context: "dev".into(),
+            namespace: "doors".into(),
+            name: "doors-api-1".into(),
+            container: None,
+            since: None,
+            tail: 100,
+        },
         IncidentList,
         IncidentSetStatus {
             id: "Q1SAMPLE".into(),

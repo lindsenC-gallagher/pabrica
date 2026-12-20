@@ -843,6 +843,22 @@ An environment's AWS sign-in and when each log group last got an event. Read-onl
 pabrica api devops.aws '{"env":"staging"}'
 ```
 
+#### `devops.resources`
+
+Kubernetes deployments, services, ingresses, cron jobs or jobs for one environment. Read-only.
+
+```sh
+pabrica api devops.resources '{"filter":{"env":"staging"},"kind":"services"}'
+```
+
+#### `devops.pod_logs`
+
+A pod's log lines with times; since gives only newer ones, for a live tail. Read-only.
+
+```sh
+pabrica api devops.pod_logs '{"context":"dev","name":"doors-api-1","namespace":"doors"}'
+```
+
 ### incident
 
 #### `incident.list`

@@ -2,7 +2,9 @@
 //! log groups each), and saved dashboards. Holds no credentials: kubectl and the aws CLI use
 //! their own files.
 
-use pabrica_core::{DevopsView, LogQuery, PodFilter};
+use std::collections::BTreeMap;
+
+use pabrica_core::{DevopsView, KubeKind, LogQuery, PodFilter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -29,6 +31,9 @@ pub struct DevopsConfig {
     pub dashboards: Vec<Dashboard>,
     /// Seconds between pod refreshes while the page shows; 0 turns it off.
     pub refresh_secs: u32,
+    /// What the Kubernetes view remembers: kind, favourites, columns and pane width.
+    #[serde(skip_serializing_if = "KubeView::is_default")]
+    pub kube: KubeView,
 }
 
 impl Default for DevopsConfig {
@@ -51,6 +56,7 @@ struct RawDevops {
     cloudwatch: RawCloudWatch,
     dashboards: Vec<Dashboard>,
     refresh_secs: u32,
+    kube: KubeView,
 }
 
 impl Default for RawDevops {
@@ -65,6 +71,7 @@ impl Default for RawDevops {
             cloudwatch: RawCloudWatch::default(),
             dashboards: Vec::new(),
             refresh_secs: 15,
+            kube: KubeView::default(),
         }
     }
 }
@@ -94,6 +101,7 @@ impl From<RawDevops> for DevopsConfig {
             },
             dashboards: r.dashboards,
             refresh_secs: r.refresh_secs,
+            kube: r.kube,
         }
     }
 }
@@ -366,6 +374,67 @@ pub struct CloudWatchSource {
     pub log_groups: Vec<String>,
 }
 
+/// What the Kubernetes view remembers. Lists are always written, so a merge patch can empty them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KubeView {
+    /// The kind shown: pods, deployments, services, ingresses, cronjobs or jobs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<KubeKind>,
+    /// Starred objects. A pod matches by what made it: `doors-api` matches `doors-api-7d9c5b6f4-abcde`.
+    pub favourites: Vec<Favourite>,
+    /// Show everything, not only favourites. Without favourites everything shows anyway.
+    pub show_all: bool,
+    /// Hidden columns and widths, per kind (`pods`, `services`, ...).
+    pub columns: BTreeMap<String, ColumnPrefs>,
+    /// Width of the pod pane on the right, in pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail_width: Option<f32>,
+}
+
+impl KubeView {
+    pub fn is_default(&self) -> bool {
+        self == &KubeView::default()
+    }
+
+    /// Whether `namespace`/`name` is starred; `name` is a pod's base name or an object's own.
+    pub fn is_favourite(&self, namespace: &str, name: &str) -> bool {
+        self.favourites
+            .iter()
+            .any(|f| f.name == name && (f.namespace.is_empty() || f.namespace == namespace))
+    }
+
+    /// Stars it, or unstars it when it was starred.
+    pub fn toggle_favourite(&mut self, namespace: &str, name: &str) {
+        let before = self.favourites.len();
+        self.favourites
+            .retain(|f| !(f.name == name && f.namespace == namespace));
+        if self.favourites.len() == before {
+            self.favourites.push(Favourite {
+                namespace: namespace.to_owned(),
+                name: name.to_owned(),
+            });
+        }
+    }
+}
+
+/// A starred object. A blank namespace matches every namespace.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Favourite {
+    pub namespace: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColumnPrefs {
+    /// Column keys not shown, such as `node`.
+    pub hidden: Vec<String>,
+    /// Widths the user dragged to, by column key.
+    pub widths: BTreeMap<String, f32>,
+}
+
 /// A named set of panels on the DevOps page. Panels run against the environment picked.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -594,6 +663,38 @@ cloudwatch:
         for word in ["secret", "token", "password", "access_key", "session"] {
             assert!(!out.contains(word), "devops config should not hold {word}");
         }
+    }
+
+    #[test]
+    fn the_kubernetes_view_round_trips_and_favourites_toggle() {
+        let yaml = "kube:\n  kind: services\n  show_all: true\n  favourites:\n    - { namespace: doors, name: doors-api }\n  columns:\n    pods: { hidden: [node], widths: { name: 320 } }\n  detail_width: 520\n";
+        let mut c: DevopsConfig = serde_saphyr::from_str(yaml).unwrap();
+        assert_eq!(c.kube.kind, Some(KubeKind::Services));
+        assert!(c.kube.is_favourite("doors", "doors-api"));
+        assert!(!c.kube.is_favourite("alarms", "doors-api"));
+        assert_eq!(c.kube.columns["pods"].hidden, ["node"]);
+        assert_eq!(c.kube.columns["pods"].widths["name"], 320.0);
+        let back: DevopsConfig = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+        c.kube.toggle_favourite("doors", "doors-api");
+        assert!(c.kube.favourites.is_empty());
+        // An emptied list is still written, so a merge patch clears it.
+        assert_eq!(
+            serde_json::to_value(&c.kube).unwrap()["favourites"],
+            serde_json::json!([])
+        );
+        c.kube.toggle_favourite("", "alarms-worker");
+        assert!(
+            c.kube.is_favourite("any", "alarms-worker"),
+            "blank namespace matches all"
+        );
+        assert!(DevopsConfig::default().kube.is_default());
+        assert!(
+            serde_json::to_value(DevopsConfig::default())
+                .unwrap()
+                .get("kube")
+                .is_none()
+        );
     }
 
     #[test]

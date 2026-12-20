@@ -1,0 +1,13 @@
+{
+  "items": [
+    {
+      "metadata": { "name": "doors", "namespace": "doors" },
+      "spec": {
+        "ingressClassName": "alb",
+        "rules": [ { "host": "doors.example.com" }, { "host": "api.doors.example.com" } ],
+        "tls": [ { "hosts": ["doors.example.com"] } ]
+      },
+      "status": { "loadBalancer": { "ingress": [ { "hostname": "k8s-doors.elb.example.com" } ] } }
+    }
+  ]
+}

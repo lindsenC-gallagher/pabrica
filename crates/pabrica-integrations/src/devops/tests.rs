@@ -83,6 +83,42 @@ impl KubeApi for FakeKube {
     async fn logs(&self, _: &str, _: &str, _: &str, c: &str, tail: u32) -> Result<String, String> {
         Ok(format!("{c} line 1\n{c} line {tail}\n"))
     }
+    async fn resources(
+        &self,
+        kind: KubeKind,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<KubeObjects, String> {
+        Ok(match kind {
+            KubeKind::Pods => KubeObjects::Pods(pods_fixture()),
+            KubeKind::Deployments => {
+                KubeObjects::Deployments(items(include_str!("fixtures/deployments.json")))
+            }
+            KubeKind::Services => {
+                KubeObjects::Services(items(include_str!("fixtures/services.json")))
+            }
+            KubeKind::Ingresses => {
+                KubeObjects::Ingresses(items(include_str!("fixtures/ingresses.json")))
+            }
+            KubeKind::CronJobs => {
+                KubeObjects::CronJobs(items(include_str!("fixtures/cronjobs.json")))
+            }
+            KubeKind::Jobs => KubeObjects::Jobs(items(include_str!("fixtures/jobs.json"))),
+        })
+    }
+    async fn timed_logs(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        c: &str,
+        _: Option<Timestamp>,
+        _: u32,
+    ) -> Result<String, String> {
+        Ok(format!(
+            "2026-12-20T10:00:00.100Z {c} started\n2026-12-20T10:00:02.500Z {c} level=error boom\n"
+        ))
+    }
 }
 
 #[derive(Default)]
@@ -557,4 +593,99 @@ async fn only_a_configured_or_the_current_context_is_reached() {
             .unwrap();
     assert!(d.check_context(&cfg, "dev").await.is_ok());
     assert!(d.check_context(&cfg, "current").await.is_err());
+}
+
+#[test]
+fn other_kinds_read_like_kubectl_get() {
+    let deps = KubeObjects::Deployments(items(include_str!("fixtures/deployments.json")));
+    let d = &deps.rows("dev")[0];
+    assert_eq!(
+        (d.kind, d.name.as_str()),
+        (KubeKind::Deployments, "doors-api")
+    );
+    assert_eq!(d.fields["ready"], "1/2");
+    assert_eq!(
+        d.fields["images"],
+        "example.com/doors-api:1.4.2, example.com/proxy:2.0"
+    );
+    assert_eq!(d.selector["app"], "doors-api");
+    assert!(d.unhealthy, "fewer ready than wanted");
+    assert!(!deps.rows("dev")[1].unhealthy);
+
+    let svc = KubeObjects::Services(items(include_str!("fixtures/services.json"))).rows("dev");
+    assert_eq!(svc[0].fields["type"], "LoadBalancer");
+    assert_eq!(svc[0].fields["ports"], "443:30443/TCP, 80/TCP");
+    assert_eq!(svc[0].fields["external_ip"], "doors.elb.example.com");
+    assert_eq!(svc[0].selector["app"], "doors-api");
+    assert!(svc[1].selector.is_empty(), "no selector, no pods");
+
+    let ing = KubeObjects::Ingresses(items(include_str!("fixtures/ingresses.json"))).rows("dev");
+    assert_eq!(
+        ing[0].fields["hosts"],
+        "doors.example.com, api.doors.example.com"
+    );
+    assert_eq!(ing[0].fields["ports"], "80, 443");
+    assert_eq!(ing[0].fields["class"], "alb");
+
+    let cron = KubeObjects::CronJobs(items(include_str!("fixtures/cronjobs.json"))).rows("dev");
+    assert_eq!(cron[0].fields["schedule"], "0 2 * * *");
+    assert_eq!(cron[0].fields["active"], "1");
+    assert!(cron[0].fields["last_schedule"].starts_with("2026-12-20T02:00:00"));
+
+    let jobs = KubeObjects::Jobs(items(include_str!("fixtures/jobs.json"))).rows("dev");
+    assert_eq!(jobs[0].fields["status"], "Failed");
+    assert!(jobs[0].unhealthy);
+    assert_eq!(jobs[1].fields["status"], "Complete");
+    assert_eq!(jobs[1].fields["completions"], "1/1");
+    assert_eq!(jobs[1].fields["duration"], "1m30s");
+}
+
+#[tokio::test]
+async fn resources_cover_the_environment_like_pods() {
+    let kube = Arc::new(FakeKube::default());
+    let d = Devops::new(kube, Arc::new(FakeLogs::default()));
+    let filter = PodFilter {
+        env: Some("api".into()),
+        ..Default::default()
+    };
+    let list = d.resources(&cfg(), KubeKind::Services, &filter).await;
+    assert!(list.errors.is_empty());
+    assert_eq!(list.items.len(), 2);
+    assert!(list.items.iter().all(|s| s.context == "dev"));
+    let none = d
+        .resources(
+            &cfg(),
+            KubeKind::Jobs,
+            &PodFilter {
+                env: Some("nope".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert_eq!(none.errors, ["No environment named nope"]);
+}
+
+#[tokio::test]
+async fn pod_logs_read_times_and_keep_only_lines_after_since() {
+    let d = Devops::new(Arc::new(FakeKube::default()), Arc::new(FakeLogs::default()));
+    let at = ("dev", "doors", "doors-api-7d9c5b6f4-abcde");
+    let all = d.pod_logs(&cfg(), at, None, None, 100).await.unwrap();
+    // Two containers, two lines each, in time order.
+    assert_eq!(all.lines.len(), 4);
+    assert_eq!(all.lines[0].text, "api started");
+    assert!(all.lines[3].text.ends_with("level=error boom"));
+    let since = all.lines[0].at;
+    let newer = d
+        .pod_logs(&cfg(), at, Some("api"), since, 100)
+        .await
+        .unwrap();
+    assert_eq!(newer.lines.len(), 1, "the line at `since` was seen already");
+    assert_eq!(newer.lines[0].container, "api");
+
+    let plain = timed_lines("c", "no time here\n2026-12-20T10:00:00Z\n");
+    assert_eq!(
+        (plain[0].at, plain[0].text.as_str()),
+        (None, "no time here")
+    );
+    assert!(plain[1].at.is_some() && plain[1].text.is_empty());
 }

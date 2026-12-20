@@ -1,0 +1,17 @@
+{
+  "items": [
+    {
+      "metadata": { "name": "doors-api", "namespace": "doors" },
+      "spec": {
+        "type": "LoadBalancer", "clusterIP": "10.0.0.12",
+        "selector": { "app": "doors-api" },
+        "ports": [ { "port": 443, "nodePort": 30443, "protocol": "TCP" }, { "port": 80 } ]
+      },
+      "status": { "loadBalancer": { "ingress": [ { "hostname": "doors.elb.example.com" } ] } }
+    },
+    {
+      "metadata": { "name": "kubernetes", "namespace": "default" },
+      "spec": { "type": "ClusterIP", "clusterIP": "10.0.0.1", "ports": [ { "port": 443, "protocol": "TCP" } ] }
+    }
+  ]
+}

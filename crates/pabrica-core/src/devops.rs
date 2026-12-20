@@ -213,6 +213,111 @@ impl LogResult {
     }
 }
 
+/// A kind of Kubernetes object the Kubernetes view lists.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum KubeKind {
+    #[default]
+    Pods,
+    Deployments,
+    Services,
+    Ingresses,
+    #[serde(rename = "cronjobs")]
+    CronJobs,
+    Jobs,
+}
+
+impl KubeKind {
+    pub const ALL: [KubeKind; 6] = [
+        KubeKind::Pods,
+        KubeKind::Deployments,
+        KubeKind::Services,
+        KubeKind::Ingresses,
+        KubeKind::CronJobs,
+        KubeKind::Jobs,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            KubeKind::Pods => "Pods",
+            KubeKind::Deployments => "Deployments",
+            KubeKind::Services => "Services",
+            KubeKind::Ingresses => "Ingresses",
+            KubeKind::CronJobs => "CronJobs",
+            KubeKind::Jobs => "Jobs",
+        }
+    }
+
+    /// The name used as a config key, as serde writes it.
+    pub fn key(self) -> &'static str {
+        match self {
+            KubeKind::Pods => "pods",
+            KubeKind::Deployments => "deployments",
+            KubeKind::Services => "services",
+            KubeKind::Ingresses => "ingresses",
+            KubeKind::CronJobs => "cronjobs",
+            KubeKind::Jobs => "jobs",
+        }
+    }
+}
+
+/// One Deployment, Service, Ingress, CronJob or Job as `kubectl get` lists it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KubeResource {
+    pub kind: KubeKind,
+    pub context: String,
+    pub namespace: String,
+    pub name: String,
+    #[serde(default)]
+    pub created: Option<Timestamp>,
+    /// Column values by key, such as `ready`, `type` or `schedule`.
+    #[serde(default)]
+    pub fields: std::collections::BTreeMap<String, String>,
+    /// The labels its pods carry (a Service's selector, a Deployment's or Job's
+    /// `matchLabels`); empty means it has no pods of its own.
+    #[serde(default)]
+    pub selector: std::collections::BTreeMap<String, String>,
+    /// Something is wrong, such as fewer ready replicas than wanted or a failed job.
+    #[serde(default)]
+    pub unhealthy: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResourceList {
+    pub items: Vec<KubeResource>,
+    /// One line per context that failed, so the others still show.
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
+/// Whether a pod with `labels` is one of the pods `selector` picks. An empty selector picks none.
+pub fn selects(
+    selector: &std::collections::BTreeMap<String, String>,
+    labels: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    !selector.is_empty() && selector.iter().all(|(k, v)| labels.get(k) == Some(v))
+}
+
+/// One line of a container's log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodLogLine {
+    /// When the kubelet wrote it.
+    #[serde(default)]
+    pub at: Option<Timestamp>,
+    pub container: String,
+    pub text: String,
+}
+
+/// A pod's log lines, oldest first, for a tail that polls with `since`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodLogs {
+    pub lines: Vec<PodLogLine>,
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
 /// One view of the DevOps page, as the sidebar lists them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -315,6 +420,27 @@ mod tests {
         assert_eq!(traces[0].groups, ["/a", "/b"]);
         assert_eq!(traces[0].first, lines[0].at);
         assert_eq!(traces[1].id, "t2");
+    }
+
+    #[test]
+    fn a_selector_picks_pods_with_all_its_labels() {
+        let m = |kv: &[(&str, &str)]| {
+            kv.iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let sel = m(&[("app", "api")]);
+        assert!(selects(
+            &sel,
+            &m(&[("app", "api"), ("pod-template-hash", "abc")])
+        ));
+        assert!(!selects(&sel, &m(&[("app", "web")])));
+        assert!(!selects(&m(&[]), &m(&[("app", "api")])), "empty picks none");
+        assert_eq!(
+            serde_json::to_value(KubeKind::CronJobs).unwrap(),
+            "cronjobs"
+        );
+        assert_eq!(KubeKind::CronJobs.key(), "cronjobs");
     }
 
     #[test]

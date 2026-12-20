@@ -3,6 +3,7 @@
 
 mod cloudwatch;
 mod kube_api;
+mod resources;
 #[cfg(test)]
 mod tests;
 
@@ -14,12 +15,14 @@ use futures::future::join_all;
 use k8s_openapi::api::core::v1::{Event as K8sEvent, Pod as K8sPod};
 use pabrica_config::{CloudWatchSource, DevopsConfig, KubeTarget};
 use pabrica_core::{
-    AwsStatus, ContainerStatus, EngineError, ErrorCode, KubeEvent, LogGroupStatus, LogLine,
-    LogMode, LogQuery, LogResult, Pod, PodDetail, PodFilter, PodList, Timestamp,
+    AwsStatus, ContainerStatus, EngineError, ErrorCode, KubeEvent, KubeKind, LogGroupStatus,
+    LogLine, LogMode, LogQuery, LogResult, Pod, PodDetail, PodFilter, PodList, PodLogLine, PodLogs,
+    ResourceList, Timestamp,
 };
 
 pub use cloudwatch::AwsLogs;
 pub use kube_api::KubeClients;
+pub use resources::KubeObjects;
 
 /// Read-only Kubernetes calls, one kubeconfig context at a time.
 #[async_trait]
@@ -44,6 +47,23 @@ pub trait KubeApi: Send + Sync {
         namespace: &str,
         name: &str,
         container: &str,
+        tail: u32,
+    ) -> Result<String, String>;
+    /// Objects of `kind`, in one namespace or all.
+    async fn resources(
+        &self,
+        kind: KubeKind,
+        context: &str,
+        namespace: Option<&str>,
+    ) -> Result<KubeObjects, String>;
+    /// A container's last `tail` log lines, each led by its RFC 3339 time, from `since` on.
+    async fn timed_logs(
+        &self,
+        context: &str,
+        namespace: &str,
+        name: &str,
+        container: &str,
+        since: Option<Timestamp>,
         tail: u32,
     ) -> Result<String, String>;
 }
@@ -145,26 +165,21 @@ impl Devops {
             .unwrap_or_default()
     }
 
-    /// Pods for every context and namespace the filter and config name, each failure as a line.
-    pub async fn pods(&self, cfg: &DevopsConfig, filter: &PodFilter) -> PodList {
-        let mut errors = Vec::new();
+    /// The clusters and namespaces a filter names, or one error line.
+    async fn targets(
+        &self,
+        cfg: &DevopsConfig,
+        filter: &PodFilter,
+    ) -> Result<Vec<(String, Option<String>)>, String> {
         let targets: Vec<KubeTarget> = if let Some(name) = &filter.env {
             match cfg.env(name) {
                 Some(e) if !e.kube.context.is_empty() => vec![e.kube.clone()],
                 Some(_) => {
-                    return PodList {
-                        pods: Vec::new(),
-                        errors: vec![format!(
-                            "{name} has no Kubernetes context. Set one in Settings → DevOps."
-                        )],
-                    };
+                    return Err(format!(
+                        "{name} has no Kubernetes context. Set one in Settings → DevOps."
+                    ));
                 }
-                None => {
-                    return PodList {
-                        pods: Vec::new(),
-                        errors: vec![format!("No environment named {name}")],
-                    };
-                }
+                None => return Err(format!("No environment named {name}")),
             }
         } else if let Some(c) = &filter.context {
             vec![KubeTarget {
@@ -179,35 +194,47 @@ impl Devops {
                 }],
                 Err(e) => {
                     self.note("k8s:kubeconfig".into(), Some(e.clone()));
-                    return PodList {
-                        pods: Vec::new(),
-                        errors: vec![e],
-                    };
+                    return Err(e);
                 }
             }
         } else {
             kube_targets(cfg)
         };
-        let mut calls = Vec::new();
-        for t in &targets {
-            let namespaces: Vec<Option<String>> = match &filter.namespace {
-                Some(ns) => vec![Some(ns.clone())],
-                None if t.namespaces.is_empty() => vec![None],
-                None => t.namespaces.iter().cloned().map(Some).collect(),
-            };
-            for ns in namespaces {
-                let (kube, ctx, sel) = (
-                    self.kube.clone(),
-                    t.context.clone(),
-                    filter.selector.clone(),
-                );
-                calls.push(async move {
-                    let got = kube.pods(&ctx, ns.as_deref(), sel.as_deref()).await;
-                    (ctx, got)
-                });
+        let mut out = Vec::new();
+        for t in targets {
+            match &filter.namespace {
+                Some(ns) => out.push((t.context.clone(), Some(ns.clone()))),
+                None if t.namespaces.is_empty() => out.push((t.context.clone(), None)),
+                None => out.extend(
+                    t.namespaces
+                        .iter()
+                        .map(|ns| (t.context.clone(), Some(ns.clone()))),
+                ),
             }
         }
+        Ok(out)
+    }
+
+    /// Pods for every context and namespace the filter and config name, each failure as a line.
+    pub async fn pods(&self, cfg: &DevopsConfig, filter: &PodFilter) -> PodList {
+        let targets = match self.targets(cfg, filter).await {
+            Ok(t) => t,
+            Err(e) => {
+                return PodList {
+                    pods: Vec::new(),
+                    errors: vec![e],
+                };
+            }
+        };
+        let calls = targets.into_iter().map(|(ctx, ns)| {
+            let (kube, sel) = (self.kube.clone(), filter.selector.clone());
+            async move {
+                let got = kube.pods(&ctx, ns.as_deref(), sel.as_deref()).await;
+                (ctx, got)
+            }
+        });
         let mut pods = Vec::new();
+        let mut errors = Vec::new();
         for (ctx, got) in join_all(calls).await {
             let id = kube_check_id(cfg, &ctx);
             match got {
@@ -226,6 +253,93 @@ impl Devops {
             (&a.context, &a.namespace, &a.name).cmp(&(&b.context, &b.namespace, &b.name))
         });
         PodList { pods, errors }
+    }
+
+    /// Objects of `kind` for the clusters and namespaces the filter names, each failure as a line.
+    pub async fn resources(
+        &self,
+        cfg: &DevopsConfig,
+        kind: KubeKind,
+        filter: &PodFilter,
+    ) -> ResourceList {
+        let targets = match self.targets(cfg, filter).await {
+            Ok(t) => t,
+            Err(e) => {
+                return ResourceList {
+                    items: Vec::new(),
+                    errors: vec![e],
+                };
+            }
+        };
+        let calls = targets.into_iter().map(|(ctx, ns)| {
+            let kube = self.kube.clone();
+            async move {
+                let got = kube.resources(kind, &ctx, ns.as_deref()).await;
+                (ctx, got)
+            }
+        });
+        let mut items = Vec::new();
+        let mut errors = Vec::new();
+        for (ctx, got) in join_all(calls).await {
+            let id = kube_check_id(cfg, &ctx);
+            match got {
+                Ok(objects) => {
+                    self.note(id, None);
+                    items.extend(objects.rows(&ctx));
+                }
+                Err(e) => {
+                    let e = kube_error(&ctx, &e);
+                    self.note(id, Some(e.clone()));
+                    errors.push(e)
+                }
+            }
+        }
+        items.sort_by(|a, b| {
+            (&a.context, &a.namespace, &a.name).cmp(&(&b.context, &b.namespace, &b.name))
+        });
+        ResourceList { items, errors }
+    }
+
+    /// A pod's log lines (one container, or all), oldest first. With `since`, only newer lines.
+    pub async fn pod_logs(
+        &self,
+        cfg: &DevopsConfig,
+        at: (&str, &str, &str),
+        container: Option<&str>,
+        since: Option<Timestamp>,
+        tail: u32,
+    ) -> Result<PodLogs, EngineError> {
+        let (context, namespace, name) = at;
+        let names: Vec<String> = match container {
+            Some(c) => vec![c.to_owned()],
+            None => {
+                let got = self.kube.pod(context, namespace, name).await;
+                self.note(
+                    kube_check_id(cfg, context),
+                    got.as_ref().err().map(|e| kube_error(context, e)),
+                );
+                let raw = got.map_err(|e| kube_failed(context, &e))?;
+                containers(&raw).into_iter().map(|c| c.name).collect()
+            }
+        };
+        let mut out = PodLogs::default();
+        for c in names {
+            match self
+                .kube
+                .timed_logs(context, namespace, name, &c, since, tail)
+                .await
+            {
+                Ok(text) => out.lines.extend(
+                    timed_lines(&c, &text)
+                        .into_iter()
+                        .filter(|l| since.is_none_or(|s| l.at.is_none_or(|at| at > s))),
+                ),
+                Err(e) => out.errors.push(format!("logs of {c}: {e}")),
+            }
+        }
+        // Stable, so lines without a time keep their place within a container.
+        out.lines.sort_by_key(|l| l.at);
+        Ok(out)
     }
 
     /// Refuses a context no environment names, or other than kubectl's current one when none
@@ -615,6 +729,29 @@ pub fn containers(p: &K8sPod) -> Vec<ContainerStatus> {
                 state: state_name.into(),
                 reason,
                 name,
+            }
+        })
+        .collect()
+}
+
+/// `kubectl logs --timestamps` output as lines: the leading RFC 3339 time read off each.
+pub fn timed_lines(container: &str, text: &str) -> Vec<PodLogLine> {
+    text.lines()
+        .map(|l| {
+            let (at, rest) = match l.split_once(' ') {
+                Some((t, rest)) => match chrono::DateTime::parse_from_rfc3339(t) {
+                    Ok(at) => (Some(at.with_timezone(&Utc)), rest),
+                    Err(_) => (None, l),
+                },
+                None => match chrono::DateTime::parse_from_rfc3339(l) {
+                    Ok(at) => (Some(at.with_timezone(&Utc)), ""),
+                    Err(_) => (None, l),
+                },
+            };
+            PodLogLine {
+                at,
+                container: container.to_owned(),
+                text: rest.to_owned(),
             }
         })
         .collect()

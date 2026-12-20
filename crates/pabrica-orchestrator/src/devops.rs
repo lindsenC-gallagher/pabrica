@@ -19,6 +19,8 @@ pub fn handles(c: &Command) -> bool {
             | Command::DevopsLogsQuery(_)
             | Command::DevopsTrace { .. }
             | Command::DevopsAws { .. }
+            | Command::DevopsResources { .. }
+            | Command::DevopsPodLogs { .. }
     )
 }
 
@@ -102,6 +104,30 @@ pub async fn run(
             .await
             .map(|r| Reply::Logs(Box::new(r))),
         Command::DevopsAws { env } => d.aws(cfg, &env).await.map(|s| Reply::Aws(Box::new(s))),
+        Command::DevopsResources { kind, filter } => Ok(Reply::Resources(Box::new(
+            d.resources(cfg, kind, &filter).await,
+        ))),
+        Command::DevopsPodLogs {
+            context,
+            namespace,
+            name,
+            container,
+            since,
+            tail,
+        } => {
+            d.check_context(cfg, &context)
+                .await
+                .map_err(|e| EngineError::new(ErrorCode::Forbidden, e))?;
+            d.pod_logs(
+                cfg,
+                (&context, &namespace, &name),
+                container.as_deref(),
+                since,
+                tail.min(5000),
+            )
+            .await
+            .map(|l| Reply::PodLogs(Box::new(l)))
+        }
         other => Err(EngineError::unsupported(other.method())),
     }
 }

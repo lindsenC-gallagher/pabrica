@@ -9,7 +9,13 @@ use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::{Client, Config};
 use tokio::sync::Mutex;
 
-use super::KubeApi;
+use k8s_openapi::api::apps::v1::Deployment;
+use k8s_openapi::api::batch::v1::{CronJob, Job};
+use k8s_openapi::api::core::v1::Service;
+use k8s_openapi::api::networking::v1::Ingress;
+use pabrica_core::{KubeKind, Timestamp};
+
+use super::{KubeApi, KubeObjects};
 
 /// One client per kubeconfig context, made on first use.
 #[derive(Default)]
@@ -58,6 +64,25 @@ fn pods_api(client: Client, namespace: Option<&str>) -> Api<K8sPod> {
         Some(ns) => Api::namespaced(client, ns),
         None => Api::all(client),
     }
+}
+
+/// Every object of one kind, in `namespace` or all of them.
+async fn list<K>(client: Client, namespace: Option<&str>) -> Result<Vec<K>, String>
+where
+    K: kube::Resource<Scope = k8s_openapi::NamespaceResourceScope>
+        + Clone
+        + serde::de::DeserializeOwned
+        + std::fmt::Debug,
+    K::DynamicType: Default,
+{
+    let api: Api<K> = match namespace {
+        Some(ns) => Api::namespaced(client, ns),
+        None => Api::all(client),
+    };
+    api.list(&ListParams::default())
+        .await
+        .map(|l| l.items)
+        .map_err(describe)
 }
 
 #[async_trait]
@@ -111,6 +136,50 @@ impl KubeApi for KubeClients {
         let lp = LogParams {
             container: Some(container.to_owned()),
             tail_lines: Some(i64::from(tail.max(1))),
+            ..Default::default()
+        };
+        pods_api(self.client(context).await?, Some(namespace))
+            .logs(name, &lp)
+            .await
+            .map_err(describe)
+    }
+
+    async fn resources(
+        &self,
+        kind: KubeKind,
+        context: &str,
+        namespace: Option<&str>,
+    ) -> Result<KubeObjects, String> {
+        let c = self.client(context).await?;
+        Ok(match kind {
+            KubeKind::Pods => KubeObjects::Pods(list::<K8sPod>(c, namespace).await?),
+            KubeKind::Deployments => {
+                KubeObjects::Deployments(list::<Deployment>(c, namespace).await?)
+            }
+            KubeKind::Services => KubeObjects::Services(list::<Service>(c, namespace).await?),
+            KubeKind::Ingresses => KubeObjects::Ingresses(list::<Ingress>(c, namespace).await?),
+            KubeKind::CronJobs => KubeObjects::CronJobs(list::<CronJob>(c, namespace).await?),
+            KubeKind::Jobs => KubeObjects::Jobs(list::<Job>(c, namespace).await?),
+        })
+    }
+
+    async fn timed_logs(
+        &self,
+        context: &str,
+        namespace: &str,
+        name: &str,
+        container: &str,
+        since: Option<Timestamp>,
+        tail: u32,
+    ) -> Result<String, String> {
+        let since_time = since.and_then(|t| {
+            k8s_openapi::jiff::Timestamp::new(t.timestamp(), t.timestamp_subsec_nanos() as i32).ok()
+        });
+        let lp = LogParams {
+            container: Some(container.to_owned()),
+            tail_lines: Some(i64::from(tail.max(1))),
+            since_time,
+            timestamps: true,
             ..Default::default()
         };
         pods_api(self.client(context).await?, Some(namespace))

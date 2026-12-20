@@ -368,6 +368,28 @@ pub enum Command {
     /// An environment's AWS sign-in state and its log groups' last event times.
     #[serde(rename = "devops.aws")]
     DevopsAws { env: String },
+    /// Deployments, services, ingresses, cron jobs or jobs, scoped like `devops.pods`.
+    #[serde(rename = "devops.resources")]
+    DevopsResources {
+        kind: KubeKind,
+        #[serde(default)]
+        filter: PodFilter,
+    },
+    /// A pod's log lines, oldest first; `since` returns only lines after it, for a live tail.
+    #[serde(rename = "devops.pod_logs")]
+    DevopsPodLogs {
+        context: String,
+        namespace: String,
+        name: String,
+        /// One container; `None` means all of them.
+        #[serde(default)]
+        container: Option<String>,
+        #[serde(default)]
+        since: Option<Timestamp>,
+        /// Lines per container at most.
+        #[serde(default = "hundred")]
+        tail: u32,
+    },
 
     // ---- PagerDuty incidents ----
     /// Open incidents from the last poll, plus resolved ones that still have an open row.
@@ -920,6 +942,16 @@ impl Command {
             Access::Read,
         ),
         m(
+            "devops.resources",
+            "Kubernetes deployments, services, ingresses, cron jobs or jobs for one environment",
+            Access::Read,
+        ),
+        m(
+            "devops.pod_logs",
+            "A pod's log lines with times; since gives only newer ones, for a live tail",
+            Access::Read,
+        ),
+        m(
             "incident.list",
             "PagerDuty incidents from the last poll, with the row that tracks each",
             Access::Read,
@@ -1149,6 +1181,8 @@ impl Command {
             DevopsLogsQuery(_) => "devops.logs.query",
             DevopsTrace { .. } => "devops.trace",
             DevopsAws { .. } => "devops.aws",
+            DevopsResources { .. } => "devops.resources",
+            DevopsPodLogs { .. } => "devops.pod_logs",
             IncidentList => "incident.list",
             IncidentSetStatus { .. } => "incident.set_status",
             PagerdutyTest { .. } => "pagerduty.test",
@@ -1359,6 +1393,8 @@ pub enum Reply {
     Pod(Box<PodDetail>),
     Logs(Box<LogResult>),
     Aws(Box<AwsStatus>),
+    Resources(Box<ResourceList>),
+    PodLogs(Box<PodLogs>),
     Incidents(Vec<Incident>),
     Terminal {
         id: TerminalId,

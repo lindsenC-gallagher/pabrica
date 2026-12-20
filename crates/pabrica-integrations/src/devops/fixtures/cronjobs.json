@@ -1,0 +1,9 @@
+{
+  "items": [
+    {
+      "metadata": { "name": "nightly-report", "namespace": "doors" },
+      "spec": { "schedule": "0 2 * * *", "suspend": false, "jobTemplate": { "spec": { "template": { "spec": { "containers": [] } } } } },
+      "status": { "active": [ { "name": "nightly-report-29001" } ], "lastScheduleTime": "2026-12-20T02:00:00Z" }
+    }
+  ]
+}

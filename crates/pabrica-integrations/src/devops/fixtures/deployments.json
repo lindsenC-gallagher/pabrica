@@ -1,0 +1,25 @@
+{
+  "items": [
+    {
+      "metadata": { "name": "doors-api", "namespace": "doors", "creationTimestamp": "2026-12-18T09:00:00Z" },
+      "spec": {
+        "replicas": 2,
+        "selector": { "matchLabels": { "app": "doors-api" } },
+        "template": { "spec": { "containers": [
+          { "name": "api", "image": "example.com/doors-api:1.4.2" },
+          { "name": "proxy", "image": "example.com/proxy:2.0" }
+        ] } }
+      },
+      "status": { "replicas": 2, "readyReplicas": 1, "updatedReplicas": 2, "availableReplicas": 1 }
+    },
+    {
+      "metadata": { "name": "alarms-worker", "namespace": "alarms" },
+      "spec": {
+        "replicas": 1,
+        "selector": { "matchLabels": { "app": "alarms-worker" } },
+        "template": { "spec": { "containers": [{ "name": "worker", "image": "example.com/alarms:0.9" }] } }
+      },
+      "status": { "replicas": 1, "readyReplicas": 1, "updatedReplicas": 1, "availableReplicas": 1 }
+    }
+  ]
+}
