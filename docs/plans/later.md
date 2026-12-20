@@ -2,6 +2,9 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Built-in TypeScript language server (2026-12-20).** Today the Files tab needs `typescript-language-server` installed on the host (`detail/lsp.rs` `TS_SERVER`). Ship it with pabrica instead: either download a pinned Node runtime plus `typescript-language-server` and `typescript` into the data dir on first use, or bundle Microsoft's native TypeScript (`tsgo`, the Go port, which has a built-in LSP mode): one binary, no Node; check its LSP coverage first. The server always uses the repo's own `node_modules/typescript` when there is one, so the version matches the project.
+  - **Dev containers.** When the task's worktree is in a dev container, the agent edits files through the bind mount, so the host sees the same files and a host-side server works as long as `node_modules` is on the mount too. When `node_modules` lives in a container volume (common for speed), the host server cannot see the types; then run the server inside the container (`devcontainer exec` or `docker exec -i`, stdio piped) and map paths both ways (`/workspaces/<repo>` ↔ the host path) on every URI in and out. Pick per task: container running and `node_modules` not visible from the host means run inside. The built-in server then has to be the Linux build, copied into the container or installed there on first use.
+
 - **PagerDuty: on-call shift alerts and alert runbook dashboards, no incident rows (2026-12-20; details to be clarified with the user).**
   - **Drop incident rows.** The user does not want PagerDuty incidents as rows on the board. Remove the Incident row kind and the Investigate task flow (80a5943, rules editor 355fecf) in favour of the dashboards below.
   - **Shift alerts.** Read the user's on-call from PagerDuty `/oncalls` (needs a user token or OAuth sign-in) and notify when a shift starts and shortly before (lead time configurable). A shift start can open a chosen runbook dashboard.
