@@ -59,6 +59,8 @@ gpui::actions!(
         NextAppTab,
         PrevAppTab,
         CloseAppTab,
+        ReloadPage,
+        OpenPageInBrowser,
     ]
 );
 
@@ -218,7 +220,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         None,
         || Box::new(GoForward),
         NAV,
-        "Forward",
+        "Forward (in a web tab, the page's forward)",
         true,
     ),
     s(
@@ -347,6 +349,22 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(PrevAppTab),
         NAV,
         "Previous tab",
+        true,
+    ),
+    s(
+        "f5",
+        None,
+        || Box::new(ReloadPage),
+        NAV,
+        "Reload the web tab",
+        true,
+    ),
+    s(
+        "ctrl-o",
+        Some("!Terminal"),
+        || Box::new(OpenPageInBrowser),
+        NAV,
+        "Open the web tab in your browser",
         true,
     ),
     s(

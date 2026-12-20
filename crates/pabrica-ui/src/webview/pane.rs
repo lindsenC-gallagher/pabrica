@@ -211,6 +211,19 @@ impl WebPane {
         self.view.borrow().is_some()
     }
 
+    /// The page's back, forward and reload, for the app's keys while a web tab shows.
+    pub fn back(&self) {
+        self.with_view(|v| v.go_back());
+    }
+
+    pub fn forward(&self) {
+        self.with_view(|v| v.go_forward());
+    }
+
+    pub fn reload(&self) {
+        self.with_view(|v| v.reload());
+    }
+
     fn with_view(&self, f: impl FnOnce(&WebView) -> wry::Result<()>) {
         if let Some(v) = self.view.borrow().as_ref()
             && let Err(e) = f(v)
@@ -274,6 +287,7 @@ impl WebPane {
             .child(
                 Button::new("web-back")
                     .icon(IconName::ArrowLeft)
+                    .tooltip("Back  Alt+Left")
                     .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, _| this.with_view(|v| v.go_back()))),
@@ -281,6 +295,7 @@ impl WebPane {
             .child(
                 Button::new("web-forward")
                     .icon(IconName::ArrowRight)
+                    .tooltip("Forward  Alt+Right")
                     .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, _| this.with_view(|v| v.go_forward()))),
@@ -288,6 +303,7 @@ impl WebPane {
             .child(
                 Button::new("web-reload")
                     .icon(IconName::RefreshCw)
+                    .tooltip("Reload  F5")
                     .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, _| this.with_view(|v| v.reload()))),
@@ -310,6 +326,7 @@ impl WebPane {
                 Button::new("web-browser")
                     .icon(IconName::ExternalLink)
                     .label("Open in browser")
+                    .tooltip("Open in your browser  Ctrl+O")
                     .ghost()
                     .small()
                     .on_click(move |_, _, cx| super::open_external(&url, cx)),

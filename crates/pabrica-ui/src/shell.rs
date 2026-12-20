@@ -581,6 +581,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The web tab or pinned page on show, if any.
+    fn shown_web(&self) -> Option<Entity<WebPane>> {
+        if self.preview.is_some() || self.term_active {
+            return None;
+        }
+        let tab = self.active_tab.and_then(|i| self.tabs.get(i));
+        let pin = self.active_pin.and_then(|i| self.pinned.get(i));
+        tab.or(pin).map(|(p, _)| p.clone())
+    }
+
     /// Ctrl+Tab: the next of the app and its web tabs, wrapping round.
     fn step_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
         let at = self.active_tab.map_or(0, |i| i + 1);
@@ -920,6 +930,22 @@ impl Workspace {
             self.go(Route::Devops(None), window, cx);
         } else if is(&ShowSettings) {
             self.go(Route::Settings(None), window, cx);
+        } else if is(&GoBack)
+            && let Some(p) = self.shown_web()
+        {
+            p.read(cx).back();
+        } else if is(&GoForward)
+            && let Some(p) = self.shown_web()
+        {
+            p.read(cx).forward();
+        } else if is(&keymap::ReloadPage) {
+            if let Some(p) = self.shown_web() {
+                p.read(cx).reload();
+            }
+        } else if is(&keymap::OpenPageInBrowser) {
+            if let Some(url) = self.shown_web().map(|p| p.read(cx).url().to_owned()) {
+                crate::webview::open_external(&url, cx);
+            }
         } else if is(&GoBack) {
             if let Some(r) = self.nav.back().cloned() {
                 self.show(r, window, cx);

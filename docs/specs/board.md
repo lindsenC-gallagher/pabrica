@@ -81,7 +81,7 @@ The board is the main page. It shows every open row as a lane and every task as 
 **Links and web tabs (U7, U10)**
 
 - GitHub, GitLab and Azure DevOps links open in a **web tab** in the main window, in place of the page; other links open in the browser. The detail header's button reads **Open** for those.
-- The tab strip shows the app first as a factory icon (tooltip "pabrica"; it cannot be closed), then one tab per page with its title and a close button. `Ctrl+Tab` and `Ctrl+Shift+Tab` step through the app and its tabs, wrapping round; `Ctrl+W` closes the tab on show (not in the terminal, which keeps Ctrl+W). The sidebar and any navigation show the app; web tabs stay loaded in the background.
+- The tab strip shows the app first as a factory icon (tooltip "pabrica"; it cannot be closed), then one tab per page with its title and a close button. `Ctrl+Tab` and `Ctrl+Shift+Tab` step through the app and its tabs, wrapping round; `Ctrl+W` closes the tab on show (not in the terminal, which keeps Ctrl+W). On a web tab, `Alt+Left` and `Alt+Right` are the page's back and forward, `F5` reloads and `Ctrl+O` opens it in your browser; the toolbar buttons show these keys. The sidebar and any navigation show the app; web tabs stay loaded in the background.
 - A web tab's toolbar has back, forward, reload, the URL and **Open in browser**. A link that asks for a new window opens a new tab; a link already open switches to its tab.
 - The page hides while a dialog or an overlaid right panel shows, because the native view would cover it.
 - Right-click a link (detail header button, task Source and answer links, work item links, timeline lines) for **Open here**, **Open in browser** and **Copy link**.
