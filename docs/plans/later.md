@@ -12,8 +12,6 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Smoother, slower column animation (2026-12-20).** When a task moves between columns, slow the slide down and ease it, so you can see where the card went.
 
-- **Rearrange pinned pages in the sidebar (2026-12-19).** Drag pinned entries up and down in the sidebar itself to reorder them, without going to Settings. The new order saves to config.
-
 - **Filter the board by row kind (2026-12-19).** Show it as a submenu under Board in the sidebar nav: All, Features, Bugs, PR reviews, Work items, Personal, Prompts (one entry per row kind). Picking one shows the board with only that kind; All shows everything. It combines with the text filter and the other board filters such as "Assigned to me".
 
 - **Column totals leave out the hidden graveyard (2026-12-19).** In a column heading like "Work 0/21" or "Closed 0/44", the second number counts graveyard rows even while "Show graveyard" is off. Count only what the board can show: leave graveyard rows out of the total while it is hidden.

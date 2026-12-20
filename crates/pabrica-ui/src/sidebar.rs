@@ -4,8 +4,8 @@
 //! `p` pins, `Ctrl+B` or the header button collapses it to icons, labelled on hover.
 
 use gpui::{
-    Action, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    Action, AnyElement, App, AppContext, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
+    Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -940,8 +940,28 @@ impl Render for Sidebar {
             let title = SharedString::from(pin.title.clone());
             let url = pin.url.clone();
             let line = self
-                .row(Page::ALL.len() + j, focused, icon, title, h_flex(), cx)
-                .text_sm();
+                .row(
+                    Page::ALL.len() + j,
+                    focused,
+                    icon,
+                    title.clone(),
+                    h_flex(),
+                    cx,
+                )
+                .text_sm()
+                .on_drag(DragPin(j, title), |d, _, _, cx| {
+                    cx.new(|_| PinGhost(d.1.clone()))
+                })
+                // The line shows where the pin lands: above when moving up, below when down.
+                .drag_over::<DragPin>(move |s, d, _, cx| {
+                    let s = s.border_color(cx.theme().primary);
+                    if d.0 > j {
+                        s.border_t_2()
+                    } else {
+                        s.border_b_2()
+                    }
+                })
+                .on_drop(cx.listener(move |s, d: &DragPin, _, cx| s.move_pin(d.0, j, cx)));
             recent = recent.child(if collapsed {
                 line
             } else {
@@ -1533,7 +1553,55 @@ fn fetch_icon(url: &str) -> Option<Vec<u8>> {
     Some(png.into_inner())
 }
 
+/// A pinned page being dragged: its index and title.
+#[derive(Clone)]
+struct DragPin(usize, SharedString);
+
+/// What follows the pointer while a pin is dragged.
+struct PinGhost(SharedString);
+
+impl Render for PinGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(theme.sidebar_accent)
+            .text_color(theme.sidebar_accent_foreground)
+            .text_sm()
+            .shadow_md()
+            .child(self.0.clone())
+    }
+}
+
+/// `list` with the item at `from` moved to `to`; out of range leaves it as it was.
+pub fn moved<T: Clone>(list: &[T], from: usize, to: usize) -> Vec<T> {
+    let mut out = list.to_vec();
+    if from < out.len() && to < out.len() {
+        let item = out.remove(from);
+        out.insert(to, item);
+    }
+    out
+}
+
 impl Sidebar {
+    /// Drops pin `from` on pin `to`'s place and saves the new order to `ui.pins`.
+    fn move_pin(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to {
+            return;
+        }
+        self.pins = moved(&self.pins, from, to);
+        self.cursor = Page::ALL.len() + to;
+        cx.notify();
+        let patch = serde_json::json!({ "ui": { "pins": self.pins } });
+        let engine = self.engine.clone();
+        cx.spawn(async move |_, _| {
+            let _ = engine.call(Command::ConfigPatch { patch }).await;
+        })
+        .detach();
+    }
+
     /// Takes `ui.pins` from config and starts loading any icon not seen yet.
     fn set_pins(&mut self, config: &serde_json::Value, cx: &mut Context<Self>) {
         self.pins = config
@@ -1568,6 +1636,23 @@ impl Sidebar {
 #[cfg(test)]
 mod pin_tests {
     use super::*;
+
+    #[test]
+    fn dragging_a_pin_moves_it_to_the_place_it_is_dropped_on() {
+        let pins = ["a", "b", "c", "d"];
+        assert_eq!(
+            moved(&pins, 0, 2),
+            ["b", "c", "a", "d"],
+            "down: lands after c"
+        );
+        assert_eq!(
+            moved(&pins, 3, 1),
+            ["a", "d", "b", "c"],
+            "up: lands before b"
+        );
+        assert_eq!(moved(&pins, 1, 3), ["a", "c", "d", "b"], "to the end");
+        assert_eq!(moved(&pins, 1, 9), pins, "out of range: unchanged");
+    }
 
     #[test]
     fn a_pin_uses_its_own_icon_or_its_site_favicon() {
