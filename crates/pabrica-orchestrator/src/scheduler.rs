@@ -92,8 +92,21 @@ fn is_ready(t: &Task, input: &SchedInput) -> bool {
 
 /// Decides which waiting tasks start now, on which agent, model and session.
 pub fn plan(input: &SchedInput) -> Vec<Assignment> {
+    plan_explained(input).0
+}
+
+/// Why a ready task did not start this pass, for the action log.
+pub type Skip = (TaskId, &'static str);
+
+/// `plan`, plus each ready task that did not start and why.
+pub fn plan_explained(input: &SchedInput) -> (Vec<Assignment>, Vec<Skip>) {
+    let mut skips: Vec<Skip> = Vec::new();
     if input.paused {
-        return Vec::new();
+        let ready = input.tasks.iter().filter(|t| is_ready(t, input));
+        return (
+            Vec::new(),
+            ready.map(|t| (t.id.clone(), "paused")).collect(),
+        );
     }
     let rows: HashMap<&RowId, &Row> = input.rows.iter().map(|r| (&r.id, r)).collect();
     let started: HashSet<&RowId> = input
@@ -148,7 +161,8 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
 
     for t in ready {
         if running >= input.limits.max_parallel_agents {
-            break;
+            skips.push((t.id.clone(), "max_parallel_agents"));
+            continue;
         }
         let cap = input.limits.max_active_rows;
         if cap > 0
@@ -156,14 +170,17 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
             && !in_flight.contains(&t.row_id)
             && in_flight.len() >= cap
         {
+            skips.push((t.id.clone(), "max_active_rows"));
             continue;
         }
         // One agent per row: its branch has one session at a time, so no two agents touch its files.
         if in_flight.contains(&t.row_id) {
+            skips.push((t.id.clone(), "row_busy"));
             continue;
         }
         let shared = repo_of(&t.row_id).filter(|id| input.in_place.contains(*id));
         if shared.is_some_and(|id| in_place_rows.get(id).is_some_and(|r| *r != t.row_id)) {
+            skips.push((t.id.clone(), "in_place_repo_busy"));
             continue;
         }
         // A pooled repo's row runs on the agent of the clone it holds, else of a free one.
@@ -188,6 +205,7 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
         };
         let row_agent = rows.get(&t.row_id).and_then(|r| r.agent.as_ref());
         let Some(agent) = pick_agent(t, row_agent, &candidates, &busy) else {
+            skips.push((t.id.clone(), "no_idle_agent"));
             continue;
         };
         taken.extend(clone_of(agent));
@@ -204,7 +222,7 @@ pub fn plan(input: &SchedInput) -> Vec<Assignment> {
             session: session_plan(t, input),
         });
     }
-    out
+    (out, skips)
 }
 
 /// The task's assignee, else its row's agent, else the best idle fit.

@@ -858,11 +858,11 @@ pub fn check_params(cmd: &crate::protocol::Command) -> Result<(), EngineError> {
             .iter()
             .try_for_each(|w| check_reminder(w, n.due_at)),
         ActionsList(f)
-            if f.actor.as_deref().is_some_and(|a| {
-                !["me", "agent", "ask_claude", "integration", "api"].contains(&a)
-            }) =>
+            if f.actor
+                .as_deref()
+                .is_some_and(|a| !crate::actions::ACTOR_KINDS.contains(&a)) =>
         {
-            bad("actor must be me, agent, ask_claude, integration or api")
+            bad("actor must be me, agent, ask_claude, integration, api or system")
         }
         _ => Ok(()),
     }

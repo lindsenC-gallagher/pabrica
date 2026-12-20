@@ -166,6 +166,31 @@ async fn serve_lines<R, W>(
     W: tokio::io::AsyncWrite + Unpin,
 {
     let engine = engine.with_connection(NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed));
+    log_connection(&engine, "api.connect").await;
+    serve_requests(&mut lines, &mut out, standing, &engine).await;
+    log_connection(&engine, "api.disconnect").await;
+}
+
+/// Puts a connection opening or closing in the action log; a failure never stops serving.
+async fn log_connection(engine: &EngineHandle, name: &str) {
+    let log = Command::ActionLog {
+        kind: pabrica_core::ActionKind::Connection,
+        name: name.into(),
+        target: None,
+        payload: serde_json::Value::Null,
+    };
+    let _ = engine.call(log).await;
+}
+
+async fn serve_requests<R, W>(
+    lines: &mut tokio::io::Lines<R>,
+    out: &mut W,
+    standing: Standing,
+    engine: &EngineHandle,
+) where
+    R: tokio::io::AsyncBufRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
     while let Ok(Some(line)) = lines.next_line().await {
         if line.trim().is_empty() {
             continue;
@@ -181,13 +206,13 @@ async fn serve_lines<R, W>(
             (Ok(_), Ok((id, Command::EventsSubscribe { topics }))) => {
                 // Subscribe before the ack so no event slips between them.
                 let rx = engine.subscribe(topics_or_all(topics));
-                if write_json(&mut out, &Response::ok(id, serde_json::Value::Null))
+                if write_json(out, &Response::ok(id, serde_json::Value::Null))
                     .await
                     .is_err()
                 {
                     return;
                 }
-                stream_events(&mut lines, &mut out, rx).await;
+                stream_events(lines, out, rx).await;
                 return;
             }
             (Ok(session), Ok((id, cmd))) => match engine
@@ -200,7 +225,7 @@ async fn serve_lines<R, W>(
                 Err(e) => Response::from_engine(id, e),
             },
         };
-        if write_json(&mut out, &response).await.is_err() {
+        if write_json(out, &response).await.is_err() {
             return;
         }
     }

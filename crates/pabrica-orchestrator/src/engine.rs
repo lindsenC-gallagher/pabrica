@@ -280,6 +280,12 @@ struct Core {
     /// When old data was last pruned; the tick prunes once a day by the engine clock.
     last_prune: Option<Timestamp>,
     pagerduty: crate::pagerduty::Poller,
+    /// The action log writer; nothing here waits on it.
+    log: crate::action_sink::ActionSink,
+    /// What each saved thing looked like last, so the log can say what changed.
+    seen: crate::actions::Seen,
+    /// Why each ready task did not start last pass, so a reason is logged once, not every pass.
+    last_skips: HashMap<TaskId, &'static str>,
 }
 
 /// How long a cached PR detail is served without asking the host: one hot poll interval.
@@ -366,7 +372,42 @@ struct LiveProvider {
     _poll: Option<PollerHandle>,
 }
 
-async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<IntegrationEvent>>) {
+async fn run(
+    mut deps: EngineDeps,
+    inbox: EngineInbox,
+    ext_rx: flume::Receiver<Vec<IntegrationEvent>>,
+) {
+    let log = crate::action_sink::ActionSink::spawn(deps.store.clone());
+    deps.secrets = deps.secrets.take().map(|s| {
+        Arc::new(crate::action_sink::LoggedSecrets::new(
+            s,
+            log.clone(),
+            deps.clock.clone(),
+        )) as Arc<dyn SecretStore>
+    });
+    let tap_log = log.clone();
+    let tap_clock = deps.clock.clone();
+    inbox.bus.set_tap(Arc::new(move |ev| {
+        match crate::actions::event(ev, tap_clock.now()) {
+            crate::actions::Logged::Line(a) => tap_log.record(a),
+            crate::actions::Logged::Count(a, bytes) => {
+                tap_log.count(a, bytes, crate::action_sink::COUNT_WINDOW)
+            }
+        }
+    }));
+    let started = deps.clock.now();
+    log.record(crate::actions::system(
+        ActionKind::Lifecycle,
+        "app.start",
+        None,
+        serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "pid": std::process::id() }),
+        started,
+    ));
+    log.record(crate::actions::config_loaded(
+        "config.loaded",
+        &deps.config.problems(),
+        started,
+    ));
     let deps = Arc::new(deps);
     let mut loaded = match deps.store.load().await {
         Ok(l) => l,
@@ -413,6 +454,9 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
         revalidated_at: HashMap::new(),
         last_prune: None,
         pagerduty: Default::default(),
+        log: log.clone(),
+        seen: Default::default(),
+        last_skips: HashMap::new(),
     };
     core.state.evidence_root = deps.options.data_dir.join("evidence");
     for l in core.state.recover(now) {
@@ -464,6 +508,8 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
             },
             ch = cfg_rx.recv_async(), if cfg_open => match ch {
                 Ok(ch) => {
+                    let a = crate::actions::config_loaded("config.reloaded", &ch.problems, core.now());
+                    core.log.record(a);
                     core.state.apply_config(&ch.config);
                     core.state.out.events.push(Event::ConfigChanged);
                     core.reconcile_providers();
@@ -472,6 +518,8 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
             },
             _ = tick.tick() => {
                 let now = core.now();
+                let a = crate::actions::system(ActionKind::Timer, "engine.tick", None, serde_json::Value::Null, now);
+                core.log.count(a, 0, std::time::Duration::from_secs(60));
                 core.on_tick(now);
             }
         }
@@ -480,6 +528,205 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
     // No orphaned shells or claude processes after the app quits.
     for t in core.terminals.values() {
         let _ = t.input.send(PtyInput::Kill);
+    }
+    let stopped = crate::actions::system(
+        ActionKind::Lifecycle,
+        "app.stop",
+        None,
+        serde_json::json!({ "version": env!("CARGO_PKG_VERSION") }),
+        core.now(),
+    );
+    core.log.record(stopped);
+    core.log.flush().await;
+}
+
+/// The log line for a message spawned work sent back to the loop. Every variant is listed, so a
+/// new one cannot go unlogged; `None` marks those logged elsewhere.
+fn internal_record(m: &Internal, at: Timestamp) -> Option<ActionRecord> {
+    use serde_json::{Value, json};
+    let line = |kind, name: &str, target: String, payload: Value| {
+        Some(crate::actions::system(
+            kind,
+            name,
+            Some(target),
+            payload,
+            at,
+        ))
+    };
+    let failed = |kind, name: &str, target: String, error: Option<&String>| {
+        let mut a = crate::actions::system(kind, name, Some(target), Value::Null, at);
+        a.error = error.cloned();
+        Some(a)
+    };
+    let pr = |p: &PrRef| EntityRef::Pr(p.clone()).key();
+    let wi = |w: &WorkItemRef| EntityRef::WorkItem(w.clone()).key();
+    use ActionKind::{Integration as Host, Poll, StateChange as State};
+    match m {
+        Internal::Launched {
+            session,
+            workspace,
+            effort,
+            ..
+        } => line(
+            State,
+            "agent.launched",
+            session.to_string(),
+            json!({ "branch": workspace.branch, "effort": effort }),
+        ),
+        Internal::LaunchFailed { session, error } => failed(
+            State,
+            "agent.launch_failed",
+            session.to_string(),
+            Some(error),
+        ),
+        // The transcript mirror and tool calls log these.
+        Internal::Agent { .. } => None,
+        Internal::Gone { session, pid, .. } => line(
+            State,
+            "agent.exited",
+            session.to_string(),
+            json!({ "pid": pid }),
+        ),
+        // Each event is logged as it is applied, after any hold for my identity.
+        Internal::Integration(_) => None,
+        Internal::Polled(h) => {
+            let mut a = crate::actions::system(
+                Poll,
+                "poll.done",
+                Some(h.id.to_string()),
+                json!({ "state": h.state, "rate": h.rate }),
+                at,
+            );
+            a.error = h.message.clone();
+            Some(a)
+        }
+        Internal::PollStarted(id, t) => line(
+            Poll,
+            "poll.start",
+            id.to_string(),
+            json!({
+                "hot_prs": t.hot_prs.len(), "cold_prs": t.cold_prs.len(),
+                "work_items": t.work_items.len(), "issues": t.issues.len(),
+            }),
+        ),
+        Internal::Identity(i) => line(Poll, "identity.known", i.provider.to_string(), Value::Null),
+        Internal::PrDetail(d) => line(Poll, "pr.detail", pr(&d.snapshot.pr), Value::Null),
+        Internal::WorkItemDetail(d) => {
+            line(Poll, "work_item.detail", wi(&d.snapshot.wi), Value::Null)
+        }
+        Internal::CacheServed { target, fetched_at } => line(
+            Poll,
+            "cache.hit",
+            target.key(),
+            json!({ "fetched_at": fetched_at }),
+        ),
+        Internal::Revalidated(t) => line(Poll, "cache.revalidated", t.key(), Value::Null),
+        Internal::TerminalGone(id) => line(State, "terminal.gone", id.0.to_string(), Value::Null),
+        // `Change::Usage` logs it when saved.
+        Internal::Usage(_) => None,
+        // Already a log line.
+        Internal::Action(_) => None,
+        Internal::Limits(l) => line(
+            Poll,
+            "claude.limits",
+            String::new(),
+            serde_json::to_value(l).unwrap_or(Value::Null),
+        ),
+        Internal::ShellReady { row, workspace, .. } => failed(
+            State,
+            "shell.ready",
+            row.to_string(),
+            workspace.as_ref().err(),
+        ),
+        Internal::TakeOverReady {
+            session, container, ..
+        } => failed(
+            State,
+            "take_over.ready",
+            session.to_string(),
+            container.as_ref().err(),
+        ),
+        Internal::Pushed { row, result } => failed(
+            Host,
+            "branch.pushed",
+            row.to_string(),
+            result.as_ref().err(),
+        ),
+        Internal::WorkspaceKept { row, .. } => {
+            line(State, "workspace.kept", row.id.to_string(), Value::Null)
+        }
+        Internal::MarkReadyFailed { pr: p, error, .. } => {
+            failed(Host, "pr.mark_ready_failed", pr(p), Some(error))
+        }
+        Internal::MarkedReady(p) => line(Host, "pr.marked_ready", pr(p), Value::Null),
+        Internal::MergeQueued(p) => line(Host, "pr.merge_queued", pr(p), Value::Null),
+        Internal::PrRaised { task, result } => {
+            failed(Host, "pr.raised", task.to_string(), result.as_ref().err())
+        }
+        Internal::WorkItemWritten {
+            task,
+            wi: w,
+            result,
+        } => {
+            let mut a = failed(
+                Host,
+                "work_item.written",
+                task.to_string(),
+                result.as_ref().err(),
+            )?;
+            a.payload = json!({ "work_item": wi(w) });
+            Some(a)
+        }
+        Internal::ChatLaunched { chat, .. } => {
+            line(State, "chat.launched", chat.to_string(), Value::Null)
+        }
+        Internal::ChatLaunchFailed { chat, error, .. } => {
+            failed(State, "chat.launch_failed", chat.to_string(), Some(error))
+        }
+        // Chat deltas are counted on the bus, and tool calls logged in `internal`.
+        Internal::ChatEvent { .. } => None,
+        Internal::Incidents(r) => {
+            let mut a = crate::actions::system(
+                Poll,
+                "pagerduty.polled",
+                Some("pagerduty".into()),
+                json!({ "incidents": r.as_ref().map(Vec::len).ok() }),
+                at,
+            );
+            a.error = r.as_ref().err().cloned();
+            Some(a)
+        }
+        Internal::PollPagerDuty => {
+            line(Poll, "pagerduty.poll_now", "pagerduty".into(), Value::Null)
+        }
+        Internal::DevopsChecked(list) => line(
+            Host,
+            "devops.checked",
+            "devops".into(),
+            json!(
+                list.iter()
+                    .map(|h| json!({ "id": h.id, "state": h.state, "error": h.message }))
+                    .collect::<Vec<_>>()
+            ),
+        ),
+        Internal::ChatGone { chat, .. } => {
+            line(State, "chat.exited", chat.to_string(), Value::Null)
+        }
+        Internal::CardPosted {
+            chat,
+            proposal,
+            result,
+            ..
+        } => {
+            let mut a = failed(
+                Host,
+                "chat.card_posted",
+                chat.to_string(),
+                result.as_ref().err(),
+            )?;
+            a.payload = json!({ "proposal": proposal });
+            Some(a)
+        }
     }
 }
 
@@ -615,6 +862,14 @@ impl Core {
             .is_none_or(|t| now - t >= chrono::Duration::days(1))
         {
             self.last_prune = Some(now);
+            let a = crate::actions::system(
+                ActionKind::Timer,
+                "data.prune",
+                None,
+                serde_json::Value::Null,
+                now,
+            );
+            self.log.record(a);
             self.prune(now);
         }
         self.poll_pagerduty(now);
@@ -1004,6 +1259,9 @@ impl Core {
 
     fn internal(&mut self, m: Internal) {
         let now = self.now();
+        if let Some(a) = internal_record(&m, now) {
+            self.log.record(a);
+        }
         match m {
             Internal::Launched {
                 session,
@@ -1185,7 +1443,7 @@ impl Core {
                 let _ = reply.send(r);
             }
             Internal::Usage(u) => crate::usage::record(&mut self.state, &self.chats, u, now),
-            Internal::Action(a) => self.state.out.changes.push(Change::Action(a)),
+            Internal::Action(a) => self.log.record(a),
             Internal::Limits(l) => self.state.claude_limits.merge(l, now),
             Internal::TerminalGone(id) => {
                 if let Some(s) = self.terminals.remove(&id).and_then(|t| t.session) {
@@ -1437,9 +1695,9 @@ impl Core {
         self.state.wake_tasks(now);
         self.expire_confirms(now);
         self.refresh_pools();
-        let launches: Vec<Launch> = self
-            .state
-            .plan()
+        let (picked, skips) = self.state.plan_explained();
+        self.log_plan(&picked, skips, now);
+        let launches: Vec<Launch> = picked
             .iter()
             .filter_map(|a| self.state.begin(a, now))
             .collect();
@@ -1448,6 +1706,41 @@ impl Core {
         for l in launches {
             self.launch(l);
         }
+    }
+
+    /// Logs each task the scheduler starts, and each new reason a ready task waits.
+    fn log_plan(
+        &mut self,
+        picked: &[crate::Assignment],
+        skips: Vec<crate::scheduler::Skip>,
+        now: Timestamp,
+    ) {
+        for a in picked {
+            let p = serde_json::json!({ "agent": a.agent, "model": a.model });
+            let r = crate::actions::system(
+                ActionKind::StateChange,
+                "scheduler.pick",
+                Some(a.task.to_string()),
+                p,
+                now,
+            );
+            self.log.record(r);
+        }
+        let skips: HashMap<TaskId, &'static str> = skips.into_iter().collect();
+        for (task, why) in &skips {
+            if self.last_skips.get(task) != Some(why) {
+                let p = serde_json::json!({ "reason": why });
+                let r = crate::actions::system(
+                    ActionKind::StateChange,
+                    "scheduler.wait",
+                    Some(task.to_string()),
+                    p,
+                    now,
+                );
+                self.log.record(r);
+            }
+        }
+        self.last_skips = skips;
     }
 
     /// Clone pools for the scheduler: free clones per repo and the rows that hold one.
@@ -1474,13 +1767,37 @@ impl Core {
             let v = serde_json::to_value(&self.saved_prompts).unwrap_or_default();
             self.state.kv(crate::state::kv::PENDING_PROMPTS, v);
         }
-        let out = std::mem::take(&mut self.state.out);
-        if !out.changes.is_empty()
-            && let Err(e) = self.deps.store.apply(out.changes).await
+        let mut out = std::mem::take(&mut self.state.out);
+        let now = self.now();
+        let changes = std::mem::take(&mut out.changes);
+        let mut saved = Vec::with_capacity(changes.len());
+        for c in changes {
+            match c {
+                // Log lines go to the action log writer, off this loop.
+                Change::Action(a) => self.log.record(a),
+                c => {
+                    for a in crate::actions::change(&c, &mut self.seen, now) {
+                        self.log.record(a);
+                    }
+                    saved.push(c);
+                }
+            }
+        }
+        if !saved.is_empty()
+            && let Err(e) = self.deps.store.apply(saved).await
         {
             tracing::error!("could not save engine state: {e}");
+            let a = crate::actions::system(
+                ActionKind::Notice,
+                "store.error",
+                None,
+                serde_json::json!({ "error": e.to_string() }),
+                now,
+            );
+            self.log.record(a);
         }
         for e in out.effects {
+            self.log.record(crate::actions::effect(&e, now));
             self.effect(e);
         }
         for ev in coalesce(out.events) {
@@ -1964,16 +2281,31 @@ impl Core {
     /// Answers one request and logs it with who sent it. Logging never changes the answer.
     async fn command(&mut self, mut env: Envelope) {
         let actor = self.actor_of(&env);
-        let Some(draft) = crate::actions::draft(&env.command, env.origin, actor, self.now()) else {
+        if let Command::ActionLogMany { items } = &env.command {
+            let now = self.now();
+            for i in items {
+                self.log.record(crate::actions::item(i, actor.clone(), now));
+            }
+        }
+        let Some(draft) = crate::actions::draft(&env.command, actor, self.now()) else {
             return self.command_checked(env).await;
         };
+        if crate::actions::COUNTED.contains(&draft.name.as_str()) {
+            let bytes = match &env.command {
+                Command::TerminalInput { bytes, .. } => bytes.len() as u64,
+                _ => 0,
+            };
+            self.log
+                .count(draft, bytes, crate::action_sink::COUNT_WINDOW);
+            return self.command_checked(env).await;
+        }
         let (tx, rx) = flume::bounded(1);
         let reply = std::mem::replace(&mut env.reply, tx);
         self.command_checked(env).await;
         match rx.try_recv() {
             Ok(r) => {
                 let a = crate::actions::finish(draft, &r);
-                self.state.out.changes.push(Change::Action(a));
+                self.log.record(a);
                 let _ = reply.send(r);
             }
             // Answered later (a confirm, a shell, a clone): log it when the answer comes.
@@ -2520,15 +2852,17 @@ impl Core {
                 crate::devops::spawn(devops, c, cfg, now, reply, checked);
                 return;
             }
-            ActionsList(f) => self
-                .deps
-                .store
-                .actions(&f)
-                .await
-                .map(Reply::Actions)
-                .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string())),
-            // `command` already logged it.
-            ActionLog { .. } => Ok(Reply::Ok),
+            ActionsList(f) => {
+                self.log.flush().await;
+                self.deps
+                    .store
+                    .actions(&f)
+                    .await
+                    .map(Reply::Actions)
+                    .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
+            }
+            // `command` already logged these.
+            ActionLog { .. } | ActionLogMany { .. } => Ok(Reply::Ok),
             RowFolder { id } => match self.state.row(&id) {
                 Ok(r) => {
                     self.row_folder(r.clone(), reply);

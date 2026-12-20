@@ -1178,9 +1178,10 @@ impl State {
         }
     }
 
-    pub fn plan(&self) -> Vec<Assignment> {
+    /// What the scheduler starts now, plus the ready tasks that did not start and why.
+    pub fn plan_explained(&self) -> (Vec<Assignment>, Vec<crate::scheduler::Skip>) {
         let snoozed: HashSet<TaskId> = self.task_snoozes.keys().cloned().collect();
-        crate::scheduler::plan(&SchedInput {
+        let (picked, skips) = crate::scheduler::plan_explained(&SchedInput {
             rows: &self.rows,
             tasks: &self.tasks,
             agents: &self.agents,
@@ -1195,16 +1196,18 @@ impl State {
             clean_session: &self.clean_session,
             pools: &self.pools,
             agent_clones: &self.agent_clones,
-        })
-        .into_iter()
-        .map(|mut a| {
-            let agent = self.agents.iter().find(|x| x.id == a.agent);
-            if let (Some(agent), Ok(task)) = (agent, self.task(&a.task)) {
-                a.model = pick_model(agent, task.kind, &self.models);
-            }
-            a
-        })
-        .collect()
+        });
+        let picked = picked
+            .into_iter()
+            .map(|mut a| {
+                let agent = self.agents.iter().find(|x| x.id == a.agent);
+                if let (Some(agent), Ok(task)) = (agent, self.task(&a.task)) {
+                    a.model = pick_model(agent, task.kind, &self.models);
+                }
+                a
+            })
+            .collect();
+        (picked, skips)
     }
 
     /// Marks the task started on a new or resumed session and says what to launch.

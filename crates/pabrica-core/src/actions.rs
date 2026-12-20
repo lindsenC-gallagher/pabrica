@@ -21,7 +21,12 @@ pub enum Actor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         connection: Option<u64>,
     },
+    /// The app itself: timers, the scheduler, polls, start and stop.
+    System,
 }
+
+/// Every actor type, as stored and filtered on.
+pub const ACTOR_KINDS: [&str; 6] = ["me", "agent", "ask_claude", "integration", "api", "system"];
 
 impl Actor {
     /// The `type` tag, as stored and filtered on.
@@ -32,6 +37,7 @@ impl Actor {
             Actor::AskClaude { .. } => "ask_claude",
             Actor::Integration { .. } => "integration",
             Actor::Api { .. } => "api",
+            Actor::System => "system",
         }
     }
 }
@@ -51,6 +57,26 @@ pub enum ActionKind {
     ConfigChange,
     /// An event a host reported.
     Integration,
+    /// An engine event sent to the window and API clients.
+    Event,
+    /// A saved change: a row, task, session or notification written, with what changed.
+    StateChange,
+    /// A timer fired: a reminder, a snooze ending, a prune, an engine tick.
+    Timer,
+    /// A provider poll, a cache hit or a detail fetch, with its result.
+    Poll,
+    /// One event of an agent session; its text stays in the transcript.
+    SessionEvent,
+    /// App start, stop, panic and config loads.
+    Lifecycle,
+    /// An API connection opened or closed.
+    Connection,
+    /// A keystore read or write, by key name only.
+    Secret,
+    /// An error, warning or toast shown to me.
+    Notice,
+    /// Window, focus, mouse, scroll, typing, drag and other UI events that send no command.
+    UiEvent,
 }
 
 impl ActionKind {
@@ -63,6 +89,16 @@ impl ActionKind {
             ActionKind::AgentToolCall => "agent_tool_call",
             ActionKind::ConfigChange => "config_change",
             ActionKind::Integration => "integration",
+            ActionKind::Event => "event",
+            ActionKind::StateChange => "state_change",
+            ActionKind::Timer => "timer",
+            ActionKind::Poll => "poll",
+            ActionKind::SessionEvent => "session_event",
+            ActionKind::Lifecycle => "lifecycle",
+            ActionKind::Connection => "connection",
+            ActionKind::Secret => "secret",
+            ActionKind::Notice => "notice",
+            ActionKind::UiEvent => "ui_event",
         }
     }
 
@@ -104,6 +140,22 @@ pub struct ActionRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// The params with secrets and long text taken out.
+    #[serde(default)]
+    pub payload: serde_json::Value,
+}
+
+/// One line of `actions.record_many`: the window batches what it saw and sends it every 250 ms.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActionLogItem {
+    /// When it happened; the engine's clock when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Timestamp>,
+    pub kind: ActionKind,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     #[serde(default)]
     pub payload: serde_json::Value,
 }

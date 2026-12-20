@@ -40,7 +40,9 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
     if let Err(e) = themes.watch_dir() {
         tracing::warn!("theme reload is off: {e}");
     }
-    let store = Store::open(&paths.data_dir.join("pabrica.db")).context("opening the database")?;
+    let db = paths.data_dir.join("pabrica.db");
+    let store = Store::open(&db).context("opening the database")?;
+    install_panic_hook(db);
     let secrets: Arc<dyn SecretStore> = Arc::new(system_secret_store());
     let cfg = config.current();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -121,6 +123,32 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
         _runtime: runtime,
         _lock: lock,
     })
+}
+
+/// Writes a panic to the action log before the default hook prints it and the app exits.
+fn install_panic_hook(db: std::path::PathBuf) {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        let a = crate::actions::system(
+            pabrica_core::ActionKind::Lifecycle,
+            "app.panic",
+            std::thread::current().name().map(str::to_owned),
+            serde_json::json!({
+                "message": message,
+                "location": info.location().map(|l| format!("{}:{}", l.file(), l.line())),
+                "version": env!("CARGO_PKG_VERSION"),
+            }),
+            chrono::Utc::now(),
+        );
+        let _ = Store::append_action_to(&db, &a);
+        previous(info);
+    }));
 }
 
 /// One engine per data folder: two on one database would fight over it. The OS frees the lock on exit.

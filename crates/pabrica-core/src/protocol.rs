@@ -337,6 +337,9 @@ pub enum Command {
         #[serde(default)]
         payload: serde_json::Value,
     },
+    /// The window's batched UI events: one call every 250 ms at most.
+    #[serde(rename = "actions.record_many")]
+    ActionLogMany { items: Vec<ActionLogItem> },
 
     // ---- devops (read-only Kubernetes and CloudWatch reads) ----
     #[serde(rename = "devops.pods")]
@@ -884,6 +887,11 @@ impl Command {
             Access::Write,
         ),
         m(
+            "actions.record_many",
+            "Log a batch of UI events, such as clicks, scrolls and focus changes",
+            Access::Write,
+        ),
+        m(
             "devops.pods",
             "Kubernetes pods across the configured contexts",
             Access::Read,
@@ -1127,6 +1135,7 @@ impl Command {
             UsageSummary { .. } => "usage.summary",
             ActionsList(_) => "actions.list",
             ActionLog { .. } => "actions.record",
+            ActionLogMany { .. } => "actions.record_many",
             DevopsPods { .. } => "devops.pods",
             DevopsPod { .. } => "devops.pod",
             DevopsLogsQuery(_) => "devops.logs.query",
@@ -1774,10 +1783,14 @@ fn stopped() -> EngineError {
 
 type Subscriber = (Topics, Origin, flume::Sender<Event>);
 
+/// Sees every published event, for the action log.
+pub type EventTap = Arc<dyn Fn(&Event) + Send + Sync>;
+
 /// Fan-out of events to subscribers, filtered by topic.
 #[derive(Clone, Default)]
 pub struct EventBus {
     subs: Arc<Mutex<Vec<Subscriber>>>,
+    tap: Arc<Mutex<Option<EventTap>>>,
 }
 
 impl EventBus {
@@ -1794,7 +1807,16 @@ impl EventBus {
         rx
     }
 
+    /// Calls `tap` with every event published from now on, by any clone of this bus.
+    pub fn set_tap(&self, tap: EventTap) {
+        *self.tap.lock().unwrap_or_else(|e| e.into_inner()) = Some(tap);
+    }
+
     pub fn publish(&self, ev: Event) {
+        let tap = self.tap.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(tap) = tap {
+            tap(&ev);
+        }
         self.lock().retain(|(topics, origin, tx)| {
             if !topics.matches(&ev) || (*origin == Origin::Socket && ev.ui_only()) {
                 return !tx.is_disconnected();

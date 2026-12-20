@@ -63,17 +63,21 @@ async fn commands_are_logged_with_who_sent_them() {
     let tool = h.logged("Bash").await;
     assert_eq!(tool.kind, ActionKind::AgentToolCall);
     assert_eq!(tool.target.as_deref(), Some(own.0.as_str()));
-    // The window's own reads are not logged; the log does not log reading itself.
+    h.board().await;
+    // Everything is kept now (2026-12-20), the window's own reads and reading the log included.
     assert!(
-        h.actions(serde_json::json!({"name": "board.get"}))
+        !h.actions(serde_json::json!({"name": "board.get"}))
             .await
             .is_empty()
     );
+    let system = h.actions(serde_json::json!({"actor": "system"})).await;
+    assert!(system.iter().any(|a| a.name == "app.start"));
     assert!(
-        h.actions(serde_json::json!({"name": "actions.list"}))
-            .await
-            .is_empty()
+        system
+            .iter()
+            .any(|a| a.name == "row.saved" && a.kind == ActionKind::StateChange)
     );
+    assert!(system.iter().any(|a| a.name == "event.changed"));
     let agents = h.actions(serde_json::json!({"actor": "agent"})).await;
     assert!(
         agents
@@ -173,4 +177,55 @@ async fn the_window_logs_its_own_shortcuts() {
     let a = h.logged("pabrica::ShowTodo").await;
     assert_eq!((a.actor, a.kind), (Actor::Me, ActionKind::UiAction));
     assert_eq!(a.payload, serde_json::json!({"token": "(hidden)"}));
+}
+
+#[tokio::test]
+async fn a_batch_from_the_window_is_logged_line_by_line() {
+    let h = H::new();
+    let item = |name: &str| ActionLogItem {
+        at: None,
+        kind: ActionKind::UiEvent,
+        name: name.into(),
+        target: Some("board".into()),
+        error: None,
+        payload: serde_json::json!({"keys": 12}),
+    };
+    h.call(Command::ActionLogMany {
+        items: vec![item("typing"), item("scroll")],
+    })
+    .await;
+    assert_eq!(h.logged("typing").await.actor, Actor::Me);
+    assert_eq!(h.logged("scroll").await.kind, ActionKind::UiEvent);
+    assert!(
+        h.actions(serde_json::json!({"name": "actions.record_many"}))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn keystore_reads_and_the_scheduler_are_logged_without_values() {
+    let h = H::new();
+    h.call(Command::SecretSet {
+        key: SecretKey("github.token".into()),
+        value: "ghp_very_secret_value".into(),
+    })
+    .await;
+    h.call(Command::SecretStatus {
+        keys: vec![SecretKey("github.token".into())],
+    })
+    .await;
+    let write = h.logged("secret.write").await;
+    assert_eq!(
+        (write.actor, write.kind, write.target.as_deref()),
+        (Actor::System, ActionKind::Secret, Some("github.token"))
+    );
+    h.feature("Pick me").await;
+    h.sessions(1).await;
+    let pick = h.logged("scheduler.pick").await;
+    assert_eq!(pick.kind, ActionKind::StateChange);
+    h.logged("agent.launched").await;
+    let all = h.actions(serde_json::json!({"limit": 0})).await;
+    let text = serde_json::to_string(&all).unwrap();
+    assert!(!text.contains("ghp_very_secret_value"));
 }

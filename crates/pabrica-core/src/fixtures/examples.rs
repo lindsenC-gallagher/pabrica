@@ -319,6 +319,16 @@ pub fn examples() -> Vec<Command> {
             target: None,
             payload: serde_json::Value::Null,
         },
+        ActionLogMany {
+            items: vec![crate::actions::ActionLogItem {
+                at: None,
+                kind: crate::actions::ActionKind::UiEvent,
+                name: "window.focus".into(),
+                target: None,
+                error: None,
+                payload: serde_json::Value::Null,
+            }],
+        },
         DevopsPods {
             filter: crate::devops::PodFilter {
                 namespace: Some("doors".into()),

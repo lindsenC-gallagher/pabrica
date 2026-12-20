@@ -19,6 +19,24 @@ impl Store {
         })
     }
 
+    /// Appends `a` on a fresh connection to the database at `db`, for a panic hook: the shared
+    /// connection may be locked by the thread that panicked.
+    pub fn append_action_to(db: &std::path::Path, a: &ActionRecord) -> Result<(), StoreError> {
+        let conn = rusqlite::Connection::open(db)?;
+        conn.busy_timeout(std::time::Duration::from_secs(2))?;
+        conn.execute(
+            "INSERT INTO actions(at, actor, kind, name, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+            (
+                ms(a.at),
+                a.actor.kind(),
+                a.kind.as_str(),
+                &a.name,
+                to_json(a)?,
+            ),
+        )?;
+        Ok(())
+    }
+
     /// Actions matching `f`, newest first, with their ids.
     pub fn actions(&self, f: &ActionFilter) -> Result<Vec<ActionRecord>, StoreError> {
         let mut sql = String::from("SELECT id, data FROM actions WHERE 1=1");
@@ -127,5 +145,18 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(s.actions(&named).unwrap()[0].actor.kind(), "agent");
+    }
+
+    #[test]
+    fn a_panic_record_lands_on_a_second_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("p.db");
+        let s = Store::open(&db).unwrap();
+        let a = action(Actor::System, ActionKind::Lifecycle, "app.panic", 0);
+        Store::append_action_to(&db, &a).unwrap();
+        assert_eq!(
+            s.actions(&ActionFilter::default()).unwrap()[0].name,
+            "app.panic"
+        );
     }
 }

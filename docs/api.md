@@ -116,12 +116,15 @@ Colours are `#rrggbb` or `#rrggbbaa`. A file with only `name`, `appearance` and 
 
 ## Read the action log
 
-pabrica logs every command, page change, shortcut, task move, agent tool call, config change and host event, with who did it and whether it worked. Your window's own reads (board refreshes) and terminal keystrokes are left out. Secrets are left out too: config changes keep only the changed keys, `secret.*` keeps only the key, and any field named like a token or password reads `(hidden)`.
+pabrica logs everything that happens in the app, with who or what caused it and whether it worked. That covers every command (reads too), page change, shortcut, click, task move, agent tool call, config change and host event. It also covers engine events, saved changes, scheduler choices, timers, polls, agent session events, keystore use, API connections, app start, stop and panics, toasts and errors, and UI events such as focus, scrolling and typing. High-volume events (terminal output, chat streaming, terminal keystrokes, mouse moves) are summed per second, with a count.
 
-- **Read it:** `actions.list`, newest first. Every filter is optional: `since` and `until` (RFC 3339 times), `actor` (`me`, `agent`, `ask_claude`, `integration` or `api`), `kind` (`command`, `navigation`, `ui_action`, `task_move`, `agent_tool_call`, `config_change` or `integration`), `name` (a method, UI action or tool name) and `limit` (default 1000, `0` for all).
+Secrets and typed text are left out. Config changes keep only the changed keys, `secret.*` and keystore lines keep only the key, terminal input keeps only its size, typing keeps only a key count, and any field named like a token or password reads `(hidden)`.
+
+- **Read it:** `actions.list`, newest first. Every filter is optional: `since` and `until` (RFC 3339 times), `actor` (`me`, `agent`, `ask_claude`, `integration`, `api` or `system`), `kind`, `name` (a method, UI action, event or tool name) and `limit` (default 1000, `0` for all).
+- **Kinds:** `command`, `navigation`, `ui_action`, `task_move`, `agent_tool_call`, `config_change`, `integration`, `event`, `state_change`, `timer`, `poll`, `session_event`, `lifecycle`, `connection`, `secret`, `notice` and `ui_event`.
 - **Each line** has `id`, `at`, `actor` (with the agent and session, chat, provider or API connection), `kind`, `name`, `target`, `error` (absent when it worked) and `payload`.
 - **Export it:** `actions.export` takes the same filters plus `format` (`jsonl`, the default, or `csv`) and prints one line per action, oldest first. It runs in `pabrica api` only.
-- **Add to it:** `actions.record` logs something that sends no other command, such as a shortcut.
+- **Add to it:** `actions.record` logs one thing that sends no other command, such as a shortcut. `actions.record_many` logs a batch; the window sends one every 250 ms at most.
 
 ```sh
 pabrica api actions.list '{"actor":"agent","since":"2026-12-01T00:00:00Z"}' --pretty
@@ -788,6 +791,14 @@ Log an action that sends no other command, such as a shortcut. Changes state.
 
 ```sh
 pabrica api actions.record '{"kind":"ui_action","name":"pabrica::ShowBoard"}'
+```
+
+#### `actions.record_many`
+
+Log a batch of UI events, such as clicks, scrolls and focus changes. Changes state.
+
+```sh
+pabrica api actions.record_many '{"items":[{"kind":"ui_event","name":"window.focus","payload":null}]}'
 ```
 
 ### devops
