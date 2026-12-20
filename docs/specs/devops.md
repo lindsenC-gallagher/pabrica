@@ -131,6 +131,7 @@ All seven are read-only, so agents may call them through `pabrica api`. A failin
 Canned pod, event and Insights JSON behind the `KubeApi` and `LogsApi` traits. No test reaches a cluster or AWS. Config migration (`old_contexts_and_sources_read_as_environments`, `old_devops_keys_load_as_environments_and_the_next_save_rewrites_them`), environment scoping (`a_query_reads_only_the_picked_environment_and_groups`, `dashboard_panels_run_against_the_picked_environment`), the AWS view (`aws_status_shows_sign_in_and_each_groups_last_event`) and routing (`a_devops_route_takes_a_view_and_reads_without_one`, `every_devops_view_is_in_the_page_menu_and_so_the_palette`).
 
 ## Status
+- **Pod pane dock (2026-12-21):** the pod pane docks right of the table or below it. **Dock at bottom** / **Dock right** on its header, or `Alt+D`, moves it. The choice is kept in `devops.kube.detail_bottom`, and the bottom height in `detail_height` beside `detail_width`. Not built: its own tab, and drag and drop of the header.
 
 - **`/` focuses the filter (2026-12-21):** on Kubernetes and Logs (and a dashboard's name), unless a box already has the keys. Ctrl+F still works.
 - **PagerDuty keys (2026-12-21):** Alt+↓/↑ selects an incident (highlighted), Ctrl+Shift+A acknowledges it, Ctrl+Shift+R resolves it; the selected row's buttons show the keys. Test: `keys_only_take_the_steps_the_buttons_offer`.

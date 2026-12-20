@@ -700,7 +700,10 @@ mod tests {
     #[test]
     fn shortcodes_become_emoji_and_other_colons_stay() {
         assert_eq!(emojify(":white_check_mark: passed :x: 1"), "✅ passed ❌ 1");
-        assert_eq!(emojify("at 10:30, :unknown_one: and a:b"), "at 10:30, :unknown_one: and a:b");
+        assert_eq!(
+            emojify("at 10:30, :unknown_one: and a:b"),
+            "at 10:30, :unknown_one: and a:b"
+        );
         assert_eq!(emojify("::+1::"), ":👍:");
     }
 

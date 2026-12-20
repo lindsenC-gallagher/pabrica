@@ -390,6 +390,12 @@ pub struct KubeView {
     /// Width of the pod pane on the right, in pixels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail_width: Option<f32>,
+    /// The pod pane sits below the table instead of to its right.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub detail_bottom: bool,
+    /// Height of the pod pane when it sits below the table, in pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail_height: Option<f32>,
 }
 
 impl KubeView {
@@ -693,8 +699,10 @@ cloudwatch:
 
     #[test]
     fn the_kubernetes_view_round_trips_and_favourites_toggle() {
-        let yaml = "kube:\n  kind: services\n  show_all: true\n  favourites:\n    - { namespace: doors, name: doors-api }\n  columns:\n    pods: { hidden: [node], widths: { name: 320 } }\n  detail_width: 520\n";
+        let yaml = "kube:\n  kind: services\n  show_all: true\n  favourites:\n    - { namespace: doors, name: doors-api }\n  columns:\n    pods: { hidden: [node], widths: { name: 320 } }\n  detail_width: 520\n  detail_bottom: true\n  detail_height: 300\n";
         let mut c: DevopsConfig = serde_saphyr::from_str(yaml).unwrap();
+        assert!(c.kube.detail_bottom);
+        assert_eq!(c.kube.detail_height, Some(300.0));
         assert_eq!(c.kube.kind, Some(KubeKind::Services));
         assert!(c.kube.is_favourite("doors", "doors-api"));
         assert!(!c.kube.is_favourite("alarms", "doors-api"));

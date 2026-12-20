@@ -20,7 +20,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
-use gpui_component::resizable::{h_resizable, resizable_panel};
+use gpui_component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_component::table::{DataTable, TableEvent, TableState};
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use pabrica_config::{DevopsConfig, Panel};
@@ -64,7 +64,8 @@ gpui::actions!(
         IncidentDown,
         IncidentUp,
         AckIncident,
-        ResolveIncident
+        ResolveIncident,
+        TogglePodDock
     ]
 );
 
@@ -88,6 +89,7 @@ const NEW_DASH_KEYS: &str = "ctrl-n";
 const DELETE_DASH_KEYS: &str = "ctrl-shift-delete";
 const ACK_KEYS: &str = "ctrl-shift-a";
 const RESOLVE_KEYS: &str = "ctrl-shift-r";
+const DOCK_KEYS: &str = "alt-d";
 
 struct Bound;
 impl gpui::Global for Bound {}
@@ -127,6 +129,7 @@ fn bind(cx: &mut App) {
         K::new("alt-up", IncidentUp, c),
         K::new(ACK_KEYS, AckIncident, c),
         K::new(RESOLVE_KEYS, ResolveIncident, c),
+        K::new(DOCK_KEYS, TogglePodDock, c),
     ]);
 }
 
@@ -870,6 +873,20 @@ impl DevopsPage {
     fn save_kube(&mut self, cx: &mut Context<Self>) {
         self.remember(serde_json::json!({ "kube": self.cfg.kube }), cx);
         self.sync_table(cx);
+    }
+
+    /// Moves the pod pane between the right of the table and below it, and remembers where.
+    fn toggle_pod_dock(&mut self, cx: &mut Context<Self>) {
+        if self.open_pod.is_none() {
+            return;
+        }
+        self.cfg.kube.detail_bottom = !self.cfg.kube.detail_bottom;
+        let bottom = self.cfg.kube.detail_bottom;
+        self.remember(
+            serde_json::json!({ "kube": { "detail_bottom": bottom } }),
+            cx,
+        );
+        cx.notify();
     }
 
     fn close_pod(&mut self, cx: &mut Context<Self>) {
@@ -1672,6 +1689,31 @@ impl DevopsPage {
             );
         let body = match &self.open_pod {
             None => list.into_any_element(),
+            Some(_) if self.cfg.kube.detail_bottom => {
+                let height = self.cfg.kube.detail_height.unwrap_or(320.0).max(160.0);
+                let page = cx.weak_entity();
+                v_resizable("devops-kube-split-bottom")
+                    .on_resize(move |state, _, cx| {
+                        let Some(h) = state.read(cx).sizes().get(1).copied() else {
+                            return;
+                        };
+                        let _ = page.update(cx, |p, cx| {
+                            p.cfg.kube.detail_height = Some(f32::from(h).round());
+                            p.remember(
+                                serde_json::json!({ "kube": { "detail_height": p.cfg.kube.detail_height } }),
+                                cx,
+                            );
+                        });
+                    })
+                    .child(resizable_panel().child(list))
+                    .child(
+                        resizable_panel()
+                            .size(px(height))
+                            .size_range(px(160.0)..px(4000.0))
+                            .child(self.render_pod_pane(cx)),
+                    )
+                    .into_any_element()
+            }
             Some(_) => {
                 let width = self.cfg.kube.detail_width.unwrap_or(560.0).max(280.0);
                 let page = cx.weak_entity();
@@ -1705,7 +1747,7 @@ impl DevopsPage {
             .into_any_element()
     }
 
-    /// The pane to the right of the table: the open pod's containers, events and live log.
+    /// The pod pane, right of or below the table: the open pod's containers, events and live log.
     fn render_pod_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let title = self
@@ -1726,6 +1768,18 @@ impl DevopsPage {
                     .truncate()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(title),
+            )
+            .child(
+                Button::new("devops-pod-dock")
+                    .child(hint(DOCK_KEYS))
+                    .label(if self.cfg.kube.detail_bottom {
+                        "Dock right"
+                    } else {
+                        "Dock at bottom"
+                    })
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_pod_dock(cx))),
             )
             .child(
                 Button::new("devops-pod-close")
@@ -2566,6 +2620,7 @@ impl Render for DevopsPage {
             .on_action(cx.listener(|this, _: &FocusFilter, w, cx| this.focus_filter(w, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
             .on_action(cx.listener(|this, _: &IncidentDown, _, cx| this.step_incident(1, cx)))
+            .on_action(cx.listener(|this, _: &TogglePodDock, _, cx| this.toggle_pod_dock(cx)))
             .on_action(cx.listener(|this, _: &IncidentUp, _, cx| this.step_incident(-1, cx)))
             .on_action(cx.listener(|this, _: &AckIncident, _, cx| {
                 this.key_incident(IncidentStatus::Acknowledged, cx)
@@ -2812,6 +2867,9 @@ mod key_tests {
             SAVE_KEYS,
             NEW_DASH_KEYS,
             DELETE_DASH_KEYS,
+            ACK_KEYS,
+            RESOLVE_KEYS,
+            DOCK_KEYS,
         ] {
             gpui::Keystroke::parse(k).unwrap_or_else(|_| panic!("bad keys {k}"));
         }
