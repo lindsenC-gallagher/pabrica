@@ -49,7 +49,7 @@ const CREATE_ROW_KEYS: &str = "ctrl-shift-enter";
 /// Stops Claude's answer. Esc is the input's, so it cannot be Esc.
 const STOP_KEYS: &str = "ctrl-.";
 
-gpui::actions!(chat, [StopAnswer]);
+gpui::actions!(chat, [StopAnswer, Escape, StartTyping]);
 
 struct CreateRowBound;
 impl gpui::Global for CreateRowBound {}
@@ -434,6 +434,22 @@ impl Focusable for ChatPanel {
 }
 
 impl ChatPanel {
+    /// Vim style: Esc in the box leaves it and keeps the panel open; a second Esc closes it.
+    /// Default style closes at once, as before.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = self.input.read(cx).focus_handle(cx).is_focused(window);
+        if typing && crate::keymap::ActiveKeys::get(cx).vim() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        } else {
+            window.dispatch_action(Box::new(crate::keymap::Dismiss), cx);
+        }
+    }
+
+    fn start_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
     pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         if !cx.has_global::<CreateRowBound>() {
             cx.set_global(CreateRowBound);
@@ -448,6 +464,9 @@ impl ChatPanel {
                     Some("ChatPanel > Input"),
                 ),
                 gpui::KeyBinding::new(STOP_KEYS, StopAnswer, Some("ChatPanel")),
+                gpui::KeyBinding::new("escape", Escape, Some("ChatPanel")),
+                // The box binds Enter itself, so this one only fires when the panel, not the box, has focus.
+                gpui::KeyBinding::new("enter", StartTyping, Some("ChatPanel")),
             ]);
         }
         let input = cx.new(|cx| {
@@ -1403,6 +1422,16 @@ impl Render for ChatPanel {
             .on_action(cx.listener(|p, _: &StopAnswer, _, cx| {
                 if p.convo.busy {
                     p.stop(cx)
+                }
+            }))
+            .on_action(cx.listener(|p, _: &Escape, window, cx| p.escape(window, cx)))
+            .on_action(cx.listener(|p, _: &StartTyping, window, cx| p.start_typing(window, cx)))
+            .on_key_down(cx.listener(|p, ev: &gpui::KeyDownEvent, window, cx| {
+                let k = &ev.keystroke;
+                let vim = crate::keymap::ActiveKeys::get(cx).vim();
+                if vim && k.key == "i" && !k.modifiers.modified() && p.focus.is_focused(window) {
+                    p.start_typing(window, cx);
+                    cx.stop_propagation();
                 }
             }))
             .track_focus(&self.focus)

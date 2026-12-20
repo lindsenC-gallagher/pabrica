@@ -108,6 +108,7 @@ pub trait ProvidesContext {
 
 ## Status
 
+- **Esc and typing keys (2026-12-21):** in vim style, Esc in the Ask Claude box leaves the box and keeps the panel open; a second Esc closes it. Default style still closes at once. With the panel focused, Enter (and `i` in vim style) goes back into the box.
 **Built (S13):** `ChatPanel::new(engine, window, cx)` in `pabrica-ui/src/chat.rs`. The shell mounts it in the side slot.
 
 - **Context**: `set_context(ScreenContext)`. You can remove the chip with its `x`. Each send scrubs token, secret and password keys from the context and caps the summary.
