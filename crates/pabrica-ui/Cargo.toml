@@ -15,7 +15,8 @@ anyhow.workspace = true
 chrono.workspace = true
 flume.workspace = true
 serde_json.workspace = true
-vt100.workspace = true
+# The terminal screen: the engine Zed and Alacritty use (Apache-2.0). Bytes come from the engine PTY.
+alacritty_terminal = { version = "0.26", default-features = false }
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 pabrica-core = { workspace = true, features = ["fixtures"] }
 pabrica-config.workspace = true

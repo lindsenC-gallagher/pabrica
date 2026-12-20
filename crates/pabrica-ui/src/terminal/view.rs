@@ -1,4 +1,4 @@
-//! `TerminalView`: a terminal on the engine's PTY, drawn from a vt100 screen.
+//! `TerminalView`: a terminal on the engine's PTY, drawn from an `alacritty_terminal` screen.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -6,17 +6,19 @@ use std::rc::Rc;
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font,
     FontStyle, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Styled,
-    Subscription, Task, TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill, font,
-    outline, point, px, size,
+    MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString,
+    StrikethroughStyle, Styled, Subscription, Task, TextAlign, TextRun, UnderlineStyle, Window,
+    canvas, div, fill, font, outline, point, px, size,
 };
 use gpui_component::ActiveTheme;
 use pabrica_core::{
     Appearance, Command, EngineHandle, Event, PtySize, Reply, TerminalTarget, Topics,
 };
 
-use super::grid::{self, Palette, Replies, Selection, Span};
-use super::keys::{KeyAction, encode_paste, key_action};
+use alacritty_terminal::term::TermMode;
+
+use super::grid::{self, Emulator, Palette, Span};
+use super::keys::{KeyAction, encode_key, encode_paste, key_action};
 use crate::theme::PabricaColors;
 
 /// What the host pane hears from a terminal.
@@ -37,12 +39,11 @@ enum Outgoing {
 }
 
 pub struct TerminalView {
-    parser: vt100::Parser<Replies>,
+    screen: Emulator,
     size: PtySize,
-    /// Rows scrolled back from the live screen.
-    scroll: usize,
-    selection: Option<Selection>,
     selecting: bool,
+    /// Draws a synchronized update whose end never came.
+    sync_flush: Option<Task<()>>,
     exited: Option<Option<i32>>,
     error: Option<String>,
     focus: FocusHandle,
@@ -142,11 +143,10 @@ impl TerminalView {
         });
 
         Self {
-            parser: grid::new_parser(size),
+            screen: Emulator::new(size),
             size,
-            scroll: 0,
-            selection: None,
             selecting: false,
+            sync_flush: None,
             exited: None,
             error: None,
             focus,
@@ -168,7 +168,7 @@ impl TerminalView {
         for ev in batch {
             match ev {
                 Event::TerminalOutput { bytes, .. } => {
-                    self.parser.process(&bytes);
+                    self.screen.process(&bytes);
                     // Input waits in the console until the prompt reads it, so the first output is soon enough.
                     if let Some(text) = self.pretype.take() {
                         self.send(text.into_bytes());
@@ -181,11 +181,41 @@ impl TerminalView {
                 _ => {}
             }
         }
-        let replies = std::mem::take(&mut self.parser.callbacks_mut().0);
-        if !replies.is_empty() {
-            self.send(replies);
-        }
+        self.drain_outbox(cx);
+        self.schedule_sync_flush(cx);
         cx.notify();
+    }
+
+    /// Sends the screen's query replies and copies OSC 52 text to the clipboard.
+    fn drain_outbox(&mut self, cx: &mut Context<Self>) {
+        let outbox = self.screen.take_outbox();
+        if !outbox.replies.is_empty() {
+            self.send(outbox.replies);
+        }
+        if let Some(text) = outbox.copied {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn schedule_sync_flush(&mut self, cx: &mut Context<Self>) {
+        let Some(deadline) = self.screen.sync_deadline() else {
+            self.sync_flush = None;
+            return;
+        };
+        if self.sync_flush.is_some() {
+            return;
+        }
+        let wait = deadline.saturating_duration_since(std::time::Instant::now());
+        self.sync_flush = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.sync_flush = None;
+                this.screen.flush_sync(std::time::Instant::now());
+                this.drain_outbox(cx);
+                this.schedule_sync_flush(cx);
+                cx.notify();
+            });
+        }));
     }
 
     fn send(&self, bytes: Vec<u8>) {
@@ -193,27 +223,30 @@ impl TerminalView {
     }
 
     fn on_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let screen = self.parser.screen();
-        match key_action(k, screen.application_cursor()) {
+        let mode = self.screen.mode();
+        match key_action(k, mode.contains(TermMode::APP_CURSOR)) {
             KeyAction::Send(bytes) => {
                 if self.exited.is_some() {
                     return false;
                 }
-                self.scroll = 0;
-                self.selection = None;
+                self.screen.scroll_to_bottom();
+                self.screen.clear_selection();
                 self.send(bytes);
                 cx.notify();
             }
             KeyAction::Copy => {
-                if let Some(sel) = &self.selection {
-                    cx.write_to_clipboard(ClipboardItem::new_string(sel.text(screen)));
+                if let Some(text) = self.screen.selection_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }
             KeyAction::Paste => {
                 let text = cx.read_from_clipboard().and_then(|c| c.text());
                 if let Some(text) = text.filter(|_| self.exited.is_none()) {
-                    self.scroll = 0;
-                    self.send(encode_paste(&text, screen.bracketed_paste()));
+                    self.screen.scroll_to_bottom();
+                    self.send(encode_paste(
+                        &text,
+                        mode.contains(TermMode::BRACKETED_PASTE),
+                    ));
                     cx.notify();
                 }
             }
@@ -221,15 +254,15 @@ impl TerminalView {
                 window.blur(cx);
                 cx.emit(TerminalEvent::ReleaseFocus);
             }
-            KeyAction::ScrollPageUp => self.scroll_by(self.size.rows as isize, cx),
-            KeyAction::ScrollPageDown => self.scroll_by(-(self.size.rows as isize), cx),
+            KeyAction::ScrollPageUp => self.scroll_by(i32::from(self.size.rows), cx),
+            KeyAction::ScrollPageDown => self.scroll_by(-i32::from(self.size.rows), cx),
             KeyAction::Ignore => return false,
         }
         true
     }
 
-    fn scroll_by(&mut self, rows: isize, cx: &mut Context<Self>) {
-        self.scroll = self.scroll.saturating_add_signed(rows);
+    fn scroll_by(&mut self, rows: i32, cx: &mut Context<Self>) {
+        self.screen.scroll(rows);
         cx.notify();
     }
 
@@ -238,9 +271,8 @@ impl TerminalView {
             return;
         }
         self.size = size;
-        self.parser
-            .set_size(grid::nz(size.rows), grid::nz(size.cols));
-        self.selection = None;
+        self.screen.resize(size);
+        self.screen.clear_selection();
         let _ = self.out.send(Outgoing::Resize(size));
         cx.notify();
     }
@@ -257,11 +289,7 @@ impl TerminalView {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-        let at = self.cell_at(ev.position);
-        self.selection = Some(Selection {
-            anchor: at,
-            head: at,
-        });
+        self.screen.start_selection(self.cell_at(ev.position));
         self.selecting = true;
         cx.notify();
     }
@@ -270,28 +298,36 @@ impl TerminalView {
         if !self.selecting || ev.pressed_button != Some(MouseButton::Left) {
             return;
         }
-        let head = self.cell_at(ev.position);
-        if let Some(sel) = &mut self.selection {
-            sel.head = head;
-            cx.notify();
-        }
+        self.screen.extend_selection(self.cell_at(ev.position));
+        cx.notify();
     }
 
     fn on_mouse_up(&mut self, cx: &mut Context<Self>) {
         self.selecting = false;
-        // A click without a drag selects nothing.
-        if self.selection.is_some_and(|s| s.anchor == s.head) {
-            self.selection = None;
-        }
+        self.screen.end_selection();
         cx.notify();
     }
 
     fn on_scroll(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let dy = ev.delta.pixel_delta(self.cell.height).y;
-        let rows = (dy / self.cell.height).round() as isize;
-        if rows != 0 {
-            self.scroll_by(rows, cx);
+        let rows = (dy / self.cell.height).round() as i32;
+        if rows == 0 {
+            return;
         }
+        let mode = self.screen.mode();
+        // Full-screen programs (vim, less) have no scrollback; the wheel moves their cursor.
+        if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            if self.exited.is_none() {
+                let key = if rows > 0 { "up" } else { "down" };
+                if let Ok(k) = Keystroke::parse(key)
+                    && let Some(bytes) = encode_key(&k, mode.contains(TermMode::APP_CURSOR))
+                {
+                    self.send(bytes.repeat(rows.unsigned_abs() as usize));
+                }
+            }
+            return;
+        }
+        self.scroll_by(rows, cx);
     }
 }
 
@@ -354,18 +390,8 @@ impl Render for TerminalView {
 
         let pal = palette(cx);
         let focused = self.focus.is_focused(window);
-        let screen = self.parser.screen_mut();
-        screen.set_scrollback(self.scroll);
-        self.scroll = screen.scrollback();
-        let screen = self.parser.screen();
-        let live = self.scroll == 0 && self.exited.is_none() && !screen.hide_cursor();
-        let cursor = live.then(|| screen.cursor_position());
-        let rows = grid::rows(
-            screen,
-            &pal,
-            cursor.filter(|_| focused),
-            self.selection.as_ref(),
-        );
+        let cursor = self.screen.cursor().filter(|_| self.exited.is_none());
+        let rows = self.screen.rows(&pal, cursor.filter(|_| focused));
         let hollow_cursor = cursor.filter(|_| !focused);
         let banner = match (&self.error, self.exited) {
             (Some(e), _) => Some(format!("Could not open the terminal: {e}")),
@@ -406,7 +432,7 @@ impl Render for TerminalView {
                                 bg,
                             ));
                         }
-                        if span.text.trim().is_empty() && !span.underline {
+                        if span.text.trim().is_empty() && !span.underline && !span.strike {
                             continue;
                         }
                         let run = TextRun {
@@ -419,7 +445,10 @@ impl Render for TerminalView {
                                 color: Some(span.fg),
                                 wavy: false,
                             }),
-                            strikethrough: None,
+                            strikethrough: span.strike.then(|| StrikethroughStyle {
+                                thickness: px(1.),
+                                color: Some(span.fg),
+                            }),
                         };
                         let line = window.text_system().shape_line(
                             SharedString::from(span.text.clone()),

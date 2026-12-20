@@ -45,7 +45,6 @@ htmd = "0.8"
 
 # Agents and terminal
 portable-pty = "0.9"
-vt100 = "0.18"
 which = "8.0"
 
 # API

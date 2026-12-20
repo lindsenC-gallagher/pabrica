@@ -54,13 +54,13 @@ pub enum Event { TerminalOutput { id: TerminalId, bytes: Vec<u8> }, TerminalExit
 UI side, in `pabrica-ui/src/terminal/`:
 
 ```rust
-pub struct TerminalView { /* engine, id, parser: vt100::Parser, focus */ }
+pub struct TerminalView { /* engine, id, screen: grid::Emulator (alacritty_terminal::Term), focus */ }
 impl TerminalView {
     pub fn open(engine: EngineHandle, target: TerminalTarget, cx: &mut Context<Self>) -> Self;
 }
 ```
 
-- The view feeds `TerminalOutput` bytes to a `vt100::Parser` and paints the screen grid in JetBrainsMono Nerd Font Mono (the Nerd Font build, "JetBrainsMono NFM" in Windows Settings, so prompt icons such as Starship's draw) at the UI text size, falling back to the theme's mono font when it is not installed, with the theme's terminal colours. Every terminal gets `TERM=xterm-256color` and `COLORTERM=truecolor`, Windows included: prompts such as Starship print plain text without them.
+- The view feeds `TerminalOutput` bytes to an `alacritty_terminal::Term` through its `vte::ansi::Processor` (alacritty's own PTY and event loop are not used; the engine owns the PTY) and paints the screen grid in JetBrainsMono Nerd Font Mono (the Nerd Font build, "JetBrainsMono NFM" in Windows Settings, so prompt icons such as Starship's draw) at the UI text size, falling back to the theme's mono font when it is not installed, with the theme's terminal colours. Every terminal gets `TERM=xterm-256color` and `COLORTERM=truecolor`, Windows included: prompts such as Starship print plain text without them.
 - Key events are encoded to bytes (including arrows, function keys and bracketed paste) and sent as `TerminalInput`.
 - A size change of the pane sends `TerminalResize`.
 - Subscribers ask for `Topics::terminal(id)`, so terminal bytes are not sent to anyone else.
@@ -87,11 +87,11 @@ impl TerminalView {
 Done (S7):
 
 - **PTY** (`pabrica-agents/src/pty.rs`): `spawn_pty(PtySpec)` on ConPTY and Unix. `PtyHandle` has `output`, `input` (`Bytes`, `Resize`, `Kill`), `exited` (code, sent after the last output) and `pid`. Dropping every `input` sender kills the child. `PtySpec::shell` and `PtySpec::claude_resume` build the two targets. Tested with a real `cmd /c echo` or `sh -c echo`.
-- **View** (`pabrica-ui/src/terminal/`): `TerminalView::open(engine, target, cx)` sends `terminal.open`, subscribes to `Topics::terminal(id)` and draws the vt100 screen: monospace grid, 256 and true colours, bold, italic, underline, dim, inverse, block cursor (hollow when unfocused). It has 10,000 lines of scrollback (wheel, Shift+PageUp/PageDown), mouse selection, copy (Ctrl+Shift+C) and paste (Ctrl+Shift+V, Shift+Insert, bracketed when asked). It resizes the PTY to the pane and answers cursor-position and device queries, which ConPTY needs before it prints anything. Keys are caught by a keystroke interceptor, so app shortcuts never steal them. Dropping the view sends `terminal.close`. It emits `TerminalEvent::{Exited, Failed, ReleaseFocus}`.
+- **View** (`pabrica-ui/src/terminal/`): `TerminalView::open(engine, target, cx)` sends `terminal.open`, subscribes to `Topics::terminal(id)` and draws the `alacritty_terminal` screen with gpui: monospace grid, 256 and true colours (and OSC 4/10/11 colour changes), bold, italic, underline, strikethrough, dim, inverse, hidden, wide characters, block cursor (hollow when unfocused). It has 10,000 lines of scrollback (wheel, Shift+PageUp/PageDown); in a full-screen program (alternate screen) the wheel sends arrow keys instead. Mouse selection follows the text while you scroll; copy with Ctrl+Shift+C, paste with Ctrl+Shift+V or Shift+Insert, bracketed when the program asks. Arrow keys follow application-cursor mode. It resizes the PTY to the pane and answers cursor-position and device queries (`Event::PtyWrite`), which ConPTY and PSReadLine need before they print anything. OSC 52 copy goes to the clipboard. A synchronized update (`ESC[?2026h`) is drawn at its end, or after alacritty's timeout if the end never comes. Title and bell are ignored. Keys are caught by a keystroke interceptor, so app shortcuts never steal them. Dropping the view sends `terminal.close`. It emits `TerminalEvent::{Exited, Failed, ReleaseFocus}`.
 
 Left:
 
 - **Engine side (S8):** handle the `terminal.*` commands with `spawn_pty`, pause the headless driver first (acceptance criterion 4), hold output until the view's first `terminal.resize`, and kill every PTY on shutdown.
 - **Detail pane:** done. The task Terminal tab hosts the view (`DetailPane::take_over`, `hand_back`). "Take over in terminal" on the Session tab opens it. Exited and Failed show in the pane footer, ReleaseFocus hands focus back. Switching tabs keeps the terminal; opening another target or "Hand back" drops it.
-- **Not built:** mouse reporting to programs, IME composition, a plain-shell `Ctrl+T` binding (done 2026-12-17: `Ctrl+T` on the board opens a shell in the row's folder, in the task or row Terminal tab). Ctrl+Shift+Esc never reaches the app on Windows, because the OS opens Task Manager.
+- **Not built:** mouse reporting to programs, IME composition, answers to colour queries (OSC 10/11 with `?`), the kitty keyboard protocol, a plain-shell `Ctrl+T` binding (done 2026-12-17: `Ctrl+T` on the board opens a shell in the row's folder, in the task or row Terminal tab). Ctrl+Shift+Esc never reaches the app on Windows, because the OS opens Task Manager.
 - **Dev containers (2026-12-18):** for a repo with `devcontainer`, `Ctrl+T` opens `bash` and "Take over" runs `claude --resume` inside the clone's dev container, with `docker exec -it` (`PtySpec::in_container`). The take-over attaches off the engine loop and comes back as `Internal::TakeOverReady`.

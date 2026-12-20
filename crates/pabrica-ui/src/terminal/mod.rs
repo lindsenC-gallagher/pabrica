@@ -1,4 +1,4 @@
-//! The embedded terminal view (vt100). Owned by stream S7. See `docs/specs/terminal.md`.
+//! The embedded terminal view (alacritty_terminal). Owned by stream S7. See `docs/specs/terminal.md`.
 
 mod grid;
 mod keys;
