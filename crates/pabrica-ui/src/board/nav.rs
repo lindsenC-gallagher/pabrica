@@ -484,11 +484,20 @@ pub fn column_count(c: &BoardCounts, col: Option<Column>) -> u32 {
     }
 }
 
-/// "2/5": shown on the board now, then everything including closed rows and filtered ones.
+/// "2/5": shown on the board now, then everything the board could show with no filter on.
 pub fn count_label(shown: u32, total: Option<u32>) -> String {
     match total {
         Some(t) => format!("{shown}/{t}"),
         None => shown.to_string(),
+    }
+}
+
+/// What column totals count: every row the board can show, so closed rows only while the
+/// graveyard is shown.
+pub fn totals_filter(f: &BoardFilter) -> BoardFilter {
+    BoardFilter {
+        include_closed: f.include_closed,
+        ..BoardFilter::default()
     }
 }
 
@@ -1264,6 +1273,32 @@ mod tests {
         assert_eq!(count_label(1, Some(3)), "1/3");
         assert_eq!(count_label(3, Some(3)), "3/3");
         assert_eq!(count_label(3, None), "3");
+    }
+
+    #[test]
+    fn column_totals_leave_out_the_hidden_graveyard() {
+        let state = FakeState::sample();
+        let mut f = BoardFilter {
+            text: Some("x".into()),
+            assigned_to_me: true,
+            ..Default::default()
+        };
+        let hidden = state.board(&totals_filter(&f));
+        assert!(
+            hidden.rows.iter().all(|r| r.row.is_open()),
+            "no graveyard rows"
+        );
+        assert_eq!(
+            totals_filter(&f),
+            BoardFilter::default(),
+            "other filters dropped"
+        );
+        f.include_closed = true;
+        let shown = state.board(&totals_filter(&f));
+        assert!(
+            shown.counts.rows > hidden.counts.rows,
+            "the graveyard counts once shown"
+        );
     }
 
     #[test]

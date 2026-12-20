@@ -12,8 +12,6 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Smoother, slower column animation (2026-12-20).** When a task moves between columns, slow the slide down and ease it, so you can see where the card went.
 
-- **Column totals leave out the hidden graveyard (2026-12-19).** In a column heading like "Work 0/21" or "Closed 0/44", the second number counts graveyard rows even while "Show graveyard" is off. Count only what the board can show: leave graveyard rows out of the total while it is hidden.
-
 - **Humanizer pass over the UI text (2026-12-19).** Run the `humanizer` skill over every string a user sees: labels, setting descriptions, placeholders, empty states, toasts, notifications, errors, tooltips, the help in `Command::METHODS` and `docs/api.md`. Plain, short, no AI-sounding filler. Keep meaning and key terms; update tests that match on the old text.
 
 - **Architecture, security and tester review (2026-12-19).** Run three separate review agents over the whole app: architecture (crate boundaries, engine vs UI split, protocol and store design), security (the API pipe, tokens and the keystore, web view, agent permissions, untrusted repo content, the planned extension endpoint) and a tester (find bugs by using the app through `pabrica api` and screenshots, never synthetic input). Triage what they find, fix the real issues in small commits with tests, and park the rest here.

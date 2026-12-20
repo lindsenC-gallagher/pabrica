@@ -198,16 +198,12 @@ impl BoardView {
         let engine = self.engine.clone();
         let filter = self.filter.clone();
         let base = nav::without_chips(&filter);
+        let totals = nav::totals_filter(&filter);
         self.fetching = true;
         self.busy_changed(cx);
         cx.spawn(async move |this, cx| {
             let result = engine.call(Command::BoardGet { filter }).await;
-            // Totals take in closed rows too: headers read active/all.
-            let everything = BoardFilter {
-                include_closed: true,
-                ..BoardFilter::default()
-            };
-            let all = engine.call(Command::BoardGet { filter: everything }).await;
+            let all = engine.call(Command::BoardGet { filter: totals }).await;
             let _ = this.update(cx, |this, cx| {
                 if let Ok(Reply::Board(a)) = &all {
                     this.chip_counts = nav::chip_counts(&a.rows, &base);
