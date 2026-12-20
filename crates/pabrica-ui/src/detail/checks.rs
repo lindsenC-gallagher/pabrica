@@ -63,7 +63,7 @@ pub fn warnings(d: &PrDetail, others: &[OtherPr]) -> Vec<String> {
         && (s.additions + s.deletions > BIG_LINES || s.changed_files > BIG_FILES)
     {
         out.push(format!(
-            "Big PR: {} lines in {} files. Think about splitting it so it can be reviewed well.",
+            "Big PR: {} lines in {} files. Split it to make it easier to review.",
             s.additions + s.deletions,
             s.changed_files
         ));

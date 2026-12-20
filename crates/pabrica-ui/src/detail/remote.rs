@@ -111,7 +111,7 @@ fn refresh_bar(
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(format!("Live detail unavailable: {n}")),
+                .child(format!("Could not load the latest detail: {n}")),
         );
     }
     bar
