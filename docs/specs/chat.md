@@ -11,7 +11,7 @@ A global "Ask Claude" button opens a chat with Claude that already knows what is
 - **Context follows you.** Each message you send carries the screen as it is at that moment, so you can move to another PR and ask a follow-up about it.
 - **Answers stream in** as markdown. Rows, tasks, PRs and todos that Claude mentions are links that open in pabrica.
 - **Tool use is visible.** A collapsed line shows each API call Claude made, such as `board.get {"filter":{"blocked":true}}`.
-- **Read actions run freely.** Changes (create, update, close, config and theme changes) show a confirm card with the exact call, unless you turn on "Allow changes without asking" for the chat.
+- **Read actions run freely.** Changes (create, update, close, config and theme changes) show a confirm card with the exact call in full (a shell call's whole command, anything else as pretty JSON; other tool lines stay cut to 80 characters), unless you turn on "Allow changes without asking" for the chat.
 - **Chats are kept.** A list at the top of the panel shows past chats. `Ctrl+Shift+J` starts a new one. A chat resumes after an app restart.
 - **A chat does not use an agent slot**, so it works while every agent is busy.
 - **"Turn into row"** on any answer creates a row or a task from it.

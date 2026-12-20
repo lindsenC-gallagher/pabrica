@@ -209,6 +209,14 @@ fn plain_words_prompt(action: &pabrica_core::ProposedAction, draft: &str) -> Str
     )
 }
 
+/// A tool call's params in full: a shell call's command as typed, anything else as pretty JSON.
+fn full_params(p: &serde_json::Value) -> String {
+    match p.get("command").and_then(serde_json::Value::as_str) {
+        Some(cmd) => cmd.to_owned(),
+        None => serde_json::to_string_pretty(p).unwrap_or_else(|_| p.to_string()),
+    }
+}
+
 fn short(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_owned()
@@ -1098,7 +1106,12 @@ impl ChatPanel {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = cx.theme().clone();
-        let params = short(&call.params.to_string(), 80);
+        // You approve what you can read: a call waiting for your OK shows in full.
+        let params = if call.state == ToolCallState::AwaitingConfirm {
+            full_params(&call.params)
+        } else {
+            short(&call.params.to_string(), 80)
+        };
         let state = match call.state {
             ToolCallState::Running => "running",
             ToolCallState::AwaitingConfirm => "needs your OK",
@@ -1490,6 +1503,12 @@ mod tests {
         );
         let long = "a".repeat(80);
         assert_eq!(prompt_title(&long), format!("{}...", "a".repeat(60)));
+        let cmd = format!(
+            "cd /c/Dev && git status --short --branch | head {}",
+            "x".repeat(200)
+        );
+        assert_eq!(full_params(&serde_json::json!({ "command": cmd })), cmd);
+        assert!(full_params(&serde_json::json!({ "path": "a" })).contains("\"path\": \"a\""));
         assert_eq!(prompt_title("   "), "");
 
         let text = "Review this PR\nand add tests where missing";
