@@ -2,6 +2,16 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **UI should not depend on pabrica-agents (2026-12-20, architecture review A2).** The UI crate pulls in `pabrica-agents` and starts language server processes itself through `contain::*`. First step: move `CLAUDE_KINDS`, `devcontainer::same_folder` and `contain` into core or a small shared crate. Full fix: the engine runs language servers behind `lsp.*` commands, and the Files tab only talks to the engine.
+
+- **Tidy the API names and bump the version (2026-12-20, architecture review A12).** Some method names drifted: `devops.logs.query` has three parts where others have two, the action log's command is `ActionLog` in code but `actions.record` on the wire, and `pagerduty.test` and `app.screen_set` do not follow the `<noun>.<verb>` pattern. `PROTOCOL_VERSION` is still 1. Rename with old names kept as aliases for a while, then raise the version.
+
+- **Incident key on rows (2026-12-20, architecture review A13).** The link from a PagerDuty incident to its row lives in one kv blob (`pagerduty.incidents`). Add a `rows.incident_key` column with an index, so finding a row by incident is a lookup and survives the blob being lost.
+
+- **Split the biggest files (2026-12-20, architecture review A14).** `engine.rs` (about 3,000 lines), `state.rs` (2,700), `sidebar.rs` (1,900), `shell.rs` (1,900) and the orchestrator `tests.rs` (4,800) are hard to read and clash when several agents edit them. Split each by area (for example engine commands by group, tests by feature), with no behaviour change.
+
+- **Keep test fakes and cloud clients out of builds that do not need them (2026-12-20, architecture review A15).** The `fixtures` feature is on in normal dependencies, so the release app ships `FakeEngine`. Kubernetes and AWS clients are always compiled. Move `fixtures` to dev-dependencies (and the demo profile), and put `kube` and the AWS SDK behind a `devops` feature that is on by default.
+
 - **Verification on Justin's test environment (2026-12-20).** The mechanism is built: a Verify matrix task (add it in Settings → Pipeline) checks the change on each environment × screen size in `verification.environments` and shows a pass / fail / blocked matrix on the task and in the PR (see `docs/specs/orchestrator.md`). Left for you: fill in Justin's environments in Settings → Verification (each Command Centre version, cloud or on-prem, its address, login and notes, and the screen sizes to try), save each password there, and add the task to the pipelines you want. Nobody had the details of his setup, so none are filled in.
 
 - **Humanizer pass over the UI text (2026-12-19).** Run the `humanizer` skill over every string a user sees: labels, setting descriptions, placeholders, empty states, toasts, notifications, errors, tooltips, the help in `Command::METHODS` and `docs/api.md`. Plain, short, no AI-sounding filler. Keep meaning and key terms; update tests that match on the old text.
