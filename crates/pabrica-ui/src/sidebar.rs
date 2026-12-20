@@ -20,8 +20,8 @@ use gpui_component::{
 };
 use pabrica_core::{
     BoardFilter, BoardSnapshot, Command, EngineHandle, EntityRef, Notification, NotifyGroup,
-    OrchestratorState, Page, RecentItem, Reply, Route, SessionState, TaskId, TaskKind, TaskStatus,
-    TodoFilter, Topic, Topics,
+    OrchestratorState, Page, RecentItem, Reply, Route, RowKind, SessionState, TaskId, TaskKind,
+    TaskStatus, TodoFilter, Topic, Topics,
 };
 
 use crate::keymap::{
@@ -42,6 +42,8 @@ pub enum SidebarEvent {
     JumpToTask(TaskId),
     /// Show this pinned page: its URL.
     OpenPin(String),
+    /// Show only this kind of row on the board, or every kind.
+    BoardKind(Option<RowKind>),
 }
 
 /// Agent work that runs without being asked, so it spends tokens (the Agents menu, U24).
@@ -88,6 +90,19 @@ pub fn token_ticks(
             .iter()
             .map(|(k, label)| (Some(*k), *label, !manual.contains(k))),
     );
+    out
+}
+
+/// The Board submenu: `None` is All, then each row kind by its plural name.
+pub fn kind_entries() -> Vec<(Option<RowKind>, String)> {
+    let mut out = vec![(None, "All".to_owned())];
+    out.extend(RowKind::ALL.into_iter().map(|k| {
+        let name = match k {
+            RowKind::Personal => k.label().to_owned(),
+            _ => format!("{}s", k.label()),
+        };
+        (Some(k), name)
+    }));
     out
 }
 
@@ -175,6 +190,8 @@ pub struct Sidebar {
     unread_titles: BTreeMap<NotifyGroup, Vec<String>>,
     /// Sections folded to their title, from `ui.sidebar.collapsed_sections`.
     folded: BTreeSet<Fold>,
+    /// The row kind the board shows, or every kind; kept in step by the shell.
+    board_kind: Option<RowKind>,
     /// `orchestrator.manual_kinds`: token-spending work switched off.
     manual_kinds: BTreeSet<TaskKind>,
     queue: Option<OrchestratorState>,
@@ -231,6 +248,7 @@ impl Sidebar {
             unread_titles: BTreeMap::new(),
             manual_kinds: BTreeSet::new(),
             folded: BTreeSet::new(),
+            board_kind: None,
             queue: None,
             active: Vec::new(),
             recent_scroll: gpui::ScrollHandle::new(),
@@ -456,6 +474,51 @@ impl Sidebar {
             let _ = this.update(cx, |s, cx| s.refresh(cx));
         })
         .detach();
+    }
+
+    /// The board's row kind changed (from here, a key or a cleared filter): tick it in the menu.
+    pub fn set_board_kind(&mut self, kind: Option<RowKind>, cx: &mut Context<Self>) {
+        if self.board_kind != kind {
+            self.board_kind = kind;
+            cx.notify();
+        }
+    }
+
+    /// Board's submenu: All, then one entry per row kind.
+    fn kind_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, hover, accent, accent_fg) = (
+            theme.muted_foreground,
+            theme.sidebar_accent.opacity(0.4),
+            theme.sidebar_accent,
+            theme.sidebar_accent_foreground,
+        );
+        let mut menu = v_flex().gap_0p5();
+        for (i, (kind, label)) in kind_entries().into_iter().enumerate() {
+            let on = self.board_kind == kind;
+            menu = menu.child(
+                h_flex()
+                    .id(("board-kind", i))
+                    .pl(px(32.0))
+                    .pr_2()
+                    .h(gpui::rems(1.5))
+                    .rounded_md()
+                    .text_sm()
+                    .text_color(muted)
+                    .hover(move |s| s.bg(hover))
+                    .when(on, |d| {
+                        d.bg(accent)
+                            .text_color(accent_fg)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.set_board_kind(kind, cx);
+                        cx.emit(SidebarEvent::BoardKind(kind));
+                    }))
+                    .child(label),
+            );
+        }
+        menu
     }
 
     /// Pinned pages as listed: none while Pinned is folded.
@@ -923,6 +986,9 @@ impl Render for Sidebar {
                     .font_weight(FontWeight::SEMIBOLD);
             }
             nav = nav.child(row);
+            if page == Page::Board && self.page == Page::Board && !collapsed {
+                nav = nav.child(self.kind_menu(cx));
+            }
         }
 
         let mut recent = v_flex().gap_0p5();
@@ -1451,6 +1517,24 @@ mod tests {
         assert!(ticks[0].2);
         let off: Vec<_> = ticks.iter().filter(|t| !t.2).map(|t| t.0).collect();
         assert_eq!(off, [Some(TaskKind::FixCi)]);
+    }
+
+    #[test]
+    fn the_board_submenu_lists_all_then_every_row_kind() {
+        let entries = kind_entries();
+        assert_eq!(entries[0], (None, "All".to_owned()));
+        assert_eq!(entries.len(), RowKind::ALL.len() + 1);
+        let names: Vec<_> = entries.iter().map(|e| e.1.as_str()).collect();
+        for want in [
+            "Features",
+            "Bugs",
+            "PR reviews",
+            "Work items",
+            "Personal",
+            "Prompts",
+        ] {
+            assert!(names.contains(&want), "{want} in {names:?}");
+        }
     }
 
     #[test]

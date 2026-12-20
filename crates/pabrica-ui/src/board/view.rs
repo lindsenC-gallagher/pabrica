@@ -267,7 +267,10 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
             .p_4()
             .text_color(theme.muted_foreground)
             .child(
-                if this.filter.text.is_none() && Chip::ALL.iter().all(|c| !c.is_on(&this.filter)) {
+                if this.filter.text.is_none()
+                    && this.filter.kinds.is_empty()
+                    && Chip::ALL.iter().all(|c| !c.is_on(&this.filter))
+                {
                     "No rows yet. Press n to add one."
                 } else {
                     "No rows match the filters. Press 0 to clear them."

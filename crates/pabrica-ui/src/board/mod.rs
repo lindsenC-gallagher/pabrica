@@ -1091,6 +1091,21 @@ impl BoardView {
         cx.notify();
     }
 
+    /// Shows only rows of `kind`, or every kind for `None`; keeps the other filters.
+    pub(crate) fn set_kind(&mut self, kind: Option<RowKind>, cx: &mut Context<Self>) {
+        let kinds: Vec<_> = kind.into_iter().collect();
+        if self.filter.kinds != kinds {
+            self.filter.kinds = kinds;
+            self.filter_changed(cx);
+            cx.notify();
+        }
+    }
+
+    /// The one row kind the board shows, if it is narrowed to one.
+    pub(crate) fn kind(&self) -> Option<RowKind> {
+        nav::single_kind(&self.filter)
+    }
+
     pub(crate) fn toggle_chip(&mut self, chip: Chip, cx: &mut Context<Self>) {
         chip.toggle(&mut self.filter);
         self.filter_changed(cx);

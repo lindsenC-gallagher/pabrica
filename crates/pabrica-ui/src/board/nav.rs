@@ -492,6 +492,14 @@ pub fn count_label(shown: u32, total: Option<u32>) -> String {
     }
 }
 
+/// The kind the board is narrowed to, when the filter names exactly one.
+pub fn single_kind(f: &BoardFilter) -> Option<RowKind> {
+    match f.kinds.as_slice() {
+        [k] => Some(*k),
+        _ => None,
+    }
+}
+
 /// `f` with every chip off: the search and kinds still apply.
 pub fn without_chips(f: &BoardFilter) -> BoardFilter {
     let mut base = f.clone();
@@ -972,6 +980,24 @@ mod tests {
         v.tasks[0].task.kind = TaskKind::Merge;
         v.tasks[0].task.status = TaskStatus::Waiting;
         assert!(ready_to_merge(&v));
+    }
+
+    #[test]
+    fn a_row_kind_narrows_the_board_and_combines_with_the_other_filters() {
+        let state = FakeState::sample();
+        let mut f = BoardFilter {
+            kinds: vec![RowKind::Feature],
+            ..Default::default()
+        };
+        assert_eq!(single_kind(&f), Some(RowKind::Feature));
+        let features = state.board(&f).rows;
+        assert!(!features.is_empty());
+        assert!(features.iter().all(|r| r.row.kind == RowKind::Feature));
+        f.assigned_to_me = true;
+        let mine = state.board(&f).rows;
+        assert!(mine.len() <= features.len());
+        assert!(mine.iter().all(|r| r.row.kind == RowKind::Feature));
+        assert_eq!(single_kind(&BoardFilter::default()), None, "All");
     }
 
     #[test]

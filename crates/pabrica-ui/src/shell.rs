@@ -221,7 +221,10 @@ impl Workspace {
         let chat_panel = cx.new(|cx| ChatPanel::new(engine.clone(), window, cx));
         let mut subs = vec![
             // The board opening or closing its detail pane changes how side panels fit.
-            cx.observe(&board, |ws, _, cx| {
+            cx.observe(&board, |ws, board, cx| {
+                // The sidebar ticks the kind the board shows, however it changed.
+                let kind = board.read(cx).kind();
+                ws.sidebar.update(cx, |s, cx| s.set_board_kind(kind, cx));
                 // An open chat follows the board selection, so it knows what I am looking at.
                 if ws.chat_open {
                     let c = ws.screen(cx);
@@ -278,6 +281,11 @@ impl Workspace {
                     SidebarEvent::Search => this.run_action(&OpenPalette, window, cx),
                     SidebarEvent::Feed(g) => this.open_feed(Some(*g), window, cx),
                     SidebarEvent::OpenPin(url) => this.open_pin(url.clone(), window, cx),
+                    SidebarEvent::BoardKind(kind) => {
+                        this.go(Route::Board, window, cx);
+                        let kind = *kind;
+                        this.board.update(cx, |b, cx| b.set_kind(kind, cx));
+                    }
                     SidebarEvent::JumpToTask(id) => {
                         this.go(Route::Board, window, cx);
                         let id = id.clone();
