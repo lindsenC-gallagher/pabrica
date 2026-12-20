@@ -60,7 +60,7 @@ impl TerminalView {
 }
 ```
 
-- The view feeds `TerminalOutput` bytes to a `vt100::Parser` and paints the screen grid with a monospace font and the theme's terminal colours.
+- The view feeds `TerminalOutput` bytes to a `vt100::Parser` and paints the screen grid in JetBrainsMono NF (the Nerd Font build, so prompt icons such as Starship's draw) at the UI text size, falling back to the theme's mono font when it is not installed, with the theme's terminal colours. Every terminal gets `TERM=xterm-256color` and `COLORTERM=truecolor`, Windows included: prompts such as Starship print plain text without them.
 - Key events are encoded to bytes (including arrows, function keys and bracketed paste) and sent as `TerminalInput`.
 - A size change of the pane sends `TerminalResize`.
 - Subscribers ask for `Topics::terminal(id)`, so terminal bytes are not sent to anyone else.

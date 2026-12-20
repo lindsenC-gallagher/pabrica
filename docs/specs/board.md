@@ -85,7 +85,7 @@ The board is the main page. It shows every open row as a lane and every task as 
 - A web tab's toolbar has back, forward, reload, the URL and **Open in browser**. A link that asks for a new window opens a new tab; a link already open switches to its tab.
 - The page hides while a dialog or an overlaid right panel shows, because the native view would cover it.
 - Right-click a link (detail header button, task Source and answer links, work item links, timeline lines) for **Open here**, **Open in browser** and **Copy link**.
-- **Two kinds of tab.** A **permanent** tab (a web page) stays until you close it. A **temp** tab sits at the right end of the strip, titled in italics; there is only ever one, and it closes as soon as you switch to another tab, the app or a page.
+- **Two kinds of tab.** A **permanent** tab (a web page) stays until you close it. A **temp** tab sits at the far right of the strip, apart from the permanent ones, titled in italics; there is only ever one, and it closes as soon as you switch to another tab, the app or a page.
 - **Open** on a notification (toast or feed) shows the item in the temp tab. The AWS sign-in terminal (DevOps) is also a temp tab, so each replaces the other.
 
 **Pinned pages**

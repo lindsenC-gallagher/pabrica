@@ -323,14 +323,30 @@ fn styled_font(base: &Font, span: &Span) -> Font {
     f
 }
 
+/// JetBrains Mono with Nerd Font icons, as Windows names the installed family.
+const TERMINAL_FONT: &str = "JetBrainsMono NF";
+
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let family = theme.mono_font_family.clone();
-        let font_size = theme.mono_font_size;
+        let text = window.text_system();
+        // A Nerd Font draws prompt icons (Starship, oh-my-posh); else the theme's mono font.
+        static HAS_NERD_FONT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let nerd = *HAS_NERD_FONT.get_or_init(|| {
+            cx.text_system()
+                .all_font_names()
+                .iter()
+                .any(|n| n == TERMINAL_FONT)
+        });
+        let family: SharedString = if nerd {
+            TERMINAL_FONT.into()
+        } else {
+            theme.mono_font_family.clone()
+        };
+        // The UI text size, not the smaller code size: a shell is read like a page.
+        let font_size = theme.font_size;
         let (banner_fg, banner_bg) = (theme.muted_foreground, theme.secondary);
         let base_font = font(family.clone());
-        let text = window.text_system();
         let font_id = text.resolve_font(&base_font);
         let cell_width = text
             .advance(font_id, font_size, 'm')

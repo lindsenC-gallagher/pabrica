@@ -724,6 +724,10 @@ impl Workspace {
                 ),
             );
         }
+        // Temp tabs sit at the right end of the strip.
+        if self.term.is_some() || self.preview.is_some() {
+            strip = strip.child(div().flex_1().min_w(px(16.0)).h_full());
+        }
         if let Some((_, _, title)) = &self.term {
             strip = strip.child(
                 tab(

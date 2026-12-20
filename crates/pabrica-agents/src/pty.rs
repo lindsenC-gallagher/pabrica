@@ -116,8 +116,9 @@ pub fn spawn_pty(spec: PtySpec) -> Result<PtyHandle, PtyError> {
     let mut cmd = CommandBuilder::new(&spec.program);
     cmd.args(&spec.args);
     cmd.cwd(&spec.cwd);
-    #[cfg(not(windows))]
+    // Windows too: prompts such as Starship print plain text when TERM is unset.
     cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
     if let Some(path) = crate::driver::child_path() {
         cmd.env("PATH", path);
     }
