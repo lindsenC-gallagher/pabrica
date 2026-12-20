@@ -365,7 +365,7 @@ fn link_entries(link: &Link, item: Option<&str>) -> Vec<Entry> {
         .map(|(t, k)| entry(t, "New row", Target::NewRow(*k, url.to_owned())))
         .chain([
             entry(
-                &format!("Open {} in pabrica's browser", link.text),
+                &format!("Open {} in in-app browser", link.text),
                 "",
                 Target::Web(url.to_owned()),
             ),
@@ -1037,7 +1037,7 @@ mod tests {
                 "Open Login fix in pabrica",
                 "Review this PR",
                 "New feature from this PR",
-                &format!("Open {pr_url} in pabrica's browser"),
+                &format!("Open {pr_url} in in-app browser"),
                 "Pin it",
             ]
         );
@@ -1069,12 +1069,12 @@ mod tests {
         let cmds = commands(&[], &ActiveKeys::default());
         let out = rank(&parse_query(any), &hits, &[], &cmds, &[]);
         assert_eq!(out.len(), 2);
-        assert_eq!(out[0].title, format!("Open {any} in pabrica's browser"));
+        assert_eq!(out[0].title, format!("Open {any} in in-app browser"));
         assert_eq!(out[0].target, Target::Web(any.into()));
         assert!(parse_query(any).search().is_none());
 
         let out = rank(&parse_query("www.google.com"), &[], &[], &cmds, &[]);
-        assert_eq!(out[0].title, "Open www.google.com in pabrica's browser");
+        assert_eq!(out[0].title, "Open www.google.com in in-app browser");
         assert_eq!(out[0].target, Target::Web("https://www.google.com".into()));
         assert_eq!(
             out[1].target,
