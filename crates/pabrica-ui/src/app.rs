@@ -9,12 +9,43 @@ use pabrica_core::{Appearance, EngineHandle};
 use crate::{keymap, shell::Workspace, theme};
 
 /// "pabrica (demo)" in the `--demo` profile, so it can't be mistaken for the real app.
-pub fn window_title() -> &'static str {
-    if pabrica_config::profile().is_demo() {
+static COMMIT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// The git commit the binary was built from, for the window title; `main` passes its build script's.
+pub fn set_commit(sha: &'static str) {
+    let _ = COMMIT.set(sha);
+}
+
+/// `pabrica 0.1.0 (348ce23) · debug · built 20 Dec 18:02`, so the build running is plain to see.
+pub fn window_title() -> String {
+    let name = if pabrica_config::profile().is_demo() {
         "pabrica (demo)"
     } else {
         "pabrica"
-    }
+    };
+    let commit = COMMIT
+        .get()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" ({s})"))
+        .unwrap_or_default();
+    let kind = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    // The exe's own write time is when it was linked: no build script to rerun on every build.
+    let built = std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .and_then(|m| m.modified())
+        .map(|t| {
+            let t: chrono::DateTime<chrono::Local> = t.into();
+            format!(" · built {}", t.format("%-d %b %H:%M"))
+        })
+        .unwrap_or_default();
+    format!(
+        "{name} {}{commit} · {kind}{built}",
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 #[path = "demo_window.rs"]
@@ -51,4 +82,21 @@ pub fn run(engine: EngineHandle) {
             .detach_and_log_err(cx);
             cx.activate(true);
         });
+}
+
+#[cfg(test)]
+mod title_tests {
+    #[test]
+    fn the_title_names_the_version_commit_kind_and_build_time() {
+        super::set_commit("abc1234");
+        let t = super::window_title();
+        assert!(
+            t.starts_with(&format!(
+                "pabrica {} (abc1234) · debug",
+                env!("CARGO_PKG_VERSION")
+            )),
+            "{t}"
+        );
+        assert!(t.contains(" · built "), "{t}");
+    }
 }
