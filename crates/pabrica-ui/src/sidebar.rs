@@ -567,7 +567,8 @@ impl Sidebar {
                         s.set_devops_view(view, cx);
                         cx.emit(SidebarEvent::DevopsView(view));
                     }))
-                    .child(view.label()),
+                    .child(div().flex_1().child(view.label()))
+                    .child(div().text_xs().child(crate::devops::view_keys(view))),
             );
         }
         menu

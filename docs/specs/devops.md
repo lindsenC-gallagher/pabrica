@@ -14,6 +14,26 @@ While the page is open, the sidebar shows a submenu under DevOps, styled like Bo
 
 **AWS sign-in.** `Ctrl+Shift+L` anywhere on the DevOps page (or `space w s`, or "DevOps: AWS sign-in" in the palette) signs in to the profile that failed, else the current environment's; the Sign in button shows the keys. When anything on the page failed because the SSO session is gone (an `aws sso login --profile X` hint, or an SSO token error from a cluster), a bar above the view says so with **Sign in**. It opens the temp tab with PowerShell 7 (`pwsh`) started in `devops.sign_in_dir` (your home folder when unset) and `aws sso login --profile X` typed but not run: press Enter. The profile is read from the hint (profile-name characters only), else the environment's. Leaving the tab closes it and fetches the page again. The terminal is a `terminal.open` with target `local`, which only the app window may open, type into, resize or close: the API, agents and chats are refused.
 
+**Keys.** Every DevOps key has a modifier, or is F5 or Esc, so typing in a filter is never taken. Buttons show their key.
+
+| Keys | Does |
+|---|---|
+| `Ctrl+1` to `Ctrl+5` | Dashboards, Logs, AWS, Kubernetes, PagerDuty (shown in the sidebar) |
+| `Ctrl+PgDn` / `Ctrl+PgUp` | Next / previous kind on Kubernetes, dashboard on Dashboards |
+| `Alt+E` / `Alt+Shift+E` | Next / previous environment |
+| `Alt+R` / `Alt+Shift+R` | Next / previous region |
+| `Ctrl+F` | Focus the view's text box: the Kubernetes filter, the log search, the dashboard name |
+| `F5` | Refresh the view (on Logs, run the search) |
+| `Esc` | Close the pod pane, or leave a trace; else the shell's Esc |
+| `Alt+C` | Columns menu (Kubernetes) |
+| `Alt+A` | Favourites or All (Kubernetes) |
+| `Alt+F` | Follow the pod log again |
+| `Alt+M` | Insights or Filter mode (Logs) |
+| `Ctrl+Enter` | Search (Logs) |
+| `Ctrl+S` | Save the search to a dashboard (Logs) |
+| `Ctrl+N` / `Ctrl+Shift+Delete` | New / delete dashboard |
+| `Ctrl+Shift+L` | AWS sign-in |
+
 **Kubernetes**
 
 - **Kinds.** Buttons at the top pick Pods, Deployments, Services, Ingresses, CronJobs or Jobs (saved in `devops.kube.kind`).
@@ -25,7 +45,7 @@ While the page is open, the sidebar shows a submenu under DevOps, styled like Bo
 - **Pods under a service, deployment or job.** Click one to expand it: its pods (those whose labels its selector matches, in its cluster and namespace) show under it, one row each. A pod row shows its values where the parent's column has one, and its status in the first column that has none.
 - **Pod pane.** Click a pod to open it in a pane on the right; drag the divider to resize it (`devops.kube.detail_width`). It shows containers and recent events, then the log.
 - **Log.** Every log on screen is tailed live: the last 300 lines of each container, then every 2 seconds only newer lines (`devops.pod_logs` with `since`). It stops when the pane closes or the view changes, and keeps the last 3,000 lines. Lines use JetBrains Mono (the terminal's font) with times, levels, `key=value` and JSON keys, strings and numbers coloured; error lines are tinted. Scrolling up pauses following; scrolling back to the end or **Follow** resumes it.
-- It refreshes every `devops.refresh_secs` seconds (default 15) while this view is on screen.
+- It refreshes every `devops.refresh_secs` seconds (default 15) only while this view is on screen: not on another page, another DevOps view, or behind a web, terminal or temporary tab. The open pod's log tails on the same rule.
 - With no environment that names a context, it reads kubectl's current context.
 - Kubernetes no longer saves to a dashboard. Pods panels saved before still run on the Dashboards view.
 

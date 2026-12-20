@@ -1833,6 +1833,10 @@ impl Render for Workspace {
             .map(|(v, _, _)| v.clone());
         // A tab, web, terminal or temporary, shows in place of the page and its top bar.
         let in_tab = web.is_some() || self.preview.is_some() || term.is_some();
+        let devops_shown = !in_tab && self.page == Page::Devops;
+        if self.devops.read(cx).shown != devops_shown {
+            self.devops.update(cx, |d, _| d.shown = devops_shown);
+        }
         let mut row =
             h_flex()
                 .size_full()

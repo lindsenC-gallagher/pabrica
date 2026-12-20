@@ -18,7 +18,8 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::popover::Popover;
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::table::{DataTable, TableEvent, TableState};
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
@@ -42,7 +43,24 @@ gpui::actions!(
         ShowAws,
         ShowKubernetes,
         ShowPagerduty,
-        SignIn
+        SignIn,
+        NextTab,
+        PrevTab,
+        NextEnv,
+        PrevEnv,
+        NextRegion,
+        PrevRegion,
+        FocusFilter,
+        Refresh,
+        ToggleFavourites,
+        OpenColumns,
+        Back,
+        Follow,
+        ToggleMode,
+        Search,
+        SaveToDashboard,
+        NewDashboard,
+        DeleteDashboard
     ]
 );
 
@@ -50,16 +68,75 @@ gpui::actions!(
 pub const CONTEXT: &str = "DevopsPage";
 /// AWS sign-in ("login"); a modifier, so typing in the filters is not taken.
 pub const SIGN_IN_KEYS: &str = "ctrl-shift-l";
+// Every key has a modifier (or is F5 or Esc), so typing in the filters is never taken.
+const TAB_HINT: &str = "Ctrl+PgUp/PgDn";
+const ENV_KEYS: &str = "alt-e";
+const REGION_KEYS: &str = "alt-r";
+const FILTER_KEYS: &str = "ctrl-f";
+const REFRESH_KEYS: &str = "f5";
+const FAVS_KEYS: &str = "alt-a";
+const COLUMNS_KEYS: &str = "alt-c";
+const FOLLOW_KEYS: &str = "alt-f";
+const MODE_KEYS: &str = "alt-m";
+const SEARCH_KEYS: &str = "ctrl-enter";
+const SAVE_KEYS: &str = "ctrl-s";
+const NEW_DASH_KEYS: &str = "ctrl-n";
+const DELETE_DASH_KEYS: &str = "ctrl-shift-delete";
 
 struct Bound;
 impl gpui::Global for Bound {}
 
 fn bind(cx: &mut App) {
+    use gpui::KeyBinding as K;
     if cx.has_global::<Bound>() {
         return;
     }
     cx.set_global(Bound);
-    cx.bind_keys([gpui::KeyBinding::new(SIGN_IN_KEYS, SignIn, Some(CONTEXT))]);
+    let c = Some(CONTEXT);
+    cx.bind_keys([
+        K::new(SIGN_IN_KEYS, SignIn, c),
+        K::new("ctrl-1", ShowDashboards, c),
+        K::new("ctrl-2", ShowLogs, c),
+        K::new("ctrl-3", ShowAws, c),
+        K::new("ctrl-4", ShowKubernetes, c),
+        K::new("ctrl-5", ShowPagerduty, c),
+        K::new("ctrl-pagedown", NextTab, c),
+        K::new("ctrl-pageup", PrevTab, c),
+        K::new(ENV_KEYS, NextEnv, c),
+        K::new("alt-shift-e", PrevEnv, c),
+        K::new(REGION_KEYS, NextRegion, c),
+        K::new("alt-shift-r", PrevRegion, c),
+        K::new(FILTER_KEYS, FocusFilter, c),
+        K::new(REFRESH_KEYS, Refresh, c),
+        K::new(FAVS_KEYS, ToggleFavourites, c),
+        K::new(COLUMNS_KEYS, OpenColumns, c),
+        K::new("escape", Back, c),
+        K::new(FOLLOW_KEYS, Follow, c),
+        K::new(MODE_KEYS, ToggleMode, c),
+        K::new(SEARCH_KEYS, Search, c),
+        K::new(SAVE_KEYS, SaveToDashboard, c),
+        K::new(NEW_DASH_KEYS, NewDashboard, c),
+        K::new(DELETE_DASH_KEYS, DeleteDashboard, c),
+    ]);
+}
+
+/// The view each of `Ctrl+1` to `Ctrl+5` shows, in sidebar order.
+pub fn view_keys(view: DevopsView) -> String {
+    let i = DevopsView::ALL.iter().position(|v| *v == view).unwrap_or(0);
+    format!("Ctrl+{}", i + 1)
+}
+
+fn hint(keys: &str) -> impl IntoElement + use<> {
+    crate::keymap::key_hint(&crate::keymap::display_keys(keys))
+}
+
+/// `i` steps `n` items forward or back, wrapping.
+fn step(i: Option<usize>, n: usize, forward: bool) -> usize {
+    match (i, forward) {
+        (None, _) => 0,
+        (Some(i), true) => (i + 1) % n,
+        (Some(i), false) => (i + n - 1) % n,
+    }
 }
 
 /// Lines a log list draws at most; the rest are counted.
@@ -143,6 +220,10 @@ pub struct DevopsPage {
     last_dashboard: Option<usize>,
     panels: HashMap<(usize, usize), PanelData>,
     error: Option<String>,
+    /// The Columns menu while open, so Alt+C can open it as a click does.
+    columns_menu: Option<(Entity<PopupMenu>, Subscription)>,
+    /// The shell shows the page now (no tab covers it); nothing polls while it is off.
+    pub shown: bool,
     last_shown: Option<Instant>,
     last_pods: Option<Instant>,
     _subs: Vec<Subscription>,
@@ -160,7 +241,7 @@ impl DevopsPage {
         bind(cx);
         let pod_filter = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Filter: words, or column:value like status:crash")
+                .placeholder("Filter (Ctrl+F): words, or column:value like status:crash")
         });
         let page = cx.weak_entity();
         let table = cx.new(|cx| {
@@ -168,8 +249,8 @@ impl DevopsPage {
                 .col_movable(false)
                 .col_selectable(false)
         });
-        let log_filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Text or trace id to find"));
+        let log_filter = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Text or trace id to find (Ctrl+F)"));
         let minutes = cx.new(|cx| InputState::new(window, cx).placeholder("Minutes"));
         minutes.update(cx, |s, cx| s.set_value("60", window, cx));
         let dash_name = cx.new(|cx| InputState::new(window, cx).placeholder("Dashboard name"));
@@ -201,22 +282,16 @@ impl DevopsPage {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let ok = this.update(cx, |this, cx| {
                     let secs = u64::from(this.cfg.refresh_secs);
-                    let shown = this
-                        .last_shown
-                        .is_some_and(|t| t.elapsed() < Duration::from_secs(secs + 2));
                     let due = this
                         .last_pods
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(secs));
-                    if secs > 0 && shown && due && this.view == DevopsView::Kubernetes {
+                    let kube = this.shown && this.view == DevopsView::Kubernetes;
+                    if secs > 0 && kube && due {
                         this.refresh_pods(cx);
                     }
                     // The open pod's log is tailed only while its pane is on screen.
                     let logs_due = this.last_log_poll.is_none_or(|t| t.elapsed() >= LOG_POLL);
-                    let pane = this.view == DevopsView::Kubernetes && this.open_pod.is_some();
-                    if pane
-                        && logs_due
-                        && this.last_shown.is_some_and(|t| t.elapsed() < LOG_POLL * 2)
-                    {
+                    if kube && this.open_pod.is_some() && logs_due {
                         this.poll_logs(cx);
                     }
                 });
@@ -261,6 +336,8 @@ impl DevopsPage {
             last_dashboard: None,
             panels: HashMap::new(),
             error: None,
+            columns_menu: None,
+            shown: false,
             last_shown: None,
             last_pods: None,
             _subs: subs,
@@ -352,6 +429,9 @@ impl DevopsPage {
                     .on_click(move |_, _, cx| page.update(cx, |p, cx| p.set_env(name.clone(), cx))),
             );
         }
+        if this.cfg.environments.len() > 1 {
+            bar = bar.child(hint(ENV_KEYS));
+        }
         let regions = this
             .cfg
             .current_env()
@@ -378,6 +458,7 @@ impl DevopsPage {
                         }),
                 );
             }
+            bar = bar.child(hint(REGION_KEYS));
         }
         bar.into_any_element()
     }
@@ -758,6 +839,135 @@ impl DevopsPage {
         self.sync_table(cx);
     }
 
+    fn cycle_env(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let names: Vec<String> = self
+            .cfg
+            .environments
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let now = self.cfg.current_env().map(|e| e.name.clone());
+        let i = names.iter().position(|n| Some(n) == now.as_ref());
+        self.set_env(names[step(i, names.len(), forward)].clone(), cx);
+    }
+
+    fn cycle_region(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let names: Vec<String> = self
+            .cfg
+            .current_env()
+            .map(|e| e.regions.iter().map(|r| r.name.clone()).collect())
+            .unwrap_or_default();
+        if names.is_empty() {
+            return;
+        }
+        let now = self.cfg.current_region().map(|r| r.name.clone());
+        let i = names.iter().position(|n| Some(n) == now.as_ref());
+        self.set_region(names[step(i, names.len(), forward)].clone(), cx);
+    }
+
+    /// The next or previous kind on Kubernetes, or dashboard on Dashboards.
+    fn cycle_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        match self.view {
+            DevopsView::Kubernetes => {
+                let all = KubeKind::ALL;
+                let i = all.iter().position(|k| *k == self.kind());
+                self.set_kind(all[step(i, all.len(), forward)], cx);
+            }
+            DevopsView::Dashboards if !self.cfg.dashboards.is_empty() => {
+                let n = self.cfg.dashboards.len();
+                self.show_dashboard(step(self.last_dashboard, n, forward), cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// The view's main text box: the Kubernetes filter, the log search or the dashboard name.
+    fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = match self.view {
+            DevopsView::Kubernetes => &self.pod_filter,
+            DevopsView::Logs => &self.log_filter,
+            DevopsView::Dashboards if self.last_dashboard.is_some() => &self.dash_name,
+            _ => return,
+        };
+        input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// F5: fetch the view again (on Logs, run the search).
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        match self.view {
+            DevopsView::Kubernetes => self.refresh_pods(cx),
+            DevopsView::Logs => self.run_logs(cx),
+            DevopsView::Aws => self.load_aws(cx),
+            DevopsView::Pagerduty => self.load_incidents(cx),
+            DevopsView::Dashboards => {
+                if let Some(ix) = self.last_dashboard {
+                    self.load_panels(ix, cx)
+                }
+            }
+        }
+    }
+
+    /// Esc closes the pod pane or the trace, else goes on to the shell.
+    fn back(&mut self, cx: &mut Context<Self>) {
+        if self.view == DevopsView::Kubernetes && self.open_pod.is_some() {
+            self.close_pod(cx);
+        } else if self.view == DevopsView::Logs && self.trace.is_some() {
+            self.trace = None;
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn follow_log(&mut self, cx: &mut Context<Self>) {
+        self.follow = true;
+        self.log_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Opens the Columns menu; `Alt+C` and a click both land here.
+    fn open_columns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view != DevopsView::Kubernetes || self.columns_menu.is_some() {
+            return;
+        }
+        let kind = self.kind();
+        let hidden: Vec<String> = match self.cfg.kube.columns.get(kind.key()) {
+            Some(p) => p.hidden.clone(),
+            None => vec!["context".into()],
+        };
+        let page = cx.weak_entity();
+        let menu = PopupMenu::build(window, cx, move |mut menu, _, _| {
+            for c in columns(kind).into_iter().filter(|c| hideable(c.key)) {
+                let page = page.clone();
+                let key = c.key;
+                menu = menu.item(
+                    PopupMenuItem::new(c.name)
+                        .checked(!hidden.iter().any(|h| h == key))
+                        .on_click(move |_, _, cx| {
+                            let _ = page.update(cx, |p, cx| p.toggle_column(key, cx));
+                        }),
+                );
+            }
+            menu
+        });
+        let sub = cx.subscribe_in(
+            &menu,
+            window,
+            |this, _, _: &gpui::DismissEvent, window, cx| {
+                this.columns_menu = None;
+                window.focus(&this.focus, cx);
+                cx.notify();
+            },
+        );
+        menu.update(cx, |m, cx| m.focus_handle(cx).focus(window, cx));
+        self.columns_menu = Some((menu, sub));
+        cx.notify();
+    }
+
     fn open_pod(&mut self, key: PodKey, cx: &mut Context<Self>) {
         self.open_pod = Some(key.clone());
         self.detail = None;
@@ -1025,8 +1235,12 @@ impl DevopsPage {
                     .on_click(cx.listener(move |this, _, _, cx| this.show_dashboard(i, cx))),
             );
         }
+        if self.cfg.dashboards.len() > 1 {
+            tabs = tabs.child(crate::keymap::key_hint(TAB_HINT));
+        }
         tabs = tabs.child(
             Button::new("devops-new-dash")
+                .child(hint(NEW_DASH_KEYS))
                 .label("New dashboard")
                 .small()
                 .ghost()
@@ -1064,6 +1278,7 @@ impl DevopsPage {
         let theme = cx.theme().clone();
         let toolbar = h_flex().px_3().py_2().gap_2().child(
             Button::new("devops-aws-refresh")
+                .child(hint(REFRESH_KEYS))
                 .label(if self.aws_busy {
                     "Checking..."
                 } else {
@@ -1144,6 +1359,7 @@ impl DevopsPage {
         let theme = cx.theme().clone();
         let toolbar = h_flex().px_3().py_2().gap_2().child(
             Button::new("devops-pd-refresh")
+                .child(hint(REFRESH_KEYS))
                 .label(if self.incidents_busy {
                     "Loading..."
                 } else {
@@ -1284,6 +1500,7 @@ impl DevopsPage {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_kind(k, cx))),
             );
         }
+        kinds = kinds.child(crate::keymap::key_hint(TAB_HINT));
         let has_favs = !self.cfg.kube.favourites.is_empty();
         let all = self.cfg.kube.show_all;
         let favs = has_favs.then(|| {
@@ -1299,34 +1516,39 @@ impl DevopsPage {
                 )
                 .child(
                     Button::new("devops-all")
+                        .child(hint(FAVS_KEYS))
                         .label("All")
                         .small()
                         .selected(all)
                         .on_click(cx.listener(|this, _, _, cx| this.set_show_all(true, cx))),
                 )
         });
-        let hidden: Vec<String> = match self.cfg.kube.columns.get(kind.key()) {
-            Some(p) => p.hidden.clone(),
-            None => vec!["context".into()],
-        };
         let page = cx.weak_entity();
-        let columns_menu = Button::new("devops-columns")
-            .label("Columns")
-            .small()
-            .ghost()
-            .dropdown_menu(move |mut menu, _, _| {
-                for c in columns(kind).into_iter().filter(|c| hideable(c.key)) {
-                    let page = page.clone();
-                    let key = c.key;
-                    menu = menu.item(
-                        PopupMenuItem::new(c.name)
-                            .checked(!hidden.iter().any(|h| h == key))
-                            .on_click(move |_, _, cx| {
-                                let _ = page.update(cx, |p, cx| p.toggle_column(key, cx));
-                            }),
-                    );
-                }
-                menu
+        let menu = self.columns_menu.as_ref().map(|(m, _)| m.clone());
+        // Controlled, so Alt+C opens the same menu a click does.
+        let columns_menu = Popover::new("devops-columns-popover")
+            .appearance(false)
+            .overlay_closable(false)
+            .open(menu.is_some())
+            .on_open_change(move |open, window, cx| {
+                let _ = page.update(cx, |p, cx| match open {
+                    true => p.open_columns(window, cx),
+                    false => {
+                        p.columns_menu = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .trigger(
+                Button::new("devops-columns")
+                    .label("Columns")
+                    .child(hint(COLUMNS_KEYS))
+                    .small()
+                    .ghost(),
+            )
+            .content(move |_, _, _| match &menu {
+                Some(m) => m.clone().into_any_element(),
+                None => div().into_any_element(),
             });
         let (shown, total) = {
             let t = self.table.read(cx).delegate();
@@ -1349,6 +1571,7 @@ impl DevopsPage {
                 .child(columns_menu)
                 .child(
                     Button::new("devops-pods-refresh")
+                        .child(hint(REFRESH_KEYS))
                         .label(if self.pods_busy {
                             "Loading..."
                         } else {
@@ -1444,6 +1667,7 @@ impl DevopsPage {
             )
             .child(
                 Button::new("devops-pod-close")
+                    .child(hint("escape"))
                     .label("Close")
                     .small()
                     .ghost()
@@ -1562,6 +1786,7 @@ impl DevopsPage {
             .when(!following, |d| {
                 d.child(
                     Button::new("devops-log-follow")
+                        .child(hint(FOLLOW_KEYS))
                         .label("Follow")
                         .xsmall()
                         .ghost()
@@ -1681,6 +1906,7 @@ impl DevopsPage {
             )
             .child(
                 Button::new("devops-mode-filter")
+                    .child(hint(MODE_KEYS))
                     .label("Filter")
                     .small()
                     .selected(mode == LogMode::Filter)
@@ -1692,6 +1918,7 @@ impl DevopsPage {
             )
             .child(
                 Button::new("devops-logs-run")
+                    .child(hint(SEARCH_KEYS))
                     .label(if self.logs_busy {
                         "Searching..."
                     } else {
@@ -1704,6 +1931,7 @@ impl DevopsPage {
             .child(div().flex_1())
             .child(
                 Button::new("devops-logs-save")
+                    .child(hint(SAVE_KEYS))
                     .label(self.save_label())
                     .small()
                     .ghost()
@@ -1721,6 +1949,7 @@ impl DevopsPage {
             body = body.child(div().px_3().child(muted(&text, &theme)));
         } else if let Some((id, result)) = &self.trace {
             let back = Button::new("devops-trace-back")
+                .child(hint("escape"))
                 .label("Back to results")
                 .small()
                 .ghost()
@@ -1905,6 +2134,7 @@ impl DevopsPage {
             )
             .child(
                 Button::new("devops-dash-refresh")
+                    .child(hint(REFRESH_KEYS))
                     .label("Refresh")
                     .small()
                     .ghost()
@@ -1913,6 +2143,7 @@ impl DevopsPage {
             .child(div().flex_1())
             .child(
                 Button::new("devops-dash-delete")
+                    .child(hint(DELETE_DASH_KEYS))
                     .label("Delete dashboard")
                     .small()
                     .ghost()
@@ -2263,6 +2494,56 @@ impl Render for DevopsPage {
             )
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &SignIn, _, cx| this.sign_in(cx)))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle_tab(true, cx)))
+            .on_action(cx.listener(|this, _: &PrevTab, _, cx| this.cycle_tab(false, cx)))
+            .on_action(cx.listener(|this, _: &NextEnv, _, cx| this.cycle_env(true, cx)))
+            .on_action(cx.listener(|this, _: &PrevEnv, _, cx| this.cycle_env(false, cx)))
+            .on_action(cx.listener(|this, _: &NextRegion, _, cx| this.cycle_region(true, cx)))
+            .on_action(cx.listener(|this, _: &PrevRegion, _, cx| this.cycle_region(false, cx)))
+            .on_action(cx.listener(|this, _: &FocusFilter, w, cx| this.focus_filter(w, cx)))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
+            .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
+            .on_action(cx.listener(|this, _: &OpenColumns, w, cx| this.open_columns(w, cx)))
+            .on_action(cx.listener(|this, _: &ToggleFavourites, _, cx| {
+                if this.view == DevopsView::Kubernetes && !this.cfg.kube.favourites.is_empty() {
+                    this.set_show_all(!this.cfg.kube.show_all, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Follow, _, cx| {
+                if this.open_pod.is_some() {
+                    this.follow_log(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleMode, _, cx| {
+                if this.view == DevopsView::Logs {
+                    this.mode = match this.mode {
+                        LogMode::Insights => LogMode::Filter,
+                        LogMode::Filter => LogMode::Insights,
+                    };
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Search, _, cx| {
+                if this.view == DevopsView::Logs {
+                    this.run_logs(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SaveToDashboard, _, cx| {
+                if this.view == DevopsView::Logs {
+                    let q = this.current_query(cx);
+                    this.save_panel(logs_panel(&q), cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewDashboard, _, cx| {
+                if this.view == DevopsView::Dashboards {
+                    this.new_dashboard(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DeleteDashboard, _, cx| {
+                if let (DevopsView::Dashboards, Some(ix)) = (this.view, this.last_dashboard) {
+                    this.delete_dashboard(ix, cx);
+                }
+            }))
             .children(sso)
             .child(div().flex_1().min_h_0().child(body))
             .children(footer)
@@ -2429,5 +2710,41 @@ mod kube_view_tests {
             })
             .unwrap();
         run.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    #[test]
+    fn tabs_environments_and_regions_wrap_both_ways() {
+        assert_eq!(step(None, 3, true), 0);
+        assert_eq!(step(Some(2), 3, true), 0);
+        assert_eq!(step(Some(0), 3, false), 2);
+        assert_eq!(step(Some(1), 3, false), 0);
+    }
+
+    #[test]
+    fn every_page_key_parses_and_views_read_ctrl_1_to_5() {
+        for k in [
+            SIGN_IN_KEYS,
+            ENV_KEYS,
+            REGION_KEYS,
+            FILTER_KEYS,
+            REFRESH_KEYS,
+            FAVS_KEYS,
+            COLUMNS_KEYS,
+            FOLLOW_KEYS,
+            MODE_KEYS,
+            SEARCH_KEYS,
+            SAVE_KEYS,
+            NEW_DASH_KEYS,
+            DELETE_DASH_KEYS,
+        ] {
+            gpui::Keystroke::parse(k).unwrap_or_else(|_| panic!("bad keys {k}"));
+        }
+        assert_eq!(view_keys(DevopsView::Dashboards), "Ctrl+1");
+        assert_eq!(view_keys(DevopsView::Pagerduty), "Ctrl+5");
     }
 }
