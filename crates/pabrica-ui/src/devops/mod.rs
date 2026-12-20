@@ -2,6 +2,9 @@
 //! from the sidebar. All but PagerDuty read the environment picked at the top. Every call runs
 //! only while its view shows. See `docs/specs/devops.md`.
 
+mod highlight;
+mod kube;
+mod kube_table;
 mod model;
 
 use std::collections::HashMap;
@@ -9,19 +12,27 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
+    HighlightStyle, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription, Task,
+    Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::resizable::{h_resizable, resizable_panel};
+use gpui_component::table::{DataTable, TableEvent, TableState};
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use pabrica_config::{DevopsConfig, Panel};
 use pabrica_core::{
-    AwsStatus, Command, DevopsView, EngineHandle, EntityRef, Incident, IncidentStatus, LogLine,
-    LogMode, LogQuery, LogResult, PodDetail, PodFilter, PodList, Reply, Route,
+    AwsStatus, Command, DevopsView, EngineHandle, EntityRef, Incident, IncidentStatus, KubeKind,
+    LogLine, LogMode, LogQuery, LogResult, PodDetail, PodFilter, PodList, PodLogLine, Reply,
+    ResourceList, Route,
 };
 
 pub use model::*;
+
+use kube::*;
+use kube_table::KubeTable;
 
 gpui::actions!(
     devops,
@@ -55,6 +66,10 @@ fn bind(cx: &mut App) {
 const MAX_LINES: usize = 2000;
 /// Rows a dashboard panel draws.
 const PANEL_ROWS: usize = 40;
+/// How often the open pod's log is tailed.
+const LOG_POLL: Duration = Duration::from_secs(2);
+/// Log lines the pod pane keeps; older ones drop off the top.
+const POD_LOG_LINES: usize = 3000;
 
 /// The page asks the shell to go somewhere, so the route, history and sidebar follow.
 #[derive(Clone, Debug, PartialEq)]
@@ -89,10 +104,23 @@ pub struct DevopsPage {
     focus: FocusHandle,
     // Kubernetes
     pods: Option<PodList>,
+    /// Deployments, services and the rest, for the kind picked.
+    resources: Option<ResourceList>,
     pods_busy: bool,
     pod_filter: Entity<InputState>,
+    table: Entity<TableState<KubeTable>>,
     open_pod: Option<PodKey>,
     detail: Option<Result<PodDetail, String>>,
+    /// The open pod's log, tailed while its pane shows.
+    pod_logs: Vec<PodLogLine>,
+    log_errors: Vec<String>,
+    log_busy: bool,
+    last_log_poll: Option<Instant>,
+    log_scroll: ScrollHandle,
+    /// Keep the log scrolled to its end; scrolling up pauses it.
+    follow: bool,
+    /// The user scrolled down, so reaching the end resumes following.
+    check_bottom: bool,
     // Logs
     log_filter: Entity<InputState>,
     minutes: Entity<InputState>,
@@ -130,17 +158,31 @@ impl Focusable for DevopsPage {
 impl DevopsPage {
     pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         bind(cx);
-        let pod_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter pods"));
+        let pod_filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Filter: words, or column:value like status:crash")
+        });
+        let page = cx.weak_entity();
+        let table = cx.new(|cx| {
+            TableState::new(KubeTable::new(page), window, cx)
+                .col_movable(false)
+                .col_selectable(false)
+        });
         let log_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Text or trace id to find"));
         let minutes = cx.new(|cx| InputState::new(window, cx).placeholder("Minutes"));
         minutes.update(cx, |s, cx| s.set_value("60", window, cx));
         let dash_name = cx.new(|cx| InputState::new(window, cx).placeholder("Dashboard name"));
         let subs = vec![
-            cx.subscribe(&pod_filter, |_, _, ev: &InputEvent, cx| {
+            cx.subscribe(&pod_filter, |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
-                    cx.notify();
+                    this.sync_table(cx);
                 }
+            }),
+            cx.subscribe(&table, |this, _, ev: &TableEvent, cx| match ev {
+                TableEvent::SelectRow(ix) => this.select_row(*ix, cx),
+                TableEvent::ColumnWidthsChanged(w) => this.save_widths(w, cx),
+                _ => {}
             }),
             cx.subscribe(&log_filter, |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -168,6 +210,15 @@ impl DevopsPage {
                     if secs > 0 && shown && due && this.view == DevopsView::Kubernetes {
                         this.refresh_pods(cx);
                     }
+                    // The open pod's log is tailed only while its pane is on screen.
+                    let logs_due = this.last_log_poll.is_none_or(|t| t.elapsed() >= LOG_POLL);
+                    let pane = this.view == DevopsView::Kubernetes && this.open_pod.is_some();
+                    if pane
+                        && logs_due
+                        && this.last_shown.is_some_and(|t| t.elapsed() < LOG_POLL * 2)
+                    {
+                        this.poll_logs(cx);
+                    }
                 });
                 if ok.is_err() {
                     break;
@@ -182,10 +233,19 @@ impl DevopsPage {
             loaded: false,
             focus: cx.focus_handle(),
             pods: None,
+            resources: None,
             pods_busy: false,
             pod_filter,
+            table,
             open_pod: None,
             detail: None,
+            pod_logs: Vec::new(),
+            log_errors: Vec::new(),
+            log_busy: false,
+            last_log_poll: None,
+            log_scroll: ScrollHandle::new(),
+            follow: true,
+            check_bottom: false,
             log_filter,
             minutes,
             groups: Vec::new(),
@@ -328,6 +388,9 @@ impl DevopsPage {
         if let Some(p) = &self.pods {
             texts.extend(p.errors.iter().map(String::as_str));
         }
+        if let Some(r) = &self.resources {
+            texts.extend(r.errors.iter().map(String::as_str));
+        }
         match &self.logs {
             Some(Ok(l)) => texts.extend(l.errors.iter().map(String::as_str)),
             Some(Err(e)) => texts.push(e),
@@ -373,8 +436,8 @@ impl DevopsPage {
     /// Drops what the old environment or region showed and fetches the view again.
     fn refetch(&mut self, cx: &mut Context<Self>) {
         self.pods = None;
-        self.open_pod = None;
-        self.detail = None;
+        self.resources = None;
+        self.close_pod(cx);
         self.groups.clear();
         self.logs = None;
         self.trace = None;
@@ -419,6 +482,7 @@ impl DevopsPage {
                     if !this.view_chosen {
                         this.view = this.cfg.view.unwrap_or_default();
                     }
+                    this.sync_table(cx);
                 }
                 if fetch {
                     this.fetch(cx);
@@ -496,6 +560,23 @@ impl DevopsPage {
         .detach();
     }
 
+    /// The kind of object the Kubernetes view lists.
+    fn kind(&self) -> KubeKind {
+        self.cfg.kube.kind.unwrap_or_default()
+    }
+
+    fn set_kind(&mut self, kind: KubeKind, cx: &mut Context<Self>) {
+        if self.kind() == kind {
+            return;
+        }
+        self.cfg.kube.kind = Some(kind);
+        self.remember(serde_json::json!({ "kube": { "kind": kind } }), cx);
+        self.resources = None;
+        self.sync_table(cx);
+        self.refresh_pods(cx);
+    }
+
+    /// Lists the kind picked; pods too when its rows expand to them.
     fn refresh_pods(&mut self, cx: &mut Context<Self>) {
         if self.pods_busy {
             return;
@@ -503,50 +584,198 @@ impl DevopsPage {
         self.pods_busy = true;
         self.last_pods = Some(Instant::now());
         let engine = self.engine.clone();
+        let kind = self.kind();
         let filter = env_pods(self.env().as_deref(), &PodFilter::default());
-        let asked = filter.env.clone();
+        let asked = (filter.env.clone(), kind);
+        let need_pods = matches!(
+            kind,
+            KubeKind::Pods | KubeKind::Deployments | KubeKind::Services | KubeKind::Jobs
+        );
         cx.spawn(async move |this, cx| {
-            let got = engine.call(Command::DevopsPods { filter }).await;
+            let pods = match need_pods {
+                true => Some(
+                    engine
+                        .call(Command::DevopsPods {
+                            filter: filter.clone(),
+                        })
+                        .await,
+                ),
+                false => None,
+            };
+            let resources = match kind {
+                KubeKind::Pods => None,
+                _ => Some(engine.call(Command::DevopsResources { kind, filter }).await),
+            };
             let _ = this.update(cx, |this, cx| {
                 this.pods_busy = false;
-                // The environment changed while this was out.
-                if this.env() != asked {
+                // The environment or kind changed while this was out.
+                if (this.env(), this.kind()) != asked {
                     this.refresh_pods(cx);
                     return;
                 }
-                match got {
-                    Ok(Reply::Pods(list)) => {
-                        this.pods = Some(*list);
-                        this.error = None;
-                    }
-                    Ok(other) => this.error = Some(format!("Unexpected reply: {other:?}")),
-                    Err(e) => this.error = Some(e.message),
+                this.error = None;
+                match pods {
+                    Some(Ok(Reply::Pods(list))) => this.pods = Some(*list),
+                    Some(Ok(other)) => this.error = Some(format!("Unexpected reply: {other:?}")),
+                    Some(Err(e)) => this.error = Some(e.message),
+                    None => {}
                 }
-                cx.notify();
+                match resources {
+                    Some(Ok(Reply::Resources(list))) => this.resources = Some(*list),
+                    Some(Ok(other)) => this.error = Some(format!("Unexpected reply: {other:?}")),
+                    Some(Err(e)) => this.error = Some(e.message),
+                    None => {}
+                }
+                this.sync_table(cx);
             });
         })
         .detach();
+        self.sync_table(cx);
+    }
+
+    /// Hands the rows, columns, filter and favourites to the table.
+    fn sync_table(&mut self, cx: &mut Context<Self>) {
+        let kind = self.kind();
+        let pods = self
+            .pods
+            .as_ref()
+            .map(|l| l.pods.clone())
+            .unwrap_or_default();
+        let items = match kind {
+            KubeKind::Pods => pods.iter().map(pod_item).collect(),
+            _ => self
+                .resources
+                .as_ref()
+                .map(|r| r.items.clone())
+                .unwrap_or_default(),
+        };
+        let view = self.cfg.kube.clone();
+        let text = self.pod_filter.read(cx).value().to_string();
+        let open = self.open_pod.clone();
+        let loading = self.pods_busy
+            && match kind {
+                KubeKind::Pods => self.pods.is_none(),
+                _ => self.resources.is_none(),
+            };
+        self.table.update(cx, |t, cx| {
+            let d = t.delegate_mut();
+            let cols = visible_columns(kind, &view);
+            let cols_changed = d.cols != cols;
+            if d.kind != kind {
+                d.sort = None;
+                d.expanded.clear();
+            }
+            d.kind = kind;
+            d.filter = parse_filter(&text, &cols);
+            d.cols = cols;
+            d.items = items;
+            d.pods = pods;
+            d.view = view;
+            d.open = open;
+            d.loading = loading;
+            d.rebuild();
+            if cols_changed {
+                t.refresh(cx);
+            }
+            cx.notify();
+        });
         cx.notify();
     }
 
-    fn open_pod(&mut self, key: PodKey, cx: &mut Context<Self>) {
-        if self.open_pod.as_ref() == Some(&key) {
-            self.open_pod = None;
-            self.detail = None;
-            cx.notify();
-            return;
+    /// A click (or arrow key) on a row: a pod opens its pane; a service or deployment shows its pods.
+    fn select_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let (pod, expand) = {
+            let t = self.table.read(cx).delegate();
+            let expand = match t.row(ix) {
+                Some(kube_table::RowRef::Item(r)) if t.expandable(r) => Some(row_key(r)),
+                _ => None,
+            };
+            (t.pod_key(ix), expand)
+        };
+        if let Some(key) = pod {
+            if self.open_pod.as_ref() != Some(&key) {
+                self.open_pod(key, cx);
+            }
+        } else if let Some(key) = expand {
+            self.table.update(cx, |t, cx| {
+                let d = t.delegate_mut();
+                if !d.expanded.remove(&key) {
+                    d.expanded.insert(key);
+                }
+                d.rebuild();
+                cx.notify();
+            });
         }
+    }
+
+    pub(crate) fn toggle_favourite(&mut self, namespace: &str, name: &str, cx: &mut Context<Self>) {
+        self.cfg.kube.toggle_favourite(namespace, name);
+        self.save_kube(cx);
+    }
+
+    /// Adds `column:value` to the filter box, from a row's menu.
+    pub(crate) fn add_filter(&mut self, term: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = format!("{} {term}", self.pod_filter.read(cx).value().trim());
+        self.pod_filter
+            .update(cx, |s, cx| s.set_value(text.trim().to_owned(), window, cx));
+        self.sync_table(cx);
+    }
+
+    fn toggle_column(&mut self, key: &str, cx: &mut Context<Self>) {
+        let kind = self.kind();
+        toggle_column(&mut self.cfg.kube, kind, key);
+        self.save_kube(cx);
+    }
+
+    fn set_show_all(&mut self, all: bool, cx: &mut Context<Self>) {
+        self.cfg.kube.show_all = all;
+        self.save_kube(cx);
+    }
+
+    fn save_widths(&mut self, widths: &[gpui::Pixels], cx: &mut Context<Self>) {
+        let cols = self.table.read(cx).delegate().cols.clone();
+        let kind = self.kind();
+        let prefs = prefs_mut(&mut self.cfg.kube, kind);
+        for (c, w) in cols.iter().zip(widths) {
+            if c.key != STAR {
+                prefs.widths.insert(c.key.to_owned(), f32::from(*w).round());
+            }
+        }
+        self.save_kube(cx);
+    }
+
+    /// Saves `devops.kube` whole and redraws the table with it.
+    fn save_kube(&mut self, cx: &mut Context<Self>) {
+        self.remember(serde_json::json!({ "kube": self.cfg.kube }), cx);
+        self.sync_table(cx);
+    }
+
+    fn close_pod(&mut self, cx: &mut Context<Self>) {
+        self.open_pod = None;
+        self.detail = None;
+        self.pod_logs.clear();
+        self.log_errors.clear();
+        self.sync_table(cx);
+    }
+
+    fn open_pod(&mut self, key: PodKey, cx: &mut Context<Self>) {
         self.open_pod = Some(key.clone());
         self.detail = None;
+        self.pod_logs.clear();
+        self.log_errors.clear();
+        self.follow = true;
+        self.sync_table(cx);
+        self.poll_logs(cx);
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let (context, namespace, name) = key.clone();
+            // The log comes from the tail below, so only one line of it here.
             let got = engine
                 .call(Command::DevopsPod {
                     context,
                     namespace,
                     name,
-                    tail: 100,
+                    tail: 1,
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -563,6 +792,59 @@ impl DevopsPage {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Fetches the open pod's newest log lines: its last 300 first, then only lines after the
+    /// newest one held.
+    fn poll_logs(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.open_pod.clone() else {
+            return;
+        };
+        if self.log_busy {
+            return;
+        }
+        self.log_busy = true;
+        self.last_log_poll = Some(Instant::now());
+        let since = self.pod_logs.iter().rev().find_map(|l| l.at);
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let (context, namespace, name) = key.clone();
+            let got = engine
+                .call(Command::DevopsPodLogs {
+                    context,
+                    namespace,
+                    name,
+                    container: None,
+                    since,
+                    tail: if since.is_some() { 1000 } else { 300 },
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.log_busy = false;
+                if this.open_pod.as_ref() != Some(&key) {
+                    return;
+                }
+                match got {
+                    Ok(Reply::PodLogs(l)) => {
+                        if since.is_none() {
+                            this.pod_logs.clear();
+                        }
+                        let new = !l.lines.is_empty();
+                        this.pod_logs.extend(l.lines);
+                        let over = this.pod_logs.len().saturating_sub(POD_LOG_LINES);
+                        this.pod_logs.drain(..over);
+                        this.log_errors = l.errors;
+                        if new && this.follow {
+                            this.log_scroll.scroll_to_bottom();
+                        }
+                    }
+                    Ok(other) => this.log_errors = vec![format!("Unexpected reply: {other:?}")],
+                    Err(e) => this.log_errors = vec![e.message],
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn current_query(&self, cx: &App) -> LogQuery {
@@ -765,7 +1047,7 @@ impl DevopsPage {
                 .px_3()
                 .py_2()
                 .child(muted(
-                    "No dashboards yet. Press New dashboard, or Save to a dashboard on Logs or Kubernetes.",
+                    "No dashboards yet. Press New dashboard, or Save to a dashboard on Logs.",
                     cx.theme(),
                 ))
                 .into_any_element(),
@@ -991,138 +1273,240 @@ impl DevopsPage {
 
     fn render_pods(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let text = self.pod_filter.read(cx).value().to_string();
-        let save_to = self.save_label();
-        let toolbar = h_flex()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .child(
-                div()
-                    .w(px(280.0))
-                    .child(Input::new(&self.pod_filter).small()),
-            )
-            .child(
-                Button::new("devops-pods-refresh")
-                    .label(if self.pods_busy {
-                        "Loading..."
-                    } else {
-                        "Refresh"
-                    })
+        let kind = self.kind();
+        let mut kinds = h_flex().gap_1();
+        for k in KubeKind::ALL {
+            kinds = kinds.child(
+                Button::new(SharedString::from(format!("devops-kind-{}", k.key())))
+                    .label(k.label())
                     .small()
-                    .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh_pods(cx))),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("devops-pods-save")
-                    .label(save_to)
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let text = this.pod_filter.read(cx).value().to_string();
-                        this.save_panel(pods_panel(&PodFilter::default(), &text), cx)
-                    })),
+                    .selected(k == kind)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_kind(k, cx))),
             );
-        let mut body = v_flex().px_3().gap_1();
-        match &self.pods {
-            None if self.pods_busy => body = body.child(muted("Loading pods...", &theme)),
-            None => body = body.child(muted("Pods load when you open this page.", &theme)),
-            Some(list) => {
-                for e in &list.errors {
-                    body = body.child(div().text_sm().text_color(theme.danger).child(e.clone()));
-                }
-                let now = chrono::Utc::now();
-                let shown: Vec<_> = list.pods.iter().filter(|p| pod_matches(p, &text)).collect();
-                if shown.is_empty() && list.errors.is_empty() {
-                    body = body.child(muted("No pods match.", &theme));
-                }
-                if !shown.is_empty() {
-                    body = body.child(pod_header(&theme));
-                }
-                for p in shown {
-                    let key: PodKey = (p.context.clone(), p.namespace.clone(), p.name.clone());
-                    let open = self.open_pod.as_ref() == Some(&key);
-                    let id =
-                        SharedString::from(format!("pod-{}-{}-{}", p.context, p.namespace, p.name));
-                    body = body.child(
-                        pod_row_el(p, &age(p.created, now), &theme)
-                            .id(id)
-                            .when(open, |d| d.bg(theme.accent))
-                            .hover(|d| d.bg(theme.secondary))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.open_pod(key.clone(), cx)),
-                            ),
+        }
+        let has_favs = !self.cfg.kube.favourites.is_empty();
+        let all = self.cfg.kube.show_all;
+        let favs = has_favs.then(|| {
+            h_flex()
+                .gap_1()
+                .child(
+                    Button::new("devops-favs")
+                        .label("★ Favourites")
+                        .small()
+                        .selected(!all)
+                        .tooltip("Only what you starred")
+                        .on_click(cx.listener(|this, _, _, cx| this.set_show_all(false, cx))),
+                )
+                .child(
+                    Button::new("devops-all")
+                        .label("All")
+                        .small()
+                        .selected(all)
+                        .on_click(cx.listener(|this, _, _, cx| this.set_show_all(true, cx))),
+                )
+        });
+        let hidden: Vec<String> = match self.cfg.kube.columns.get(kind.key()) {
+            Some(p) => p.hidden.clone(),
+            None => vec!["context".into()],
+        };
+        let page = cx.weak_entity();
+        let columns_menu = Button::new("devops-columns")
+            .label("Columns")
+            .small()
+            .ghost()
+            .dropdown_menu(move |mut menu, _, _| {
+                for c in columns(kind).into_iter().filter(|c| hideable(c.key)) {
+                    let page = page.clone();
+                    let key = c.key;
+                    menu = menu.item(
+                        PopupMenuItem::new(c.name)
+                            .checked(!hidden.iter().any(|h| h == key))
+                            .on_click(move |_, _, cx| {
+                                let _ = page.update(cx, |p, cx| p.toggle_column(key, cx));
+                            }),
                     );
                 }
-            }
-        }
+                menu
+            });
+        let (shown, total) = {
+            let t = self.table.read(cx).delegate();
+            let items = t
+                .lines
+                .iter()
+                .filter(|l| matches!(l, Line::Item(_)))
+                .count();
+            (items, t.items.len())
+        };
+        let toolbar = v_flex().px_3().py_2().gap_2().child(kinds).child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(340.0))
+                        .child(Input::new(&self.pod_filter).small()),
+                )
+                .children(favs)
+                .child(columns_menu)
+                .child(
+                    Button::new("devops-pods-refresh")
+                        .label(if self.pods_busy {
+                            "Loading..."
+                        } else {
+                            "Refresh"
+                        })
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_pods(cx))),
+                )
+                .child(div().flex_1())
+                .child(muted(&format!("{shown} of {total}"), &theme)),
+        );
+        let errors: Vec<String> = self
+            .pods
+            .iter()
+            .flat_map(|p| p.errors.clone())
+            .chain(self.resources.iter().flat_map(|r| r.errors.clone()))
+            .collect();
         let list = v_flex()
-            .id("devops-pod-list")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .pb_3()
-            .child(body);
-        let detail = self
-            .open_pod
-            .as_ref()
-            .map(|_| self.render_pod_detail(&theme));
+            .size_full()
+            .children(errors.into_iter().map(|e| {
+                div()
+                    .px_3()
+                    .pb_1()
+                    .text_sm()
+                    .text_color(theme.danger)
+                    .child(e)
+            }))
+            .child(
+                div().flex_1().min_h_0().child(
+                    DataTable::new(&self.table)
+                        .small()
+                        .bordered(false)
+                        .accessibility_label("Kubernetes objects"),
+                ),
+            );
+        let body = match &self.open_pod {
+            None => list.into_any_element(),
+            Some(_) => {
+                let width = self.cfg.kube.detail_width.unwrap_or(560.0).max(280.0);
+                let page = cx.weak_entity();
+                h_resizable("devops-kube-split")
+                    .on_resize(move |state, _, cx| {
+                        let Some(w) = state.read(cx).sizes().get(1).copied() else {
+                            return;
+                        };
+                        let _ = page.update(cx, |p, cx| {
+                            p.cfg.kube.detail_width = Some(f32::from(w).round());
+                            p.remember(
+                                serde_json::json!({ "kube": { "detail_width": p.cfg.kube.detail_width } }),
+                                cx,
+                            );
+                        });
+                    })
+                    .child(resizable_panel().child(list))
+                    .child(
+                        resizable_panel()
+                            .size(px(width))
+                            .size_range(px(280.0)..px(4000.0))
+                            .child(self.render_pod_pane(cx)),
+                    )
+                    .into_any_element()
+            }
+        };
         v_flex()
             .size_full()
             .child(toolbar)
-            .child(list)
-            .children(detail)
+            .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 
-    fn render_pod_detail(&self, theme: &gpui_component::Theme) -> AnyElement {
-        let mut d = v_flex()
-            .id("devops-pod-detail")
-            .h(px(340.0))
-            .overflow_y_scroll()
-            .border_t_1()
-            .border_color(theme.border)
+    /// The pane to the right of the table: the open pod's containers, events and live log.
+    fn render_pod_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let title = self
+            .open_pod
+            .as_ref()
+            .map(|(_, ns, name)| format!("{ns} / {name}"))
+            .unwrap_or_default();
+        let header = h_flex()
             .px_3()
             .py_2()
-            .gap_2();
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                Button::new("devops-pod-close")
+                    .label("Close")
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.close_pod(cx))),
+            );
+        let mut info = v_flex()
+            .id("devops-pod-info")
+            .max_h(px(240.0))
+            .overflow_y_scroll()
+            .px_3()
+            .py_2()
+            .gap_1();
         match &self.detail {
-            None => d = d.child(muted("Loading the pod...", theme)),
-            Some(Err(e)) => d = d.child(div().text_color(theme.danger).child(e.clone())),
+            None => info = info.child(muted("Loading the pod...", &theme)),
+            Some(Err(e)) => info = info.child(div().text_color(theme.danger).child(e.clone())),
             Some(Ok(p)) => {
-                d = d.child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(format!("{} / {}", p.pod.namespace, p.pod.name)),
-                );
-                for e in &p.errors {
-                    d = d.child(div().text_sm().text_color(theme.danger).child(e.clone()));
+                for e in p.errors.iter().filter(|e| !e.starts_with("logs of")) {
+                    info = info.child(div().text_sm().text_color(theme.danger).child(e.clone()));
                 }
-                d = d.child(section_title("Containers", theme));
+                info = info.child(section_title("Containers", &theme));
                 for c in &p.containers {
                     let state = match &c.reason {
                         Some(r) => format!("{} ({r})", c.state),
                         None => c.state.clone(),
                     };
-                    d = d.child(
+                    let bad = !c.ready && c.state != "running" || c.reason.is_some();
+                    info = info.child(
                         h_flex()
                             .gap_3()
                             .text_sm()
-                            .child(div().w(px(160.0)).truncate().child(c.name.clone()))
-                            .child(div().w(px(180.0)).child(state))
-                            .child(div().w(px(90.0)).child(format!("{} restarts", c.restarts)))
+                            .child(
+                                div()
+                                    .w(px(120.0))
+                                    .flex_none()
+                                    .truncate()
+                                    .child(c.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(170.0))
+                                    .flex_none()
+                                    .when(bad, |d| d.text_color(theme.danger))
+                                    .child(state),
+                            )
+                            .child(
+                                div()
+                                    .w(px(80.0))
+                                    .flex_none()
+                                    .child(format!("{} restarts", c.restarts)),
+                            )
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .truncate()
                                     .text_color(theme.muted_foreground)
                                     .child(c.image.clone()),
                             ),
                     );
                 }
-                d = d.child(section_title("Events", theme));
+                info = info.child(section_title("Events", &theme));
                 if p.events.is_empty() {
-                    d = d.child(muted("No recent events.", theme));
+                    info = info.child(muted("No recent events.", &theme));
                 }
                 for e in &p.events {
                     let when =
@@ -1133,32 +1517,110 @@ impl DevopsPage {
                         })
                         .unwrap_or_default();
                     let warn = e.kind == "Warning";
-                    d = d.child(
+                    info = info.child(
                         h_flex()
                             .gap_3()
                             .text_sm()
-                            .child(div().w(px(70.0)).child(when))
+                            .items_start()
+                            .child(div().w(px(60.0)).flex_none().child(when))
                             .child(
                                 div()
-                                    .w(px(140.0))
+                                    .w(px(130.0))
+                                    .flex_none()
                                     .when(warn, |d| d.text_color(theme.danger))
                                     .child(e.reason.clone()),
                             )
-                            .child(div().w(px(40.0)).child(format!("x{}", e.count)))
-                            .child(div().flex_1().child(e.message.clone())),
+                            .child(div().w(px(36.0)).flex_none().child(format!("x{}", e.count)))
+                            .child(div().flex_1().min_w_0().child(e.message.clone())),
                     );
                 }
-                d = d.child(section_title("Last log lines", theme));
-                d = d.child(
-                    div()
-                        .font_family("monospace")
-                        .text_xs()
-                        .whitespace_normal()
-                        .children(p.logs.lines().map(|l| div().child(l.to_owned()))),
-                );
             }
         }
-        d.into_any_element()
+        let following = self.follow;
+        let log_bar = h_flex()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(section_title("Log", &theme))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(if following {
+                        theme.success
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(if following {
+                        "● Live"
+                    } else {
+                        "Paused while you scroll"
+                    }),
+            )
+            .child(div().flex_1())
+            .when(!following, |d| {
+                d.child(
+                    Button::new("devops-log-follow")
+                        .label("Follow")
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.follow = true;
+                            this.log_scroll.scroll_to_bottom();
+                            cx.notify();
+                        })),
+                )
+            });
+        // Back at the end after scrolling down: follow again.
+        let at_end = self.log_scroll.offset().y <= -self.log_scroll.max_offset().y + px(4.0);
+        if !self.follow && self.check_bottom && at_end {
+            self.follow = true;
+            self.check_bottom = false;
+        }
+        let multi = self
+            .pod_logs
+            .first()
+            .is_some_and(|f| self.pod_logs.iter().any(|l| l.container != f.container));
+        let family = log_font(cx);
+        let mut log = div()
+            .id("devops-pod-log")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.log_scroll)
+            .on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, window, cx| {
+                let dy = e.delta.pixel_delta(window.line_height()).y;
+                if dy > px(0.0) {
+                    this.follow = false;
+                    this.check_bottom = false;
+                } else if dy < px(0.0) {
+                    this.check_bottom = true;
+                }
+                cx.notify();
+            }))
+            .px_3()
+            .pb_2()
+            .font_family(family)
+            .text_xs();
+        for e in &self.log_errors {
+            log = log.child(div().text_color(theme.danger).child(e.clone()));
+        }
+        if self.pod_logs.is_empty() && self.log_errors.is_empty() {
+            log = log.child(muted("No log lines yet.", &theme));
+        }
+        for l in &self.pod_logs {
+            log = log.child(pod_log_line(l, multi, &theme));
+        }
+        v_flex()
+            .size_full()
+            .border_l_1()
+            .border_color(theme.border)
+            .child(header)
+            .child(info)
+            .child(log_bar)
+            .child(log)
+            .into_any_element()
     }
 
     fn save_label(&self) -> String {
@@ -1459,7 +1921,7 @@ impl DevopsPage {
         let mut panels = v_flex().px_3().pb_3().gap_3();
         if dash.panels.is_empty() {
             panels = panels.child(muted(
-                "No panels yet. On Kubernetes or Logs, set a filter and press Save to this dashboard.",
+                "No panels yet. On Logs, set a search and press Save to this dashboard.",
                 &theme,
             ));
         }
@@ -1539,6 +2001,86 @@ impl DevopsPage {
             )
             .into_any_element()
     }
+}
+
+/// JetBrains Mono, as the terminal uses it, else the theme's mono font.
+fn log_font(cx: &App) -> SharedString {
+    static FONT: std::sync::OnceLock<Option<&str>> = std::sync::OnceLock::new();
+    let found = *FONT.get_or_init(|| {
+        let names = cx.text_system().all_font_names();
+        crate::terminal::TERMINAL_FONTS
+            .into_iter()
+            .chain(["JetBrains Mono"])
+            .find(|f| names.iter().any(|n| n == f))
+    });
+    found.map_or_else(|| cx.theme().mono_font_family.clone(), Into::into)
+}
+
+fn tok_color(t: highlight::Tok, theme: &gpui_component::Theme) -> gpui::Hsla {
+    use highlight::{Level, Tok};
+    match t {
+        Tok::Time => theme.muted_foreground,
+        Tok::Level(Level::Error) => theme.danger,
+        Tok::Level(Level::Warn) => theme.warning,
+        Tok::Level(Level::Info) => theme.info,
+        Tok::Level(Level::Debug) => theme.muted_foreground,
+        Tok::Key => theme.cyan,
+        Tok::Str => theme.green,
+        Tok::Num => theme.magenta,
+        Tok::Punct => theme.muted_foreground,
+    }
+}
+
+/// One pod log line: its local time, its container when there are several, and the text
+/// coloured by [`highlight::highlight`].
+fn pod_log_line(l: &PodLogLine, multi: bool, theme: &gpui_component::Theme) -> AnyElement {
+    let spans = highlight::highlight(&l.text);
+    let error = highlight::line_level(&spans) == Some(highlight::Level::Error);
+    let highlights: Vec<_> = spans
+        .into_iter()
+        .map(|(r, t)| {
+            (
+                r,
+                HighlightStyle {
+                    color: Some(tok_color(t, theme)),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    let when =
+        l.at.map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%H:%M:%S%.3f")
+                .to_string()
+        })
+        .unwrap_or_default();
+    h_flex()
+        .gap_2()
+        .items_start()
+        .when(error, |d| d.bg(theme.danger.opacity(0.06)))
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme.muted_foreground)
+                .child(when),
+        )
+        .when(multi, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .text_color(theme.blue)
+                    .child(format!("[{}]", l.container)),
+            )
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .child(StyledText::new(l.text.clone()).with_highlights(highlights)),
+        )
+        .into_any_element()
 }
 
 fn logs_of(got: Result<Reply, pabrica_core::EngineError>) -> Result<LogResult, String> {
@@ -1788,5 +2330,104 @@ mod local_terminal_tests {
             })
             .ui_only()
         );
+    }
+}
+
+#[cfg(test)]
+mod kube_view_tests {
+    use gpui::px;
+    use pabrica_core::{KubeKind, KubeResource, Pod, PodDetail, PodList, PodLogLine, ResourceList};
+
+    use super::*;
+
+    fn pod(name: &str, status: &str, ready: &str, restarts: u32) -> Pod {
+        Pod {
+            context: "dev".into(),
+            namespace: "doors".into(),
+            name: name.into(),
+            ready: ready.into(),
+            status: status.into(),
+            restarts,
+            created: None,
+            node: None,
+            labels: [("app".to_owned(), "doors-api".to_owned())].into(),
+        }
+    }
+
+    /// A service expands to its two pods, a pod opens the pane on the right with a coloured log,
+    /// and all of it draws.
+    #[test]
+    fn a_service_expands_to_its_pods_and_a_pod_opens_its_pane() {
+        let run = std::thread::Builder::new()
+            .stack_size(4 * 1024 * 1024)
+            .spawn(|| {
+                let engine = pabrica_core::fixtures::FakeEngine::start();
+                let mut app = gpui::TestAppContext::single();
+                app.update(gpui_component::init);
+                let (page, cx) =
+                    app.add_window_view(|window, cx| DevopsPage::new(engine, window, cx));
+                let pods = vec![
+                    pod("doors-api-7d9c5b6f4-abcde", "Running", "1/1", 0),
+                    pod("doors-api-7d9c5b6f4-fghij", "CrashLoopBackOff", "0/1", 7),
+                ];
+                page.update(cx, |p, cx| {
+                    p.loaded = true;
+                    p.view = DevopsView::Kubernetes;
+                    p.cfg.kube.kind = Some(KubeKind::Services);
+                    p.pods = Some(PodList {
+                        pods: pods.clone(),
+                        errors: Vec::new(),
+                    });
+                    p.resources = Some(ResourceList {
+                        items: vec![KubeResource {
+                            kind: KubeKind::Services,
+                            context: "dev".into(),
+                            namespace: "doors".into(),
+                            name: "doors-api".into(),
+                            created: None,
+                            fields: Default::default(),
+                            selector: [("app".to_owned(), "doors-api".to_owned())].into(),
+                            unhealthy: false,
+                        }],
+                        errors: Vec::new(),
+                    });
+                    p.sync_table(cx);
+                    p.select_row(0, cx);
+                });
+                let lines = page.read_with(cx, |p, cx| p.table.read(cx).delegate().lines.len());
+                assert_eq!(lines, 3, "the service and its two pods");
+
+                page.update(cx, |p, cx| {
+                    p.select_row(2, cx);
+                    assert_eq!(
+                        p.open_pod.as_ref().map(|k| k.2.as_str()),
+                        Some("doors-api-7d9c5b6f4-fghij")
+                    );
+                    p.detail = Some(Ok(PodDetail {
+                        pod: pods[1].clone(),
+                        containers: Vec::new(),
+                        events: Vec::new(),
+                        logs: String::new(),
+                        errors: Vec::new(),
+                    }));
+                    p.pod_logs = vec![PodLogLine {
+                        at: Some(chrono::Utc::now()),
+                        container: "api".into(),
+                        text: r#"{"level":"error","msg":"boom","n":1}"#.into(),
+                    }];
+                });
+                let page2 = page.clone();
+                cx.draw(
+                    gpui::point(px(0.), px(0.)),
+                    gpui::size(px(1400.), px(900.)),
+                    |_, _| page2.into_element(),
+                );
+                // Starring the service's name keeps only favourites.
+                page.update(cx, |p, cx| p.toggle_favourite("doors", "other", cx));
+                let lines = page.read_with(cx, |p, cx| p.table.read(cx).delegate().lines.len());
+                assert_eq!(lines, 0, "favourites only, and the service is not one");
+            })
+            .unwrap();
+        run.join().unwrap();
     }
 }

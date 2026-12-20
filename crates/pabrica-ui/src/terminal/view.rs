@@ -361,7 +361,8 @@ fn styled_font(base: &Font, span: &Span) -> Font {
 
 /// JetBrains Mono with Nerd Font icons, by the names gpui lists, best first. The Mono build keeps
 /// every icon one cell wide; Windows Settings shows these as "JetBrainsMono NF(M)".
-const TERMINAL_FONTS: [&str; 2] = ["JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font"];
+pub(crate) const TERMINAL_FONTS: [&str; 2] =
+    ["JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font"];
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

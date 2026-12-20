@@ -4,4 +4,5 @@ mod grid;
 mod keys;
 mod view;
 
+pub(crate) use view::TERMINAL_FONTS;
 pub use view::{TerminalEvent, TerminalView};

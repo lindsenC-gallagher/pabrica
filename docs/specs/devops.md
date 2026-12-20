@@ -16,11 +16,18 @@ While the page is open, the sidebar shows a submenu under DevOps, styled like Bo
 
 **Kubernetes**
 
-- A table of the environment's pods: namespace, name, ready, status, restarts, age and node. Stuck statuses (`CrashLoopBackOff`, `Pending`, a running pod that is not ready) show in red.
-- A filter box matches every typed word against context, namespace, name, status and node.
+- **Kinds.** Buttons at the top pick Pods, Deployments, Services, Ingresses, CronJobs or Jobs (saved in `devops.kube.kind`).
+- **Table.** gpui-component's `DataTable`: drag a column edge to resize it, click a header to sort (again for the other way, a third time for none). Widths are saved per kind in `devops.kube.columns.<kind>.widths`.
+- **Columns.** The Columns menu shows or hides each column but the star and Name, saved in `devops.kube.columns.<kind>.hidden`. Context is hidden until shown.
+- **Filter.** Plain words match any column. `column:value` matches one column, by its key or name or the start of one (`status:crash`, `ns:doors`, `node:ip-10`). Right-click a row for "Only status CrashLoopBackOff" and the like, which adds the term.
+- **Favourites.** Click a row's star, or Star in its right-click menu. A pod is starred by what made it (`doors-api` for `doors-api-7d9c5b6f4-abcde`, `db` for `db-0`), so new pods still match; other kinds by their name. Any kind matches a star of the same namespace and name, so starring a deployment also stars its pods and service when they share the name. Once any exist, **★ Favourites** shows only them and **All** shows everything (`devops.kube.show_all`).
+- **Red rows.** A crashing pod's whole row is red: `CrashLoopBackOff`, `Error`, `OOMKilled`, `ImagePullBackOff`, `ErrImagePull`, `CreateContainerConfigError` and the like, `Failed`, or running but not ready after restarts. A starting pod (`Pending`, not ready with no restarts) is not. A deployment with fewer ready replicas than wanted, or a failed job, shows in amber.
+- **Pods under a service, deployment or job.** Click one to expand it: its pods (those whose labels its selector matches, in its cluster and namespace) show under it, one row each. A pod row shows its values where the parent's column has one, and its status in the first column that has none.
+- **Pod pane.** Click a pod to open it in a pane on the right; drag the divider to resize it (`devops.kube.detail_width`). It shows containers and recent events, then the log.
+- **Log.** Every log on screen is tailed live: the last 300 lines of each container, then every 2 seconds only newer lines (`devops.pod_logs` with `since`). It stops when the pane closes or the view changes, and keeps the last 3,000 lines. Lines use JetBrains Mono (the terminal's font) with times, levels, `key=value` and JSON keys, strings and numbers coloured; error lines are tinted. Scrolling up pauses following; scrolling back to the end or **Follow** resumes it.
 - It refreshes every `devops.refresh_secs` seconds (default 15) while this view is on screen.
-- Click a pod to open its detail below: container states and images, recent events, and the last 100 log lines of each container.
 - With no environment that names a context, it reads kubectl's current context.
+- Kubernetes no longer saves to a dashboard. Pods panels saved before still run on the Dashboards view.
 
 **Logs**
 
@@ -41,7 +48,7 @@ While the page is open, the sidebar shows a submenu under DevOps, styled like Bo
 **Dashboards**
 
 - A tab per dashboard, then **New dashboard**. Its name box renames it (Enter or leaving the box saves).
-- On Kubernetes or Logs, **Save to <dashboard>** adds the current filter or search as a panel to the dashboard shown last (or a new one). A panel is saved without its environment or log groups.
+- On Logs, **Save to <dashboard>** adds the current search as a panel to the dashboard shown last (or a new one). A panel is saved without its environment or log groups.
 - A dashboard runs every panel against the environment picked: a pods panel shows a count of unhealthy pods and the first 40 rows; a logs panel shows the newest 40 lines. **Remove** drops a panel; **Delete dashboard** drops it all.
 - Prometheus dashboards are parked (`later.md`); `prometheus_url` on an environment is kept for them and read by nothing yet.
 
@@ -66,6 +73,12 @@ devops:
       aws: { profile: int-readonly, region: ap-southeast-2 }
       log_groups: [/ecs/doors-api]
       prometheus_url: http://prometheus.integration:9090   # optional, unused yet
+  kube:                       # what the Kubernetes view remembers
+    kind: services
+    show_all: false
+    favourites: [{ namespace: doors, name: doors-api }]
+    columns: { pods: { hidden: [context, node], widths: { name: 320 } } }
+    detail_width: 560
 ```
 
 **Old configs.** `devops.kube_contexts` and `devops.cloudwatch.sources` still load. Each source becomes an environment of its name; a context joins the environment of the same name (or the only one, when there is one context and one source), else becomes its own. The config shows a note, and the next save writes `environments` in their place (`migrate_raw` in `pabrica-config`).
@@ -79,8 +92,10 @@ devops:
 | `devops.logs.query {sources, groups, filter, minutes, end, mode, limit}` | Merged timeline plus trace groups. `sources` names environments, `groups` narrows their log groups |
 | `devops.trace {id, query}` | Every line for one trace id |
 | `devops.aws {env}` | The environment's sign-in state and each log group's last event |
+| `devops.resources {kind, filter}` | Deployments, services, ingresses, cronjobs or jobs, scoped like `devops.pods`, each with the selector that picks its pods |
+| `devops.pod_logs {context, namespace, name, container, since, tail}` | A pod's log lines with times, oldest first; with `since`, only newer lines. The context must belong to an environment |
 
-All five are read-only, so agents may call them through `pabrica api`. A failing context, environment or group becomes an `errors` line; the rest still answers.
+All seven are read-only, so agents may call them through `pabrica api`. A failing context, environment or group becomes an `errors` line; the rest still answers.
 
 **Status bar lights.** Each call records one health line per environment touched: `k8s:<environment>` and `aws:<environment>` (a context no environment names keeps `k8s:<context>`). Hover shows each with its error.
 
@@ -102,3 +117,5 @@ Done: engine commands, page, dashboards, config, and Settings → DevOps (2026-1
 Views and environments (2026-12-20): the sidebar submenu, routable views, shared environments with the switcher, the AWS and PagerDuty views, migration of the old keys, and status bar ids per environment. CloudWatch alarms were left out of the AWS view.
 
 Error codes (2026-12-20): a blank trace id is `invalid_params`; no environment with log groups, an unknown environment in `devops.aws`, a context missing from the kubeconfig ("No context named dev in your kubeconfig") and a missing pod are `not_found`; other Kubernetes and AWS failures stay `remote`. kube's raw `Output { .. }` and `Status` dumps are dropped; a failed sign-in command keeps only its stderr.
+
+Kubernetes overhaul (2026-12-20): kinds (deployments, services, ingresses, cron jobs, jobs) through `devops.resources`; a `DataTable` with resizable, sortable columns, a Columns menu and `column:value` filters; favourites with a Favourites / All switch; whole red rows for crashing pods; services, deployments and jobs expand to their pods; the pod pane on the right with a draggable divider; a live log tail through `devops.pod_logs`, in JetBrains Mono with colours. Save to dashboard left Kubernetes. Tests: `other_kinds_read_like_kubectl_get`, `pod_logs_read_times_and_keep_only_lines_after_since`, `a_service_with_two_replicas_expands_to_its_two_pods`, `favourites_match_new_pods_of_the_same_deployment`, `crashing_pods_are_told_apart_from_starting_ones`, `column_filters_and_sorting`, `the_kubernetes_view_round_trips_and_favourites_toggle`, the highlighter's tests and `a_service_expands_to_its_pods_and_a_pod_opens_its_pane` (draws the view). Left: the log tail polls every 2 s rather than streaming with `follow`; cron jobs do not expand to their jobs.
