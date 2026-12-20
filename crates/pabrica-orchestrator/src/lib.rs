@@ -27,6 +27,7 @@ mod state;
 mod temp;
 mod terminal;
 mod usage;
+mod verify;
 mod workspace;
 mod yolo;
 

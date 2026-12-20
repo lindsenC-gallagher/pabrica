@@ -23,6 +23,7 @@ pub mod short_ref;
 pub mod theme;
 pub mod todo;
 pub mod usage;
+pub mod verify;
 
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
@@ -47,3 +48,4 @@ pub use short_ref::*;
 pub use theme::*;
 pub use todo::*;
 pub use usage::*;
+pub use verify::*;

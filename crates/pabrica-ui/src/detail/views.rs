@@ -526,6 +526,9 @@ fn task_overview(
             .child(section("Source", cx))
             .child(crate::webview::link("task-url", url, cx));
     }
+    if let Some(m) = super::verify::matrix_view("task", &t.artifacts, cx) {
+        body = body.child(section("Verify matrix", cx)).child(m);
+    }
     if !t.artifacts.is_empty() {
         body = body.child(section("Artifacts", cx));
         for (i, a) in t.artifacts.iter().enumerate() {
@@ -1090,6 +1093,9 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
             let mut list = v_flex().gap_2();
             if r.artifacts.is_empty() {
                 list = list.child(muted("No artifacts yet.", cx));
+            }
+            if let Some(m) = super::verify::matrix_view("row", &r.artifacts, cx) {
+                list = list.child(m);
             }
             for (i, a) in r.artifacts.iter().enumerate() {
                 list = list

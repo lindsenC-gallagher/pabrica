@@ -146,6 +146,8 @@ pub struct State {
     pub task_instructions: std::collections::BTreeMap<TaskKind, String>,
     /// Where Evidence tasks save their files, one folder per row: `<data_dir>/evidence`.
     pub evidence_root: std::path::PathBuf,
+    /// `verification.environments`: where a Verify matrix task checks the change.
+    pub verify_envs: Vec<pabrica_core::VerifyEnvironment>,
     /// `Auto` rows held until their PR's state is known, with the hold they asked for.
     pub(crate) auto_start_pending: HashMap<RowId, bool>,
     /// The latest Claude rate-limit report per window; never saved.
@@ -251,6 +253,7 @@ impl State {
             task_skills: Default::default(),
             task_instructions: Default::default(),
             evidence_root: std::path::PathBuf::from("evidence"),
+            verify_envs: Vec::new(),
             auto_start_pending: HashMap::new(),
             claude_limits: Default::default(),
             task_snoozes: loaded
@@ -305,6 +308,7 @@ impl State {
         self.clean_session = c.agents.clean_session.clone();
         self.task_skills = c.agents.skills.clone();
         self.task_instructions = c.agents.instructions.clone();
+        self.verify_envs = c.verification.environments.clone();
         self.limits = Limits {
             max_parallel_agents: c.orchestrator.max_parallel_agents as usize,
             max_active_rows: c.orchestrator.max_active_rows as usize,
@@ -2575,6 +2579,10 @@ impl State {
         if task.kind == TaskKind::Evidence {
             let dir = self.evidence_root.join(row.id.as_str());
             p = pabrica_agents::with_evidence_folder(p, &dir);
+        }
+        if task.kind == TaskKind::VerifyMatrix {
+            let dir = self.verify_dir(&row.id);
+            p = pabrica_agents::with_verify_matrix(p, &self.verify_envs, &dir);
         }
         let p = match self.task_skills.get(&task.kind) {
             Some(skill) => pabrica_agents::with_skill(p, skill),

@@ -1255,6 +1255,11 @@ impl Core {
                 ]
                 .into_iter()
                 .chain(container_api_env())
+                .chain(crate::verify::verify_secret_env(
+                    l.task.kind,
+                    &cfg.verification.environments,
+                    deps.secrets.as_deref(),
+                ))
                 .chain(workspace.env.iter().cloned())
                 .chain(deps.options.agent_env.iter().cloned())
                 .collect(),

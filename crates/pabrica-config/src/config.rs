@@ -33,6 +33,8 @@ pub struct Config {
     pub pipelines: PipelineTemplates,
     /// The DevOps page: Kubernetes contexts, CloudWatch sources and dashboards.
     pub devops: crate::devops::DevopsConfig,
+    /// Test environments and screen sizes a Verify matrix task checks a change on.
+    pub verification: crate::verification::VerificationConfig,
 }
 
 fn pipelines_empty(p: &PipelineTemplates) -> bool {

@@ -256,6 +256,9 @@ pub enum TaskKind {
     /// Capture evidence for the change: screenshots before and after, request and response logs,
     /// CLI output. Saved as `evidence` artifacts for the PR's evidence section.
     Evidence,
+    /// Check the change on each test environment and screen size in `verification.environments`,
+    /// one `verdict` artifact per cell.
+    VerifyMatrix,
 }
 
 impl TaskKind {
@@ -294,6 +297,7 @@ impl TaskKind {
             TaskKind::RaiseDraftPr => "Raise draft PR",
             TaskKind::MarkReady => "Mark PR ready for review",
             TaskKind::Evidence => "Evidence",
+            TaskKind::VerifyMatrix => "Verify matrix",
         }
     }
 
@@ -664,6 +668,9 @@ pub enum ArtifactKind {
     WorkItemDraft,
     /// Evidence for the PR: a screenshot, a request and response log or CLI output.
     Evidence,
+    /// One cell of a verify matrix: pass, fail or blocked on one environment and screen size; see
+    /// [`crate::VerdictReport`].
+    Verdict,
 }
 
 /// Field changes for a work item, carried in a `work_item_draft` artifact as a ```json block.

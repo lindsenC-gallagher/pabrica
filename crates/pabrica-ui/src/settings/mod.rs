@@ -6,6 +6,7 @@
 mod form;
 mod sections;
 mod usage;
+mod verification;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -253,6 +254,9 @@ impl SettingsPage {
             .ids()
             .iter()
             .map(secret_key_for)
+            .chain(verification::secret_keys(
+                &self.config.verification.environments,
+            ))
             .collect();
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
@@ -826,6 +830,7 @@ fn screen_context(section: Section, value: &Value) -> ScreenContext {
             "agents.clean_session",
             "agents.chat_model",
         ],
+        Section::Verification => &["verification"],
         Section::Usage => &[],
         Section::Repositories => &["repos", "app.default_repo"],
         Section::Notifications => &["notifications"],

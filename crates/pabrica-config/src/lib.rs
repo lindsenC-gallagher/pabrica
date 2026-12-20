@@ -11,6 +11,7 @@ mod scan;
 mod secrets;
 mod store;
 mod theme;
+mod verification;
 mod watch;
 
 pub use config::*;
@@ -22,3 +23,4 @@ pub use scan::*;
 pub use secrets::*;
 pub use store::*;
 pub use theme::*;
+pub use verification::*;

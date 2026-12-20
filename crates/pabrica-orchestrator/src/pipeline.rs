@@ -159,6 +159,7 @@ impl State {
             .or_else(|| latest(ArtifactKind::Summary))
             .unwrap_or_default();
         body.push_str(&self.evidence_md(&row.id));
+        body.push_str(&self.verify_md(&row.id));
         if let Some(wi) = &row.work_item {
             body.push_str(&format!("\n\nAB#{}", wi.id));
         }
@@ -614,6 +615,9 @@ impl State {
 
     /// Fill in TFS on a row with no work item has nothing to fill: closed as not needed.
     pub(crate) fn skip_unneeded(&mut self, task: &Task, now: Timestamp) -> bool {
+        if self.block_verify_without_envs(task, now) {
+            return true;
+        }
         let skip = task.kind == TaskKind::FillTfs
             && self.row(&task.row_id).is_ok_and(|r| r.work_item.is_none());
         if skip {

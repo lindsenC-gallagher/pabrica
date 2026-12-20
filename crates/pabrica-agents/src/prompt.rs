@@ -11,7 +11,7 @@ pub fn system_rules(task: &Task) -> String {
         "You are an agent working inside pabrica, on task {id}.\n\
          Rules:\n\
          1. When the task is done, run `pabrica api task.complete '{{\"id\":\"{id}\",\"summary\":\"...\",\"artifacts\":[{{\"kind\":\"summary\",\"title\":\"...\",\"content_md\":\"...\"}}]}}'`. \
-         Artifact kinds: research, plan, summary, review_report, file, link, work_item_draft, evidence.\n\
+         Artifact kinds: research, plan, summary, review_report, file, link, work_item_draft, evidence, verdict.\n\
          2. If you need the human, run `pabrica api task.block '{{\"id\":\"{id}\",\"question\":\"...\"}}'` and stop. \
          Ending your turn without either call also asks the human, with your last message.\n\
          3. Record choices that could have gone another way with `pabrica api decision.add '{{\"row_id\":\"{row}\",\"question\":\"...\",\"choice\":\"...\",\"why\":\"...\"}}'`. \
@@ -81,6 +81,14 @@ pub fn kind_brief(kind: TaskKind) -> Option<&'static str> {
              one-line caption in `content_md` with any text evidence (logs, output) in a code block, \
              and `path` set to the file when there is one. If you cannot run something, say what is \
              missing in your summary."
+        }
+        TaskKind::VerifyMatrix => {
+            "Check the change on every test environment and screen size in the matrix below. Do not \
+             change, create or commit any files in the repo. Use browser automation with the window \
+             set to each cell's size, and take a screenshot of the changed screen in every cell. \
+             Report one `verdict` artifact per cell, as the matrix says. A cell you cannot check \
+             (the environment is down, the login fails) is `blocked`, with the reason in its note. \
+             Finish with a summary that names every failed or blocked cell."
         }
         TaskKind::Develop => {
             "Build what the plan describes, with tests. Run the tests, then commit to your branch."
@@ -368,7 +376,7 @@ mod tests {
         let p = with_evidence_folder(p, &dir);
         assert!(p.contains("## Evidence folder"), "{p}");
         assert!(p.contains(&dir.display().to_string()), "{p}");
-        assert!(system_rules(&t).contains("work_item_draft, evidence."));
+        assert!(system_rules(&t).contains("work_item_draft, evidence, verdict."));
     }
 
     #[test]

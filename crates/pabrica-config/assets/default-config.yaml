@@ -97,3 +97,11 @@ appearance:
 devops:
   cloudwatch: {}
   refresh_secs: 15
+
+# Verification: where a Verify matrix task checks a change. Add the task in Settings > Pipeline.
+#   environments: [{ name: CC 9.30 on-prem, product_version: "9.30", deployment: onprem,
+#     url: https://cc.test.local, username: tester, notes: how to log on,
+#     viewports: [{ name: Phone, width: 390, height: 844 }] }]
+#   deployment: cloud or onprem. No viewports checks a phone, a laptop and a 4K screen.
+#   A password goes in the keystore (Settings > Verification), never here.
+verification: {}

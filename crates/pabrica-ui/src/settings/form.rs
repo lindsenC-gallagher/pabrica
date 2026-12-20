@@ -10,6 +10,7 @@ pub enum Section {
     General,
     Agents,
     Pipeline,
+    Verification,
     Usage,
     Repositories,
     Notifications,
@@ -25,10 +26,11 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 15] = [
+    pub const ALL: [Section; 16] = [
         Section::General,
         Section::Agents,
         Section::Pipeline,
+        Section::Verification,
         Section::Usage,
         Section::Repositories,
         Section::Notifications,
@@ -48,6 +50,7 @@ impl Section {
             Section::General => "General",
             Section::Agents => "Agents",
             Section::Pipeline => "Pipeline",
+            Section::Verification => "Verification",
             Section::Usage => "Usage",
             Section::Repositories => "Repositories",
             Section::Notifications => "Notifications",
@@ -69,6 +72,7 @@ impl Section {
             Section::General => "general",
             Section::Agents => "agents",
             Section::Pipeline => "pipeline",
+            Section::Verification => "verification",
             Section::Usage => "usage",
             Section::Repositories => "repositories",
             Section::Notifications => "notifications",
@@ -97,6 +101,9 @@ impl Section {
             }
             Section::Pipeline => {
                 "pipeline model effort clean session fable opus sonnet haiku chat research plan develop review test fix"
+            }
+            Section::Verification => {
+                "verification verify matrix test environment screen size device viewport version cloud on-prem"
             }
             Section::Usage => "usage cost tokens spend claude money cache",
             Section::Repositories => "repo path branch isolation worktree clone",
@@ -361,7 +368,9 @@ pub fn kind_path(map: &str, kind: TaskKind) -> String {
 
 /// Whether the setting at `path` holds long text such as a prompt, so it gets a multi-line box.
 pub fn is_long_text(path: &str) -> bool {
-    path.ends_with(".init_prompt") || path.starts_with("agents.instructions.")
+    path.ends_with(".init_prompt")
+        || path.starts_with("agents.instructions.")
+        || (path.starts_with("verification.") && path.ends_with(".notes"))
 }
 
 /// One change to a row kind's pipeline in Settings → Pipeline.
@@ -596,6 +605,16 @@ pub const CONTROLLED: &[&str] = &[
     "agents.skills.**",
     "agents.instructions.**",
     "pipelines.**",
+    "verification",
+    "verification.environments.*.name",
+    "verification.environments.*.product_version",
+    "verification.environments.*.deployment",
+    "verification.environments.*.url",
+    "verification.environments.*.username",
+    "verification.environments.*.notes",
+    "verification.environments.*.viewports.*.name",
+    "verification.environments.*.viewports.*.width",
+    "verification.environments.*.viewports.*.height",
     "orchestrator.event_tasks_off",
     "agents.claude_path",
     "agents.chat_effort",

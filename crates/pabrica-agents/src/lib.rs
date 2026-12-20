@@ -12,6 +12,7 @@ mod prompt;
 mod pty;
 mod session;
 pub mod stream;
+mod verify;
 
 pub use context::*;
 pub use driver::*;
@@ -19,3 +20,4 @@ pub use model::*;
 pub use prompt::*;
 pub use pty::*;
 pub use session::*;
+pub use verify::*;

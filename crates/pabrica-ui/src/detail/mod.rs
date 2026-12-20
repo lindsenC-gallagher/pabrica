@@ -6,6 +6,7 @@ mod session;
 mod signoff;
 mod snooze;
 mod timeline;
+mod verify;
 mod views;
 pub(crate) use views::assign_choices;
 

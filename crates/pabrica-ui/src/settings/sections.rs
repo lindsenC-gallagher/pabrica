@@ -52,6 +52,7 @@ impl SettingsPage {
             Section::General => self.general(cx).into_any_element(),
             Section::Agents => self.agents(window, cx).into_any_element(),
             Section::Pipeline => self.pipeline(window, cx).into_any_element(),
+            Section::Verification => self.verification(window, cx).into_any_element(),
             Section::Usage => self.usage_section(cx).into_any_element(),
             Section::Repositories => self.repos(window, cx).into_any_element(),
             Section::Notifications => self.notifications(window, cx).into_any_element(),
@@ -120,7 +121,7 @@ impl SettingsPage {
         div().w(px(width)).child(Input::new(&state).small())
     }
 
-    fn text_row(
+    pub(super) fn text_row(
         &mut self,
         path: &str,
         title: &str,
@@ -197,7 +198,7 @@ impl SettingsPage {
     }
 
     /// A button showing the current value that opens a menu of `choices`.
-    fn choice(
+    pub(super) fn choice(
         &self,
         path: &str,
         current: String,
@@ -1320,7 +1321,7 @@ impl SettingsPage {
     }
 }
 
-fn card(cx: &Context<SettingsPage>) -> gpui::Div {
+pub(super) fn card(cx: &Context<SettingsPage>) -> gpui::Div {
     let theme = cx.theme();
     v_flex()
         .gap_1()

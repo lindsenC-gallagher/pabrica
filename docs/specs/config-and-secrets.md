@@ -59,6 +59,12 @@ devops:              # the DevOps page (docs/specs/devops.md); no credentials he
     - { name: Doors, panels: [{ type: pods, namespace: doors, selector: app=doors-api },
                               { type: logs, title: Errors, sources: [api], filter: ERROR, minutes: 30 }] }
   refresh_secs: 15     # pod refresh while the page shows; 0 is off
+verification:        # where a Verify matrix task checks a change; passwords in the keystore as verify:<name>
+  environments:
+    - { name: CC 9.30 on-prem, product_version: "9.30", deployment: onprem, url: https://cc930.test.local,
+        username: tester, notes: Use the Doors site.,
+        viewports: [{ name: Phone, width: 390, height: 844 }, { name: 4K, width: 3840, height: 2160 }] }
+    - { name: Cloud, deployment: cloud, url: https://cloud.example.com }   # no viewports: Phone, Laptop, 4K
 ```
 
 ## Key types
