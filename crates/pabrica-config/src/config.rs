@@ -893,12 +893,13 @@ mod tests {
     #[test]
     fn side_panel_layout_reads_from_ui() {
         let ui: UiConfig = serde_json::from_value(serde_json::json!({
-            "sidebar": { "pinned": false, "width": 300.0 },
+            "sidebar": { "pinned": false, "width": 300.0, "collapsed_sections": ["agents"] },
             "detail": { "width": 640.0 },
         }))
         .unwrap();
         assert_eq!(ui.sidebar.pinned, Some(false));
         assert_eq!(ui.sidebar.width, Some(300.0));
+        assert_eq!(ui.sidebar.collapsed_sections, ["agents"]);
         assert_eq!(ui.detail.pinned, None);
         // Unset fields stay out of the file.
         assert_eq!(
@@ -1022,6 +1023,9 @@ pub struct PanelUiConfig {
     /// The sidebar only: the Agents section's height, set by dragging the divider above it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agents_height: Option<f32>,
+    /// The sidebar only: sections folded to their title, from `pinned`, `recent` and `agents`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collapsed_sections: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

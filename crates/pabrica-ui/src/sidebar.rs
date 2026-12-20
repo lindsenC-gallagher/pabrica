@@ -91,6 +91,56 @@ pub fn token_ticks(
     out
 }
 
+/// A sidebar section that folds to its title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fold {
+    Pinned,
+    Recent,
+    Agents,
+}
+
+impl Fold {
+    const ALL: [Fold; 3] = [Fold::Pinned, Fold::Recent, Fold::Agents];
+
+    fn key(self) -> &'static str {
+        match self {
+            Fold::Pinned => "pinned",
+            Fold::Recent => "recent",
+            Fold::Agents => "agents",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Fold::Pinned => "Pinned",
+            Fold::Recent => "Recent",
+            Fold::Agents => "Agents",
+        }
+    }
+}
+
+/// Folded sections from a `config.get` reply; unknown names are skipped.
+pub fn folded_sections(config: &serde_json::Value) -> BTreeSet<Fold> {
+    let names = config
+        .pointer("/ui/sidebar/collapsed_sections")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    Fold::ALL
+        .into_iter()
+        .filter(|f| names.iter().any(|n| n.as_str() == Some(f.key())))
+        .collect()
+}
+
+/// Flips `fold` in `folded` and returns the `config.patch` that saves the new set.
+pub fn fold_patch(folded: &mut BTreeSet<Fold>, fold: Fold) -> serde_json::Value {
+    if !folded.remove(&fold) {
+        folded.insert(fold);
+    }
+    let names: Vec<_> = folded.iter().map(|f| f.key()).collect();
+    serde_json::json!({ "ui": { "sidebar": { "collapsed_sections": names } } })
+}
+
 /// A live session on the board, for the agents summary.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActiveAgent {
@@ -123,6 +173,8 @@ pub struct Sidebar {
     unread: BTreeMap<NotifyGroup, u32>,
     /// Unread titles per group, newest first, for the icons' hover list.
     unread_titles: BTreeMap<NotifyGroup, Vec<String>>,
+    /// Sections folded to their title, from `ui.sidebar.collapsed_sections`.
+    folded: BTreeSet<Fold>,
     /// `orchestrator.manual_kinds`: token-spending work switched off.
     manual_kinds: BTreeSet<TaskKind>,
     queue: Option<OrchestratorState>,
@@ -178,6 +230,7 @@ impl Sidebar {
             unread: BTreeMap::new(),
             unread_titles: BTreeMap::new(),
             manual_kinds: BTreeSet::new(),
+            folded: BTreeSet::new(),
             queue: None,
             active: Vec::new(),
             recent_scroll: gpui::ScrollHandle::new(),
@@ -249,6 +302,7 @@ impl Sidebar {
                     if s._docker.is_none() && !s.container_agents.is_empty() {
                         s._docker = Some(s.watch_containers(cx));
                     }
+                    s.folded = folded_sections(&c);
                     s.manual_kinds = c
                         .pointer("/orchestrator/manual_kinds")
                         .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -404,26 +458,82 @@ impl Sidebar {
         .detach();
     }
 
+    /// Pinned pages as listed: none while Pinned is folded.
+    fn shown_pins(&self) -> &[pabrica_config::PinConfig] {
+        if self.folded.contains(&Fold::Pinned) {
+            &[]
+        } else {
+            &self.pins
+        }
+    }
+
+    /// Recent items as listed: none while Recent is folded.
+    fn shown_recent(&self) -> &[RecentItem] {
+        if self.folded.contains(&Fold::Recent) {
+            &[]
+        } else {
+            &self.recent
+        }
+    }
+
+    /// Folds or unfolds a section and saves the set to `ui.sidebar.collapsed_sections`.
+    fn toggle_fold(&mut self, fold: Fold, cx: &mut Context<Self>) {
+        let patch = fold_patch(&mut self.folded, fold);
+        self.cursor = self.cursor.min(self.len().saturating_sub(1));
+        cx.notify();
+        let engine = self.engine.clone();
+        cx.spawn(async move |_, _| {
+            let _ = engine.call(Command::ConfigPatch { patch }).await;
+        })
+        .detach();
+    }
+
+    /// A section title that folds its section on click, with a chevron showing which way.
+    fn section_head(&self, fold: Fold, cx: &mut Context<Self>) -> impl IntoElement {
+        let folded = self.folded.contains(&fold);
+        let (muted, fg) = (cx.theme().muted_foreground, cx.theme().foreground);
+        h_flex()
+            .id(fold.key())
+            .gap_1()
+            .px_2()
+            .pt_2()
+            .pb_1()
+            .text_xs()
+            .text_color(muted)
+            .cursor_pointer()
+            .hover(move |s| s.text_color(fg))
+            .on_click(cx.listener(move |s, _, _, cx| s.toggle_fold(fold, cx)))
+            .child(
+                Icon::new(if folded {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .xsmall(),
+            )
+            .child(fold.label())
+    }
+
     /// Pages, then pinned pages, then recent items.
     fn len(&self) -> usize {
-        self.recent_start() + self.recent.len()
+        self.recent_start() + self.shown_recent().len()
     }
 
     /// The index of the first recent item.
     fn recent_start(&self) -> usize {
-        Page::ALL.len() + self.pins.len()
+        Page::ALL.len() + self.shown_pins().len()
     }
 
     /// Where recent item `j` (0-based) goes, for `Alt+1` to `Alt+9`.
     pub fn recent_route(&self, j: usize) -> Option<Route> {
-        self.route_at(self.recent_start() + j)
+        self.recent.get(j).map(|r| Route::Entity(r.target.clone()))
     }
 
     fn route_at(&self, ix: usize) -> Option<Route> {
         match Page::ALL.get(ix) {
             Some(p) => Some(page_route(*p)),
             None => self
-                .recent
+                .shown_recent()
                 .get(ix.checked_sub(self.recent_start())?)
                 .map(|r| Route::Entity(r.target.clone())),
         }
@@ -433,7 +543,7 @@ impl Sidebar {
         self.cursor = ix;
         if let Some(pin) = ix
             .checked_sub(Page::ALL.len())
-            .and_then(|p| self.pins.get(p))
+            .and_then(|p| self.shown_pins().get(p))
         {
             return cx.emit(SidebarEvent::OpenPin(pin.url.clone()));
         }
@@ -446,7 +556,7 @@ impl Sidebar {
         let Some(item) = self
             .cursor
             .checked_sub(self.recent_start())
-            .and_then(|i| self.recent.get(i))
+            .and_then(|i| self.shown_recent().get(i))
         else {
             return;
         };
@@ -766,16 +876,6 @@ fn collapse_button(collapsed: bool, cx: &App) -> Button {
         .on_click(move |_, window, cx| panel::set_sidebar_collapsed(!collapsed, window, cx))
 }
 
-fn section(label: &'static str, cx: &App) -> impl IntoElement {
-    div()
-        .px_2()
-        .pt_2()
-        .pb_1()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .child(label)
-}
-
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.contains_focused(window, cx);
@@ -827,9 +927,9 @@ impl Render for Sidebar {
 
         let mut recent = v_flex().gap_0p5();
         if !self.pins.is_empty() && !collapsed {
-            recent = recent.child(section("Pinned", cx));
+            recent = recent.child(self.section_head(Fold::Pinned, cx));
         }
-        for (j, pin) in self.pins.iter().enumerate() {
+        for (j, pin) in self.shown_pins().iter().enumerate() {
             let icon = match self.favicons.get(&pin_icon_url(pin)).cloned().flatten() {
                 Some(image) => gpui::img(image).size(px(16.0)).into_any_element(),
                 None => Icon::new(IconName::Globe)
@@ -852,9 +952,9 @@ impl Render for Sidebar {
         }
         if !collapsed {
             if !self.recent.is_empty() {
-                recent = recent.child(section("Recent", cx));
+                recent = recent.child(self.section_head(Fold::Recent, cx));
             }
-            for (j, item) in self.recent.iter().enumerate() {
+            for (j, item) in self.shown_recent().iter().enumerate() {
                 let mut right = h_flex().gap_1();
                 if item.pinned {
                     right = right.child(Icon::new(IconName::Star).xsmall().text_color(muted));
@@ -1145,7 +1245,9 @@ impl Sidebar {
             );
         }
 
-        let height = panel::panels(cx).agents_height;
+        // Folded, Agents is just its title and Recent takes the room.
+        let folded = self.folded.contains(&Fold::Agents);
+        let height = panel::panels(cx).agents_height.filter(|_| !folded);
         let agents = match height {
             Some(_) => {
                 crate::hover_scroll::hover_scroll("sidebar-agents", &self.agents_scroll, agents)
@@ -1153,37 +1255,34 @@ impl Sidebar {
             }
             None => agents.into_any_element(),
         };
+        let queue_line = h_flex()
+            .px_2()
+            .gap_2()
+            .justify_between()
+            .text_sm()
+            .child(h_flex().gap_2().child(queue_button).child(if paused {
+                "Queue paused"
+            } else {
+                "Queue running"
+            }))
+            .child(div().text_color(muted).child(format!("{busy} / {limit}")));
+        let head = h_flex()
+            .justify_between()
+            .pr_1()
+            .child(self.section_head(Fold::Agents, cx))
+            .child(self.token_menu(cx));
         let theme = cx.theme();
         v_flex()
             .relative()
             .flex_none()
             .when_some(height, |d, h| d.h(px(h)))
-            .child(panel::agents_divider(cx))
+            .when(!folded, |d| d.child(panel::agents_divider(cx)))
             .gap_2()
             .pt_2()
             .border_t_1()
             .border_color(theme.sidebar_border)
-            .child(
-                h_flex()
-                    .justify_between()
-                    .pr_1()
-                    .child(section("Agents", cx))
-                    .child(self.token_menu(cx)),
-            )
-            .child(
-                h_flex()
-                    .px_2()
-                    .gap_2()
-                    .justify_between()
-                    .text_sm()
-                    .child(h_flex().gap_2().child(queue_button).child(if paused {
-                        "Queue paused"
-                    } else {
-                        "Queue running"
-                    }))
-                    .child(div().text_color(muted).child(format!("{busy} / {limit}"))),
-            )
-            .child(agents)
+            .child(head)
+            .when(!folded, |d| d.child(queue_line).child(agents))
             .child(
                 h_flex()
                     .px_1()
@@ -1332,6 +1431,28 @@ mod tests {
         assert!(ticks[0].2);
         let off: Vec<_> = ticks.iter().filter(|t| !t.2).map(|t| t.0).collect();
         assert_eq!(off, [Some(TaskKind::FixCi)]);
+    }
+
+    #[test]
+    fn folding_a_section_saves_the_set_and_reads_back() {
+        let mut folded = BTreeSet::new();
+        let patch = fold_patch(&mut folded, Fold::Agents);
+        assert_eq!(
+            patch,
+            serde_json::json!({ "ui": { "sidebar": { "collapsed_sections": ["agents"] } } })
+        );
+        fold_patch(&mut folded, Fold::Pinned);
+        let config = serde_json::json!({ "ui": { "sidebar": {
+            "collapsed_sections": ["pinned", "agents", "nonsense"]
+        } } });
+        assert_eq!(folded_sections(&config), folded);
+        // A second click unfolds.
+        let patch = fold_patch(&mut folded, Fold::Agents);
+        assert_eq!(
+            patch["ui"]["sidebar"]["collapsed_sections"],
+            serde_json::json!(["pinned"])
+        );
+        assert!(folded_sections(&serde_json::json!({})).is_empty());
     }
 
     #[test]

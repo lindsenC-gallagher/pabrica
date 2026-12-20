@@ -12,8 +12,6 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Smoother, slower column animation (2026-12-20).** When a task moves between columns, slow the slide down and ease it, so you can see where the card went.
 
-- **Collapse sidebar sections (2026-12-19).** Click a sidebar section title (Pinned, Recent, Agents) to collapse or expand it, with a small chevron to show which. A collapsed section shows only its title, and the others take the room. Remember each section's state in config.
-
 - **Rearrange pinned pages in the sidebar (2026-12-19).** Drag pinned entries up and down in the sidebar itself to reorder them, without going to Settings. The new order saves to config.
 
 - **Filter the board by row kind (2026-12-19).** Show it as a submenu under Board in the sidebar nav: All, Features, Bugs, PR reviews, Work items, Personal, Prompts (one entry per row kind). Picking one shows the board with only that kind; All shows everything. It combines with the text filter and the other board filters such as "Assigned to me".
