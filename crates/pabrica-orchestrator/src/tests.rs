@@ -1163,7 +1163,10 @@ async fn row_folder_readies_the_workspace_and_names_it() {
     let h = H::new();
     let row = h.feature("files").await;
     match h.call(Command::RowFolder { id: row }).await {
-        Reply::Folder { path } => assert!(!path.as_os_str().is_empty()),
+        Reply::Folder { path, untrusted } => {
+            assert!(!path.as_os_str().is_empty());
+            assert!(!untrusted, "my own feature row");
+        }
         r => panic!("{r:?}"),
     }
 }

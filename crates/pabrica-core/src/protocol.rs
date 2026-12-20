@@ -1064,6 +1064,9 @@ pub enum Reply {
     /// For `row.folder`.
     Folder {
         path: PathBuf,
+        /// Someone else's code: run nothing from it, not even a language server.
+        #[serde(default)]
+        untrusted: bool,
     },
     Autostart {
         enabled: bool,

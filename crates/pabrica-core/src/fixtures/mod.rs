@@ -192,7 +192,13 @@ impl FakeState {
             RowFolder { id } => {
                 self.row(&id)?;
                 let path = std::env::current_dir().unwrap_or_default();
-                (Reply::Folder { path }, vec![])
+                (
+                    Reply::Folder {
+                        path,
+                        untrusted: false,
+                    },
+                    vec![],
+                )
             }
             RowGet { id } => {
                 let row = self.row(&id)?;

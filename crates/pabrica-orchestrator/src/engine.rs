@@ -2541,8 +2541,11 @@ impl Core {
                     .await
             };
             let _ = reply.send(
-                ws.map(|w| Reply::Folder { path: w.path })
-                    .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string())),
+                ws.map(|w| Reply::Folder {
+                    path: w.path,
+                    untrusted,
+                })
+                .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string())),
             );
         });
     }

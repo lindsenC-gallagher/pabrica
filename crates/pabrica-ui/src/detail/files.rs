@@ -1,17 +1,32 @@
-//! The row's Files tab: a file tree over the row's folder and the picked file, read-only, with
-//! syntax highlighting. The first step of the built-in code editor (later.md).
+//! The row's Files tab: a file tree over the row's folder and the picked file, with syntax
+//! highlighting, and TypeScript code navigation from `typescript-language-server` (later.md,
+//! E1-E5 in DECISIONS).
 
-use std::collections::BTreeSet;
+#[path = "lsp.rs"]
+mod lsp;
+
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyBinding, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use gpui_component::input::{Editor, EditorState};
+use gpui_component::input::{
+    DefinitionProvider, Editor, EditorState, GoToDefinition, HoverProvider, Rope, RopeExt,
+};
 use gpui_component::{ActiveTheme, h_flex, v_flex};
+use lsp::LspClient;
+use lsp_types as lt;
 use pabrica_core::{Command, EngineHandle, Reply, RowId};
+
+gpui::actions!(files, [FindReferences]);
+
+const CONTEXT: &str = "FilesView";
 
 /// Folders the tree leaves out: version control and build output.
 const SKIP: [&str; 7] = [
@@ -27,6 +42,9 @@ const SKIP: [&str; 7] = [
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// The tree stops listing after this many lines.
 const MAX_ROWS: usize = 5000;
+/// A language server nobody asked anything for this long is stopped.
+const LSP_IDLE: Duration = Duration::from_secs(15 * 60);
+const UNTRUSTED_NOTE: &str = "Code navigation is off: this is someone else's code, and a language server can run code from the repo.";
 
 /// One line of the tree.
 #[derive(Clone, Debug, PartialEq)]
@@ -104,24 +122,126 @@ pub fn read_text(path: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// `p` spelled as under `root` when it is there in another case (servers lowercase drives).
+fn under_root(root: &Path, p: PathBuf) -> PathBuf {
+    let (r, s) = (root.to_string_lossy(), p.to_string_lossy());
+    if cfg!(windows)
+        && let (Some(head), Some(tail)) = (s.get(..r.len()), s.get(r.len()..))
+        && head.eq_ignore_ascii_case(&r)
+    {
+        return PathBuf::from(format!("{r}{tail}"));
+    }
+    p
+}
+
+/// The language server for this tab's folder, started on the first TypeScript or JavaScript file.
+enum LspState {
+    NotStarted,
+    /// Never started here: why, shown under the file.
+    Off(String),
+    Starting,
+    Ready(Arc<LspClient>),
+    Failed(String),
+}
+
+/// Whether a row's language server may run: never on someone else's code (E5).
+pub fn lsp_allowed(untrusted: bool) -> Result<(), &'static str> {
+    if untrusted {
+        Err(UNTRUSTED_NOTE)
+    } else {
+        Ok(())
+    }
+}
+
+/// Answers the editor's go to definition and hover from the server.
+struct ServerHooks {
+    client: Arc<LspClient>,
+    uri: lt::Uri,
+}
+
+impl DefinitionProvider for ServerHooks {
+    fn definitions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<Vec<lt::LocationLink>>> {
+        let f = self
+            .client
+            .definition(self.uri.clone(), text.offset_to_position(offset));
+        cx.background_spawn(async move { f.await.map_err(anyhow::Error::msg) })
+    }
+}
+
+impl HoverProvider for ServerHooks {
+    fn hover(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<Option<lt::Hover>>> {
+        let f = self
+            .client
+            .hover(self.uri.clone(), text.offset_to_position(offset));
+        cx.background_spawn(async move { f.await.map_err(anyhow::Error::msg) })
+    }
+}
+
+/// One place a symbol is used, for the references list.
+#[derive(Clone, Debug)]
+struct RefHit {
+    path: PathBuf,
+    at: lt::Position,
+    line: String,
+}
+
+enum Refs {
+    Loading,
+    Found(Vec<RefHit>),
+    Failed(String),
+}
+
+/// Marks the Files tab keys as bound, so they are bound once per app.
+struct KeysBound;
+impl gpui::Global for KeysBound {}
+
 pub struct FilesView {
     root: Option<PathBuf>,
+    untrusted: bool,
     error: Option<String>,
     open: BTreeSet<PathBuf>,
     selected: Option<PathBuf>,
     editor: Option<Entity<EditorState>>,
     note: Option<String>,
     tree_scroll: ScrollHandle,
+    lsp: LspState,
+    /// The file open on the server.
+    doc: Option<lt::Uri>,
+    refs: Option<Refs>,
+    refs_scroll: ScrollHandle,
+    _idle: Task<()>,
 }
 
 impl FilesView {
     /// Asks the engine for the row's folder (readying its worktree or clone if needed).
     pub fn new(engine: EngineHandle, row: RowId, cx: &mut Context<Self>) -> Self {
+        if !cx.has_global::<KeysBound>() {
+            cx.set_global(KeysBound);
+            cx.bind_keys([
+                KeyBinding::new("f12", GoToDefinition, Some(CONTEXT)),
+                KeyBinding::new("shift-f12", FindReferences, Some(CONTEXT)),
+            ]);
+        }
         cx.spawn(async move |this, cx| {
             let reply = engine.call(Command::RowFolder { id: row }).await;
             let _ = this.update(cx, |v, cx| {
                 match reply {
-                    Ok(Reply::Folder { path }) => v.root = Some(path),
+                    Ok(Reply::Folder { path, untrusted }) => {
+                        v.root = Some(path);
+                        v.untrusted = untrusted;
+                    }
                     Ok(_) => v.error = Some("The engine sent no folder.".into()),
                     Err(e) => v.error = Some(e.message),
                 }
@@ -129,14 +249,30 @@ impl FilesView {
             });
         })
         .detach();
+        let idle = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(60))
+                    .await;
+                if this.update(cx, |v, cx| v.stop_if_idle(cx)).is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             root: None,
+            untrusted: false,
             error: None,
             open: BTreeSet::new(),
             selected: None,
             editor: None,
             note: None,
             tree_scroll: ScrollHandle::new(),
+            lsp: LspState::NotStarted,
+            doc: None,
+            refs: None,
+            refs_scroll: ScrollHandle::new(),
+            _idle: idle,
         }
     }
 
@@ -146,22 +282,7 @@ impl FilesView {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let path = root.join(rel);
-        self.open.extend(
-            path.ancestors()
-                .skip(1)
-                .take_while(|p| p.starts_with(&root) && *p != root)
-                .map(Path::to_path_buf),
-        );
-        self.click(
-            &TreeRow {
-                depth: 0,
-                path,
-                dir: false,
-            },
-            window,
-            cx,
-        );
+        self.open_at(root.join(rel), None, window, cx);
     }
 
     fn click(&mut self, row: &TreeRow, window: &mut Window, cx: &mut Context<Self>) {
@@ -169,26 +290,332 @@ impl FilesView {
             if !self.open.remove(&row.path) {
                 self.open.insert(row.path.clone());
             }
+            cx.notify();
         } else {
-            self.selected = Some(row.path.clone());
-            match read_text(&row.path) {
-                Ok(text) => {
-                    let lang = language_for(&row.path);
-                    self.editor = Some(cx.new(|cx| {
-                        EditorState::new(window, cx)
-                            .language(lang)
-                            .soft_wrap(false)
-                            .default_value(text)
-                    }));
-                    self.note = None;
-                }
-                Err(e) => {
-                    self.editor = None;
-                    self.note = Some(e);
-                }
-            }
+            self.open_at(row.path.clone(), None, window, cx);
+        }
+    }
+
+    /// Opens `path` (showing it in the tree when under the folder), with the cursor at `at`.
+    fn open_at(
+        &mut self,
+        path: PathBuf,
+        at: Option<lt::Position>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = match &self.root {
+            Some(root) => under_root(root, path),
+            None => path,
+        };
+        if self.selected.as_ref() != Some(&path) || self.editor.is_none() {
+            self.load(&path, window, cx);
+        }
+        if let (Some(at), Some(editor)) = (at, &self.editor) {
+            editor.update(cx, |e, cx| e.set_cursor_position(at, window, cx));
         }
         cx.notify();
+    }
+
+    fn load(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(root) = &self.root {
+            self.open.extend(
+                path.ancestors()
+                    .skip(1)
+                    .take_while(|p| p.starts_with(root) && *p != root)
+                    .map(Path::to_path_buf),
+            );
+        }
+        self.close_doc();
+        self.selected = Some(path.to_path_buf());
+        match read_text(path) {
+            Ok(text) => {
+                let lang = language_for(path);
+                self.editor = Some(cx.new(|cx| {
+                    EditorState::new(window, cx)
+                        .language(lang)
+                        .soft_wrap(false)
+                        .default_value(text)
+                }));
+                self.note = None;
+                self.attach_lsp(window, cx);
+            }
+            Err(e) => {
+                self.editor = None;
+                self.note = Some(e);
+            }
+        }
+    }
+
+    /// Tells the server about the open file and hooks the editor up to it, starting it if needed.
+    fn attach_lsp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(path), Some(editor)) = (self.selected.clone(), self.editor.clone()) else {
+            return;
+        };
+        let Some(language_id) = lsp::ts_language_id(&path) else {
+            return;
+        };
+        if let Err(why) = lsp_allowed(self.untrusted) {
+            self.lsp = LspState::Off(why.into());
+            return;
+        }
+        match &self.lsp {
+            LspState::Ready(client) => {
+                let Ok(uri) = lsp::file_uri(&path) else {
+                    return;
+                };
+                let text = editor.read(cx).value().to_string();
+                client.did_open(uri.clone(), language_id, text);
+                self.doc = Some(uri.clone());
+                let hooks = Rc::new(ServerHooks {
+                    client: client.clone(),
+                    uri,
+                });
+                let show = self.show_document_hook(path, cx);
+                editor.update(cx, |e, _| {
+                    let l = e.lsp_mut();
+                    l.definition_provider = Some(hooks.clone());
+                    l.hover_provider = Some(hooks);
+                    l.show_document = Some(show);
+                });
+            }
+            LspState::NotStarted => self.start_lsp(window, cx),
+            LspState::Off(_) | LspState::Starting | LspState::Failed(_) => {}
+        }
+    }
+
+    fn start_lsp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let exts = lsp::program_exts();
+        let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
+        let path = std::env::var_os("PATH");
+        let Some(program) = lsp::find_on_path(lsp::TS_SERVER, path.as_deref(), &exts) else {
+            self.lsp = LspState::Off(format!(
+                "Code navigation needs the TypeScript language server. Install it with: {}",
+                lsp::TS_INSTALL_HINT
+            ));
+            return;
+        };
+        self.lsp = LspState::Starting;
+        cx.spawn_in(window, async move |this, cx| {
+            let started = cx
+                .background_spawn(async move {
+                    let client = LspClient::spawn(&program, &["--stdio"], &root)
+                        .map_err(|e| e.to_string())?;
+                    let client = Arc::new(client);
+                    client.clone().initialize(root).await?;
+                    Ok::<_, String>(client)
+                })
+                .await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                v.lsp = match started {
+                    Ok(c) => LspState::Ready(c),
+                    Err(e) => LspState::Failed(e),
+                };
+                v.attach_lsp(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a definition in another file here; the editor jumps within its own file itself.
+    fn show_document_hook(
+        &self,
+        current: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> gpui_component::input::ShowDocumentHandler {
+        let this = cx.entity().downgrade();
+        Rc::new(move |params, window, cx| {
+            let Some(target) = lsp::uri_path(&params.uri) else {
+                return false;
+            };
+            let same =
+                target.to_string_lossy().to_lowercase() == current.to_string_lossy().to_lowercase();
+            if same {
+                return false;
+            }
+            let (this, at) = (this.clone(), params.selection.map(|r| r.start));
+            window.defer(cx, move |window, cx| {
+                let _ = this.update(cx, |v, cx| v.open_at(target, at, window, cx));
+            });
+            true
+        })
+    }
+
+    fn close_doc(&mut self) {
+        if let (LspState::Ready(client), Some(uri)) = (&self.lsp, self.doc.take()) {
+            client.did_close(uri);
+        }
+    }
+
+    fn stop_if_idle(&mut self, cx: &mut Context<Self>) {
+        let LspState::Ready(client) = &self.lsp else {
+            return;
+        };
+        if client.idle() < LSP_IDLE {
+            return;
+        }
+        client.shutdown();
+        self.doc = None;
+        self.lsp = LspState::NotStarted;
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |e, _| {
+                let l = e.lsp_mut();
+                l.definition_provider = None;
+                l.hover_provider = None;
+                l.show_document = None;
+            });
+        }
+        cx.notify();
+    }
+
+    fn find_references(&mut self, _: &FindReferences, _: &mut Window, cx: &mut Context<Self>) {
+        let (LspState::Ready(client), Some(editor), Some(uri)) =
+            (&self.lsp, &self.editor, &self.doc)
+        else {
+            return;
+        };
+        let e = editor.read(cx);
+        let at = e.text().offset_to_position(e.cursor());
+        let f = client.references(uri.clone(), at);
+        self.refs = Some(Refs::Loading);
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move { f.await.map(|locs| ref_hits(&locs)) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.refs = Some(match found {
+                    Ok(hits) => Refs::Found(hits),
+                    Err(e) => Refs::Failed(e),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn status(&self) -> Option<String> {
+        let path = self.selected.as_ref()?;
+        lsp::ts_language_id(path)?;
+        Some(match &self.lsp {
+            LspState::NotStarted => return None,
+            LspState::Off(why) | LspState::Failed(why) => why.clone(),
+            LspState::Starting => "Starting the TypeScript server…".into(),
+            LspState::Ready(_) => {
+                "F12 or Ctrl+click: go to definition. Shift+F12: find references.".into()
+            }
+        })
+    }
+
+    fn rel<'a>(&self, p: &'a Path) -> std::borrow::Cow<'a, str> {
+        match &self.root {
+            Some(root) => p.strip_prefix(root).unwrap_or(p).to_string_lossy(),
+            None => p.to_string_lossy(),
+        }
+    }
+
+    fn render_refs(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let refs = self.refs.as_ref()?;
+        let theme = cx.theme().clone();
+        let head = match refs {
+            Refs::Loading => "Finding references…".to_string(),
+            Refs::Failed(e) => format!("Could not find references: {e}"),
+            Refs::Found(h) if h.is_empty() => "No references.".into(),
+            Refs::Found(h) => format!("{} references", h.len()),
+        };
+        let mut list = v_flex();
+        if let Refs::Found(hits) = refs {
+            for (i, hit) in hits.iter().enumerate() {
+                let h = hit.clone();
+                let place = format!("{}:{}", self.rel(&hit.path), hit.at.line + 1);
+                list = list.child(
+                    h_flex()
+                        .id(("ref", i))
+                        .gap_3()
+                        .px_3()
+                        .py_0p5()
+                        .text_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.secondary_hover))
+                        .child(div().flex_none().text_color(theme.link).child(place))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(theme.muted_foreground)
+                                .child(hit.line.trim().to_string()),
+                        )
+                        .on_click(cx.listener(move |v, _, window, cx| {
+                            v.open_at(h.path.clone(), Some(h.at), window, cx)
+                        })),
+                );
+            }
+        }
+        let panel = v_flex()
+            .flex_none()
+            .max_h(px(220.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .px_3()
+                    .py_1()
+                    .text_sm()
+                    .child(head)
+                    .child(
+                        div()
+                            .id("refs-close")
+                            .cursor_pointer()
+                            .text_color(theme.muted_foreground)
+                            .child("Close")
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.refs = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(crate::hover_scroll::hover_scroll(
+                "files-refs",
+                &self.refs_scroll,
+                list,
+            ));
+        Some(panel.into_any_element())
+    }
+}
+
+/// The hits for a references reply, each with its line's text.
+fn ref_hits(locs: &[lt::Location]) -> Vec<RefHit> {
+    let mut files: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    locs.iter()
+        .filter_map(|l| {
+            let path = lsp::uri_path(&l.uri)?;
+            let lines = files.entry(path.clone()).or_insert_with(|| {
+                read_text(&path)
+                    .map(|t| t.lines().map(str::to_string).collect())
+                    .unwrap_or_default()
+            });
+            let line = lines
+                .get(l.range.start.line as usize)
+                .cloned()
+                .unwrap_or_default();
+            Some(RefHit {
+                path,
+                at: l.range.start,
+                line,
+            })
+        })
+        .collect()
+}
+
+impl Drop for FilesView {
+    fn drop(&mut self) {
+        if let LspState::Ready(client) = &self.lsp {
+            client.shutdown();
+        }
     }
 }
 
@@ -238,17 +665,32 @@ impl Render for FilesView {
                     .on_click(cx.listener(move |v, _, window, cx| v.click(&r, window, cx))),
             );
         }
-        let right = match (&self.editor, &self.note) {
+        let body = match (&self.editor, &self.note) {
             (Some(state), _) => div()
-                .size_full()
+                .flex_1()
+                .min_h_0()
                 .child(Editor::new(state).readonly(true).bordered(false).h_full())
                 .into_any_element(),
             (None, Some(n)) => muted(n.clone()).into_any_element(),
             (None, None) => muted("Pick a file on the left.".into()).into_any_element(),
         };
+        let status = self.status().map(|s| {
+            div()
+                .flex_none()
+                .px_3()
+                .py_1()
+                .text_xs()
+                .border_b_1()
+                .border_color(theme.border)
+                .text_color(theme.muted_foreground)
+                .child(s)
+        });
+        let refs = self.render_refs(cx);
         h_flex()
             .size_full()
             .items_start()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(Self::find_references))
             .child(
                 v_flex()
                     .w(px(260.0))
@@ -262,7 +704,15 @@ impl Render for FilesView {
                         list,
                     )),
             )
-            .child(div().flex_1().min_w_0().h_full().child(right))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .children(status)
+                    .child(body)
+                    .children(refs),
+            )
             .into_any_element()
     }
 }
@@ -315,5 +765,42 @@ mod tests {
         assert_eq!(language_for(Path::new("x.HPP")), "cpp");
         assert_eq!(language_for(Path::new("ci.yml")), "yaml");
         assert_eq!(language_for(Path::new("Makefile")), "text");
+    }
+
+    #[test]
+    fn someone_elses_code_never_gets_a_language_server() {
+        assert_eq!(lsp_allowed(true), Err(UNTRUSTED_NOTE));
+        assert_eq!(lsp_allowed(false), Ok(()));
+    }
+
+    #[test]
+    fn reference_hits_carry_their_line() {
+        let dir = std::env::temp_dir().join(format!("pabrica-refs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.ts");
+        std::fs::write(&file, "const a = 1;\nuse(a);\n").unwrap();
+        let uri = lsp::file_uri(&file).unwrap();
+        let at = |line| lt::Range::new(lt::Position::new(line, 4), lt::Position::new(line, 5));
+        let hits = ref_hits(&[
+            lt::Location::new(uri.clone(), at(1)),
+            lt::Location::new(uri, at(7)),
+        ]);
+        assert_eq!(hits[0].line, "use(a);");
+        assert_eq!(hits[0].path, file);
+        assert_eq!(hits[1].line, "", "a line past the end is blank");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_paths_land_under_the_folder_as_the_tree_spells_it() {
+        if cfg!(windows) {
+            let root = Path::new(r"C:\Dev\repo");
+            assert_eq!(
+                under_root(root, PathBuf::from(r"c:\Dev\repo\src\a.ts")),
+                PathBuf::from(r"C:\Dev\repo\src\a.ts")
+            );
+        }
+        let other = PathBuf::from("/elsewhere/lib.d.ts");
+        assert_eq!(under_root(Path::new("/r"), other.clone()), other);
     }
 }

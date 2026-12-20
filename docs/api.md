@@ -154,7 +154,7 @@ pabrica api row.get '{"id":"row_feature"}'
 
 #### `row.folder`
 
-The folder a row works in, made ready first (a worktree or clone may be created). Changes state.
+The folder a row works in, made ready first (a worktree or clone may be created). Replies `{path, untrusted}`; `untrusted` is true for someone else's code, where the Files tab starts no language server. Changes state.
 
 ```sh
 pabrica api row.folder '{"id":"row_feature"}'

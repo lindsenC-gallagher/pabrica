@@ -25,6 +25,9 @@ wry = "0.58.2"
 # Pinned pages: fetch a site's favicon, and decode .ico, which gpui cannot.
 reqwest = { workspace = true, features = ["blocking"] }
 image = { version = "0.25", default-features = false, features = ["ico", "png"] }
+# Files tab LSP client (E2 in DECISIONS): the same lsp-types as gpui-component, and rust-analyzer's framing.
+lsp-types = "0.97"
+lsp-server = "0.10"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
