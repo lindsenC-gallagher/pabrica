@@ -4090,6 +4090,41 @@ async fn a_review_of_someone_elses_code_reads_only_its_own_row() {
 }
 
 #[tokio::test]
+async fn an_agents_new_task_is_its_own_unassigned_and_never_a_secret_or_host_writing_kind() {
+    let h = H::new();
+    let row = h.feature("create").await;
+    h.sessions(1).await;
+    let agent = h
+        .engine
+        .for_socket()
+        .with_token(Some(h.driver.env_of(0, "PABRICA_SESSION_TOKEN")));
+    let new = |kind: TaskKind| {
+        let mut t = NewTask::manual(row.clone(), "x");
+        t.kind = kind;
+        t
+    };
+    let mut assigned = new(TaskKind::Develop);
+    assigned.assignee = Some(AgentId::me());
+    for t in [
+        assigned,
+        new(TaskKind::VerifyMatrix),
+        new(TaskKind::RaiseDraftPr),
+    ] {
+        let err = agent.call(Command::TaskCreate(t)).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Forbidden);
+    }
+    // A thread origin would reply on and resolve that thread when the task closes.
+    let mut spoof = new(TaskKind::AddressComment);
+    spoof.origin = TaskOrigin::Event {
+        key: "github:github.com:o/app#7:thread:T1".into(),
+    };
+    let Ok(Reply::Created { id }) = agent.call(Command::TaskCreate(spoof)).await else {
+        panic!()
+    };
+    assert_eq!(h.task(&TaskId(id)).await.origin, TaskOrigin::Agent);
+}
+
+#[tokio::test]
 async fn an_old_processs_late_exit_keeps_the_resumed_one_registered() {
     let h = H::new();
     h.feature("take over").await;

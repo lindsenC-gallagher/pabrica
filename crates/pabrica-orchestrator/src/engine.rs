@@ -497,6 +497,29 @@ fn agent_may_not(command: &Command) -> bool {
         || matches!(command, Command::TaskUpdate { patch, .. } if patch.assignee.is_some())
 }
 
+/// Why an agent or chat may not create `t`: only I pick who does a task, and some kinds carry
+/// secrets or make the engine write to a code host or work item (security review S7).
+fn session_may_not_create(t: &NewTask) -> Option<String> {
+    use TaskKind::*;
+    if t.assignee.is_some() {
+        return Some("an agent session may not assign the task it creates".into());
+    }
+    matches!(
+        t.kind,
+        VerifyMatrix
+            | RaiseDraftPr
+            | MarkReady
+            | Merge
+            | HumanReview
+            | Signoff
+            | FillTfs
+            | CleanupReady
+            | CleanupMerged
+            | ClaudeMention
+    )
+    .then(|| format!("an agent session may not create a {} task", t.kind.label()))
+}
+
 /// Debug builds only: lets an end-to-end run answer window-only prompts over the socket.
 fn socket_acts_as_window() -> bool {
     cfg!(debug_assertions) && std::env::var_os("PABRICA_E2E_SOCKET_AS_UI").is_some()
@@ -1836,9 +1859,8 @@ impl Core {
         let s = session.and_then(|s| self.state.session(s));
         let command = match command {
             Command::TaskCreate(mut t) if session.is_some() => {
-                if t.origin == TaskOrigin::Manual {
-                    t.origin = TaskOrigin::Agent;
-                }
+                // A session's task is always the agent's: an Event origin would reply on a thread (S7).
+                t.origin = TaskOrigin::Agent;
                 if let Some(own) = s.and_then(|s| s.task_id.clone())
                     && !t.depends_on.contains(&own)
                 {
@@ -1963,6 +1985,10 @@ impl Core {
                 };
                 (session.is_some() && sets)
                     .then(|| "an agent session may not switch YOLO mode".to_owned())
+            })
+            .or_else(|| match &command {
+                Command::TaskCreate(t) if session.is_some() => session_may_not_create(t),
+                _ => None,
             });
         if let Some(why) = refused {
             let _ = reply.send(Err(EngineError::new(ErrorCode::Forbidden, why)));
