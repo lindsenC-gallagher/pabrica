@@ -53,4 +53,4 @@ Canned pod, event and Insights JSON behind the `KubeApi` and `LogsApi` traits. N
 
 ## Status
 
-Done: engine commands, page, dashboards, config. Left: a Settings section for `devops.*` (edit the config file for now).
+Done: engine commands, page, dashboards, config, and Settings → DevOps for contexts, sources, the trace field and the refresh time (2026-12-20). Dashboards are edited on the page.

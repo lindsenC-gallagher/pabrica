@@ -124,6 +124,9 @@ impl Section {
             Section::Ado => "azure devops ado tfs token url project api ca integration account",
             Section::Gitlab => "gitlab token url ca integration account",
             Section::Pagerduty => "pagerduty incident alert on-call oncall investigate token",
+            Section::Devops => {
+                "devops kubernetes k8s kubectl pods context namespace cloudwatch aws logs trace profile region"
+            }
             Section::Network => "network proxy http https firewall corporate internet",
             Section::Appearance => {
                 "theme dark light colour color system font text size zoom web view link browser"
@@ -673,6 +676,7 @@ pub const CONTROLLED: &[&str] = &[
     "appearance.font_family",
     "ui.webview",
     "ui.web_keys.enabled",
+    "ui.editor.vim",
     "ui.web_keys.off_sites.**",
     "ui.web_keys.off_keys.**",
     "ui.web_keys.site_off_keys.**",

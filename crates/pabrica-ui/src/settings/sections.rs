@@ -1079,6 +1079,20 @@ impl SettingsPage {
                 cx,
             ))
             .child(
+                self.row(
+                    "ui.editor.vim",
+                    "Vim keys in the code editor",
+                    "Normal and insert mode in a row's Files tab. Esc goes back to normal mode.",
+                    Switch::new("switch-ui.editor.vim")
+                        .checked(self.config.ui.editor.vim)
+                        // Read from the config: `ui.editor` is left out of the file while default.
+                        .on_click(cx.listener(|p, on: &bool, _, cx| {
+                            p.set("ui.editor.vim", Value::Bool(*on), cx)
+                        })),
+                    cx,
+                ),
+            )
+            .child(
                 div()
                     .pt_2()
                     .pb_2()
