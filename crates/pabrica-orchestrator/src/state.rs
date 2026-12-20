@@ -813,34 +813,24 @@ impl State {
     ) -> Result<(), EngineError> {
         use TaskStatus::*;
         let task = self.task(id)?.clone();
-        let rule = |m: &str| Err(EngineError::new(ErrorCode::Rule, m));
-        // A remote task (@claude on GitHub) may still be closed by hand: nothing local runs it.
-        if (task.kind.runs_remotely() && to != Closed)
-            || matches!(
-                task.kind,
-                TaskKind::HumanReview | TaskKind::Signoff | TaskKind::Merge
-            )
-        {
-            return rule("use the buttons in the task's detail pane for this task");
-        }
         let me = || Some("me".to_owned());
-        match (task.status, to) {
-            (from, to) if from == to => Ok(()),
-            (_, Closed) => {
+        match pabrica_core::check_move(&task, to)? {
+            MoveStep::Stay => Ok(()),
+            MoveStep::Close => {
                 let why = TransitionCause::Close {
                     resolution: Resolution::Done,
                 };
                 self.move_task_as(id, Closed, why, me(), now)
             }
-            (Closed, Waiting) => self.move_task_as(id, Waiting, TransitionCause::Reopen, me(), now),
-            (InProgress | Blocked, Waiting) => {
+            MoveStep::Reopen => self.move_task_as(id, Waiting, TransitionCause::Reopen, me(), now),
+            MoveStep::Requeue => {
                 if let Some(s) = &task.session {
                     self.stop_session(s, now);
                 }
                 self.move_task_as(id, Waiting, TransitionCause::Requeue, me(), now)
             }
-            (Waiting | Closed, InProgress) => {
-                if task.status == Closed {
+            MoveStep::Start { reopen } => {
+                if reopen {
                     self.move_task_as(id, Waiting, TransitionCause::Reopen, me(), now)?;
                 }
                 let i = self.task_index(id)?;
@@ -848,8 +838,6 @@ impl State {
                 let why = TransitionCause::Start { session: None };
                 self.move_task_as(id, InProgress, why, me(), now)
             }
-            (Blocked, InProgress) => rule("answer it in the task's detail pane"),
-            _ => rule("a task can be moved to waiting, in_progress or closed"),
         }
     }
 
@@ -904,31 +892,7 @@ impl State {
     /// `task.assign`: my pick of who does a task. The scheduler starts it only on that agent.
     fn assign_task(&mut self, id: &TaskId, agent: Option<AgentId>) -> Result<(), EngineError> {
         let task = self.task(id)?.clone();
-        let rule = |m: String| Err(EngineError::new(ErrorCode::Rule, m));
-        if !task.is_open() {
-            return rule("the task is closed".into());
-        }
-        if task.kind.runs_remotely() {
-            return rule("the Claude app answers this task".into());
-        }
-        if let Some(a) = &agent {
-            let Some(found) = self.agents.iter().find(|x| &x.id == a) else {
-                return Err(EngineError::new(
-                    ErrorCode::NotFound,
-                    format!("no agent {a}"),
-                ));
-            };
-            if !found.enabled {
-                return rule(format!("{} is disabled", found.name));
-            }
-        }
-        // Approvals and merges stay mine (D11).
-        if role_for(task.kind) == AgentRole::Human && !agent.as_ref().is_some_and(AgentId::is_me) {
-            return rule(format!(
-                "a {} task can only be assigned to me",
-                task.kind.label()
-            ));
-        }
+        pabrica_core::check_assign(&task, agent.as_ref(), &self.agents)?;
         let running = task.status == TaskStatus::InProgress
             && task
                 .session

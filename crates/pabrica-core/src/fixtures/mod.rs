@@ -355,24 +355,38 @@ impl FakeState {
             }
             TaskAssign { id, agent } => {
                 let i = self.task_index(&id)?;
+                check_assign(&self.tasks[i], agent.as_ref(), &self.agents)?;
                 self.tasks[i].assignee = agent;
                 settle(&mut self.tasks);
                 (Reply::Ok, board(vec![EntityRef::Task(id)]))
             }
             // A plain version of the engine's drag: no agents to stop here.
             TaskMove { id, to } => {
-                let cause = match to {
-                    TaskStatus::InProgress => {
+                let i = self.task_index(&id)?;
+                match check_move(&self.tasks[i], to)? {
+                    MoveStep::Stay => {}
+                    MoveStep::Close => {
+                        let why = TransitionCause::Close {
+                            resolution: Resolution::Done,
+                        };
+                        self.move_task(&id, TaskStatus::Closed, why)?;
+                    }
+                    MoveStep::Reopen => {
+                        self.move_task(&id, TaskStatus::Waiting, TransitionCause::Reopen)?
+                    }
+                    MoveStep::Requeue => {
+                        self.move_task(&id, TaskStatus::Waiting, TransitionCause::Requeue)?
+                    }
+                    MoveStep::Start { reopen } => {
+                        if reopen {
+                            self.move_task(&id, TaskStatus::Waiting, TransitionCause::Reopen)?;
+                        }
                         let i = self.task_index(&id)?;
                         self.tasks[i].assignee = Some(AgentId::me());
-                        TransitionCause::Start { session: None }
+                        let why = TransitionCause::Start { session: None };
+                        self.move_task(&id, TaskStatus::InProgress, why)?;
                     }
-                    TaskStatus::Closed => TransitionCause::Close {
-                        resolution: Resolution::Done,
-                    },
-                    _ => TransitionCause::Requeue,
-                };
-                self.move_task(&id, to, cause)?;
+                }
                 (Reply::Ok, board(vec![EntityRef::Task(id)]))
             }
             TaskTriage { id, fix, .. } => {

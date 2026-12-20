@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::ids::*;
 use crate::integration::*;
 use crate::model::*;
+use crate::protocol::{EngineError, ErrorCode};
 
 /// The built-in pipelines from PLAN.md.
 pub fn default_pipelines() -> PipelineTemplates {
@@ -758,6 +759,82 @@ pub fn is_merge_ready(s: &PrSnapshot) -> bool {
         && s.review == ReviewDecision::Approved
         && s.checks == CheckRollup::Success
         && s.mergeable == Mergeable::Mergeable
+}
+
+/// What dragging a task to another column does, once `check_move` allows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveStep {
+    /// Already there.
+    Stay,
+    Close,
+    Reopen,
+    /// Back to the queue; the engine stops any running session first.
+    Requeue,
+    /// I take it and start it; `reopen` when it was closed.
+    Start {
+        reopen: bool,
+    },
+}
+
+/// `task.move`: whether I may drag `task` to `to`, and what that does.
+pub fn check_move(task: &Task, to: TaskStatus) -> Result<MoveStep, EngineError> {
+    use TaskStatus::*;
+    let rule = |m: &str| Err(EngineError::new(ErrorCode::Rule, m));
+    // A remote task (@claude on GitHub) may still be closed by hand: nothing local runs it.
+    if (task.kind.runs_remotely() && to != Closed)
+        || matches!(
+            task.kind,
+            TaskKind::HumanReview | TaskKind::Signoff | TaskKind::Merge
+        )
+    {
+        return rule("use the buttons in the task's detail pane for this task");
+    }
+    match (task.status, to) {
+        (from, to) if from == to => Ok(MoveStep::Stay),
+        (_, Closed) => Ok(MoveStep::Close),
+        (Closed, Waiting) => Ok(MoveStep::Reopen),
+        (InProgress | Blocked, Waiting) => Ok(MoveStep::Requeue),
+        (Waiting | Closed, InProgress) => Ok(MoveStep::Start {
+            reopen: task.status == Closed,
+        }),
+        (Blocked, InProgress) => rule("answer it in the task's detail pane"),
+        _ => rule("a task can be moved to waiting, in_progress or closed"),
+    }
+}
+
+/// `task.assign`: whether `agent` (or nobody) may take `task`. The engine also refuses
+/// while another agent's session is running it.
+pub fn check_assign(
+    task: &Task,
+    agent: Option<&AgentId>,
+    roster: &[Agent],
+) -> Result<(), EngineError> {
+    let rule = |m: String| Err(EngineError::new(ErrorCode::Rule, m));
+    if !task.is_open() {
+        return rule("the task is closed".into());
+    }
+    if task.kind.runs_remotely() {
+        return rule("the Claude app answers this task".into());
+    }
+    if let Some(a) = agent {
+        let Some(found) = roster.iter().find(|x| &x.id == a) else {
+            return Err(EngineError::new(
+                ErrorCode::NotFound,
+                format!("no agent {a}"),
+            ));
+        };
+        if !found.enabled {
+            return rule(format!("{} is disabled", found.name));
+        }
+    }
+    // Approvals and merges stay mine (D11).
+    if role_for(task.kind) == AgentRole::Human && !agent.is_some_and(AgentId::is_me) {
+        return rule(format!(
+            "a {} task can only be assigned to me",
+            task.kind.label()
+        ));
+    }
+    Ok(())
 }
 
 /// Which role a task kind needs.
@@ -1978,6 +2055,42 @@ mod tests {
             enabled: true,
             skills: skills.iter().copied().collect(),
         }
+    }
+
+    #[test]
+    fn check_move_refuses_what_the_engine_refuses() {
+        use TaskStatus::*;
+        let mut t = start(&row(RowKind::Feature))[0].clone();
+        t.kind = TaskKind::Develop;
+        t.status = Waiting;
+        assert_eq!(check_move(&t, Waiting), Ok(MoveStep::Stay));
+        assert_eq!(
+            check_move(&t, InProgress),
+            Ok(MoveStep::Start { reopen: false })
+        );
+        assert_eq!(check_move(&t, Closed), Ok(MoveStep::Close));
+        t.status = Blocked;
+        assert_eq!(check_move(&t, Waiting), Ok(MoveStep::Requeue));
+        assert!(check_move(&t, InProgress).is_err());
+        t.status = Closed;
+        assert_eq!(check_move(&t, Waiting), Ok(MoveStep::Reopen));
+        t.kind = TaskKind::Merge;
+        assert!(check_move(&t, Waiting).is_err(), "a merge uses its buttons");
+    }
+
+    #[test]
+    fn check_assign_keeps_approvals_mine_and_needs_an_enabled_agent() {
+        let mut t = start(&row(RowKind::Feature))[0].clone();
+        t.kind = TaskKind::Develop;
+        let mut a = agent(AgentRole::Developer, &[]);
+        assert!(check_assign(&t, Some(&a.id), std::slice::from_ref(&a)).is_ok());
+        assert!(check_assign(&t, None, &[]).is_ok());
+        let missing = check_assign(&t, Some(&AgentId::from("x")), &[]).unwrap_err();
+        assert_eq!(missing.code, ErrorCode::NotFound);
+        a.enabled = false;
+        assert!(check_assign(&t, Some(&a.id), std::slice::from_ref(&a)).is_err());
+        t.kind = TaskKind::Merge;
+        assert!(check_assign(&t, None, &[]).is_err(), "a merge stays mine");
     }
 
     #[test]
