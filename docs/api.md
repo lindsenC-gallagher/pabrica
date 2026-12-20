@@ -257,7 +257,7 @@ pabrica api task.reopen '{"id":"task_3","note":"Tests fail on Linux"}'
 
 #### `task.complete`
 
-Agents: report a task finished, with a summary and artifacts. Changes state.
+Agents: report a task finished, with a summary and artifacts. A review comment task adds `verdict {ai_written, agree}` and the summary is its reply on the thread. Changes state.
 
 ```sh
 pabrica api task.complete '{"artifacts":[{"content_md":"1. Do it","kind":"plan","path":null,"row_id":null,"task_id":null,"title":"Plan"}],"id":"task_3","summary":"Added the editor"}'

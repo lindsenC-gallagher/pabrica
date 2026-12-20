@@ -518,6 +518,7 @@ mod pr_summary_tests {
                 id: summary.id,
                 summary: "## What it does\nAdds X.".into(),
                 artifacts: vec![],
+                verdict: None,
             },
             now,
         )

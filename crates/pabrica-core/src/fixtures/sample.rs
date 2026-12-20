@@ -301,7 +301,7 @@ pub fn state(now: Timestamp) -> FakeState {
     let comment = b.add(
         "row_feature",
         AddressComment,
-        "Address comment from sam: Should this return 404 or an empty list?",
+        "Comment from sam: Should this return 404 or an empty list?",
         Blocked,
         Some("developer"),
         TaskOrigin::Event {

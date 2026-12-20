@@ -105,19 +105,23 @@ pub fn kind_brief(kind: TaskKind) -> Option<&'static str> {
              Add any missing test and commit it. Report the results."
         }
         TaskKind::AddressComment => {
-            "A review comment needs addressing: a bot's, or a person's the human agreed should be fixed. Read the whole thread with `pabrica api pr.get` first. \
-             If the comment is right, fix it with a test, run the tests and commit to your branch, then call \
-             `task.complete`: pabrica posts your summary as the reply on the thread and resolves it. \
-             If the comment is wrong, or you cannot fix it, call `task.block` saying why; it then goes to the human."
+            "A review comment needs addressing: a bot's, an AI-written one, or a person's the human wants fixed. Read the whole thread with `pabrica api pr.get` first. \
+             If the comment is right, fix it with a test, run the tests and commit to your branch, then call `task.complete` \
+             with `\"verdict\":{\"ai_written\":<bool>,\"agree\":true}`: pabrica posts your summary as the reply on the thread and resolves it. \
+             If it is wrong, call `task.complete` with `\"agree\":false` and a summary that is a short, polite reply saying why. \
+             For an AI-written comment pabrica posts that and resolves the thread; a person's goes to the human. \
+             If you are not sure, or cannot fix it, call `task.block` saying why; it then goes to the human."
         }
         TaskKind::TriageComment => {
-            "A person left this review comment. Judge it; do not change, create or commit any files, and do not reply on the PR. \
-             Read the whole thread with `pabrica api pr.get` and the code it points at. Then call `task.block` with your verdict, \
-             which the human decides on:\n\
-             1. AI-written? Yes, no or unsure, and the signals you used. A bot account is a strong yes; for a person, \
-             weigh the wording, generic advice, and boilerplate like summaries or severity badges.\n\
-             2. Do you agree? Yes, partly or no, and why.\n\
-             3. If you agree: the fix you propose, with the files to change."
+            "Someone left this review comment. Judge it; do not change, create or commit any files, and do not reply on the PR yourself. \
+             Read the whole thread with `pabrica api pr.get` and the code it points at. Decide:\n\
+             1. AI-written? A bot account is a yes; for a person, weigh the wording, generic advice, and boilerplate like summaries or severity badges.\n\
+             2. Do you agree? Say why.\n\
+             Then report with `task.complete`, adding `\"verdict\":{\"ai_written\":<bool>,\"agree\":<bool>}`:\n\
+             - AI-written and you agree: the summary is the fix you propose, with the files to change. An agent then fixes it, replies and resolves the thread.\n\
+             - AI-written and you disagree: the summary is a short, polite reply saying why. pabrica posts it and resolves the thread.\n\
+             - Written by a person: the summary is your verdict (the signals you used, whether you agree, the fix you propose). The human decides.\n\
+             When in doubt about either question, call `task.block` with your verdict instead: the human decides."
         }
         _ => return None,
     })

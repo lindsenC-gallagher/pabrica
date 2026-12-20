@@ -810,6 +810,7 @@ impl H {
             id: id.clone(),
             summary: format!("did {n}"),
             artifacts: vec![],
+            verdict: None,
         })
         .await;
         // These tests are about later phases: I approve the plan straight away.
@@ -2800,6 +2801,7 @@ async fn the_socket_cannot_merge_confirm_or_close_my_review() {
             id: review.clone(),
             summary: "lgtm".into(),
             artifacts: vec![],
+            verdict: None,
         },
         Command::PrMerge {
             pr: pr_ref(),
@@ -3358,6 +3360,7 @@ async fn a_report_stores_one_summary_and_a_resend_replaces_it() {
             content_md: body.into(),
             path: None,
         }],
+        verdict: None,
     };
     h.call(report("CSV needs a writer.", "CSV needs a writer.\n"))
         .await;
@@ -3566,6 +3569,7 @@ async fn an_agent_session_may_only_touch_its_own_task_and_must_prove_its_id() {
                 id: other.clone(),
                 summary: "not mine".into(),
                 artifacts: vec![],
+                verdict: None,
             })
             .await,
     );
@@ -3598,6 +3602,7 @@ async fn an_agent_session_may_only_touch_its_own_task_and_must_prove_its_id() {
         id: own.clone(),
         summary: "spoof".into(),
         artifacts: vec![],
+        verdict: None,
     };
     let socket = h.engine.for_socket();
     forbidden(socket.as_session(Some(session.clone())).call(mine()).await);
@@ -3623,6 +3628,7 @@ async fn an_agent_session_may_only_touch_its_own_task_and_must_prove_its_id() {
                 id: other.clone(),
                 summary: "not mine".into(),
                 artifacts: vec![],
+                verdict: None,
             })
             .await,
     );
@@ -3632,6 +3638,7 @@ async fn an_agent_session_may_only_touch_its_own_task_and_must_prove_its_id() {
             id: own.clone(),
             summary: "mine".into(),
             artifacts: vec![],
+            verdict: None,
         })
         .await
         .unwrap();
@@ -3671,6 +3678,7 @@ async fn a_refused_task_complete_pushes_nothing_and_adds_no_artifacts() {
             id: develop.id,
             summary: "too soon".into(),
             artifacts: vec![],
+            verdict: None,
         })
         .await;
     assert_eq!(r.unwrap_err().code, ErrorCode::Rule);
@@ -3993,6 +4001,7 @@ async fn a_tokenless_socket_client_needs_my_ok_for_trust_sensitive_writes() {
             id: owned.clone(),
             summary: "not by the agent".into(),
             artifacts: vec![],
+            verdict: None,
         },
     );
     let (id, title, _) = next_confirm(&h).await;
@@ -4728,6 +4737,7 @@ async fn a_feature_plan_waits_for_my_review_and_send_back_reworks_it_before_deve
         id: id.clone(),
         summary: "plan".into(),
         artifacts: vec![],
+        verdict: None,
     };
     h.call(report(&plan)).await;
     h.until(|| async { h.task(&plan).await.block == Some(BlockReason::PlanReview) })

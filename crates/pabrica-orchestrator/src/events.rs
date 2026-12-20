@@ -878,7 +878,11 @@ impl State {
     }
 
     fn thread_reply(&self, task: &Task, summary: &str) -> Option<ProviderAction> {
-        if task.kind != TaskKind::AddressComment {
+        // A triage only gets here with an AI-written comment it disagrees with: reply and resolve.
+        if !matches!(
+            task.kind,
+            TaskKind::AddressComment | TaskKind::TriageComment
+        ) {
             return None;
         }
         let TaskOrigin::Event { key } = &task.origin else {
@@ -898,7 +902,7 @@ impl State {
         Some(ProviderAction::ResolveThread {
             pr,
             thread_id: thread_id.to_owned(),
-            body: format!("{text}\n\n*🤖 Addressed by a pabrica agent ({model})*"),
+            body: format!("{text}\n\n*🤖 Answered by a pabrica agent ({model})*"),
         })
     }
 

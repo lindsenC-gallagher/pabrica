@@ -435,6 +435,7 @@ impl FakeState {
                 id,
                 summary,
                 artifacts,
+                verdict: None,
             } => {
                 let row_id = self.tasks[self.task_index(&id)?].row_id.clone();
                 self.move_task(

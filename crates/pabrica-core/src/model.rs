@@ -291,7 +291,7 @@ impl TaskKind {
             TaskKind::CleanupReady => "Ready-for-review cleanup",
             TaskKind::CleanupMerged => "Post-merge cleanup",
             TaskKind::Manual => "Task",
-            TaskKind::TriageComment => "Triage comment",
+            TaskKind::TriageComment => "Review comment",
             TaskKind::ReReview => "Review again",
             TaskKind::AwaitAuthor => "Waiting on author",
             TaskKind::CheckReply => "Check reply",
@@ -1054,6 +1054,13 @@ impl TaskPatch {
             task.order = v;
         }
     }
+}
+
+/// A comment agent's judgement in `task.complete`: only an AI-written comment is settled without me.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentVerdict {
+    pub ai_written: bool,
+    pub agree: bool,
 }
 
 /// Params of `artifact.add`, and the artifacts listed in `task.complete`.

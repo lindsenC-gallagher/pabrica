@@ -100,6 +100,7 @@ impl SimAgents {
                     id: task.clone(),
                     summary,
                     artifacts: Vec::new(),
+                    verdict: None,
                 },
             ),
             DemoAct::Ask { question } => ev(AgentEvent::Question {
@@ -217,6 +218,7 @@ impl SimAgents {
                                 id: task.clone(),
                                 summary: "(simulated) Done by auto-play.".into(),
                                 artifacts: Vec::new(),
+                                verdict: None,
                             });
                         }
                     }

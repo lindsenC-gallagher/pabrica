@@ -1,4 +1,4 @@
-//! Review threads (D12): a bot's is fixed and resolved by an agent, a person's is triaged for me.
+//! Review threads (D12): an AI-written one is settled by agents, a person's is judged, then mine.
 
 use super::*;
 
@@ -86,6 +86,7 @@ async fn each_copilot_comment_is_picked_up_fixed_and_its_thread_resolved_after_t
         id: h.driver.task_of(n),
         summary: "Uses the global `process` now, with a test.".into(),
         artifacts: vec![],
+        verdict: None,
     })
     .await;
     h.until(|| async { h.resolves().len() == 1 }).await;
@@ -284,4 +285,84 @@ async fn a_reply_to_a_blocked_triage_points_at_the_buttons_instead_of_vanishing(
         .await;
     assert!(matches!(r, Err(e) if e.code == ErrorCode::Rule));
     assert_eq!(h.task(&id).await.status, TaskStatus::Blocked);
+}
+
+/// Reports the first triage task's verdict with `task.complete`, as its agent would.
+async fn judged(h: &H, ai_written: bool, agree: bool, summary: &str) -> (usize, TaskId) {
+    h.threads_on_pr(&[thread("PRRT_s1", "sam", false)]).await;
+    let n = h.session_for(TaskKind::TriageComment).await;
+    let id = h.driver.task_of(n);
+    h.call(Command::TaskComplete {
+        id: id.clone(),
+        summary: summary.into(),
+        artifacts: vec![],
+        verdict: Some(CommentVerdict { ai_written, agree }),
+    })
+    .await;
+    (n, id)
+}
+
+#[tokio::test]
+async fn an_ai_written_comment_it_disagrees_with_is_answered_and_resolved_without_me() {
+    let h = H::new();
+    let (_, id) = judged(&h, true, false, "The redirect is needed for SSO.").await;
+    h.until(|| async { h.resolves().len() == 1 }).await;
+    let ProviderAction::ResolveThread { body, .. } = h.resolves()[0].clone() else {
+        unreachable!()
+    };
+    assert!(
+        body.starts_with("The redirect is needed for SSO."),
+        "{body}"
+    );
+    let t = h.task(&id).await;
+    assert_eq!(t.status, TaskStatus::Closed);
+    assert!(!t.is_assigned_to_me());
+}
+
+#[tokio::test]
+async fn an_ai_written_comment_it_agrees_with_goes_to_an_agent_to_fix_without_me() {
+    let h = H::new();
+    let (n, id) = judged(&h, true, true, "Fix: drop the second redirect.").await;
+    let t = h.task(&id).await;
+    assert_eq!(t.kind, TaskKind::AddressComment);
+    assert!(!t.is_assigned_to_me(), "no human in the loop");
+    let next = || (n + 1..h.driver.count()).find(|m| h.driver.task_of(*m) == id);
+    h.until(|| async { next().is_some() }).await;
+    let fixer = next().unwrap();
+    assert!(!h.driver.spec(fixer).untrusted, "the fixer may edit");
+    let prompt = h.driver.spec(fixer).prompt;
+    assert!(prompt.contains("drop the second redirect"), "{prompt}");
+    assert!(h.resolves().is_empty(), "the reply waits for the fix");
+}
+
+#[tokio::test]
+async fn a_persons_comment_reported_with_a_verdict_still_waits_for_me() {
+    let h = H::new();
+    let (_, id) = judged(&h, false, true, "Agree: drop the second redirect.").await;
+    let t = h.task(&id).await;
+    assert_eq!(
+        (t.kind, t.status),
+        (TaskKind::TriageComment, TaskStatus::Blocked)
+    );
+    assert!(t.is_assigned_to_me());
+    assert!(h.resolves().is_empty());
+}
+
+#[tokio::test]
+async fn a_bots_comment_the_agent_disagrees_with_is_answered_and_resolved() {
+    let h = H::new();
+    h.threads_on_pr(&[thread("PRRT_b", "copilot-pull-request-reviewer", true)])
+        .await;
+    let n = h.session_for(TaskKind::AddressComment).await;
+    h.call(Command::TaskComplete {
+        id: h.driver.task_of(n),
+        summary: "Not a bug: the value is never null here.".into(),
+        artifacts: vec![],
+        verdict: Some(CommentVerdict {
+            ai_written: true,
+            agree: false,
+        }),
+    })
+    .await;
+    h.until(|| async { h.resolves().len() == 1 }).await;
 }

@@ -852,6 +852,48 @@ impl State {
         }
     }
 
+    /// A comment task's verdict (2026-12-21): only an AI-written comment is settled without me.
+    /// True when it was handled here; false lets `task.complete` reply on the thread and close.
+    fn settle_comment(
+        &mut self,
+        task: &Task,
+        summary: &str,
+        verdict: Option<CommentVerdict>,
+        now: Timestamp,
+    ) -> Result<bool, EngineError> {
+        let ai = verdict.is_some_and(|v| v.ai_written);
+        let agree = verdict.is_none_or(|v| v.agree);
+        match task.kind {
+            // A person's comment, or one it is unsure of: mine to decide.
+            TaskKind::TriageComment if !ai => {
+                self.block_on_question(&task.id, summary.to_owned(), now)?;
+                Ok(true)
+            }
+            // AI-written and right: an agent with write tools fixes it, then replies and resolves.
+            TaskKind::TriageComment if agree => {
+                if let Some(s) = &task.session {
+                    self.finish_session(s, now);
+                }
+                let i = self.task_index(&task.id)?;
+                self.tasks[i].kind = TaskKind::AddressComment;
+                self.tasks[i].assignee = None;
+                self.save_task(i);
+                let prompt = format!(
+                    "You judged this AI-written review comment right. Fix it.\n\nYour verdict:\n{summary}"
+                );
+                self.pending_prompt.insert(task.id.clone(), prompt);
+                self.move_task(&task.id, TaskStatus::Waiting, TransitionCause::Requeue, now)?;
+                Ok(true)
+            }
+            // A person's comment the agent will not fix goes back to me.
+            TaskKind::AddressComment if !agree && !ai => {
+                self.block_on_question(&task.id, summary.to_owned(), now)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// `task.triage`: my call on a person's review comment once an agent has judged it (U23).
     /// Fix turns it into an Address comment task with the verdict as the agent's first prompt;
     /// dismiss closes it and leaves the thread on the PR as it is.
@@ -1537,8 +1579,12 @@ impl State {
                 id,
                 summary,
                 artifacts,
+                verdict,
             } => {
                 let task = self.task(&id)?.clone();
+                if self.settle_comment(&task, &summary, verdict, now)? {
+                    return Ok(Reply::Ok);
+                }
                 let done = TransitionCause::Close {
                     resolution: Resolution::Done,
                 };

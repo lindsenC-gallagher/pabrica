@@ -87,6 +87,9 @@ pub enum Command {
         summary: String,
         #[serde(default)]
         artifacts: Vec<NewArtifact>,
+        /// A review comment task's call on the comment; `summary` is then the reply on the thread.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict: Option<CommentVerdict>,
     },
     /// An agent asks the human a question and stops.
     #[serde(rename = "task.block")]
@@ -695,7 +698,7 @@ impl Command {
         m("task.reopen", "Reopen a closed task", Access::Write),
         m(
             "task.complete",
-            "Agents: report a task finished, with a summary and artifacts",
+            "Agents: report a task finished, with a summary and artifacts. A review comment task adds `verdict {ai_written, agree}` and the summary is its reply on the thread",
             Access::Write,
         ),
         m(

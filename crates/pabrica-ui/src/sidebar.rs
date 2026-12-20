@@ -52,8 +52,11 @@ pub enum SidebarEvent {
 pub const TOKEN_KINDS: [(TaskKind, &str); 10] = [
     (TaskKind::PrSummary, "Summarise PRs you review"),
     (TaskKind::CodeReview, "Code review PRs you review"),
-    (TaskKind::AddressComment, "Fix bot review comments"),
-    (TaskKind::TriageComment, "Triage people's review comments"),
+    (
+        TaskKind::AddressComment,
+        "Fix review comments (bots, and AI-written ones)",
+    ),
+    (TaskKind::TriageComment, "Judge people's review comments"),
     (TaskKind::FixCi, "Fix failing CI"),
     (TaskKind::FixTests, "Fix failing tests"),
     (TaskKind::ResolveConflict, "Resolve merge conflicts"),

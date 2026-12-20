@@ -85,6 +85,7 @@ pub fn examples() -> Vec<Command> {
                 content_md: "1. Do it".into(),
                 path: None,
             }],
+            verdict: None,
         },
         TaskBlock {
             id: task(),

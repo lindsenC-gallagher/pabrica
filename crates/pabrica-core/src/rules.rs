@@ -514,13 +514,13 @@ pub fn tasks_for_event(
             url,
             ..
         } if owns_pr && !me.is(author) => {
-            let (kind, verb, account) = match is_bot {
-                true => (TaskKind::AddressComment, "Address", "bot account"),
-                false => (TaskKind::TriageComment, "Triage", "user account"),
+            let (kind, account) = match is_bot {
+                true => (TaskKind::AddressComment, "bot account"),
+                false => (TaskKind::TriageComment, "user account"),
             };
             Some((
                 kind,
-                format!("{verb} comment from {author}: {}", short(excerpt)),
+                format!("Comment from {author}: {}", short(excerpt)),
                 format!("{excerpt}\n\nAuthor: {author} ({account})"),
                 Some(url.clone()),
             ))
@@ -1764,7 +1764,7 @@ mod tests {
         };
         let sam = tasks_for_event(&r, &t, &thread("S", "sam", false), &me());
         assert_eq!(sam[0].kind, TaskKind::TriageComment);
-        assert_eq!(sam[0].title, "Triage comment from sam: Why redirect twice?");
+        assert_eq!(sam[0].title, "Comment from sam: Why redirect twice?");
         assert!(sam[0].body_md.ends_with("Author: sam (user account)"));
         assert!(!writes_worktree(TaskKind::TriageComment));
         assert_eq!(role_for(TaskKind::TriageComment), AgentRole::Reviewer);
