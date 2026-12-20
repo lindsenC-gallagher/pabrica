@@ -48,11 +48,7 @@ fn bash_limit(command: &str, cwd: &Path) -> Option<&'static str> {
     if let Some((m, _)) =
         crate::chat::api_call(command).or_else(|| crate::chat::heredoc_api_call(command))
     {
-        let mine = m == "pr.merge"
-            || m == "pr.mark_ready"
-            || m == "config.patch"
-            || m.starts_with("secret.")
-            || m.starts_with("terminal.");
+        let mine = Command::info(&m).is_some_and(|i| i.access.agent_denied());
         return mine.then_some("only you make this pabrica api call");
     }
     if command.contains(['`', '\n', '\r']) || command.contains("$(") {

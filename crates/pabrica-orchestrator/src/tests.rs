@@ -2506,7 +2506,7 @@ async fn chat_changes_wait_for_allow_unless_the_chat_allows_them() {
         [AgentControl::PermissionReply { request_id, allow: false, .. }] if request_id == "w1"
     ));
 
-    // With changes allowed, writes go through; a merge still asks.
+    // With changes allowed, writes go through; a merge is mine alone, so it is refused outright.
     h.call(Command::ChatSetAllowWrites {
         chat: chat.clone(),
         allow: true,
@@ -2518,15 +2518,20 @@ async fn chat_changes_wait_for_allow_unless_the_chat_allows_them() {
         0,
         bash("m1", r#"pabrica api pr.merge '{"pr":{"repo":"o/app"}}'"#),
     );
-    h.deltas_until(|d| {
-        matches!(d, ChatDeltaKind::ToolCall(c) if c.method == "pr.merge" && c.state == ToolCallState::AwaitingConfirm)
+    let mut controls = Vec::new();
+    h.until(|| {
+        controls.extend(h.driver.controls(0));
+        let n = controls.len();
+        async move { n == 2 }
     })
     .await;
-    let controls = h.driver.controls(0);
-    assert_eq!(controls.len(), 1);
     assert!(matches!(
         &controls[0],
         AgentControl::PermissionReply { request_id, allow: true, .. } if request_id == "w2"
+    ));
+    assert!(matches!(
+        &controls[1],
+        AgentControl::PermissionReply { request_id, allow: false, .. } if request_id == "m1"
     ));
 }
 
@@ -4000,6 +4005,88 @@ async fn agents_and_chats_cannot_fetch_images_or_set_secrets() {
     assert_eq!(err.code, ErrorCode::Forbidden);
     // The window still fetches it.
     assert!(h.engine.call(image).await.is_ok());
+}
+
+#[tokio::test]
+async fn agents_may_not_drive_the_window_chats_or_my_notifications() {
+    let h = H::new();
+    h.feature("drive").await;
+    h.sessions(1).await;
+    let agent = h
+        .engine
+        .for_socket()
+        .with_token(Some(h.driver.env_of(0, "PABRICA_SESSION_TOKEN")));
+    let example = |m: &str| {
+        pabrica_core::fixtures::examples()
+            .into_iter()
+            .find(|c| c.method() == m)
+            .unwrap()
+    };
+    for m in [
+        "app.navigate",
+        "app.action",
+        "chat.create",
+        "chat.send",
+        "chat.confirm",
+        "chat.set_allow_writes",
+        "task.reply",
+        "notification.read",
+        "notification.dismiss",
+        "dnd.set",
+    ] {
+        let err = agent.call(example(m)).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Forbidden, "{m}");
+    }
+
+    // A chat may not run a UI action at all, nor answer its own cards.
+    let chat = h.new_chat().await;
+    h.call(ask(&chat, "go")).await;
+    h.sessions(2).await;
+    let from_chat = h
+        .engine
+        .for_socket()
+        .with_token(Some(h.driver.env_of(1, "PABRICA_SESSION_TOKEN")));
+    h.call(Command::ChatSetAllowWrites {
+        chat: chat.clone(),
+        allow: true,
+    })
+    .await;
+    for m in ["app.action", "chat.confirm", "chat.set_allow_writes"] {
+        let err = from_chat.call(example(m)).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Forbidden, "{m}");
+    }
+    // The window still may.
+    assert!(h.engine.call(example("app.action")).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_review_of_someone_elses_code_reads_only_its_own_row() {
+    let h = H::new();
+    let Reply::Created { id } = h
+        .call(Command::RowCreate(NewRow::new(
+            RowKind::PrReview,
+            "Review it",
+        )))
+        .await
+    else {
+        panic!()
+    };
+    let other = RowId::from("row_other");
+    h.sessions(1).await;
+    let agent = h
+        .engine
+        .for_socket()
+        .with_token(Some(h.driver.env_of(0, "PABRICA_SESSION_TOKEN")));
+    let row = RowId(id);
+    assert!(agent.call(Command::RowGet { id: row }).await.is_ok());
+    for c in [
+        Command::RowGet { id: other },
+        Command::ConfigGet,
+        Command::ChatList,
+    ] {
+        let err = agent.call(c.clone()).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Forbidden, "{c:?}");
+    }
 }
 
 #[tokio::test]

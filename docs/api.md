@@ -146,7 +146,7 @@ pabrica api board.get '{"filter":{"blocked":true}}'
 
 #### `row.get`
 
-One row with tasks, artifacts, decisions and linked todos. Read-only.
+One row with tasks, artifacts, decisions and linked todos. Read-only. A review of someone else's code may call it about its own row.
 
 ```sh
 pabrica api row.get '{"id":"row_feature"}'
@@ -212,7 +212,7 @@ pabrica api row.split '{"id":"row_feature"}'
 
 #### `task.get`
 
-One task with its row, session and artifacts. Read-only.
+One task with its row, session and artifacts. Read-only. A review of someone else's code may call it about its own row.
 
 ```sh
 pabrica api task.get '{"id":"task_3"}'
@@ -236,7 +236,7 @@ pabrica api task.update '{"id":"task_3","patch":{"assignee":"me"}}'
 
 #### `task.close`
 
-Close a task as done, cancelled or superseded. Changes state.
+Close a task as done, cancelled or superseded. Changes state. A chat always asks first.
 
 ```sh
 pabrica api task.close '{"id":"task_3","resolution":"done"}'
@@ -276,7 +276,7 @@ pabrica api task.fail '{"findings":"The crash still happens on save","id":"task_
 
 #### `task.reply`
 
-Answer a blocked task. Changes state.
+Answer a blocked task. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api task.reply '{"id":"task_3","text":"Use the existing one"}'
@@ -300,7 +300,7 @@ pabrica api task.snooze '{"id":"task_3","until":"1970-01-01T00:00:00Z"}'
 
 #### `task.assign`
 
-Assign a task to an agent or me, or null to let the orchestrator pick. Changes state.
+Assign a task to an agent or me, or null to let the orchestrator pick. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api task.assign '{"agent":"developer","id":"task_3"}'
@@ -308,7 +308,7 @@ pabrica api task.assign '{"agent":"developer","id":"task_3"}'
 
 #### `task.move`
 
-Move a task to waiting, in_progress (mine, now) or closed, stopping its agent. Changes state.
+Move a task to waiting, in_progress (mine, now) or closed, stopping its agent. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api task.move '{"id":"task_3","to":"waiting"}'
@@ -316,7 +316,7 @@ pabrica api task.move '{"id":"task_3","to":"waiting"}'
 
 #### `task.triage`
 
-Decide a triaged review comment: fix it (an agent applies the verdict) or dismiss it. Changes state.
+Decide a triaged review comment: fix it (an agent applies the verdict) or dismiss it. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api task.triage '{"fix":true,"id":"task_3","note":"Keep the 404"}'
@@ -352,7 +352,7 @@ pabrica api session.transcript '{"after":10,"id":"ses_develop"}'
 
 #### `session.permission`
 
-App window only: allow or deny a session's permission request. Changes state.
+App window only: allow or deny a session's permission request. Changes state. App window only.
 
 ```sh
 pabrica api session.permission '{"allow":true,"id":"ses_develop","request_id":"req_1"}'
@@ -370,7 +370,7 @@ pabrica api artifact.add '{"content_md":"https://example.com/doc","kind":"link",
 
 #### `artifact.list`
 
-A row's artifacts. Read-only.
+A row's artifacts. Read-only. A review of someone else's code may call it about its own row.
 
 ```sh
 pabrica api artifact.list '{"row":"row_feature"}'
@@ -388,7 +388,7 @@ pabrica api decision.add '{"choice":"Slots","question":"RRULE or slots?","row_id
 
 #### `decision.list`
 
-A row's decisions. Read-only.
+A row's decisions. Read-only. A review of someone else's code may call it about its own row.
 
 ```sh
 pabrica api decision.list '{"row":"row_feature"}'
@@ -396,7 +396,7 @@ pabrica api decision.list '{"row":"row_feature"}'
 
 #### `decision.review`
 
-App window only: accept or reject a decision on a YOLO row's Signoff. Changes state.
+App window only: accept or reject a decision on a YOLO row's Signoff. Changes state. App window only.
 
 ```sh
 pabrica api decision.review '{"accept":false,"id":"dec_1","note":"Use RRULE after all"}'
@@ -552,7 +552,7 @@ pabrica api history.clear '{"before":"2026-12-18T15:00:00Z"}'
 
 #### `pr.get`
 
-A pull request's detail from cache, refreshed in the background when over 60 s old; fresh asks the host now. Read-only.
+A pull request's detail from cache, refreshed in the background when over 60 s old; fresh asks the host now. Read-only. A review of someone else's code may call it about its own row.
 
 ```sh
 pabrica api pr.get '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"}}'
@@ -568,7 +568,7 @@ pabrica api pr.refresh '{"pr":{"number":42,"provider":"github:github.com","repo"
 
 #### `pr.mark_ready`
 
-App window only: mark a draft pull request ready for review. Changes state.
+App window only: mark a draft pull request ready for review. Changes state. App window only.
 
 ```sh
 pabrica api pr.mark_ready '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"}}'
@@ -576,7 +576,7 @@ pabrica api pr.mark_ready '{"pr":{"number":42,"provider":"github:github.com","re
 
 #### `pr.merge`
 
-App window only: merge a pull request after asking the human. Changes state.
+App window only: merge a pull request after asking the human. Changes state. App window only.
 
 ```sh
 pabrica api pr.merge '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"}}'
@@ -584,7 +584,7 @@ pabrica api pr.merge '{"pr":{"number":42,"provider":"github:github.com","repo":"
 
 #### `pr.diff`
 
-A pull request's diff against its base, cut at about 200 KB. Read-only.
+A pull request's diff against its base, cut at about 200 KB. Read-only. A review of someone else's code may call it about its own row.
 
 ```sh
 pabrica api pr.diff '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"}}'
@@ -594,7 +594,7 @@ pabrica api pr.diff '{"pr":{"number":42,"provider":"github:github.com","repo":"e
 
 #### `workitem.get`
 
-A work item's detail from cache, refreshed in the background when over 2 min old; fresh asks the host now. Read-only.
+A work item's detail from cache, refreshed in the background when over 2 min old; fresh asks the host now. Read-only. A review of someone else's code may call it about its own row.
 
 ```sh
 pabrica api workitem.get '{"fresh":true,"wi":{"id":1234,"project":"Doors","provider":"ado:work"}}'
@@ -640,7 +640,7 @@ pabrica api config.get
 
 #### `config.patch`
 
-Apply a JSON merge patch to the config. Changes state.
+Apply a JSON merge patch to the config. Changes state. Not from an agent session; an API client without a session waits for your OK in the window.
 
 ```sh
 pabrica api config.patch '{"patch":{"orchestrator":{"max_parallel_agents":2}}}'
@@ -658,7 +658,7 @@ pabrica api config.problems
 
 #### `secret.set`
 
-Store a token in the OS keystore. Changes state.
+Store a token in the OS keystore. Changes state. Not from an agent session; an API client without a session waits for your OK in the window.
 
 ```sh
 pabrica api secret.set '{"key":"github:github.com","value":"ghp_example"}'
@@ -666,7 +666,7 @@ pabrica api secret.set '{"key":"github:github.com","value":"ghp_example"}'
 
 #### `secret.delete`
 
-Remove a token from the OS keystore. Changes state.
+Remove a token from the OS keystore. Changes state. Not from an agent session; an API client without a session waits for your OK in the window.
 
 ```sh
 pabrica api secret.delete '{"key":"github:github.com"}'
@@ -726,7 +726,7 @@ pabrica api autostart.get
 
 #### `autostart.set`
 
-Start pabrica at login, or not. Changes state.
+Start pabrica at login, or not. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api autostart.set '{"enabled":true}'
@@ -764,7 +764,7 @@ pabrica api actions.list '{"actor":"agent","limit":50}'
 
 #### `actions.record`
 
-Log an action that sends no other command, such as a shortcut. Read-only.
+Log an action that sends no other command, such as a shortcut. Changes state.
 
 ```sh
 pabrica api actions.record '{"kind":"ui_action","name":"pabrica::ShowBoard"}'
@@ -816,7 +816,7 @@ pabrica api incident.list
 
 #### `incident.set_status`
 
-App window only: acknowledge or resolve a PagerDuty incident. Changes state.
+App window only: acknowledge or resolve a PagerDuty incident. Changes state. App window only.
 
 ```sh
 pabrica api incident.set_status '{"id":"Q1SAMPLE","status":"acknowledged"}'
@@ -844,7 +844,7 @@ pabrica api orchestrator.status
 
 #### `orchestrator.pause`
 
-Stop agents picking up new work. Changes state.
+Stop agents picking up new work. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api orchestrator.pause
@@ -852,7 +852,7 @@ pabrica api orchestrator.pause
 
 #### `orchestrator.resume`
 
-Let agents pick up work again. Changes state.
+Let agents pick up work again. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api orchestrator.resume
@@ -870,7 +870,7 @@ pabrica api notification.list '{"limit":50,"unread_only":true}'
 
 #### `notification.read`
 
-Mark notifications read. Changes state.
+Mark notifications read. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api notification.read '{"ids":["ntf_mention"]}'
@@ -878,7 +878,7 @@ pabrica api notification.read '{"ids":["ntf_mention"]}'
 
 #### `notification.dismiss`
 
-Dismiss a notification. Changes state.
+Dismiss a notification. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api notification.dismiss '{"id":"ntf_mention"}'
@@ -886,7 +886,7 @@ pabrica api notification.dismiss '{"id":"ntf_mention"}'
 
 #### `notification.snooze`
 
-Snooze a notification until a time. Changes state.
+Snooze a notification until a time. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api notification.snooze '{"id":"ntf_mention","until":"2026-12-18T15:00:00Z"}'
@@ -906,7 +906,7 @@ pabrica api notify '{"title":"Build finished"}'
 
 #### `dnd.set`
 
-Turn do-not-disturb on until a time, or off. Changes state.
+Turn do-not-disturb on until a time, or off. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api dnd.set '{"until":"2026-12-18T15:00:00Z"}'
@@ -924,7 +924,7 @@ pabrica api chat.list
 
 #### `chat.create`
 
-Start a new chat. Changes state.
+Start a new chat. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api chat.create
@@ -940,7 +940,7 @@ pabrica api chat.get '{"id":"chat_1"}'
 
 #### `chat.send`
 
-Send a message to a chat. Changes state.
+Send a message to a chat. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api chat.send '{"chat":"chat_1","context":{"page":"board","summary":"Board"},"text":"What is blocked on me?"}'
@@ -948,7 +948,7 @@ pabrica api chat.send '{"chat":"chat_1","context":{"page":"board","summary":"Boa
 
 #### `chat.confirm`
 
-Allow or deny a chat's pending change. Changes state.
+App window only: allow or deny a chat's pending change. Changes state. App window only.
 
 ```sh
 pabrica api chat.confirm '{"allow":false,"call_id":"call_1","chat":"chat_1"}'
@@ -956,7 +956,7 @@ pabrica api chat.confirm '{"allow":false,"call_id":"call_1","chat":"chat_1"}'
 
 #### `chat.stop`
 
-Stop a chat's running answer. Changes state.
+Stop a chat's running answer. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api chat.stop '{"chat":"chat_1"}'
@@ -964,7 +964,7 @@ pabrica api chat.stop '{"chat":"chat_1"}'
 
 #### `chat.delete`
 
-Delete a chat. Changes state.
+Delete a chat. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api chat.delete '{"id":"chat_1"}'
@@ -972,7 +972,7 @@ pabrica api chat.delete '{"id":"chat_1"}'
 
 #### `chat.set_allow_writes`
 
-Let a chat make changes without asking. Changes state.
+App window only: let a chat make changes without asking. Changes state. App window only.
 
 ```sh
 pabrica api chat.set_allow_writes '{"allow":true,"chat":"chat_1"}'
@@ -980,7 +980,7 @@ pabrica api chat.set_allow_writes '{"allow":true,"chat":"chat_1"}'
 
 #### `chat.for`
 
-The chat about a PR or work item, made on first use. Changes state.
+The chat about a PR or work item, made on first use. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api chat.for '{"target":{"kind":"pr","ref":{"number":42,"provider":"github:github.com","repo":"example/doors"}}}'
@@ -988,7 +988,7 @@ pabrica api chat.for '{"target":{"kind":"pr","ref":{"number":42,"provider":"gith
 
 #### `chat.approve`
 
-App window only: post a chat card's draft to the PR or work item, or reject it. Changes state.
+App window only: post a chat card's draft to the PR or work item, or reject it. Changes state. App window only.
 
 ```sh
 pabrica api chat.approve '{"approve":true,"body":"Thanks, fixed in the next commit.","chat":"chat_1","message":"msg_1","proposal":"p1"}'
@@ -998,7 +998,7 @@ pabrica api chat.approve '{"approve":true,"body":"Thanks, fixed in the next comm
 
 #### `terminal.open`
 
-Open a terminal on a session or a row's workspace. Changes state.
+Open a terminal on a session or a row's workspace. Changes state. Not from an agent session; an API client without a session waits for your OK in the window.
 
 ```sh
 pabrica api terminal.open '{"size":{"cols":120,"rows":40},"target":{"row":"row_feature","type":"shell"}}'
@@ -1006,7 +1006,7 @@ pabrica api terminal.open '{"size":{"cols":120,"rows":40},"target":{"row":"row_f
 
 #### `terminal.input`
 
-Send bytes to a terminal. Changes state.
+Send bytes to a terminal. Changes state. Not from an agent session; an API client without a session waits for your OK in the window.
 
 ```sh
 pabrica api terminal.input '{"bytes":[103,105,116,32,115,116,97,116,117,115,13],"id":1}'
@@ -1014,7 +1014,7 @@ pabrica api terminal.input '{"bytes":[103,105,116,32,115,116,97,116,117,115,13],
 
 #### `terminal.resize`
 
-Resize a terminal. Changes state.
+Resize a terminal. Changes state. Not from an agent session; an API client without a session waits for your OK in the window.
 
 ```sh
 pabrica api terminal.resize '{"id":1,"size":{"cols":120,"rows":40}}'
@@ -1022,7 +1022,7 @@ pabrica api terminal.resize '{"id":1,"size":{"cols":120,"rows":40}}'
 
 #### `terminal.close`
 
-Close a terminal. Changes state.
+Close a terminal. Changes state. Not from an agent session; an API client without a session waits for your OK in the window.
 
 ```sh
 pabrica api terminal.close '{"id":1}'
@@ -1040,7 +1040,7 @@ pabrica api app.focus
 
 #### `app.navigate`
 
-Open a page or an item in the GUI. Read-only.
+Open a page or an item in the GUI. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api app.navigate '{"route":{"target":{"kind":"row","ref":"row_feature"},"type":"entity"}}'
@@ -1048,7 +1048,7 @@ pabrica api app.navigate '{"route":{"target":{"kind":"row","ref":"row_feature"},
 
 #### `app.action`
 
-Run a named UI action in the GUI, as its key would, e.g. pabrica::ShowTodo or board::CloseRow. Read-only.
+Run a named UI action in the GUI, as its key would, e.g. pabrica::ShowTodo or board::CloseRow. Changes state. Not from an agent session or a chat.
 
 ```sh
 pabrica api app.action '{"name":"pabrica::ShowTodo"}'
@@ -1064,7 +1064,7 @@ pabrica api app.screen
 
 #### `app.screen_set`
 
-GUI only: report what is on screen. Read-only.
+GUI only: report what is on screen. Changes state.
 
 ```sh
 pabrica api app.screen_set '{"context":{"page":"todo","summary":"Todo"}}'
@@ -1096,7 +1096,7 @@ pabrica api app.repo_ranking
 
 #### `app.confirm`
 
-App window only: answer a confirmation request. Changes state.
+App window only: answer a confirmation request. Changes state. App window only.
 
 ```sh
 pabrica api app.confirm '{"allow":true,"id":"confirm_1"}'
@@ -1116,7 +1116,7 @@ pabrica api events.subscribe '{"topics":["board"]}'
 
 #### `version`
 
-pabrica's version. Read-only.
+pabrica's version. Read-only. A review of someone else's code may call it about its own row.
 
 ```sh
 pabrica api version
@@ -1126,7 +1126,7 @@ pabrica api version
 
 #### `demo`
 
-Demo profile window only: inject events and drive simulated agents. Changes state.
+Demo profile window only: inject events and drive simulated agents. Changes state. App window only.
 
 ```sh
 pabrica api demo '{"action":"event","kind":{"checks":["build"],"head_sha":"demo1","type":"ci_failed"},"row":"row_feature"}'

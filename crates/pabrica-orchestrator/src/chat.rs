@@ -14,23 +14,9 @@ use serde_json::{Value, json};
 use crate::persist::{Change, StoredChat};
 
 /// Methods a chat may never run without asking, even with changes allowed.
-pub(crate) const ALWAYS_ASK: [&str; 15] = [
-    "pr.merge",
-    "pr.mark_ready",
-    "app.confirm",
-    "chat.confirm",
-    "chat.set_allow_writes",
-    "secret.set",
-    "secret.delete",
-    "config.patch",
-    "autostart.set",
-    "session.permission",
-    "terminal.open",
-    "terminal.input",
-    "terminal.resize",
-    "terminal.close",
-    "task.close",
-];
+pub(crate) fn always_ask(method: &str) -> bool {
+    Command::info(method).is_none_or(|m| m.access.chat_asks())
+}
 
 const NEW_TITLE: &str = "New chat";
 
@@ -242,7 +228,7 @@ impl Chats {
                 .iter()
                 .flat_map(|m| &m.tool_calls)
                 .filter(|c| c.state == ToolCallState::AwaitingConfirm)
-                .filter(|c| !ALWAYS_ASK.contains(&c.method.as_str()))
+                .filter(|c| !always_ask(&c.method))
                 .map(|c| c.call_id.clone())
                 .collect();
             for call in waiting {
@@ -401,9 +387,10 @@ impl Chats {
         let id = self.by_session(session)?;
         let i = self.index(&id).ok()?;
         let method = command.method();
-        if !command.writes()
-            || (self.list[i].detail.chat.allow_writes && !ALWAYS_ASK.contains(&method))
-        {
+        if command.access().chat_denied() {
+            return Some(format!("{method} does not work from a chat"));
+        }
+        if !command.writes() || (self.list[i].detail.chat.allow_writes && !always_ask(method)) {
             return None;
         }
         let call = serde_json::to_value(command).ok();
@@ -545,11 +532,26 @@ impl Chats {
         let allow = match &call {
             Some((method, _)) => match Command::METHODS.iter().find(|m| m.name == method) {
                 Some(m) if !m.writes => true,
-                Some(m) => self.list[i].detail.chat.allow_writes && !ALWAYS_ASK.contains(&m.name),
+                Some(m) => self.list[i].detail.chat.allow_writes && !always_ask(m.name),
                 None => false,
             },
             None => false,
         };
+        let denied = call
+            .as_ref()
+            .and_then(|(m, _)| Command::info(m))
+            .is_some_and(|m| m.access.chat_denied());
+        if denied {
+            self.out.controls.push((
+                id.clone(),
+                AgentControl::PermissionReply {
+                    request_id,
+                    allow: false,
+                    note: Some("Only the user can do this, from the pabrica window.".into()),
+                },
+            ));
+            return;
+        }
         if allow {
             self.out.controls.push((
                 id.clone(),

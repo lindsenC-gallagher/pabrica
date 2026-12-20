@@ -110,7 +110,10 @@ fn merge_confirm_and_permissions_are_refused_on_the_socket() {
     let s = serve();
     let mut c = connect(&s);
     let ui_only: Vec<Command> = examples().into_iter().filter(Command::ui_only).collect();
-    assert_eq!(ui_only.len(), Command::UI_ONLY.len());
+    let window_only = Command::METHODS
+        .iter()
+        .filter(|m| m.access == pabrica_core::Access::WindowOnly);
+    assert_eq!(ui_only.len(), window_only.count());
     for cmd in ui_only {
         let v = serde_json::to_value(&cmd).unwrap();
         let params = v.get("params").cloned().unwrap_or_default();

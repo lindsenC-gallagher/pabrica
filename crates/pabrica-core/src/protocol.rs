@@ -523,6 +523,50 @@ fn squash() -> MergeMethod {
     MergeMethod::Squash
 }
 
+/// Who may call a method. Every check on a caller (window, API client, agent, chat, untrusted
+/// review) reads this, so a new method states its access once, in [`Command::METHODS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// Any caller, except an untrusted review session.
+    Read,
+    /// A read an untrusted review session may also run, about its own row, task, PR or work item.
+    UntrustedRead,
+    /// Agents: their own task or row only. A chat asks unless it allows changes.
+    Write,
+    /// As `Write`, but a chat always asks.
+    ChatAsk,
+    /// Never from an agent session; a chat always asks.
+    AgentDenied,
+    /// Never from an agent session or a chat: only the window or a plain API client.
+    NoSession,
+    /// As `AgentDenied`, and a plain API client waits for my OK in the window (DECISIONS C7).
+    Confirm,
+    /// Only the app window.
+    WindowOnly,
+}
+
+impl Access {
+    pub const fn writes(self) -> bool {
+        !matches!(self, Access::Read | Access::UntrustedRead)
+    }
+
+    pub const fn agent_denied(self) -> bool {
+        matches!(
+            self,
+            Access::AgentDenied | Access::NoSession | Access::Confirm | Access::WindowOnly
+        )
+    }
+
+    pub const fn chat_denied(self) -> bool {
+        matches!(self, Access::NoSession | Access::WindowOnly)
+    }
+
+    /// A chat asks me even when it allows changes.
+    pub const fn chat_asks(self) -> bool {
+        matches!(self, Access::ChatAsk) || self.agent_denied()
+    }
+}
+
 /// Name and one-line help for a method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MethodInfo {
@@ -530,10 +574,16 @@ pub struct MethodInfo {
     pub help: &'static str,
     /// Changes state. Chat sessions ask before running these.
     pub writes: bool,
+    pub access: Access,
 }
 
-const fn m(name: &'static str, help: &'static str, writes: bool) -> MethodInfo {
-    MethodInfo { name, help, writes }
+const fn m(name: &'static str, help: &'static str, access: Access) -> MethodInfo {
+    MethodInfo {
+        name,
+        help,
+        writes: access.writes(),
+        access,
+    }
 }
 
 impl Command {
@@ -542,358 +592,430 @@ impl Command {
         m(
             "board.get",
             "The board: rows, tasks and counts, filtered",
-            false,
+            Access::Read,
         ),
         m(
             "row.get",
             "One row with tasks, artifacts, decisions and linked todos",
-            false,
+            Access::UntrustedRead,
         ),
         m(
             "row.folder",
             "The folder a row works in, made ready first (a worktree or clone may be created)",
-            true,
+            Access::Write,
         ),
         m(
             "row.create",
             "Create a row; its pipeline tasks are added. `start`: \"auto\" (from its PR) or {\"step\":\"develop\"}",
-            true,
+            Access::Write,
         ),
         m(
             "row.update",
             "Change a row's title, body, hold, repo, PR or work item",
-            true,
+            Access::Write,
         ),
         m(
             "row.move",
             "Move a row above another, changing its priority",
-            true,
+            Access::Write,
         ),
-        m("row.close", "Close a row and cancel its open tasks", true),
-        m("row.reopen", "Reopen a closed row", true),
+        m(
+            "row.close",
+            "Close a row and cancel its open tasks",
+            Access::Write,
+        ),
+        m("row.reopen", "Reopen a closed row", Access::Write),
         m(
             "row.split",
             "Queue a Split task so the architect splits the row",
-            true,
+            Access::Write,
         ),
         m(
             "task.get",
             "One task with its row, session and artifacts",
-            false,
+            Access::UntrustedRead,
         ),
-        m("task.create", "Add a task to a row", true),
+        m("task.create", "Add a task to a row", Access::Write),
         m(
             "task.update",
             "Change a task's title, body, assignee, dependencies or order",
-            true,
+            Access::Write,
         ),
         m(
             "task.close",
             "Close a task as done, cancelled or superseded",
-            true,
+            Access::ChatAsk,
         ),
-        m("task.reopen", "Reopen a closed task", true),
+        m("task.reopen", "Reopen a closed task", Access::Write),
         m(
             "task.complete",
             "Agents: report a task finished, with a summary and artifacts",
-            true,
+            Access::Write,
         ),
         m(
             "task.block",
             "Agents: ask the human a question and stop",
-            true,
+            Access::Write,
         ),
         m(
             "task.fail",
             "Validate agents: the fix does not work; send it back to Fix with your findings",
-            true,
+            Access::Write,
         ),
-        m("task.reply", "Answer a blocked task", true),
-        m("task.start", "Start a task assigned to you", true),
-        m("task.snooze", "Snooze a task until a time", true),
+        m("task.reply", "Answer a blocked task", Access::AgentDenied),
+        m("task.start", "Start a task assigned to you", Access::Write),
+        m("task.snooze", "Snooze a task until a time", Access::Write),
         m(
             "task.assign",
             "Assign a task to an agent or me, or null to let the orchestrator pick",
-            true,
+            Access::AgentDenied,
         ),
         m(
             "task.move",
             "Move a task to waiting, in_progress (mine, now) or closed, stopping its agent",
-            true,
+            Access::AgentDenied,
         ),
         m(
             "task.triage",
             "Decide a triaged review comment: fix it (an agent applies the verdict) or dismiss it",
-            true,
+            Access::AgentDenied,
         ),
-        m("agent.list", "The agent roster", false),
+        m("agent.list", "The agent roster", Access::Read),
         m(
             "session.list",
             "Claude sessions, optionally for one task",
-            false,
+            Access::Read,
         ),
-        m("session.transcript", "A session's recorded events", false),
+        m(
+            "session.transcript",
+            "A session's recorded events",
+            Access::Read,
+        ),
         m(
             "session.permission",
             "App window only: allow or deny a session's permission request",
-            true,
+            Access::WindowOnly,
         ),
-        m("artifact.add", "Record an artifact on a row", true),
-        m("artifact.list", "A row's artifacts", false),
-        m("decision.add", "Record a decision on a row", true),
-        m("decision.list", "A row's decisions", false),
+        m("artifact.add", "Record an artifact on a row", Access::Write),
+        m("artifact.list", "A row's artifacts", Access::UntrustedRead),
+        m("decision.add", "Record a decision on a row", Access::Write),
+        m("decision.list", "A row's decisions", Access::UntrustedRead),
         m(
             "decision.review",
             "App window only: accept or reject a decision on a YOLO row's Signoff",
-            true,
+            Access::WindowOnly,
         ),
-        m("todo.list", "Your todos with their reminders", false),
+        m("todo.list", "Your todos with their reminders", Access::Read),
         m(
             "todo.create",
             "Add a todo, with optional due date, links and reminders",
-            true,
+            Access::Write,
         ),
-        m("todo.update", "Change a todo", true),
-        m("todo.done", "Mark a todo done or not done", true),
+        m("todo.update", "Change a todo", Access::Write),
+        m("todo.done", "Mark a todo done or not done", Access::Write),
         m(
             "todo.delete",
             "Delete a todo, its reminders and attachments",
-            true,
+            Access::Write,
         ),
-        m("todo.promote", "Turn a todo into a personal row", true),
-        m("reminder.set", "Add a reminder to a todo", true),
-        m("reminder.snooze", "Snooze a reminder until a time", true),
-        m("reminder.delete", "Delete a reminder", true),
-        m("attachment.add", "Attach a file to a todo", true),
-        m("search", "Search everything in the local index", false),
+        m(
+            "todo.promote",
+            "Turn a todo into a personal row",
+            Access::Write,
+        ),
+        m("reminder.set", "Add a reminder to a todo", Access::Write),
+        m(
+            "reminder.snooze",
+            "Snooze a reminder until a time",
+            Access::Write,
+        ),
+        m("reminder.delete", "Delete a reminder", Access::Write),
+        m("attachment.add", "Attach a file to a todo", Access::Write),
+        m(
+            "search",
+            "Search everything in the local index",
+            Access::Read,
+        ),
         m(
             "search.remote",
             "Search GitHub, GitLab and Azure DevOps",
-            false,
+            Access::Read,
         ),
-        m("history.record", "Record that you opened something", true),
-        m("history.list", "Things you opened, newest first", false),
+        m(
+            "history.record",
+            "Record that you opened something",
+            Access::Write,
+        ),
+        m(
+            "history.list",
+            "Things you opened, newest first",
+            Access::Read,
+        ),
         m(
             "history.recent",
             "Distinct recent items, pinned first",
-            false,
+            Access::Read,
         ),
-        m("history.pin", "Pin or unpin a recent item", true),
-        m("history.clear", "Clear history, keeping pinned items", true),
+        m("history.pin", "Pin or unpin a recent item", Access::Write),
+        m(
+            "history.clear",
+            "Clear history, keeping pinned items",
+            Access::Write,
+        ),
         m(
             "pr.get",
             "A pull request's detail from cache, refreshed in the background when over 60 s old; fresh asks the host now",
-            false,
+            Access::UntrustedRead,
         ),
-        m("pr.refresh", "Poll one pull request now", false),
+        m("pr.refresh", "Poll one pull request now", Access::Read),
         m(
             "pr.mark_ready",
             "App window only: mark a draft pull request ready for review",
-            true,
+            Access::WindowOnly,
         ),
         m(
             "pr.merge",
             "App window only: merge a pull request after asking the human",
-            true,
+            Access::WindowOnly,
         ),
         m(
             "pr.diff",
             "A pull request's diff against its base, cut at about 200 KB",
-            false,
+            Access::UntrustedRead,
         ),
         m(
             "workitem.get",
             "A work item's detail from cache, refreshed in the background when over 2 min old; fresh asks the host now",
-            false,
+            Access::UntrustedRead,
         ),
         m(
             "image.get",
             "An upload or attachment image from that account's host, bytes in base64. Not from agent sessions or chats",
-            false,
+            Access::Read,
         ),
         m(
             "integration.status",
             "Health of each connected account",
-            false,
+            Access::Read,
         ),
         m(
             "integration.test",
             "Test an account's settings without saving them",
-            false,
+            Access::Read,
         ),
-        m("config.get", "The current config", false),
+        m("config.get", "The current config", Access::Read),
         m(
             "config.patch",
             "Apply a JSON merge patch to the config",
-            true,
+            Access::Confirm,
         ),
-        m("config.problems", "Problems in config.yaml", false),
-        m("secret.set", "Store a token in the OS keystore", true),
-        m("secret.delete", "Remove a token from the OS keystore", true),
+        m("config.problems", "Problems in config.yaml", Access::Read),
+        m(
+            "secret.set",
+            "Store a token in the OS keystore",
+            Access::Confirm,
+        ),
+        m(
+            "secret.delete",
+            "Remove a token from the OS keystore",
+            Access::Confirm,
+        ),
         m(
             "secret.status",
             "Which tokens are set; never their values",
-            false,
+            Access::Read,
         ),
-        m("theme.list", "Available themes", false),
-        m("theme.get", "A theme, or the active one", false),
-        m("theme.set", "Switch the active theme", true),
-        m("theme.save", "Write a theme file", true),
-        m("autostart.get", "Whether pabrica starts at login", false),
-        m("autostart.set", "Start pabrica at login, or not", true),
-        m("cache.clear", "Clear the HTTP cache", true),
+        m("theme.list", "Available themes", Access::Read),
+        m("theme.get", "A theme, or the active one", Access::Read),
+        m("theme.set", "Switch the active theme", Access::Write),
+        m("theme.save", "Write a theme file", Access::Write),
+        m(
+            "autostart.get",
+            "Whether pabrica starts at login",
+            Access::Read,
+        ),
+        m(
+            "autostart.set",
+            "Start pabrica at login, or not",
+            Access::AgentDenied,
+        ),
+        m("cache.clear", "Clear the HTTP cache", Access::Write),
         m(
             "usage.summary",
             "Claude tokens and cost by model, operation, row and day",
-            false,
+            Access::Read,
         ),
         m(
             "actions.list",
             "Logged actions, newest first: filter by since, until, actor, kind, name, limit",
-            false,
+            Access::Read,
         ),
         m(
             "actions.record",
             "Log an action that sends no other command, such as a shortcut",
-            false,
+            Access::Write,
         ),
         m(
             "devops.pods",
             "Kubernetes pods across the configured contexts",
-            false,
+            Access::Read,
         ),
         m(
             "devops.pod",
             "One pod: its containers, recent events and the last log lines",
-            false,
+            Access::Read,
         ),
         m(
             "devops.logs.query",
             "Search CloudWatch log groups and merge them into one timeline by time",
-            false,
+            Access::Read,
         ),
         m(
             "devops.trace",
             "Every CloudWatch line for one trace id, across the chosen sources",
-            false,
+            Access::Read,
         ),
         m(
             "incident.list",
             "PagerDuty incidents from the last poll, with the row that tracks each",
-            false,
+            Access::Read,
         ),
         m(
             "incident.set_status",
             "App window only: acknowledge or resolve a PagerDuty incident",
-            true,
+            Access::WindowOnly,
         ),
         m(
             "pagerduty.test",
             "Check a PagerDuty token and say whose it is",
-            false,
+            Access::Read,
         ),
         m(
             "orchestrator.status",
             "Queue state, running agents and limits",
-            false,
+            Access::Read,
         ),
         m(
             "orchestrator.pause",
             "Stop agents picking up new work",
-            true,
+            Access::AgentDenied,
         ),
-        m("orchestrator.resume", "Let agents pick up work again", true),
-        m("notification.list", "The notification feed", false),
-        m("notification.read", "Mark notifications read", true),
-        m("notification.dismiss", "Dismiss a notification", true),
+        m(
+            "orchestrator.resume",
+            "Let agents pick up work again",
+            Access::AgentDenied,
+        ),
+        m("notification.list", "The notification feed", Access::Read),
+        m(
+            "notification.read",
+            "Mark notifications read",
+            Access::AgentDenied,
+        ),
+        m(
+            "notification.dismiss",
+            "Dismiss a notification",
+            Access::AgentDenied,
+        ),
         m(
             "notification.snooze",
             "Snooze a notification until a time",
-            true,
+            Access::AgentDenied,
         ),
-        m("notify", "Raise a custom notification", true),
+        m("notify", "Raise a custom notification", Access::Write),
         m(
             "dnd.set",
             "Turn do-not-disturb on until a time, or off",
-            true,
+            Access::AgentDenied,
         ),
-        m("chat.list", "Past Ask Claude chats", false),
-        m("chat.create", "Start a new chat", true),
-        m("chat.get", "A chat with its messages", false),
-        m("chat.send", "Send a message to a chat", true),
+        m("chat.list", "Past Ask Claude chats", Access::Read),
+        m("chat.create", "Start a new chat", Access::AgentDenied),
+        m("chat.get", "A chat with its messages", Access::Read),
+        m("chat.send", "Send a message to a chat", Access::AgentDenied),
         m(
             "chat.confirm",
-            "Allow or deny a chat's pending change",
-            true,
+            "App window only: allow or deny a chat's pending change",
+            Access::WindowOnly,
         ),
-        m("chat.stop", "Stop a chat's running answer", true),
-        m("chat.delete", "Delete a chat", true),
+        m(
+            "chat.stop",
+            "Stop a chat's running answer",
+            Access::AgentDenied,
+        ),
+        m("chat.delete", "Delete a chat", Access::AgentDenied),
         m(
             "chat.set_allow_writes",
-            "Let a chat make changes without asking",
-            true,
+            "App window only: let a chat make changes without asking",
+            Access::WindowOnly,
         ),
         m(
             "chat.for",
             "The chat about a PR or work item, made on first use",
-            true,
+            Access::AgentDenied,
         ),
         m(
             "chat.approve",
             "App window only: post a chat card's draft to the PR or work item, or reject it",
-            true,
+            Access::WindowOnly,
         ),
         m(
             "terminal.open",
             "Open a terminal on a session or a row's workspace",
-            true,
+            Access::Confirm,
         ),
-        m("terminal.input", "Send bytes to a terminal", true),
-        m("terminal.resize", "Resize a terminal", true),
-        m("terminal.close", "Close a terminal", true),
-        m("app.focus", "Bring the window to the front", false),
-        m("app.navigate", "Open a page or an item in the GUI", false),
+        m(
+            "terminal.input",
+            "Send bytes to a terminal",
+            Access::Confirm,
+        ),
+        m("terminal.resize", "Resize a terminal", Access::Confirm),
+        m("terminal.close", "Close a terminal", Access::Confirm),
+        m("app.focus", "Bring the window to the front", Access::Read),
+        m(
+            "app.navigate",
+            "Open a page or an item in the GUI",
+            Access::AgentDenied,
+        ),
         m(
             "app.action",
             "Run a named UI action in the GUI, as its key would, e.g. pabrica::ShowTodo or board::CloseRow",
-            false,
+            Access::NoSession,
         ),
-        m("app.screen", "What is on screen now", false),
+        m("app.screen", "What is on screen now", Access::Read),
         m(
             "app.screen_set",
             "GUI only: report what is on screen",
-            false,
+            Access::Write,
         ),
         m(
             "app.board_filter",
             "The board filter saved for the next start",
-            false,
+            Access::Read,
         ),
         m(
             "app.board_filter_set",
             "GUI only: save the board filter for the next start",
-            true,
+            Access::Write,
         ),
         m(
             "app.repo_ranking",
             "Repos by how often rows use them, most used first",
-            false,
+            Access::Read,
         ),
         m(
             "app.confirm",
             "App window only: answer a confirmation request",
-            true,
+            Access::WindowOnly,
         ),
         m(
             "events.subscribe",
             "Stream events, one JSON object per line",
-            false,
+            Access::Read,
         ),
-        m("version", "pabrica's version", false),
+        m("version", "pabrica's version", Access::UntrustedRead),
         m(
             "demo",
             "Demo profile window only: inject events and drive simulated agents",
-            true,
+            Access::WindowOnly,
         ),
     ];
 
@@ -1029,20 +1151,14 @@ impl Command {
         Self::info(self.method()).is_some_and(|m| m.writes)
     }
 
-    /// Methods only the app window may call: "only I merge" (D11) and my own approvals.
-    pub const UI_ONLY: [&'static str; 8] = [
-        "pr.merge",
-        "incident.set_status",
-        "chat.approve",
-        "pr.mark_ready",
-        "app.confirm",
-        "session.permission",
-        "decision.review",
-        "demo",
-    ];
+    /// Who may call this command; an unknown method gets the narrowest access.
+    pub fn access(&self) -> Access {
+        Self::info(self.method()).map_or(Access::WindowOnly, |m| m.access)
+    }
 
+    /// Methods only the app window may call: "only I merge" (D11) and my own approvals.
     pub fn ui_only(&self) -> bool {
-        Self::UI_ONLY.contains(&self.method())
+        self.access() == Access::WindowOnly
     }
 
     /// Builds a command from an API method name and its params (`null` or absent for none).
@@ -1633,5 +1749,51 @@ impl EventBus {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Subscriber>> {
         self.subs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+
+    #[test]
+    fn every_method_states_who_may_call_it() {
+        for m in Command::METHODS {
+            let says = m.help.to_lowercase().contains("window only");
+            assert_eq!(
+                says,
+                m.access == Access::WindowOnly,
+                "{}: help and access disagree",
+                m.name
+            );
+            assert_eq!(m.writes, m.access.writes(), "{}", m.name);
+        }
+        let reads_only = |name: &str| Command::info(name).is_some_and(|m| !m.writes);
+        for name in ["app.navigate", "app.action", "actions.record"] {
+            assert!(!reads_only(name), "{name} must count as a write");
+        }
+        for name in ["chat.confirm", "chat.set_allow_writes"] {
+            assert_eq!(
+                Command::info(name).map(|m| m.access),
+                Some(Access::WindowOnly)
+            );
+        }
+        let agent_denied =
+            |name: &str| Command::info(name).is_some_and(|m| m.access.agent_denied());
+        for name in [
+            "app.navigate",
+            "app.action",
+            "chat.send",
+            "chat.create",
+            "task.reply",
+            "notification.read",
+            "notification.dismiss",
+            "dnd.set",
+            "config.patch",
+            "terminal.input",
+        ] {
+            assert!(agent_denied(name), "{name}");
+        }
+        assert!(Command::info("app.action").is_some_and(|m| m.access.chat_denied()));
     }
 }

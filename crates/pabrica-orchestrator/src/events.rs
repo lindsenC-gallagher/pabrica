@@ -698,7 +698,8 @@ impl State {
                         .as_ref()
                         .is_some_and(|t| self.yolo_allows(t, id, &tool, &input));
                 if (untrusted || triage || reports || yolo) && self.live.contains(id) {
-                    let allow = reports || yolo || untrusted_may_run(&tool, &input);
+                    let allow =
+                        reports || yolo || self.untrusted_may_run(&tool, &input, task.as_ref());
                     if let Some(t) = task.as_ref().filter(|_| yolo) {
                         self.record_auto_allow(t, &tool, &input_summary(&input), now);
                     }
@@ -919,16 +920,40 @@ impl State {
 
 const UNTRUSTED_NOTE: &str = "This is a review of someone else's code. You may only read files, run read-only `pabrica api` calls and report on your own task.";
 
-/// In someone else's code, only a plain or heredoc `pabrica api` read that never needs me may run.
-fn untrusted_may_run(tool: &str, input: &serde_json::Value) -> bool {
-    let command = input.get("command").and_then(|c| c.as_str()).unwrap_or("");
-    tool == "Bash"
-        && crate::chat::api_call(command)
-            .or_else(|| crate::chat::heredoc_api_call(command))
-            .is_some_and(|(m, _)| {
-                !crate::chat::ALWAYS_ASK.contains(&m.as_str())
-                    && Command::info(&m).is_some_and(|i| !i.writes)
-            })
+impl State {
+    /// In someone else's code, only a plain or heredoc `pabrica api` read about its own row may run.
+    fn untrusted_may_run(
+        &self,
+        tool: &str,
+        input: &serde_json::Value,
+        task: Option<&Task>,
+    ) -> bool {
+        let command = input.get("command").and_then(|c| c.as_str()).unwrap_or("");
+        let Some(task) = task else { return false };
+        let Ok(row) = self.row(&task.row_id) else {
+            return false;
+        };
+        tool == "Bash"
+            && crate::chat::api_call(command)
+                .or_else(|| crate::chat::heredoc_api_call(command))
+                .and_then(|(m, p)| Command::from_method(&m, p).ok())
+                .and_then(|c| self.resolve_short_refs(c).ok())
+                .is_some_and(|c| !c.writes() && untrusted_read_ok(&c, task, row))
+    }
+}
+
+/// A read an untrusted review session may make: its own row, task, PR or work item (S9).
+pub(crate) fn untrusted_read_ok(command: &Command, task: &Task, row: &Row) -> bool {
+    command.access() == Access::UntrustedRead
+        && match command {
+            Command::RowGet { id }
+            | Command::ArtifactList { row: id }
+            | Command::DecisionList { row: id } => *id == row.id,
+            Command::TaskGet { id } => *id == task.id,
+            Command::PrGet { pr, .. } | Command::PrDiff { pr } => row.pr.as_ref() == Some(pr),
+            Command::WorkItemGet { wi, .. } => row.work_item.as_ref() == Some(wi),
+            _ => true,
+        }
 }
 
 /// A task agent reporting on its own task or reading, including the heredoc form the CLI always asks about.
@@ -1172,6 +1197,7 @@ mod tests {
             answer: None,
             seq: 0,
         };
+        let (rs, rt) = review_state();
         let call = r#"pabrica api task.complete '{"id":"task_2","summary":"x"}'"#;
         for c in [
             format!("PABRICA_SESSION_ID= {call}"),
@@ -1195,12 +1221,39 @@ mod tests {
             let input = serde_json::json!({ "command": c });
             assert!(!trusted_read("Bash", &input), "read: {c}");
             assert!(!task_agent_may_run("Bash", &input, &task), "task: {c}");
-            assert!(!untrusted_may_run("Bash", &input), "untrusted: {c}");
+            assert!(!rs.untrusted_may_run("Bash", &input, Some(&rt)), "untrusted: {c}");
         }
+    }
+
+    /// A PR review row on `example/doors#57` with its task `task_14`.
+    fn review_state() -> (State, Task) {
+        let mut s = State::new(
+            Default::default(),
+            &pabrica_config::Config::default(),
+            chrono::Utc::now(),
+        );
+        let row: Row = serde_json::from_value(serde_json::json!({
+            "id": "row_review", "kind": "pr_review", "title": "r", "state": "open", "rank": 0,
+            "created_at": "2026-12-17T00:00:00Z",
+            "pr": {"provider": "github:github.com", "repo": "example/doors", "number": 57},
+        }))
+        .unwrap();
+        let task: Task = serde_json::from_value(serde_json::json!({
+            "id": "task_14", "row_id": "row_review", "kind": "review", "title": "t",
+            "status": "in_progress", "origin": {"type": "pipeline"}, "order": 0, "created_at": "2026-12-17T00:00:00Z",
+        }))
+        .unwrap();
+        s.rows.push(row);
+        s.tasks.push(task.clone());
+        (s, task)
     }
 
     #[test]
     fn an_untrusted_review_may_read_with_pretty_or_a_heredoc() {
+        let (s, task) = review_state();
+        let may = |c: &str| {
+            s.untrusted_may_run("Bash", &serde_json::json!({ "command": c }), Some(&task))
+        };
         // The exact commands a live opus reviewer was refused (demo, 2026-12-17).
         for c in [
             r#"pabrica api task.get '{"id":"task_14"}' --pretty"#,
@@ -1209,8 +1262,7 @@ mod tests {
             "pabrica api pr.get - --pretty <<'EOF'\n{\"pr\":{\"number\":57,\"provider\":\"github:github.com\",\"repo\":\"example/doors\"}}\nEOF",
             "pabrica api row.get - <<'EOF'\n{\"id\":\"row_review\"}\nEOF",
         ] {
-            let input = serde_json::json!({ "command": c });
-            assert!(untrusted_may_run("Bash", &input), "{c}");
+            assert!(may(c), "{c}");
         }
         for c in [
             r#"pabrica api row.update '{"id":"row_review","title":"x"}' --pretty"#,
@@ -1220,8 +1272,28 @@ mod tests {
             "pabrica api pr.get '{}' --pretty --pretty",
             "gh pr diff 57",
         ] {
-            let input = serde_json::json!({ "command": c });
-            assert!(!untrusted_may_run("Bash", &input), "{c}");
+            assert!(!may(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn an_untrusted_review_may_not_read_beyond_its_own_row() {
+        let (s, task) = review_state();
+        let may = |c: &str| {
+            s.untrusted_may_run("Bash", &serde_json::json!({ "command": c }), Some(&task))
+        };
+        for c in [
+            "pabrica api config.get",
+            "pabrica api chat.list",
+            r#"pabrica api session.transcript '{"id":"ses_other"}'"#,
+            "pabrica api devops.pods",
+            r#"pabrica api search.remote '{"q":"x"}'"#,
+            r#"pabrica api actions.record '{"kind":"command","name":"x"}'"#,
+            r#"pabrica api row.get '{"id":"row_other"}'"#,
+            r#"pabrica api task.get '{"id":"task_other"}'"#,
+            r#"pabrica api pr.diff '{"pr":{"number":58,"provider":"github:github.com","repo":"example/doors"}}'"#,
+        ] {
+            assert!(!may(c), "{c}");
         }
     }
 }

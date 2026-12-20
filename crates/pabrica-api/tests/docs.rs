@@ -99,10 +99,22 @@ fn reference() -> String {
             .iter()
             .find(|c| c.method() == m.name)
             .unwrap_or_else(|| panic!("no example for {}", m.name));
-        let kind = if m.writes {
-            "Changes state."
-        } else {
-            "Read-only."
+        use pabrica_core::Access;
+        let kind = match m.access {
+            Access::Read => "Read-only.",
+            Access::UntrustedRead => {
+                "Read-only. A review of someone else's code may call it about its own row."
+            }
+            Access::Write => "Changes state.",
+            Access::ChatAsk => "Changes state. A chat always asks first.",
+            Access::AgentDenied => {
+                "Changes state. Not from an agent session; a chat always asks first."
+            }
+            Access::NoSession => "Changes state. Not from an agent session or a chat.",
+            Access::Confirm => {
+                "Changes state. Not from an agent session; an API client without a session waits for your OK in the window."
+            }
+            Access::WindowOnly => "Changes state. App window only.",
         };
         out.push_str(&format!(
             "\n#### `{}`\n\n{}. {kind}\n\n```sh\n{}\n```\n",

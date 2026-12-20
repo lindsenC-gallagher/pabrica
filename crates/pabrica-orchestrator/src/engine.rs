@@ -492,13 +492,7 @@ fn forget_process(session: &SessionId, pid: Option<u32>) {
 
 /// Commands an agent session may not send at all, even about its own task.
 fn agent_may_not(command: &Command) -> bool {
-    let method = command.method();
-    method == "config.patch"
-        || method == "task.assign"
-        || method == "task.move"
-        || method == "task.triage"
-        || method.starts_with("terminal.")
-        || (method.starts_with("secret.") && command.writes())
+    command.access().agent_denied()
         // Who does a task is my call, so an agent may not reassign even its own.
         || matches!(command, Command::TaskUpdate { patch, .. } if patch.assignee.is_some())
 }
@@ -1815,6 +1809,15 @@ impl Core {
         if agent_may_not(command) {
             return Some(format!("{method} does not work from an agent session"));
         }
+        if !command.writes()
+            && let Ok(row) = self.state.row(&task.row_id)
+            && self.state.untrusted(row)
+            && !crate::events::untrusted_read_ok(command, task, row)
+        {
+            return Some(format!(
+                "{method} does not work from a review of someone else's code"
+            ));
+        }
         (command.writes() && !own).then(|| {
             format!(
                 "{} from an agent session may only touch its own task {}",
@@ -2013,7 +2016,7 @@ impl Core {
         if method.starts_with("secret.") && command.writes() {
             return Some(format!("{method} {}", s("key").unwrap_or("")));
         }
-        if method == "config.patch" || method.starts_with("terminal.") {
+        if command.access() == Access::Confirm {
             let mut p = params.to_string();
             if method == "terminal.input" {
                 p = "(keystrokes)".into();
