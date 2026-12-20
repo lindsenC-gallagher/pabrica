@@ -29,7 +29,7 @@ A global "Ask Claude" button opens a chat with Claude that already knows what is
 **The panel (this round)**
 
 - Your messages sit in a soft bubble on the right. Claude's answers have no bubble and use small text.
-- The input sits in a rounded box. Under it, on the right: **Stop** while a turn runs, the **model** menu (fable, opus), the **effort** menu (default, low to max) and a round send button. Picks save to `agents.chat_model` and `agents.chat_effort`.
+- The input sits in a rounded box. Under it, on the right: **Stop** while a turn runs, the **model** menu (fable, opus, sonnet, haiku), the **effort** menu (default, low to max) and a round send button. Picks save to `agents.chat_model` and `agents.chat_effort`.
 - You can send while Claude is answering. The engine queues the message and runs it next.
 - The top bar's Ask Claude button spins while a turn runs. A turn that ends while the panel is closed shows a notification.
 - The Inbox menu refetches the chat list after each turn and on a new chat, so past chats are always there.
@@ -140,7 +140,7 @@ No chat message is posted: the row is the record. Tests: `a_prompt_row_is_titled
 
 **Engine (S8 follow-up):** `Chats` in `pabrica-orchestrator/src/chat.rs`.
 
-- **Sessions**: one Claude process per chat, through `AgentDriver`, in `<data>/chat`, outside the agent slots. Model is `agents.chat_model`, but never sonnet or haiku (falls back to opus).
+- **Sessions**: one Claude process per chat, through `AgentDriver`, in `<data>/chat`, outside the agent slots. Model is `agents.chat_model` (fable, opus, sonnet or haiku in the picker; opus when blank).
 - **Prompt**: the system prompt says what pabrica is, to use `pabrica api ...` from the shell, and to link items as `pabrica://row/<id>`, `pabrica://task/<id>`, `pabrica://todo/<id>`. Each turn starts with the `ScreenContext` as a fenced JSON block, with token, secret and password keys dropped.
 - **Streaming**: `ChatDelta` Text, ToolCall (one card per tool use), Error and Done.
 - **Permissions**: only a command that is exactly `pabrica api <read method>` with an optional single-quoted JSON argument runs at once. Any shell character (`&`, `|`, `;`, `<`, `>`, backtick, `$`, brackets, newline) or any other program sends it to a card. Writes show a card until `chat.confirm`, unless "allow changes" is on. `pr.*`, `app.confirm`, `chat.*` writes, `secret.*`, `config.patch`, `autostart.set`, `session.permission`, `terminal.*` and `task.close` always ask. Any other tool that asks gets a card.

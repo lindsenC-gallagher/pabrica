@@ -374,8 +374,8 @@ pub fn scan_note(r: &pabrica_config::ScanReport) -> String {
     format!("{}.", parts.join(". "))
 }
 
-/// Models Ask Claude offers: chat falls back to opus from sonnet and haiku on purpose.
-pub const OPERATION_MODELS: [&str; 2] = ["fable", "opus"];
+/// Models Ask Claude and the per-operation pickers offer.
+pub const OPERATION_MODELS: [&str; 4] = TASK_MODELS;
 
 /// Models the Pipeline page offers per task kind.
 pub const TASK_MODELS: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
@@ -841,11 +841,7 @@ mod tests {
             json!({"agents": {"chat_model": "claude-opus-5-5"}})
         );
         assert!(model_patch(&cur, None, None).is_err());
-        assert!(
-            OPERATION_MODELS
-                .iter()
-                .all(|m| !m.contains("sonnet") && !m.contains("haiku"))
-        );
+        assert_eq!(OPERATION_MODELS, ["fable", "opus", "sonnet", "haiku"]);
     }
 
     #[test]

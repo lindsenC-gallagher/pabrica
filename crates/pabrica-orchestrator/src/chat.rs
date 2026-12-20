@@ -905,11 +905,10 @@ impl Chats {
     }
 }
 
-/// The model for chats: config's `agents.chat_model`, but never sonnet or haiku.
+/// The model for chats: config's `agents.chat_model`, or opus when it is blank.
 pub fn chat_model(configured: &str) -> String {
     let m = configured.trim();
-    let lower = m.to_lowercase();
-    if m.is_empty() || lower.contains("sonnet") || lower.contains("haiku") {
+    if m.is_empty() {
         "opus".into()
     } else {
         m.to_owned()
@@ -1363,10 +1362,10 @@ mod tests {
     }
 
     #[test]
-    fn the_chat_model_is_never_sonnet_or_haiku() {
+    fn the_chat_model_is_config_or_opus_when_blank() {
         assert_eq!(chat_model("opus"), "opus");
-        assert_eq!(chat_model("claude-sonnet-4"), "opus");
-        assert_eq!(chat_model("Haiku"), "opus");
+        assert_eq!(chat_model("claude-sonnet-4"), "claude-sonnet-4");
+        assert_eq!(chat_model("haiku"), "haiku");
         assert_eq!(chat_model(" "), "opus");
         assert_eq!(chat_model("fable"), "fable");
     }
