@@ -10,6 +10,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0002_usage.sql"),
     include_str!("migrations/0003_task_status.sql"),
     include_str!("migrations/0004_actions.sql"),
+    include_str!("migrations/0005_actions_name.sql"),
 ];
 
 /// The schema version this build writes.

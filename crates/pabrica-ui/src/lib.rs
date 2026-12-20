@@ -21,6 +21,7 @@ mod panel;
 mod settings;
 mod shell;
 mod sidebar;
+mod telemetry;
 mod terminal;
 mod theme;
 mod toast;

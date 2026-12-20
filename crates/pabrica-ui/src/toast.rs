@@ -114,6 +114,13 @@ impl ToastStack {
 
     /// Shows `n`; a newer copy of the same notification replaces the old one.
     pub fn push(&mut self, n: Notification, cx: &mut Context<Self>) {
+        crate::telemetry::track(
+            cx,
+            pabrica_core::ActionKind::Notice,
+            "toast.shown",
+            Some(n.id.to_string()),
+            serde_json::json!({ "kind": n.kind, "level": n.level }),
+        );
         self.items.retain(|x| x.id != n.id);
         if autohides(&n) {
             let id = n.id.clone();
@@ -128,6 +135,12 @@ impl ToastStack {
     }
 
     fn dismiss(&mut self, id: &NotificationId, cx: &mut Context<Self>) {
+        crate::telemetry::ui(
+            cx,
+            "toast.hidden",
+            Some(id.to_string()),
+            serde_json::Value::Null,
+        );
         self.items.retain(|x| &x.id != id);
         if self.hovered.as_ref() == Some(id) {
             self.hovered = None;
@@ -350,6 +363,12 @@ impl Feed {
         let Some(n) = self.items.get_mut(ix) else {
             return;
         };
+        crate::telemetry::ui(
+            cx,
+            "feed.open",
+            Some(n.id.to_string()),
+            serde_json::Value::Null,
+        );
         mark_read(&self.engine, n.id.clone(), cx);
         n.read_at = Some(chrono::Utc::now());
         if let Some(t) = n.target.clone() {

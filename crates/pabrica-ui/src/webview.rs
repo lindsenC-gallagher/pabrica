@@ -109,8 +109,15 @@ pub fn web_scheme(url: &str) -> bool {
 /// Opens `url` with the system handler, but only for a safe scheme (security review S1, S5).
 pub fn open_external(url: &str, cx: &mut App) {
     if safe_scheme(url) {
+        crate::telemetry::ui(
+            cx,
+            "web.open_external",
+            Some(url.to_owned()),
+            serde_json::Value::Null,
+        );
         cx.open_url(url);
     } else {
+        crate::telemetry::error(cx, "web.blocked_link", url);
         eprintln!("pabrica: not opening {url}: only http, https and mailto links open");
     }
 }
@@ -154,6 +161,8 @@ pub enum PageMessage {
     Copy(String),
     /// `x`: close the tab.
     Close,
+    /// A web key command ran, such as `j` or `gg`, for the action log.
+    Key(String),
 }
 
 impl PageMessage {
@@ -170,10 +179,19 @@ impl PageMessage {
             )),
             "copy" => Some(PageMessage::Copy(v.get("text")?.as_str()?.to_owned())),
             "close" => Some(PageMessage::Close),
+            "key" => {
+                let k = v.get("key")?.as_str()?;
+                WEB_KEYS
+                    .contains(&k)
+                    .then(|| PageMessage::Key(k.to_owned()))
+            }
             _ => None,
         }
     }
 }
+
+/// The web key commands a page may report; anything else is ignored.
+const WEB_KEYS: [&str; 10] = ["f", "j", "k", "gg", "G", "H", "L", "/", "yy", "x"];
 
 /// Whether a web view tab may go to `url`: web pages only, never `file:` or an app protocol (S11).
 pub fn may_navigate(url: &str) -> bool {
@@ -182,7 +200,7 @@ pub fn may_navigate(url: &str) -> bool {
 
 /// Whether page `from` may send `message`. Copy and icon fetches only from code hosts (S11).
 pub fn page_may_send(policy: &LinkPolicy, from: &str, message: &PageMessage) -> bool {
-    *message == PageMessage::Close || policy.is_code_link(from)
+    matches!(message, PageMessage::Close | PageMessage::Key(_)) || policy.is_code_link(from)
 }
 
 /// Reports the page's favicon links once the page has its head.
@@ -489,6 +507,14 @@ mod tests {
         assert_eq!(
             PageMessage::parse(r#"{"kind":"close"}"#),
             Some(PageMessage::Close)
+        );
+        assert_eq!(
+            PageMessage::parse(r#"{"kind":"key","key":"gg"}"#),
+            Some(PageMessage::Key("gg".into()))
+        );
+        assert_eq!(
+            PageMessage::parse(r#"{"kind":"key","key":"hunter2"}"#),
+            None
         );
         assert_eq!(PageMessage::parse(r#"{"kind":"nope"}"#), None);
         assert_eq!(PageMessage::parse("not json"), None);

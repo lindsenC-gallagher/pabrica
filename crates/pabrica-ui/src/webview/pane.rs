@@ -69,6 +69,14 @@ impl WebPane {
             Ok(v) => Some(v),
             Err(e) => {
                 eprintln!("pabrica: web view: {e}");
+                let p = serde_json::json!({ "error": e.to_string() });
+                crate::telemetry::track(
+                    cx,
+                    pabrica_core::ActionKind::Notice,
+                    "web.error",
+                    Some(url.clone()),
+                    p,
+                );
                 None
             }
         };
@@ -81,10 +89,24 @@ impl WebPane {
                         cx.notify();
                     }
                     Report::Url(u) => {
+                        crate::telemetry::ui(
+                            cx,
+                            "web.navigate",
+                            Some(u.clone()),
+                            serde_json::Value::Null,
+                        );
                         this.url = u;
                         cx.notify();
                     }
-                    Report::Open(u) => cx.emit(NewTab(u)),
+                    Report::Open(u) => {
+                        crate::telemetry::ui(
+                            cx,
+                            "web.new_window",
+                            Some(u.clone()),
+                            serde_json::Value::Null,
+                        );
+                        cx.emit(NewTab(u))
+                    }
                     Report::Page(m) => this.on_page(m, cx),
                 });
                 if done.is_err() {
@@ -132,9 +154,23 @@ impl WebPane {
     fn on_page(&mut self, message: super::PageMessage, cx: &mut Context<Self>) {
         match message {
             super::PageMessage::Copy(text) => {
+                let p = serde_json::json!({ "chars": text.chars().count() });
+                crate::telemetry::ui(cx, "web.copy", Some(self.url.clone()), p);
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
             }
-            super::PageMessage::Close => cx.emit(CloseTab),
+            super::PageMessage::Key(k) => {
+                let p = serde_json::json!({ "key": k });
+                crate::telemetry::ui(cx, "web.key", Some(self.url.clone()), p);
+            }
+            super::PageMessage::Close => {
+                crate::telemetry::ui(
+                    cx,
+                    "web.close_request",
+                    Some(self.url.clone()),
+                    serde_json::Value::Null,
+                );
+                cx.emit(CloseTab)
+            }
             super::PageMessage::Icons(hrefs) => {
                 let Some(url) = super::pick_icon(&self.url, &hrefs) else {
                     return;

@@ -201,6 +201,7 @@ const SCRIPT: &str = r#"(() => {
     bar.focus();
   };
   const run = key => {
+    post({ kind: 'key', key });
     const page = () => Math.max(60, innerHeight / 8);
     switch (key) {
       case 'f': return showHints();

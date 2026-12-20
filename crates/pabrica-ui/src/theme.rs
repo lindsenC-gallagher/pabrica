@@ -54,7 +54,10 @@ pub fn apply_theme(theme: &Theme, cx: &mut App) {
             // `appearance.font_size` wins over the theme file's `font.size`.
             crate::zoom::apply(cx);
         }
-        Err(e) => eprintln!("pabrica: theme {} could not be mapped: {e}", theme.name),
+        Err(e) => {
+            crate::telemetry::error(cx, "theme.error", &format!("{}: {e}", theme.name));
+            eprintln!("pabrica: theme {} could not be mapped: {e}", theme.name)
+        }
     }
     cx.set_global(PabricaColors::from(theme));
 }

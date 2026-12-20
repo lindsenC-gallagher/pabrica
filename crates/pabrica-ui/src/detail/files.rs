@@ -27,8 +27,8 @@ use gpui_component::input::{
 use gpui_component::{ActiveTheme, WindowExt as _, h_flex, v_flex};
 use lsp::LspClient;
 use lsp_types as lt;
-use pabrica_core::{Command, EngineHandle, Reply, RowId};
-use serde_json::Value;
+use pabrica_core::{ActionKind, Command, EngineHandle, Reply, RowId};
+use serde_json::{Value, json};
 
 gpui::actions!(files, [FindReferences, SaveFile]);
 
@@ -179,6 +179,12 @@ impl DefinitionProvider for ServerHooks {
         _: &mut Window,
         cx: &mut App,
     ) -> Task<anyhow::Result<Vec<lt::LocationLink>>> {
+        crate::telemetry::ui(
+            cx,
+            "lsp.definition",
+            Some(self.uri.to_string()),
+            Value::Null,
+        );
         let f = self
             .client
             .definition(self.uri.clone(), text.offset_to_position(offset));
@@ -194,6 +200,7 @@ impl HoverProvider for ServerHooks {
         _: &mut Window,
         cx: &mut App,
     ) -> Task<anyhow::Result<Option<lt::Hover>>> {
+        crate::telemetry::ui(cx, "lsp.hover", Some(self.uri.to_string()), Value::Null);
         let f = self
             .client
             .hover(self.uri.clone(), text.offset_to_position(offset));
@@ -407,6 +414,12 @@ impl FilesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::telemetry::ui(
+            cx,
+            "files.open",
+            Some(path.display().to_string()),
+            Value::Null,
+        );
         if let Some(root) = &self.root {
             self.open.extend(
                 path.ancestors()
@@ -506,6 +519,8 @@ impl FilesView {
         };
         let text = editor.read(cx).value().to_string();
         let untrusted = self.untrusted;
+        let size = json!({ "chars": text.chars().count() });
+        crate::telemetry::ui(cx, "files.save", Some(path.display().to_string()), size);
         cx.spawn_in(window, async move |this, cx| {
             let (p, t) = (path.clone(), text.clone());
             let saved = cx
@@ -529,7 +544,11 @@ impl FilesView {
                         }
                     }
                     // A failed save stays put, with its note.
-                    Err(e) => v.note = Some(format!("Could not save: {e}")),
+                    Err(e) => {
+                        let (at, p) = (Some(path.display().to_string()), json!({ "error": e }));
+                        crate::telemetry::track(cx, ActionKind::Notice, "files.save_failed", at, p);
+                        v.note = Some(format!("Could not save: {e}"))
+                    }
                 }
                 cx.notify();
             });
@@ -684,6 +703,12 @@ impl FilesView {
             if same {
                 return false;
             }
+            crate::telemetry::ui(
+                cx,
+                "lsp.go_to",
+                Some(target.display().to_string()),
+                Value::Null,
+            );
             let (this, at) = (this.clone(), params.selection.map(|r| r.start));
             window.defer(cx, move |window, cx| {
                 let _ = this.update(cx, |v, cx| v.open_at(target, at, window, cx));
@@ -727,6 +752,7 @@ impl FilesView {
         };
         let e = editor.read(cx);
         let at = e.text().offset_to_position(e.cursor());
+        crate::telemetry::ui(cx, "lsp.references", Some(uri.to_string()), Value::Null);
         let f = client.references(uri.clone(), at);
         self.refs = Some(Refs::Loading);
         cx.spawn(async move |this, cx| {
@@ -734,6 +760,11 @@ impl FilesView {
                 .background_spawn(async move { f.await.map(|locs| ref_hits(&locs)) })
                 .await;
             let _ = this.update(cx, |v, cx| {
+                let p = match &found {
+                    Ok(h) => json!({ "found": h.len() }),
+                    Err(e) => json!({ "error": e }),
+                };
+                crate::telemetry::ui(cx, "lsp.references_result", None, p);
                 v.refs = Some(match found {
                     Ok(hits) => Refs::Found(hits),
                     Err(e) => Refs::Failed(e),
@@ -783,6 +814,7 @@ impl FilesView {
         };
         let out = vim.key(key, &text, cursor);
         if out.handled {
+            crate::telemetry::key(cx, "Files > Vim");
             cx.stop_propagation();
         }
         let edits = !self.untrusted && (out.restore.is_some() || out.edit.is_some());

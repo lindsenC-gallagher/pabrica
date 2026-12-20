@@ -265,6 +265,13 @@ impl Workspace {
                                 cx,
                             );
                         }
+                            crate::telemetry::track(
+                                cx,
+                                pabrica_core::ActionKind::Notice,
+                                "notice.shown",
+                                Some("chat.answered".into()),
+                                serde_json::Value::Null,
+                            );
                         cx.notify();
                     }
                     ChatPanelEvent::Open(e) => this.go(Route::Entity(e.clone()), window, cx),
@@ -367,6 +374,12 @@ impl Workspace {
                     .is_err()
                 {
                     break;
+        subs.push(cx.observe_window_activation(window, |_, window, cx| {
+            crate::telemetry::window_activation(window, cx)
+        }));
+        subs.push(cx.observe_window_bounds(window, |_, window, cx| {
+            crate::telemetry::window_bounds(window, cx)
+        }));
                 }
             }
         });
@@ -480,6 +493,12 @@ impl Workspace {
         self.open_web(url, window, cx);
     }
 
+        crate::telemetry::ui(
+            cx,
+            "web.tab_open",
+            Some(url.clone()),
+            serde_json::Value::Null,
+        );
     /// Shows a pinned page in place of the page, with no tab. Its pane stays loaded when you leave.
     fn open_pin(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         if !crate::webview::web_scheme(&url) {
@@ -488,6 +507,7 @@ impl Workspace {
         let i = match self
             .pinned
             .iter()
+            crate::telemetry::error(cx, "web.too_many_tabs", &url);
             .position(|(p, _)| p.read(cx).home() == url)
         {
             Some(i) => i,
@@ -548,7 +568,10 @@ impl Workspace {
     }
 
     fn close_tab(&mut self, i: usize, cx: &mut Context<Self>) {
-        drop(self.tabs.remove(i));
+        let (pane, sub) = self.tabs.remove(i);
+        let url = pane.read(cx).url().to_owned();
+        drop((pane, sub));
+        crate::telemetry::ui(cx, "web.tab_close", Some(url), serde_json::Value::Null);
         self.active_tab = after_close(self.active_tab, i, self.tabs.len());
         cx.notify();
     }
@@ -708,9 +731,15 @@ impl Workspace {
             Ok(_) if name == "palette::Close" => self
                 .palette
                 .update(cx, |_, cx| cx.emit(PaletteEvent::Dismissed)),
-            Ok(a) if name.starts_with("palette::") => window.dispatch_action(a, cx),
+            Ok(a) if name.starts_with("palette::") => {
+                crate::telemetry::action(cx, a.as_ref(), "dispatch");
+                window.dispatch_action(a, cx)
+            }
             Ok(_) => self.run_page_action(name, window, cx),
-            Err(_) => eprintln!("pabrica: app.action: no action named {name}"),
+            Err(_) => {
+                crate::telemetry::error(cx, "action.unknown", name);
+                eprintln!("pabrica: app.action: no action named {name}")
+            }
         }
     }
 
@@ -740,17 +769,12 @@ impl Workspace {
             Page::Devops => window.focus(&self.devops.focus_handle(cx), cx),
             _ => window.focus(&self.focus, cx),
         }
+            crate::telemetry::action(cx, a.as_ref(), "dispatch");
     }
 
     /// The one handler behind every shell shortcut and palette command.
     pub fn run_action(&mut self, a: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
-        let log = Command::ActionLog {
-            kind: pabrica_core::ActionKind::UiAction,
-            name: a.name().to_owned(),
-            target: None,
-            payload: serde_json::Value::Null,
-        };
-        self.call(log, cx);
+        crate::telemetry::action(cx, a, "dispatch");
         let is = |b: &dyn Action| a.partial_eq(b);
         if is(&ShowBoard) {
             self.go(Route::Board, window, cx);
@@ -1316,6 +1340,7 @@ impl Workspace {
                 RightPanel::Feed => self.feed_open = false,
             }
         }
+            crate::telemetry::set_page(cx, &format!("{:?}", ctx.page).to_lowercase());
         cx.notify();
     }
 
@@ -1384,6 +1409,7 @@ impl Workspace {
                 }
                 ws.sidebar.update(cx, |s, cx| s.refresh(cx));
                 cx.notify();
+                    crate::telemetry::error(cx, "keymap.problem", &problem.to_string());
                 let page = start_page(&config);
                 if starting && ws.nav == NavStack::start() && page != ws.page {
                     let route = sidebar::page_route(page);
@@ -1781,6 +1807,18 @@ impl Render for Workspace {
             .child(
                 div()
                     .absolute()
+        crate::telemetry::panels(
+            cx,
+            &[
+                ("detail", self.detail.is_some() || board_detail),
+                ("chat", self.chat_open),
+                ("feed", self.feed_open),
+                ("sidebar", !layout.sidebar.collapsed),
+                ("tab", self.active_tab.is_some()),
+                ("preview", self.preview.is_some()),
+                ("leader", self.leader.is_some()),
+            ],
+        );
                     .bottom(px(36.0))
                     .right_4()
                     .child(self.toasts.clone()),
@@ -1805,6 +1843,7 @@ fn feed_group(action: &dyn gpui::Action) -> Option<pabrica_core::NotifyGroup> {
     .into_iter()
     .find_map(|(hit, g)| hit.then_some(g))
 }
+            .child(crate::telemetry::mouse_layer())
 
 #[cfg(test)]
 mod tests {

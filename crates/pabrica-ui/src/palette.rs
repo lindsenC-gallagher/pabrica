@@ -711,6 +711,18 @@ impl Palette {
                 PaletteEvent::Dismissed
             }
         };
+        let what = match &entry.target {
+            Target::Go(_) => "go",
+            Target::Command(_) => "command",
+            Target::NewRow(..) => "new_row",
+            Target::Web(_) => "web",
+            Target::Pin(..) => "pin",
+        };
+        let payload = serde_json::json!({
+            "query": self.query.text, "scope": format!("{:?}", self.query.scope).to_lowercase(),
+            "section": path.section, "row": path.row, "picked": what,
+        });
+        crate::telemetry::ui(cx, "palette.pick", Some(entry.title.to_string()), payload);
         cx.emit(event);
     }
 }

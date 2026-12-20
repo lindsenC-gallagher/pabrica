@@ -396,6 +396,7 @@ fn diagram(
             .child(img(image).max_w_full())
             .into_any_element(),
         Err(e) => {
+            crate::telemetry::error(cx, "render.mermaid", &e.to_string());
             let page = mermaid_page(&src);
             v_flex()
                 .w_full()

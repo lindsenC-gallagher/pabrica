@@ -133,6 +133,7 @@ fn ask_button(
                 target: target.clone(),
                 prompt: prompt.clone(),
             };
+            crate::telemetry::action(cx, &ask, "click");
             window.dispatch_action(Box::new(ask), cx);
         })
 }
