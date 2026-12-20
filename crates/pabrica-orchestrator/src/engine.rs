@@ -515,11 +515,13 @@ fn short(sha: &str) -> &str {
 }
 
 /// The repo's dev container for `folder`, when the repo runs in one (`repos[].devcontainer`).
+/// Never for untrusted code: `devcontainer up` runs the PR's `initializeCommand` on the host (S2).
 async fn in_container(
     repo: Option<&pabrica_config::RepoConfig>,
     folder: &std::path::Path,
+    untrusted: bool,
 ) -> Result<Option<Container>, String> {
-    if !repo.is_some_and(|r| r.devcontainer) {
+    if untrusted || !repo.is_some_and(|r| r.devcontainer) {
         return Ok(None);
     }
     pabrica_agents::devcontainer::attach(folder)
@@ -1267,7 +1269,7 @@ impl Core {
                     return;
                 }
             };
-            let container = match in_container(repo.as_ref(), &workspace.path).await {
+            let container = match in_container(repo.as_ref(), &workspace.path, untrusted).await {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = tx.send(fail(e));
@@ -2738,7 +2740,9 @@ impl Core {
                     .await
             };
             let ws = match ws {
-                Ok(w) => in_container(repo.as_ref(), &w.path).await.map(|c| (w, c)),
+                Ok(w) => in_container(repo.as_ref(), &w.path, untrusted)
+                    .await
+                    .map(|c| (w, c)),
                 Err(e) => Err(e.to_string()),
             };
             let _ = tx.send(Internal::ShellReady {
@@ -2792,8 +2796,9 @@ impl Core {
     fn container_folder(&self, id: &SessionId) -> Option<std::path::PathBuf> {
         let s = self.state.session(id)?;
         let row = self.state.task(s.task_id.as_ref()?).ok()?.row_id.clone();
-        let repo = self.state.row(&row).ok()?.repo.clone()?;
-        let on = self.deps.config.current().repo(&repo)?.devcontainer;
+        let row = self.state.row(&row).ok()?;
+        let repo = row.repo.clone()?;
+        let on = !self.state.untrusted(row) && self.deps.config.current().repo(&repo)?.devcontainer;
         on.then(|| s.cwd.clone())
     }
 
@@ -3039,5 +3044,22 @@ mod agent_tests {
             agent: None,
         };
         assert!(super::agent_may_not(&assign));
+    }
+}
+
+#[cfg(test)]
+mod container_tests {
+    #[tokio::test]
+    async fn untrusted_code_never_starts_its_dev_container() {
+        let repo: pabrica_config::RepoConfig = serde_json::from_value(serde_json::json!({
+            "id": "app", "path": "C:/no/such/repo", "devcontainer": true,
+        }))
+        .unwrap();
+        let folder = std::path::Path::new("C:/no/such/worktree");
+        // `attach` is never reached: it would run `devcontainer up` on the PR's own config.
+        assert_eq!(
+            super::in_container(Some(&repo), folder, true).await,
+            Ok(None)
+        );
     }
 }
