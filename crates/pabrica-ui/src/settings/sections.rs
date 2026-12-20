@@ -546,6 +546,7 @@ impl SettingsPage {
                     Button::new("scan-repos")
                         .icon(IconName::Search)
                         .label(format!("Scan {}", root.display()))
+                        .child(crate::keymap::key_hint("S"))
                         .tooltip("Add every git clone in this folder. Clones of one repo share an entry: main is its path, the rest its pool.")
                         .outline()
                         .small()
@@ -796,6 +797,7 @@ impl SettingsPage {
         controls = controls.child(
             Button::new(id("test", acct))
                 .label("Test")
+                .child(crate::keymap::key_hint("T"))
                 .outline()
                 .small()
                 .on_click(cx.listener(move |p, _, _, cx| p.test_account(provider, index, cx))),
@@ -1033,6 +1035,7 @@ impl SettingsPage {
                 h_flex().pt_2().child(
                     Button::new("end-preview")
                         .label("End preview")
+                        .child(crate::keymap::key_hint("Esc"))
                         .outline()
                         .small()
                         .on_click(cx.listener(|p, _, _, cx| p.preview_theme(None, cx))),

@@ -23,7 +23,8 @@ use pabrica_core::{
 };
 
 use crate::keymap::{
-    DismissSelected, NextTab, OpenSelected, PrevTab, SelectNext, SelectPrev, SnoozeSelected,
+    DismissSelected, MarkAllRead, NextTab, OpenSelected, PrevTab, SelectNext, SelectPrev,
+    SnoozeSelected,
 };
 
 /// How long Snooze puts a notification away; it comes back unread with a new toast.
@@ -491,6 +492,7 @@ impl Render for Feed {
             .on_action(cx.listener(|f, _: &OpenSelected, _, cx| f.open(f.cursor, cx)))
             .on_action(cx.listener(|f, _: &DismissSelected, _, cx| f.dismiss(f.cursor, cx)))
             .on_action(cx.listener(|f, _: &SnoozeSelected, _, cx| f.snooze(f.cursor, cx)))
+            .on_action(cx.listener(|f, _: &MarkAllRead, _, cx| f.mark_all_read(cx)))
             .on_action(
                 cx.listener(|f, _: &NextTab, _, cx| f.show_group(step_group(f.group, 1), cx)),
             )
@@ -516,6 +518,7 @@ impl Render for Feed {
                                     .label("Mark all read")
                                     .small()
                                     .ghost()
+                                    .child(crate::keymap::key_hint("Shift+A"))
                                     .on_click(cx.listener(|f, _, _, cx| f.mark_all_read(cx))),
                             )
                             .child(

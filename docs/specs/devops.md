@@ -132,6 +132,7 @@ Canned pod, event and Insights JSON behind the `KubeApi` and `LogsApi` traits. N
 
 ## Status
 
+- **PagerDuty keys (2026-12-21):** Alt+↓/↑ selects an incident (highlighted), Ctrl+Shift+A acknowledges it, Ctrl+Shift+R resolves it; the selected row's buttons show the keys. Test: `keys_only_take_the_steps_the_buttons_offer`.
 Done: engine commands, page, dashboards, config, and Settings → DevOps (2026-12-20).
 
 Views and environments (2026-12-20): the sidebar submenu, routable views, shared environments with the switcher, the AWS and PagerDuty views, migration of the old keys, and status bar ids per environment. CloudWatch alarms were left out of the AWS view.

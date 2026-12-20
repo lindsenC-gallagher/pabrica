@@ -114,6 +114,9 @@ gpui::actions!(
         Kind3,
         Kind4,
         Kind5,
+        LoadOlder,
+        ClearOld,
+        ClearAll,
     ]
 );
 
@@ -143,6 +146,9 @@ fn bind(cx: &mut App) {
         KeyBinding::new("3", Kind3, c),
         KeyBinding::new("4", Kind4, c),
         KeyBinding::new("5", Kind5, c),
+        KeyBinding::new("m", LoadOlder, c),
+        KeyBinding::new("x o", ClearOld, c),
+        KeyBinding::new("x x", ClearAll, c),
         KeyBinding::new("escape", ClearFilters, Some(FILTER_CONTEXT)),
     ]);
 }
@@ -395,6 +401,7 @@ impl HistoryPage {
                     .label("Clear older than 30 days")
                     .small()
                     .ghost()
+                    .child(crate::keymap::key_hint("x o"))
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.clear_history(Some(month_ago), cx)),
                     ),
@@ -404,6 +411,7 @@ impl HistoryPage {
                     .label("Clear history")
                     .small()
                     .ghost()
+                    .child(crate::keymap::key_hint("x x"))
                     .tooltip("Pinned items are kept")
                     .on_click(cx.listener(|this, _, _, cx| this.clear_history(None, cx))),
             )
@@ -500,6 +508,7 @@ impl Render for HistoryPage {
                         .label("Load older")
                         .small()
                         .ghost()
+                        .child(crate::keymap::key_hint("M"))
                         .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
                 ),
             );
@@ -549,6 +558,18 @@ impl Render for HistoryPage {
                     .on_action(cx.listener(|this, _: &Kind3, _, cx| this.toggle(KINDS[2], cx)))
                     .on_action(cx.listener(|this, _: &Kind4, _, cx| this.toggle(KINDS[3], cx)))
                     .on_action(cx.listener(|this, _: &Kind5, _, cx| this.toggle(KINDS[4], cx)))
+                    .on_action(cx.listener(|this, _: &LoadOlder, _, cx| {
+                        if this.more {
+                            this.load_more(cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &ClearOld, _, cx| {
+                        let month_ago = chrono::Utc::now() - chrono::Duration::days(30);
+                        this.clear_history(Some(month_ago), cx)
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &ClearAll, _, cx| this.clear_history(None, cx)),
+                    )
                     .child(list),
             )
             .children(footer)

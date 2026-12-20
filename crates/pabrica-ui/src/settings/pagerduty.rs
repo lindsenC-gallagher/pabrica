@@ -261,6 +261,7 @@ impl SettingsPage {
         controls = controls.child(
             Button::new("pd-test")
                 .label("Test")
+                .child(crate::keymap::key_hint("T"))
                 .outline()
                 .small()
                 .on_click(cx.listener(|p, _, _, cx| p.test_pagerduty(cx))),
@@ -309,7 +310,7 @@ impl SettingsPage {
     }
 
     /// Tests the typed token, else the saved one.
-    fn test_pagerduty(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn test_pagerduty(&mut self, cx: &mut Context<Self>) {
         let id = PAGERDUTY_SECRET.to_owned();
         let typed = self
             .fields

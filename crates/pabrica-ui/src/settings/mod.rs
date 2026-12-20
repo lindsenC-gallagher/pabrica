@@ -775,6 +775,18 @@ impl SettingsPage {
         let at = shown.iter().position(|s| *s == self.section).unwrap_or(0);
         match k.key.as_str() {
             "/" => self.filter.update(cx, |s, cx| s.focus(window, cx)),
+            "escape" if self.preview.is_some() => self.preview_theme(None, cx),
+            "s" if self.section == Section::Repositories => {
+                self.scan_repos(pabrica_config::default_scan_root(), cx)
+            }
+            "t" if self.section == Section::Pagerduty => self.test_pagerduty(cx),
+            "t" if account_section(self.section).is_some() => {
+                if let Some(p) = account_section(self.section) {
+                    for i in 0..form::account_ids(&self.config, p).len() {
+                        self.test_account(p, i, cx);
+                    }
+                }
+            }
             "down" | "j" if at + 1 < shown.len() => self.section = shown[at + 1],
             "up" | "k" if at > 0 => self.section = shown[at - 1],
             _ => return,
@@ -926,6 +938,15 @@ impl Render for SettingsPage {
     }
 }
 
+/// The provider whose accounts a section lists, for `t` (test every account there).
+fn account_section(s: Section) -> Option<Provider> {
+    match s {
+        Section::Github => Some(Provider::Github),
+        Section::Ado => Some(Provider::Ado),
+        Section::Gitlab => Some(Provider::Gitlab),
+        _ => None,
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

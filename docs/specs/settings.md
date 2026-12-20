@@ -140,6 +140,7 @@ pub trait Autostart: Send + Sync {
 
 ## Status
 
+- **Keys for section buttons (2026-12-21):** `s` scans for repos on Repositories, `t` tests every account on GitHub, Azure DevOps and GitLab (and the key on PagerDuty), Esc ends a theme preview. Each button shows its key.
 **Built (S13):** `SettingsPage::new(engine, window, cx)` in `pabrica-ui/src/settings/`. The shell mounts it.
 
 - **Sections**: General, Agents (limits, context, permission mode, chat model, claude path), Repositories, GitHub, Azure DevOps, GitLab, Appearance (theme list, preview, follow system, open themes folder), Keyboard (override per action), Data (folders with Open, retention, Clear cache). `/` filters, Up/Down or J/K move between sections.

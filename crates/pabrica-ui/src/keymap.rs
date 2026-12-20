@@ -95,7 +95,8 @@ gpui::actions!(
         DismissSelected,
         SnoozeSelected,
         NextTab,
-        PrevTab
+        PrevTab,
+        MarkAllRead
     ]
 );
 
@@ -616,6 +617,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(SnoozeSelected),
         FEED_GROUP,
         "Snooze for an hour",
+        false,
+    ),
+    s(
+        "shift-a",
+        Some(FEED),
+        || Box::new(MarkAllRead),
+        FEED_GROUP,
+        "Mark all read",
         false,
     ),
     s(

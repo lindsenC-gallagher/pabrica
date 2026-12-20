@@ -127,6 +127,7 @@ pub enum Route { Board, Todo, History, Settings(Option<SettingsSection>), Entity
 
 ## Status
 
+- **Keys for the buttons (2026-12-21):** `m` Load older, `x o` Clear older than 30 days, `x x` Clear history (two keys, because clearing does not ask first). Each button shows its key.
 History page built by S12 (`pabrica-ui/src/history.rs`). The sidebar, `NavStack` and back/forward are S10's. The shell shows it, focuses it when you switch to it, and opens its `OpenEntity` events. The page header no longer repeats the title.
 
 **Done**

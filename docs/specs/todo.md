@@ -118,7 +118,7 @@ UI side built by S12 (`pabrica-ui/src/todo/`, `markdown.rs`). Wired into the she
 **Left**
 
 - **Mermaid drawn in app**: done. `markdown::InApp` calls `mermaid-rs-renderer` 0.3.1 (dark or modern theme) inside `catch_unwind`. A diagram it rejects shows as code with "Open rendered in browser".
-- **Lightbox (done 2026-12-17)**: a click on a drawn diagram opens `lightbox::Lightbox` in a dialog that fills the window. It starts fitted and centred. The mouse wheel or a pinch zooms at the pointer, drag pans, and buttons zoom out, in and fit. Esc, the close button or a click on the backdrop closes it. Debug builds can open one with `PABRICA_UI_DEMO=lightbox:<mermaid>`.
+- **Lightbox (done 2026-12-17)**: a click on a drawn diagram opens `lightbox::Lightbox` in a dialog that fills the window. It starts fitted and centred. The mouse wheel or a pinch zooms at the pointer, drag pans, and buttons zoom out, in and fit. Esc, the close button or a click on the backdrop closes it. Debug builds can open one with `PABRICA_UI_DEMO=lightbox:<mermaid>`. Keys (2026-12-21): `+` or `=` zooms in, `-` out, `0` or `f` fits; the lightbox takes focus when it opens.
 - **`l` uses a text prompt**, not the palette's pick mode. ADO work item URLs become plain URL links.
 - **Engine side**: `attachment.add`, and deleting attachments with the todo (S8).
 - **Dates in the editor, undo promote (2026-12-18):** the editor's "+ Due date" (or "Due …") and "+ Reminder" chips open the due and reminder prompts, since `d` and `r` type into its boxes. A reminder takes a time ("fri 9am", "2027-01-05 9am") or an offset ("1h before"). `u` (`Space w u`, "Todo: Undo") now also undoes the last promote: it closes the new row and drops the todo's link to it.

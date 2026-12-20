@@ -60,7 +60,11 @@ gpui::actions!(
         Search,
         SaveToDashboard,
         NewDashboard,
-        DeleteDashboard
+        DeleteDashboard,
+        IncidentDown,
+        IncidentUp,
+        AckIncident,
+        ResolveIncident
     ]
 );
 
@@ -82,6 +86,8 @@ const SEARCH_KEYS: &str = "ctrl-enter";
 const SAVE_KEYS: &str = "ctrl-s";
 const NEW_DASH_KEYS: &str = "ctrl-n";
 const DELETE_DASH_KEYS: &str = "ctrl-shift-delete";
+const ACK_KEYS: &str = "ctrl-shift-a";
+const RESOLVE_KEYS: &str = "ctrl-shift-r";
 
 struct Bound;
 impl gpui::Global for Bound {}
@@ -117,6 +123,10 @@ fn bind(cx: &mut App) {
         K::new(SAVE_KEYS, SaveToDashboard, c),
         K::new(NEW_DASH_KEYS, NewDashboard, c),
         K::new(DELETE_DASH_KEYS, DeleteDashboard, c),
+        K::new("alt-down", IncidentDown, c),
+        K::new("alt-up", IncidentUp, c),
+        K::new(ACK_KEYS, AckIncident, c),
+        K::new(RESOLVE_KEYS, ResolveIncident, c),
     ]);
 }
 
@@ -214,6 +224,8 @@ pub struct DevopsPage {
     // PagerDuty
     incidents: Option<Result<Vec<Incident>, String>>,
     incidents_busy: bool,
+    /// The incident the keys act on.
+    pd_cursor: usize,
     // Dashboards
     dash_name: Entity<InputState>,
     /// The dashboard shown, which "Save to dashboard" also adds to.
@@ -332,6 +344,7 @@ impl DevopsPage {
             aws_busy: false,
             incidents: None,
             incidents_busy: false,
+            pd_cursor: 0,
             dash_name,
             last_dashboard: None,
             panels: HashMap::new(),
@@ -626,6 +639,34 @@ impl DevopsPage {
     }
 
     /// Acknowledge or resolve, through the window-only `incident.set_status`.
+    fn step_incident(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = match &self.incidents {
+            Some(Ok(l)) if self.view == DevopsView::Pagerduty => l.len(),
+            _ => return,
+        };
+        self.pd_cursor = self
+            .pd_cursor
+            .saturating_add_signed(by)
+            .min(n.saturating_sub(1));
+        cx.notify();
+    }
+
+    /// Acknowledge or resolve the selected incident, when that step is open to it.
+    fn key_incident(&mut self, to: IncidentStatus, cx: &mut Context<Self>) {
+        let Some(Ok(list)) = &self.incidents else {
+            return;
+        };
+        let Some(inc) = list
+            .get(self.pd_cursor)
+            .filter(|_| self.view == DevopsView::Pagerduty)
+        else {
+            return;
+        };
+        if incident_step_allowed(inc.status, to) {
+            self.set_incident(inc.id.clone(), to, cx);
+        }
+    }
+
     fn set_incident(&mut self, id: String, status: IncidentStatus, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
@@ -1450,24 +1491,30 @@ impl DevopsPage {
                     .child(age(Some(inc.created_at), now)),
             );
         let id = inc.id.clone();
-        if status == IncidentStatus::Triggered {
+        let selected = i == self.pd_cursor;
+        if selected {
+            row = row.bg(theme.secondary);
+        }
+        if incident_step_allowed(status, IncidentStatus::Acknowledged) {
             let id = id.clone();
             row = row.child(
                 Button::new(SharedString::from(format!("devops-pd-ack-{i}")))
                     .label("Acknowledge")
                     .xsmall()
                     .ghost()
+                    .when(selected, |b| b.child(hint(ACK_KEYS)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_incident(id.clone(), IncidentStatus::Acknowledged, cx)
                     })),
             );
         }
-        if status != IncidentStatus::Resolved {
+        if incident_step_allowed(status, IncidentStatus::Resolved) {
             row = row.child(
                 Button::new(SharedString::from(format!("devops-pd-resolve-{i}")))
                     .label("Resolve")
                     .xsmall()
                     .ghost()
+                    .when(selected, |b| b.child(hint(RESOLVE_KEYS)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_incident(id.clone(), IncidentStatus::Resolved, cx)
                     })),
@@ -2502,6 +2549,14 @@ impl Render for DevopsPage {
             .on_action(cx.listener(|this, _: &PrevRegion, _, cx| this.cycle_region(false, cx)))
             .on_action(cx.listener(|this, _: &FocusFilter, w, cx| this.focus_filter(w, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
+            .on_action(cx.listener(|this, _: &IncidentDown, _, cx| this.step_incident(1, cx)))
+            .on_action(cx.listener(|this, _: &IncidentUp, _, cx| this.step_incident(-1, cx)))
+            .on_action(cx.listener(|this, _: &AckIncident, _, cx| {
+                this.key_incident(IncidentStatus::Acknowledged, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ResolveIncident, _, cx| {
+                this.key_incident(IncidentStatus::Resolved, cx)
+            }))
             .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
             .on_action(cx.listener(|this, _: &OpenColumns, w, cx| this.open_columns(w, cx)))
             .on_action(cx.listener(|this, _: &ToggleFavourites, _, cx| {
@@ -2746,5 +2801,28 @@ mod key_tests {
         }
         assert_eq!(view_keys(DevopsView::Dashboards), "Ctrl+1");
         assert_eq!(view_keys(DevopsView::Pagerduty), "Ctrl+5");
+    }
+}
+
+/// Acknowledge only a triggered incident; resolve any that is not resolved yet.
+fn incident_step_allowed(from: IncidentStatus, to: IncidentStatus) -> bool {
+    match to {
+        IncidentStatus::Acknowledged => from == IncidentStatus::Triggered,
+        IncidentStatus::Resolved => from != IncidentStatus::Resolved,
+        IncidentStatus::Triggered => false,
+    }
+}
+
+#[cfg(test)]
+mod incident_key_tests {
+    use super::*;
+
+    #[test]
+    fn keys_only_take_the_steps_the_buttons_offer() {
+        use IncidentStatus::*;
+        assert!(incident_step_allowed(Triggered, Acknowledged));
+        assert!(!incident_step_allowed(Acknowledged, Acknowledged));
+        assert!(incident_step_allowed(Acknowledged, Resolved));
+        assert!(!incident_step_allowed(Resolved, Resolved));
     }
 }

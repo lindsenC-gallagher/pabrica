@@ -4,12 +4,19 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Image, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, PinchEvent, Pixels, Point, Render, ScrollEvent,
-    Styled, Window, canvas, div, img, point, px,
+    App, AppContext, Bounds, Context, Entity, FocusHandle, Global, Image, InteractiveElement,
+    IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
+    PinchEvent, Pixels, Point, Render, ScrollEvent, Styled, Window, canvas, div, img, point, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, WindowExt, h_flex};
+
+gpui::actions!(lightbox, [ZoomIn, ZoomOut, Fit]);
+
+const CONTEXT: &str = "Lightbox";
+
+struct KeysBound;
+impl Global for KeysBound {}
 
 const MIN_ZOOM: f32 = 0.1;
 const MAX_ZOOM: f32 = 12.0;
@@ -54,11 +61,25 @@ pub struct Lightbox {
     drag: Option<Point<Pixels>>,
     bounds: Bounds<Pixels>,
     fitted: bool,
+    focus: FocusHandle,
 }
 
 impl Lightbox {
-    fn new(image: Arc<Image>, svg: &str) -> Self {
+    fn new(image: Arc<Image>, svg: &str, cx: &mut Context<Self>) -> Self {
+        if !cx.has_global::<KeysBound>() {
+            cx.set_global(KeysBound);
+            let c = Some(CONTEXT);
+            cx.bind_keys([
+                KeyBinding::new("=", ZoomIn, c),
+                KeyBinding::new("+", ZoomIn, c),
+                KeyBinding::new("shift-=", ZoomIn, c),
+                KeyBinding::new("-", ZoomOut, c),
+                KeyBinding::new("0", Fit, c),
+                KeyBinding::new("f", Fit, c),
+            ]);
+        }
         Self {
+            focus: cx.focus_handle(),
             image,
             size: svg_size(svg).unwrap_or((800.0, 600.0)),
             zoom: 1.0,
@@ -104,7 +125,8 @@ impl Lightbox {
 
 /// Opens the diagram in a dialog that fills the window.
 pub fn open(image: Arc<Image>, svg: &str, window: &mut Window, cx: &mut App) {
-    let view: Entity<Lightbox> = cx.new(|_| Lightbox::new(image, svg));
+    let view: Entity<Lightbox> = cx.new(|cx| Lightbox::new(image, svg, cx));
+    let focus = view.read(cx).focus.clone();
     window.open_dialog(cx, move |dialog, window, _| {
         let size = window.viewport_size();
         dialog
@@ -113,6 +135,7 @@ pub fn open(image: Arc<Image>, svg: &str, window: &mut Window, cx: &mut App) {
             .p_2()
             .child(div().h(size.height - px(96.0)).w_full().child(view.clone()))
     });
+    window.focus(&focus, cx);
 }
 
 impl Render for Lightbox {
@@ -122,6 +145,14 @@ impl Render for Lightbox {
         let (w, h) = (self.size.0 * self.zoom, self.size.1 * self.zoom);
         div()
             .id("lightbox")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|lb, _: &ZoomIn, _, cx| lb.step(1.25, cx)))
+            .on_action(cx.listener(|lb, _: &ZoomOut, _, cx| lb.step(1.0 / 1.25, cx)))
+            .on_action(cx.listener(|lb, _: &Fit, _, cx| {
+                lb.fit();
+                cx.notify();
+            }))
             .size_full()
             .relative()
             .overflow_hidden()
@@ -191,13 +222,14 @@ impl Render for Lightbox {
                     .bg(theme.secondary)
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Wheel zooms · drag pans · Esc closes")
+                    .child("Wheel or + − zooms · drag pans · 0 fits · Esc closes")
                     .child(format!("{:.0}%", self.zoom * 100.0))
                     .child(
                         Button::new("lb-out")
                             .label("−")
                             .xsmall()
                             .ghost()
+                            .tooltip("Zoom out (-)")
                             .on_click(cx.listener(|lb, _, _, cx| lb.step(1.0 / 1.25, cx))),
                     )
                     .child(
@@ -205,6 +237,7 @@ impl Render for Lightbox {
                             .label("+")
                             .xsmall()
                             .ghost()
+                            .tooltip("Zoom in (+)")
                             .on_click(cx.listener(|lb, _, _, cx| lb.step(1.25, cx))),
                     )
                     .child(
@@ -212,6 +245,7 @@ impl Render for Lightbox {
                             .label("Fit")
                             .xsmall()
                             .ghost()
+                            .child(crate::keymap::key_hint("0"))
                             .on_click(cx.listener(|lb, _, _, cx| {
                                 lb.fit();
                                 cx.notify();
