@@ -953,12 +953,27 @@ fn prune_drops_old_cache_transcripts_and_history() {
         .unwrap();
     s.set_pinned(&pinned, true, Utc::now()).unwrap();
 
+    // Old notifications: the read one goes, the unread one stays.
+    let old = |key: &str, read: bool| Notification {
+        id: NotificationId::new(),
+        dedupe_key: key.into(),
+        created_at: Utc::now() - Duration::days(100),
+        read_at: read.then(Utc::now),
+        resolved_at: None,
+        ..st.notifications[0].clone()
+    };
+    let (read, unread) = (old("old-read", true), old("old-unread", false));
+    s.add_notification(&read).unwrap();
+    s.add_notification(&unread).unwrap();
+
     let report = s.prune(&Retention::default(), Utc::now()).unwrap();
     assert_eq!(
         (report.session_events, report.history, report.http_cache),
         (1, 1, 0)
     );
     assert!(s.session_events(&ses.id, None, 10).unwrap().is_empty());
+    assert_eq!(s.notification(&read.id).unwrap(), None);
+    assert!(s.notification(&unread.id).unwrap().is_some());
 
     // Everything is "old" from a year ahead, except the pinned visit.
     let report = s

@@ -672,6 +672,7 @@ pub const CONTROLLED: &[&str] = &[
     "data.history_retention_days",
     "data.http_cache_days",
     "data.session_events_days",
+    "data.notifications_days",
     "appearance.font_size",
     "appearance.font_family",
     "ui.webview",

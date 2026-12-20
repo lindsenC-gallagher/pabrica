@@ -609,6 +609,8 @@ pub struct DataConfig {
     pub http_cache_days: u32,
     /// Session events of closed rows.
     pub session_events_days: u32,
+    /// Read or resolved notifications; unread ones stay.
+    pub notifications_days: u32,
 }
 
 impl Default for DataConfig {
@@ -617,6 +619,7 @@ impl Default for DataConfig {
             history_retention_days: 180,
             http_cache_days: 30,
             session_events_days: 90,
+            notifications_days: 90,
         }
     }
 }

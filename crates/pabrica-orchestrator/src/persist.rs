@@ -98,6 +98,14 @@ pub trait EngineStore: Send + Sync {
     async fn actions(&self, _f: &ActionFilter) -> Result<Vec<ActionRecord>, PersistError> {
         Ok(Vec::new())
     }
+    /// Deletes data past its retention; a store that keeps nothing old has nothing to do.
+    async fn prune(
+        &self,
+        _data: &pabrica_config::DataConfig,
+        _now: Timestamp,
+    ) -> Result<(), PersistError> {
+        Ok(())
+    }
 }
 
 /// Keeps everything in memory. Used by tests, and by `main` until the SQLite store lands.

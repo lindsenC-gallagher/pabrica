@@ -141,7 +141,8 @@ impl Store {
 
     // ---- Upkeep ----
 
-    /// Deletes old cache entries, transcripts and history. Run once at startup.
+    /// Deletes old cache entries, transcripts, history and read notifications. The engine runs
+    /// it daily. The action log, task status history and seen event keys are kept.
     pub fn prune(&self, r: &Retention, now: Timestamp) -> Result<PruneReport, StoreError> {
         let days = |d: u32| ms(now) - i64::from(d) * 86_400_000;
         self.write(|tx| {
@@ -162,10 +163,16 @@ impl Store {
                  AND target_key NOT IN (SELECT target_key FROM pins)",
                 [days(r.history_days)],
             )?;
+            let notifications = tx.execute(
+                "DELETE FROM notifications WHERE created_at < ?1
+                 AND (read_at IS NOT NULL OR resolved_at IS NOT NULL)",
+                [days(r.notifications_days)],
+            )?;
             Ok(PruneReport {
                 http_cache,
                 session_events,
                 history,
+                notifications,
             })
         })
     }
@@ -180,6 +187,8 @@ pub struct Retention {
     pub session_events_days: u32,
     /// History entries older than this are deleted, except pinned targets.
     pub history_days: u32,
+    /// Read or resolved notifications older than this are deleted; unread ones stay.
+    pub notifications_days: u32,
 }
 
 impl Default for Retention {
@@ -188,6 +197,7 @@ impl Default for Retention {
             http_cache_days: 30,
             session_events_days: 90,
             history_days: 180,
+            notifications_days: 90,
         }
     }
 }
@@ -198,6 +208,7 @@ pub struct PruneReport {
     pub http_cache: usize,
     pub session_events: usize,
     pub history: usize,
+    pub notifications: usize,
 }
 
 // ---- Helpers shared by the table modules ----

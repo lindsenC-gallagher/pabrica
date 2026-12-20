@@ -30,6 +30,13 @@ pub struct Notification {
     pub resolved_at: Option<Timestamp>,
 }
 
+impl Notification {
+    /// Read or resolved before `cutoff`, so retention may drop it. Unread ones stay.
+    pub fn expired(&self, cutoff: Timestamp) -> bool {
+        self.created_at < cutoff && (self.read_at.is_some() || self.resolved_at.is_some())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationKind {

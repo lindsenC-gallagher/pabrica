@@ -219,6 +219,22 @@ impl EngineStore for SqliteEngineStore {
         let f = f.clone();
         self.blocking(move |s| s.actions(&f)).await
     }
+
+    async fn prune(
+        &self,
+        data: &pabrica_config::DataConfig,
+        now: Timestamp,
+    ) -> Result<(), PersistError> {
+        let r = pabrica_store::Retention {
+            http_cache_days: data.http_cache_days,
+            session_events_days: data.session_events_days,
+            history_days: data.history_retention_days,
+            notifications_days: data.notifications_days,
+        };
+        let report = self.blocking(move |s| s.prune(&r, now)).await?;
+        tracing::info!(?report, "pruned old data");
+        Ok(())
+    }
 }
 
 /// S3's poller keeps its last PR snapshots in the database.

@@ -109,7 +109,7 @@ pub enum Route { Board, Todo, History, Settings(Option<SettingsSection>), Entity
 - **The engine resolves the title** when it records a visit, so the UI only sends the `EntityRef`.
 - **Repeat visits within 60 seconds** update the existing entry and do not add a new one.
 - **Recent is distinct by target.** History keeps every visit.
-- **Retention**: entries older than 180 days are deleted at startup. The limit is a config value.
+- **Retention**: entries older than 180 days are deleted once a day, starting at startup. The limit is a config value.
 - **A deleted target** stays in history with its stored title, greyed out, and opening it explains that it is gone.
 - **History entries boost search ranking**, so things you opened lately come first in the palette.
 - **Agent activity is not history.** What agents did is on each row's Timeline tab (decision D20).

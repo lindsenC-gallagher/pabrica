@@ -271,6 +271,8 @@ struct Core {
     revalidating: std::collections::BTreeSet<EntityRef>,
     /// When each detail was last refreshed in the background, so a failing host is tried once a window.
     revalidated_at: HashMap<EntityRef, Timestamp>,
+    /// When old data was last pruned; the tick prunes once a day by the engine clock.
+    last_prune: Option<Timestamp>,
 }
 
 /// How long a cached PR detail is served without asking the host: one hot poll interval.
@@ -402,6 +404,7 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
         activities: Default::default(),
         revalidating: Default::default(),
         revalidated_at: HashMap::new(),
+        last_prune: None,
     };
     core.state.evidence_root = deps.options.data_dir.join("evidence");
     for l in core.state.recover(now) {
@@ -466,6 +469,10 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
             _ = tick.tick() => {
                 let now = core.now();
                 core.state.claude_limits.expire(now);
+                if core.last_prune.is_none_or(|t| now - t >= chrono::Duration::days(1)) {
+                    core.last_prune = Some(now);
+                    core.prune(now);
+                }
             }
         }
         core.after().await;
@@ -575,6 +582,18 @@ fn tracked_for(all: &Tracked, id: &ProviderId) -> Tracked {
 impl Core {
     fn now(&self) -> Timestamp {
         self.deps.clock.now()
+    }
+
+    /// Drops data past `data.*` retention, in memory and in the store. The action log stays.
+    fn prune(&mut self, now: Timestamp) {
+        let data = self.deps.config.current().data.clone();
+        self.state.prune(&data, now);
+        let store = self.deps.store.clone();
+        tokio::spawn(async move {
+            if let Err(e) = store.prune(&data, now).await {
+                tracing::warn!("pruning old data failed: {e}");
+            }
+        });
     }
 
     fn provider(&self, id: &ProviderId) -> Option<Arc<dyn Provider>> {

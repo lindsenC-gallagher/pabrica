@@ -75,6 +75,7 @@ data:
   history_retention_days: 180
   http_cache_days: 30
   session_events_days: 90
+  notifications_days: 90
 
 # Network.
 #   proxy: one proxy URL for every provider request, e.g. http://proxy.corp:8080

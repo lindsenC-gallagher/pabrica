@@ -1206,6 +1206,14 @@ impl SettingsPage {
                 window,
                 cx,
             ))
+            .child(self.text_row(
+                "data.notifications_days",
+                "Notifications",
+                "Days to keep notifications you read. Unread ones stay.",
+                FieldKind::Count { min: 1 },
+                window,
+                cx,
+            ))
             .child(
                 h_flex().pt_3().gap_3().items_center().child(
                     Button::new("clear-cache")

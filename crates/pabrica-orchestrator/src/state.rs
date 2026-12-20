@@ -376,6 +376,13 @@ impl State {
         };
     }
 
+    /// Daily upkeep: old history and read notifications past `data.*` retention.
+    pub fn prune(&mut self, data: &pabrica_config::DataConfig, now: Timestamp) {
+        self.trim_history(now, i64::from(data.history_retention_days));
+        let cutoff = now - chrono::Duration::days(i64::from(data.notifications_days));
+        self.notifications.retain(|n| !n.expired(cutoff));
+    }
+
     fn trim_history(&mut self, now: Timestamp, days: i64) {
         let cutoff = now - chrono::Duration::days(days);
         self.clear_history(Some(cutoff));

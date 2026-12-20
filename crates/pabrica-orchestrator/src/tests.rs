@@ -1923,6 +1923,36 @@ async fn sessions_resume_after_a_restart() {
 }
 
 #[tokio::test]
+async fn the_first_tick_prunes_old_read_notifications_and_keeps_unread_ones() {
+    let store = Arc::new(MemoryStore::new());
+    let old = |key: &str, read: bool| Notification {
+        id: NotificationId::new(),
+        kind: NotificationKind::MergeReady,
+        level: Level::Info,
+        title: key.into(),
+        body: String::new(),
+        target: None,
+        actions: vec![],
+        dedupe_key: key.into(),
+        created_at: t0() - chrono::Duration::days(100),
+        read_at: read.then(t0),
+        resolved_at: None,
+    };
+    let (read, unread) = (old("old-read", true), old("old-unread", false));
+    store
+        .apply(vec![
+            Change::Notification(read.clone()),
+            Change::Notification(unread.clone()),
+        ])
+        .await
+        .unwrap();
+    let h = H::with(store, LiveDriver::default(), config());
+    h.until(|| async { !h.notifications().await.iter().any(|n| n.id == read.id) })
+        .await;
+    assert!(h.notifications().await.iter().any(|n| n.id == unread.id));
+}
+
+#[tokio::test]
 async fn reminders_fire_once_even_after_a_restart() {
     let store = Arc::new(MemoryStore::new());
     let h = H::with(store.clone(), LiveDriver::default(), config());
