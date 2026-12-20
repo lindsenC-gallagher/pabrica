@@ -21,8 +21,8 @@ impl Page {
     pub const ALL: [Page; 5] = [
         Page::Board,
         Page::Todo,
-        Page::History,
         Page::Devops,
+        Page::History,
         Page::Settings,
     ];
 
