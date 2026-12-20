@@ -259,6 +259,9 @@ pub enum Command {
     },
     #[serde(rename = "pr.refresh")]
     PrRefresh { pr: PrRef },
+    /// Polls every tracked PR and work item now, cold ones too, and looks for new review requests.
+    #[serde(rename = "pr.refresh_all")]
+    PrRefreshAll,
     #[serde(rename = "pr.mark_ready")]
     PrMarkReady { pr: PrRef },
     /// Only from the app window, and always asks the human first.
@@ -833,6 +836,11 @@ impl Command {
         ),
         m("pr.refresh", "Poll one pull request now", Access::Read),
         m(
+            "pr.refresh_all",
+            "Poll every pull request and work item on the board now, and look for new review requests",
+            Access::Read,
+        ),
+        m(
             "pr.mark_ready",
             "App window only: mark a draft pull request ready for review",
             Access::WindowOnly,
@@ -1169,6 +1177,7 @@ impl Command {
             HistoryClear { .. } => "history.clear",
             PrGet { .. } => "pr.get",
             PrRefresh { .. } => "pr.refresh",
+            PrRefreshAll => "pr.refresh_all",
             PrMarkReady { .. } => "pr.mark_ready",
             PrMerge { .. } => "pr.merge",
             PrDiff { .. } => "pr.diff",

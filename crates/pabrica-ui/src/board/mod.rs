@@ -1102,6 +1102,10 @@ impl BoardView {
         }
     }
 
+    fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        self.send(vec![Command::PrRefreshAll], "Refreshing every row", cx);
+    }
+
     fn refresh_pr(&mut self, cx: &mut Context<Self>) {
         let pr = self
             .selected_row()

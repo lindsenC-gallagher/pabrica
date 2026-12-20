@@ -171,6 +171,17 @@ fn toolbar(
                 .child(div().flex_1())
                 .child(div().w(px(200.0)).child(Input::new(&search).small()))
                 .child(
+                    Button::new("refresh-all")
+                        .label("Refresh all")
+                        .small()
+                        .ghost()
+                        .tooltip(
+                            "Poll every PR and work item now, and look for new review requests",
+                        )
+                        .child(crate::keymap::key_hint("F5"))
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
+                )
+                .child(
                     Button::new("new-row")
                         .label("New row")
                         .small()
@@ -380,6 +391,7 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                     )
                     .on_action(cx.listener(|this, _: &OpenHere, _, cx| this.open_here(cx)))
                     .on_action(cx.listener(|this, _: &RefreshPr, _, cx| this.refresh_pr(cx)))
+                    .on_action(cx.listener(|this, _: &RefreshAll, _, cx| this.refresh_all(cx)))
                     .on_action(cx.listener(|this, _: &OpenShell, window, cx| {
                         if this.detail.is_none() {
                             this.open_selected(cx);

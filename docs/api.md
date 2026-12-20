@@ -579,6 +579,14 @@ Poll one pull request now. Read-only.
 pabrica api pr.refresh '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"}}'
 ```
 
+#### `pr.refresh_all`
+
+Poll every pull request and work item on the board now, and look for new review requests. Read-only.
+
+```sh
+pabrica api pr.refresh_all
+```
+
 #### `pr.mark_ready`
 
 App window only: mark a draft pull request ready for review. Changes state.

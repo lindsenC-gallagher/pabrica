@@ -223,6 +223,7 @@ pub fn examples() -> Vec<Command> {
             fresh: false,
         },
         PrRefresh { pr: sample::pr(42) },
+        PrRefreshAll,
         PrMarkReady { pr: sample::pr(42) },
         PrMerge {
             pr: sample::pr(42),

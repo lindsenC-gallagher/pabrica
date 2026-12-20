@@ -371,7 +371,7 @@ struct LiveProvider {
     /// What it was built from; `None` for a fixed provider.
     built_from: Option<BuiltFrom>,
     /// Dropping it stops the poller.
-    _poll: Option<PollerHandle>,
+    poll: Option<PollerHandle>,
 }
 
 async fn run(
@@ -951,7 +951,7 @@ impl Core {
         let live = LiveProvider {
             provider: p,
             built_from,
-            _poll: poll,
+            poll,
         };
         self.providers.insert(id, live);
     }
@@ -2539,6 +2539,15 @@ impl Core {
             PrGet { pr, fresh } => return self.fetch_pr(pr, fresh, Some(reply)),
             PrRefresh { pr } => {
                 self.refresh_pr(pr);
+                Ok(Reply::Ok)
+            }
+            PrRefreshAll => {
+                for p in self.providers.values() {
+                    p.provider.make_all_due();
+                    if let Some(h) = &p.poll {
+                        h.refresh_now();
+                    }
+                }
                 Ok(Reply::Ok)
             }
             PrMarkReady { pr } => {

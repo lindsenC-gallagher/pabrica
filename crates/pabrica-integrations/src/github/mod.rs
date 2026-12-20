@@ -923,6 +923,13 @@ impl Provider for GithubProvider {
             .await?)
     }
 
+    fn make_all_due(&self) {
+        if let Ok(mut st) = self.state.lock() {
+            st.last_cold = None;
+            st.last_discovery = None;
+        }
+    }
+
     fn rate(&self) -> RateState {
         self.client.rate()
     }

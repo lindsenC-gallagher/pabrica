@@ -226,6 +226,8 @@ struct FakeProvider {
     cached_at: Arc<Mutex<Option<Timestamp>>>,
     /// Every `update_work_item` call.
     wi_writes: Arc<Mutex<Vec<(WorkItemRef, WorkItemDraft)>>>,
+    /// How many times `make_all_due` ran.
+    all_due: Arc<Mutex<u32>>,
 }
 
 #[async_trait]
@@ -290,6 +292,9 @@ impl Provider for FakeProvider {
     }
     async fn refresh_pr(&self, _pr: &PrRef) -> Result<Vec<IntegrationEvent>, ProviderError> {
         Ok(std::mem::take(&mut *self.refreshed.lock().unwrap()))
+    }
+    fn make_all_due(&self) {
+        *self.all_due.lock().unwrap() += 1;
     }
     async fn work_item_detail(
         &self,
@@ -1327,6 +1332,13 @@ async fn row_folder_readies_the_workspace_and_names_it() {
         }
         r => panic!("{r:?}"),
     }
+}
+
+#[tokio::test]
+async fn refresh_all_makes_every_provider_poll_everything_now() {
+    let h = H::new();
+    assert_eq!(h.call(Command::PrRefreshAll).await, Reply::Ok);
+    assert_eq!(*h.provider.all_due.lock().unwrap(), 1);
 }
 
 #[tokio::test]

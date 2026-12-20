@@ -107,6 +107,8 @@ pub trait Provider: Send + Sync {
     async fn refresh_pr(&self, _pr: &PrRef) -> Result<Vec<IntegrationEvent>, ProviderError> {
         Err(ProviderError::Unsupported)
     }
+    /// Makes the next poll take cold PRs and discovery too, not waiting out their intervals.
+    fn make_all_due(&self) {}
     /// An image a body on this host shows (`image.get`), fetched with this account's sign-in.
     /// Refuses URLs on any other host, so the token never leaves the provider.
     async fn fetch_image(&self, _url: &str) -> Result<FetchedImage, ProviderError> {

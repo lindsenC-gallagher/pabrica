@@ -236,6 +236,20 @@ async fn cold_prs_wait_for_their_interval() {
         !bodies[1].contains("p1:"),
         "second round polls only the hot PR"
     );
+    gh.make_all_due();
+    gh.poll(&tracked()).await.unwrap();
+    let last = fake
+        .requests()
+        .iter()
+        .rfind(|r| {
+            r.url == GQL
+                && r.body
+                    .as_ref()
+                    .is_some_and(|b| b.windows(3).any(|w| w == b"p0:"))
+        })
+        .map(|r| String::from_utf8(r.body.clone().unwrap()).unwrap())
+        .unwrap();
+    assert!(last.contains("p1:"), "refresh all polls the cold PRs too");
 }
 
 #[tokio::test]
