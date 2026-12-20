@@ -176,6 +176,10 @@ pub struct Workspace {
     detail: Option<(Entity<DetailPane>, Subscription)>,
     /// Web view tabs, like a browser's; hidden ones stay loaded.
     tabs: Vec<(Entity<WebPane>, Subscription)>,
+    /// The temporary terminal tab, such as the AWS sign-in. Like the preview it is a temp tab: one at
+    /// a time, at the right end, closed as soon as you move to another tab or page.
+    term: Option<(Entity<crate::terminal::TerminalView>, Subscription, String)>,
+    term_active: bool,
     /// The tab showing in place of the page; `None` shows the app.
     active_tab: Option<usize>,
     /// Pinned pages opened so far, kept loaded; none sit in the tab strip.
@@ -296,6 +300,9 @@ impl Workspace {
                 window,
                 |this, _, ev: &crate::devops::DevopsEvent, window, cx| match ev {
                     crate::devops::DevopsEvent::Go(r) => this.go(r.clone(), window, cx),
+                    crate::devops::DevopsEvent::SignIn { profile, dir } => {
+                        this.open_sign_in(profile, dir.clone(), window, cx)
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -411,6 +418,8 @@ impl Workspace {
             settings,
             detail: None,
             tabs: Vec::new(),
+            term: None,
+            term_active: false,
             active_tab: None,
             pinned: Vec::new(),
             active_pin: None,
@@ -541,6 +550,7 @@ impl Workspace {
         };
         self.preview = None;
         self.active_tab = None;
+        self.leave_term(cx);
         self.active_pin = Some(i);
         cx.notify();
     }
@@ -553,6 +563,8 @@ impl Workspace {
             return self.go(Route::Entity(e), window, cx);
         };
         self.call(Command::HistoryRecord { target: e.clone() }, cx);
+        // One temp tab at a time: the preview replaces a terminal tab.
+        self.leave_term(cx);
         let pane = cx.new(|cx| {
             let mut p = DetailPane::new(self.engine.clone(), target, cx);
             p.fill = true;
@@ -579,6 +591,60 @@ impl Workspace {
         self.preview = None;
         self.active_pin = None;
         self.active_tab = i;
+        self.leave_term(cx);
+        cx.notify();
+    }
+
+    /// A terminal tab running PowerShell with `aws sso login --profile <profile>` typed, so Enter
+    /// signs in. Replaces any terminal tab already open.
+    fn open_sign_in(
+        &mut self,
+        profile: &str,
+        dir: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::terminal::{TerminalEvent, TerminalView};
+        let engine = self.engine.clone();
+        let target = pabrica_core::TerminalTarget::Local { cwd: dir };
+        let command = format!("aws sso login --profile {profile}");
+        let view = cx.new(|cx| {
+            let mut v = TerminalView::open(engine, target, cx);
+            v.pretype(command);
+            v
+        });
+        let sub = cx.subscribe_in(&view, window, |ws, _, ev: &TerminalEvent, window, cx| {
+            if *ev == TerminalEvent::ReleaseFocus {
+                ws.switch_tab(None, cx);
+                ws.focus_page(window, cx);
+            }
+        });
+        crate::telemetry::ui(
+            cx,
+            "devops.sign_in",
+            Some(profile.to_owned()),
+            serde_json::Value::Null,
+        );
+        window.focus(&view.focus_handle(cx), cx);
+        self.term = Some((view, sub, format!("AWS sign-in: {profile}")));
+        self.preview = None;
+        self.active_pin = None;
+        self.active_tab = None;
+        self.term_active = true;
+        cx.notify();
+    }
+
+    /// Leaving the terminal tab closes it, as a temp tab does; the DevOps page then fetches again,
+    /// as a sign-in may have finished.
+    fn leave_term(&mut self, cx: &mut Context<Self>) {
+        self.term_active = false;
+        if self.term.take().is_some() {
+            self.devops.update(cx, |d, cx| d.retry(cx));
+        }
+    }
+
+    fn close_term(&mut self, cx: &mut Context<Self>) {
+        self.leave_term(cx);
         cx.notify();
     }
 
@@ -623,7 +689,7 @@ impl Workspace {
                 tab(
                     "tab-app".into(),
                     Icon::new(gpui_kit_assets::IconName::Factory).into_any_element(),
-                    self.preview.is_none() && self.active_tab.is_none(),
+                    self.preview.is_none() && self.active_tab.is_none() && !self.term_active,
                 )
                 .tooltip(|window, cx| Tooltip::new("pabrica").build(window, cx))
                 .on_click(cx.listener(|ws, _, _, cx| ws.switch_tab(None, cx))),
@@ -654,6 +720,34 @@ impl Workspace {
                         .on_click(cx.listener(move |ws, _, _, cx| {
                             cx.stop_propagation();
                             ws.close_tab(i, cx)
+                        })),
+                ),
+            );
+        }
+        if let Some((_, _, title)) = &self.term {
+            strip = strip.child(
+                tab(
+                    "tab-term".into(),
+                    h_flex()
+                        .min_w_0()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .flex_none()
+                                .child(Icon::new(IconName::SquareTerminal).small()),
+                        )
+                        .child(div().min_w_0().truncate().italic().child(title.clone()))
+                        .into_any_element(),
+                    self.term_active,
+                )
+                .child(
+                    Button::new("tab-term-close")
+                        .icon(IconName::Close)
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(|ws, _, _, cx| {
+                            cx.stop_propagation();
+                            ws.close_term(cx)
                         })),
                 ),
             );
@@ -689,6 +783,7 @@ impl Workspace {
         self.active_tab = None;
         self.active_pin = None;
         self.preview = None;
+        self.leave_term(cx);
         self.page = page_of(&route);
         self.open = match &route {
             Route::Entity(e) => Some(e.clone()),
@@ -1024,6 +1119,11 @@ impl Workspace {
             Pane::Right => self.right_focus(cx),
             Pane::Page => Some(match (&self.preview, self.active_tab) {
                 (Some(p), _) => p.pane.focus_handle(cx),
+                (None, None) if self.term_active && self.term.is_some() => self
+                    .term
+                    .as_ref()
+                    .map(|(v, _, _)| v.focus_handle(cx))
+                    .unwrap_or_else(|| self.focus.clone()),
                 (None, Some(_)) => self.focus.clone(),
                 (None, None) => match self.page {
                     Page::Board => self.board.focus_handle(cx),
@@ -1722,16 +1822,22 @@ impl Render for Workspace {
             .and_then(|i| self.tabs.get(i))
             .map(|(p, _)| p.clone())
             .or(pin);
-        // A tab, web or temporary, shows in place of the page and its top bar.
-        let in_tab = web.is_some() || self.preview.is_some();
+        let term = self
+            .term
+            .as_ref()
+            .filter(|_| self.term_active && self.preview.is_none())
+            .map(|(v, _, _)| v.clone());
+        // A tab, web, terminal or temporary, shows in place of the page and its top bar.
+        let in_tab = web.is_some() || self.preview.is_some() || term.is_some();
         let mut row =
             h_flex()
                 .size_full()
                 .child(div().flex_1().h_full().min_w(px(page_min)).child(
-                    match (&self.preview, &web) {
-                        (Some(p), _) => p.pane.clone().into_any_element(),
-                        (None, Some(pane)) => pane.clone().into_any_element(),
-                        (None, None) => self.page_view(),
+                    match (&self.preview, &web, &term) {
+                        (Some(p), _, _) => p.pane.clone().into_any_element(),
+                        (None, _, Some(t)) => t.clone().into_any_element(),
+                        (None, Some(pane), None) => pane.clone().into_any_element(),
+                        (None, None, None) => self.page_view(),
                     },
                 ));
         let mut overlay = h_flex().absolute().top_0().bottom_0().right_0();
@@ -1810,9 +1916,10 @@ impl Render for Workspace {
             .flex_1()
             .h_full()
             .min_w(px(0.0))
-            .when(!self.tabs.is_empty() || self.preview.is_some(), |p| {
-                p.child(self.tab_strip(cx))
-            })
+            .when(
+                !self.tabs.is_empty() || self.preview.is_some() || self.term.is_some(),
+                |p| p.child(self.tab_strip(cx)),
+            )
             // A web tab has its own toolbar in place of the top bar.
             .when(!in_tab, |p| p.child(self.top_bar(cx)))
             .when(!in_tab, |p| p.child(self.limits.clone()))

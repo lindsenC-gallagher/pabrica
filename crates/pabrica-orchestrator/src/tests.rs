@@ -5130,3 +5130,36 @@ async fn an_approved_pr_skips_summary_and_code_review_unless_i_bring_one_back() 
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(h.task(&review.id).await.is_open());
 }
+
+#[tokio::test]
+async fn a_local_terminal_is_opened_and_typed_into_by_the_window_only() {
+    let h = H::new();
+    let size = PtySize { rows: 24, cols: 80 };
+    let local = || Command::TerminalOpen {
+        target: TerminalTarget::Local { cwd: None },
+        size,
+    };
+    let api = h.engine.for_socket();
+    let e = api.call(local()).await.unwrap_err();
+    assert!(
+        e.message.contains("only works from the pabrica window"),
+        "{e:?}"
+    );
+    let id = match h.call(local()).await {
+        Reply::Terminal { id } => id,
+        r => panic!("{r:?}"),
+    };
+    assert!(h.ptys.0.lock().unwrap()[0].spec.cwd.is_dir());
+    let typed = || Command::TerminalInput {
+        id,
+        bytes: b"whoami\r".to_vec(),
+    };
+    let e = api.call(typed()).await.unwrap_err();
+    assert!(e.message.contains("local terminal"), "{e:?}");
+    let e = api.call(Command::TerminalClose { id }).await.unwrap_err();
+    assert!(e.message.contains("local terminal"), "{e:?}");
+    assert!(
+        matches!(h.call(typed()).await, Reply::Ok),
+        "the window may type"
+    );
+}

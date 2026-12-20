@@ -43,6 +43,11 @@ const PANEL_ROWS: usize = 40;
 #[derive(Clone, Debug, PartialEq)]
 pub enum DevopsEvent {
     Go(Route),
+    /// Open the AWS sign-in tab: PowerShell in `dir` with `aws sso login --profile <profile>` typed.
+    SignIn {
+        profile: String,
+        dir: Option<String>,
+    },
 }
 
 impl EventEmitter<DevopsEvent> for DevopsPage {}
@@ -297,6 +302,32 @@ impl DevopsPage {
             }
         }
         bar.into_any_element()
+    }
+
+    /// The AWS profile to sign in to, when something on screen failed for want of an SSO session.
+    fn sso_needed(&self) -> Option<String> {
+        let mut texts: Vec<&str> = self.error.iter().map(String::as_str).collect();
+        if let Some(p) = &self.pods {
+            texts.extend(p.errors.iter().map(String::as_str));
+        }
+        match &self.logs {
+            Some(Ok(l)) => texts.extend(l.errors.iter().map(String::as_str)),
+            Some(Err(e)) => texts.push(e),
+            None => {}
+        }
+        match &self.aws {
+            Some(Ok(a)) => texts.extend(a.error.as_deref()),
+            Some(Err(e)) => texts.push(e),
+            None => {}
+        }
+        let fallback = self.cfg.current_env().map(|e| e.aws.profile.as_str());
+        sso_profile(&texts, fallback)
+    }
+
+    /// After a sign-in: everything is fetched again.
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.refetch(cx);
     }
 
     /// Drops what the old environment or region showed and fetches the view again.
@@ -1598,6 +1629,33 @@ impl Render for DevopsPage {
                 .text_color(theme.danger)
                 .child(e)
         });
+        let sso = self.sso_needed().map(|profile| {
+            let dir = self.cfg.sign_in_dir.clone();
+            h_flex()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .child(format!("AWS sign-in needed for profile {profile}.")),
+                )
+                .child(
+                    Button::new("devops-sso")
+                        .label("Sign in")
+                        .small()
+                        .primary()
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(DevopsEvent::SignIn {
+                                profile: profile.clone(),
+                                dir: dir.clone(),
+                            })
+                        })),
+                )
+        });
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -1620,7 +1678,72 @@ impl Render for DevopsPage {
             .on_action(
                 cx.listener(|this, _: &ShowPagerduty, _, cx| this.go(DevopsView::Pagerduty, cx)),
             )
+            .children(sso)
             .child(div().flex_1().min_h_0().child(body))
             .children(footer)
+    }
+}
+
+/// The profile in an `aws sso login --profile X` hint, or `fallback` when a text only says the SSO
+/// session is gone. `None` when nothing failed for that reason.
+fn sso_profile(texts: &[&str], fallback: Option<&str>) -> Option<String> {
+    let hit = texts.iter().find(|t| {
+        let l = t.to_lowercase();
+        l.contains("aws sso login")
+            || (l.contains("sso") && (l.contains("expired") || l.contains("token")))
+    })?;
+    if let Some(i) = hit.find("--profile ") {
+        let p: String = hit[i + "--profile ".len()..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c))
+            .collect();
+        if !p.is_empty() {
+            return Some(p);
+        }
+    }
+    fallback.filter(|p| !p.is_empty()).map(str::to_owned)
+}
+
+#[cfg(test)]
+mod sso_tests {
+    use super::sso_profile;
+
+    #[test]
+    fn the_profile_comes_from_the_hint_else_the_environment() {
+        let hint =
+            "AWS: token expired. Sign in with `aws sso login --profile staging`, then retry.";
+        assert_eq!(sso_profile(&[hint], Some("x")).as_deref(), Some("staging"));
+        let kube =
+            "iau: Error when retrieving token from sso: Token has expired and refresh failed";
+        assert_eq!(
+            sso_profile(&["ok", kube], Some("integration")).as_deref(),
+            Some("integration")
+        );
+        assert_eq!(
+            sso_profile(&["connection refused"], Some("integration")),
+            None
+        );
+        assert_eq!(sso_profile(&[kube], Some("")), None);
+        // Only profile-name characters are taken, so nothing else can reach the command line.
+        let evil = "aws sso login --profile a;rm -rf /";
+        assert_eq!(sso_profile(&[evil], None).as_deref(), Some("a"));
+    }
+}
+
+#[cfg(test)]
+mod local_terminal_tests {
+    use pabrica_core::{Command, PtySize, TerminalTarget};
+
+    #[test]
+    fn only_a_local_shell_is_window_only() {
+        let size = PtySize { rows: 1, cols: 1 };
+        let open = |target| Command::TerminalOpen { target, size };
+        assert!(open(TerminalTarget::Local { cwd: None }).ui_only());
+        assert!(
+            !open(TerminalTarget::Shell {
+                row: pabrica_core::RowId("r".into())
+            })
+            .ui_only()
+        );
     }
 }

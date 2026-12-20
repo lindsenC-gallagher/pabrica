@@ -47,6 +47,8 @@ pub struct TerminalView {
     error: Option<String>,
     focus: FocusHandle,
     out: flume::Sender<Outgoing>,
+    /// Typed once the program first draws, without Enter, so you only confirm it.
+    pretype: Option<String>,
     cell: gpui::Size<Pixels>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     _intercept: Subscription,
@@ -149,6 +151,7 @@ impl TerminalView {
             error: None,
             focus,
             out,
+            pretype: None,
             cell: size_of_cell(px(8.), px(16.)),
             bounds: Rc::new(Cell::new(Bounds::default())),
             _intercept: intercept,
@@ -156,10 +159,21 @@ impl TerminalView {
         }
     }
 
+    /// Types `text` at the prompt once the shell has started; Enter is left to you.
+    pub fn pretype(&mut self, text: impl Into<String>) {
+        self.pretype = Some(text.into());
+    }
+
     fn apply(&mut self, batch: Vec<Event>, cx: &mut Context<Self>) {
         for ev in batch {
             match ev {
-                Event::TerminalOutput { bytes, .. } => self.parser.process(&bytes),
+                Event::TerminalOutput { bytes, .. } => {
+                    self.parser.process(&bytes);
+                    // Input waits in the console until the prompt reads it, so the first output is soon enough.
+                    if let Some(text) = self.pretype.take() {
+                        self.send(text.into_bytes());
+                    }
+                }
                 Event::TerminalExited { code, .. } => {
                     self.exited = Some(code);
                     cx.emit(TerminalEvent::Exited { code });

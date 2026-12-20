@@ -227,6 +227,8 @@ struct Term {
     input: flume::Sender<PtyInput>,
     ready: Option<tokio::sync::oneshot::Sender<()>>,
     session: Option<SessionId>,
+    /// A plain shell on this PC (`TerminalTarget::Local`): only the window may type into it.
+    local: bool,
 }
 
 type ReplyTx = flume::Sender<Result<Reply, EngineError>>;
@@ -2194,6 +2196,17 @@ impl Core {
                 command.method()
             ));
         }
+        // Typing into a local shell runs anything: the window only (the user's ask, 2026-12-20).
+        if let Command::TerminalInput { id, .. }
+        | Command::TerminalResize { id, .. }
+        | Command::TerminalClose { id } = command
+            && self.terminals.get(id).is_some_and(|t| t.local)
+        {
+            return Some(format!(
+                "{} on a local terminal only works from the pabrica window",
+                command.method()
+            ));
+        }
         let task = match command {
             Command::TaskClose { id, .. }
             | Command::TaskComplete { id, .. }
@@ -2881,6 +2894,27 @@ impl Core {
                 Err(e) => Err(e),
             },
             TerminalOpen {
+                target: TerminalTarget::Local { cwd },
+                size,
+            } => {
+                let dir = cwd
+                    .map(std::path::PathBuf::from)
+                    .filter(|p| p.is_dir())
+                    .or_else(|| {
+                        std::env::var_os("USERPROFILE")
+                            .or_else(|| std::env::var_os("HOME"))
+                            .map(Into::into)
+                    })
+                    .unwrap_or_else(|| ".".into());
+                let r = self.start_terminal(PtySpec::shell(dir, size), None, now);
+                if let Ok(Reply::Terminal { id }) = &r
+                    && let Some(t) = self.terminals.get_mut(id)
+                {
+                    t.local = true;
+                }
+                r
+            }
+            TerminalOpen {
                 target: TerminalTarget::Session { id },
                 size,
             } => match self.container_folder(&id) {
@@ -3338,6 +3372,7 @@ impl Core {
                 input: pty.input,
                 ready: Some(ready_tx),
                 session,
+                local: false,
             },
         );
         Ok(Reply::Terminal { id })

@@ -21,6 +21,9 @@ pub struct DevopsConfig {
     /// The view the page opens at when no route names one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<DevopsView>,
+    /// The folder the AWS sign-in tab's PowerShell starts in; unset means your home folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in_dir: Option<String>,
     pub cloudwatch: CloudWatchConfig,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dashboards: Vec<Dashboard>,
@@ -42,6 +45,7 @@ struct RawDevops {
     environment: Option<String>,
     region: Option<String>,
     view: Option<DevopsView>,
+    sign_in_dir: Option<String>,
     /// Before environments: read into them.
     kube_contexts: Vec<KubeContext>,
     cloudwatch: RawCloudWatch,
@@ -56,6 +60,7 @@ impl Default for RawDevops {
             environment: None,
             region: None,
             view: None,
+            sign_in_dir: None,
             kube_contexts: Vec::new(),
             cloudwatch: RawCloudWatch::default(),
             dashboards: Vec::new(),
@@ -83,6 +88,7 @@ impl From<RawDevops> for DevopsConfig {
             environment: r.environment,
             region: r.region,
             view: r.view,
+            sign_in_dir: r.sign_in_dir,
             cloudwatch: CloudWatchConfig {
                 trace_field: r.cloudwatch.trace_field,
             },

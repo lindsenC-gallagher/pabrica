@@ -1037,7 +1037,7 @@ pabrica api chat.approve '{"approve":true,"body":"Thanks, fixed in the next comm
 
 #### `terminal.open`
 
-Open a terminal on a session or a row's workspace. Changes state. Not from an agent session; an API client without a session waits for your OK in the window.
+Open a terminal on a session or a row's workspace; a local shell (target local) opens from the app window alone. Changes state. Not from an agent session; an API client without a session waits for your OK in the window.
 
 ```sh
 pabrica api terminal.open '{"size":{"cols":120,"rows":40},"target":{"row":"row_feature","type":"shell"}}'

@@ -1003,7 +1003,7 @@ impl Command {
         ),
         m(
             "terminal.open",
-            "Open a terminal on a session or a row's workspace",
+            "Open a terminal on a session or a row's workspace; a local shell (target local) opens from the app window alone",
             Access::Confirm,
         ),
         m(
@@ -1201,6 +1201,16 @@ impl Command {
 
     /// Who may call this command; an unknown method gets the narrowest access.
     pub fn access(&self) -> Access {
+        // A plain shell on this PC runs whatever it is sent: only the window opens one.
+        if matches!(
+            self,
+            Command::TerminalOpen {
+                target: TerminalTarget::Local { .. },
+                ..
+            }
+        ) {
+            return Access::WindowOnly;
+        }
         Self::info(self.method()).map_or(Access::WindowOnly, |m| m.access)
     }
 
@@ -1428,8 +1438,18 @@ pub struct PtySize {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TerminalTarget {
-    Session { id: SessionId },
-    Shell { row: RowId },
+    Session {
+        id: SessionId,
+    },
+    Shell {
+        row: RowId,
+    },
+    /// A plain shell on this PC in `cwd` (your home folder when unset or missing), such as the
+    /// DevOps page's AWS sign-in tab.
+    Local {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+    },
 }
 
 /// Something the engine tells subscribers.

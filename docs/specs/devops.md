@@ -12,6 +12,8 @@ While the page is open, the sidebar shows a submenu under DevOps, styled like Bo
 
 **Regions.** An environment can list `regions`, each with a short `name` (such as `AU`), an AWS `region` and a kubeconfig `context`. The top bar then adds one button per region after the environments, saved in `devops.region` (falls back to the first). The engine treats each region as its own target named `<environment>/<region>`, such as `integration/US`, with that region and cluster in place of the environment's; profile, namespaces and log groups are shared. The status bar lights use the same names (`k8s:integration/US`). Settings → DevOps does not edit regions yet; edit `config.yaml`.
 
+**AWS sign-in.** When anything on the page failed because the SSO session is gone (an `aws sso login --profile X` hint, or an SSO token error from a cluster), a bar above the view says so with **Sign in**. It opens the temp tab with PowerShell 7 (`pwsh`) started in `devops.sign_in_dir` (your home folder when unset) and `aws sso login --profile X` typed but not run: press Enter. The profile is read from the hint (profile-name characters only), else the environment's. Leaving the tab closes it and fetches the page again. The terminal is a `terminal.open` with target `local`, which only the app window may open, type into, resize or close: the API, agents and chats are refused.
+
 **Kubernetes**
 
 - A table of the environment's pods: namespace, name, ready, status, restarts, age and node. Stuck statuses (`CrashLoopBackOff`, `Pending`, a running pod that is not ready) show in red.
