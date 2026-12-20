@@ -262,6 +262,9 @@ pub enum Command {
     /// Polls every tracked PR and work item now, cold ones too, and looks for new review requests.
     #[serde(rename = "pr.refresh_all")]
     PrRefreshAll,
+    /// Merges the base branch into the row's PR branch and pushes; a conflict makes a Resolve conflict task.
+    #[serde(rename = "row.update_branch")]
+    RowUpdateBranch { id: RowId },
     #[serde(rename = "pr.mark_ready")]
     PrMarkReady { pr: PrRef },
     /// Only from the app window, and always asks the human first.
@@ -841,6 +844,11 @@ impl Command {
             Access::Read,
         ),
         m(
+            "row.update_branch",
+            "Merge the base branch into the row's PR branch and push it. Approvals may reset. A conflict makes a Resolve conflict task",
+            Access::Write,
+        ),
+        m(
             "pr.mark_ready",
             "App window only: mark a draft pull request ready for review",
             Access::WindowOnly,
@@ -1178,6 +1186,7 @@ impl Command {
             PrGet { .. } => "pr.get",
             PrRefresh { .. } => "pr.refresh",
             PrRefreshAll => "pr.refresh_all",
+            RowUpdateBranch { .. } => "row.update_branch",
             PrMarkReady { .. } => "pr.mark_ready",
             PrMerge { .. } => "pr.merge",
             PrDiff { .. } => "pr.diff",
@@ -1409,6 +1418,8 @@ pub enum Reply {
     Autostart {
         enabled: bool,
     },
+    /// What `row.update_branch` did.
+    BranchUpdated(BranchUpdate),
     Orchestrator(OrchestratorState),
     Notifications(Vec<Notification>),
     Chats(Vec<Chat>),
@@ -2019,4 +2030,16 @@ mod params_tests {
         assert!(Command::from_method("board.get", json!({"filter": {"kinds": ["bug"]}})).is_ok());
         assert!(message("actions.list", json!({"nope": 1})).contains("nope"));
     }
+}
+
+/// What `row.update_branch` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchUpdate {
+    /// The base merged in and the branch was pushed.
+    Merged,
+    /// The branch already had everything on the base.
+    UpToDate,
+    /// The merge conflicted, was undone, and a Resolve conflict task was made.
+    Conflict,
 }

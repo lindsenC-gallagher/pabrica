@@ -543,12 +543,8 @@ pub fn tasks_for_event(
             String::new(),
             None,
         )),
-        EventKind::BranchBehind { .. } if owns_pr => Some((
-            TaskKind::UpdateBranch,
-            "Update branch".into(),
-            String::new(),
-            None,
-        )),
+        // Merging the base in can reset approvals, so the human starts it (`row.update_branch`).
+        EventKind::BranchBehind { .. } => None,
         EventKind::PrMergeReady { .. } if owns_pr => {
             Some((TaskKind::Merge, "Merge PR".into(), String::new(), None))
         }
@@ -1631,13 +1627,6 @@ mod tests {
                 None,
             ),
             (
-                EventKind::BranchBehind {
-                    head_sha: "a".into(),
-                },
-                UpdateBranch,
-                None,
-            ),
-            (
                 EventKind::Mention {
                     author: "sam".into(),
                     excerpt: "@octo-me look".into(),
@@ -1667,6 +1656,16 @@ mod tests {
             assert_eq!(made[0].assignee, assignee);
             assert_eq!(role_for(task_kind) == AgentRole::Human, assignee.is_some());
         }
+    }
+
+    #[test]
+    fn a_branch_behind_makes_no_task_since_the_human_updates_it() {
+        let r = row(RowKind::Feature);
+        let mut t = start(&r);
+        let kind = EventKind::BranchBehind {
+            head_sha: "a".into(),
+        };
+        assert!(apply(&r, &mut t, &ev(kind)).is_empty());
     }
 
     #[test]

@@ -19,9 +19,9 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::h_flex;
 use gpui_component::input::{InputEvent, InputState};
 use pabrica_core::{
-    Activity, Agent, BoardCounts, BoardFilter, BoardSnapshot, Command, EngineHandle, Event, NewRow,
-    Reply, RepoId, Resolution, RowId, RowKind, RowPatch, RowView, TaskId, TaskPatch, TaskStatus,
-    TaskView, Topics,
+    Activity, Agent, BoardCounts, BoardFilter, BoardSnapshot, BranchUpdate, Command, EngineHandle,
+    Event, NewRow, Reply, RepoId, Resolution, RowId, RowKind, RowPatch, RowView, TaskId, TaskPatch,
+    TaskStatus, TaskView, Topics,
 };
 
 use crate::detail::{DetailEvent, DetailPane, DetailTarget, ROW_TAB_WI};
@@ -1100,6 +1100,43 @@ impl BoardView {
             }),
             None => None,
         }
+    }
+
+    /// `row.update_branch` on the selected row, or on `row` from its button.
+    pub(crate) fn update_branch(&mut self, row: Option<RowId>, cx: &mut Context<Self>) {
+        let Some(id) = row.or_else(|| self.selected_row()) else {
+            return;
+        };
+        if !self.row_view(&id).is_some_and(nav::can_update_branch) {
+            return;
+        }
+        self.status = Some("Updating the branch…".into());
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let r = engine.call(Command::RowUpdateBranch { id }).await;
+            let _ = this.update(cx, |this, cx| {
+                match r {
+                    Ok(Reply::BranchUpdated(u)) => {
+                        this.error = None;
+                        this.status = Some(
+                            match u {
+                                BranchUpdate::Merged => "Branch updated and pushed",
+                                BranchUpdate::UpToDate => "The branch is already up to date",
+                                BranchUpdate::Conflict => {
+                                    "Merge conflict: a Resolve conflict task was made"
+                                }
+                            }
+                            .into(),
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(e) => this.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn refresh_all(&mut self, cx: &mut Context<Self>) {

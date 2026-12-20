@@ -224,6 +224,7 @@ pub fn examples() -> Vec<Command> {
         },
         PrRefresh { pr: sample::pr(42) },
         PrRefreshAll,
+        RowUpdateBranch { id: row() },
         PrMarkReady { pr: sample::pr(42) },
         PrMerge {
             pr: sample::pr(42),

@@ -392,6 +392,9 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                     .on_action(cx.listener(|this, _: &OpenHere, _, cx| this.open_here(cx)))
                     .on_action(cx.listener(|this, _: &RefreshPr, _, cx| this.refresh_pr(cx)))
                     .on_action(cx.listener(|this, _: &RefreshAll, _, cx| this.refresh_all(cx)))
+                    .on_action(
+                        cx.listener(|this, _: &UpdateBranch, _, cx| this.update_branch(None, cx)),
+                    )
                     .on_action(cx.listener(|this, _: &OpenShell, window, cx| {
                         if this.detail.is_none() {
                             this.open_selected(cx);
@@ -871,11 +874,25 @@ fn row_header(
                         }),
                 )
             });
+            let behind = super::nav::can_update_branch(view).then(|| {
+                let rid = id.clone();
+                gpui_component::button::Button::new(("update-branch", index))
+                    .label("Update branch")
+                    .xsmall()
+                    .ghost()
+                    .tooltip("The branch is behind its base. Merge the base in and push. Approvals may reset.")
+                    .child(crate::keymap::key_hint("U"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.update_branch(Some(rid.clone()), cx)
+                    }))
+            });
             approved
                 .into_iter()
                 .chain([line()
                     .child(label("Merge:".into()))
-                    .child(value(m.into()).text_color(tone(mt)))])
+                    .child(value(m.into()).text_color(tone(mt)))
+                    .children(behind)])
                 .collect()
         })
         .unwrap_or_default();

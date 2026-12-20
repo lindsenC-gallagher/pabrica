@@ -123,6 +123,7 @@ static BOARD: &[Entry] = &[
     named("j", "Move the row down", "board::MoveRowDown"),
     named("t", "Open a shell in the row's folder", "board::OpenShell"),
     named("r", "Refresh every row now", "board::RefreshAll"),
+    named("u", "Update branch", "board::UpdateBranch"),
     named(
         "o",
         "Open the PR or work item in pabrica",

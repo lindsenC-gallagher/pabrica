@@ -587,6 +587,18 @@ Poll every pull request and work item on the board now, and look for new review 
 pabrica api pr.refresh_all
 ```
 
+### row
+
+#### `row.update_branch`
+
+Merge the base branch into the row's PR branch and push it. Approvals may reset. A conflict makes a Resolve conflict task. Changes state.
+
+```sh
+pabrica api row.update_branch '{"id":"row_feature"}'
+```
+
+### pr
+
 #### `pr.mark_ready`
 
 App window only: mark a draft pull request ready for review. Changes state.

@@ -1004,6 +1004,9 @@ mod tests {
         assert!(ready_to_merge(&v));
         v.pr.as_mut().unwrap().mergeable = Mergeable::Conflict;
         assert!(!ready_to_merge(&v), "a conflict is not ready");
+        assert!(!can_update_branch(&v));
+        v.pr.as_mut().unwrap().mergeable = Mergeable::Behind;
+        assert!(can_update_branch(&v), "behind: Update branch shows");
         v.pr.as_mut().unwrap().mergeable = Mergeable::Mergeable;
         v.row.kind = RowKind::PrReview;
         assert!(!ready_to_merge(&v), "someone else's PR");
@@ -1503,6 +1506,14 @@ pub fn approved_text(pr: &pabrica_core::PrSnapshot) -> (&'static str, crate::det
 }
 
 /// The row header's "Merge:" value: ci fail, mergeable, or blocked (conflict, behind, checks or review pending).
+/// Whether the row's own open PR is behind its base, so Update branch applies.
+pub fn can_update_branch(view: &RowView) -> bool {
+    view.row.kind != pabrica_core::RowKind::PrReview
+        && view.pr.as_ref().is_some_and(|p| {
+            p.state == pabrica_core::PrState::Open && p.mergeable == pabrica_core::Mergeable::Behind
+        })
+}
+
 pub fn merge_text(pr: &pabrica_core::PrSnapshot) -> (&'static str, crate::detail::ChipTone) {
     use crate::detail::ChipTone::*;
     use pabrica_core::{CheckRollup as C, Mergeable as M, PrState as S, ReviewDecision as R};

@@ -151,6 +151,8 @@ struct FakeWorkspaces {
     untrusted: Mutex<Vec<bool>>,
     /// Makes the next `ensure` fail with this error, once.
     ensure_error: Mutex<Option<String>>,
+    /// What `merge_base` answers; `None` merges.
+    merge: Mutex<Option<MergeOutcome>>,
 }
 
 #[async_trait]
@@ -200,6 +202,19 @@ impl Workspaces for Arc<FakeWorkspaces> {
                 commit: "abc123".into(),
             }),
         }
+    }
+    async fn merge_base(
+        &self,
+        _row: &Row,
+        _repo: Option<&RepoConfig>,
+        _untrusted: bool,
+    ) -> Result<MergeOutcome, WorkspaceError> {
+        Ok(self
+            .merge
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(MergeOutcome::Merged))
     }
 }
 
@@ -1332,6 +1347,42 @@ async fn row_folder_readies_the_workspace_and_names_it() {
         }
         r => panic!("{r:?}"),
     }
+}
+
+#[tokio::test]
+async fn update_branch_merges_and_pushes_and_a_conflict_makes_a_resolve_task() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    let row = h.feature("behind").await;
+    let e = h
+        .engine
+        .call(Command::RowUpdateBranch { id: row.clone() })
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Rule, "no PR yet");
+    h.call(Command::RowUpdate {
+        id: row.clone(),
+        patch: RowPatch {
+            pr: Some(Some(pr_ref())),
+            ..Default::default()
+        },
+    })
+    .await;
+    let r = h.call(Command::RowUpdateBranch { id: row.clone() }).await;
+    assert_eq!(r, Reply::BranchUpdated(BranchUpdate::Merged));
+    assert_eq!(*h.ws.pushed.lock().unwrap(), std::slice::from_ref(&row));
+    *h.ws.merge.lock().unwrap() = Some(MergeOutcome::Conflict {
+        head_sha: "abc".into(),
+    });
+    let r = h.call(Command::RowUpdateBranch { id: row }).await;
+    assert_eq!(r, Reply::BranchUpdated(BranchUpdate::Conflict));
+    h.until(|| async {
+        h.tasks()
+            .await
+            .iter()
+            .any(|t| t.kind == TaskKind::ResolveConflict)
+    })
+    .await;
 }
 
 #[tokio::test]

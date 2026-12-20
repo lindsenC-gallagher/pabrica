@@ -2885,6 +2885,20 @@ impl Core {
             }
             // `command` already logged these.
             ActionLog { .. } | ActionLogMany { .. } => Ok(Reply::Ok),
+            RowUpdateBranch { id } => match self.state.row(&id) {
+                Ok(r) if r.pr.is_none() => {
+                    Err(EngineError::new(ErrorCode::Rule, "The row has no PR."))
+                }
+                Ok(r) if self.state.untrusted(r) => Err(EngineError::new(
+                    ErrorCode::Rule,
+                    "This is someone else's PR: pabrica does not push to it.",
+                )),
+                Ok(r) => {
+                    self.update_branch(r.clone(), reply);
+                    return;
+                }
+                Err(e) => Err(e),
+            },
             RowFolder { id } => match self.state.row(&id) {
                 Ok(r) => {
                     self.row_folder(r.clone(), reply);
@@ -3235,6 +3249,50 @@ impl Core {
 
     /// A shell in the row's folder. Preparing it may fetch, so it runs off the engine loop.
     /// Replies with the row's folder once its workspace is ready, as the row shell gets it.
+    /// `row.update_branch`: merge the base in and push, in Rust; a conflict goes to a Resolve conflict task.
+    fn update_branch(&self, row: Row, reply: ReplyTx) {
+        let (deps, tx, lock) = (self.deps.clone(), self.tx.clone(), self.setup_lock.clone());
+        tokio::spawn(async move {
+            let cfg = deps.config.current();
+            let repo = row.repo.as_ref().and_then(|id| cfg.repo(id)).cloned();
+            let err = |code, m: String| Err(EngineError::new(code, m));
+            let _g = lock.lock().await;
+            let result = match deps.workspaces.merge_base(&row, repo.as_ref(), false).await {
+                Ok(crate::MergeOutcome::Merged) => {
+                    match deps.workspaces.push(&row, repo.as_ref(), false).await {
+                        Ok(crate::PushOutcome::Pushed { .. }) => {
+                            Ok(Reply::BranchUpdated(BranchUpdate::Merged))
+                        }
+                        Ok(crate::PushOutcome::Skipped(why)) => err(
+                            ErrorCode::Unsupported,
+                            format!("Merged, but not pushed: {why}."),
+                        ),
+                        Err(e) => err(
+                            ErrorCode::Remote,
+                            format!("Merged, but the push failed: {e}"),
+                        ),
+                    }
+                }
+                Ok(crate::MergeOutcome::UpToDate) => {
+                    Ok(Reply::BranchUpdated(BranchUpdate::UpToDate))
+                }
+                Ok(crate::MergeOutcome::Conflict { head_sha }) => {
+                    if let Some(pr) = row.pr.clone() {
+                        let kind = EventKind::MergeConflict { head_sha };
+                        let ev = IntegrationEvent::new(EntityRef::Pr(pr), kind, deps.clock.now());
+                        let _ = tx.send(Internal::Integration(vec![ev]));
+                    }
+                    Ok(Reply::BranchUpdated(BranchUpdate::Conflict))
+                }
+                Ok(crate::MergeOutcome::Skipped(why)) => {
+                    err(ErrorCode::Unsupported, format!("Not updated: {why}."))
+                }
+                Err(e) => err(ErrorCode::Internal, e.to_string()),
+            };
+            let _ = reply.send(result);
+        });
+    }
+
     fn row_folder(&self, row: Row, reply: ReplyTx) {
         let untrusted = self.state.untrusted(&row);
         let (deps, lock) = (self.deps.clone(), self.setup_lock.clone());

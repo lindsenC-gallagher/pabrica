@@ -68,6 +68,18 @@ pub trait Workspaces: Send + Sync {
     ) -> Result<PushOutcome, WorkspaceError> {
         Ok(PushOutcome::Skipped("pushing is not supported here".into()))
     }
+    /// Merges `origin/<default branch>` into the row's branch (`row.update_branch`). Never rebases;
+    /// a conflict is undone, so the folder is left as it was.
+    async fn merge_base(
+        &self,
+        _row: &Row,
+        _repo: Option<&RepoConfig>,
+        _untrusted: bool,
+    ) -> Result<MergeOutcome, WorkspaceError> {
+        Ok(MergeOutcome::Skipped(
+            "updating a branch is not supported here".into(),
+        ))
+    }
     /// Where a PR for the row's branch goes: `origin`'s URL and the default branch.
     /// `None` when there is no folder or no origin.
     async fn pr_target(
@@ -105,6 +117,18 @@ pub struct PrTarget {
     /// `origin`'s URL, e.g. `git@github.com:o/app.git`.
     pub origin: String,
     pub base: String,
+}
+
+/// What merging the base in did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MergeOutcome {
+    Merged,
+    UpToDate,
+    /// Conflicted and undone; the branch head it conflicted at.
+    Conflict {
+        head_sha: String,
+    },
+    Skipped(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1059,6 +1083,57 @@ impl Workspaces for GitWorkspaces {
         g.run(&path, &["push", "--porcelain", "-u", "origin", &spec])
             .await?;
         Ok(PushOutcome::Pushed { branch, commit })
+    }
+
+    async fn merge_base(
+        &self,
+        row: &Row,
+        repo: Option<&RepoConfig>,
+        untrusted: bool,
+    ) -> Result<MergeOutcome, WorkspaceError> {
+        let skip = |why: &str| Ok(MergeOutcome::Skipped(why.into()));
+        let Some(repo) = sandboxed(repo, untrusted) else {
+            return skip("the row has no repo");
+        };
+        let repo = &repo;
+        if row.kind == pabrica_core::RowKind::PrReview {
+            return skip("a PR review has no branch of its own");
+        }
+        let path = match repo.isolation {
+            _ if !repo.pool.is_empty() => self.held_clone(row),
+            Isolation::InPlace => Some(repo.path.clone()),
+            _ => Some(self.place(row, Some(repo))),
+        };
+        let Some(path) = path.filter(|p| p.exists()) else {
+            return skip("the row has no folder yet");
+        };
+        let env = self.git_env(Some(repo), untrusted).await?;
+        let g = Git(&env);
+        let Some(default) = default_branch(g, repo, &path).await else {
+            return skip("the default branch is unknown");
+        };
+        g.run(&path, &["fetch", "origin", &default]).await?;
+        let base = format!("origin/{default}");
+        if g.run(&path, &["merge-base", "--is-ancestor", &base, "HEAD"])
+            .await
+            .is_ok()
+        {
+            return Ok(MergeOutcome::UpToDate);
+        }
+        let Err(e) = g.run(&path, &["merge", "--no-edit", &base]).await else {
+            return Ok(MergeOutcome::Merged);
+        };
+        let conflicted = g
+            .run(&path, &["diff", "--name-only", "--diff-filter=U"])
+            .await
+            .unwrap_or_default();
+        if conflicted.is_empty() {
+            return Err(e);
+        }
+        // Undo it: the Resolve conflict agent merges again in a clean folder.
+        g.run(&path, &["merge", "--abort"]).await?;
+        let head_sha = g.run(&path, &["rev-parse", "HEAD"]).await?;
+        Ok(MergeOutcome::Conflict { head_sha })
     }
 
     async fn pr_target(
@@ -2135,6 +2210,99 @@ mod tests {
         r.branch = Some("master".into());
         let p = ws.push(&r, Some(&repo), false).await.unwrap();
         assert_eq!(p, PushOutcome::Skipped("it is the default branch".into()));
+    }
+
+    #[tokio::test]
+    async fn merge_base_merges_origin_and_undoes_a_conflict() {
+        if !have_git() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (repo_path, origin) = (dir.path().join("repo"), dir.path().join("origin.git"));
+        std::fs::create_dir_all(&repo_path).unwrap();
+        let commit_all = |m: &'static str| vec!["commit", "-q", "-a", "-m", m];
+        git(&repo_path, &["init", "-q", "-b", "main"])
+            .await
+            .unwrap();
+        git(&repo_path, &["config", "user.email", "a@b"])
+            .await
+            .unwrap();
+        git(&repo_path, &["config", "user.name", "t"])
+            .await
+            .unwrap();
+        std::fs::write(repo_path.join("f.txt"), "one\n").unwrap();
+        git(&repo_path, &["add", "f.txt"]).await.unwrap();
+        git(&repo_path, &["commit", "-q", "-m", "i"]).await.unwrap();
+        let o = origin.to_string_lossy().to_string();
+        git(dir.path(), &["init", "-q", "--bare", &o])
+            .await
+            .unwrap();
+        git(&repo_path, &["remote", "add", "origin", &o])
+            .await
+            .unwrap();
+        git(&repo_path, &["push", "-q", "origin", "main"])
+            .await
+            .unwrap();
+        let repo = RepoConfig {
+            devcontainer: false,
+            agent_prefix: None,
+            init_prompt: None,
+            id: "app".into(),
+            path: repo_path.clone(),
+            default_branch: Some("main".into()),
+            isolation: Isolation::Worktree,
+            allowed_tools: Vec::new(),
+            pool: Vec::new(),
+        };
+        let ws = GitWorkspaces::new(&dir.path().join("data"));
+        let a = row("Behind");
+        let w = ws.ensure(&a, Some(&repo), false, None).await.unwrap();
+        assert_eq!(
+            ws.merge_base(&a, Some(&repo), false).await.unwrap(),
+            MergeOutcome::UpToDate
+        );
+
+        std::fs::write(repo_path.join("g.txt"), "new\n").unwrap();
+        git(&repo_path, &["add", "g.txt"]).await.unwrap();
+        git(&repo_path, &["commit", "-q", "-m", "base moves"])
+            .await
+            .unwrap();
+        git(&repo_path, &["push", "-q", "origin", "main"])
+            .await
+            .unwrap();
+        assert_eq!(
+            ws.merge_base(&a, Some(&repo), false).await.unwrap(),
+            MergeOutcome::Merged
+        );
+        assert!(w.path.join("g.txt").exists(), "the base's commit is in");
+
+        std::fs::write(w.path.join("f.txt"), "row\n").unwrap();
+        git(&w.path, &commit_all("row edit")).await.unwrap();
+        std::fs::write(repo_path.join("f.txt"), "main\n").unwrap();
+        git(&repo_path, &commit_all("main edit")).await.unwrap();
+        git(&repo_path, &["push", "-q", "origin", "main"])
+            .await
+            .unwrap();
+        let MergeOutcome::Conflict { head_sha } =
+            ws.merge_base(&a, Some(&repo), false).await.unwrap()
+        else {
+            panic!("no conflict")
+        };
+        assert_eq!(
+            head_sha,
+            git(&w.path, &["rev-parse", "HEAD"]).await.unwrap()
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("f.txt")).unwrap().trim_end(),
+            "row",
+            "undone"
+        );
+        assert!(
+            git(&w.path, &["status", "--porcelain"])
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
     #[tokio::test]
     async fn push_refuses_a_diverged_remote_branch() {

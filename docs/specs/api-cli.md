@@ -57,7 +57,7 @@ Method names are the serde names of `core::protocol::Command` variants, so the A
 | **artifact / decision** | `artifact.add`, `artifact.list`, `decision.add`, `decision.list` |
 | **todo** | `todo.list`, `todo.create`, `todo.update`, `todo.done`, `todo.delete`, `reminder.set` |
 | **search / history** | `search`, `search.remote`, `history.list` |
-| **integration** | `pr.get`, `pr.refresh`, `pr.refresh_all`, `pr.mark_ready`, `pr.merge`, `workitem.get`, `image.get`, `integration.status` |
+| **integration** | `pr.get`, `pr.refresh`, `pr.refresh_all`, `row.update_branch`, `pr.mark_ready`, `pr.merge`, `workitem.get`, `image.get`, `integration.status` |
 | **config / theme** | `config.get`, `config.patch`, `secret.set`, `secret.status`, `theme.list`, `theme.get`, `theme.set`, `theme.save` |
 | **orchestrator** | `orchestrator.status`, `orchestrator.pause`, `orchestrator.resume` |
 | **actions** | `actions.list`, `actions.record` (and the CLI-only `actions.export`) |
