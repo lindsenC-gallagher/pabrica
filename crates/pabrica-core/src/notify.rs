@@ -45,12 +45,15 @@ pub enum NotificationKind {
     RowClosed,
     /// Claude replied to an `@claude` comment on one of my rows.
     ClaudeAnswered,
+    /// A new PagerDuty incident.
+    Incident,
     Custom,
 }
 
 impl NotificationKind {
     /// Every kind, in the order Settings lists them.
-    pub const ALL: [NotificationKind; 12] = [
+    pub const ALL: [NotificationKind; 13] = [
+        NotificationKind::Incident,
         NotificationKind::Mention,
         NotificationKind::ClaudeAnswered,
         NotificationKind::AgentQuestion,
@@ -70,7 +73,7 @@ impl NotificationKind {
         use NotificationKind::*;
         match self {
             Mention | ClaudeAnswered => NotifyGroup::Mentions,
-            AgentQuestion | AgentPermission | AgentFailed => NotifyGroup::WaitingOnMe,
+            AgentQuestion | AgentPermission | AgentFailed | Incident => NotifyGroup::WaitingOnMe,
             MergeReady | HumanReviewReady | RowClosed => NotifyGroup::Prs,
             Reminder | IntegrationProblem | WorkItemChanged | Custom => NotifyGroup::Other,
         }
@@ -80,6 +83,7 @@ impl NotificationKind {
     pub fn label(self) -> &'static str {
         use NotificationKind::*;
         match self {
+            Incident => "New PagerDuty incident",
             Mention => "@mention on GitHub, Azure DevOps or GitLab",
             ClaudeAnswered => "Claude answered an @claude comment",
             AgentQuestion => "An agent asks you a question",

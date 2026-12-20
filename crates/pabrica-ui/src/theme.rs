@@ -111,6 +111,8 @@ pub enum KindSlot {
     Foreground,
     /// Muted text colour: a Prompt row, which is Claude's plan rather than my own kind of work.
     Muted,
+    /// The bright red: an incident row. Brighter than the Blocked red, and a row edge, not a card.
+    BrightRed,
 }
 
 impl KindSlot {
@@ -122,6 +124,7 @@ impl KindSlot {
             KindSlot::Blue => Some(4),
             KindSlot::Magenta => Some(5),
             KindSlot::Cyan => Some(6),
+            KindSlot::BrightRed => Some(9),
             KindSlot::Foreground | KindSlot::Muted => None,
         }
     }
@@ -135,6 +138,7 @@ pub fn kind_slot(kind: RowKind) -> KindSlot {
         RowKind::WorkItem => KindSlot::Cyan,
         RowKind::Personal => KindSlot::Foreground,
         RowKind::Prompt => KindSlot::Muted,
+        RowKind::Incident => KindSlot::BrightRed,
     }
 }
 
@@ -148,6 +152,7 @@ pub fn kind_color(kind: RowKind, cx: &App) -> Hsla {
         KindSlot::Cyan => t.cyan,
         KindSlot::Foreground => t.foreground,
         KindSlot::Muted => t.muted_foreground,
+        KindSlot::BrightRed => t.red_light,
     }
 }
 

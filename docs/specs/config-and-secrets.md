@@ -59,6 +59,12 @@ devops:              # the DevOps page (docs/specs/devops.md); no credentials he
     - { name: Doors, panels: [{ type: pods, namespace: doors, selector: app=doors-api },
                               { type: logs, title: Errors, sources: [api], filter: ERROR, minutes: 30 }] }
   refresh_secs: 15     # pod refresh while the page shows; 0 is off
+pagerduty:           # incidents as board rows (docs/specs/integrations-pagerduty.md); token in the keystore as `pagerduty`
+  enabled: false
+  services: [PSVC123]  # empty: every service the token sees
+  poll_secs: 60
+  auto_investigate: false
+  rules: [{ service: checkout-api, urgency: high, actions: [notify, investigate] }]
 verification:        # where a Verify matrix task checks a change; passwords in the keystore as verify:<name>
   environments:
     - { name: CC 9.30 on-prem, product_version: "9.30", deployment: onprem, url: https://cc930.test.local,

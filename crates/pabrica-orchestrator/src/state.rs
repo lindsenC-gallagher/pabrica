@@ -39,6 +39,15 @@ pub enum Effect {
         wi: WorkItemRef,
         draft: WorkItemDraft,
     },
+    /// My `@claude` comment on a work item: the item's chat drafts the answer (`chat.md`).
+    AnswerMention {
+        wi: WorkItemRef,
+        comment_id: String,
+        excerpt: String,
+        url: String,
+        /// A YOLO row has the item, so the answer posts with no click.
+        yolo: bool,
+    },
 }
 
 #[derive(Default)]
@@ -150,6 +159,8 @@ pub struct State {
     pub verify_envs: Vec<pabrica_core::VerifyEnvironment>,
     /// `Auto` rows held until their PR's state is known, with the hold they asked for.
     pub(crate) auto_start_pending: HashMap<RowId, bool>,
+    /// PagerDuty incidents followed, with their rows; saved in kv `pagerduty.incidents`.
+    pub incidents: crate::pagerduty::Incidents,
     /// The latest Claude rate-limit report per window; never saved.
     pub claude_limits: pabrica_core::ClaudeLimits,
     pub last_toast: HashMap<RowId, Timestamp>,
@@ -256,6 +267,11 @@ impl State {
             verify_envs: Vec::new(),
             auto_start_pending: HashMap::new(),
             claude_limits: Default::default(),
+            incidents: loaded
+                .kv
+                .get(crate::pagerduty::KV)
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
             task_snoozes: loaded
                 .kv
                 .get(kv::SNOOZED_TASKS)

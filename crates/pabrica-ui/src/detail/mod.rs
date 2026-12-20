@@ -1,6 +1,8 @@
 //! Row and task detail panes, with native PR and work item panes. Owned by stream S11.
 
+mod checks;
 mod files;
+mod incident;
 mod remote;
 mod session;
 mod signoff;
@@ -100,6 +102,10 @@ pub struct DetailPane {
     sessions: Vec<Session>,
     pr: Option<PrDetail>,
     pr_snap: Option<PrSnapshot>,
+    /// Other open PRs on the board, for the duplicate check.
+    other_prs: Vec<checks::OtherPr>,
+    /// The first ADO integration (id, project), so a PR's `AB#` names a work item.
+    ado: Option<(String, String)>,
     wi: Option<WorkItemDetail>,
     wi_snap: Option<WorkItemSnapshot>,
     remote_note: Option<String>,
@@ -161,6 +167,8 @@ impl DetailPane {
             row: None,
             pr: None,
             pr_snap: None,
+            other_prs: Vec::new(),
+            ado: None,
             wi: None,
             wi_snap: None,
             remote_note: None,
@@ -404,7 +412,30 @@ impl DetailPane {
                 _ => return,
             };
             let result = engine.call(cmd).await;
+            let is_pr = matches!(result, Ok(Reply::Pr(_)));
+            let (board, config) = match is_pr {
+                true => (
+                    engine
+                        .call(Command::BoardGet {
+                            filter: Default::default(),
+                        })
+                        .await
+                        .ok(),
+                    engine.call(Command::ConfigGet).await.ok(),
+                ),
+                false => (None, None),
+            };
             let _ = this.update(cx, |this, cx| {
+                if let Some(Reply::Board(b)) = board {
+                    this.other_prs = checks::OtherPr::from_board(&b);
+                }
+                if let Some(Reply::Config(c)) = config {
+                    let a = &c["integrations"]["ado"][0];
+                    this.ado = a["id"]
+                        .as_str()
+                        .zip(a["project"].as_str())
+                        .map(|(i, p)| (i.into(), p.into()));
+                }
                 match result {
                     Ok(Reply::Pr(p)) => {
                         this.pr_snap = Some(p.snapshot.clone());

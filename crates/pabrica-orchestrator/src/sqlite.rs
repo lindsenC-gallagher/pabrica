@@ -73,6 +73,7 @@ fn load(s: &Store) -> Result<Loaded, StoreError> {
         kv::SNOOZED_TASKS,
         kv::BOARD_FILTER,
         kv::REF_COUNTERS,
+        crate::pagerduty::KV,
     ] {
         if let Some(v) = s.kv_get::<serde_json::Value>(key)? {
             kvs.insert(key.to_owned(), v);
@@ -425,6 +426,7 @@ mod chat_tests {
                     session: SessionId::new(),
                     allow_writes: false,
                     updated_at: chrono::Utc::now(),
+                    subject: None,
                 },
                 messages: vec![],
             },

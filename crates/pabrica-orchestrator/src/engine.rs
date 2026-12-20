@@ -199,9 +199,20 @@ enum Internal {
         epoch: u64,
         event: AgentEvent,
     },
+    /// A PagerDuty poll finished.
+    Incidents(crate::pagerduty::Polled),
     ChatGone {
         chat: ChatId,
         epoch: u64,
+    },
+    /// An approved chat card was posted, or not.
+    CardPosted {
+        chat: ChatId,
+        message: MessageId,
+        proposal: String,
+        action: ProposedAction,
+        result: Result<(), String>,
+        refresh: Option<PrRef>,
     },
 }
 
@@ -420,6 +431,10 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
         core.add_provider(p.clone(), None);
     }
     core.reconcile_providers();
+    let pd_tx = core.tx.clone();
+    crate::pagerduty::spawn_poller(deps.config.clone(), deps.secrets.clone(), move |r| {
+        pd_tx.send(Internal::Incidents(r)).is_ok()
+    });
     core.after().await;
 
     let cfg_rx = deps.config.watch();
@@ -1078,12 +1093,36 @@ impl Core {
             }
             Internal::ChatEvent { chat, epoch, event } => {
                 self.chats.fresh_at = self.state.context_policy.fresh_at;
+                let cfg = self.deps.config.current();
+                let model = crate::chat::chat_model(&cfg.agents.chat_model);
+                let effort = cfg.agents.chat_effort.map(|e| e.as_str().to_owned());
+                self.chats.footer = ai_footer(&model, effort.as_deref());
                 if let AgentEvent::ToolUse { name, summary } = &event {
                     let actor = Actor::AskClaude { chat: chat.clone() };
                     let a = crate::actions::tool_call(actor, None, name, summary, now);
                     self.state.out.changes.push(Change::Action(a));
                 }
                 self.chats.on_event(&chat, epoch, event, now)
+            }
+            Internal::CardPosted {
+                chat,
+                message,
+                proposal,
+                action,
+                result,
+                refresh,
+            } => {
+                if result.is_ok()
+                    && let Some(pr) = refresh
+                {
+                    self.refresh_pr(pr);
+                }
+                self.chats
+                    .posted(&chat, &message, &proposal, action, result);
+            }
+            Internal::Incidents(polled) => {
+                let cfg = self.deps.config.current();
+                self.state.on_pagerduty(polled, &cfg.pagerduty, now);
             }
             Internal::ChatGone { chat, epoch } => {
                 if self
@@ -1474,6 +1513,24 @@ impl Core {
                     });
                 });
             }
+            Effect::AnswerMention {
+                wi,
+                comment_id,
+                excerpt,
+                url,
+                yolo,
+            } => {
+                let now = self.deps.clock.now();
+                let target = EntityRef::WorkItem(wi);
+                if let Err(e) =
+                    self.chats
+                        .answer_mention(target, &comment_id, &excerpt, &url, yolo, now)
+                {
+                    tracing::warn!("could not ask Claude about @claude comment {comment_id}: {e}");
+                }
+                // Effects run after this round's chat flush: start the chat now.
+                self.flush_chats();
+            }
             Effect::WriteWorkItem { task, wi, draft } => {
                 let tx = self.tx.clone();
                 let Some(p) = self.provider(&wi.provider) else {
@@ -1624,6 +1681,12 @@ impl Core {
                 Ok(Reply::Ok)
             }
             DemoCommand::Status => Ok(Reply::Demo(Box::new(self.demo_status(&kit)))),
+            DemoCommand::Incident { incident } => {
+                let cfg = self.deps.config.current();
+                self.state
+                    .on_incidents(vec![*incident], false, &cfg.pagerduty, now);
+                Ok(Reply::Ok)
+            }
             DemoCommand::Limits { limits } => {
                 self.state.claude_limits.merge(limits, now);
                 Ok(Reply::Ok)
@@ -2238,9 +2301,43 @@ impl Core {
             ChatStop { chat } => self.chats.stop(&chat, now),
             ChatDelete { id } => self.chats.delete(&id),
             ChatSetAllowWrites { chat, allow } => self.chats.set_allow_writes(&chat, allow, now),
+            ChatFor { target } => self.chats.for_subject(target, now),
+            ChatApprove {
+                chat,
+                message,
+                proposal,
+                approve: false,
+                ..
+            } => self.chats.reject(&chat, &message, &proposal),
+            ChatApprove {
+                chat,
+                message,
+                proposal,
+                body,
+                ..
+            } => return self.post_card(chat, message, proposal, body, reply),
+            PrDiff { pr } => {
+                let Some(p) = self.provider(&pr.provider) else {
+                    let _ = reply.send(Err(EngineError::not_found(format!(
+                        "provider {}",
+                        pr.provider
+                    ))));
+                    return;
+                };
+                tokio::spawn(async move {
+                    let r = p.pr_diff(&pr).await.map_err(remote);
+                    let _ = reply.send(r.map(|t| Reply::Diff(Box::new(PrDiffText::capped(t)))));
+                });
+                return;
+            }
             EventsSubscribe { .. } => Err(EngineError::unsupported(command.method())),
             UsageSummary { range } => {
                 crate::usage::summary(&self.deps.store, &self.state, range, now).await
+            }
+            c if crate::pagerduty::handles(&c) => {
+                let (cfg, secrets) = (self.deps.config.current(), self.deps.secrets.clone());
+                crate::pagerduty::command(&self.state.incidents, c, cfg, secrets, reply);
+                return;
             }
             c if crate::devops::handles(&c) => {
                 crate::devops::spawn(c, self.deps.config.current(), now, reply);
@@ -2318,6 +2415,57 @@ impl Core {
             }
         };
         let _ = reply.send(result);
+    }
+
+    /// `chat.approve`: posts a chat card through the subject's provider, off the loop.
+    fn post_card(
+        &mut self,
+        chat: ChatId,
+        message: MessageId,
+        proposal: String,
+        body: Option<String>,
+        reply: ReplyTx,
+    ) {
+        let taken = self
+            .chats
+            .take_for_posting(&chat, &message, &proposal, body);
+        let (subject, action, footer) = match taken {
+            Ok(t) => t,
+            Err(e) => {
+                let _ = reply.send(Err(e));
+                return;
+            }
+        };
+        let provider_id = match &subject {
+            EntityRef::Pr(pr) => pr.provider.clone(),
+            EntityRef::WorkItem(wi) => wi.provider.clone(),
+            _ => ProviderId::from(""),
+        };
+        let refresh = match &subject {
+            EntityRef::Pr(pr) => Some(pr.clone()),
+            _ => None,
+        };
+        let tx = self.tx.clone();
+        let p = self.provider(&provider_id);
+        tokio::spawn(async move {
+            let result = match p {
+                Some(p) => crate::chat::post(p, subject, action.clone(), footer).await,
+                None => Err(format!("no signed-in account for {provider_id}")),
+            };
+            let answer = result
+                .clone()
+                .map(|_| Reply::Ok)
+                .map_err(|e| EngineError::new(ErrorCode::Remote, e));
+            let _ = tx.send(Internal::CardPosted {
+                chat,
+                message,
+                proposal,
+                action,
+                result,
+                refresh,
+            });
+            let _ = reply.send(answer);
+        });
     }
 
     /// Runs a provider action off the loop; `then` is fed back in when it succeeds.
@@ -2699,6 +2847,24 @@ impl Core {
         }
         for l in out.launches {
             self.launch_chat(l);
+        }
+        for (chat, message, card) in out.posts {
+            // Nobody waits on this reply; the card shows how posting went.
+            let (reply, _) = flume::bounded(1);
+            self.post_card(chat, message, card, None, reply);
+        }
+        let now = self.deps.clock.now();
+        for target in out.drafted {
+            let title = self.state.title_of(&target);
+            self.state.notify(
+                NotificationKind::ClaudeAnswered,
+                format!("Claude drafted an answer on {title}"),
+                "Open its Ask Claude chat to edit and post it.".into(),
+                Some(target.clone()),
+                vec![crate::state::open_action(target.clone())],
+                format!("drafted:{}:{}", target.key(), now.timestamp_micros()),
+                now,
+            );
         }
     }
 

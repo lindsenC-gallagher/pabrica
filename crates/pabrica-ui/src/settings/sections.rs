@@ -63,9 +63,12 @@ impl SettingsPage {
             Section::Gitlab => self
                 .accounts(Provider::Gitlab, window, cx)
                 .into_any_element(),
+            Section::Pagerduty => self.pagerduty(window, cx).into_any_element(),
+            Section::Devops => self.devops(window, cx).into_any_element(),
             Section::Network => self.network(window, cx).into_any_element(),
             Section::Appearance => self.appearance(window, cx).into_any_element(),
             Section::Pinned => self.pins(window, cx).into_any_element(),
+            Section::WebKeys => self.web_keys(window, cx).into_any_element(),
             Section::Keyboard => self.keyboard(window, cx).into_any_element(),
             Section::Data => self.data(window, cx).into_any_element(),
             Section::About => about(cx).into_any_element(),

@@ -57,6 +57,14 @@ pub fn default_pipelines() -> PipelineTemplates {
             ..PipelineStep::new(Plan)
         }],
     );
+    // Read-only: gathers logs, pods and recent deploys, then reports the likely cause.
+    t.0.insert(
+        RowKind::Incident,
+        vec![PipelineStep {
+            title: Some("Investigate the incident".into()),
+            ..PipelineStep::new(Investigate)
+        }],
+    );
     t
 }
 
@@ -731,7 +739,8 @@ pub fn row_should_close(row: &Row, tasks: &[Task], pr: Option<&PrSnapshot>) -> b
     let any_open = own.any(Task::is_open);
     match row.kind {
         RowKind::PrReview => pr.is_some_and(PrSnapshot::is_done),
-        RowKind::WorkItem => false,
+        // The engine closes an incident row when PagerDuty resolves it.
+        RowKind::WorkItem | RowKind::Incident => false,
         RowKind::Feature | RowKind::Bug | RowKind::Personal | RowKind::Prompt => {
             match (&row.pr, pr) {
                 (None, _) => has_tasks && !any_open,

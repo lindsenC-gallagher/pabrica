@@ -222,6 +222,7 @@ pub fn examples() -> Vec<Command> {
             pr: sample::pr(42),
             method: MergeMethod::Squash,
         },
+        PrDiff { pr: sample::pr(42) },
         WorkItemGet {
             wi: sample::work_item(1234),
             fresh: true,
@@ -332,6 +333,12 @@ pub fn examples() -> Vec<Command> {
             id: "1-6765a1b2-0123456789abcdef01234567".into(),
             query: Default::default(),
         },
+        IncidentList,
+        IncidentSetStatus {
+            id: "Q1SAMPLE".into(),
+            status: crate::incident::IncidentStatus::Acknowledged,
+        },
+        PagerdutyTest { token: None },
         OrchestratorStatus,
         OrchestratorPause,
         OrchestratorResume,
@@ -373,6 +380,16 @@ pub fn examples() -> Vec<Command> {
         ChatSetAllowWrites {
             chat: chat(),
             allow: true,
+        },
+        ChatFor {
+            target: EntityRef::Pr(sample::pr(42)),
+        },
+        ChatApprove {
+            chat: chat(),
+            message: MessageId::from("msg_1"),
+            proposal: "p1".into(),
+            approve: true,
+            body: Some("Thanks, fixed in the next commit.".into()),
         },
         TerminalOpen {
             target: TerminalTarget::Shell { row: row() },

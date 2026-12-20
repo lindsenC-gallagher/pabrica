@@ -15,7 +15,7 @@ use crate::watch::{DirWatcher, write_atomic};
 pub const DEFAULT_CONFIG_YAML: &str = include_str!("../assets/default-config.yaml");
 
 /// Top-level keys in the order the file lists them.
-const SECTIONS: [&str; 13] = [
+const SECTIONS: [&str; 14] = [
     "app",
     "orchestrator",
     "agents",
@@ -28,6 +28,7 @@ const SECTIONS: [&str; 13] = [
     "appearance",
     "ui",
     "devops",
+    "pagerduty",
     "verification",
 ];
 
@@ -625,6 +626,7 @@ fn render(config: &Config, raw: &Value) -> String {
                 "network" => to_yaml(&config.network),
                 "appearance" => to_yaml(&config.appearance),
                 "devops" => to_yaml(&config.devops),
+                "pagerduty" => to_yaml(&config.pagerduty),
                 "verification" => to_yaml(&config.verification),
                 _ => to_yaml(&config.data),
             },

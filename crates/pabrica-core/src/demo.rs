@@ -37,6 +37,10 @@ pub enum DemoCommand {
     Limits {
         limits: crate::limits::ClaudeLimits,
     },
+    /// A PagerDuty incident, placed exactly like a poll result.
+    Incident {
+        incident: Box<crate::incident::Incident>,
+    },
 }
 
 /// What a simulated agent does when told to.

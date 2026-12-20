@@ -3,10 +3,13 @@
 //! The page keeps no config of its own: it renders the engine's `config.get` answer and sends
 //! `config.patch` for every edit, so the page, the file and the API always agree.
 
+mod devops;
 mod form;
+mod pagerduty;
 mod sections;
 mod usage;
 mod verification;
+mod web_keys;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -837,9 +840,12 @@ fn screen_context(section: Section, value: &Value) -> ScreenContext {
         Section::Github => &["integrations.github"],
         Section::Ado => &["integrations.ado"],
         Section::Gitlab => &["integrations.gitlab"],
+        Section::Pagerduty => &["pagerduty"],
+        Section::Devops => &["devops"],
         Section::Network => &["network"],
         Section::Appearance => &["app.theme", "appearance", "ui.webview"],
         Section::Pinned => &["ui.pins"],
+        Section::WebKeys => &["ui.web_keys"],
         Section::Keyboard => &["keymap"],
         Section::Data => &["data"],
         Section::About => &[],

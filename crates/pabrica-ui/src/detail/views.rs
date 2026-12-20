@@ -1033,6 +1033,7 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
             let mut body = v_flex()
                 .gap_1()
                 .child(meta)
+                .children(super::incident::actions(row, cx))
                 .child(section("Description", cx))
                 .child(markdown("row-body", &row.body_md, cx));
             if !row.depends_on.is_empty() {

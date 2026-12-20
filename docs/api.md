@@ -154,7 +154,7 @@ pabrica api row.get '{"id":"row_feature"}'
 
 #### `row.folder`
 
-The folder a row works in, made ready first (a worktree or clone may be created). Replies `{path, untrusted}`; `untrusted` is true for someone else's code, where the Files tab starts no language server. Changes state.
+The folder a row works in, made ready first (a worktree or clone may be created). Changes state.
 
 ```sh
 pabrica api row.folder '{"id":"row_feature"}'
@@ -582,6 +582,14 @@ App window only: merge a pull request after asking the human. Changes state.
 pabrica api pr.merge '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"}}'
 ```
 
+#### `pr.diff`
+
+A pull request's diff against its base, cut at about 200 KB. Read-only.
+
+```sh
+pabrica api pr.diff '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"}}'
+```
+
 ### workitem
 
 #### `workitem.get`
@@ -744,46 +752,6 @@ Claude tokens and cost by model, operation, row and day. Read-only.
 pabrica api usage.summary '{"range":"30d"}'
 ```
 
-### devops
-
-Read-only calls to Kubernetes (kube-rs and your kubeconfig) and CloudWatch Logs (the AWS SDK and your `~/.aws/config` profiles). They never change the cluster or AWS. Sources and contexts come from `devops.*` in the config. A failing context or source shows up in `errors`; the rest still answers.
-
-#### `devops.pods`
-
-Kubernetes pods across the configured contexts. Read-only. Rows look like `kubectl get pods`. Every filter field is optional; no `context` means every context in `devops.kube_contexts`, or the current one.
-
-```sh
-pabrica api devops.pods '{"filter":{"context":"dev","namespace":"doors","selector":"app=doors-api"}}'
-```
-
-Returns `{pods: [{context, namespace, name, ready, status, restarts, created, node, labels}], errors}`.
-
-#### `devops.pod`
-
-One pod: its containers, recent events and the last log lines. Read-only. `tail` is lines per container (default 100).
-
-```sh
-pabrica api devops.pod '{"context":"dev","namespace":"doors","name":"doors-api-7d9c5b6f4-abcde","tail":200}'
-```
-
-#### `devops.logs.query`
-
-Search CloudWatch log groups and merge them into one timeline by time. Read-only. Oldest line first. `sources` are names from `devops.cloudwatch.sources` (empty means all). `mode` is `insights` (Logs Insights, the default) or `filter` (`FilterLogEvents` per group). `minutes` (default 60) counts back from `end` (default now). `limit` caps lines per source (default 500).
-
-```sh
-pabrica api devops.logs.query '{"sources":["api"],"filter":"ERROR","minutes":30}'
-```
-
-Returns `{lines: [{at, source, group, stream, message, trace}], traces: [{id, lines, groups, first, last}], errors}`. An expired SSO sign-in comes back in `errors` with the `aws sso login --profile X` to run.
-
-#### `devops.trace`
-
-Every CloudWatch line for one trace id, across the chosen sources. Read-only. In time order. `query` takes the same fields as `devops.logs.query`; its `filter` is replaced by the id.
-
-```sh
-pabrica api devops.trace '{"id":"1-6765a1b2-0123456789abcdef01234567","query":{"minutes":120}}'
-```
-
 ### actions
 
 #### `actions.list`
@@ -800,6 +768,68 @@ Log an action that sends no other command, such as a shortcut. Read-only.
 
 ```sh
 pabrica api actions.record '{"kind":"ui_action","name":"pabrica::ShowBoard"}'
+```
+
+### devops
+
+#### `devops.pods`
+
+Kubernetes pods across the configured contexts. Read-only.
+
+```sh
+pabrica api devops.pods '{"filter":{"namespace":"doors"}}'
+```
+
+#### `devops.pod`
+
+One pod: its containers, recent events and the last log lines. Read-only.
+
+```sh
+pabrica api devops.pod '{"context":"dev","name":"doors-api-1","namespace":"doors"}'
+```
+
+#### `devops.logs.query`
+
+Search CloudWatch log groups and merge them into one timeline by time. Read-only.
+
+```sh
+pabrica api devops.logs.query '{"filter":"ERROR"}'
+```
+
+#### `devops.trace`
+
+Every CloudWatch line for one trace id, across the chosen sources. Read-only.
+
+```sh
+pabrica api devops.trace '{"id":"1-6765a1b2-0123456789abcdef01234567"}'
+```
+
+### incident
+
+#### `incident.list`
+
+PagerDuty incidents from the last poll, with the row that tracks each. Read-only.
+
+```sh
+pabrica api incident.list
+```
+
+#### `incident.set_status`
+
+App window only: acknowledge or resolve a PagerDuty incident. Changes state.
+
+```sh
+pabrica api incident.set_status '{"id":"Q1SAMPLE","status":"acknowledged"}'
+```
+
+### pagerduty
+
+#### `pagerduty.test`
+
+Check a PagerDuty token and say whose it is. Read-only.
+
+```sh
+pabrica api pagerduty.test
 ```
 
 ### orchestrator
@@ -946,6 +976,22 @@ Let a chat make changes without asking. Changes state.
 
 ```sh
 pabrica api chat.set_allow_writes '{"allow":true,"chat":"chat_1"}'
+```
+
+#### `chat.for`
+
+The chat about a PR or work item, made on first use. Changes state.
+
+```sh
+pabrica api chat.for '{"target":{"kind":"pr","ref":{"number":42,"provider":"github:github.com","repo":"example/doors"}}}'
+```
+
+#### `chat.approve`
+
+App window only: post a chat card's draft to the PR or work item, or reject it. Changes state.
+
+```sh
+pabrica api chat.approve '{"approve":true,"body":"Thanks, fixed in the next commit.","chat":"chat_1","message":"msg_1","proposal":"p1"}'
 ```
 
 ### terminal

@@ -9,6 +9,7 @@ pub mod diff;
 pub mod github;
 pub mod gitlab;
 mod http;
+pub mod pagerduty;
 pub mod poller;
 mod provider;
 

@@ -17,16 +17,19 @@ pub enum Section {
     Github,
     Ado,
     Gitlab,
+    Pagerduty,
+    Devops,
     Network,
     Appearance,
     Pinned,
+    WebKeys,
     Keyboard,
     Data,
     About,
 }
 
 impl Section {
-    pub const ALL: [Section; 16] = [
+    pub const ALL: [Section; 19] = [
         Section::General,
         Section::Agents,
         Section::Pipeline,
@@ -37,9 +40,12 @@ impl Section {
         Section::Github,
         Section::Ado,
         Section::Gitlab,
+        Section::Pagerduty,
+        Section::Devops,
         Section::Network,
         Section::Appearance,
         Section::Pinned,
+        Section::WebKeys,
         Section::Keyboard,
         Section::Data,
         Section::About,
@@ -57,9 +63,12 @@ impl Section {
             Section::Github => "GitHub",
             Section::Ado => "Azure DevOps",
             Section::Gitlab => "GitLab",
+            Section::Pagerduty => "PagerDuty",
+            Section::Devops => "DevOps",
             Section::Network => "Network",
             Section::Appearance => "Appearance",
             Section::Pinned => "Pinned pages",
+            Section::WebKeys => "Web view keys",
             Section::Keyboard => "Keyboard",
             Section::Data => "Data",
             Section::About => "About",
@@ -79,9 +88,12 @@ impl Section {
             Section::Github => "github",
             Section::Ado => "ado",
             Section::Gitlab => "gitlab",
+            Section::Pagerduty => "pagerduty",
+            Section::Devops => "devops",
             Section::Network => "network",
             Section::Appearance => "appearance",
             Section::Pinned => "pinned",
+            Section::WebKeys => "web-keys",
             Section::Keyboard => "keyboard",
             Section::Data => "data",
             Section::About => "about",
@@ -111,11 +123,13 @@ impl Section {
             Section::Github => "github token host user review bot check integration account",
             Section::Ado => "azure devops ado tfs token url project api ca integration account",
             Section::Gitlab => "gitlab token url ca integration account",
+            Section::Pagerduty => "pagerduty incident alert on-call oncall investigate token",
             Section::Network => "network proxy http https firewall corporate internet",
             Section::Appearance => {
                 "theme dark light colour color system font text size zoom web view link browser"
             }
             Section::Pinned => "pin pinned sidebar page web favicon icon",
+            Section::WebKeys => "web view keys vim vimium hints shortcut site browser",
             Section::Keyboard => "keymap shortcut key binding",
             Section::Data => "folder path cache history retention logs config file",
             Section::About => "version release build semver",
@@ -147,6 +161,8 @@ pub enum FieldKind {
     Text,
     /// Text that is removed from the file when blank.
     Optional,
+    /// Text that may be blank and stays as `""`, for plain strings inside list items.
+    Plain,
     /// An `http(s)://` URL.
     Url,
     /// A model alias such as `opus`, `fable` or `dynamic`. Any non-blank alias is accepted.
@@ -184,7 +200,7 @@ pub fn parse_field(kind: FieldKind, raw: &str) -> Result<Value, String> {
                 .collect::<Vec<_>>()
         )),
         FieldKind::QuietHours => parse_quiet_hours(s),
-        FieldKind::Optional => Ok(json!(s)),
+        FieldKind::Optional | FieldKind::Plain => Ok(json!(s)),
         FieldKind::Url => {
             let lower = s.to_lowercase();
             let rest = lower
@@ -656,12 +672,34 @@ pub const CONTROLLED: &[&str] = &[
     "appearance.font_size",
     "appearance.font_family",
     "ui.webview",
+    "ui.web_keys.enabled",
+    "ui.web_keys.off_sites.**",
+    "ui.web_keys.off_keys.**",
+    "ui.web_keys.site_off_keys.**",
+    "devops.refresh_secs",
+    "devops.kube_contexts.*.name",
+    "devops.kube_contexts.*.namespaces.**",
+    "devops.cloudwatch",
+    "devops.cloudwatch.trace_field",
+    "devops.cloudwatch.sources.*.name",
+    "devops.cloudwatch.sources.*.profile",
+    "devops.cloudwatch.sources.*.region",
+    "devops.cloudwatch.sources.*.log_groups.**",
+    "pagerduty.enabled",
+    "pagerduty.api_url",
+    "pagerduty.services",
+    "pagerduty.teams",
+    "pagerduty.assigned_to_me",
+    "pagerduty.poll_secs",
+    "pagerduty.auto_investigate",
+    "pagerduty.from_email",
 ];
 
 /// Keys deliberately left to the file and the API for now.
 #[cfg(test)]
-// `devops.**`: dashboards are edited on the DevOps page; contexts and sources in the file.
-pub const NOT_ON_PAGE: &[&str] = &["ui.**", "devops.**"];
+// `devops.dashboards.**`: dashboards are made and edited on the DevOps page.
+// `pagerduty.rules.**`: per-service rules are edited in the file.
+pub const NOT_ON_PAGE: &[&str] = &["ui.**", "devops.dashboards.**", "pagerduty.rules.**"];
 
 /// Whether `path` (with `*` indexes) matches a pattern from [`CONTROLLED`] or [`NOT_ON_PAGE`].
 #[cfg(test)]
@@ -1052,6 +1090,16 @@ mod tests {
         // Unset, `network` is an empty map and so a leaf of its own; set, it is `network.proxy`.
         let mut set = c.clone();
         set.network.proxy = Some("http://proxy.corp:8080".into());
+        set.devops = serde_json::from_value(json!({
+            "kube_contexts": [{ "name": "dev", "namespaces": ["doors"] }],
+            "cloudwatch": {
+                "sources": [{ "name": "api", "profile": "dev", "region": "ap-southeast-2",
+                              "log_groups": ["/ecs/doors"] }],
+                "trace_field": "requestId"
+            },
+            "dashboards": [{ "name": "Doors", "panels": [{ "type": "pods", "title": "Doors" }] }]
+        }))
+        .unwrap();
         let missing: Vec<String> = [c, set]
             .iter()
             .flat_map(|c| leaf_paths(&serde_json::to_value(c).unwrap()))

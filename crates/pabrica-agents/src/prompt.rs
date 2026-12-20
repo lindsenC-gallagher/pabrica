@@ -215,6 +215,8 @@ pub fn task_prompt(
     }
     if task.kind == TaskKind::Plan && row.kind == RowKind::Prompt {
         let _ = writeln!(p, "\n{}", prompt_plan_brief(&row.id));
+    } else if task.kind == TaskKind::Investigate && row.kind == RowKind::Incident {
+        let _ = writeln!(p, "\n{}", crate::incident::INCIDENT_INVESTIGATE);
     } else if let Some(brief) = kind_brief(task.kind) {
         let _ = writeln!(p, "\n{brief}");
     }
@@ -337,6 +339,17 @@ mod tests {
             answer: None,
             seq: 42,
         }
+    }
+
+    #[test]
+    fn an_incident_investigation_gets_the_incident_brief() {
+        let (mut r, mut t) = (row(), task());
+        r.kind = RowKind::Incident;
+        t.kind = TaskKind::Investigate;
+        let p = task_prompt(&r, &t, &[], &[]);
+        assert!(p.contains(crate::incident::INCIDENT_INVESTIGATE));
+        r.kind = RowKind::Bug;
+        assert!(!task_prompt(&r, &t, &[], &[]).contains("devops.pods"));
     }
 
     #[test]

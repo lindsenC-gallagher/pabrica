@@ -4,6 +4,7 @@
 
 mod config;
 mod devops;
+mod pagerduty;
 mod paths;
 mod preset;
 mod profile;
@@ -16,6 +17,7 @@ mod watch;
 
 pub use config::*;
 pub use devops::*;
+pub use pagerduty::*;
 pub use paths::*;
 pub use preset::*;
 pub use profile::*;

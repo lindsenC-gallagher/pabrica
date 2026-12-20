@@ -14,6 +14,7 @@ use crate::demo::*;
 use crate::devops::*;
 use crate::history::*;
 use crate::ids::*;
+use crate::incident::*;
 use crate::integration::*;
 use crate::model::*;
 use crate::notify::*;
@@ -254,6 +255,9 @@ pub enum Command {
         #[serde(default = "squash")]
         method: MergeMethod,
     },
+    /// The PR's diff against its base, cut at about 200 KB.
+    #[serde(rename = "pr.diff")]
+    PrDiff { pr: PrRef },
     #[serde(rename = "workitem.get")]
     WorkItemGet {
         wi: WorkItemRef,
@@ -353,6 +357,20 @@ pub enum Command {
         query: LogQuery,
     },
 
+    // ---- PagerDuty incidents ----
+    /// Open incidents from the last poll, plus resolved ones that still have an open row.
+    #[serde(rename = "incident.list")]
+    IncidentList,
+    /// App window only: acknowledge or resolve an incident in PagerDuty. `id` is its PagerDuty id or its row.
+    #[serde(rename = "incident.set_status")]
+    IncidentSetStatus { id: String, status: IncidentStatus },
+    /// Checks a PagerDuty token: `token`, else the saved one.
+    #[serde(rename = "pagerduty.test")]
+    PagerdutyTest {
+        #[serde(default)]
+        token: Option<String>,
+    },
+
     // ---- orchestrator ----
     #[serde(rename = "orchestrator.status")]
     OrchestratorStatus,
@@ -419,6 +437,19 @@ pub enum Command {
     ChatDelete { id: ChatId },
     #[serde(rename = "chat.set_allow_writes")]
     ChatSetAllowWrites { chat: ChatId, allow: bool },
+    /// The chat about a PR or work item, made on first use.
+    #[serde(rename = "chat.for")]
+    ChatFor { target: EntityRef },
+    /// App window only: post a card's draft (with my edits in `body`), or reject it.
+    #[serde(rename = "chat.approve")]
+    ChatApprove {
+        chat: ChatId,
+        message: MessageId,
+        proposal: String,
+        approve: bool,
+        #[serde(default)]
+        body: Option<String>,
+    },
 
     // ---- terminal ----
     #[serde(rename = "terminal.open")]
@@ -666,6 +697,11 @@ impl Command {
             true,
         ),
         m(
+            "pr.diff",
+            "A pull request's diff against its base, cut at about 200 KB",
+            false,
+        ),
+        m(
             "workitem.get",
             "A work item's detail from cache, refreshed in the background when over 2 min old; fresh asks the host now",
             false,
@@ -742,6 +778,21 @@ impl Command {
             false,
         ),
         m(
+            "incident.list",
+            "PagerDuty incidents from the last poll, with the row that tracks each",
+            false,
+        ),
+        m(
+            "incident.set_status",
+            "App window only: acknowledge or resolve a PagerDuty incident",
+            true,
+        ),
+        m(
+            "pagerduty.test",
+            "Check a PagerDuty token and say whose it is",
+            false,
+        ),
+        m(
             "orchestrator.status",
             "Queue state, running agents and limits",
             false,
@@ -780,6 +831,16 @@ impl Command {
         m(
             "chat.set_allow_writes",
             "Let a chat make changes without asking",
+            true,
+        ),
+        m(
+            "chat.for",
+            "The chat about a PR or work item, made on first use",
+            true,
+        ),
+        m(
+            "chat.approve",
+            "App window only: post a chat card's draft to the PR or work item, or reject it",
             true,
         ),
         m(
@@ -893,6 +954,7 @@ impl Command {
             PrRefresh { .. } => "pr.refresh",
             PrMarkReady { .. } => "pr.mark_ready",
             PrMerge { .. } => "pr.merge",
+            PrDiff { .. } => "pr.diff",
             WorkItemGet { .. } => "workitem.get",
             ImageGet { .. } => "image.get",
             IntegrationStatus => "integration.status",
@@ -917,6 +979,9 @@ impl Command {
             DevopsPod { .. } => "devops.pod",
             DevopsLogsQuery(_) => "devops.logs.query",
             DevopsTrace { .. } => "devops.trace",
+            IncidentList => "incident.list",
+            IncidentSetStatus { .. } => "incident.set_status",
+            PagerdutyTest { .. } => "pagerduty.test",
             OrchestratorStatus => "orchestrator.status",
             OrchestratorPause => "orchestrator.pause",
             OrchestratorResume => "orchestrator.resume",
@@ -934,6 +999,8 @@ impl Command {
             ChatStop { .. } => "chat.stop",
             ChatDelete { .. } => "chat.delete",
             ChatSetAllowWrites { .. } => "chat.set_allow_writes",
+            ChatFor { .. } => "chat.for",
+            ChatApprove { .. } => "chat.approve",
             TerminalOpen { .. } => "terminal.open",
             TerminalInput { .. } => "terminal.input",
             TerminalResize { .. } => "terminal.resize",
@@ -963,8 +1030,10 @@ impl Command {
     }
 
     /// Methods only the app window may call: "only I merge" (D11) and my own approvals.
-    pub const UI_ONLY: [&'static str; 6] = [
+    pub const UI_ONLY: [&'static str; 8] = [
         "pr.merge",
+        "incident.set_status",
+        "chat.approve",
         "pr.mark_ready",
         "app.confirm",
         "session.permission",
@@ -1075,11 +1144,14 @@ pub enum Reply {
     Notifications(Vec<Notification>),
     Chats(Vec<Chat>),
     Chat(Box<ChatDetail>),
+    /// For `pr.diff`.
+    Diff(Box<PrDiffText>),
     Usage(Box<UsageSummary>),
     Actions(Vec<ActionRecord>),
     Pods(Box<PodList>),
     Pod(Box<PodDetail>),
     Logs(Box<LogResult>),
+    Incidents(Vec<Incident>),
     Terminal {
         id: TerminalId,
     },

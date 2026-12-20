@@ -105,6 +105,30 @@ fn demo_limits(pct: u8) -> Command {
     })
 }
 
+/// A new high-urgency PagerDuty incident, as a poll would bring it; a fresh id each click.
+fn demo_incident() -> Command {
+    let now = chrono::Utc::now();
+    let n = (now.timestamp() % 10_000) as u64;
+    let id = format!("QDEMO{n}");
+    Command::Demo(DemoCommand::Incident {
+        incident: Box::new(pabrica_core::Incident {
+            url: format!("https://example.pagerduty.com/incidents/{id}"),
+            id,
+            number: n,
+            title: "Checkout API 5xx rate above 5%".into(),
+            status: pabrica_core::IncidentStatus::Triggered,
+            urgency: pabrica_core::IncidentUrgency::High,
+            service: pabrica_core::IncidentService {
+                id: "PDEMO1".into(),
+                name: "checkout-api".into(),
+            },
+            created_at: now,
+            assignees: vec!["Me (demo)".into()],
+            row: None,
+        }),
+    })
+}
+
 /// One integration event button: label and the event it sends.
 type Make = fn(&mut Ids, &str) -> EventKind;
 
@@ -709,7 +733,7 @@ impl DemoControls {
         let theme = cx.theme().clone();
         let ahead = self.status.clock_offset_secs / 60;
         let mut bar = h_flex().gap_1().flex_wrap();
-        let buttons: [(&str, &str, MakeCommand); 5] = [
+        let buttons: [(&str, &str, MakeCommand); 6] = [
             ("fire", "Fire due reminders and snoozes now", || {
                 Command::Demo(DemoCommand::FireDue)
             }),
@@ -721,6 +745,7 @@ impl DemoControls {
             }),
             ("limit-high", "Claude weekly usage 86%", || demo_limits(86)),
             ("limit-low", "Claude usage back to 10%", || demo_limits(10)),
+            ("pd-incident", "PagerDuty incident", demo_incident),
         ];
         for (id, label, make) in buttons {
             bar =
