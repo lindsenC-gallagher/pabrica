@@ -219,11 +219,13 @@ case "$line" in *'"ok":true'*) exit 0 ;; *) exit 1 ;; esac
 
 /// `devcontainer` is a `.cmd` on Windows, which `Command` runs only by its full name.
 async fn devcontainer(args: &[&str]) -> Result<String, AgentError> {
-    let exe = which::which("devcontainer").map_err(|e| {
-        AgentError::NotFound(format!(
-            "devcontainer CLI ({e}); install it with `npm i -g @devcontainers/cli`"
-        ))
-    })?;
+    let exe = which::which("devcontainer")
+        .or_else(|e| npm_global("devcontainer.cmd").ok_or(e))
+        .map_err(|e| {
+            AgentError::NotFound(format!(
+                "devcontainer CLI ({e}); install it with `npm i -g @devcontainers/cli`"
+            ))
+        })?;
     run(&exe.to_string_lossy(), args).await
 }
 
@@ -260,6 +262,14 @@ fn no_window(mut cmd: tokio::process::Command) -> tokio::process::Command {
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     cmd
+}
+
+/// npm's global bin folder on Windows, for an app started with a PATH that lacks it.
+fn npm_global(file: &str) -> Option<std::path::PathBuf> {
+    let p = std::path::Path::new(&std::env::var_os("APPDATA")?)
+        .join("npm")
+        .join(file);
+    p.is_file().then_some(p)
 }
 
 #[cfg(test)]
