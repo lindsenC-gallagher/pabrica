@@ -384,6 +384,9 @@ impl State {
             self.skip_if_approved(row, now);
             self.check_close(row, now);
         }
+        if d.snapshot.state == PrState::Open && !d.snapshot.draft {
+            self.close_mark_ready_done(&pr, now);
+        }
     }
 
     fn link_or_track(&mut self, d: &PrDetail, waiting: &[IntegrationEvent], now: Timestamp) {

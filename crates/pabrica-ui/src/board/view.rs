@@ -1228,6 +1228,26 @@ fn card(
     if answered {
         card = card.child(div().text_xs().text_color(color).child("Claude answered"));
     }
+    if t.queue_paused {
+        card = card.child(
+            h_flex()
+                .gap_1()
+                .items_center()
+                .text_xs()
+                .text_color(theme.warning)
+                .child("Queue paused")
+                .child(
+                    Button::new(SharedString::from(format!("resume-{}", id.0)))
+                        .label("Resume")
+                        .xsmall()
+                        .ghost()
+                        .tooltip("Resume the queue")
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::keymap::ToggleQueue), cx)
+                        }),
+                ),
+        );
+    }
     card
 }
 

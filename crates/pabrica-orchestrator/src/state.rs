@@ -484,6 +484,8 @@ impl State {
             prs: &self.prs,
             work_items: &self.work_items,
             snoozed: self.task_snoozes.keys().cloned().collect(),
+            paused: self.paused,
+            manual_kinds: &self.manual_kinds,
         }
     }
 
@@ -1861,6 +1863,10 @@ impl State {
             OrchestratorPause | OrchestratorResume => {
                 self.paused = matches!(cmd, OrchestratorPause);
                 self.kv(kv::PAUSED, self.paused.into());
+                // Waiting cards say "Queue paused" while it is.
+                self.out
+                    .events
+                    .push(Event::changed(Topic::Board, Vec::new()));
                 Reply::Ok
             }
             NotificationList { unread_only, limit } => {

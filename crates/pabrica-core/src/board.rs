@@ -1,6 +1,6 @@
 //! Board snapshots and filters. Filtering runs in the engine so the API sees the same board.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +109,9 @@ pub struct TaskView {
     /// Waiting and nothing holds it back (`rules::is_available`): the Available column.
     #[serde(default)]
     pub available: bool,
+    /// Available and the scheduler would start it, but the queue is paused.
+    #[serde(default)]
+    pub queue_paused: bool,
 }
 
 impl TaskView {
@@ -211,7 +214,14 @@ pub struct BoardSource<'a> {
     pub work_items: &'a [WorkItemSnapshot],
     /// Snoozed tasks: they wait, but are not available.
     pub snoozed: HashSet<TaskId>,
+    /// The queue is paused: nothing starts on its own.
+    pub paused: bool,
+    /// `orchestrator.manual_kinds`: unassigned tasks of these kinds never start on their own.
+    pub manual_kinds: &'a BTreeSet<TaskKind>,
 }
+
+/// For a `BoardSource` with no manual kinds.
+pub static NO_MANUAL_KINDS: BTreeSet<TaskKind> = BTreeSet::new();
 
 impl BoardSource<'_> {
     pub fn row_view(&self, row: &Row) -> RowView {
@@ -251,11 +261,17 @@ impl BoardSource<'_> {
             .and_then(|id| self.sessions.iter().find(|s| &s.id == id))
             .map(SessionSummary::from);
         let available = is_available(&task, self.rows, self.tasks, &self.snoozed);
+        // The scheduler's `is_ready`: only these would start if the queue were running.
+        let queue_paused = self.paused
+            && available
+            && !task.is_assigned_to_me()
+            && (task.assignee.is_some() || !self.manual_kinds.contains(&task.kind));
         let mut view = TaskView {
             task,
             assignee_name: None,
             session,
             available,
+            queue_paused,
         };
         view.assignee_name = view.worker().map(|id| {
             self.agents

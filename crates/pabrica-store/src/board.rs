@@ -32,6 +32,8 @@ impl BoardData {
             prs: &self.prs,
             work_items: &self.work_items,
             snoozed: Default::default(),
+            paused: false,
+            manual_kinds: &pabrica_core::NO_MANUAL_KINDS,
         }
     }
 }

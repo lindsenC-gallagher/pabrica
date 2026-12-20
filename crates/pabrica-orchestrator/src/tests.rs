@@ -1203,6 +1203,20 @@ async fn a_crash_retries_once_with_resume_then_blocks() {
 }
 
 #[tokio::test]
+async fn a_ready_card_says_the_queue_is_paused_until_it_resumes() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    h.feature("held").await;
+    let held = |b: &BoardSnapshot| b.rows[0].tasks.iter().any(|t| t.queue_paused);
+    assert!(
+        held(&h.board().await),
+        "the first task waits only on the pause"
+    );
+    h.call(Command::OrchestratorResume).await;
+    assert!(!held(&h.board().await));
+}
+
+#[tokio::test]
 async fn pr_refresh_feeds_the_polled_events_in() {
     let h = H::new();
     h.call(Command::OrchestratorPause).await;
@@ -4837,6 +4851,30 @@ async fn a_row_can_start_part_way_by_hand_or_from_its_draft_pr() {
         !row.view.row.hold,
         "the hold lifts once the PR state is known"
     );
+}
+
+#[tokio::test]
+async fn a_row_made_from_a_ready_pr_does_not_wait_to_mark_it_ready() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    h.provider
+        .details
+        .lock()
+        .unwrap()
+        .insert(pr_ref(), detail(PrState::Open, "feat/x", ""));
+    let mut n = NewRow::new(RowKind::Feature, "ready already");
+    n.repo = Some("app".into());
+    n.pr = Some(pr_ref());
+    h.call(Command::RowCreate(n)).await;
+    h.until(|| async {
+        let tasks = h.tasks().await;
+        let mark = tasks.iter().find(|t| t.kind == TaskKind::MarkReady);
+        mark.is_some_and(|t| t.status == TaskStatus::Closed)
+            && tasks
+                .iter()
+                .any(|t| t.kind == TaskKind::HumanReview && t.is_open())
+    })
+    .await;
 }
 
 #[tokio::test]

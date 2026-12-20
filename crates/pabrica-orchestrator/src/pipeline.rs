@@ -231,6 +231,23 @@ impl State {
     /// The PR is out of draft: pabrica's own request landed, or I marked it ready on the host.
     /// The row's Mark PR ready task closes, and so does a Human review waiting on me, since
     /// marking it ready myself means I reviewed it.
+    /// The PR is already out of draft: an open Mark ready step on its rows has nothing to do.
+    pub(crate) fn close_mark_ready_done(&mut self, pr: &PrRef, now: Timestamp) {
+        let close: Vec<TaskId> = self
+            .tasks
+            .iter()
+            .filter(|t| t.kind == TaskKind::MarkReady && t.is_open())
+            .filter(|t| {
+                self.row(&t.row_id)
+                    .is_ok_and(|r| r.is_open() && r.pr.as_ref() == Some(pr))
+            })
+            .map(|t| t.id.clone())
+            .collect();
+        for id in close {
+            self.engine_close(&id, Resolution::Done, now);
+        }
+    }
+
     pub(crate) fn on_pr_ready(&mut self, pr: &PrRef, now: Timestamp) {
         let by = if self.marked_ready.contains(pr) {
             "pabrica"
