@@ -1274,10 +1274,28 @@ fn open_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> gpui::AnyElem
         })
         .disabled(url.is_none())
         .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx)));
-    match url {
+    // A second button only when the first would leave the app.
+    let in_app = url.as_deref().is_some_and(|u| {
+        !here && crate::webview::policy(cx).enabled && crate::webview::web_scheme(u)
+    });
+    let here_button = in_app.then(|| {
+        Button::new("detail-open-here")
+            .icon(gpui_kit_assets::IconName::Globe)
+            .small()
+            .ghost()
+            .tooltip("Open in pabrica  Shift+O")
+            .on_click(cx.listener(|this, _, _, cx| this.open_here(cx)))
+    });
+    let button = match url {
         Some(url) => crate::webview::with_link_menu(div().child(button), url).into_any_element(),
         None => button.into_any_element(),
-    }
+    };
+    div()
+        .flex()
+        .items_center()
+        .children(here_button)
+        .child(button)
+        .into_any_element()
 }
 
 #[cfg(test)]

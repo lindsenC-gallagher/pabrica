@@ -1064,9 +1064,22 @@ impl BoardView {
     fn open_in_browser(&mut self, cx: &mut Context<Self>) {
         if let Some(d) = &self.detail {
             d.update(cx, |d, cx| d.open_in_browser(cx));
-            return;
+        } else if let Some(url) = self.selected_url() {
+            crate::webview::open(&url, cx);
         }
-        let url = match &self.sel {
+    }
+
+    /// `Shift+O`: the PR or work item page in an in-app web tab, whatever the link policy says.
+    fn open_here(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = &self.detail {
+            d.update(cx, |d, cx| d.open_here(cx));
+        } else if let Some(url) = self.selected_url() {
+            crate::webview::open_here(&url, cx);
+        }
+    }
+
+    fn selected_url(&self) -> Option<String> {
+        match &self.sel {
             Some(Sel::Task(id)) => self.task_view(id).and_then(|(r, t)| {
                 t.task
                     .url
@@ -1079,9 +1092,6 @@ impl BoardView {
                     .or_else(|| r.work_item.as_ref().map(|w| w.url.clone()))
             }),
             None => None,
-        };
-        if let Some(url) = url {
-            crate::webview::open(&url, cx);
         }
     }
 

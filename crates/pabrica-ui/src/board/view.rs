@@ -376,6 +376,7 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                     .on_action(
                         cx.listener(|this, _: &OpenInBrowser, _, cx| this.open_in_browser(cx)),
                     )
+                    .on_action(cx.listener(|this, _: &OpenHere, _, cx| this.open_here(cx)))
                     .on_action(cx.listener(|this, _: &RefreshPr, _, cx| this.refresh_pr(cx)))
                     .on_action(cx.listener(|this, _: &OpenShell, window, cx| {
                         if this.detail.is_none() {

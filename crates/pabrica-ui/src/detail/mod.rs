@@ -532,6 +532,15 @@ impl DetailPane {
         cx.notify();
     }
 
+    /// Opens the page in an in-app web tab, whatever the link policy says.
+    pub fn open_here(&mut self, cx: &mut Context<Self>) {
+        match self.url().filter(|u| crate::webview::web_scheme(u)) {
+            Some(url) => crate::webview::open_here(&url, cx),
+            None => self.status = Some("Nothing to open here".into()),
+        }
+        cx.notify();
+    }
+
     pub fn pending(&self) -> Option<PendingPermission> {
         pending_permission(&self.transcript)
     }

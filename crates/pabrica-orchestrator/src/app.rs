@@ -125,7 +125,7 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
     })
 }
 
-/// Writes a panic to the action log before the default hook prints it and the app exits.
+/// Writes a panic to `crash.log` and the action log before the default hook prints it and the app exits.
 fn install_panic_hook(db: std::path::PathBuf) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -135,20 +135,60 @@ fn install_panic_hook(db: std::path::PathBuf) {
             .map(|s| s.to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_default();
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()));
+        let thread = std::thread::current().name().map(str::to_owned);
+        let now = chrono::Utc::now();
+        // The file first: the app is launched without a console, so stderr is lost.
+        if let Some(dir) = db.parent() {
+            let _ = append_crash(
+                dir,
+                &crash_entry(now, thread.as_deref(), location.as_deref(), &message),
+            );
+        }
         let a = crate::actions::system(
             pabrica_core::ActionKind::Lifecycle,
             "app.panic",
-            std::thread::current().name().map(str::to_owned),
+            thread,
             serde_json::json!({
                 "message": message,
-                "location": info.location().map(|l| format!("{}:{}", l.file(), l.line())),
+                "location": location,
                 "version": env!("CARGO_PKG_VERSION"),
             }),
-            chrono::Utc::now(),
+            now,
         );
         let _ = Store::append_action_to(&db, &a);
         previous(info);
     }));
+}
+
+/// One panic as text for `crash.log`, with a backtrace.
+pub(crate) fn crash_entry(
+    at: chrono::DateTime<chrono::Utc>,
+    thread: Option<&str>,
+    location: Option<&str>,
+    message: &str,
+) -> String {
+    format!(
+        "=== panic at {} (pabrica {}) ===\nthread: {}\nlocation: {}\nmessage: {}\nbacktrace:\n{}\n\n",
+        at.to_rfc3339(),
+        env!("CARGO_PKG_VERSION"),
+        thread.unwrap_or("<unnamed>"),
+        location.unwrap_or("<unknown>"),
+        message,
+        std::backtrace::Backtrace::force_capture(),
+    )
+}
+
+/// Appends `entry` to `<dir>/crash.log`.
+pub(crate) fn append_crash(dir: &std::path::Path, entry: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("crash.log"))?
+        .write_all(entry.as_bytes())
 }
 
 /// One engine per data folder: two on one database would fight over it. The OS frees the lock on exit.
@@ -186,5 +226,23 @@ mod lock_tests {
         assert!(second.to_string().contains("already running"), "{second}");
         drop(first);
         assert!(super::lock_data_dir(dir.path()).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod crash_tests {
+    #[test]
+    fn a_panic_is_appended_to_crash_log_with_its_place_and_a_backtrace() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = chrono::Utc::now();
+        for msg in ["first", "second"] {
+            let e = super::crash_entry(at, Some("main"), Some("src/x.rs:9"), msg);
+            super::append_crash(dir.path(), &e).unwrap();
+        }
+        let log = std::fs::read_to_string(dir.path().join("crash.log")).unwrap();
+        assert_eq!(log.matches("=== panic at").count(), 2, "{log}");
+        assert!(log.contains("message: first") && log.contains("message: second"));
+        assert!(log.contains("location: src/x.rs:9") && log.contains("thread: main"));
+        assert!(log.contains("backtrace:"));
     }
 }
