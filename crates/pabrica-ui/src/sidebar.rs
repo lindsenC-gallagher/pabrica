@@ -201,6 +201,8 @@ pub struct Sidebar {
     devops_view: DevopsView,
     /// `orchestrator.manual_kinds`: token-spending work switched off.
     manual_kinds: BTreeSet<TaskKind>,
+    /// Connectors set up in config, by light slug: only these show a status bar light.
+    connectors: BTreeSet<&'static str>,
     queue: Option<OrchestratorState>,
     /// Each integration's health, for the status bar lights.
     health: Vec<pabrica_core::IntegrationHealth>,
@@ -256,6 +258,7 @@ impl Sidebar {
             unread: BTreeMap::new(),
             unread_titles: BTreeMap::new(),
             manual_kinds: BTreeSet::new(),
+            connectors: BTreeSet::new(),
             folded: BTreeSet::new(),
             board_kind: None,
             devops_view: DevopsView::default(),
@@ -331,6 +334,7 @@ impl Sidebar {
                         s._docker = Some(s.watch_containers(cx));
                     }
                     s.folded = folded_sections(&c);
+                    s.connectors = connectors_on(&c);
                     s.manual_kinds = c
                         .pointer("/orchestrator/manual_kinds")
                         .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -1869,6 +1873,42 @@ pub fn provider_light(health: &[pabrica_core::IntegrationHealth], prefix: &str) 
     (worst, why)
 }
 
+/// The connectors with something set up in a `config.get` reply: an Azure DevOps or GitHub
+/// account, or a DevOps environment with a cluster (`k8s`) or with AWS details or log groups (`aws`).
+pub fn connectors_on(config: &serde_json::Value) -> BTreeSet<&'static str> {
+    let filled = |v: Option<&serde_json::Value>| match v {
+        Some(serde_json::Value::String(s)) => !s.is_empty(),
+        Some(serde_json::Value::Array(a)) => !a.is_empty(),
+        _ => false,
+    };
+    let envs = config
+        .pointer("/devops/environments")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let in_region = |e: &serde_json::Value, k: &str| {
+        e.get("regions")
+            .and_then(|r| r.as_array())
+            .is_some_and(|r| r.iter().any(|r| filled(r.get(k))))
+    };
+    let k8s = |e: &serde_json::Value| filled(e.pointer("/kube/context")) || in_region(e, "context");
+    let aws = |e: &serde_json::Value| {
+        ["/aws/profile", "/aws/region", "/log_groups"]
+            .iter()
+            .any(|p| filled(e.pointer(p)))
+            || in_region(e, "region")
+    };
+    [
+        ("ado", filled(config.pointer("/integrations/ado"))),
+        ("github", filled(config.pointer("/integrations/github"))),
+        ("k8s", envs.iter().any(k8s)),
+        ("aws", envs.iter().any(aws)),
+    ]
+    .into_iter()
+    .filter_map(|(slug, on)| on.then_some(slug))
+    .collect()
+}
+
 /// Kubernetes (`k8s`) or AWS (`aws`) light from on-demand `devops.*` calls: grey until the
 /// DevOps page has fetched, red if any cluster or source failed last time, else green.
 pub fn devops_light(health: &[pabrica_core::IntegrationHealth], prefix: &str) -> (Light, String) {
@@ -1981,6 +2021,10 @@ impl Sidebar {
         ];
         let mut row = h_flex().gap_2().items_center();
         for (id, icon, name, slug, (light, why)) in lights {
+            let key = id.trim_start_matches("svc-");
+            if key != "claude" && !this.connectors.contains(key) {
+                continue;
+            }
             let sidebar = sidebar.clone();
             row = row.child(
                 div()
@@ -2043,6 +2087,26 @@ mod light_tests {
         assert_eq!(
             provider_light(&[h("ado:tfs", HealthState::Unreachable)], "ado").0,
             Light::Down
+        );
+    }
+
+    #[test]
+    fn a_light_shows_only_for_a_connector_that_is_set_up() {
+        let on = |c: serde_json::Value| connectors_on(&c).into_iter().collect::<Vec<_>>();
+        assert!(on(serde_json::json!({})).is_empty());
+        assert_eq!(
+            on(serde_json::json!({
+                "integrations": { "github": [{ "id": "github:github.com" }], "ado": [] },
+                "devops": { "environments": [{ "name": "int", "kube": { "context": "int" } }] },
+            })),
+            ["github", "k8s"]
+        );
+        assert_eq!(
+            on(serde_json::json!({ "devops": { "environments": [
+                { "name": "x", "regions": [{ "name": "AU", "region": "ap-southeast-2" }] },
+                { "name": "y", "kube": { "context": "" } },
+            ] } })),
+            ["aws"]
         );
     }
 

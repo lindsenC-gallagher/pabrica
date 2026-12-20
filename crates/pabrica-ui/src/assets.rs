@@ -18,7 +18,9 @@ gpui_kit_assets::icon_assets!(
         Container,
         SquareArrowOutUpRight,
         SquareKanban,
-        Hourglass
+        Hourglass,
+        Cloud,
+        ShipWheel
     ]
 );
 
@@ -63,5 +65,46 @@ mod tests {
             let bytes = Assets.load(&icon.path()).unwrap().unwrap();
             assert!(bytes.starts_with(b"<svg"), "{}", icon.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod every_icon {
+    use super::*;
+
+    /// An icon missing from `ExtraIcons` draws nothing, which hid the k8s and AWS lights.
+    #[test]
+    fn every_kit_icon_the_source_names_loads() {
+        let names: std::collections::HashMap<String, gpui_kit_assets::IconName> =
+            gpui_kit_assets::IconName::ALL
+                .iter()
+                .map(|i| (format!("{i:?}"), *i))
+                .collect();
+        let mut dirs = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut seen = 0;
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&p).unwrap_or_default();
+                for part in text.split("gpui_kit_assets::IconName::").skip(1) {
+                    let name: String = part.chars().take_while(|c| c.is_alphanumeric()).collect();
+                    let Some(&icon) = names.get(&name) else {
+                        continue;
+                    };
+                    let bytes = Assets.load(&icon.path()).ok().flatten();
+                    assert!(
+                        bytes.is_some(),
+                        "{name} in {} is not registered",
+                        p.display()
+                    );
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 5);
     }
 }
