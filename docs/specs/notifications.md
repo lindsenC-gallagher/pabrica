@@ -121,6 +121,7 @@ pub trait OsNotifier: Send + Sync {
 
 ## Status
 
+- **Feed filter (2026-12-21):** a Filter box under the heading keeps notifications whose title or body holds every word typed; `/` focuses it, Enter goes back to the list. Test: `the_feed_filter_needs_every_word_in_title_or_body`.
 - **Mark all read key (2026-12-21):** `Shift+A` in the feed, shown on the button.
 **UI side done (S10):** `toast::show` turns an `Event::Notified` with `in_app` into a gpui-component toast, bottom right. Action and Warning toasts stay; Info fades. Buttons are the notification's own `Command`s plus Open, and each marks it read. `Feed` (`Ctrl+Shift+N`) lists notifications newest first, unread in bold; arrows move, Enter opens and marks read, `x` dismisses, "Mark all read". The sidebar footer bell shows the unread count; Board shows the blocked-on-me count in red.
 

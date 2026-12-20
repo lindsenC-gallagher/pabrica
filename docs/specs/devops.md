@@ -132,6 +132,7 @@ Canned pod, event and Insights JSON behind the `KubeApi` and `LogsApi` traits. N
 
 ## Status
 
+- **`/` focuses the filter (2026-12-21):** on Kubernetes and Logs (and a dashboard's name), unless a box already has the keys. Ctrl+F still works.
 - **PagerDuty keys (2026-12-21):** Alt+↓/↑ selects an incident (highlighted), Ctrl+Shift+A acknowledges it, Ctrl+Shift+R resolves it; the selected row's buttons show the keys. Test: `keys_only_take_the_steps_the_buttons_offer`.
 Done: engine commands, page, dashboards, config, and Settings → DevOps (2026-12-20).
 

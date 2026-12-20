@@ -217,7 +217,7 @@ impl Workspace {
         let board = cx.new(|cx| BoardView::new(engine.clone(), cx));
         let sidebar = cx.new(|cx| Sidebar::new(engine.clone(), cx));
         let palette = cx.new(|cx| Palette::new(engine.clone(), window, cx));
-        let feed = cx.new(|cx| Feed::new(engine.clone(), cx));
+        let feed = cx.new(|cx| Feed::new(engine.clone(), window, cx));
         let toasts = {
             let this = cx.entity().downgrade();
             let open: crate::toast::OpenFn = Rc::new(move |e, window, cx| {

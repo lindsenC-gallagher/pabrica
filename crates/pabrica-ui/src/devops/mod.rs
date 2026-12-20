@@ -927,6 +927,23 @@ impl DevopsPage {
     }
 
     /// The view's main text box: the Kubernetes filter, the log search or the dashboard name.
+    /// `/` focuses the view's filter, as on Board, Todo, History and Settings, unless a box has the keys.
+    fn slash_key(&mut self, ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        let typing = [
+            &self.pod_filter,
+            &self.log_filter,
+            &self.minutes,
+            &self.dash_name,
+        ]
+        .iter()
+        .any(|i| i.read(cx).focus_handle(cx).is_focused(window));
+        if k.key == "/" && !typing && !k.modifiers.modified() {
+            self.focus_filter(window, cx);
+            cx.stop_propagation();
+        }
+    }
+
     fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = match self.view {
             DevopsView::Kubernetes => &self.pod_filter,
@@ -2538,6 +2555,7 @@ impl Render for DevopsPage {
                 cx.listener(|this, _: &ShowPagerduty, _, cx| this.go(DevopsView::Pagerduty, cx)),
             )
             .key_context(CONTEXT)
+            .on_key_down(cx.listener(Self::slash_key))
             .on_action(cx.listener(|this, _: &SignIn, _, cx| this.sign_in(cx)))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle_tab(true, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, _, cx| this.cycle_tab(false, cx)))

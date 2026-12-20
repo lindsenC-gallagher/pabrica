@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
     div, prelude::FluentBuilder, px,
 };
@@ -14,6 +14,7 @@ use gpui_component::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
+    input::{Input, InputEvent, InputState},
     notification::NotificationType,
     v_flex,
 };
@@ -26,6 +27,14 @@ use crate::keymap::{
     DismissSelected, MarkAllRead, NextTab, OpenSelected, PrevTab, SelectNext, SelectPrev,
     SnoozeSelected,
 };
+
+/// Whether every word of `q` is in the title or body, case ignored.
+fn feed_matches(n: &Notification, q: &str) -> bool {
+    let text = format!("{} {}", n.title, n.body).to_lowercase();
+    q.to_lowercase()
+        .split_whitespace()
+        .all(|w| text.contains(w))
+}
 
 /// How long Snooze puts a notification away; it comes back unread with a new toast.
 const SNOOZE: chrono::Duration = chrono::Duration::hours(1);
@@ -308,6 +317,9 @@ pub struct Feed {
     items: Vec<Notification>,
     cursor: usize,
     focus: FocusHandle,
+    /// Words every shown notification's title or body holds; `/` focuses it.
+    filter: Entity<InputState>,
+    _filter_sub: gpui::Subscription,
 }
 
 impl EventEmitter<FeedEvent> for Feed {}
@@ -319,13 +331,25 @@ impl Focusable for Feed {
 }
 
 impl Feed {
-    pub fn new(engine: EngineHandle, cx: &mut Context<Self>) -> Self {
+    pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter (/)"));
+        let sub = cx.subscribe_in(
+            &filter,
+            window,
+            |f: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => f.refresh(cx),
+                InputEvent::PressEnter { .. } => window.focus(&f.focus, cx),
+                _ => {}
+            },
+        );
         Self {
             engine,
             group: None,
             items: Vec::new(),
             cursor: 0,
             focus: cx.focus_handle(),
+            filter,
+            _filter_sub: sub,
         }
     }
 
@@ -346,9 +370,12 @@ impl Feed {
                 })
                 .await;
             let _ = this.update(cx, |f, cx| {
+                let q = f.filter.read(cx).value().to_string();
                 if let Ok(Reply::Notifications(mut n)) = r {
                     n.retain(|n| {
-                        n.resolved_at.is_none() && f.group.is_none_or(|g| n.kind.group() == g)
+                        n.resolved_at.is_none()
+                            && f.group.is_none_or(|g| n.kind.group() == g)
+                            && feed_matches(n, &q)
                     });
                     n.sort_by_key(|n| std::cmp::Reverse(n.created_at));
                     f.items = n;
@@ -481,6 +508,13 @@ impl Render for Feed {
         v_flex()
             .track_focus(&self.focus)
             .key_context("Feed")
+            .on_key_down(cx.listener(|f, ev: &gpui::KeyDownEvent, window, cx| {
+                let k = &ev.keystroke;
+                if k.key == "/" && !k.modifiers.modified() && f.focus.is_focused(window) {
+                    f.filter.update(cx, |s, cx| s.focus(window, cx));
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|f, _: &SelectPrev, _, cx| {
                 f.cursor = f.cursor.saturating_sub(1);
                 cx.notify();
@@ -531,6 +565,7 @@ impl Render for Feed {
                             ),
                     ),
             )
+            .child(div().px_3().child(Input::new(&self.filter).small()))
             .child({
                 // Switch group without going back to the sidebar.
                 let mut tabs = h_flex().px_3().gap_1().flex_wrap();
@@ -579,6 +614,16 @@ mod tests {
             read_at: None,
             resolved_at: None,
         }
+    }
+
+    #[test]
+    fn the_feed_filter_needs_every_word_in_title_or_body() {
+        let mut n = note(NotificationKind::MergeReady, vec![]);
+        n.title = "PR 42 ready to merge".into();
+        n.body = "doors-api".into();
+        assert!(feed_matches(&n, ""));
+        assert!(feed_matches(&n, "MERGE doors"));
+        assert!(!feed_matches(&n, "merge alarms"));
     }
 
     #[test]
