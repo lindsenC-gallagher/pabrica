@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **REST API page, like Postman (2026-12-20).** A new sidebar menu for building and sending HTTP requests: collections of requests, environments with variables (base URL, tokens by keystore reference), send a request and see the status, headers, timing and a pretty body. Store collections as standard `.http` files (the format VS Code REST Client and JetBrains HTTP Client read: `###` between requests, `@var = value`, `{{var}}`), and environments in the matching `http-client.env.json`, so they work in other tools and can live in git or chezmoi. Secrets stay in the keystore, never in the files. Check first for a Rust `.http` parser to reuse.
+
 - **DevOps dashboards like Grafana, from Prometheus (2026-12-20).** On the DevOps page, build dashboards the way Grafana does: panels (time series, single stat, table) laid out in a grid, each fed by a PromQL query, with a shared time range and refresh. The data source is Prometheus. Each dashboard is a text file (for example YAML under `~/.config/pabrica/dashboards/`), so it can be edited by hand, reviewed in git and backed up with chezmoi. Replaces the `devops.dashboards` list in config.yaml. Check first for a Rust Prometheus HTTP API client (official preferred, third party acceptable) and whether Grafana's JSON model is worth importing.
 
 - **Tester leftovers (2026-12-20).** `app.action` with an unknown name still returns ok: the engine cannot see the window's action names, so the call would need to wait for the window's answer. The demo profile's DevOps page still reads the real kubeconfig and AWS profile; a demo should use fakes.
