@@ -96,8 +96,21 @@ impl KubeTable {
         let RowRef::Item(r) = self.row(ix)? else {
             return None;
         };
-        let on = is_favourite(&self.view, r);
-        let (ns, name) = (r.namespace.clone(), fav_name(r));
+        let star = star_of(&self.view, r);
+        let on = star.is_some();
+        let tip = match star {
+            Some(f) => format!(
+                "Starred as {} in {}. New pods that match stay starred.",
+                star_pattern(f, r.kind),
+                if f.namespace.is_empty() {
+                    "every namespace"
+                } else {
+                    f.namespace.as_str()
+                }
+            ),
+            None => format!("Star {}", fav_name(r)),
+        };
+        let (ns, name) = toggle_key(&self.view, r);
         let page = self.page.clone();
         Some(
             div()
@@ -110,6 +123,9 @@ impl KubeTable {
                     cx.theme().muted_foreground
                 })
                 .child(if on { "★" } else { "☆" })
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     let _ = page.update(cx, |p, cx| p.toggle_favourite(&ns, &name, cx));
@@ -231,7 +247,7 @@ impl TableDelegate for KubeTable {
             return menu;
         };
         let page = self.page.clone();
-        let (ns, name) = (r.namespace.clone(), fav_name(r));
+        let (ns, name) = toggle_key(&self.view, r);
         let starred = is_favourite(&self.view, r);
         let mut menu = menu.item(
             PopupMenuItem::new(if starred {

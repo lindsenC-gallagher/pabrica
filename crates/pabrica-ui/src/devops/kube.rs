@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 
-use pabrica_config::KubeView;
+use pabrica_config::{Favourite, KubeView};
 use pabrica_core::{KubeKind, KubeResource, Pod, Timestamp, selects};
 
 use super::age;
@@ -226,8 +226,39 @@ pub fn fav_name(r: &KubeResource) -> String {
     }
 }
 
+/// The star a row matches: its base name, a wildcard, or a pod star saved with a full pod name
+/// before stars took the base name.
+pub fn star_of<'a>(view: &'a KubeView, r: &KubeResource) -> Option<&'a Favourite> {
+    let name = fav_name(r);
+    view.favourites.iter().find(|f| {
+        f.in_namespace(&r.namespace)
+            && (f.matches(&name)
+                || (r.kind == KubeKind::Pods
+                    && !f.name.contains('*')
+                    && base_name(&f.name) == name))
+    })
+}
+
 pub fn is_favourite(view: &KubeView, r: &KubeResource) -> bool {
-    view.is_favourite(&r.namespace, &fav_name(r))
+    star_of(view, r).is_some()
+}
+
+/// The star a click toggles: the one the row matches, so an old or wildcard star comes off, else a new
+/// one on the row's base name.
+pub fn toggle_key(view: &KubeView, r: &KubeResource) -> (String, String) {
+    match star_of(view, r) {
+        Some(f) => (f.namespace.clone(), f.name.clone()),
+        None => (r.namespace.clone(), fav_name(r)),
+    }
+}
+
+/// What a star covers, for its tooltip: `doors-api-*` for a pod star, else the name.
+pub fn star_pattern(f: &Favourite, kind: KubeKind) -> String {
+    if kind == KubeKind::Pods && !f.name.contains('*') {
+        format!("{}-*", base_name(&f.name))
+    } else {
+        f.name.clone()
+    }
 }
 
 /// Only favourites show: some exist and Show all is off.
@@ -432,7 +463,6 @@ pub fn child_cell(p: &Pod, cols: &[Col], key: &str, now: Timestamp) -> String {
 #[cfg(test)]
 mod tests {
     use chrono::{TimeZone, Utc};
-    use pabrica_config::Favourite;
 
     use super::*;
 
@@ -526,6 +556,35 @@ mod tests {
         let mut other = pods[0].clone();
         other.namespace = "alarms".into();
         assert!(pods_of(&items[0], &[other]).is_empty());
+    }
+
+    #[test]
+    fn old_full_name_stars_and_wildcards_match_replaced_pods() {
+        let star = |name: &str| KubeView {
+            favourites: vec![Favourite {
+                namespace: "doors".into(),
+                name: name.into(),
+            }],
+            ..Default::default()
+        };
+        let new_pod = pod_item(&pod("doors-api-22222bbb-ccccc", "Running", "1/1", 0, "x"));
+        let old = star("doors-api-11111aaa-bbbbb");
+        assert!(
+            is_favourite(&old, &new_pod),
+            "a star saved with the old pod's full name"
+        );
+        assert_eq!(
+            toggle_key(&old, &new_pod).1,
+            "doors-api-11111aaa-bbbbb",
+            "unstarring removes that old star"
+        );
+        assert_eq!(
+            star_pattern(&old.favourites[0], KubeKind::Pods),
+            "doors-api-*"
+        );
+        assert!(is_favourite(&star("doors-*"), &new_pod), "a wildcard");
+        assert!(!is_favourite(&star("alarms-*"), &new_pod));
+        assert_eq!(toggle_key(&KubeView::default(), &new_pod).1, "doors-api");
     }
 
     #[test]

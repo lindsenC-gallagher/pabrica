@@ -401,7 +401,7 @@ impl KubeView {
     pub fn is_favourite(&self, namespace: &str, name: &str) -> bool {
         self.favourites
             .iter()
-            .any(|f| f.name == name && (f.namespace.is_empty() || f.namespace == namespace))
+            .any(|f| f.in_namespace(namespace) && f.matches(name))
     }
 
     /// Stars it, or unstars it when it was starred.
@@ -424,6 +424,32 @@ impl KubeView {
 pub struct Favourite {
     pub namespace: String,
     pub name: String,
+}
+
+impl Favourite {
+    pub fn in_namespace(&self, namespace: &str) -> bool {
+        self.namespace.is_empty() || self.namespace == namespace
+    }
+
+    /// The name itself, or a wildcard such as `doors-*` where `*` stands for any run of characters.
+    pub fn matches(&self, name: &str) -> bool {
+        let mut parts = self.name.split('*');
+        let first = parts.next().unwrap_or_default();
+        let Some(mut rest) = name.strip_prefix(first) else {
+            return false;
+        };
+        let mut parts: Vec<&str> = parts.collect();
+        let Some(last) = parts.pop() else {
+            return rest.is_empty();
+        };
+        for p in parts {
+            match rest.find(p) {
+                Some(i) => rest = &rest[i + p.len()..],
+                None => return false,
+            }
+        }
+        rest.len() >= last.len() && rest.ends_with(last)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -688,6 +714,10 @@ cloudwatch:
             c.kube.is_favourite("any", "alarms-worker"),
             "blank namespace matches all"
         );
+        c.kube.toggle_favourite("doors", "doors-*-api");
+        assert!(c.kube.is_favourite("doors", "doors-v2-api"), "a wildcard");
+        assert!(c.kube.is_favourite("doors", "doors--api"));
+        assert!(!c.kube.is_favourite("doors", "doors-api-x"));
         assert!(DevopsConfig::default().kube.is_default());
         assert!(
             serde_json::to_value(DevopsConfig::default())
