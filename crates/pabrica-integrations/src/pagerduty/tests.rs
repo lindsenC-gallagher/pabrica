@@ -135,3 +135,25 @@ async fn owner_is_the_user_or_the_account() {
     );
     assert_eq!(client(&fake).owner().await.unwrap(), TokenOwner::Account);
 }
+
+#[test]
+fn the_token_goes_only_over_https_or_to_this_machine() {
+    for ok in [
+        "https://api.pagerduty.com",
+        "http://localhost:8080",
+        "http://127.0.0.1/",
+        "http://[::1]:9000",
+    ] {
+        assert!(secure_url(ok), "{ok}");
+    }
+    for bad in [
+        "http://api.pagerduty.com",
+        "http://localhost.evil.example.com",
+        "http://localhost@evil.example.com",
+        "ftp://api.pagerduty.com",
+        "",
+    ] {
+        assert!(!secure_url(bad), "{bad}");
+        assert!(PagerDutyClient::connect(bad, "tok", None).is_err(), "{bad}");
+    }
+}

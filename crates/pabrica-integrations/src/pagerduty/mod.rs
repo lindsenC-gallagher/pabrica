@@ -89,6 +89,24 @@ pub trait IncidentSource: Send + Sync {
     async fn owner(&self) -> Result<TokenOwner, PdError>;
 }
 
+/// `https`, or `http` to a loopback host.
+pub fn secure_url(url: &str) -> bool {
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return true;
+    }
+    let Some(rest) = lower.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    !authority.contains('@') && matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
 pub struct PagerDutyClient {
     http: Arc<dyn HttpTransport>,
     base: String,
@@ -96,8 +114,14 @@ pub struct PagerDutyClient {
 }
 
 impl PagerDutyClient {
-    /// A client over reqwest. `proxy` is `network.proxy`.
+    /// A client over reqwest. `proxy` is `network.proxy`. The token travels in a header, so the
+    /// URL must be `https`, except on this machine for a test server (security review S14).
     pub fn connect(api_url: &str, token: &str, proxy: Option<String>) -> Result<Self, PdError> {
+        if !secure_url(api_url) {
+            return Err(PdError::Other(format!(
+                "pagerduty.api_url must start with https:// (or be http://localhost): {api_url}"
+            )));
+        }
         let http = ReqwestTransport::new(&TransportOptions {
             proxy,
             ..Default::default()
