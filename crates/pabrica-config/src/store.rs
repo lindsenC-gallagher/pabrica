@@ -668,6 +668,15 @@ fn render(config: &Config, raw: &Value) -> String {
     out
 }
 
+fn is_empty(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -937,14 +946,5 @@ mod tests {
         let mut v = json!({ "a": { "b": 1, "c": 2 }, "d": [1] });
         merge_patch(&mut v, &json!({ "a": { "b": null, "e": 3 }, "d": [2, 3] }));
         assert_eq!(v, json!({ "a": { "c": 2, "e": 3 }, "d": [2, 3] }));
-    }
-}
-
-fn is_empty(v: &Value) -> bool {
-    match v {
-        Value::Null => true,
-        Value::Array(a) => a.is_empty(),
-        Value::Object(o) => o.is_empty(),
-        _ => false,
     }
 }

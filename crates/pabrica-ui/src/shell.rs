@@ -309,7 +309,7 @@ impl Workspace {
                         PaletteEvent::Run(Run::Action(a)) => {
                             this.run_action(a().as_ref(), window, cx)
                         }
-                        PaletteEvent::Run(Run::Page(_, name)) => {
+                        PaletteEvent::Run(Run::Page(name)) => {
                             this.run_page_action(name, window, cx)
                         }
                         PaletteEvent::Run(Run::Theme(name)) => this.set_theme(name.clone(), cx),
@@ -1792,6 +1792,20 @@ impl Render for Workspace {
     }
 }
 
+/// The notification tab a sidebar-button action opens.
+fn feed_group(action: &dyn gpui::Action) -> Option<pabrica_core::NotifyGroup> {
+    use pabrica_core::NotifyGroup::*;
+    let a = action.as_any();
+    [
+        (a.is::<OpenMentions>(), Mentions),
+        (a.is::<OpenWaiting>(), WaitingOnMe),
+        (a.is::<OpenPrFeed>(), Prs),
+        (a.is::<OpenOtherFeed>(), Other),
+    ]
+    .into_iter()
+    .find_map(|(hit, g)| hit.then_some(g))
+}
+
 #[cfg(test)]
 mod tests {
     use pabrica_core::{RowId, TodoId};
@@ -1926,18 +1940,4 @@ mod tests {
         assert_eq!(ctx.summary, "Board, Row r1");
         assert_eq!(screen_context(Page::Todo, None).summary, "Todo");
     }
-}
-
-/// The notification tab a sidebar-button action opens.
-fn feed_group(action: &dyn gpui::Action) -> Option<pabrica_core::NotifyGroup> {
-    use pabrica_core::NotifyGroup::*;
-    let a = action.as_any();
-    [
-        (a.is::<OpenMentions>(), Mentions),
-        (a.is::<OpenWaiting>(), WaitingOnMe),
-        (a.is::<OpenPrFeed>(), Prs),
-        (a.is::<OpenOtherFeed>(), Other),
-    ]
-    .into_iter()
-    .find_map(|(hit, g)| hit.then_some(g))
 }

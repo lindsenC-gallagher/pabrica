@@ -451,7 +451,7 @@ mod tests {
         assert_eq!(read(serde_json::json!("off")), Channel::OFF);
         let both = serde_json::json!({ "in_app": true, "os": true });
         assert_eq!(read(both), Channel::BOTH);
-        assert_eq!(read(serde_json::json!({ "os": true })).in_app, false);
+        assert!(!read(serde_json::json!({ "os": true })).in_app);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use pabrica_core::{NewRow, PipelineTemplates, RepoId, RowKind, StartAt, TaskKind};
 
 pub enum NewRowEvent {
-    Create(NewRow),
+    Create(Box<NewRow>),
     Cancel,
 }
 
@@ -60,17 +60,30 @@ pub fn start_steps_in(kind: RowKind, pipelines: &PipelineTemplates) -> Vec<TaskK
         .collect()
 }
 
+/// What the form's boxes and switches hold.
+pub struct Fields<'a> {
+    pub kind: RowKind,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub link: &'a str,
+    pub repo: Option<RepoId>,
+    pub start: StartAt,
+    pub yolo: bool,
+    pub hold: bool,
+}
+
 /// The row the form describes, or what is missing.
-pub fn build_row(
-    kind: RowKind,
-    title: &str,
-    body: &str,
-    link: &str,
-    repo: Option<RepoId>,
-    start: StartAt,
-    yolo: bool,
-    hold: bool,
-) -> Result<NewRow, &'static str> {
+pub fn build_row(f: Fields) -> Result<NewRow, &'static str> {
+    let Fields {
+        kind,
+        title,
+        body,
+        link,
+        repo,
+        start,
+        yolo,
+        hold,
+    } = f;
     let (title, link) = (title.trim(), link.trim());
     if title.is_empty() && link.is_empty() {
         return Err("Give it a title, or paste a PR or work item link.");
@@ -137,18 +150,18 @@ impl NewRowForm {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
-        let built = build_row(
-            self.kind,
-            &self.title.read(cx).value(),
-            &self.body.read(cx).value(),
-            &self.link.read(cx).value(),
-            self.repo.clone(),
-            self.start,
-            self.yolo,
-            self.hold,
-        );
+        let built = build_row(Fields {
+            kind: self.kind,
+            title: &self.title.read(cx).value(),
+            body: &self.body.read(cx).value(),
+            link: &self.link.read(cx).value(),
+            repo: self.repo.clone(),
+            start: self.start,
+            yolo: self.yolo,
+            hold: self.hold,
+        });
         match built {
-            Ok(row) => cx.emit(NewRowEvent::Create(row)),
+            Ok(row) => cx.emit(NewRowEvent::Create(Box::new(row))),
             Err(e) => {
                 self.error = Some(e.into());
                 cx.notify();
@@ -347,16 +360,24 @@ mod tests {
 
     #[test]
     fn the_form_builds_a_row_and_needs_a_title_or_a_link() {
-        let row = build_row(
-            RowKind::Feature,
-            " Export ",
-            "by month",
-            "",
-            Some("app".into()),
-            StartAt::Step(TaskKind::Develop),
-            true,
-            false,
-        )
+        let blank = |kind| Fields {
+            kind,
+            title: "",
+            body: "",
+            link: "",
+            repo: None,
+            start: StartAt::Auto,
+            yolo: false,
+            hold: false,
+        };
+        let row = build_row(Fields {
+            title: " Export ",
+            body: "by month",
+            repo: Some("app".into()),
+            start: StartAt::Step(TaskKind::Develop),
+            yolo: true,
+            ..blank(RowKind::Feature)
+        })
         .unwrap();
         assert_eq!(row.title, "Export");
         assert_eq!(row.body_md, "by month");
@@ -364,31 +385,21 @@ mod tests {
         assert_eq!(row.start, StartAt::Step(TaskKind::Develop));
         assert!(row.yolo);
         let url = "https://github.com/o/app/pull/7";
-        let row = build_row(
-            RowKind::Personal,
-            "",
-            "",
-            url,
-            None,
-            StartAt::Auto,
-            true,
-            true,
-        )
+        let row = build_row(Fields {
+            link: url,
+            yolo: true,
+            hold: true,
+            ..blank(RowKind::Personal)
+        })
         .unwrap();
         assert_eq!((row.title.as_str(), row.url.as_deref()), (url, Some(url)));
         assert!(!row.yolo, "only feature and bug rows take YOLO");
         assert!(row.hold);
         assert!(
-            build_row(
-                RowKind::Feature,
-                " ",
-                "",
-                "",
-                None,
-                StartAt::Auto,
-                false,
-                false
-            )
+            build_row(Fields {
+                title: " ",
+                ..blank(RowKind::Feature)
+            })
             .is_err()
         );
     }

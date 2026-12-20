@@ -378,10 +378,8 @@ async fn default_branch(g: Git<'_>, repo: &RepoConfig, path: &Path) -> Option<St
 fn sandboxed(repo: Option<&RepoConfig>, untrusted: bool) -> Option<RepoConfig> {
     let mut r = repo?.clone();
     // Pool clones take untrusted rows too, with hooks and filters off (`git_env`).
-    if untrusted {
-        if r.isolation == Isolation::InPlace {
-            r.isolation = Isolation::Worktree;
-        }
+    if untrusted && r.isolation == Isolation::InPlace {
+        r.isolation = Isolation::Worktree;
     }
     Some(r)
 }

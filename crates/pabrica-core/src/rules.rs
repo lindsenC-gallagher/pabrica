@@ -1465,8 +1465,8 @@ mod tests {
         let m = t.len() - 1;
         assert_eq!(t[m].kind, TaskKind::Merge);
         assert!(t[m].is_assigned_to_me());
-        for k in 0..m {
-            t[k].status = TaskStatus::Closed;
+        for task in &mut t[..m] {
+            task.status = TaskStatus::Closed;
         }
         assert!(settle(&mut t).is_empty(), "nothing to merge yet");
         assert_eq!(t[m].status, TaskStatus::Waiting);
@@ -2297,7 +2297,7 @@ mod tests {
         assert_eq!(t[0].status, TaskStatus::Waiting);
         assert_eq!(t[0].assignee, None);
         let none = std::collections::HashSet::new();
-        assert!(!is_available(&t[0], &[r.clone()], &t, &none));
+        assert!(!is_available(&t[0], std::slice::from_ref(&r), &t, &none));
 
         let answered = ev(EventKind::MyCommentAnswered {
             thread_id: "T1".into(),
@@ -2315,7 +2315,7 @@ mod tests {
         assert_eq!(role_for(check.kind), AgentRole::Reviewer);
         assert!(!writes_worktree(check.kind));
         t[0] = check;
-        assert!(is_available(&t[0], &[r.clone()], &t, &none));
+        assert!(is_available(&t[0], std::slice::from_ref(&r), &t, &none));
         assert!(
             check_reply_for(&r.id, &t, &answered).is_none(),
             "already turned"

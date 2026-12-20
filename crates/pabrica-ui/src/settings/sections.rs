@@ -1402,25 +1402,6 @@ fn about(cx: &gpui::App) -> impl IntoElement {
         )
 }
 
-#[cfg(test)]
-mod about_tests {
-    #[test]
-    fn the_version_is_semver() {
-        let parts: Vec<&str> = super::VERSION
-            .split(['-', '+'])
-            .next()
-            .unwrap()
-            .split('.')
-            .collect();
-        assert_eq!(parts.len(), 3, "{}", super::VERSION);
-        assert!(
-            parts.iter().all(|p| p.parse::<u64>().is_ok()),
-            "{}",
-            super::VERSION
-        );
-    }
-}
-
 impl SettingsPage {
     /// Pinned pages: web pages above Recent in the sidebar, each kept loaded once opened.
     fn pins(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1492,5 +1473,24 @@ impl SettingsPage {
                     })),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod about_tests {
+    #[test]
+    fn the_version_is_semver() {
+        let parts: Vec<&str> = super::VERSION
+            .split(['-', '+'])
+            .next()
+            .unwrap()
+            .split('.')
+            .collect();
+        assert_eq!(parts.len(), 3, "{}", super::VERSION);
+        assert!(
+            parts.iter().all(|p| p.parse::<u64>().is_ok()),
+            "{}",
+            super::VERSION
+        );
     }
 }

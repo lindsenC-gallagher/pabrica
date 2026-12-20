@@ -196,7 +196,7 @@ impl Query {
 pub enum Run {
     Action(fn() -> Box<dyn Action>),
     /// A page's own action, e.g. `board::CloseRow`, run on that page.
-    Page(pabrica_core::Page, &'static str),
+    Page(&'static str),
     Theme(String),
 }
 
@@ -217,17 +217,15 @@ pub fn commands(themes: &[String], keys: &ActiveKeys) -> Vec<PaletteCommand> {
             keys: Some(keys.keys(s)),
             run: Run::Action(s.action),
         })
-        .chain(
-            crate::leader::page_menus().flat_map(|(page, name, entries)| {
-                entries.iter().filter_map(move |e| {
-                    Some(PaletteCommand {
-                        label: format!("{name}: {}", e.label()),
-                        keys: Some(format!("space w {}", e.key)),
-                        run: Run::Page(page, e.action()?),
-                    })
+        .chain(crate::leader::page_menus().flat_map(|(_, name, entries)| {
+            entries.iter().filter_map(move |e| {
+                Some(PaletteCommand {
+                    label: format!("{name}: {}", e.label()),
+                    keys: Some(format!("space w {}", e.key)),
+                    run: Run::Page(e.action()?),
                 })
-            }),
-        )
+            })
+        }))
         .chain(themes.iter().map(|t| PaletteCommand {
             label: format!("Theme: {t}"),
             keys: None,

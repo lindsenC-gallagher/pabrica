@@ -688,7 +688,7 @@ impl BoardView {
             |this, _, ev: &new_row::NewRowEvent, window, cx| {
                 if let new_row::NewRowEvent::Create(row) = ev {
                     this.new_row_kind = row.kind;
-                    this.create_row(row.clone(), cx);
+                    this.create_row((**row).clone(), cx);
                 }
                 window.close_dialog(cx);
                 window.focus(&this.focus, cx);
@@ -1183,24 +1183,6 @@ impl Render for BoardView {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clicking_what_the_pane_shows_closes_it() {
-        let row = Sel::Row("row_feature".into());
-        let task = Sel::Task("task_3".into());
-        let showing = DetailTarget::Task("task_3".into());
-        assert!(BoardView::shows(Some(&showing), &task), "same card: close");
-        assert!(
-            !BoardView::shows(Some(&showing), &row),
-            "another one: switch"
-        );
-        assert!(!BoardView::shows(None, &task), "nothing open: open");
-    }
-}
-
 impl BoardView {
     /// `d d`: closes the selected open row after asking.
     /// Shift+K: the selected row's header lines in full, as hovering them shows.
@@ -1251,5 +1233,23 @@ impl BoardView {
         crate::detail::confirm_close_row(&view, window, cx, move |cmd, cx| {
             let _ = board.update(cx, |b, cx| b.send(vec![cmd], "Row closed", cx));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clicking_what_the_pane_shows_closes_it() {
+        let row = Sel::Row("row_feature".into());
+        let task = Sel::Task("task_3".into());
+        let showing = DetailTarget::Task("task_3".into());
+        assert!(BoardView::shows(Some(&showing), &task), "same card: close");
+        assert!(
+            !BoardView::shows(Some(&showing), &row),
+            "another one: switch"
+        );
+        assert!(!BoardView::shows(None, &task), "nothing open: open");
     }
 }

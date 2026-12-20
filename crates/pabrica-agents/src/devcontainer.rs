@@ -255,6 +255,13 @@ fn path_arg(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
+/// No console window per call: the app runs without one of its own.
+fn no_window(mut cmd: tokio::process::Command) -> tokio::process::Command {
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    cmd
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,11 +367,4 @@ mod tests {
         // The docs must not end the heredoc early.
         assert_eq!(s.lines().filter(|l| *l == "PABRICA_EOF").count(), 2);
     }
-}
-
-/// No console window per call: the app runs without one of its own.
-fn no_window(mut cmd: tokio::process::Command) -> tokio::process::Command {
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
-    cmd
 }

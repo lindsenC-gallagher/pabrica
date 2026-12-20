@@ -79,7 +79,10 @@ mod tests {
         es.apply(changes).await.unwrap();
     }
 
-    fn seqs(s: &State) -> (Vec<(String, u64)>, Vec<(String, u64)>) {
+    /// Titles with their numbers, in number order.
+    type Seqs = Vec<(String, u64)>;
+
+    fn seqs(s: &State) -> (Seqs, Seqs) {
         let mut rows: Vec<_> = s.rows.iter().map(|r| (r.title.clone(), r.seq)).collect();
         let mut tasks: Vec<_> = s.tasks.iter().map(|t| (t.title.clone(), t.seq)).collect();
         rows.sort_by_key(|x| x.1);

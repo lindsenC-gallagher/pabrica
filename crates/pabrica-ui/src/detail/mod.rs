@@ -1055,47 +1055,6 @@ fn yolo_toggle(row: &pabrica_core::Row) -> Option<Command> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pabrica_core::{Row, RowKind, RowState};
-
-    fn row(kind: RowKind, yolo: bool) -> Row {
-        Row {
-            id: RowId::from("row_1"),
-            kind,
-            title: "t".into(),
-            body_md: String::new(),
-            state: RowState::Open,
-            rank: 1,
-            hold: false,
-            yolo,
-            parent: None,
-            depends_on: vec![],
-            repo: None,
-            branch: None,
-            pr: None,
-            work_item: None,
-            agent: None,
-            created_at: chrono::Utc::now(),
-            closed_at: None,
-            seq: 0,
-        }
-    }
-
-    #[test]
-    fn the_row_pane_yolo_chip_flips_feature_and_bug_rows_only() {
-        let flip = |kind, on| match yolo_toggle(&row(kind, on)) {
-            Some(Command::RowUpdate { patch, .. }) => patch.yolo,
-            _ => None,
-        };
-        assert_eq!(flip(RowKind::Feature, false), Some(true));
-        assert_eq!(flip(RowKind::Bug, true), Some(false));
-        assert_eq!(flip(RowKind::PrReview, false), None);
-        assert_eq!(flip(RowKind::Personal, false), None);
-    }
-}
-
 /// Asks before closing a row, naming any agent the close would stop; OK hands `row.close` to `send`.
 pub(crate) fn confirm_close_row(
     row: &pabrica_core::RowView,
@@ -1147,4 +1106,45 @@ pub(crate) fn confirm_close_row(
             .description(description.clone())
             .footer(buttons)
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pabrica_core::{Row, RowKind, RowState};
+
+    fn row(kind: RowKind, yolo: bool) -> Row {
+        Row {
+            id: RowId::from("row_1"),
+            kind,
+            title: "t".into(),
+            body_md: String::new(),
+            state: RowState::Open,
+            rank: 1,
+            hold: false,
+            yolo,
+            parent: None,
+            depends_on: vec![],
+            repo: None,
+            branch: None,
+            pr: None,
+            work_item: None,
+            agent: None,
+            created_at: chrono::Utc::now(),
+            closed_at: None,
+            seq: 0,
+        }
+    }
+
+    #[test]
+    fn the_row_pane_yolo_chip_flips_feature_and_bug_rows_only() {
+        let flip = |kind, on| match yolo_toggle(&row(kind, on)) {
+            Some(Command::RowUpdate { patch, .. }) => patch.yolo,
+            _ => None,
+        };
+        assert_eq!(flip(RowKind::Feature, false), Some(true));
+        assert_eq!(flip(RowKind::Bug, true), Some(false));
+        assert_eq!(flip(RowKind::PrReview, false), None);
+        assert_eq!(flip(RowKind::Personal, false), None);
+    }
 }
