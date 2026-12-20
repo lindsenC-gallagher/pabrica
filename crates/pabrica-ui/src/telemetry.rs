@@ -415,7 +415,8 @@ pub fn mouse_layer() -> impl IntoElement {
     canvas(
         |_, _, _| {},
         |_, _, window, cx| {
-            note_focus(window, cx);
+            // After the frame: the frame being painted has no dispatch tree yet to read focus from.
+            window.defer(cx, note_focus);
             window.on_mouse_event(|e: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     on_down(e, window, cx);
