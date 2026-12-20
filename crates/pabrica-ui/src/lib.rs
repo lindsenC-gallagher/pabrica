@@ -8,6 +8,7 @@ mod assets;
 mod board;
 mod chat;
 mod detail;
+mod devops;
 mod history;
 mod hover_scroll;
 mod keymap;

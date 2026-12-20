@@ -27,13 +27,14 @@ use pabrica_core::{
 use crate::board::BoardView;
 use crate::chat::{ChatPanel, ChatPanelEvent};
 use crate::detail::{DETAIL_MIN_W, DetailEvent, DetailPane, DetailTarget};
+use crate::devops::DevopsPage;
 use crate::history::{HistoryPage, OpenEntity};
 use crate::keymap::{
     self, ActiveKeys, AskClaude, Dismiss, FocusPaneLeft, FocusPaneNext, FocusPanePrev,
     FocusPaneRight, FocusSidebar, GoBack, GoForward, Leader, NewChat, OpenFeed, OpenMentions,
-    OpenOtherFeed, OpenPalette, OpenPrFeed, OpenWaiting, Quit, SHORTCUTS, ShowBoard, ShowHistory,
-    ShowSettings, ShowTodo, ToggleKeyHints, TogglePinDetail, ToggleQueue, ToggleSidebar,
-    VIM_SHORTCUTS, ZoomIn, ZoomOut, ZoomReset, display_keys,
+    OpenOtherFeed, OpenPalette, OpenPrFeed, OpenWaiting, Quit, SHORTCUTS, ShowBoard, ShowDevops,
+    ShowHistory, ShowSettings, ShowTodo, ToggleKeyHints, TogglePinDetail, ToggleQueue,
+    ToggleSidebar, VIM_SHORTCUTS, ZoomIn, ZoomOut, ZoomReset, display_keys,
 };
 use crate::leader::{self, Step};
 use crate::palette::{Palette, PaletteEvent, Run, kind_label};
@@ -92,6 +93,7 @@ pub fn page_of(route: &Route) -> Page {
         Route::Board => Page::Board,
         Route::Todo | Route::Entity(EntityRef::Todo(_)) => Page::Todo,
         Route::History => Page::History,
+        Route::Devops => Page::Devops,
         Route::Settings(_) => Page::Settings,
         Route::Entity(_) => Page::Board,
     }
@@ -168,6 +170,7 @@ pub struct Workspace {
     board: Entity<BoardView>,
     todo: Entity<TodoPage>,
     history: Entity<HistoryPage>,
+    devops: Entity<DevopsPage>,
     settings: Entity<SettingsPage>,
     /// Detail of the entity opened from search, history or a toast.
     detail: Option<(Entity<DetailPane>, Subscription)>,
@@ -217,14 +220,12 @@ impl Workspace {
         };
         let todo = cx.new(|cx| TodoPage::new(engine.clone(), window, cx));
         let history = cx.new(|cx| HistoryPage::new(engine.clone(), window, cx));
+        let devops = cx.new(|cx| DevopsPage::new(engine.clone(), window, cx));
         let settings = cx.new(|cx| SettingsPage::new(engine.clone(), window, cx));
         let chat_panel = cx.new(|cx| ChatPanel::new(engine.clone(), window, cx));
         let mut subs = vec![
             // The board opening or closing its detail pane changes how side panels fit.
-            cx.observe(&board, |ws, board, cx| {
-                // The sidebar ticks the kind the board shows, however it changed.
-                let kind = board.read(cx).kind();
-                ws.sidebar.update(cx, |s, cx| s.set_board_kind(kind, cx));
+            cx.observe(&board, |ws, _, cx| {
                 // An open chat follows the board selection, so it knows what I am looking at.
                 if ws.chat_open {
                     let c = ws.screen(cx);
@@ -281,11 +282,6 @@ impl Workspace {
                     SidebarEvent::Search => this.run_action(&OpenPalette, window, cx),
                     SidebarEvent::Feed(g) => this.open_feed(Some(*g), window, cx),
                     SidebarEvent::OpenPin(url) => this.open_pin(url.clone(), window, cx),
-                    SidebarEvent::BoardKind(kind) => {
-                        this.go(Route::Board, window, cx);
-                        let kind = *kind;
-                        this.board.update(cx, |b, cx| b.set_kind(kind, cx));
-                    }
                     SidebarEvent::JumpToTask(id) => {
                         this.go(Route::Board, window, cx);
                         let id = id.clone();
@@ -374,6 +370,7 @@ impl Workspace {
             board,
             todo,
             history,
+            devops,
             settings,
             detail: None,
             tabs: Vec::new(),
@@ -662,6 +659,7 @@ impl Workspace {
             }
             (_, Page::Todo) => window.focus(&self.todo.focus_handle(cx), cx),
             (_, Page::History) => window.focus(&self.history.focus_handle(cx), cx),
+            (_, Page::Devops) => window.focus(&self.devops.focus_handle(cx), cx),
             (_, Page::Board) if self.active_tab.is_none() => {
                 window.focus(&self.board.focus_handle(cx), cx)
             }
@@ -705,6 +703,7 @@ impl Workspace {
             Page::Board => window.focus(&self.board.focus_handle(cx), cx),
             Page::Todo => window.focus(&self.todo.focus_handle(cx), cx),
             Page::History => window.focus(&self.history.focus_handle(cx), cx),
+            Page::Devops => window.focus(&self.devops.focus_handle(cx), cx),
             _ => window.focus(&self.focus, cx),
         }
     }
@@ -725,6 +724,8 @@ impl Workspace {
             self.go(Route::Todo, window, cx);
         } else if is(&ShowHistory) {
             self.go(Route::History, window, cx);
+        } else if is(&ShowDevops) {
+            self.go(Route::Devops, window, cx);
         } else if is(&ShowSettings) {
             self.go(Route::Settings(None), window, cx);
         } else if is(&GoBack) {
@@ -952,6 +953,7 @@ impl Workspace {
                     Page::Board => self.board.focus_handle(cx),
                     Page::Todo => self.todo.focus_handle(cx),
                     Page::History => self.history.focus_handle(cx),
+                    Page::Devops => self.devops.focus_handle(cx),
                     Page::Settings => self.settings.focus_handle(cx),
                 },
             }),
@@ -1431,6 +1433,7 @@ impl Workspace {
             Page::Board => self.board.clone().into_any_element(),
             Page::Todo => self.todo.clone().into_any_element(),
             Page::History => self.history.clone().into_any_element(),
+            Page::Devops => self.devops.clone().into_any_element(),
             Page::Settings => self.settings.clone().into_any_element(),
         }
     }

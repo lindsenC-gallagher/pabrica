@@ -641,7 +641,8 @@ pub const CONTROLLED: &[&str] = &[
 
 /// Keys deliberately left to the file and the API for now.
 #[cfg(test)]
-pub const NOT_ON_PAGE: &[&str] = &["ui.**"];
+// `devops.**`: dashboards are edited on the DevOps page; contexts and sources in the file.
+pub const NOT_ON_PAGE: &[&str] = &["ui.**", "devops.**"];
 
 /// Whether `path` (with `*` indexes) matches a pattern from [`CONTROLLED`] or [`NOT_ON_PAGE`].
 #[cfg(test)]

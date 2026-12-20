@@ -20,6 +20,7 @@ gpui::actions!(
         ShowBoard,
         ShowTodo,
         ShowHistory,
+        ShowDevops,
         ShowSettings,
         OpenPalette,
         ToggleKeyHints,
@@ -164,6 +165,15 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(ShowHistory),
         PAGES,
         "Go to History",
+        true,
+    ),
+    s(
+        "alt-d",
+        // The terminal keeps Alt+letter for the shell.
+        Some("!Terminal"),
+        || Box::new(ShowDevops),
+        PAGES,
+        "Go to DevOps",
         true,
     ),
     s(
@@ -882,6 +892,7 @@ mod tests {
             Box::new(ShowBoard) as Box<dyn Action>,
             Box::new(ShowTodo),
             Box::new(ShowHistory),
+            Box::new(ShowDevops),
             Box::new(ShowSettings),
             Box::new(OpenPalette),
             Box::new(AskClaude),

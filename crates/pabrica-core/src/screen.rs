@@ -12,17 +12,25 @@ pub enum Page {
     Board,
     Todo,
     History,
+    Devops,
     Settings,
 }
 
 impl Page {
-    pub const ALL: [Page; 4] = [Page::Board, Page::Todo, Page::History, Page::Settings];
+    pub const ALL: [Page; 5] = [
+        Page::Board,
+        Page::Todo,
+        Page::History,
+        Page::Devops,
+        Page::Settings,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Page::Board => "Board",
             Page::Todo => "Todo",
             Page::History => "History",
+            Page::Devops => "DevOps",
             Page::Settings => "Settings",
         }
     }
@@ -35,6 +43,7 @@ pub enum Route {
     Board,
     Todo,
     History,
+    Devops,
     Settings(Option<String>),
     Entity(EntityRef),
 }

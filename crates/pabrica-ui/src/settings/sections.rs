@@ -1341,6 +1341,7 @@ fn page_slug(p: Page) -> &'static str {
         Page::Board => "board",
         Page::Todo => "todo",
         Page::History => "history",
+        Page::Devops => "devops",
         Page::Settings => "settings",
     }
 }

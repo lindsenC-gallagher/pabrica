@@ -4,8 +4,8 @@
 //! `p` pins, `Ctrl+B` or the header button collapses it to icons, labelled on hover.
 
 use gpui::{
-    Action, AnyElement, App, AppContext, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    Action, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -20,13 +20,13 @@ use gpui_component::{
 };
 use pabrica_core::{
     BoardFilter, BoardSnapshot, Command, EngineHandle, EntityRef, Notification, NotifyGroup,
-    OrchestratorState, Page, RecentItem, Reply, Route, RowKind, SessionState, TaskId, TaskKind,
-    TaskStatus, TodoFilter, Topic, Topics,
+    OrchestratorState, Page, RecentItem, Reply, Route, SessionState, TaskId, TaskKind, TaskStatus,
+    TodoFilter, Topic, Topics,
 };
 
 use crate::keymap::{
     self, ActiveKeys, AskClaude, OpenPalette, OpenSelected, SelectNext, SelectPrev, ShowBoard,
-    ShowHistory, ShowSettings, ShowTodo, TogglePin,
+    ShowDevops, ShowHistory, ShowSettings, ShowTodo, TogglePin,
 };
 use crate::panel::{self, Side};
 use crate::theme::{remote_state_color, status_color};
@@ -42,8 +42,6 @@ pub enum SidebarEvent {
     JumpToTask(TaskId),
     /// Show this pinned page: its URL.
     OpenPin(String),
-    /// Show only this kind of row on the board, or every kind.
-    BoardKind(Option<RowKind>),
 }
 
 /// Agent work that runs without being asked, so it spends tokens (the Agents menu, U24).
@@ -90,19 +88,6 @@ pub fn token_ticks(
             .iter()
             .map(|(k, label)| (Some(*k), *label, !manual.contains(k))),
     );
-    out
-}
-
-/// The Board submenu: `None` is All, then each row kind by its plural name.
-pub fn kind_entries() -> Vec<(Option<RowKind>, String)> {
-    let mut out = vec![(None, "All".to_owned())];
-    out.extend(RowKind::ALL.into_iter().map(|k| {
-        let name = match k {
-            RowKind::Personal => k.label().to_owned(),
-            _ => format!("{}s", k.label()),
-        };
-        (Some(k), name)
-    }));
     out
 }
 
@@ -190,8 +175,6 @@ pub struct Sidebar {
     unread_titles: BTreeMap<NotifyGroup, Vec<String>>,
     /// Sections folded to their title, from `ui.sidebar.collapsed_sections`.
     folded: BTreeSet<Fold>,
-    /// The row kind the board shows, or every kind; kept in step by the shell.
-    board_kind: Option<RowKind>,
     /// `orchestrator.manual_kinds`: token-spending work switched off.
     manual_kinds: BTreeSet<TaskKind>,
     queue: Option<OrchestratorState>,
@@ -248,7 +231,6 @@ impl Sidebar {
             unread_titles: BTreeMap::new(),
             manual_kinds: BTreeSet::new(),
             folded: BTreeSet::new(),
-            board_kind: None,
             queue: None,
             active: Vec::new(),
             recent_scroll: gpui::ScrollHandle::new(),
@@ -476,51 +458,6 @@ impl Sidebar {
         .detach();
     }
 
-    /// The board's row kind changed (from here, a key or a cleared filter): tick it in the menu.
-    pub fn set_board_kind(&mut self, kind: Option<RowKind>, cx: &mut Context<Self>) {
-        if self.board_kind != kind {
-            self.board_kind = kind;
-            cx.notify();
-        }
-    }
-
-    /// Board's submenu: All, then one entry per row kind.
-    fn kind_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, hover, accent, accent_fg) = (
-            theme.muted_foreground,
-            theme.sidebar_accent.opacity(0.4),
-            theme.sidebar_accent,
-            theme.sidebar_accent_foreground,
-        );
-        let mut menu = v_flex().gap_0p5();
-        for (i, (kind, label)) in kind_entries().into_iter().enumerate() {
-            let on = self.board_kind == kind;
-            menu = menu.child(
-                h_flex()
-                    .id(("board-kind", i))
-                    .pl(px(32.0))
-                    .pr_2()
-                    .h(gpui::rems(1.5))
-                    .rounded_md()
-                    .text_sm()
-                    .text_color(muted)
-                    .hover(move |s| s.bg(hover))
-                    .when(on, |d| {
-                        d.bg(accent)
-                            .text_color(accent_fg)
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.set_board_kind(kind, cx);
-                        cx.emit(SidebarEvent::BoardKind(kind));
-                    }))
-                    .child(label),
-            );
-        }
-        menu
-    }
-
     /// Pinned pages as listed: none while Pinned is folded.
     fn shown_pins(&self) -> &[pabrica_config::PinConfig] {
         if self.folded.contains(&Fold::Pinned) {
@@ -641,6 +578,7 @@ pub fn page_route(p: Page) -> Route {
         Page::Board => Route::Board,
         Page::Todo => Route::Todo,
         Page::History => Route::History,
+        Page::Devops => Route::Devops,
         Page::Settings => Route::Settings(None),
     }
 }
@@ -650,6 +588,7 @@ fn page_icon(p: Page) -> IconName {
         Page::Board => IconName::LayoutDashboard,
         Page::Todo => IconName::CircleCheck,
         Page::History => IconName::BookOpen,
+        Page::Devops => IconName::Network,
         Page::Settings => IconName::Settings,
     }
 }
@@ -659,6 +598,7 @@ fn page_action(p: Page) -> Box<dyn Action> {
         Page::Board => Box::new(ShowBoard),
         Page::Todo => Box::new(ShowTodo),
         Page::History => Box::new(ShowHistory),
+        Page::Devops => Box::new(ShowDevops),
         Page::Settings => Box::new(ShowSettings),
     }
 }
@@ -986,9 +926,6 @@ impl Render for Sidebar {
                     .font_weight(FontWeight::SEMIBOLD);
             }
             nav = nav.child(row);
-            if page == Page::Board && self.page == Page::Board && !collapsed {
-                nav = nav.child(self.kind_menu(cx));
-            }
         }
 
         let mut recent = v_flex().gap_0p5();
@@ -1006,28 +943,8 @@ impl Render for Sidebar {
             let title = SharedString::from(pin.title.clone());
             let url = pin.url.clone();
             let line = self
-                .row(
-                    Page::ALL.len() + j,
-                    focused,
-                    icon,
-                    title.clone(),
-                    h_flex(),
-                    cx,
-                )
-                .text_sm()
-                .on_drag(DragPin(j, title), |d, _, _, cx| {
-                    cx.new(|_| PinGhost(d.1.clone()))
-                })
-                // The line shows where the pin lands: above when moving up, below when down.
-                .drag_over::<DragPin>(move |s, d, _, cx| {
-                    let s = s.border_color(cx.theme().primary);
-                    if d.0 > j {
-                        s.border_t_2()
-                    } else {
-                        s.border_b_2()
-                    }
-                })
-                .on_drop(cx.listener(move |s, d: &DragPin, _, cx| s.move_pin(d.0, j, cx)));
+                .row(Page::ALL.len() + j, focused, icon, title, h_flex(), cx)
+                .text_sm();
             recent = recent.child(if collapsed {
                 line
             } else {
@@ -1520,24 +1437,6 @@ mod tests {
     }
 
     #[test]
-    fn the_board_submenu_lists_all_then_every_row_kind() {
-        let entries = kind_entries();
-        assert_eq!(entries[0], (None, "All".to_owned()));
-        assert_eq!(entries.len(), RowKind::ALL.len() + 1);
-        let names: Vec<_> = entries.iter().map(|e| e.1.as_str()).collect();
-        for want in [
-            "Features",
-            "Bugs",
-            "PR reviews",
-            "Work items",
-            "Personal",
-            "Prompts",
-        ] {
-            assert!(names.contains(&want), "{want} in {names:?}");
-        }
-    }
-
-    #[test]
     fn folding_a_section_saves_the_set_and_reads_back() {
         let mut folded = BTreeSet::new();
         let patch = fold_patch(&mut folded, Fold::Agents);
@@ -1637,55 +1536,7 @@ fn fetch_icon(url: &str) -> Option<Vec<u8>> {
     Some(png.into_inner())
 }
 
-/// A pinned page being dragged: its index and title.
-#[derive(Clone)]
-struct DragPin(usize, SharedString);
-
-/// What follows the pointer while a pin is dragged.
-struct PinGhost(SharedString);
-
-impl Render for PinGhost {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .bg(theme.sidebar_accent)
-            .text_color(theme.sidebar_accent_foreground)
-            .text_sm()
-            .shadow_md()
-            .child(self.0.clone())
-    }
-}
-
-/// `list` with the item at `from` moved to `to`; out of range leaves it as it was.
-pub fn moved<T: Clone>(list: &[T], from: usize, to: usize) -> Vec<T> {
-    let mut out = list.to_vec();
-    if from < out.len() && to < out.len() {
-        let item = out.remove(from);
-        out.insert(to, item);
-    }
-    out
-}
-
 impl Sidebar {
-    /// Drops pin `from` on pin `to`'s place and saves the new order to `ui.pins`.
-    fn move_pin(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        if from == to {
-            return;
-        }
-        self.pins = moved(&self.pins, from, to);
-        self.cursor = Page::ALL.len() + to;
-        cx.notify();
-        let patch = serde_json::json!({ "ui": { "pins": self.pins } });
-        let engine = self.engine.clone();
-        cx.spawn(async move |_, _| {
-            let _ = engine.call(Command::ConfigPatch { patch }).await;
-        })
-        .detach();
-    }
-
     /// Takes `ui.pins` from config and starts loading any icon not seen yet.
     fn set_pins(&mut self, config: &serde_json::Value, cx: &mut Context<Self>) {
         self.pins = config
@@ -1720,23 +1571,6 @@ impl Sidebar {
 #[cfg(test)]
 mod pin_tests {
     use super::*;
-
-    #[test]
-    fn dragging_a_pin_moves_it_to_the_place_it_is_dropped_on() {
-        let pins = ["a", "b", "c", "d"];
-        assert_eq!(
-            moved(&pins, 0, 2),
-            ["b", "c", "a", "d"],
-            "down: lands after c"
-        );
-        assert_eq!(
-            moved(&pins, 3, 1),
-            ["a", "d", "b", "c"],
-            "up: lands before b"
-        );
-        assert_eq!(moved(&pins, 1, 3), ["a", "c", "d", "b"], "to the end");
-        assert_eq!(moved(&pins, 1, 9), pins, "out of range: unchanged");
-    }
 
     #[test]
     fn a_pin_uses_its_own_icon_or_its_site_favicon() {

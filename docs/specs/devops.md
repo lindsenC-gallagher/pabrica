@@ -2,7 +2,7 @@
 
 ## What it does
 
-The DevOps page shows your Kubernetes pods and follows one request through CloudWatch logs from several services. It only reads.
+The DevOps page shows your Kubernetes pods and follows one request through CloudWatch logs from several services. It only reads. Open it from the sidebar, `Alt+D`, or `Space d` in vim style.
 
 ## Behaviour the user sees
 
