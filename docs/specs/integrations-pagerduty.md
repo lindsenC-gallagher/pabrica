@@ -60,4 +60,4 @@ The demo window can raise a pretend incident (`demo {"action":"incident", ...}`)
 
 ## Status
 
-Done: polling, rows, rules, notifications, todos, the investigation brief, acknowledge and resolve, Settings, demo event. Left: rules have no Settings editor (edit `config.yaml`); the poll does not page past 500 open incidents.
+Done: polling, rows, rules, notifications, todos, the investigation brief, acknowledge and resolve, Settings (with a rules editor: one card per rule with service, urgency Any/High/Low and Notify/Investigate/Add a todo), demo event. Left: the poll does not page past 500 open incidents.

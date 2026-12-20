@@ -697,13 +697,15 @@ pub const CONTROLLED: &[&str] = &[
     "pagerduty.poll_secs",
     "pagerduty.auto_investigate",
     "pagerduty.from_email",
+    "pagerduty.rules.*.service",
+    "pagerduty.rules.*.urgency",
+    "pagerduty.rules.*.actions.**",
 ];
 
 /// Keys deliberately left to the file and the API for now.
 #[cfg(test)]
 // `devops.dashboards.**`: dashboards are made and edited on the DevOps page.
-// `pagerduty.rules.**`: per-service rules are edited in the file.
-pub const NOT_ON_PAGE: &[&str] = &["ui.**", "devops.dashboards.**", "pagerduty.rules.**"];
+pub const NOT_ON_PAGE: &[&str] = &["ui.**", "devops.dashboards.**"];
 
 /// Whether `path` (with `*` indexes) matches a pattern from [`CONTROLLED`] or [`NOT_ON_PAGE`].
 #[cfg(test)]

@@ -1,16 +1,35 @@
 //! The PagerDuty section: on/off, which incidents to follow, what a new one starts, and the token.
 
-use gpui::{Context, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::Input;
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, IconName, Selectable as _, Sizable, h_flex, v_flex};
 use pabrica_config::PAGERDUTY_SECRET;
-use pabrica_core::{Command, Reply, SecretKey};
-use serde_json::Value;
+use pabrica_core::{Command, IncidentAction, IncidentUrgency, Reply, SecretKey};
+use serde_json::{Value, json};
 
 use super::form::FieldKind;
+use super::sections::card;
 use super::{SettingsPage, TestResult, describe};
+
+const RULES: &str = "pagerduty.rules";
+
+const ACTIONS: [(&str, IncidentAction); 3] = [
+    ("Notify", IncidentAction::Notify),
+    ("Investigate", IncidentAction::Investigate),
+    ("Add a todo", IncidentAction::Todo),
+];
+
+/// `cur` with `action` added or taken out, in the order of [`ACTIONS`].
+fn toggled(cur: &[IncidentAction], action: IncidentAction, on: bool) -> Vec<IncidentAction> {
+    ACTIONS
+        .iter()
+        .map(|(_, a)| *a)
+        .filter(|a| if *a == action { on } else { cur.contains(a) })
+        .collect()
+}
 
 impl SettingsPage {
     pub(super) fn pagerduty(
@@ -79,10 +98,109 @@ impl SettingsPage {
             "pagerduty.auto_investigate",
             "Start the investigation by itself",
             "An agent reads pods, logs and recent deploys, then writes the likely cause on the row. \
-             Off: the row waits on hold until you release it. Rules in config.yaml (pagerduty.rules) \
-             can pick per service: notify, investigate, todo.",
+             Off: the row waits on hold until you release it.",
             cx,
         ))
+        .child(self.pd_rules(window, cx))
+    }
+
+    /// One card per rule; the first rule that matches a new incident decides what happens.
+    fn pd_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = cx.theme().clone();
+        let mut col = v_flex()
+            .gap_2()
+            .child(self.section_title("Rules", cx))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "The first rule that matches a new incident picks what happens. With no match it notifies and investigates.",
+            ));
+        let rules = self.config.pagerduty.rules.clone();
+        for (i, rule) in rules.iter().enumerate() {
+            let base = format!("{RULES}.{i}");
+            let mut urgency = h_flex().gap_1();
+            for (label, value) in [
+                ("Any", None),
+                ("High", Some(IncidentUrgency::High)),
+                ("Low", Some(IncidentUrgency::Low)),
+            ] {
+                let path = format!("{base}.urgency");
+                urgency = urgency.child(
+                    Button::new(SharedString::from(format!("pd-urgency-{i}-{label}")))
+                        .label(label)
+                        .outline()
+                        .small()
+                        .selected(rule.urgency == value)
+                        .on_click(cx.listener(move |p, _, _, cx| p.set(&path, json!(value), cx))),
+                );
+            }
+            let mut actions = h_flex().gap_3();
+            for (label, action) in ACTIONS {
+                let path = format!("{base}.actions");
+                actions = actions.child(
+                    Checkbox::new(SharedString::from(format!("pd-action-{i}-{label}")))
+                        .label(label)
+                        .checked(rule.actions.contains(&action))
+                        .on_click(cx.listener(move |p, on: &bool, _, cx| {
+                            let cur = p
+                                .config
+                                .pagerduty
+                                .rules
+                                .get(i)
+                                .map(|r| r.actions.clone())
+                                .unwrap_or_default();
+                            p.set(&path, json!(toggled(&cur, action, *on)), cx)
+                        })),
+                );
+            }
+            let what = if rule.service.trim().is_empty() {
+                "this rule".to_owned()
+            } else {
+                format!("the rule for {}", rule.service)
+            };
+            col = col.child(
+                card(cx)
+                    .p_2()
+                    .gap_1()
+                    .child(self.text_row(
+                        &format!("{base}.service"),
+                        "Service",
+                        "A service id or name. Blank or * matches every service.",
+                        FieldKind::Plain,
+                        window,
+                        cx,
+                    ))
+                    .child(self.row(&format!("{base}.urgency"), "Urgency", "", urgency, cx))
+                    .child(self.row(
+                        &format!("{base}.actions"),
+                        "Then",
+                        "Investigate also needs Start the investigation by itself.",
+                        actions,
+                        cx,
+                    ))
+                    .child(
+                        h_flex().child(
+                            Button::new(SharedString::from(format!("pd-remove-rule-{i}")))
+                                .label("Remove rule")
+                                .danger()
+                                .small()
+                                .on_click(cx.listener(move |p, _, window, cx| {
+                                    p.confirm_remove(RULES, i, what.clone(), window, cx)
+                                })),
+                        ),
+                    ),
+            );
+        }
+        col.child(
+            h_flex().child(
+                Button::new("pd-add-rule")
+                    .icon(IconName::Plus)
+                    .label("Add rule")
+                    .outline()
+                    .small()
+                    .on_click(cx.listener(|p, _, _, cx| {
+                        p.add(RULES, json!({ "service": "", "actions": ["notify"] }), cx)
+                    })),
+            ),
+        )
     }
 
     fn pd_switch(&self, path: &str, title: &str, help: &str, cx: &mut Context<Self>) -> gpui::Div {
@@ -216,5 +334,53 @@ impl SettingsPage {
         })
         .detach();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::form::{CONTROLLED, covered, edit, leaf_paths};
+    use super::*;
+    use pabrica_config::Config;
+
+    #[test]
+    fn every_rule_key_has_a_control() {
+        let c: Config = serde_json::from_value(json!({ "pagerduty": { "rules": [
+            { "service": "PABC", "urgency": "high", "actions": ["notify", "todo"] }
+        ]}}))
+        .unwrap();
+        let missing: Vec<String> = leaf_paths(&serde_json::to_value(&c).unwrap())
+            .into_iter()
+            .filter(|p| p.starts_with("pagerduty") && !covered(p, CONTROLLED))
+            .collect();
+        assert!(missing.is_empty(), "no control for {missing:?}");
+    }
+
+    #[test]
+    fn rule_edits_are_valid_config() {
+        use IncidentAction::*;
+        assert_eq!(toggled(&[Todo], Notify, true), [Notify, Todo]);
+        assert_eq!(toggled(&[Notify, Todo], Todo, false), [Notify]);
+        let current = serde_json::to_value(
+            serde_json::from_value::<Config>(json!({ "pagerduty": { "rules": [
+                { "service": "PABC", "urgency": "low", "actions": ["notify"] }
+            ]}}))
+            .unwrap(),
+        )
+        .unwrap();
+        for (path, value) in [
+            ("pagerduty.rules.0.urgency", json!(None::<IncidentUrgency>)),
+            (
+                "pagerduty.rules.0.urgency",
+                json!(Some(IncidentUrgency::High)),
+            ),
+            (
+                "pagerduty.rules.0.actions",
+                json!(toggled(&[], Investigate, true)),
+            ),
+            ("pagerduty.rules.0.service", json!("")),
+        ] {
+            assert!(edit(&current, path, value).is_ok(), "{path}");
+        }
     }
 }
