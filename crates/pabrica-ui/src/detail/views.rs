@@ -11,8 +11,7 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use pabrica_core::{
-    Agent, AgentId, AgentRole, BlockReason, SessionState, Skill, Task, TaskKind, TaskStatus,
-    role_for,
+    Agent, AgentId, AgentRole, BlockReason, SessionState, Task, TaskKind, TaskStatus, role_for,
 };
 
 use super::session::{LineKind, lines};
@@ -45,7 +44,8 @@ pub(crate) fn assign_choices(roster: &[Agent], kind: TaskKind) -> Vec<(String, O
         let label = if a.id.is_me() {
             "Me (no agent picks it up)".to_owned()
         } else {
-            format!("{} ({})", a.name, Skill::list_text(&a.skill_set()))
+            // Name only: model and effort are set per task, not per agent (2026-12-21).
+            a.name.clone()
         };
         (label, Some(a.id.clone()))
     });
@@ -1314,9 +1314,9 @@ mod assign_tests {
             names,
             [
                 "Let pabrica pick",
-                "Architect (Plan)",
-                "Developer (Develop · Chore)",
-                "Reviewer (Review)",
+                "Architect",
+                "Developer",
+                "Reviewer",
                 "Me (no agent picks it up)"
             ]
         );

@@ -46,7 +46,7 @@ The board is the main page. It shows every open row as a lane and every task as 
 **Detail pane**
 
 - **Row detail** tabs: Overview (markdown body, links), Tasks, Artifacts, Decisions, PR, Work item, Timeline.
-- **Assignee** (U14): the task Overview's "Assignee" button opens a menu: Let pabrica pick, each enabled agent, and Me (no agent picks it up). Human review, Signoff and Merge offer only Me. It sends `task.assign`.
+- **Assignee** (U14): the task Overview's "Assignee" button opens a menu: Let pabrica pick, each enabled agent by name only (model and effort are per task, not per agent, so no skill list), and Me (no agent picks it up). Human review, Signoff and Merge offer only Me. It sends `task.assign`.
 - **Waits on** (U20): the chip counts the open tasks this one depends on. Hover lists each with its status; click opens a menu to open one.
 - **Triage comment** (U23): a blocked one shows **Fix it** (an agent applies the verdict; the reply box text goes along as a note) and **Dismiss** (closes it, nothing posted on the PR).
 - **Task detail** tabs: Overview, Session (transcript, reply box, Allow / Deny, "Take over in terminal"), Terminal.
@@ -81,7 +81,7 @@ The board is the main page. It shows every open row as a lane and every task as 
 **Links and web tabs (U7, U10)**
 
 - GitHub, GitLab and Azure DevOps links open in a **web tab** in the main window, in place of the page; other links open in the browser. The detail header's button reads **Open** for those.
-- The tab strip shows the app first as a factory icon (tooltip "pabrica"; it cannot be closed), then one tab per page with its title and a close button. The sidebar and any navigation show the app; web tabs stay loaded in the background.
+- The tab strip shows the app first as a factory icon (tooltip "pabrica"; it cannot be closed), then one tab per page with its title and a close button. `Ctrl+Tab` and `Ctrl+Shift+Tab` step through the app and its tabs, wrapping round; `Ctrl+W` closes the tab on show (not in the terminal, which keeps Ctrl+W). The sidebar and any navigation show the app; web tabs stay loaded in the background.
 - A web tab's toolbar has back, forward, reload, the URL and **Open in browser**. A link that asks for a new window opens a new tab; a link already open switches to its tab.
 - The page hides while a dialog or an overlaid right panel shows, because the native view would cover it.
 - Right-click a link (detail header button, task Source and answer links, work item links, timeline lines) for **Open here**, **Open in browser** and **Copy link**.
