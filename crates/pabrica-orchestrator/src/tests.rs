@@ -1330,6 +1330,28 @@ async fn row_folder_readies_the_workspace_and_names_it() {
 }
 
 #[tokio::test]
+async fn a_row_with_no_repo_says_so_instead_of_an_os_error() {
+    let h = H::new();
+    let row = match h
+        .call(Command::RowCreate(NewRow::new(
+            RowKind::WorkItem,
+            "no repo",
+        )))
+        .await
+    {
+        Reply::Created { id } => RowId(id),
+        r => panic!("{r:?}"),
+    };
+    let e = h
+        .engine
+        .call(Command::RowFolder { id: row })
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotFound);
+    assert!(e.message.contains("no repo"), "{}", e.message);
+}
+
+#[tokio::test]
 async fn an_event_task_kind_switched_off_is_not_made() {
     let mut cfg = config();
     cfg.orchestrator.event_tasks_off.insert(TaskKind::FixCi);

@@ -15,6 +15,8 @@ pub enum WorkspaceError {
     Git(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("the repo folder {0} does not exist")]
+    NoRepoFolder(String),
     /// Not removed, so no work is lost.
     #[error("kept {path}: {why}")]
     Kept { path: String, why: String },
@@ -772,6 +774,11 @@ impl Workspaces for GitWorkspaces {
                 env,
             });
         };
+        if repo.pool.is_empty() && !repo.path.exists() {
+            return Err(WorkspaceError::NoRepoFolder(
+                repo.path.display().to_string(),
+            ));
+        }
         let branch = (!review).then(|| {
             row.branch
                 .clone()

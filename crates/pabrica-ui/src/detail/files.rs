@@ -27,7 +27,7 @@ use gpui_component::input::{
 use gpui_component::{ActiveTheme, WindowExt as _, h_flex, v_flex};
 use lsp::LspClient;
 use lsp_types as lt;
-use pabrica_core::{ActionKind, Command, EngineHandle, Reply, RowId};
+use pabrica_core::{ActionKind, Command, EngineHandle, ErrorCode, Reply, RowId};
 use serde_json::{Value, json};
 
 gpui::actions!(files, [FindReferences, SaveFile]);
@@ -290,7 +290,10 @@ impl FilesView {
                         v.rebuild_tree(cx);
                     }
                     Ok(_) => v.error = Some("The engine sent no folder.".into()),
-                    Err(e) => v.error = Some(e.message),
+                    Err(e) if e.code == ErrorCode::NotFound => v.error = Some(e.message),
+                    Err(e) => {
+                        v.error = Some(format!("Could not open the row's folder: {}", e.message))
+                    }
                 }
                 cx.notify();
             });
@@ -983,7 +986,7 @@ impl Render for FilesView {
         };
         if self.root.is_none() {
             let text = match &self.error {
-                Some(e) => format!("Could not open the row's folder: {e}"),
+                Some(e) => e.clone(),
                 None => "Getting the row's folder ready…".into(),
             };
             return div().size_full().child(muted(text)).into_any_element();

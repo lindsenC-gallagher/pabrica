@@ -3232,6 +3232,16 @@ impl Core {
         tokio::spawn(async move {
             let cfg = deps.config.current();
             let repo = row.repo.as_ref().and_then(|id| cfg.repo(id)).cloned();
+            // Say plainly why there is no folder, rather than a bare OS error (later.md).
+            let missing = match (&row.repo, &repo) {
+                (None, _) => Some("This row has no repo yet, so it has no files. Give it a repo to see them here.".to_owned()),
+                (Some(id), None) => Some(format!("The row's repo \"{id}\" is not in Settings → Repos.")),
+                _ => None,
+            };
+            if let Some(m) = missing {
+                let _ = reply.send(Err(EngineError::new(ErrorCode::NotFound, m)));
+                return;
+            }
             let ws = {
                 let _g = lock.lock().await;
                 deps.workspaces
