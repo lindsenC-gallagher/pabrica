@@ -500,6 +500,20 @@ impl BoardView {
     }
 
     /// Selects the task, scrolls it into view and gives the board focus.
+    /// Selects the row or task another page or the API opened, so the board shows where it is.
+    pub fn select_entity(&mut self, e: &pabrica_core::EntityRef, cx: &mut Context<Self>) {
+        match e {
+            pabrica_core::EntityRef::Row(id) => self.select(Sel::Row(id.clone()), cx),
+            pabrica_core::EntityRef::Task(id) => self.select(Sel::Task(id.clone()), cx),
+            _ => {}
+        }
+    }
+
+    /// The filter the board shows, for Ask Claude's view of the screen.
+    pub fn filter(&self) -> &BoardFilter {
+        &self.filter
+    }
+
     pub fn jump_to_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         self.select(Sel::Task(id), cx);
         window.focus(&self.focus, cx);

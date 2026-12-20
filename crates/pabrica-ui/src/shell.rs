@@ -193,6 +193,8 @@ pub struct Workspace {
     chat_open: bool,
     /// The open leader menu (vim style): its title and entries.
     leader: Option<(&'static str, &'static [leader::Entry])>,
+    /// What `app.screen` last heard, so a board redraw does not send it again.
+    reported: Option<ScreenContext>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _events: Task<()>,
@@ -231,11 +233,8 @@ impl Workspace {
                 // The sidebar ticks the kind the board shows, however it changed.
                 let kind = board.read(cx).kind();
                 ws.sidebar.update(cx, |s, cx| s.set_board_kind(kind, cx));
-                // An open chat follows the board selection, so it knows what I am looking at.
-                if ws.chat_open {
-                    let c = ws.screen(cx);
-                    ws.chat_panel.update(cx, |p, cx| p.set_context(c, cx));
-                }
+                // An open chat and `app.screen` follow the board selection and filter.
+                ws.report_screen(cx);
                 cx.notify()
             }),
             cx.subscribe(&board, |this, _, _: &crate::board::DetailOpened, cx| {
@@ -396,6 +395,7 @@ impl Workspace {
             feed_open: false,
             chat_open: false,
             leader: None,
+            reported: None,
             focus,
             _subs: subs,
             _events: watch,
@@ -678,6 +678,9 @@ impl Workspace {
             self.board.update(cx, |b, cx| b.drop_detail(cx));
             self.close_right_except(RightPanel::Detail, cx);
         }
+        if let Some(e) = &self.open {
+            self.board.update(cx, |b, cx| b.select_entity(e, cx));
+        }
         match (&route, self.page) {
             (Route::Entity(EntityRef::Todo(id)), _) => {
                 let id = id.clone();
@@ -701,6 +704,11 @@ impl Workspace {
     fn run_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         match cx.build_action(name, None) {
             Ok(a) if name.starts_with("pabrica::") => self.run_action(a.as_ref(), window, cx),
+            // The palette is a dialog over the page: its actions must not move focus to the page.
+            Ok(_) if name == "palette::Close" => self
+                .palette
+                .update(cx, |_, cx| cx.emit(PaletteEvent::Dismissed)),
+            Ok(a) if name.starts_with("palette::") => window.dispatch_action(a, cx),
             Ok(_) => self.run_page_action(name, window, cx),
             Err(_) => eprintln!("pabrica: app.action: no action named {name}"),
         }
@@ -1277,17 +1285,23 @@ impl Workspace {
             Vec::new()
         };
         add_focus(&mut ctx, entities);
+        if self.page == Page::Board {
+            ctx.board_filter = Some(self.board.read(cx).filter().clone());
+        }
         ctx
     }
 
     /// Tells the engine (for `app.screen`) and an open chat what is on screen.
-    fn report_screen(&self, cx: &mut Context<Self>) {
+    fn report_screen(&mut self, cx: &mut Context<Self>) {
         let ctx = self.screen(cx);
         if self.chat_open {
             let c = ctx.clone();
             self.chat_panel.update(cx, |p, cx| p.set_context(c, cx));
         }
-        self.call(Command::AppScreenSet { context: ctx }, cx);
+        if self.reported.as_ref() != Some(&ctx) {
+            self.reported = Some(ctx.clone());
+            self.call(Command::AppScreenSet { context: ctx }, cx);
+        }
     }
 
     /// U8: the right side shows one panel at a time; opening `keep` closes the others.
@@ -1422,7 +1436,14 @@ impl Workspace {
     fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let title: SharedString = match &self.open {
-            Some(e) => format!("{}  /  {} {}", self.page.label(), kind_label(e), e.key()).into(),
+            Some(e) => {
+                let loaded = self
+                    .detail
+                    .as_ref()
+                    .and_then(|(p, _)| p.read(cx).heading().1);
+                let name = loaded.unwrap_or_else(|| format!("{} {}", kind_label(e), e.key()));
+                format!("{}  /  {name}", self.page.label()).into()
+            }
             None => self.page.label().into(),
         };
         let keys = ActiveKeys::get(cx);
