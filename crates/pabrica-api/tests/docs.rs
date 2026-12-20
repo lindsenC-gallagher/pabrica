@@ -102,6 +102,7 @@ fn reference() -> String {
         use pabrica_core::Access;
         let kind = match m.access {
             Access::Read => "Read-only.",
+            Access::ReadNoSession => "Read-only. Not from an agent session or a chat.",
             Access::UntrustedRead => {
                 "Read-only. A review of someone else's code may call it about its own row."
             }

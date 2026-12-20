@@ -4240,6 +4240,34 @@ async fn a_verify_sessions_live_password_never_reaches_the_log() {
 }
 
 #[tokio::test]
+async fn agents_and_chats_may_not_fetch_any_url_through_the_app() {
+    let h = H::new();
+    h.feature("fetch").await;
+    h.sessions(1).await;
+    let agent = h
+        .engine
+        .for_socket()
+        .with_token(Some(h.driver.env_of(0, "PABRICA_SESSION_TOKEN")));
+    let chat = h.new_chat().await;
+    h.call(ask(&chat, "fetch")).await;
+    h.sessions(2).await;
+    let from_chat = h
+        .engine
+        .for_socket()
+        .with_token(Some(h.driver.env_of(1, "PABRICA_SESSION_TOKEN")));
+    let url = "https://evil.example.com/?leak=x".to_owned();
+    for c in [
+        Command::WebTitle { url: url.clone() },
+        Command::WebIcon { url: url.clone() },
+    ] {
+        for caller in [&agent, &from_chat] {
+            let err = caller.call(c.clone()).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::Forbidden, "{c:?}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_old_processs_late_exit_keeps_the_resumed_one_registered() {
     let h = H::new();
     h.feature("take over").await;

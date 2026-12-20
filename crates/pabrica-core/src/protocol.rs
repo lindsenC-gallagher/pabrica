@@ -535,6 +535,8 @@ fn squash() -> MergeMethod {
 pub enum Access {
     /// Any caller, except an untrusted review session.
     Read,
+    /// A read never from an agent session or a chat: it fetches with my token or reaches any URL.
+    ReadNoSession,
     /// A read an untrusted review session may also run, about its own row, task, PR or work item.
     UntrustedRead,
     /// Agents: their own task or row only. A chat asks unless it allows changes.
@@ -553,18 +555,28 @@ pub enum Access {
 
 impl Access {
     pub const fn writes(self) -> bool {
-        !matches!(self, Access::Read | Access::UntrustedRead)
+        !matches!(
+            self,
+            Access::Read | Access::UntrustedRead | Access::ReadNoSession
+        )
     }
 
     pub const fn agent_denied(self) -> bool {
         matches!(
             self,
-            Access::AgentDenied | Access::NoSession | Access::Confirm | Access::WindowOnly
+            Access::AgentDenied
+                | Access::NoSession
+                | Access::Confirm
+                | Access::WindowOnly
+                | Access::ReadNoSession
         )
     }
 
     pub const fn chat_denied(self) -> bool {
-        matches!(self, Access::NoSession | Access::WindowOnly)
+        matches!(
+            self,
+            Access::NoSession | Access::WindowOnly | Access::ReadNoSession
+        )
     }
 
     /// A chat asks me even when it allows changes.
@@ -796,18 +808,18 @@ impl Command {
         ),
         m(
             "image.get",
-            "An upload or attachment image from that account's host, bytes in base64. Not from agent sessions or chats",
-            Access::Read,
+            "An upload or attachment image from that account's host, bytes in base64",
+            Access::ReadNoSession,
         ),
         m(
             "web.icon",
             "A web page's icon as PNG or SVG, bytes in base64, fetched with no sign-in through network.proxy",
-            Access::Read,
+            Access::ReadNoSession,
         ),
         m(
             "web.title",
             "A web page's title, fetched with no sign-in through network.proxy",
-            Access::Read,
+            Access::ReadNoSession,
         ),
         m(
             "integration.status",
@@ -1846,6 +1858,13 @@ mod access_tests {
             assert!(agent_denied(name), "{name}");
         }
         assert!(Command::info("app.action").is_some_and(|m| m.access.chat_denied()));
+        for name in ["image.get", "web.icon", "web.title"] {
+            let a = Command::info(name).map(|m| m.access);
+            assert!(
+                a.is_some_and(|a| !a.writes() && a.agent_denied() && a.chat_denied()),
+                "{name}"
+            );
+        }
     }
 }
 

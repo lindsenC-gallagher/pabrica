@@ -606,7 +606,7 @@ pabrica api workitem.get '{"fresh":true,"wi":{"id":1234,"project":"Doors","provi
 
 #### `image.get`
 
-An upload or attachment image from that account's host, bytes in base64. Not from agent sessions or chats. Read-only.
+An upload or attachment image from that account's host, bytes in base64. Read-only. Not from an agent session or a chat.
 
 ```sh
 pabrica api image.get '{"provider":"ado:work","url":"https://tfs.example.com/tfs/DefaultCollection/_apis/wit/attachments/0d5e7a10-1234?fileName=schedule.png"}'
@@ -616,7 +616,7 @@ pabrica api image.get '{"provider":"ado:work","url":"https://tfs.example.com/tfs
 
 #### `web.icon`
 
-A web page's icon as PNG or SVG, bytes in base64, fetched with no sign-in through network.proxy. Read-only.
+A web page's icon as PNG or SVG, bytes in base64, fetched with no sign-in through network.proxy. Read-only. Not from an agent session or a chat.
 
 ```sh
 pabrica api web.icon '{"url":"https://example.com/favicon.ico"}'
@@ -624,7 +624,7 @@ pabrica api web.icon '{"url":"https://example.com/favicon.ico"}'
 
 #### `web.title`
 
-A web page's title, fetched with no sign-in through network.proxy. Read-only.
+A web page's title, fetched with no sign-in through network.proxy. Read-only. Not from an agent session or a chat.
 
 ```sh
 pabrica api web.title '{"url":"https://example.com/"}'
