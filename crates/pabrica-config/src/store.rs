@@ -310,7 +310,11 @@ fn parse(text: &str) -> Result<Parsed, Vec<ConfigProblem>> {
         line: e.location().map(|l| l.line() as u32),
         message: first_line(&e.without_snippet().to_string()),
     };
-    let config: Config = serde_saphyr::from_str(text).map_err(|e| vec![syntax(e)])?;
+    let config: Config = serde_saphyr::from_str(text).map_err(|e| {
+        let mut p = syntax(e);
+        p.key = failing_key(text);
+        vec![p]
+    })?;
     let raw: Value = serde_saphyr::from_str(text).map_err(|e| vec![syntax(e)])?;
     if !raw.is_object() {
         return Err(vec![ConfigProblem {
@@ -343,6 +347,29 @@ fn parse(text: &str) -> Result<Parsed, Vec<ConfigProblem>> {
         raw,
         warnings,
     })
+}
+
+/// The dotted key a typed parse fails at, e.g. `devops.refresh_secs`, for the problem banner.
+fn failing_key(text: &str) -> Option<String> {
+    use serde_path_to_error::Segment;
+    let mut key = None;
+    let _ = serde_saphyr::with_deserializer_from_str(text, |de| {
+        serde_path_to_error::deserialize::<_, Config>(de).map_err(|e| {
+            let parts: Vec<String> = e
+                .path()
+                .iter()
+                .map(|s| match s {
+                    Segment::Seq { index } => index.to_string(),
+                    Segment::Map { key } => key.clone(),
+                    Segment::Enum { variant } => variant.clone(),
+                    Segment::Unknown => "?".into(),
+                })
+                .collect();
+            key = (!parts.is_empty()).then(|| parts.join("."));
+            e.into_inner()
+        })
+    });
+    key
 }
 
 fn first_line(s: &str) -> String {
@@ -879,6 +906,19 @@ mod tests {
         };
         let change = seen.expect("the file edit never reached the subscriber");
         assert_eq!(change.config.orchestrator.max_parallel_agents, 5);
+    }
+
+    #[test]
+    fn a_bad_value_names_its_key() {
+        let Err(p) = parse("devops:\n  refresh_secs: -5\n") else {
+            panic!("a negative u32 must not parse")
+        };
+        assert_eq!(p[0].key.as_deref(), Some("devops.refresh_secs"));
+        assert_eq!(p[0].line, Some(2));
+        let Err(p) = parse("repos:\n  - id: a\n    path: [1]\n") else {
+            panic!("a list is not a path")
+        };
+        assert_eq!(p[0].key.as_deref(), Some("repos.0.path"));
     }
 
     #[test]

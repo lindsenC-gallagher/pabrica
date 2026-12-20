@@ -225,6 +225,33 @@ impl Config {
                 format!("must be between {MIN_FONT_SIZE} and {MAX_FONT_SIZE} px, got {size}"),
             );
         }
+        // Names pick the password (`verify:<name>`) and its variable, so they must be unique.
+        let mut vars = BTreeSet::new();
+        for (i, e) in self.verification.environments.iter().enumerate() {
+            let key = |k: &str| format!("verification.environments.{i}.{k}");
+            if e.name.trim().is_empty() {
+                bad(key("name"), "name is empty".into());
+            } else if !vars.insert(pabrica_core::verify_secret_var(&e.name)) {
+                bad(
+                    key("name"),
+                    format!("another environment is already named like `{}`", e.name),
+                );
+            }
+            if !e.url.is_empty() && !is_proxy_url(&e.url) {
+                bad(
+                    key("url"),
+                    "must be an http:// or https:// URL with a host".into(),
+                );
+            }
+            for (j, v) in e.viewports.iter().enumerate() {
+                if v.width == 0 || v.height == 0 {
+                    bad(
+                        key(&format!("viewports.{j}")),
+                        format!("{} needs a width and height above 0", v.name),
+                    );
+                }
+            }
+        }
         out
     }
 }
@@ -860,6 +887,29 @@ mod tests {
             assert!(problem(bad), "{bad}");
         }
         assert!(Config::default().validate().is_empty());
+    }
+
+    #[test]
+    fn verification_environments_need_unique_names_a_web_url_and_real_sizes() {
+        let c: Config =
+            serde_json::from_value(serde_json::json!({ "verification": { "environments": [
+                { "name": "CC 9.30", "url": "https://cc.local",
+                  "viewports": [{ "name": "Phone", "width": 390, "height": 844 }] },
+                { "name": "cc 9.30", "url": "not a url",
+                  "viewports": [{ "name": "Zero", "width": 0, "height": 0 }] },
+                { "name": " " },
+            ]}}))
+            .unwrap();
+        let keys: Vec<_> = c.validate().into_iter().filter_map(|p| p.key).collect();
+        assert_eq!(
+            keys,
+            [
+                "verification.environments.1.name",
+                "verification.environments.1.url",
+                "verification.environments.1.viewports.0",
+                "verification.environments.2.name",
+            ]
+        );
     }
 
     #[test]
