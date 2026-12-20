@@ -47,7 +47,7 @@ On its first start the demo profile gets a sample board and a config with the **
 
 - **Drive it from a shell:** `pabrica api --demo board.get`. Agents the demo app starts reach the demo app on their own.
 - **Start over:** `pabrica --demo --reset` deletes only the demo folders and demo tokens, then starts fresh. Close the demo app first.
-- **Make things happen now:** the demo opens a second window, **Demo controls** (`Ctrl+Shift+F12` brings it back). It feeds the demo engine the same events a real poll or agent would:
+- **Make things happen now:** the demo opens a second window, **Demo controls** (`Ctrl+Shift+F12` brings it back). Closing it leaves the board running; closing the board closes it too. It feeds the demo engine the same events a real poll or agent would:
 
   | Section | What you can do |
   |---|---|

@@ -75,6 +75,14 @@ pub fn run(engine: EngineHandle) {
                     ..Default::default()
                 },
                 move |window, cx| {
+                    // Closing the board ends the app, so the demo controls window closes with it.
+                    let main = window.window_handle().window_id();
+                    cx.on_window_closed(move |cx, id| {
+                        if id == main {
+                            cx.quit();
+                        }
+                    })
+                    .detach();
                     let workspace = cx.new(|cx| Workspace::new(engine, window, cx));
                     cx.new(|cx| Root::new(workspace, window, cx))
                 },
