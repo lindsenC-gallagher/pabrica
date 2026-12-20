@@ -952,7 +952,7 @@ impl TodoPage {
             .px_2()
             .py_1()
             .rounded_md()
-            .when(selected, |d| d.bg(theme.accent))
+            .map(|d| crate::theme::keyboard_cursor(d, selected, cx))
             .when(section == TodoSection::Overdue, |d| {
                 d.border_l_2().border_color(theme.danger)
             })

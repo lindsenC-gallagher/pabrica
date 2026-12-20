@@ -809,10 +809,8 @@ impl SettingsPage {
                     .rounded_md()
                     .text_sm()
                     .cursor_pointer()
-                    .when(selected, |d| {
-                        d.bg(theme.secondary)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                    })
+                    .map(|d| crate::theme::keyboard_cursor(d, selected, cx))
+                    .when(selected, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                     .hover(|d| d.bg(theme.secondary_hover))
                     .child(s.title())
                     .on_click(cx.listener(move |p, _, _, cx| {

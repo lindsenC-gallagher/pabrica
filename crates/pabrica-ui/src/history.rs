@@ -469,7 +469,7 @@ impl Render for HistoryPage {
                         .px_2()
                         .py_1()
                         .rounded_md()
-                        .when(selected, |d| d.bg(theme.accent))
+                        .map(|d| crate::theme::keyboard_cursor(d, selected, cx))
                         .hover(|d| d.bg(theme.secondary))
                         .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                             this.sel = Some(id.clone());

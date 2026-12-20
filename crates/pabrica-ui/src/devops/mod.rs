@@ -1492,9 +1492,7 @@ impl DevopsPage {
             );
         let id = inc.id.clone();
         let selected = i == self.pd_cursor;
-        if selected {
-            row = row.bg(theme.secondary);
-        }
+        row = crate::theme::keyboard_cursor(row, selected, cx);
         if incident_step_allowed(status, IncidentStatus::Acknowledged) {
             let id = id.clone();
             row = row.child(

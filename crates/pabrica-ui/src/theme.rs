@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Global, Hsla, rgba};
+use gpui::{App, Global, Hsla, Styled, rgba};
 use gpui_component::{ActiveTheme, Theme as KitTheme, ThemeConfig};
 use pabrica_core::{
     Appearance, BaseColors, Color, FontSpec, PrColors, RemoteState, RowKind, StatusColors,
@@ -69,6 +69,18 @@ pub enum StatusSlot {
     Status(TaskStatus),
     /// The UI kit's success green: Answered has no colour of its own in theme files.
     Success,
+}
+
+/// The row the keyboard is on: the list's active colour and a primary outline. Other rows get a
+/// clear outline of the same width, so moving the cursor never shifts the text.
+pub fn keyboard_cursor<E: Styled>(el: E, selected: bool, cx: &App) -> E {
+    let t = cx.theme();
+    let el = el.border_1();
+    if selected {
+        el.bg(t.list_active).border_color(t.primary)
+    } else {
+        el.border_color(gpui::transparent_black())
+    }
 }
 
 pub fn status_slot(status: TaskStatus) -> StatusSlot {

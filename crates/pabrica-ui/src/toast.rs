@@ -444,7 +444,7 @@ impl Render for Feed {
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .when_selected(selected, theme.list_active)
+                    .map(|d| crate::theme::keyboard_cursor(d, selected, cx))
                     .hover(|s| s.bg(theme.list_hover))
                     .on_click(cx.listener(move |f, _, _, cx| {
                         f.cursor = i;
@@ -556,16 +556,6 @@ impl Render for Feed {
                         div().px_2().child(list),
                     )),
             )
-    }
-}
-
-trait Selected {
-    fn when_selected(self, selected: bool, bg: gpui::Hsla) -> Self;
-}
-
-impl<T: Styled> Selected for T {
-    fn when_selected(self, selected: bool, bg: gpui::Hsla) -> Self {
-        if selected { self.bg(bg) } else { self }
     }
 }
 
