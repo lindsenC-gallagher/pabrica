@@ -412,3 +412,16 @@ fn a_failed_aws_token_command_says_how_to_sign_in() {
     assert!(e.contains("aws sso login"), "{e}");
     assert_eq!(kube_error("dev", "Unauthorized"), "dev: Unauthorized");
 }
+
+#[tokio::test]
+async fn only_a_configured_or_the_current_context_is_reached() {
+    let d = Devops::new(Arc::new(FakeKube::default()), Arc::new(FakeLogs::default()));
+    let none = DevopsConfig::default();
+    assert!(d.check_context(&none, "current").await.is_ok());
+    assert!(d.check_context(&none, "prod-admin").await.is_err());
+    let cfg: DevopsConfig =
+        serde_json::from_value(serde_json::json!({ "kube_contexts": [{ "name": "dev" }] }))
+            .unwrap();
+    assert!(d.check_context(&cfg, "dev").await.is_ok());
+    assert!(d.check_context(&cfg, "current").await.is_err());
+}

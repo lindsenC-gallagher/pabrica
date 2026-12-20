@@ -44,11 +44,15 @@ pub async fn run(
             namespace,
             name,
             tail,
-        } => d
-            .pod(&context, &namespace, &name, tail)
-            .await
-            .map(|p| Reply::Pod(Box::new(p)))
-            .map_err(failed),
+        } => {
+            d.check_context(cfg, &context)
+                .await
+                .map_err(|e| EngineError::new(ErrorCode::Forbidden, e))?;
+            d.pod(&context, &namespace, &name, tail)
+                .await
+                .map(|p| Reply::Pod(Box::new(p)))
+                .map_err(failed)
+        }
         Command::DevopsLogsQuery(q) => d
             .query(cfg, &q, now)
             .await

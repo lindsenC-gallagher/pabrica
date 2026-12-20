@@ -157,6 +157,18 @@ impl Devops {
         PodList { pods, errors }
     }
 
+    /// Refuses a context outside `devops.kube_contexts`, or other than kubectl's current one when
+    /// none is set, so a caller cannot reach every cluster in the kubeconfig (security review S13).
+    pub async fn check_context(&self, cfg: &DevopsConfig, context: &str) -> Result<(), String> {
+        let ok = if cfg.kube_contexts.is_empty() {
+            self.kube.current_context().await? == context
+        } else {
+            cfg.kube_contexts.iter().any(|k| k.name == context)
+        };
+        ok.then_some(())
+            .ok_or_else(|| format!("{context} is not a configured Kubernetes context"))
+    }
+
     /// One pod with its containers, recent events and each container's last `tail` log lines.
     pub async fn pod(
         &self,
