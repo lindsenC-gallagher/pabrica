@@ -30,9 +30,26 @@ gpui::actions!(
         ShowLogs,
         ShowAws,
         ShowKubernetes,
-        ShowPagerduty
+        ShowPagerduty,
+        SignIn
     ]
 );
+
+/// The page's key context: its keys work anywhere in it, the filters included.
+pub const CONTEXT: &str = "DevopsPage";
+/// AWS sign-in ("login"); a modifier, so typing in the filters is not taken.
+pub const SIGN_IN_KEYS: &str = "ctrl-shift-l";
+
+struct Bound;
+impl gpui::Global for Bound {}
+
+fn bind(cx: &mut App) {
+    if cx.has_global::<Bound>() {
+        return;
+    }
+    cx.set_global(Bound);
+    cx.bind_keys([gpui::KeyBinding::new(SIGN_IN_KEYS, SignIn, Some(CONTEXT))]);
+}
 
 /// Lines a log list draws at most; the rest are counted.
 const MAX_LINES: usize = 2000;
@@ -112,6 +129,7 @@ impl Focusable for DevopsPage {
 
 impl DevopsPage {
     pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        bind(cx);
         let pod_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter pods"));
         let log_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Text or trace id to find"));
@@ -322,6 +340,28 @@ impl DevopsPage {
         }
         let fallback = self.cfg.current_env().map(|e| e.aws.profile.as_str());
         sso_profile(&texts, fallback)
+    }
+
+    /// Ctrl+Shift+L or `space w s`: sign in to the profile that failed, else the environment's.
+    fn sign_in(&mut self, cx: &mut Context<Self>) {
+        let profile = self.sso_needed().or_else(|| {
+            self.cfg
+                .current_env()
+                .map(|e| e.aws.profile.clone())
+                .filter(|p| !p.is_empty())
+        });
+        match profile {
+            Some(profile) => cx.emit(DevopsEvent::SignIn {
+                profile,
+                dir: self.cfg.sign_in_dir.clone(),
+            }),
+            None => {
+                self.error = Some(
+                    "This environment has no AWS profile. Set one in Settings → DevOps.".into(),
+                );
+                cx.notify();
+            }
+        }
     }
 
     /// After a sign-in: everything is fetched again.
@@ -1646,6 +1686,7 @@ impl Render for DevopsPage {
                 .child(
                     Button::new("devops-sso")
                         .label("Sign in")
+                        .child(crate::keymap::key_hint(SIGN_IN_KEYS))
                         .small()
                         .primary()
                         .on_click(cx.listener(move |_, _, _, cx| {
@@ -1678,6 +1719,8 @@ impl Render for DevopsPage {
             .on_action(
                 cx.listener(|this, _: &ShowPagerduty, _, cx| this.go(DevopsView::Pagerduty, cx)),
             )
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|this, _: &SignIn, _, cx| this.sign_in(cx)))
             .children(sso)
             .child(div().flex_1().min_h_0().child(body))
             .children(footer)

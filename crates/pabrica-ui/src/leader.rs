@@ -152,6 +152,7 @@ static DEVOPS: &[Entry] = &[
     named("a", "AWS", "devops::ShowAws"),
     named("k", "Kubernetes", "devops::ShowKubernetes"),
     named("p", "PagerDuty", "devops::ShowPagerduty"),
+    named("s", "AWS sign-in", "devops::SignIn"),
 ];
 
 /// Every page menu, for the palette: page, name and entries.
@@ -269,7 +270,8 @@ mod tests {
             .iter()
             .map(|v| v.label())
             .collect();
-        assert_eq!(labels, views);
+        assert_eq!(labels[..views.len()], views[..], "the views first");
+        assert_eq!(labels[views.len()..], ["AWS sign-in"]);
     }
 
     #[test]
