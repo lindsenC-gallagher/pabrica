@@ -66,17 +66,22 @@ impl PtySpec {
 pub fn default_shell() -> String {
     #[cfg(windows)]
     let shell = std::env::var_os("PATH")
-        .and_then(|p| {
-            std::env::split_paths(&p)
-                .map(|d| d.join("pwsh.exe"))
-                .find(|f| f.is_file())
-        })
+        .and_then(|p| find_on_path(&p, "pwsh.exe"))
         .map(|f| f.to_string_lossy().into_owned())
         .or_else(|| std::env::var("COMSPEC").ok())
         .unwrap_or_else(|| "cmd.exe".into());
     #[cfg(not(windows))]
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     shell
+}
+
+/// `name` in the first PATH folder that has it. A Microsoft Store app (PowerShell 7 from the Store)
+/// is only a WindowsApps execution alias, which `is_file` rejects but Windows runs fine.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn find_on_path(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|d| d.join(name))
+        .find(|f| std::fs::symlink_metadata(f).is_ok_and(|m| !m.is_dir()))
 }
 
 pub struct PtyHandle {
@@ -361,5 +366,21 @@ mod tests {
         let spec = PtySpec::claude_resume("claude", "abc", PathBuf::from("/w"), size());
         assert_eq!(spec.args, vec!["--resume", "abc"]);
         assert_eq!(spec.program, "claude");
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    #[test]
+    fn the_first_path_folder_with_the_program_wins() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(b.path().join("pwsh.exe"), b"").unwrap();
+        std::fs::create_dir(a.path().join("pwsh.exe")).unwrap();
+        let path = std::env::join_paths([a.path(), b.path()]).unwrap();
+        assert_eq!(
+            super::find_on_path(&path, "pwsh.exe"),
+            Some(b.path().join("pwsh.exe"))
+        );
+        assert_eq!(super::find_on_path(&path, "nope.exe"), None);
     }
 }
