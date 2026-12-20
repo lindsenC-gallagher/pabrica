@@ -1,5 +1,6 @@
 //! Native pull request and work item panes (GPUI has no web view, see D14).
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px,
@@ -301,7 +302,7 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
                     })),
             );
         for (j, c) in t.comments.iter().enumerate() {
-            thread = thread.child(comment(c, format!("pr-th-{i}-{j}"), &images, cx));
+            thread = thread.child(comment(c, format!("pr-th-{i}-{j}"), pane, &images, cx));
         }
         body = body.child(thread);
     }
@@ -310,7 +311,7 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
         body = body.child(muted("No comments.", cx));
     }
     for (i, c) in d.comments.iter().enumerate() {
-        body = body.child(comment(c, format!("pr-c-{i}"), &images, cx));
+        body = body.child(comment(c, format!("pr-c-{i}"), pane, &images, cx));
     }
     body
 }
@@ -318,24 +319,60 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
 fn comment(
     c: &Comment,
     id: String,
+    pane: &DetailPane,
     images: &RemoteImages,
     cx: &Context<DetailPane>,
-) -> impl IntoElement {
+) -> AnyElement {
     let theme = cx.theme();
-    v_flex()
+    let card = v_flex()
+        .id(gpui::SharedString::from(format!("{id}-card")))
         .gap_1()
+        .p_2()
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme.radius);
+    let head = h_flex()
+        .gap_2()
+        .text_xs()
         .child(
             div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format!(
-                    "{}{} · {}",
-                    c.author,
-                    if c.is_bot { " (bot)" } else { "" },
-                    c.created_at.format("%Y-%m-%d %H:%M")
-                )),
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(c.author.clone()),
         )
-        .child(markdown_with(id, &c.body_md, Some(images), cx))
+        .when(c.is_bot, |h| h.child(chip("bot", theme.muted_foreground)))
+        .child(
+            div()
+                .text_color(theme.muted_foreground)
+                .child(c.created_at.format("%Y-%m-%d %H:%M").to_string()),
+        );
+    // Bots (coverage tables, plugin notes) fold to one line so people's comments stand out.
+    if c.is_bot && !pane.open_bot_comments.contains(&c.id) {
+        let cid = c.id.clone();
+        return card
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.list_hover))
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new("Show the whole comment").build(window, cx)
+            })
+            .on_click(cx.listener(move |p, _, _, cx| {
+                p.open_bot_comments.insert(cid.clone());
+                cx.notify();
+            }))
+            .child(
+                head.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(bot_summary(&c.body_md)),
+                ),
+            )
+            .into_any_element();
+    }
+    card.child(head)
+        .child(markdown_with(id, &emojify(&c.body_md), Some(images), cx))
+        .into_any_element()
 }
 
 /// The colour TFS gives a work item type, as `0xRRGGBB`; grey for a type it has no colour for.
@@ -520,7 +557,7 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
         body = body.child(muted("No comments.", cx));
     }
     for (i, c) in d.comments.iter().enumerate() {
-        body = body.child(comment(c, format!("wi-c-{i}"), &images, cx));
+        body = body.child(comment(c, format!("wi-c-{i}"), pane, &images, cx));
     }
     body
 }
@@ -579,10 +616,100 @@ fn not_loaded(pane: &DetailPane, loading: &'static str, cx: &Context<DetailPane>
     }
 }
 
+/// GitHub's common emoji shortcodes, for the ones bots and people write most.
+const EMOJI: &[(&str, &str)] = &[
+    ("+1", "👍"),
+    ("-1", "👎"),
+    ("bug", "🐛"),
+    ("bulb", "💡"),
+    ("computer", "💻"),
+    ("construction", "🚧"),
+    ("eyes", "👀"),
+    ("fire", "🔥"),
+    ("heart", "❤️"),
+    ("heavy_check_mark", "✔️"),
+    ("information_source", "ℹ️"),
+    ("lock", "🔒"),
+    ("memo", "📝"),
+    ("no_entry", "⛔"),
+    ("question", "❓"),
+    ("red_circle", "🔴"),
+    ("robot", "🤖"),
+    ("rocket", "🚀"),
+    ("smile", "😄"),
+    ("sparkles", "✨"),
+    ("star", "⭐"),
+    ("tada", "🎉"),
+    ("thumbsdown", "👎"),
+    ("thumbsup", "👍"),
+    ("warning", "⚠️"),
+    ("white_check_mark", "✅"),
+    ("x", "❌"),
+    ("yellow_circle", "🟡"),
+    ("green_circle", "🟢"),
+];
+
+/// `:name:` shortcodes from [`EMOJI`] turned into emoji; unknown ones stay as written.
+pub fn emojify(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(':') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let name_len = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-')))
+            .unwrap_or(after.len());
+        let hit = after[name_len..]
+            .starts_with(':')
+            .then(|| EMOJI.iter().find(|(n, _)| *n == &after[..name_len]))
+            .flatten();
+        match hit {
+            Some((_, e)) => {
+                out.push_str(e);
+                rest = &after[name_len + 1..];
+            }
+            None => {
+                out.push(':');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A bot comment's folded line: its first line of plain words, cut to 100 characters.
+pub fn bot_summary(body: &str) -> String {
+    let line = body
+        .lines()
+        .map(|l| l.trim_start_matches(['#', '>', '|', '*', '-', ' ']).trim())
+        .find(|l| !l.is_empty() && !l.starts_with('<') && !l.starts_with("!["))
+        .unwrap_or("");
+    let line = emojify(line);
+    match line.char_indices().nth(100) {
+        Some((i, _)) => format!("{}…", &line[..i]),
+        None => line,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pabrica_core::fixtures::sample;
+
+    #[test]
+    fn shortcodes_become_emoji_and_other_colons_stay() {
+        assert_eq!(emojify(":white_check_mark: passed :x: 1"), "✅ passed ❌ 1");
+        assert_eq!(emojify("at 10:30, :unknown_one: and a:b"), "at 10:30, :unknown_one: and a:b");
+        assert_eq!(emojify("::+1::"), ":👍:");
+    }
+
+    #[test]
+    fn a_bot_comment_folds_to_its_first_words() {
+        let body = "<img src=x>\n\n## :warning: Quality Gate failed\n| a | b |";
+        assert_eq!(bot_summary(body), "⚠️ Quality Gate failed");
+        assert_eq!(bot_summary(&"word ".repeat(40)).chars().count(), 101);
+    }
 
     #[test]
     fn cache_note_says_how_old_the_copy_is() {

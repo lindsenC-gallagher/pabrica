@@ -175,6 +175,7 @@ The view subscribes to `Topics::BOARD`. On `Event::Changed` it refetches `BoardG
 
 ## Status
 
+- **PR tab comments (2026-12-21):** each comment is a bordered card with the author in bold, a `bot` tag and the time. A bot comment folds to one line (its first plain words, `bot_summary`); a click opens it for the rest of the session. GitHub emoji shortcodes such as `:white_check_mark:` show as emoji (`emojify`, the common ones only). Work item comments get the same cards. Tests: `shortcodes_become_emoji_and_other_colons_stay`, `a_bot_comment_folds_to_its_first_words`.
 S11, 2026-12-16. Built in `pabrica-ui/src/board/**` and `pabrica-ui/src/detail/**`, verified against `FakeEngine` with screenshots.
 
 **Done**

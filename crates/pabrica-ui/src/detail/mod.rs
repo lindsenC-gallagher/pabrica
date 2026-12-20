@@ -104,6 +104,8 @@ pub struct DetailPane {
     pr_snap: Option<PrSnapshot>,
     /// Other open PRs on the board, for the duplicate check.
     other_prs: Vec<checks::OtherPr>,
+    /// Bot comments opened from their one-line fold, by comment id.
+    pub(crate) open_bot_comments: std::collections::HashSet<String>,
     /// The first ADO integration (id, project), so a PR's `AB#` names a work item.
     ado: Option<(String, String)>,
     wi: Option<WorkItemDetail>,
@@ -168,6 +170,7 @@ impl DetailPane {
             pr: None,
             pr_snap: None,
             other_prs: Vec::new(),
+            open_bot_comments: Default::default(),
             ado: None,
             wi: None,
             wi_snap: None,
