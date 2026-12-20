@@ -1,7 +1,7 @@
 //! Pure helpers for the DevOps page: ages, filters and dashboard edits.
 
 use pabrica_config::{Dashboard, DevopsConfig, Panel};
-use pabrica_core::{LogQuery, Pod, PodFilter, Timestamp};
+use pabrica_core::{Command, LogQuery, Pod, PodFilter, Timestamp};
 
 /// `kubectl`-style age: `45s`, `12m`, `5h`, `3d`.
 pub fn age(created: Option<Timestamp>, now: Timestamp) -> String {
@@ -109,7 +109,40 @@ pub fn logs_panel(query: &LogQuery) -> Panel {
     };
     Panel::Logs {
         title,
-        query: query.clone(),
+        // Saved without environment or groups: the panel runs against whichever is picked.
+        query: LogQuery {
+            sources: Vec::new(),
+            groups: Vec::new(),
+            ..query.clone()
+        },
+    }
+}
+
+/// `filter` scoped to environment `env`, which wins over any context it names.
+pub fn env_pods(env: Option<&str>, filter: &PodFilter) -> PodFilter {
+    match env {
+        Some(e) => PodFilter {
+            env: Some(e.to_owned()),
+            context: None,
+            ..filter.clone()
+        },
+        None => filter.clone(),
+    }
+}
+
+/// The call a dashboard panel makes, against environment `env` when one is picked.
+pub fn panel_command(panel: &Panel, env: Option<&str>) -> Command {
+    match panel {
+        Panel::Pods { filter, .. } => Command::DevopsPods {
+            filter: env_pods(env, filter),
+        },
+        Panel::Logs { query, .. } => {
+            let mut q = query.clone();
+            if let Some(e) = env {
+                q.sources = vec![e.to_owned()];
+            }
+            Command::DevopsLogsQuery(q)
+        }
     }
 }
 
@@ -180,7 +213,48 @@ mod tests {
             {"name": "api", "log_groups": ["/ecs/api"]}]}}});
         let c = devops_of(&v);
         assert_eq!(c.refresh_secs, 5);
-        assert_eq!(c.cloudwatch.sources[0].name, "api");
+        assert_eq!(
+            c.environments[0].name, "api",
+            "old sources read as environments"
+        );
         assert_eq!(devops_of(&serde_json::json!({})).refresh_secs, 15);
+    }
+
+    #[test]
+    fn dashboard_panels_run_against_the_picked_environment() {
+        let old = PodFilter {
+            context: Some("old-cluster".into()),
+            namespace: Some("doors".into()),
+            ..Default::default()
+        };
+        let Command::DevopsPods { filter } = panel_command(&pods_panel(&old, ""), Some("staging"))
+        else {
+            panic!("expected pods");
+        };
+        assert_eq!(filter.env.as_deref(), Some("staging"));
+        assert_eq!(filter.context, None);
+        assert_eq!(filter.namespace.as_deref(), Some("doors"));
+
+        let q = LogQuery {
+            sources: vec!["integration".into()],
+            groups: vec!["/ecs/int".into()],
+            filter: "ERROR".into(),
+            ..Default::default()
+        };
+        let panel = logs_panel(&q);
+        let Command::DevopsLogsQuery(run) = panel_command(&panel, Some("staging")) else {
+            panic!("expected logs");
+        };
+        assert_eq!(run.sources, ["staging"]);
+        assert!(
+            run.groups.is_empty(),
+            "groups belong to the environment saved from"
+        );
+        assert_eq!(run.filter, "ERROR");
+        // No environment set up: the panel runs as saved.
+        let Command::DevopsPods { filter } = panel_command(&pods_panel(&old, ""), None) else {
+            panic!("expected pods");
+        };
+        assert_eq!(filter.context.as_deref(), Some("old-cluster"));
     }
 }

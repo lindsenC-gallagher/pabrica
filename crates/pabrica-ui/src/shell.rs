@@ -93,7 +93,7 @@ pub fn page_of(route: &Route) -> Page {
         Route::Board => Page::Board,
         Route::Todo | Route::Entity(EntityRef::Todo(_)) => Page::Todo,
         Route::History => Page::History,
-        Route::Devops => Page::Devops,
+        Route::Devops(_) => Page::Devops,
         Route::Settings(_) => Page::Settings,
         Route::Entity(_) => Page::Board,
     }
@@ -237,6 +237,11 @@ impl Workspace {
                 ws.report_screen(cx);
                 cx.notify()
             }),
+            // The sidebar ticks the DevOps view shown.
+            cx.observe(&devops, |ws, devops, cx| {
+                let view = devops.read(cx).view();
+                ws.sidebar.update(cx, |s, cx| s.set_devops_view(view, cx));
+            }),
             cx.subscribe(&board, |this, _, _: &crate::board::DetailOpened, cx| {
                 // The board's pane replaces one opened from search, history or a toast.
                 this.detail = None;
@@ -285,6 +290,13 @@ impl Workspace {
                 },
             ),
             cx.subscribe_in(
+                &devops,
+                window,
+                |this, _, ev: &crate::devops::DevopsEvent, window, cx| match ev {
+                    crate::devops::DevopsEvent::Go(r) => this.go(r.clone(), window, cx),
+                },
+            ),
+            cx.subscribe_in(
                 &sidebar,
                 window,
                 |this, _, ev: &SidebarEvent, window, cx| match ev {
@@ -293,6 +305,7 @@ impl Workspace {
                     SidebarEvent::Search => this.run_action(&OpenPalette, window, cx),
                     SidebarEvent::Feed(g) => this.open_feed(Some(*g), window, cx),
                     SidebarEvent::OpenPin(url) => this.open_pin(url.clone(), window, cx),
+                    SidebarEvent::DevopsView(v) => this.go(Route::Devops(Some(*v)), window, cx),
                     SidebarEvent::BoardKind(kind) => {
                         this.go(Route::Board, window, cx);
                         let kind = *kind;
@@ -683,6 +696,9 @@ impl Workspace {
             self.settings
                 .update(cx, |s, cx| s.show_section(Some(slug), cx));
         }
+        if let Route::Devops(view) = route {
+            self.devops.update(cx, |d, cx| d.set_view(view, cx));
+        }
         self.detail = detail_target(self.open.as_ref()).map(|target| {
             let pane = cx.new(|cx| DetailPane::new(self.engine.clone(), target, cx));
             let sub = cx.subscribe_in(&pane, window, |this, _, ev: &DetailEvent, window, cx| {
@@ -783,7 +799,7 @@ impl Workspace {
         } else if is(&ShowHistory) {
             self.go(Route::History, window, cx);
         } else if is(&ShowDevops) {
-            self.go(Route::Devops, window, cx);
+            self.go(Route::Devops(None), window, cx);
         } else if is(&ShowSettings) {
             self.go(Route::Settings(None), window, cx);
         } else if is(&GoBack) {
@@ -1904,6 +1920,9 @@ mod tests {
 
     #[test]
     fn routes_pick_their_page() {
+        for v in [None, Some(pabrica_core::DevopsView::Pagerduty)] {
+            assert_eq!(page_of(&Route::Devops(v)), Page::Devops);
+        }
         assert_eq!(
             page_of(&Route::Settings(Some("agents".into()))),
             Page::Settings

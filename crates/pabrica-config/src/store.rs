@@ -187,6 +187,7 @@ impl ConfigStore {
             (st.raw.clone(), st.problems.clone())
         };
         merge_patch(&mut raw, patch);
+        crate::devops::migrate_raw(&mut raw);
         let config: Config = serde_json::from_value(raw.clone()).map_err(|e| {
             ConfigError::Invalid(vec![ConfigProblem {
                 key: None,
@@ -315,7 +316,12 @@ fn parse(text: &str) -> Result<Parsed, Vec<ConfigProblem>> {
         p.key = failing_key(text);
         vec![p]
     })?;
-    let raw: Value = serde_saphyr::from_str(text).map_err(|e| vec![syntax(e)])?;
+    let mut raw: Value = serde_saphyr::from_str(text).map_err(|e| vec![syntax(e)])?;
+    let moved = crate::devops::migrate_raw(&mut raw).then(|| ConfigProblem {
+        key: Some("devops".into()),
+        line: None,
+        message: "kube_contexts and cloudwatch.sources are read as environments now; the next save writes them that way".into(),
+    });
     if !raw.is_object() {
         return Err(vec![ConfigProblem {
             key: None,
@@ -337,6 +343,7 @@ fn parse(text: &str) -> Result<Parsed, Vec<ConfigProblem>> {
     let warnings = unknown_key_problems(&raw, &to_json(&config))
         .into_iter()
         .chain(config.warnings())
+        .chain(moved)
         .map(|mut p| {
             p.line = p.key.as_deref().and_then(|k| find_line(text, k));
             p
@@ -815,6 +822,38 @@ mod tests {
             "{:?}",
             s.problems()
         );
+    }
+
+    #[test]
+    fn old_devops_keys_load_as_environments_and_the_next_save_rewrites_them() {
+        let (_dir, s) = store();
+        std::fs::write(
+            s.path(),
+            "devops:\n  kube_contexts:\n    - name: staging\n  cloudwatch:\n    sources:\n      - name: staging\n        log_groups: [/ecs/stg]\n",
+        )
+        .unwrap();
+        assert!(s.reload());
+        let envs = &s.current().devops.environments;
+        assert_eq!(envs.len(), 1);
+        assert_eq!(envs[0].kube.context, "staging");
+        let problems = s.problems();
+        assert_eq!(
+            problems.len(),
+            1,
+            "a note, not an unknown key: {problems:?}"
+        );
+        assert!(problems[0].message.contains("environments"));
+
+        block_on(s.set("devops.refresh_secs", json!(30))).unwrap();
+        let text = std::fs::read_to_string(s.path()).unwrap();
+        assert!(!text.contains("kube_contexts"), "{text}");
+        assert!(
+            text.contains("devops:\n  environments:\n  - name: staging"),
+            "{text}"
+        );
+        let reopened = ConfigStore::open(s.path()).unwrap();
+        assert!(reopened.problems().is_empty(), "{:?}", reopened.problems());
+        assert_eq!(reopened.current().devops.environments, *envs);
     }
 
     #[test]

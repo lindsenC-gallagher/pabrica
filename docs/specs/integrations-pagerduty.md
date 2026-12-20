@@ -62,4 +62,6 @@ The demo window can raise a pretend incident (`demo {"action":"incident", ...}`)
 
 Done: polling, rows, rules, notifications, todos, the investigation brief, acknowledge and resolve, Settings (with a rules editor: one card per rule with service, urgency Any/High/Low and Notify/Investigate/Add a todo), demo event. Left: the poll does not page past 500 open incidents.
 
+The DevOps page's PagerDuty view (2026-12-20) lists the same incidents with Acknowledge, Resolve and Open row; see `devops.md`.
+
 Polling (2026-12-20, review A6): the engine tick starts each poll, timed on the engine clock, so a demo time jump brings the next poll forward and `demo.tick` runs one when due. An acknowledge or resolve asks for a poll at once. Clients come from `EngineDeps::connector` (`Connector::pagerduty`), and `devops.*` clients from `EngineDeps::devops`; there are no globals. Test: `pagerduty_polls_run_on_the_engine_clock_so_a_time_jump_brings_the_next_one`.

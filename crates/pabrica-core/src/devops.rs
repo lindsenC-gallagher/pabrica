@@ -5,11 +5,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::Timestamp;
 
-/// Which pods to list. Every field empty means every configured context, all namespaces.
+/// Which pods to list. Every field empty means every configured environment, all namespaces.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PodFilter {
-    /// A kubeconfig context; `None` means every context in `devops.kube_contexts`.
+    /// An environment from `devops.environments`: its context and namespaces. Wins over `context`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// A kubeconfig context; `None` means every configured environment's context.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
     /// `None` means all namespaces (or the context's configured ones).
@@ -97,8 +100,11 @@ pub enum LogMode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LogQuery {
-    /// Source names from `devops.cloudwatch.sources`; empty means all.
+    /// Environment names from `devops.environments`; empty means all.
     pub sources: Vec<String>,
+    /// Only these log groups of the picked environments; empty means all of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
     /// Text to look for; empty matches everything.
     pub filter: String,
     /// How far back from `end`.
@@ -115,6 +121,7 @@ impl Default for LogQuery {
     fn default() -> Self {
         Self {
             sources: Vec::new(),
+            groups: Vec::new(),
             filter: String::new(),
             minutes: 60,
             end: None,
@@ -204,6 +211,69 @@ impl LogResult {
             errors,
         }
     }
+}
+
+/// One view of the DevOps page, as the sidebar lists them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DevopsView {
+    Dashboards,
+    Logs,
+    Aws,
+    #[default]
+    Kubernetes,
+    Pagerduty,
+}
+
+impl DevopsView {
+    pub const ALL: [DevopsView; 5] = [
+        DevopsView::Dashboards,
+        DevopsView::Logs,
+        DevopsView::Aws,
+        DevopsView::Kubernetes,
+        DevopsView::Pagerduty,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DevopsView::Dashboards => "Dashboards",
+            DevopsView::Logs => "Logs",
+            DevopsView::Aws => "AWS",
+            DevopsView::Kubernetes => "Kubernetes",
+            DevopsView::Pagerduty => "PagerDuty",
+        }
+    }
+
+    /// Whether the environment switcher applies; PagerDuty is not per environment.
+    pub fn per_environment(self) -> bool {
+        self != DevopsView::Pagerduty
+    }
+}
+
+/// An environment's AWS sign-in and log groups, for the AWS view.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwsStatus {
+    pub env: String,
+    /// Blank means the aws CLI's default profile or the profile's region.
+    pub profile: String,
+    pub region: String,
+    /// A cheap read worked with this profile.
+    pub signed_in: bool,
+    /// Why the read failed, with the sign-in command when that is the cause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub groups: Vec<LogGroupStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogGroupStatus {
+    pub name: String,
+    /// When its newest stream last got an event.
+    #[serde(default)]
+    pub last_event: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[cfg(test)]

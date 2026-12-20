@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 
 use chrono::TimeZone;
-use pabrica_config::KubeContext;
+use pabrica_config::{AwsTarget, Environment};
 
 use super::*;
 
@@ -138,25 +138,51 @@ impl LogsApi for FakeLogs {
             }],
         })
     }
+    async fn probe(&self, source: &CloudWatchSource) -> Result<(), String> {
+        match source.profile.as_str() {
+            "old" => Err("the SSO session has expired or is invalid".into()),
+            _ => Ok(()),
+        }
+    }
+    async fn last_event(&self, _: &CloudWatchSource, group: &str) -> Result<Option<i64>, String> {
+        match group {
+            "/ecs/doors-api" => Ok(Some(1_766_196_000_000)),
+            "/aws/lambda/alarms" => Ok(None),
+            _ => Err("ResourceNotFoundException".into()),
+        }
+    }
 }
 
 fn cfg() -> DevopsConfig {
-    let mut c = DevopsConfig::default();
-    c.cloudwatch.sources = vec![
-        CloudWatchSource {
-            name: "api".into(),
-            profile: "dev-readonly".into(),
+    DevopsConfig {
+        environments: vec![
+            env(
+                "api",
+                "dev",
+                "dev-readonly",
+                &["/ecs/doors-api", "/aws/lambda/alarms"],
+            ),
+            env("expired", "", "old", &["/x"]),
+            env("staging", "stg", "stg", &[]),
+        ],
+        ..Default::default()
+    }
+}
+
+fn env(name: &str, context: &str, profile: &str, groups: &[&str]) -> Environment {
+    Environment {
+        name: name.into(),
+        kube: KubeTarget {
+            context: context.into(),
+            namespaces: Vec::new(),
+        },
+        aws: AwsTarget {
+            profile: profile.into(),
             region: "ap-southeast-2".into(),
-            log_groups: vec!["/ecs/doors-api".into(), "/aws/lambda/alarms".into()],
         },
-        CloudWatchSource {
-            name: "expired".into(),
-            profile: "old".into(),
-            region: String::new(),
-            log_groups: vec!["/x".into()],
-        },
-    ];
-    c
+        log_groups: groups.iter().map(|g| (*g).to_owned()).collect(),
+        prometheus_url: None,
+    }
 }
 
 fn now() -> Timestamp {
@@ -227,17 +253,10 @@ async fn pods_cover_configured_contexts_and_namespaces_and_keep_going_on_errors(
         ..Default::default()
     });
     let d = Devops::new(kube.clone(), Arc::new(FakeLogs::default()));
+    let mut dev = env("integration", "dev", "", &[]);
+    dev.kube.namespaces = vec!["doors".into(), "alarms".into()];
     let c = DevopsConfig {
-        kube_contexts: vec![
-            KubeContext {
-                name: "dev".into(),
-                namespaces: vec!["doors".into(), "alarms".into()],
-            },
-            KubeContext {
-                name: "prod".into(),
-                namespaces: vec![],
-            },
-        ],
+        environments: vec![dev, env("production", "prod", "", &[])],
         ..Default::default()
     };
     let list = d.pods(&c, &PodFilter::default()).await;
@@ -245,6 +264,35 @@ async fn pods_cover_configured_contexts_and_namespaces_and_keep_going_on_errors(
     assert!(list.pods.iter().all(|p| p.context == "dev"));
     assert_eq!(list.errors, ["prod: Unauthorized"]);
     assert_eq!(kube.calls.lock().unwrap().len(), 3);
+    let ids: Vec<_> = d.take_checks().into_iter().map(|c| c.id).collect();
+    assert!(ids.contains(&"k8s:integration".to_owned()), "{ids:?}");
+    assert!(ids.contains(&"k8s:production".to_owned()), "{ids:?}");
+
+    // An environment scopes the call to its own cluster.
+    kube.calls.lock().unwrap().clear();
+    let f = PodFilter {
+        env: Some("production".into()),
+        ..Default::default()
+    };
+    d.pods(&c, &f).await;
+    assert_eq!(kube.calls.lock().unwrap().len(), 1);
+    assert_eq!(kube.calls.lock().unwrap()[0].0, "prod");
+    let f = PodFilter {
+        env: Some("nope".into()),
+        ..Default::default()
+    };
+    assert_eq!(d.pods(&c, &f).await.errors, ["No environment named nope"]);
+    let no_cluster = PodFilter {
+        env: Some("api".into()),
+        ..Default::default()
+    };
+    let e = d.pods(&cfg(), &no_cluster).await;
+    assert!(e.errors.is_empty(), "api has the dev context");
+    let no_cluster = PodFilter {
+        env: Some("expired".into()),
+        ..Default::default()
+    };
+    assert!(d.pods(&cfg(), &no_cluster).await.errors[0].contains("no Kubernetes context"));
 
     // No contexts configured: kubeconfig's current one, all namespaces, with the selector.
     let kube = Arc::new(FakeKube::default());
@@ -264,7 +312,13 @@ async fn pods_cover_configured_contexts_and_namespaces_and_keep_going_on_errors(
 async fn pod_detail_joins_containers_events_and_logs() {
     let d = Devops::new(Arc::new(FakeKube::default()), Arc::new(FakeLogs::default()));
     let p = d
-        .pod("dev", "doors", "doors-api-7d9c5b6f4-abcde", 50)
+        .pod(
+            &DevopsConfig::default(),
+            "dev",
+            "doors",
+            "doors-api-7d9c5b6f4-abcde",
+            50,
+        )
         .await
         .unwrap();
     assert_eq!(p.containers.len(), 2);
@@ -394,7 +448,7 @@ async fn no_sources_is_a_clear_error() {
         .await
         .unwrap_err();
     assert_eq!(e.code, pabrica_core::ErrorCode::NotFound);
-    assert!(e.message.contains("devops.cloudwatch.sources"));
+    assert!(e.message.contains("Settings → DevOps"), "{}", e.message);
     let blank = d.trace(&cfg(), " ", &LogQuery::default(), now()).await;
     assert_eq!(
         blank.unwrap_err().code,
@@ -405,7 +459,63 @@ async fn no_sources_is_a_clear_error() {
         ..Default::default()
     };
     let r = d.query(&cfg(), &q, now()).await.unwrap();
-    assert_eq!(r.errors, ["No CloudWatch source named nope"]);
+    assert_eq!(r.errors, ["No environment named nope"]);
+}
+
+#[tokio::test]
+async fn a_query_reads_only_the_picked_environment_and_groups() {
+    let logs = Arc::new(FakeLogs::default());
+    let d = Devops::new(Arc::new(FakeKube::default()), logs.clone());
+    let q = LogQuery {
+        sources: vec!["api".into()],
+        groups: vec!["/ecs/doors-api".into()],
+        mode: LogMode::Filter,
+        ..Default::default()
+    };
+    let r = d.query(&cfg(), &q, now()).await.unwrap();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let groups: Vec<_> = logs
+        .filters
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|f| f.0.clone())
+        .collect();
+    assert_eq!(groups, ["/ecs/doors-api"]);
+    let q = LogQuery {
+        sources: vec!["staging".into()],
+        ..Default::default()
+    };
+    let r = d.query(&cfg(), &q, now()).await.unwrap();
+    assert_eq!(r.errors, ["staging has no log groups"]);
+}
+
+#[tokio::test]
+async fn aws_status_shows_sign_in_and_each_groups_last_event() {
+    let d = Devops::new(Arc::new(FakeKube::default()), Arc::new(FakeLogs::default()));
+    let s = d.aws(&cfg(), "api").await.unwrap();
+    assert!(s.signed_in);
+    assert_eq!(
+        (s.profile.as_str(), s.region.as_str()),
+        ("dev-readonly", "ap-southeast-2")
+    );
+    assert_eq!(s.groups.len(), 2);
+    assert_eq!(
+        s.groups[0].last_event,
+        Utc.timestamp_millis_opt(1_766_196_000_000).single()
+    );
+    assert_eq!(s.groups[1].last_event, None);
+    assert_eq!(d.take_checks()[0].id, "aws:api");
+
+    let s = d.aws(&cfg(), "expired").await.unwrap();
+    assert!(!s.signed_in);
+    let e = s.error.unwrap();
+    assert!(e.contains("aws sso login --profile old"), "{e}");
+    assert_eq!(s.groups[0].name, "/x", "groups still listed");
+    assert_eq!(d.take_checks()[0].error.as_deref(), Some(e.as_str()));
+
+    let missing = d.aws(&cfg(), "nope").await.unwrap_err();
+    assert_eq!(missing.code, pabrica_core::ErrorCode::NotFound);
 }
 
 #[test]

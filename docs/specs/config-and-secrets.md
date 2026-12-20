@@ -51,14 +51,16 @@ network:
   proxy: "http://proxy.corp:8080"   # leave out to use HTTPS_PROXY/HTTP_PROXY/NO_PROXY, then the OS proxy
 keymap: {}           # override shortcuts: action -> keystroke
 devops:              # the DevOps page (docs/specs/devops.md); no credentials here
-  kube_contexts: [{ name: dev, namespaces: [doors] }]   # empty: kubeconfig's current context
+  environments:      # Dashboards, Logs, AWS and Kubernetes read the one picked on the page
+    - { name: staging, kube: { context: stg-cluster, namespaces: [doors] },
+        aws: { profile: stg-readonly, region: ap-southeast-2 }, log_groups: [/ecs/doors-api] }
+  environment: staging # the one picked, and `view:` the view, both remembered by the page
   cloudwatch:
-    sources: [{ name: api, profile: dev-readonly, region: ap-southeast-2, log_groups: [/ecs/doors-api] }]
     trace_field: traceId   # unset tries traceId, trace_id, @xrayTraceId, X-Amzn-Trace-Id
-  dashboards:
+  dashboards:        # panels run against the environment picked
     - { name: Doors, panels: [{ type: pods, namespace: doors, selector: app=doors-api },
-                              { type: logs, title: Errors, sources: [api], filter: ERROR, minutes: 30 }] }
-  refresh_secs: 15     # pod refresh while the page shows; 0 is off
+                              { type: logs, title: Errors, filter: ERROR, minutes: 30 }] }
+  refresh_secs: 15     # pod refresh while the Kubernetes view shows; 0 is off
 pagerduty:           # incidents as board rows (docs/specs/integrations-pagerduty.md); token in the keystore as `pagerduty`
   enabled: false
   services: [PSVC123]  # empty: every service the token sees

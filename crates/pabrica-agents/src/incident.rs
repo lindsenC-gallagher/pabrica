@@ -6,11 +6,11 @@ the row below has its service, urgency, status and link. Find the likely cause f
 Look only: do not change, create or commit any files, do not restart, scale or delete anything, \
 and never acknowledge or resolve the incident (the human does that in pabrica).\n\n\
 Gather evidence, newest first:\n\
-1. **Pods.** `pabrica api devops.pods` lists pods across the configured Kubernetes contexts \
-(pass `{\"filter\":{\"namespace\":\"...\"}}` to narrow it). For a pod that is not ready or restarts, \
+1. **Pods.** `pabrica api devops.pods` lists pods across the configured environments \
+(pass `{\"filter\":{\"env\":\"staging\",\"namespace\":\"...\"}}` to narrow it). For a pod that is not ready or restarts, \
 `pabrica api devops.pod` with `{\"context\":..,\"namespace\":..,\"name\":..}` gives its events and last log lines.\n\
 2. **Logs.** `pabrica api devops.logs.query` with `{\"filter\":\"ERROR\",\"minutes\":60}` searches the \
-configured CloudWatch sources as one timeline; follow a request with `pabrica api devops.trace` and \
+configured environments' log groups as one timeline (`\"sources\":[\"staging\"]` picks one); follow a request with `pabrica api devops.trace` and \
 `{\"id\":\"<trace id>\"}`.\n\
 3. **Recent deploys.** What changed just before the alert: `pabrica api board.get` for rows whose PR \
 merged lately, `pabrica api pr.get` for a PR's checks and merge time, and `gh pr list --state merged` \

@@ -19,9 +19,9 @@ use gpui_component::{
     v_flex,
 };
 use pabrica_core::{
-    BoardFilter, BoardSnapshot, Command, EngineHandle, EntityRef, Notification, NotifyGroup,
-    OrchestratorState, Page, RecentItem, Reply, Route, RowKind, SessionState, TaskId, TaskKind,
-    TaskStatus, TodoFilter, Topic, Topics,
+    BoardFilter, BoardSnapshot, Command, DevopsView, EngineHandle, EntityRef, Notification,
+    NotifyGroup, OrchestratorState, Page, RecentItem, Reply, Route, RowKind, SessionState, TaskId,
+    TaskKind, TaskStatus, TodoFilter, Topic, Topics,
 };
 
 use crate::keymap::{
@@ -44,6 +44,8 @@ pub enum SidebarEvent {
     OpenPin(String),
     /// Show only this kind of row on the board, or every kind.
     BoardKind(Option<RowKind>),
+    /// Show this view of the DevOps page.
+    DevopsView(DevopsView),
 }
 
 /// Agent work that runs without being asked, so it spends tokens (the Agents menu, U24).
@@ -192,6 +194,8 @@ pub struct Sidebar {
     folded: BTreeSet<Fold>,
     /// The row kind the board shows, or every kind; kept in step by the shell.
     board_kind: Option<RowKind>,
+    /// The DevOps view shown; kept in step by the shell.
+    devops_view: DevopsView,
     /// `orchestrator.manual_kinds`: token-spending work switched off.
     manual_kinds: BTreeSet<TaskKind>,
     queue: Option<OrchestratorState>,
@@ -251,6 +255,7 @@ impl Sidebar {
             manual_kinds: BTreeSet::new(),
             folded: BTreeSet::new(),
             board_kind: None,
+            devops_view: DevopsView::default(),
             queue: None,
             active: Vec::new(),
             recent_scroll: gpui::ScrollHandle::new(),
@@ -523,6 +528,51 @@ impl Sidebar {
         menu
     }
 
+    /// The DevOps view shown (from here, the palette or `app.navigate`): tick it in the menu.
+    pub fn set_devops_view(&mut self, view: DevopsView, cx: &mut Context<Self>) {
+        if self.devops_view != view {
+            self.devops_view = view;
+            cx.notify();
+        }
+    }
+
+    /// DevOps's submenu: one entry per view, styled like Board's.
+    fn devops_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, hover, accent, accent_fg) = (
+            theme.muted_foreground,
+            theme.sidebar_accent.opacity(0.4),
+            theme.sidebar_accent,
+            theme.sidebar_accent_foreground,
+        );
+        let mut menu = v_flex().gap_0p5();
+        for (i, view) in DevopsView::ALL.into_iter().enumerate() {
+            let on = self.devops_view == view;
+            menu = menu.child(
+                h_flex()
+                    .id(("devops-view", i))
+                    .pl(px(32.0))
+                    .pr_2()
+                    .h(gpui::rems(1.5))
+                    .rounded_md()
+                    .text_sm()
+                    .text_color(muted)
+                    .hover(move |s| s.bg(hover))
+                    .when(on, |d| {
+                        d.bg(accent)
+                            .text_color(accent_fg)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.set_devops_view(view, cx);
+                        cx.emit(SidebarEvent::DevopsView(view));
+                    }))
+                    .child(view.label()),
+            );
+        }
+        menu
+    }
+
     /// Pinned pages as listed: none while Pinned is folded.
     fn shown_pins(&self) -> &[pabrica_config::PinConfig] {
         if self.folded.contains(&Fold::Pinned) {
@@ -643,7 +693,7 @@ pub fn page_route(p: Page) -> Route {
         Page::Board => Route::Board,
         Page::Todo => Route::Todo,
         Page::History => Route::History,
-        Page::Devops => Route::Devops,
+        Page::Devops => Route::Devops(None),
         Page::Settings => Route::Settings(None),
     }
 }
@@ -993,6 +1043,9 @@ impl Render for Sidebar {
             nav = nav.child(row);
             if page == Page::Board && self.page == Page::Board && !collapsed {
                 nav = nav.child(self.kind_menu(cx));
+            }
+            if page == Page::Devops && self.page == Page::Devops && !collapsed {
+                nav = nav.child(self.devops_menu(cx));
             }
         }
 
@@ -1992,8 +2045,8 @@ mod light_tests {
     #[test]
     fn devops_lights_are_grey_until_checked_then_red_on_any_failure() {
         assert_eq!(devops_light(&[], "k8s").0, Light::Down);
-        let ok = h("k8s:dev", HealthState::Connected);
-        let mut bad = h("k8s:prod", HealthState::Unreachable);
+        let ok = h("k8s:integration", HealthState::Connected);
+        let mut bad = h("k8s:staging", HealthState::Unreachable);
         bad.message = Some("sign in with aws sso login".into());
         assert_eq!(devops_light(std::slice::from_ref(&ok), "k8s").0, Light::Up);
         assert_eq!(
@@ -2004,10 +2057,10 @@ mod light_tests {
         let (light, why) = devops_light(&[ok, bad], "k8s");
         assert_eq!(light, Light::Error);
         assert!(
-            why.contains("prod: failed: sign in with aws sso login"),
+            why.contains("staging: failed: sign in with aws sso login"),
             "{why}"
         );
-        assert!(why.contains("dev: connected"), "{why}");
+        assert!(why.contains("integration: connected"), "{why}");
     }
 
     #[test]

@@ -12,10 +12,10 @@ use async_trait::async_trait;
 use chrono::{NaiveDateTime, TimeZone, Utc};
 use futures::future::join_all;
 use k8s_openapi::api::core::v1::{Event as K8sEvent, Pod as K8sPod};
-use pabrica_config::{CloudWatchSource, DevopsConfig};
+use pabrica_config::{CloudWatchSource, DevopsConfig, KubeTarget};
 use pabrica_core::{
-    ContainerStatus, EngineError, ErrorCode, KubeEvent, LogLine, LogMode, LogQuery, LogResult, Pod,
-    PodDetail, PodFilter, PodList, Timestamp,
+    AwsStatus, ContainerStatus, EngineError, ErrorCode, KubeEvent, LogGroupStatus, LogLine,
+    LogMode, LogQuery, LogResult, Pod, PodDetail, PodFilter, PodList, Timestamp,
 };
 
 pub use cloudwatch::AwsLogs;
@@ -86,6 +86,14 @@ pub trait LogsApi: Send + Sync {
         end_ms: i64,
         limit: u32,
     ) -> Result<Vec<RawEvent>, String>;
+    /// A cheap read (`DescribeLogGroups`, one result) that fails when the sign-in has run out.
+    async fn probe(&self, source: &CloudWatchSource) -> Result<(), String>;
+    /// Milliseconds of the newest event in `group`, from its most recent stream.
+    async fn last_event(
+        &self,
+        source: &CloudWatchSource,
+        group: &str,
+    ) -> Result<Option<i64>, String>;
 }
 
 /// The DevOps reads, over swappable backends.
@@ -140,15 +148,35 @@ impl Devops {
     /// Pods for every context and namespace the filter and config name, each failure as a line.
     pub async fn pods(&self, cfg: &DevopsConfig, filter: &PodFilter) -> PodList {
         let mut errors = Vec::new();
-        let contexts: Vec<(String, Vec<String>)> = match &filter.context {
-            Some(c) => vec![(c.clone(), configured_namespaces(cfg, c))],
-            None if !cfg.kube_contexts.is_empty() => cfg
-                .kube_contexts
-                .iter()
-                .map(|k| (k.name.clone(), k.namespaces.clone()))
-                .collect(),
-            None => match self.kube.current_context().await {
-                Ok(c) => vec![(c, Vec::new())],
+        let targets: Vec<KubeTarget> = if let Some(name) = &filter.env {
+            match cfg.env(name) {
+                Some(e) if !e.kube.context.is_empty() => vec![e.kube.clone()],
+                Some(_) => {
+                    return PodList {
+                        pods: Vec::new(),
+                        errors: vec![format!(
+                            "{name} has no Kubernetes context. Set one in Settings → DevOps."
+                        )],
+                    };
+                }
+                None => {
+                    return PodList {
+                        pods: Vec::new(),
+                        errors: vec![format!("No environment named {name}")],
+                    };
+                }
+            }
+        } else if let Some(c) = &filter.context {
+            vec![KubeTarget {
+                context: c.clone(),
+                namespaces: configured_namespaces(cfg, c),
+            }]
+        } else if kube_targets(cfg).is_empty() {
+            match self.kube.current_context().await {
+                Ok(context) => vec![KubeTarget {
+                    context,
+                    namespaces: Vec::new(),
+                }],
                 Err(e) => {
                     self.note("k8s:kubeconfig".into(), Some(e.clone()));
                     return PodList {
@@ -156,17 +184,23 @@ impl Devops {
                         errors: vec![e],
                     };
                 }
-            },
+            }
+        } else {
+            kube_targets(cfg)
         };
         let mut calls = Vec::new();
-        for (ctx, namespaces) in &contexts {
+        for t in &targets {
             let namespaces: Vec<Option<String>> = match &filter.namespace {
                 Some(ns) => vec![Some(ns.clone())],
-                None if namespaces.is_empty() => vec![None],
-                None => namespaces.iter().cloned().map(Some).collect(),
+                None if t.namespaces.is_empty() => vec![None],
+                None => t.namespaces.iter().cloned().map(Some).collect(),
             };
             for ns in namespaces {
-                let (kube, ctx, sel) = (self.kube.clone(), ctx.clone(), filter.selector.clone());
+                let (kube, ctx, sel) = (
+                    self.kube.clone(),
+                    t.context.clone(),
+                    filter.selector.clone(),
+                );
                 calls.push(async move {
                     let got = kube.pods(&ctx, ns.as_deref(), sel.as_deref()).await;
                     (ctx, got)
@@ -175,14 +209,15 @@ impl Devops {
         }
         let mut pods = Vec::new();
         for (ctx, got) in join_all(calls).await {
+            let id = kube_check_id(cfg, &ctx);
             match got {
                 Ok(list) => {
-                    self.note(format!("k8s:{ctx}"), None);
+                    self.note(id, None);
                     pods.extend(list.iter().map(|p| pod_row(&ctx, p)))
                 }
                 Err(e) => {
                     let e = kube_error(&ctx, &e);
-                    self.note(format!("k8s:{ctx}"), Some(e.clone()));
+                    self.note(id, Some(e.clone()));
                     errors.push(e)
                 }
             }
@@ -193,13 +228,14 @@ impl Devops {
         PodList { pods, errors }
     }
 
-    /// Refuses a context outside `devops.kube_contexts`, or other than kubectl's current one when
-    /// none is set, so a caller cannot reach every cluster in the kubeconfig (security review S13).
+    /// Refuses a context no environment names, or other than kubectl's current one when none
+    /// does, so a caller cannot reach every cluster in the kubeconfig (security review S13).
     pub async fn check_context(&self, cfg: &DevopsConfig, context: &str) -> Result<(), String> {
-        let ok = if cfg.kube_contexts.is_empty() {
+        let targets = kube_targets(cfg);
+        let ok = if targets.is_empty() {
             self.kube.current_context().await? == context
         } else {
-            cfg.kube_contexts.iter().any(|k| k.name == context)
+            targets.iter().any(|k| k.context == context)
         };
         ok.then_some(())
             .ok_or_else(|| format!("{context} is not a configured Kubernetes context"))
@@ -208,6 +244,7 @@ impl Devops {
     /// One pod with its containers, recent events and each container's last `tail` log lines.
     pub async fn pod(
         &self,
+        cfg: &DevopsConfig,
         context: &str,
         namespace: &str,
         name: &str,
@@ -215,7 +252,7 @@ impl Devops {
     ) -> Result<PodDetail, EngineError> {
         let got = self.kube.pod(context, namespace, name).await;
         self.note(
-            format!("k8s:{context}"),
+            kube_check_id(cfg, context),
             got.as_ref().err().map(|e| kube_error(context, e)),
         );
         let raw = got.map_err(|e| kube_failed(context, &e))?;
@@ -264,7 +301,7 @@ impl Devops {
         q: &LogQuery,
         now: Timestamp,
     ) -> Result<LogResult, EngineError> {
-        let (sources, mut errors) = pick_sources(cfg, &q.sources)?;
+        let (sources, mut errors) = pick_sources(cfg, &q.sources, &q.groups)?;
         let end = q.end.unwrap_or(now);
         let start = end - chrono::Duration::minutes(i64::from(q.minutes.max(1)));
         let fields = cfg.trace_fields();
@@ -376,37 +413,117 @@ impl Devops {
             .collect();
         Ok(LogResult::new(vec![lines], found.errors))
     }
+
+    /// Whether `env`'s AWS profile can read, and when each of its log groups last got an event.
+    pub async fn aws(&self, cfg: &DevopsConfig, env: &str) -> Result<AwsStatus, EngineError> {
+        let e = cfg.env(env).ok_or_else(|| {
+            EngineError::new(ErrorCode::NotFound, format!("No environment named {env}"))
+        })?;
+        let source = e.source();
+        let mut out = AwsStatus {
+            env: e.name.clone(),
+            profile: e.aws.profile.clone(),
+            region: e.aws.region.clone(),
+            ..AwsStatus::default()
+        };
+        let id = format!("aws:{}", e.name);
+        if let Err(err) = self.logs.probe(&source).await {
+            let err = aws_error(&e.name, &e.aws.profile, &err);
+            self.note(id, Some(err.clone()));
+            out.error = Some(err);
+            out.groups = e
+                .log_groups
+                .iter()
+                .map(|g| LogGroupStatus {
+                    name: g.clone(),
+                    last_event: None,
+                    error: None,
+                })
+                .collect();
+            return Ok(out);
+        }
+        self.note(id, None);
+        out.signed_in = true;
+        let calls = e.log_groups.iter().map(|g| {
+            let (logs, source) = (self.logs.clone(), &source);
+            async move { (g, logs.last_event(source, g).await) }
+        });
+        out.groups = join_all(calls)
+            .await
+            .into_iter()
+            .map(|(g, got)| match got {
+                Ok(ms) => LogGroupStatus {
+                    name: g.clone(),
+                    last_event: ms.and_then(|ms| Utc.timestamp_millis_opt(ms).single()),
+                    error: None,
+                },
+                Err(err) => LogGroupStatus {
+                    name: g.clone(),
+                    last_event: None,
+                    error: Some(err),
+                },
+            })
+            .collect();
+        Ok(out)
+    }
+}
+
+/// Every environment's cluster, once per context.
+fn kube_targets(cfg: &DevopsConfig) -> Vec<KubeTarget> {
+    let mut out: Vec<KubeTarget> = Vec::new();
+    for e in &cfg.environments {
+        if !e.kube.context.is_empty() && !out.iter().any(|k| k.context == e.kube.context) {
+            out.push(e.kube.clone());
+        }
+    }
+    out
 }
 
 fn configured_namespaces(cfg: &DevopsConfig, context: &str) -> Vec<String> {
-    cfg.kube_contexts
-        .iter()
-        .find(|k| k.name == context)
-        .map(|k| k.namespaces.clone())
+    kube_targets(cfg)
+        .into_iter()
+        .find(|k| k.context == context)
+        .map(|k| k.namespaces)
         .unwrap_or_default()
 }
 
-fn pick_sources<'a>(
-    cfg: &'a DevopsConfig,
+/// The status bar id for a context: `k8s:<environment>` when one names it, else the context.
+pub fn kube_check_id(cfg: &DevopsConfig, context: &str) -> String {
+    let env = cfg.environments.iter().find(|e| e.kube.context == context);
+    format!("k8s:{}", env.map_or(context, |e| e.name.as_str()))
+}
+
+/// The environments named (all when none), each cut to `groups` when that is not empty.
+fn pick_sources(
+    cfg: &DevopsConfig,
     names: &[String],
-) -> Result<(Vec<&'a CloudWatchSource>, Vec<String>), EngineError> {
-    let all = &cfg.cloudwatch.sources;
+    groups: &[String],
+) -> Result<(Vec<CloudWatchSource>, Vec<String>), EngineError> {
+    let all = cfg.sources();
     if all.is_empty() {
         return Err(EngineError::new(
             ErrorCode::NotFound,
-            "No CloudWatch sources set up. Add them under devops.cloudwatch.sources in the config.",
+            "No environment has log groups. Add them in Settings → DevOps.",
         ));
-    }
-    if names.is_empty() {
-        return Ok((all.iter().collect(), Vec::new()));
     }
     let mut errors = Vec::new();
     let mut out = Vec::new();
-    for n in names {
-        match cfg.source(n) {
-            Some(s) => out.push(s),
-            None => errors.push(format!("No CloudWatch source named {n}")),
+    if names.is_empty() {
+        out = all;
+    } else {
+        for n in names {
+            match all.iter().find(|s| &s.name == n) {
+                Some(s) => out.push(s.clone()),
+                None if cfg.env(n).is_some() => errors.push(format!("{n} has no log groups")),
+                None => errors.push(format!("No environment named {n}")),
+            }
         }
+    }
+    if !groups.is_empty() {
+        for s in &mut out {
+            s.log_groups.retain(|g| groups.contains(g));
+        }
+        out.retain(|s| !s.log_groups.is_empty());
     }
     Ok((out, errors))
 }

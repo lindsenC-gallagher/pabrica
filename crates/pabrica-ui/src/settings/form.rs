@@ -682,14 +682,14 @@ pub const CONTROLLED: &[&str] = &[
     "ui.web_keys.off_keys.**",
     "ui.web_keys.site_off_keys.**",
     "devops.refresh_secs",
-    "devops.kube_contexts.*.name",
-    "devops.kube_contexts.*.namespaces.**",
+    "devops.environments.*.name",
+    "devops.environments.*.kube.context",
+    "devops.environments.*.kube.namespaces.**",
+    "devops.environments.*.aws.profile",
+    "devops.environments.*.aws.region",
+    "devops.environments.*.log_groups.**",
     "devops.cloudwatch",
     "devops.cloudwatch.trace_field",
-    "devops.cloudwatch.sources.*.name",
-    "devops.cloudwatch.sources.*.profile",
-    "devops.cloudwatch.sources.*.region",
-    "devops.cloudwatch.sources.*.log_groups.**",
     "pagerduty.enabled",
     "pagerduty.api_url",
     "pagerduty.services",
@@ -705,8 +705,14 @@ pub const CONTROLLED: &[&str] = &[
 
 /// Keys deliberately left to the file and the API for now.
 #[cfg(test)]
-// `devops.dashboards.**`: dashboards are made and edited on the DevOps page.
-pub const NOT_ON_PAGE: &[&str] = &["ui.**", "devops.dashboards.**"];
+// The DevOps page keeps its dashboards, environment pick and view; Prometheus waits.
+pub const NOT_ON_PAGE: &[&str] = &[
+    "ui.**",
+    "devops.dashboards.**",
+    "devops.environment",
+    "devops.view",
+    "devops.environments.*.prometheus_url",
+];
 
 /// Whether `path` (with `*` indexes) matches a pattern from [`CONTROLLED`] or [`NOT_ON_PAGE`].
 #[cfg(test)]
@@ -1098,12 +1104,14 @@ mod tests {
         let mut set = c.clone();
         set.network.proxy = Some("http://proxy.corp:8080".into());
         set.devops = serde_json::from_value(json!({
-            "kube_contexts": [{ "name": "dev", "namespaces": ["doors"] }],
-            "cloudwatch": {
-                "sources": [{ "name": "api", "profile": "dev", "region": "ap-southeast-2",
-                              "log_groups": ["/ecs/doors"] }],
-                "trace_field": "requestId"
-            },
+            "environments": [{ "name": "staging",
+                               "kube": { "context": "dev", "namespaces": ["doors"] },
+                               "aws": { "profile": "dev", "region": "ap-southeast-2" },
+                               "log_groups": ["/ecs/doors"],
+                               "prometheus_url": "http://prometheus:9090" }],
+            "environment": "staging",
+            "view": "aws",
+            "cloudwatch": { "trace_field": "requestId" },
             "dashboards": [{ "name": "Doors", "panels": [{ "type": "pods", "title": "Doors" }] }]
         }))
         .unwrap();

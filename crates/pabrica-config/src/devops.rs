@@ -1,15 +1,23 @@
-//! `devops.*`: which Kubernetes contexts and CloudWatch log groups the DevOps page reads, and
-//! saved dashboards. Holds no credentials: kubectl and the aws CLI use their own files.
+//! `devops.*`: the environments the DevOps page reads (a Kubernetes context, an AWS profile and
+//! log groups each), and saved dashboards. Holds no credentials: kubectl and the aws CLI use
+//! their own files.
 
-use pabrica_core::{LogQuery, PodFilter};
+use pabrica_core::{DevopsView, LogQuery, PodFilter};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "RawDevops")]
 pub struct DevopsConfig {
-    /// Contexts to list pods from; empty means kubectl's current context.
+    /// Such as integration and staging; every view but PagerDuty reads the one picked.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub kube_contexts: Vec<KubeContext>,
+    pub environments: Vec<Environment>,
+    /// The environment the page shows; unset means the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    /// The view the page opens at when no route names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<DevopsView>,
     pub cloudwatch: CloudWatchConfig,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dashboards: Vec<Dashboard>,
@@ -19,18 +27,161 @@ pub struct DevopsConfig {
 
 impl Default for DevopsConfig {
     fn default() -> Self {
+        RawDevops::default().into()
+    }
+}
+
+/// The file's shape, old keys included; [`DevopsConfig`] is made from it.
+#[derive(Deserialize)]
+#[serde(default)]
+struct RawDevops {
+    environments: Vec<Environment>,
+    environment: Option<String>,
+    view: Option<DevopsView>,
+    /// Before environments: read into them.
+    kube_contexts: Vec<KubeContext>,
+    cloudwatch: RawCloudWatch,
+    dashboards: Vec<Dashboard>,
+    refresh_secs: u32,
+}
+
+impl Default for RawDevops {
+    fn default() -> Self {
         Self {
+            environments: Vec::new(),
+            environment: None,
+            view: None,
             kube_contexts: Vec::new(),
-            cloudwatch: CloudWatchConfig::default(),
+            cloudwatch: RawCloudWatch::default(),
             dashboards: Vec::new(),
             refresh_secs: 15,
         }
     }
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawCloudWatch {
+    sources: Vec<CloudWatchSource>,
+    trace_field: Option<String>,
+}
+
+impl From<RawDevops> for DevopsConfig {
+    fn from(r: RawDevops) -> Self {
+        let environments = if r.environments.is_empty() {
+            environments_from(&r.kube_contexts, &r.cloudwatch.sources)
+        } else {
+            r.environments
+        };
+        Self {
+            environments,
+            environment: r.environment,
+            view: r.view,
+            cloudwatch: CloudWatchConfig {
+                trace_field: r.cloudwatch.trace_field,
+            },
+            dashboards: r.dashboards,
+            refresh_secs: r.refresh_secs,
+        }
+    }
+}
+
+/// The old `kube_contexts` and `cloudwatch.sources` as environments: one per source, with the
+/// context of the same name (or the only context, when there is one of each) joined to it.
+pub fn environments_from(
+    contexts: &[KubeContext],
+    sources: &[CloudWatchSource],
+) -> Vec<Environment> {
+    let mut out: Vec<Environment> = sources
+        .iter()
+        .map(|s| Environment {
+            name: s.name.clone(),
+            aws: AwsTarget {
+                profile: s.profile.clone(),
+                region: s.region.clone(),
+            },
+            log_groups: s.log_groups.clone(),
+            ..Environment::default()
+        })
+        .collect();
+    let lone = out.len() == 1 && contexts.len() == 1;
+    for c in contexts {
+        let kube = KubeTarget {
+            context: c.name.clone(),
+            namespaces: c.namespaces.clone(),
+        };
+        let slot = if lone {
+            out.first_mut()
+        } else {
+            out.iter_mut()
+                .find(|e| e.name == c.name && e.kube.is_empty())
+        };
+        match slot {
+            Some(e) => e.kube = kube,
+            None => out.push(Environment {
+                name: c.name.clone(),
+                kube,
+                ..Environment::default()
+            }),
+        }
+    }
+    out
+}
+
+/// Rewrites the old keys in the file's raw `devops` section as `environments`, so the next save
+/// writes the new shape. True if there were old keys.
+pub fn migrate_raw(raw: &mut Value) -> bool {
+    let Some(d) = raw.get_mut("devops").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let contexts = d.remove("kube_contexts");
+    let sources = d
+        .get_mut("cloudwatch")
+        .and_then(Value::as_object_mut)
+        .and_then(|c| c.remove("sources"));
+    if contexts.is_none() && sources.is_none() {
+        return false;
+    }
+    let has_envs = d
+        .get("environments")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty());
+    if !has_envs {
+        let contexts: Vec<KubeContext> = read_old(contexts);
+        let sources: Vec<CloudWatchSource> = read_old(sources);
+        let envs = environments_from(&contexts, &sources);
+        if let Ok(v) = serde_json::to_value(envs) {
+            d.insert("environments".into(), v);
+        }
+    }
+    true
+}
+
+fn read_old<T: serde::de::DeserializeOwned + Default>(v: Option<Value>) -> T {
+    v.and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
 impl DevopsConfig {
-    pub fn source(&self, name: &str) -> Option<&CloudWatchSource> {
-        self.cloudwatch.sources.iter().find(|s| s.name == name)
+    pub fn env(&self, name: &str) -> Option<&Environment> {
+        self.environments.iter().find(|e| e.name == name)
+    }
+
+    /// The environment the page shows: the remembered one if it still exists, else the first.
+    pub fn current_env(&self) -> Option<&Environment> {
+        self.environment
+            .as_deref()
+            .and_then(|n| self.env(n))
+            .or_else(|| self.environments.first())
+    }
+
+    /// Each environment with log groups, as a CloudWatch source named after it.
+    pub fn sources(&self) -> Vec<CloudWatchSource> {
+        self.environments
+            .iter()
+            .filter(|e| !e.log_groups.is_empty())
+            .map(Environment::source)
+            .collect()
     }
 
     /// The fields that may hold a trace id, in the order they are tried.
@@ -48,12 +199,72 @@ impl DevopsConfig {
 pub const DEFAULT_TRACE_FIELDS: [&str; 4] =
     ["traceId", "trace_id", "@xrayTraceId", "X-Amzn-Trace-Id"];
 
+/// One place the page reads: its cluster, its AWS account and its log groups.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Environment {
+    pub name: String,
+    #[serde(skip_serializing_if = "KubeTarget::is_empty")]
+    pub kube: KubeTarget,
+    #[serde(skip_serializing_if = "AwsTarget::is_empty")]
+    pub aws: AwsTarget,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub log_groups: Vec<String>,
+    /// Kept for the Prometheus dashboards to come; nothing reads it yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prometheus_url: Option<String>,
+}
+
+impl Environment {
+    /// The environment's log groups as a CloudWatch source named after it.
+    pub fn source(&self) -> CloudWatchSource {
+        CloudWatchSource {
+            name: self.name.clone(),
+            profile: self.aws.profile.clone(),
+            region: self.aws.region.clone(),
+            log_groups: self.log_groups.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KubeTarget {
+    /// The kubeconfig context name; blank means the environment has no cluster.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub context: String,
+    /// Namespaces to list; empty means all.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub namespaces: Vec<String>,
+}
+
+impl KubeTarget {
+    pub fn is_empty(&self) -> bool {
+        self.context.is_empty() && self.namespaces.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AwsTarget {
+    /// A profile from `~/.aws/config`; empty uses the CLI's default.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub profile: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub region: String,
+}
+
+impl AwsTarget {
+    pub fn is_empty(&self) -> bool {
+        self.profile.is_empty() && self.region.is_empty()
+    }
+}
+
+/// The old `devops.kube_contexts` entry, read into an environment.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KubeContext {
-    /// The kubeconfig context name.
     pub name: String,
-    /// Namespaces to list; empty means all.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub namespaces: Vec<String>,
 }
@@ -61,19 +272,17 @@ pub struct KubeContext {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CloudWatchConfig {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub sources: Vec<CloudWatchSource>,
     /// The log field that holds the trace id; unset tries the common names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace_field: Option<String>,
 }
 
-/// Log groups in one account and region, read with an aws CLI profile.
+/// Log groups in one account and region, read with an aws CLI profile. Made from an
+/// environment; the old `devops.cloudwatch.sources` entries had this shape.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CloudWatchSource {
     pub name: String,
-    /// A profile from `~/.aws/config`; empty uses the CLI's default.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub profile: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -81,7 +290,7 @@ pub struct CloudWatchSource {
     pub log_groups: Vec<String>,
 }
 
-/// A named set of panels on the DevOps page.
+/// A named set of panels on the DevOps page. Panels run against the environment picked.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Dashboard {
@@ -128,35 +337,64 @@ mod tests {
     use super::*;
 
     const YAML: &str = r#"
-kube_contexts:
-  - name: dev-cluster
-    namespaces: [doors, alarms]
-cloudwatch:
-  sources:
-    - name: api
-      profile: dev-readonly
-      region: ap-southeast-2
-      log_groups: [/aws/lambda/doors-api, /ecs/alarms]
+environments:
+  - name: integration
+    kube: { context: int-cluster, namespaces: [doors, alarms] }
+    aws: { profile: int-readonly, region: ap-southeast-2 }
+    log_groups: [/aws/lambda/doors-api, /ecs/alarms]
+  - name: staging
+    kube: { context: stg-cluster }
+    prometheus_url: http://prometheus.staging:9090
+environment: staging
+view: aws
 dashboards:
   - name: Doors
     panels:
       - type: pods
         title: Doors pods
-        context: dev-cluster
         namespace: doors
         selector: app=doors
       - type: logs
         title: Doors errors
-        sources: [api]
         filter: ERROR
         minutes: 30
 "#;
 
+    const OLD: &str = r#"
+kube_contexts:
+  - name: dev-cluster
+    namespaces: [doors]
+  - name: staging
+cloudwatch:
+  trace_field: requestId
+  sources:
+    - name: staging
+      profile: stg
+      region: ap-southeast-2
+      log_groups: [/ecs/stg]
+    - name: api
+      log_groups: [/aws/lambda/doors-api]
+"#;
+
     #[test]
-    fn reads_contexts_sources_and_dashboards() {
+    fn reads_environments_and_dashboards() {
         let c: DevopsConfig = serde_saphyr::from_str(YAML).unwrap();
-        assert_eq!(c.kube_contexts[0].namespaces, ["doors", "alarms"]);
-        assert_eq!(c.source("api").unwrap().log_groups.len(), 2);
+        let int = c.env("integration").unwrap();
+        assert_eq!(int.kube.namespaces, ["doors", "alarms"]);
+        assert_eq!(int.aws.profile, "int-readonly");
+        assert_eq!(c.current_env().unwrap().name, "staging");
+        assert_eq!(c.view, Some(DevopsView::Aws));
+        assert_eq!(
+            c.env("staging").unwrap().prometheus_url.as_deref(),
+            Some("http://prometheus.staging:9090")
+        );
+        // Only environments with log groups are sources.
+        let sources = c.sources();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(
+            (sources[0].name.as_str(), sources[0].log_groups.len()),
+            ("integration", 2)
+        );
         let Panel::Pods { filter, .. } = &c.dashboards[0].panels[0] else {
             panic!("expected a pods panel");
         };
@@ -166,6 +404,74 @@ dashboards:
         };
         assert_eq!((title.as_str(), query.minutes), ("Doors errors", 30));
         assert_eq!(c.trace_fields(), DEFAULT_TRACE_FIELDS);
+    }
+
+    #[test]
+    fn a_forgotten_environment_falls_back_to_the_first() {
+        let mut c: DevopsConfig = serde_saphyr::from_str(YAML).unwrap();
+        c.environment = Some("gone".into());
+        assert_eq!(c.current_env().unwrap().name, "integration");
+        assert!(DevopsConfig::default().current_env().is_none());
+    }
+
+    #[test]
+    fn old_contexts_and_sources_read_as_environments() {
+        let c: DevopsConfig = serde_saphyr::from_str(OLD).unwrap();
+        let names: Vec<_> = c.environments.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["staging", "api", "dev-cluster"]);
+        let stg = c.env("staging").unwrap();
+        assert_eq!(stg.kube.context, "staging", "joined by name");
+        assert_eq!(stg.aws.profile, "stg");
+        assert_eq!(c.env("dev-cluster").unwrap().kube.namespaces, ["doors"]);
+        assert!(c.env("api").unwrap().kube.is_empty());
+        assert_eq!(c.trace_fields(), ["requestId"]);
+        // Written back in the new shape only.
+        let out = serde_json::to_value(&c).unwrap();
+        assert!(out.get("kube_contexts").is_none());
+        assert!(out["cloudwatch"].get("sources").is_none());
+    }
+
+    #[test]
+    fn one_old_context_and_one_source_make_one_environment() {
+        let c = environments_from(
+            &[KubeContext {
+                name: "arn:aws:eks:x:cluster/int".into(),
+                namespaces: Vec::new(),
+            }],
+            &[CloudWatchSource {
+                name: "int".into(),
+                log_groups: vec!["/ecs/int".into()],
+                ..Default::default()
+            }],
+        );
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].kube.context, "arn:aws:eks:x:cluster/int");
+    }
+
+    #[test]
+    fn the_raw_file_is_rewritten_once_and_kept_when_environments_exist() {
+        let mut raw: Value = serde_saphyr::from_str(&format!("devops:\n{}", indent(OLD))).unwrap();
+        assert!(migrate_raw(&mut raw));
+        let d = &raw["devops"];
+        assert!(d.get("kube_contexts").is_none());
+        assert!(d["cloudwatch"].get("sources").is_none());
+        assert_eq!(d["cloudwatch"]["trace_field"], "requestId");
+        assert_eq!(d["environments"].as_array().unwrap().len(), 3);
+        // The typed read of the rewritten file matches the read of the old one.
+        let typed: DevopsConfig = serde_json::from_value(d.clone()).unwrap();
+        assert_eq!(typed, serde_saphyr::from_str::<DevopsConfig>(OLD).unwrap());
+        assert!(!migrate_raw(&mut raw), "nothing left to move");
+
+        let mut both = serde_json::json!({ "devops": {
+            "environments": [{ "name": "integration" }],
+            "kube_contexts": [{ "name": "old" }],
+        }});
+        assert!(migrate_raw(&mut both));
+        assert_eq!(both["devops"]["environments"].as_array().unwrap().len(), 1);
+    }
+
+    fn indent(s: &str) -> String {
+        s.lines().map(|l| format!("  {l}\n")).collect()
     }
 
     #[test]
@@ -182,5 +488,6 @@ dashboards:
         let mut c = DevopsConfig::default();
         c.cloudwatch.trace_field = Some(" requestId ".into());
         assert_eq!(c.trace_fields(), ["requestId"]);
+        assert_eq!(c.refresh_secs, 15);
     }
 }

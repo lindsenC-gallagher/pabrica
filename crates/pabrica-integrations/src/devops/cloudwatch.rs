@@ -1,5 +1,6 @@
 //! [`LogsApi`] over the AWS SDK for Rust, signed in through the user's `~/.aws/config`
-//! profiles (SSO included). Only StartQuery, GetQueryResults and FilterLogEvents.
+//! profiles (SSO included). Only StartQuery, GetQueryResults, FilterLogEvents, DescribeLogGroups
+//! and DescribeLogStreams.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -9,7 +10,7 @@ use aws_config::BehaviorVersion;
 use aws_sdk_cloudwatchlogs::Client;
 use aws_sdk_cloudwatchlogs::config::Region;
 use aws_sdk_cloudwatchlogs::error::DisplayErrorContext;
-use aws_sdk_cloudwatchlogs::types::QueryStatus;
+use aws_sdk_cloudwatchlogs::types::{OrderBy, QueryStatus};
 use pabrica_config::CloudWatchSource;
 use tokio::sync::Mutex;
 
@@ -141,5 +142,37 @@ impl LogsApi for AwsLogs {
         }
         out.truncate(limit as usize);
         Ok(out)
+    }
+
+    async fn probe(&self, source: &CloudWatchSource) -> Result<(), String> {
+        let client = self.client(source).await;
+        client
+            .describe_log_groups()
+            .limit(1)
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(err)
+    }
+
+    async fn last_event(
+        &self,
+        source: &CloudWatchSource,
+        group: &str,
+    ) -> Result<Option<i64>, String> {
+        let client = self.client(source).await;
+        let out = client
+            .describe_log_streams()
+            .log_group_name(group)
+            .order_by(OrderBy::LastEventTime)
+            .descending(true)
+            .limit(1)
+            .send()
+            .await
+            .map_err(err)?;
+        Ok(out
+            .log_streams()
+            .first()
+            .and_then(|s| s.last_event_timestamp()))
     }
 }

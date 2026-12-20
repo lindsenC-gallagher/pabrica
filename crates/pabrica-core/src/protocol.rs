@@ -365,6 +365,9 @@ pub enum Command {
         #[serde(default)]
         query: LogQuery,
     },
+    /// An environment's AWS sign-in state and its log groups' last event times.
+    #[serde(rename = "devops.aws")]
+    DevopsAws { env: String },
 
     // ---- PagerDuty incidents ----
     /// Open incidents from the last poll, plus resolved ones that still have an open row.
@@ -893,7 +896,7 @@ impl Command {
         ),
         m(
             "devops.pods",
-            "Kubernetes pods across the configured contexts",
+            "Kubernetes pods for one environment (filter.env) or every configured one",
             Access::Read,
         ),
         m(
@@ -903,12 +906,17 @@ impl Command {
         ),
         m(
             "devops.logs.query",
-            "Search CloudWatch log groups and merge them into one timeline by time",
+            "Search environments' CloudWatch log groups (sources, groups) as one timeline by time",
             Access::Read,
         ),
         m(
             "devops.trace",
             "Every CloudWatch line for one trace id, across the chosen sources",
+            Access::Read,
+        ),
+        m(
+            "devops.aws",
+            "An environment's AWS sign-in and when each log group last got an event",
             Access::Read,
         ),
         m(
@@ -1140,6 +1148,7 @@ impl Command {
             DevopsPod { .. } => "devops.pod",
             DevopsLogsQuery(_) => "devops.logs.query",
             DevopsTrace { .. } => "devops.trace",
+            DevopsAws { .. } => "devops.aws",
             IncidentList => "incident.list",
             IncidentSetStatus { .. } => "incident.set_status",
             PagerdutyTest { .. } => "pagerduty.test",
@@ -1339,6 +1348,7 @@ pub enum Reply {
     Pods(Box<PodList>),
     Pod(Box<PodDetail>),
     Logs(Box<LogResult>),
+    Aws(Box<AwsStatus>),
     Incidents(Vec<Incident>),
     Terminal {
         id: TerminalId,

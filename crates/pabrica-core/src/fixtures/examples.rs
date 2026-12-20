@@ -331,6 +331,7 @@ pub fn examples() -> Vec<Command> {
         },
         DevopsPods {
             filter: crate::devops::PodFilter {
+                env: Some("staging".into()),
                 namespace: Some("doors".into()),
                 ..Default::default()
             },
@@ -348,6 +349,9 @@ pub fn examples() -> Vec<Command> {
         DevopsTrace {
             id: "1-6765a1b2-0123456789abcdef01234567".into(),
             query: Default::default(),
+        },
+        DevopsAws {
+            env: "staging".into(),
         },
         IncidentList,
         IncidentSetStatus {

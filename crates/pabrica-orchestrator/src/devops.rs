@@ -1,4 +1,4 @@
-//! `devops.*` commands: read-only Kubernetes and CloudWatch calls, run off the engine loop.
+//! `devops.*` commands: read-only Kubernetes and AWS calls, run off the engine loop.
 
 use std::sync::Arc;
 
@@ -18,6 +18,7 @@ pub fn handles(c: &Command) -> bool {
             | Command::DevopsPod { .. }
             | Command::DevopsLogsQuery(_)
             | Command::DevopsTrace { .. }
+            | Command::DevopsAws { .. }
     )
 }
 
@@ -87,7 +88,7 @@ pub async fn run(
             d.check_context(cfg, &context)
                 .await
                 .map_err(|e| EngineError::new(ErrorCode::Forbidden, e))?;
-            d.pod(&context, &namespace, &name, tail)
+            d.pod(cfg, &context, &namespace, &name, tail)
                 .await
                 .map(|p| Reply::Pod(Box::new(p)))
         }
@@ -99,6 +100,7 @@ pub async fn run(
             .trace(cfg, &id, &query, now)
             .await
             .map(|r| Reply::Logs(Box::new(r))),
+        Command::DevopsAws { env } => d.aws(cfg, &env).await.map(|s| Reply::Aws(Box::new(s))),
         other => Err(EngineError::unsupported(other.method())),
     }
 }
@@ -116,9 +118,9 @@ mod tests {
         };
         let h = health_of(
             vec![
-                c("aws:prod", None),
-                c("aws:prod", Some("expired")),
-                c("k8s:dev", None),
+                c("aws:staging", None),
+                c("aws:staging", Some("expired")),
+                c("k8s:integration", None),
             ],
             now,
         );

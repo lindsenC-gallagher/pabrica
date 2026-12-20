@@ -145,6 +145,15 @@ static HISTORY: &[Entry] = &[
     named("c", "Clear the filters", "history::ClearFilters"),
 ];
 
+/// DevOps views, so the palette lists each as "DevOps: Logs" and `space w l` opens it.
+static DEVOPS: &[Entry] = &[
+    named("d", "Dashboards", "devops::ShowDashboards"),
+    named("l", "Logs", "devops::ShowLogs"),
+    named("a", "AWS", "devops::ShowAws"),
+    named("k", "Kubernetes", "devops::ShowKubernetes"),
+    named("p", "PagerDuty", "devops::ShowPagerduty"),
+];
+
 /// Every page menu, for the palette: page, name and entries.
 pub fn page_menus() -> impl Iterator<Item = (pabrica_core::Page, &'static str, &'static [Entry])> {
     pabrica_core::Page::ALL
@@ -169,6 +178,7 @@ pub fn page_menu(page: pabrica_core::Page) -> Option<(&'static str, &'static [En
         Page::Board => Some(("Board", BOARD)),
         Page::Todo => Some(("Todo", TODO)),
         Page::History => Some(("History", HISTORY)),
+        Page::Devops => Some(("DevOps", DEVOPS)),
         _ => None,
     }
 }
@@ -248,6 +258,18 @@ mod tests {
                 Do::Group(g) => names(g),
             })
             .collect()
+    }
+
+    #[test]
+    fn every_devops_view_is_in_the_page_menu_and_so_the_palette() {
+        let (name, entries) = page_menu(pabrica_core::Page::Devops).unwrap();
+        assert_eq!(name, "DevOps");
+        let labels: Vec<_> = entries.iter().map(|e| e.label()).collect();
+        let views: Vec<_> = pabrica_core::DevopsView::ALL
+            .iter()
+            .map(|v| v.label())
+            .collect();
+        assert_eq!(labels, views);
     }
 
     #[test]

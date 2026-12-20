@@ -1,5 +1,6 @@
-//! The DevOps page: Kubernetes pods, CloudWatch logs joined by trace id, and saved
-//! dashboards. See `docs/specs/devops.md`.
+//! The DevOps page: one view at a time (Dashboards, Logs, AWS, Kubernetes, PagerDuty), picked
+//! from the sidebar. All but PagerDuty read the environment picked at the top. Every call runs
+//! only while its view shows. See `docs/specs/devops.md`.
 
 mod model;
 
@@ -7,32 +8,44 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use pabrica_config::{DevopsConfig, Panel};
 use pabrica_core::{
-    Command, EngineHandle, LogLine, LogMode, LogQuery, LogResult, PodDetail, PodFilter, PodList,
-    Reply,
+    AwsStatus, Command, DevopsView, EngineHandle, EntityRef, Incident, IncidentStatus, LogLine,
+    LogMode, LogQuery, LogResult, PodDetail, PodFilter, PodList, Reply, Route,
 };
 
 pub use model::*;
+
+gpui::actions!(
+    devops,
+    [
+        ShowDashboards,
+        ShowLogs,
+        ShowAws,
+        ShowKubernetes,
+        ShowPagerduty
+    ]
+);
 
 /// Lines a log list draws at most; the rest are counted.
 const MAX_LINES: usize = 2000;
 /// Rows a dashboard panel draws.
 const PANEL_ROWS: usize = 40;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum View {
-    Pods,
-    Logs,
-    Dashboard(usize),
+/// The page asks the shell to go somewhere, so the route, history and sidebar follow.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DevopsEvent {
+    Go(Route),
 }
+
+impl EventEmitter<DevopsEvent> for DevopsPage {}
 
 enum PanelData {
     Loading,
@@ -46,9 +59,13 @@ type PodKey = (String, String, String);
 pub struct DevopsPage {
     engine: EngineHandle,
     cfg: DevopsConfig,
-    view: View,
+    view: DevopsView,
+    /// A route named the view, so the remembered one must not replace it when config loads.
+    view_chosen: bool,
+    /// Config has been read once; nothing is fetched before, so the right environment is used.
+    loaded: bool,
     focus: FocusHandle,
-    // Pods
+    // Kubernetes
     pods: Option<PodList>,
     pods_busy: bool,
     pod_filter: Entity<InputState>,
@@ -57,15 +74,22 @@ pub struct DevopsPage {
     // Logs
     log_filter: Entity<InputState>,
     minutes: Entity<InputState>,
-    sources: Vec<String>,
+    /// Log groups of the environment to search; none ticked means all.
+    groups: Vec<String>,
     mode: LogMode,
     logs: Option<Result<LogResult, String>>,
     logs_busy: bool,
     /// The trace shown in place of the search result.
     trace: Option<(String, Result<LogResult, String>)>,
+    // AWS
+    aws: Option<Result<AwsStatus, String>>,
+    aws_busy: bool,
+    // PagerDuty
+    incidents: Option<Result<Vec<Incident>, String>>,
+    incidents_busy: bool,
     // Dashboards
     dash_name: Entity<InputState>,
-    /// The dashboard "Save to dashboard" adds to.
+    /// The dashboard shown, which "Save to dashboard" also adds to.
     last_dashboard: Option<usize>,
     panels: HashMap<(usize, usize), PanelData>,
     error: Option<String>,
@@ -118,7 +142,7 @@ impl DevopsPage {
                     let due = this
                         .last_pods
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(secs));
-                    if secs > 0 && shown && due && this.view == View::Pods {
+                    if secs > 0 && shown && due && this.view == DevopsView::Kubernetes {
                         this.refresh_pods(cx);
                     }
                 });
@@ -130,7 +154,9 @@ impl DevopsPage {
         let mut page = Self {
             engine,
             cfg: DevopsConfig::default(),
-            view: View::Pods,
+            view: DevopsView::default(),
+            view_chosen: false,
+            loaded: false,
             focus: cx.focus_handle(),
             pods: None,
             pods_busy: false,
@@ -139,11 +165,15 @@ impl DevopsPage {
             detail: None,
             log_filter,
             minutes,
-            sources: Vec::new(),
+            groups: Vec::new(),
             mode: LogMode::Insights,
             logs: None,
             logs_busy: false,
             trace: None,
+            aws: None,
+            aws_busy: false,
+            incidents: None,
+            incidents_busy: false,
             dash_name,
             last_dashboard: None,
             panels: HashMap::new(),
@@ -153,17 +183,176 @@ impl DevopsPage {
             _subs: subs,
             _poll: poll,
         };
-        page.load_config(cx);
+        page.load_config(false, cx);
         page
     }
 
-    fn load_config(&mut self, cx: &mut Context<Self>) {
+    /// The view shown now.
+    pub fn view(&self) -> DevopsView {
+        self.view
+    }
+
+    /// Shows `view`, or the last one for `None`, and fetches what it needs. Called by the shell
+    /// for `Route::Devops`, so the sidebar, palette and `app.navigate` all land here.
+    pub fn set_view(&mut self, view: Option<DevopsView>, cx: &mut Context<Self>) {
+        let Some(view) = view else {
+            return;
+        };
+        self.view_chosen = true;
+        if self.view != view {
+            self.view = view;
+            if self.cfg.view != Some(view) {
+                self.cfg.view = Some(view);
+                self.remember(serde_json::json!({ "view": view }), cx);
+            }
+            self.fetch(cx);
+        }
+        cx.notify();
+    }
+
+    fn go(&mut self, view: DevopsView, cx: &mut Context<Self>) {
+        cx.emit(DevopsEvent::Go(Route::Devops(Some(view))));
+    }
+
+    /// Saves a `devops.*` setting the page remembers, such as the environment picked.
+    fn remember(&self, devops: serde_json::Value, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let patch = serde_json::json!({ "devops": devops });
+        cx.background_spawn(async move {
+            let _ = engine.call(Command::ConfigPatch { patch }).await;
+        })
+        .detach();
+    }
+
+    /// The environment every view but PagerDuty reads; `None` when none is set up.
+    fn env(&self) -> Option<String> {
+        self.cfg.current_env().map(|e| e.name.clone())
+    }
+
+    fn set_env(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.env().as_deref() == Some(name.as_str()) {
+            return;
+        }
+        self.cfg.environment = Some(name.clone());
+        self.remember(serde_json::json!({ "environment": name }), cx);
+        // Everything shown came from the old environment.
+        self.pods = None;
+        self.open_pod = None;
+        self.detail = None;
+        self.groups.clear();
+        self.logs = None;
+        self.trace = None;
+        self.aws = None;
+        self.panels.clear();
+        self.fetch(cx);
+        cx.notify();
+    }
+
+    /// Runs the calls the current view needs, and only those. Logs wait for Search.
+    fn fetch(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded {
+            return;
+        }
+        match self.view {
+            DevopsView::Kubernetes => self.refresh_pods(cx),
+            DevopsView::Aws => self.load_aws(cx),
+            DevopsView::Pagerduty => self.load_incidents(cx),
+            DevopsView::Dashboards => {
+                let ix = self
+                    .last_dashboard
+                    .filter(|i| *i < self.cfg.dashboards.len())
+                    .or((!self.cfg.dashboards.is_empty()).then_some(0));
+                if let Some(ix) = ix {
+                    self.last_dashboard = Some(ix);
+                    self.load_panels(ix, cx);
+                }
+            }
+            DevopsView::Logs => {}
+        }
+    }
+
+    /// Reads `devops.*`; with `fetch`, the view then loads its data.
+    fn load_config(&mut self, fetch: bool, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let got = engine.call(Command::ConfigGet).await;
             let _ = this.update(cx, |this, cx| {
                 if let Ok(Reply::Config(v)) = got {
                     this.cfg = devops_of(&v);
+                    this.loaded = true;
+                    if !this.view_chosen {
+                        this.view = this.cfg.view.unwrap_or_default();
+                    }
+                }
+                if fetch {
+                    this.fetch(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_aws(&mut self, cx: &mut Context<Self>) {
+        let Some(env) = self.env() else {
+            return;
+        };
+        if self.aws_busy {
+            return;
+        }
+        self.aws_busy = true;
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let got = engine.call(Command::DevopsAws { env: env.clone() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.aws_busy = false;
+                if this.env().as_deref() != Some(env.as_str()) {
+                    this.load_aws(cx);
+                    return;
+                }
+                this.aws = Some(match got {
+                    Ok(Reply::Aws(s)) => Ok(*s),
+                    Ok(other) => Err(format!("Unexpected reply: {other:?}")),
+                    Err(e) => Err(e.message),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn load_incidents(&mut self, cx: &mut Context<Self>) {
+        if self.incidents_busy {
+            return;
+        }
+        self.incidents_busy = true;
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let got = engine.call(Command::IncidentList).await;
+            let _ = this.update(cx, |this, cx| {
+                this.incidents_busy = false;
+                this.incidents = Some(match got {
+                    Ok(Reply::Incidents(list)) => Ok(list),
+                    Ok(other) => Err(format!("Unexpected reply: {other:?}")),
+                    Err(e) => Err(e.message),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Acknowledge or resolve, through the window-only `incident.set_status`.
+    fn set_incident(&mut self, id: String, status: IncidentStatus, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let got = engine.call(Command::IncidentSetStatus { id, status }).await;
+            let _ = this.update(cx, |this, cx| {
+                match got {
+                    Ok(_) => this.load_incidents(cx),
+                    Err(e) => this.error = Some(e.message),
                 }
                 cx.notify();
             });
@@ -178,14 +367,17 @@ impl DevopsPage {
         self.pods_busy = true;
         self.last_pods = Some(Instant::now());
         let engine = self.engine.clone();
+        let filter = env_pods(self.env().as_deref(), &PodFilter::default());
+        let asked = filter.env.clone();
         cx.spawn(async move |this, cx| {
-            let got = engine
-                .call(Command::DevopsPods {
-                    filter: PodFilter::default(),
-                })
-                .await;
+            let got = engine.call(Command::DevopsPods { filter }).await;
             let _ = this.update(cx, |this, cx| {
                 this.pods_busy = false;
+                // The environment changed while this was out.
+                if this.env() != asked {
+                    this.refresh_pods(cx);
+                    return;
+                }
                 match got {
                     Ok(Reply::Pods(list)) => {
                         this.pods = Some(*list);
@@ -239,7 +431,8 @@ impl DevopsPage {
 
     fn current_query(&self, cx: &App) -> LogQuery {
         LogQuery {
-            sources: self.sources.clone(),
+            sources: self.env().into_iter().collect(),
+            groups: self.groups.clone(),
             filter: self.log_filter.read(cx).value().trim().to_owned(),
             minutes: self.minutes.read(cx).value().trim().parse().unwrap_or(60),
             mode: self.mode,
@@ -266,7 +459,9 @@ impl DevopsPage {
 
     fn open_trace(&mut self, id: String, cx: &mut Context<Self>) {
         let query = self.current_query(cx);
-        self.view = View::Logs;
+        if self.view != DevopsView::Logs {
+            self.go(DevopsView::Logs, cx);
+        }
         self.logs_busy = true;
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
@@ -307,30 +502,26 @@ impl DevopsPage {
         self.save_dashboards(cx);
     }
 
-    fn new_dashboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn new_dashboard(&mut self, cx: &mut Context<Self>) {
         let name = new_dashboard_name(&self.cfg.dashboards);
         self.cfg.dashboards.push(pabrica_config::Dashboard {
             name,
             panels: Vec::new(),
         });
         self.save_dashboards(cx);
-        self.show_dashboard(self.cfg.dashboards.len() - 1, window, cx);
+        self.show_dashboard(self.cfg.dashboards.len() - 1, cx);
     }
 
-    fn show_dashboard(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = self.cfg.dashboards.get(ix) else {
+    fn show_dashboard(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix >= self.cfg.dashboards.len() {
             return;
-        };
-        let name = d.name.clone();
-        self.view = View::Dashboard(ix);
+        }
         self.last_dashboard = Some(ix);
-        self.dash_name
-            .update(cx, |s, cx| s.set_value(name, window, cx));
         self.load_panels(ix, cx);
     }
 
     fn rename_dashboard(&mut self, cx: &mut Context<Self>) {
-        let View::Dashboard(ix) = self.view else {
+        let Some(ix) = self.last_dashboard else {
             return;
         };
         let name = self.dash_name.read(cx).value().trim().to_owned();
@@ -347,8 +538,8 @@ impl DevopsPage {
             self.cfg.dashboards.remove(ix);
             self.panels.clear();
             self.last_dashboard = None;
-            self.view = View::Pods;
             self.save_dashboards(cx);
+            self.fetch(cx);
         }
     }
 
@@ -362,19 +553,16 @@ impl DevopsPage {
         }
     }
 
+    /// Runs every panel of dashboard `ix` against the environment picked.
     fn load_panels(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.panels.clear();
         let Some(d) = self.cfg.dashboards.get(ix) else {
             return;
         };
+        let env = self.env();
         for (p, panel) in d.panels.iter().enumerate() {
             self.panels.insert((ix, p), PanelData::Loading);
-            let cmd = match panel {
-                Panel::Pods { filter, .. } => Command::DevopsPods {
-                    filter: filter.clone(),
-                },
-                Panel::Logs { query, .. } => Command::DevopsLogsQuery(query.clone()),
-            };
+            let cmd = panel_command(panel, env.as_deref());
             let engine = self.engine.clone();
             cx.spawn(async move |this, cx| {
                 let got = engine.call(cmd).await;
@@ -397,17 +585,18 @@ impl DevopsPage {
         cx.notify();
     }
 
-    fn toggle_source(&mut self, name: &str, cx: &mut Context<Self>) {
-        match self.sources.iter().position(|s| s == name) {
+    fn toggle_group(&mut self, name: &str, cx: &mut Context<Self>) {
+        match self.groups.iter().position(|s| s == name) {
             Some(i) => {
-                self.sources.remove(i);
+                self.groups.remove(i);
             }
-            None => self.sources.push(name.to_owned()),
+            None => self.groups.push(name.to_owned()),
         }
         cx.notify();
     }
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The view's name, and the environment switcher for every view but PagerDuty.
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let mut bar = h_flex()
             .px_3()
@@ -416,46 +605,290 @@ impl DevopsPage {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                Button::new("devops-pods")
-                    .label("Pods")
-                    .small()
-                    .selected(self.view == View::Pods)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.view = View::Pods;
-                        if this.pods.is_none() {
-                            this.refresh_pods(cx);
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("devops-logs")
-                    .label("Logs")
-                    .small()
-                    .selected(self.view == View::Logs)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.view = View::Logs;
-                        cx.notify();
-                    })),
+                div()
+                    .pr_3()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(self.view.label()),
             );
-        for (i, d) in self.cfg.dashboards.iter().enumerate() {
+        if !self.view.per_environment() {
+            return bar;
+        }
+        let current = self.env();
+        if self.cfg.environments.is_empty() {
+            return bar.child(muted(
+                "No environments yet. Add them in Settings → DevOps.",
+                theme,
+            ));
+        }
+        for (i, e) in self.cfg.environments.iter().enumerate() {
+            let name = e.name.clone();
             bar = bar.child(
+                Button::new(SharedString::from(format!("devops-env-{i}")))
+                    .label(e.name.clone())
+                    .small()
+                    .selected(current.as_deref() == Some(e.name.as_str()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_env(name.clone(), cx))),
+            );
+        }
+        bar
+    }
+
+    /// The Dashboards view: a tab per dashboard, then the one picked.
+    fn render_dashboards(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut tabs = h_flex().px_3().pt_2().gap_1();
+        for (i, d) in self.cfg.dashboards.iter().enumerate() {
+            tabs = tabs.child(
                 Button::new(SharedString::from(format!("devops-dash-{i}")))
                     .label(d.name.clone())
                     .small()
-                    .selected(self.view == View::Dashboard(i))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.show_dashboard(i, window, cx)),
-                    ),
+                    .selected(self.last_dashboard == Some(i))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_dashboard(i, cx))),
             );
         }
-        bar.child(
+        tabs = tabs.child(
             Button::new("devops-new-dash")
                 .label("New dashboard")
                 .small()
                 .ghost()
-                .on_click(cx.listener(|this, _, window, cx| this.new_dashboard(window, cx))),
-        )
+                .on_click(cx.listener(|this, _, _, cx| this.new_dashboard(cx))),
+        );
+        let body = match self.last_dashboard {
+            Some(ix) if ix < self.cfg.dashboards.len() => {
+                let name = self.cfg.dashboards[ix].name.clone();
+                if self.dash_name.read(cx).value().as_ref() != name.as_str()
+                    && !self.dash_name.read(cx).focus_handle(cx).is_focused(window)
+                {
+                    self.dash_name
+                        .update(cx, |s, cx| s.set_value(name, window, cx));
+                }
+                self.render_dashboard(ix, cx)
+            }
+            _ => div()
+                .px_3()
+                .py_2()
+                .child(muted(
+                    "No dashboards yet. Press New dashboard, or Save to a dashboard on Logs or Kubernetes.",
+                    cx.theme(),
+                ))
+                .into_any_element(),
+        };
+        v_flex()
+            .size_full()
+            .child(tabs)
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    /// The AWS view: the environment's profile, whether its sign-in works, and its log groups.
+    fn render_aws(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let toolbar = h_flex().px_3().py_2().gap_2().child(
+            Button::new("devops-aws-refresh")
+                .label(if self.aws_busy {
+                    "Checking..."
+                } else {
+                    "Check again"
+                })
+                .small()
+                .ghost()
+                .on_click(cx.listener(|this, _, _, cx| this.load_aws(cx))),
+        );
+        let mut body = v_flex().px_3().gap_2();
+        match &self.aws {
+            None if self.env().is_none() => {}
+            None => body = body.child(muted("Checking the sign-in...", &theme)),
+            Some(Err(e)) => {
+                body = body.child(div().text_sm().text_color(theme.danger).child(e.clone()))
+            }
+            Some(Ok(s)) => {
+                let or = |v: &str, blank: &str| {
+                    if v.is_empty() {
+                        blank.to_owned()
+                    } else {
+                        v.to_owned()
+                    }
+                };
+                body = body
+                    .child(kv("Profile", or(&s.profile, "default"), &theme))
+                    .child(kv("Region", or(&s.region, "the profile's region"), &theme));
+                body = match &s.error {
+                    None => body.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.success)
+                            .child("Signed in: a read worked just now."),
+                    ),
+                    Some(e) => {
+                        body.child(div().text_sm().text_color(theme.danger).child(e.clone()))
+                    }
+                };
+                body = body.child(section_title("Log groups", &theme));
+                if s.groups.is_empty() {
+                    body = body.child(muted("This environment has no log groups.", &theme));
+                }
+                let now = chrono::Utc::now();
+                for g in &s.groups {
+                    let last = match (&g.error, g.last_event) {
+                        (Some(e), _) => e.clone(),
+                        (None, Some(t)) => format!("last event {} ago", age(Some(t), now)),
+                        (None, None) if s.signed_in => "no events".into(),
+                        (None, None) => String::new(),
+                    };
+                    body = body.child(
+                        h_flex()
+                            .gap_3()
+                            .text_sm()
+                            .child(div().w(px(360.0)).truncate().child(g.name.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .when(g.error.is_some(), |d| d.text_color(theme.danger))
+                                    .when(g.error.is_none(), |d| {
+                                        d.text_color(theme.muted_foreground)
+                                    })
+                                    .child(last),
+                            ),
+                    );
+                }
+            }
+        }
+        v_flex()
+            .size_full()
+            .child(toolbar)
+            .child(body)
+            .into_any_element()
+    }
+
+    /// The PagerDuty view: open incidents with Acknowledge and Resolve, and a link to each row.
+    fn render_pagerduty(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let toolbar = h_flex().px_3().py_2().gap_2().child(
+            Button::new("devops-pd-refresh")
+                .label(if self.incidents_busy {
+                    "Loading..."
+                } else {
+                    "Refresh"
+                })
+                .small()
+                .ghost()
+                .on_click(cx.listener(|this, _, _, cx| this.load_incidents(cx))),
+        );
+        let mut body = v_flex().px_3().gap_1();
+        match &self.incidents {
+            None => body = body.child(muted("Loading incidents...", &theme)),
+            Some(Err(e)) => {
+                body = body.child(div().text_sm().text_color(theme.danger).child(e.clone()))
+            }
+            Some(Ok(list)) if list.is_empty() => {
+                body = body.child(muted(
+                    "No open incidents. PagerDuty is set up in Settings → PagerDuty.",
+                    &theme,
+                ))
+            }
+            Some(Ok(list)) => {
+                let now = chrono::Utc::now();
+                for (i, inc) in list.iter().enumerate() {
+                    body = body.child(self.incident_row(i, inc, now, &theme, cx));
+                }
+            }
+        }
+        v_flex()
+            .size_full()
+            .child(toolbar)
+            .child(
+                div()
+                    .id("devops-pd-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    fn incident_row(
+        &self,
+        i: usize,
+        inc: &Incident,
+        now: chrono::DateTime<chrono::Utc>,
+        theme: &gpui_component::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let status = inc.status;
+        let high = inc.urgency == pabrica_core::IncidentUrgency::High;
+        let mut row = h_flex()
+            .gap_3()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .text_sm()
+            .child(
+                div()
+                    .w(px(100.0))
+                    .flex_none()
+                    .when(status == IncidentStatus::Triggered, |d| {
+                        d.text_color(theme.danger)
+                    })
+                    .child(status.label()),
+            )
+            .child(
+                div()
+                    .w(px(50.0))
+                    .flex_none()
+                    .when(high, |d| d.text_color(theme.danger))
+                    .child(inc.urgency.label()),
+            )
+            .child(
+                div()
+                    .w(px(160.0))
+                    .flex_none()
+                    .truncate()
+                    .child(inc.service.name.clone()),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(inc.row_title()))
+            .child(
+                div()
+                    .w(px(40.0))
+                    .flex_none()
+                    .text_color(theme.muted_foreground)
+                    .child(age(Some(inc.created_at), now)),
+            );
+        let id = inc.id.clone();
+        if status == IncidentStatus::Triggered {
+            let id = id.clone();
+            row = row.child(
+                Button::new(SharedString::from(format!("devops-pd-ack-{i}")))
+                    .label("Acknowledge")
+                    .xsmall()
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_incident(id.clone(), IncidentStatus::Acknowledged, cx)
+                    })),
+            );
+        }
+        if status != IncidentStatus::Resolved {
+            row = row.child(
+                Button::new(SharedString::from(format!("devops-pd-resolve-{i}")))
+                    .label("Resolve")
+                    .xsmall()
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_incident(id.clone(), IncidentStatus::Resolved, cx)
+                    })),
+            );
+        }
+        if let Some(r) = inc.row.clone() {
+            row = row.child(
+                Button::new(SharedString::from(format!("devops-pd-row-{i}")))
+                    .label("Open row")
+                    .xsmall()
+                    .ghost()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(DevopsEvent::Go(Route::Entity(EntityRef::Row(r.clone()))))
+                    })),
+            );
+        }
+        row.into_any_element()
     }
 
     fn render_pods(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -639,18 +1072,22 @@ impl DevopsPage {
 
     fn render_logs(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let mut chips = h_flex().gap_1();
-        for s in &self.cfg.cloudwatch.sources {
-            let name = s.name.clone();
-            let on = self.sources.contains(&name);
+        let mut chips = h_flex().gap_1().flex_wrap();
+        let groups = self
+            .cfg
+            .current_env()
+            .map(|e| e.log_groups.clone())
+            .unwrap_or_default();
+        for (i, name) in groups.iter().enumerate() {
+            let name = name.clone();
+            let on = self.groups.contains(&name);
             chips = chips.child(
-                Button::new(SharedString::from(format!("devops-src-{name}")))
+                Button::new(SharedString::from(format!("devops-group-{i}")))
                     .label(name.clone())
                     .small()
                     .when(on, |b| b.primary())
                     .when(!on, |b| b.ghost())
-                    .tooltip(format!("{} log groups", s.log_groups.len()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_source(&name, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(&name, cx))),
             );
         }
         let mode = self.mode;
@@ -716,11 +1153,12 @@ impl DevopsPage {
                     })),
             );
         let mut body = h_flex().flex_1().min_h_0().items_start();
-        if self.cfg.cloudwatch.sources.is_empty() {
-            body = body.child(div().px_3().child(muted(
-                "No CloudWatch sources yet. Add them under devops.cloudwatch.sources in the config file.",
-                &theme,
-            )));
+        if groups.is_empty() {
+            let text = match self.env() {
+                Some(env) => format!("{env} has no log groups yet. Add them in Settings → DevOps."),
+                None => "No environments yet. Add them in Settings → DevOps.".to_owned(),
+            };
+            body = body.child(div().px_3().child(muted(&text, &theme)));
         } else if let Some((id, result)) = &self.trace {
             let back = Button::new("devops-trace-back")
                 .label("Back to results")
@@ -792,7 +1230,7 @@ impl DevopsPage {
             );
         } else {
             body = body.child(div().px_3().child(muted(
-                "Pick sources and a time range, then Search. With no source picked, it searches them all.",
+                "Pick log groups and a time range, then Search. With none picked, it searches them all.",
                 &theme,
             )));
         }
@@ -923,7 +1361,7 @@ impl DevopsPage {
         let mut panels = v_flex().px_3().pb_3().gap_3();
         if dash.panels.is_empty() {
             panels = panels.child(muted(
-                "No panels yet. On Pods or Logs, set a filter and press Save to this dashboard.",
+                "No panels yet. On Kubernetes or Logs, set a filter and press Save to this dashboard.",
                 &theme,
             ));
         }
@@ -1031,6 +1469,19 @@ fn muted(text: &str, theme: &gpui_component::Theme) -> gpui::Div {
         .child(text.to_owned())
 }
 
+fn kv(key: &str, value: String, theme: &gpui_component::Theme) -> gpui::Div {
+    h_flex()
+        .gap_3()
+        .text_sm()
+        .child(
+            div()
+                .w(px(80.0))
+                .text_color(theme.muted_foreground)
+                .child(key.to_owned()),
+        )
+        .child(value)
+}
+
 fn section_title(text: &str, theme: &gpui_component::Theme) -> gpui::Div {
     div()
         .pt_1()
@@ -1093,20 +1544,22 @@ fn pod_row_el(p: &pabrica_core::Pod, age: &str, theme: &gpui_component::Theme) -
 }
 
 impl Render for DevopsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stale = self.last_shown.is_none_or(|t| {
-            t.elapsed() > Duration::from_secs(u64::from(self.cfg.refresh_secs) + 2)
+            t.elapsed() > Duration::from_secs(u64::from(self.cfg.refresh_secs).max(30) + 2)
         });
         self.last_shown = Some(Instant::now());
-        if stale && self.view == View::Pods {
-            // Back on the page after a while: refresh now, not at the next tick.
-            self.refresh_pods(cx);
+        if stale {
+            // Back on the page after a while: reread the environments, then fetch the view.
+            self.load_config(true, cx);
         }
         let theme = cx.theme().clone();
         let body = match self.view {
-            View::Pods => self.render_pods(cx),
-            View::Logs => self.render_logs(cx),
-            View::Dashboard(i) => self.render_dashboard(i, cx),
+            DevopsView::Dashboards => self.render_dashboards(window, cx),
+            DevopsView::Logs => self.render_logs(cx),
+            DevopsView::Aws => self.render_aws(cx),
+            DevopsView::Kubernetes => self.render_pods(cx),
+            DevopsView::Pagerduty => self.render_pagerduty(cx),
         };
         let footer = self.error.clone().map(|e| {
             div()
@@ -1129,7 +1582,18 @@ impl Render for DevopsPage {
                     }
                 }),
             )
-            .child(self.render_tabs(cx))
+            .on_action(
+                cx.listener(|this, _: &ShowDashboards, _, cx| this.go(DevopsView::Dashboards, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowLogs, _, cx| this.go(DevopsView::Logs, cx)))
+            .on_action(cx.listener(|this, _: &ShowAws, _, cx| this.go(DevopsView::Aws, cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowKubernetes, _, cx| this.go(DevopsView::Kubernetes, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowPagerduty, _, cx| this.go(DevopsView::Pagerduty, cx)),
+            )
+            .child(self.render_header(cx))
             .child(div().flex_1().min_h_0().child(body))
             .children(footer)
     }

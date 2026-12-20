@@ -805,10 +805,10 @@ pabrica api actions.record_many '{"items":[{"kind":"ui_event","name":"window.foc
 
 #### `devops.pods`
 
-Kubernetes pods across the configured contexts. Read-only.
+Kubernetes pods for one environment (filter.env) or every configured one. Read-only.
 
 ```sh
-pabrica api devops.pods '{"filter":{"namespace":"doors"}}'
+pabrica api devops.pods '{"filter":{"env":"staging","namespace":"doors"}}'
 ```
 
 #### `devops.pod`
@@ -821,7 +821,7 @@ pabrica api devops.pod '{"context":"dev","name":"doors-api-1","namespace":"doors
 
 #### `devops.logs.query`
 
-Search CloudWatch log groups and merge them into one timeline by time. Read-only.
+Search environments' CloudWatch log groups (sources, groups) as one timeline by time. Read-only.
 
 ```sh
 pabrica api devops.logs.query '{"filter":"ERROR"}'
@@ -833,6 +833,14 @@ Every CloudWatch line for one trace id, across the chosen sources. Read-only.
 
 ```sh
 pabrica api devops.trace '{"id":"1-6765a1b2-0123456789abcdef01234567"}'
+```
+
+#### `devops.aws`
+
+An environment's AWS sign-in and when each log group last got an event. Read-only.
+
+```sh
+pabrica api devops.aws '{"env":"staging"}'
 ```
 
 ### incident

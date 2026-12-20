@@ -44,7 +44,8 @@ pub enum Route {
     Board,
     Todo,
     History,
-    Devops,
+    /// The DevOps page, at one view; `None` reopens the last one.
+    Devops(#[serde(default)] Option<crate::devops::DevopsView>),
     Settings(Option<String>),
     Entity(EntityRef),
 }
@@ -168,4 +169,20 @@ pub enum ChatDeltaKind {
         message: MessageId,
         proposal: Proposal,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devops::DevopsView;
+
+    #[test]
+    fn a_devops_route_takes_a_view_and_reads_without_one() {
+        let r: Route = serde_json::from_str(r#"{"type":"devops"}"#).unwrap();
+        assert_eq!(r, Route::Devops(None));
+        let r: Route = serde_json::from_str(r#"{"type":"devops","target":"aws"}"#).unwrap();
+        assert_eq!(r, Route::Devops(Some(DevopsView::Aws)));
+        let back = serde_json::to_value(Route::Devops(Some(DevopsView::Pagerduty))).unwrap();
+        assert_eq!(back["target"], "pagerduty");
+    }
 }

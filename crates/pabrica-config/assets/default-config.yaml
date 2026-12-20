@@ -91,8 +91,11 @@ appearance:
   font_size: 16.0
 
 # DevOps page. No credentials here: kubectl's kubeconfig and the aws CLI's ~/.aws/config are used.
-#   kube_contexts: [{ name: my-context, namespaces: [default] }]; empty uses the current context.
-#   cloudwatch.sources: [{ name: api, profile: my-sso-profile, region: us-east-1, log_groups: [/ecs/api] }]
+#   environments: [{ name: staging, kube: { context: my-context, namespaces: [default] },
+#     aws: { profile: my-sso-profile, region: us-east-1 }, log_groups: [/ecs/api] }]
+#     Dashboards, Logs, AWS and Kubernetes read the environment picked on the page.
+#     No environment with a context uses kubectl's current context.
+#   environment, view: the environment and view the page opened last.
 #   cloudwatch.trace_field: the field holding the trace id; unset tries traceId, trace_id,
 #     @xrayTraceId and X-Amzn-Trace-Id.
 #   dashboards: [{ name: Doors, panels: [{ type: pods, namespace: doors }, { type: logs, filter: ERROR }] }]

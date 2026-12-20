@@ -24,7 +24,9 @@ impl KubeClients {
             return Ok(c.clone());
         }
         if context.trim().is_empty() {
-            return Err("A context in devops.kube_contexts has no name".into());
+            return Err(
+                "An environment in devops.environments has a blank Kubernetes context".into(),
+            );
         }
         let file = Kubeconfig::read().map_err(|e| format!("could not read the kubeconfig: {e}"))?;
         if !file.contexts.iter().any(|c| c.name == context) {
