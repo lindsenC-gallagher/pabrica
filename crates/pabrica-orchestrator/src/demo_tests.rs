@@ -290,3 +290,37 @@ async fn simulated_agents_on_a_yolo_row_decide_for_me_until_the_signoff() {
         "a question was answered for me: {ds:?}"
     );
 }
+
+#[tokio::test]
+async fn pagerduty_polls_run_on_the_engine_clock_so_a_time_jump_brings_the_next_one() {
+    let mut cfg = config();
+    cfg.pagerduty.enabled = true;
+    cfg.pagerduty.poll_secs = 60;
+    let h = H::demo(cfg);
+    let polls = h.connector.1.clone();
+    let count = || polls.load(std::sync::atomic::Ordering::SeqCst);
+    // The first tick finds no token, says so, and waits a full interval.
+    h.until(|| async {
+        h.notifications()
+            .await
+            .iter()
+            .any(|n| n.dedupe_key == "pagerduty:problem")
+    })
+    .await;
+    h.secrets
+        .set(&pabrica_config::pagerduty_secret(), "token")
+        .unwrap();
+    h.call(demo(DemoCommand::Tick)).await;
+    assert_eq!(count(), 0);
+
+    h.clock.advance(chrono::Duration::seconds(61));
+    h.call(demo(DemoCommand::Tick)).await;
+    h.until(|| async { count() == 1 }).await;
+    h.call(demo(DemoCommand::Tick)).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(count(), 1, "not due yet");
+
+    h.clock.advance(chrono::Duration::seconds(61));
+    h.call(demo(DemoCommand::Tick)).await;
+    h.until(|| async { count() == 2 }).await;
+}

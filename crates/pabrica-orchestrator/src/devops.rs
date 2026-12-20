@@ -1,13 +1,10 @@
 //! `devops.*` commands: read-only Kubernetes and CloudWatch calls, run off the engine loop.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use pabrica_config::Config;
 use pabrica_core::{Command, EngineError, ErrorCode, Reply, Timestamp};
 use pabrica_integrations::devops::Devops;
-
-/// One set of clients for the app's life, so kube and AWS connections are reused.
-static DEVOPS: LazyLock<Devops> = LazyLock::new(Devops::default);
 
 type ReplyTx = flume::Sender<Result<Reply, EngineError>>;
 
@@ -23,9 +20,15 @@ pub fn handles(c: &Command) -> bool {
 }
 
 /// Answers a `devops.*` command on its own task; calls can take many seconds.
-pub fn spawn(command: Command, config: Arc<Config>, now: Timestamp, reply: ReplyTx) {
+pub fn spawn(
+    devops: Arc<Devops>,
+    command: Command,
+    config: Arc<Config>,
+    now: Timestamp,
+    reply: ReplyTx,
+) {
     tokio::spawn(async move {
-        let _ = reply.send(run(&DEVOPS, command, &config, now).await);
+        let _ = reply.send(run(&devops, command, &config, now).await);
     });
 }
 

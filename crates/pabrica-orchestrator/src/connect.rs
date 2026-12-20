@@ -7,6 +7,7 @@ use pabrica_core::{Identity, IntegrationDraft, ProviderId};
 use pabrica_integrations::ado::{AdoConfig, AdoProvider, MemoryWorkItems};
 use pabrica_integrations::github::{GithubConfig, GithubProvider};
 use pabrica_integrations::gitlab::{GitlabConfig, GitlabProvider};
+use pabrica_integrations::pagerduty::{IncidentSource, PagerDutyClient, PdError};
 use pabrica_integrations::{MemoryCache, MemorySnapshots, Provider, ProviderError};
 
 /// Makes a throwaway provider for a draft. `proxy` is `network.proxy`. Tests swap in a fake.
@@ -18,6 +19,17 @@ pub trait Connector: Send + Sync {
         token: &str,
         proxy: Option<&str>,
     ) -> Result<Arc<dyn Provider>, ProviderError>;
+
+    /// A PagerDuty client for polls, status changes and "Test".
+    fn pagerduty(
+        &self,
+        api_url: &str,
+        token: &str,
+        proxy: Option<&str>,
+    ) -> Result<Arc<dyn IncidentSource>, PdError> {
+        let client = PagerDutyClient::connect(api_url, token, proxy.map(str::to_owned))?;
+        Ok(Arc::new(client))
+    }
 }
 
 /// The real providers, with an in-memory cache so a test never reads stale answers.

@@ -101,6 +101,7 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
         themes: Some(Arc::new(themes)),
         ptys: Arc::new(OsPtys),
         connector: Arc::new(HttpConnector),
+        devops: Default::default(),
         usage: Some(usage_rx),
         limits: Some(limits_rx),
         options: EngineOptions {

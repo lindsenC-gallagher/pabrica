@@ -1,26 +1,22 @@
-//! PagerDuty incidents: a poller off the engine loop, the rows and actions a new incident
+//! PagerDuty incidents: a poll the engine tick starts, the rows and actions a new incident
 //! starts, and the `incident.*` / `pagerduty.test` commands.
 //!
 //! Acknowledge and resolve go to PagerDuty only from an explicit click in the window
 //! (`incident.set_status` is window-only); nothing here does it by itself.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
-use pabrica_config::{Config, ConfigApi, PagerDutyConfig, SecretStore, pagerduty_secret};
+use pabrica_config::{Config, PagerDutyConfig, SecretStore, pagerduty_secret};
 use pabrica_core::*;
-use pabrica_integrations::pagerduty::{
-    IncidentQuery, IncidentSource, PagerDutyClient, PdError, TokenOwner,
-};
+use pabrica_integrations::pagerduty::{IncidentQuery, IncidentSource, PdError, TokenOwner};
 
+use crate::Connector;
 use crate::persist::Change;
 use crate::state::{State, open_action};
 
 /// The kv entry holding [`Incidents`], so rows stay linked across restarts.
 pub(crate) const KV: &str = "pagerduty.incidents";
-
-/// Wakes the poller early, after an acknowledge or resolve.
-static POLL_NOW: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
 
 /// Every incident pabrica follows, by PagerDuty id, each with the row that tracks it.
 pub type Incidents = BTreeMap<String, Incident>;
@@ -30,6 +26,14 @@ type ReplyTx = flume::Sender<Result<Reply, EngineError>>;
 /// One poll's outcome, for the engine loop.
 pub type Polled = Result<Vec<Incident>, String>;
 
+/// What PagerDuty calls need from the engine's deps.
+#[derive(Clone)]
+pub struct PdDeps {
+    pub config: Arc<Config>,
+    pub secrets: Option<Arc<dyn SecretStore>>,
+    pub connector: Arc<dyn Connector>,
+}
+
 /// True for the commands [`command`] answers.
 pub fn handles(c: &Command) -> bool {
     matches!(
@@ -38,12 +42,13 @@ pub fn handles(c: &Command) -> bool {
     )
 }
 
-/// Answers an incident command. Calls to PagerDuty run on their own task.
+/// Answers an incident command. Calls to PagerDuty run on their own task; `poll_now` runs
+/// after an acknowledge or resolve, so the board catches up at once.
 pub fn command(
     incidents: &Incidents,
     c: Command,
-    config: Arc<Config>,
-    secrets: Option<Arc<dyn SecretStore>>,
+    deps: PdDeps,
+    poll_now: impl FnOnce() + Send + 'static,
     reply: ReplyTx,
 ) {
     match c {
@@ -53,19 +58,19 @@ pub fn command(
         Command::IncidentSetStatus { id, status } => {
             let id = incident_id(incidents, &id);
             tokio::spawn(async move {
-                let r = match connect(&config, secrets.as_deref(), None) {
-                    Ok(src) => set_status(&*src, &config.pagerduty, &id, status).await,
+                let r = match connect(&deps, None) {
+                    Ok(src) => set_status(&*src, &deps.config.pagerduty, &id, status).await,
                     Err(e) => Err(e),
                 };
                 if r.is_ok() {
-                    POLL_NOW.notify_one();
+                    poll_now();
                 }
                 let _ = reply.send(r);
             });
         }
         Command::PagerdutyTest { token } => {
             tokio::spawn(async move {
-                let r = match connect(&config, secrets.as_deref(), token) {
+                let r = match connect(&deps, token) {
                     Ok(src) => test(&*src).await,
                     Err(e) => Err(e),
                 };
@@ -99,24 +104,17 @@ pub fn list(incidents: &Incidents) -> Vec<Incident> {
 }
 
 /// A client from `token`, else the saved one.
-fn connect(
-    config: &Config,
-    secrets: Option<&dyn SecretStore>,
-    token: Option<String>,
-) -> Result<Arc<dyn IncidentSource>, EngineError> {
+fn connect(deps: &PdDeps, token: Option<String>) -> Result<Arc<dyn IncidentSource>, EngineError> {
     let token = match token.filter(|t| !t.trim().is_empty()) {
         Some(t) => t,
-        None => saved_token(secrets)?.ok_or_else(|| {
+        None => saved_token(deps.secrets.as_deref())?.ok_or_else(|| {
             EngineError::new(ErrorCode::InvalidParams, "no PagerDuty token saved")
         })?,
     };
-    let client = PagerDutyClient::connect(
-        &config.pagerduty.api_url,
-        &token,
-        config.network.proxy.clone(),
-    )
-    .map_err(remote)?;
-    Ok(Arc::new(client))
+    let cfg = &deps.config;
+    deps.connector
+        .pagerduty(&cfg.pagerduty.api_url, &token, cfg.network.proxy.as_deref())
+        .map_err(remote)
 }
 
 fn saved_token(secrets: Option<&dyn SecretStore>) -> Result<Option<String>, EngineError> {
@@ -202,49 +200,68 @@ pub(crate) async fn poll_once(
     src.open_incidents(&q).await
 }
 
-/// Polls PagerDuty for the app's life while `pagerduty.enabled` is on and a token is saved.
-/// Reads the config each round, so a change applies at the next poll without a restart.
-pub fn spawn_poller(
-    config: Arc<dyn ConfigApi>,
-    secrets: Option<Arc<dyn SecretStore>>,
-    send: impl Fn(Polled) -> bool + Send + 'static,
-) {
-    tokio::spawn(async move {
-        // The client and user id are kept while the token, address and proxy stay the same.
-        let mut client: Option<(String, Arc<dyn IncidentSource>)> = None;
-        let mut me: Option<String> = None;
-        loop {
-            let cfg = config.current();
-            let pd = &cfg.pagerduty;
-            let wait = pd.poll_every();
-            if pd.enabled {
-                let token = saved_token(secrets.as_deref()).ok().flatten();
-                let result = match token {
-                    None => Err("no PagerDuty token saved".to_owned()),
-                    Some(token) => {
-                        let key = format!("{}\n{token}\n{:?}", pd.api_url, cfg.network.proxy);
-                        if client.as_ref().is_none_or(|(k, _)| *k != key) {
-                            me = None;
-                            client = connect(&cfg, None, Some(token)).ok().map(|c| (key, c));
-                        }
-                        match &client {
-                            Some((_, c)) => poll_once(&**c, pd, &mut me)
-                                .await
-                                .map_err(|e| e.to_string()),
-                            None => Err("could not set up the PagerDuty client".to_owned()),
-                        }
-                    }
-                };
-                if !send(result) {
-                    return;
-                }
-            }
-            tokio::select! {
-                _ = tokio::time::sleep(wait) => {}
-                _ = POLL_NOW.notified() => {}
-            }
+/// The client and token user id, kept while the token, address and proxy stay the same.
+#[derive(Default)]
+struct Session {
+    client: Option<(String, Arc<dyn IncidentSource>)>,
+    me: Option<String>,
+}
+
+/// Polls PagerDuty while `pagerduty.enabled` is on. The engine tick calls [`Poller::tick`], so
+/// the interval runs on the engine clock and a demo time jump brings the next poll forward.
+#[derive(Default)]
+pub struct Poller {
+    /// When the next poll is due; `None` polls at the next tick.
+    next: Option<Timestamp>,
+    /// Held while a poll runs, so polls never overlap.
+    session: Arc<tokio::sync::Mutex<Session>>,
+}
+
+impl Poller {
+    /// Polls at the next tick, e.g. after an acknowledge or resolve.
+    pub fn soon(&mut self) {
+        self.next = None;
+    }
+
+    /// Starts a poll when one is due and none is running. Reads the config each time, so a
+    /// change applies at the next poll without a restart.
+    pub fn tick(
+        &mut self,
+        deps: PdDeps,
+        now: Timestamp,
+        send: impl FnOnce(Polled) + Send + 'static,
+    ) {
+        let pd = &deps.config.pagerduty;
+        if !pd.enabled || self.next.is_some_and(|t| now < t) {
+            return;
         }
-    });
+        let Ok(mut session) = self.session.clone().try_lock_owned() else {
+            return;
+        };
+        let every = chrono::Duration::from_std(pd.poll_every()).unwrap_or(chrono::Duration::MAX);
+        self.next = now.checked_add_signed(every);
+        tokio::spawn(async move {
+            let pd = &deps.config.pagerduty;
+            let result = match saved_token(deps.secrets.as_deref()).ok().flatten() {
+                None => Err("no PagerDuty token saved".to_owned()),
+                Some(token) => {
+                    let key = format!("{}\n{token}\n{:?}", pd.api_url, deps.config.network.proxy);
+                    let s = &mut *session;
+                    if s.client.as_ref().is_none_or(|(k, _)| *k != key) {
+                        s.me = None;
+                        s.client = connect(&deps, Some(token)).ok().map(|c| (key, c));
+                    }
+                    match &s.client {
+                        Some((_, c)) => poll_once(&**c, pd, &mut s.me)
+                            .await
+                            .map_err(|e| e.to_string()),
+                        None => Err("could not set up the PagerDuty client".to_owned()),
+                    }
+                }
+            };
+            send(result);
+        });
+    }
 }
 
 impl State {

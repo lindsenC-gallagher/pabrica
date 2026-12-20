@@ -39,6 +39,8 @@ pub struct EngineDeps {
     pub ptys: Arc<dyn Ptys>,
     /// Builds throwaway providers for `integration.test`.
     pub connector: Arc<dyn crate::Connector>,
+    /// Kubernetes and CloudWatch clients for `devops.*`, kept so connections are reused.
+    pub devops: Arc<pabrica_integrations::devops::Devops>,
     /// Per-turn token use from the driver (U3). `None` records nothing.
     pub usage: Option<flume::Receiver<pabrica_agents::TurnUsage>>,
     /// Claude rate-limit reports from the driver, for the usage banner. `None` keeps none.
@@ -201,6 +203,8 @@ enum Internal {
     },
     /// A PagerDuty poll finished.
     Incidents(crate::pagerduty::Polled),
+    /// An acknowledge or resolve went through: poll PagerDuty now.
+    PollPagerDuty,
     ChatGone {
         chat: ChatId,
         epoch: u64,
@@ -273,6 +277,7 @@ struct Core {
     revalidated_at: HashMap<EntityRef, Timestamp>,
     /// When old data was last pruned; the tick prunes once a day by the engine clock.
     last_prune: Option<Timestamp>,
+    pagerduty: crate::pagerduty::Poller,
 }
 
 /// How long a cached PR detail is served without asking the host: one hot poll interval.
@@ -405,6 +410,7 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
         revalidating: Default::default(),
         revalidated_at: HashMap::new(),
         last_prune: None,
+        pagerduty: Default::default(),
     };
     core.state.evidence_root = deps.options.data_dir.join("evidence");
     for l in core.state.recover(now) {
@@ -434,10 +440,6 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
         core.add_provider(p.clone(), None);
     }
     core.reconcile_providers();
-    let pd_tx = core.tx.clone();
-    crate::pagerduty::spawn_poller(deps.config.clone(), deps.secrets.clone(), move |r| {
-        pd_tx.send(Internal::Incidents(r)).is_ok()
-    });
     core.after().await;
 
     let cfg_rx = deps.config.watch();
@@ -468,11 +470,7 @@ async fn run(deps: EngineDeps, inbox: EngineInbox, ext_rx: flume::Receiver<Vec<I
             },
             _ = tick.tick() => {
                 let now = core.now();
-                core.state.claude_limits.expire(now);
-                if core.last_prune.is_none_or(|t| now - t >= chrono::Duration::days(1)) {
-                    core.last_prune = Some(now);
-                    core.prune(now);
-                }
+                core.on_tick(now);
             }
         }
         core.after().await;
@@ -605,6 +603,34 @@ fn tracked_for(all: &Tracked, id: &ProviderId) -> Tracked {
 impl Core {
     fn now(&self) -> Timestamp {
         self.deps.clock.now()
+    }
+
+    /// Timed upkeep, on the engine clock: usage windows, daily pruning and the PagerDuty poll.
+    fn on_tick(&mut self, now: Timestamp) {
+        self.state.claude_limits.expire(now);
+        if self
+            .last_prune
+            .is_none_or(|t| now - t >= chrono::Duration::days(1))
+        {
+            self.last_prune = Some(now);
+            self.prune(now);
+        }
+        self.poll_pagerduty(now);
+    }
+
+    fn poll_pagerduty(&mut self, now: Timestamp) {
+        let tx = self.tx.clone();
+        self.pagerduty.tick(self.pd_deps(), now, move |r| {
+            let _ = tx.send(Internal::Incidents(r));
+        });
+    }
+
+    fn pd_deps(&self) -> crate::pagerduty::PdDeps {
+        crate::pagerduty::PdDeps {
+            config: self.deps.config.current(),
+            secrets: self.deps.secrets.clone(),
+            connector: self.deps.connector.clone(),
+        }
     }
 
     /// A Verify matrix session's tool call with its live passwords hidden, before the log and the
@@ -1205,6 +1231,10 @@ impl Core {
                 let cfg = self.deps.config.current();
                 self.state.on_pagerduty(polled, &cfg.pagerduty, now);
             }
+            Internal::PollPagerDuty => {
+                self.pagerduty.soon();
+                self.poll_pagerduty(now);
+            }
             Internal::ChatGone { chat, epoch } => {
                 if self
                     .chat_controls
@@ -1754,7 +1784,10 @@ impl Core {
                 Ok(Reply::Ok)
             }
             // The loop schedules after every command, so this one only has to arrive.
-            DemoCommand::Tick => Ok(Reply::Ok),
+            DemoCommand::Tick => {
+                self.on_tick(now);
+                Ok(Reply::Ok)
+            }
             DemoCommand::FireDue => {
                 if let Some(at) = self.next_due(now) {
                     kit.clock.jump_to(at + chrono::Duration::seconds(1));
@@ -2461,12 +2494,22 @@ impl Core {
                 crate::usage::summary(&self.deps.store, &self.state, range, now).await
             }
             c if crate::pagerduty::handles(&c) => {
-                let (cfg, secrets) = (self.deps.config.current(), self.deps.secrets.clone());
-                crate::pagerduty::command(&self.state.incidents, c, cfg, secrets, reply);
+                let tx = self.tx.clone();
+                let poll_now = move || {
+                    let _ = tx.send(Internal::PollPagerDuty);
+                };
+                crate::pagerduty::command(
+                    &self.state.incidents,
+                    c,
+                    self.pd_deps(),
+                    poll_now,
+                    reply,
+                );
                 return;
             }
             c if crate::devops::handles(&c) => {
-                crate::devops::spawn(c, self.deps.config.current(), now, reply);
+                let devops = self.deps.devops.clone();
+                crate::devops::spawn(devops, c, self.deps.config.current(), now, reply);
                 return;
             }
             ActionsList(f) => self

@@ -433,12 +433,66 @@ struct H {
     kit: Option<Arc<crate::sim::DemoKit>>,
 }
 
-/// Records the tokens and proxy it is given; "bad" is refused at sign-in.
+/// Records the tokens and proxy it is given; "bad" is refused at sign-in. Its PagerDuty client
+/// counts polls in `.1` and finds no incidents.
 #[derive(Clone, Default)]
 #[allow(clippy::type_complexity)]
-struct FakeConnector(Arc<Mutex<Vec<(ProviderId, String, Option<String>)>>>);
+struct FakeConnector(
+    Arc<Mutex<Vec<(ProviderId, String, Option<String>)>>>,
+    Arc<std::sync::atomic::AtomicUsize>,
+);
+
+struct FakePagerDuty(Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait]
+impl pabrica_integrations::pagerduty::IncidentSource for FakePagerDuty {
+    async fn open_incidents(
+        &self,
+        _q: &pabrica_integrations::pagerduty::IncidentQuery,
+    ) -> Result<Vec<Incident>, pabrica_integrations::pagerduty::PdError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Vec::new())
+    }
+
+    async fn incident(
+        &self,
+        id: &str,
+    ) -> Result<Incident, pabrica_integrations::pagerduty::PdError> {
+        Err(pabrica_integrations::pagerduty::PdError::Other(format!(
+            "no {id}"
+        )))
+    }
+
+    async fn set_status(
+        &self,
+        id: &str,
+        _status: IncidentStatus,
+        _from: Option<&str>,
+    ) -> Result<Incident, pabrica_integrations::pagerduty::PdError> {
+        self.incident(id).await
+    }
+
+    async fn owner(
+        &self,
+    ) -> Result<pabrica_integrations::pagerduty::TokenOwner, pabrica_integrations::pagerduty::PdError>
+    {
+        Ok(pabrica_integrations::pagerduty::TokenOwner::Account)
+    }
+}
 
 impl Connector for FakeConnector {
+    fn pagerduty(
+        &self,
+        _api_url: &str,
+        _token: &str,
+        _proxy: Option<&str>,
+    ) -> Result<
+        Arc<dyn pabrica_integrations::pagerduty::IncidentSource>,
+        pabrica_integrations::pagerduty::PdError,
+    > {
+        Ok(Arc::new(FakePagerDuty(self.1.clone())))
+    }
+
     fn connect(
         &self,
         id: ProviderId,
@@ -595,6 +649,7 @@ impl H {
             themes: None,
             ptys: Arc::new(ptys.clone()),
             connector: Arc::new(connector.clone()),
+            devops: Default::default(),
             usage: Some(usage_rx),
             limits: Some(limits_rx),
             options: EngineOptions {
