@@ -148,7 +148,7 @@ impl Devops {
         for (ctx, got) in join_all(calls).await {
             match got {
                 Ok(list) => pods.extend(list.iter().map(|p| pod_row(&ctx, p))),
-                Err(e) => errors.push(format!("{ctx}: {e}")),
+                Err(e) => errors.push(kube_error(&ctx, &e)),
             }
         }
         pods.sort_by(|a, b| {
@@ -165,7 +165,11 @@ impl Devops {
         name: &str,
         tail: u32,
     ) -> Result<PodDetail, String> {
-        let raw = self.kube.pod(context, namespace, name).await?;
+        let raw = self
+            .kube
+            .pod(context, namespace, name)
+            .await
+            .map_err(|e| kube_error(context, &e))?;
         let containers = containers(&raw);
         let mut errors = Vec::new();
         let events = match self.kube.events(context, namespace, name).await {
@@ -565,5 +569,21 @@ pub fn aws_error(what: &str, profile: &str, err: &str) -> String {
         format!("{what}: {err}. Sign in with `aws sso login --profile {profile}`, then retry.")
     } else {
         format!("{what}: {err}")
+    }
+}
+
+/// The kube error, with a hint when the kubeconfig's sign-in command (often `aws eks get-token`)
+/// failed. pabrica never signs in for you.
+pub fn kube_error(context: &str, err: &str) -> String {
+    if err.contains("auth exec command 'aws'") {
+        format!(
+            "{context}: the kubeconfig gets its token from the aws CLI, and that failed. Sign in with `aws sso login --profile <the profile this context uses>`, then refresh. ({err})"
+        )
+    } else if err.contains("auth exec command") {
+        format!(
+            "{context}: the kubeconfig's sign-in command failed. Sign in with its tool, then refresh. ({err})"
+        )
+    } else {
+        format!("{context}: {err}")
     }
 }

@@ -506,7 +506,9 @@ impl DevopsPage {
                 if shown.is_empty() && list.errors.is_empty() {
                     body = body.child(muted("No pods match.", &theme));
                 }
-                body = body.child(pod_header(&theme));
+                if !shown.is_empty() {
+                    body = body.child(pod_header(&theme));
+                }
                 for p in shown {
                     let key: PodKey = (p.context.clone(), p.namespace.clone(), p.name.clone());
                     let open = self.open_pod.as_ref() == Some(&key);

@@ -401,3 +401,14 @@ async fn no_sources_is_a_clear_error() {
     let r = d.query(&cfg(), &q, now()).await.unwrap();
     assert_eq!(r.errors, ["No CloudWatch source named nope"]);
 }
+
+#[test]
+fn a_failed_aws_token_command_says_how_to_sign_in() {
+    let e = kube_error(
+        "dev",
+        "auth error: auth exec command 'aws' failed with status exit code: 255",
+    );
+    assert!(e.starts_with("dev: "), "{e}");
+    assert!(e.contains("aws sso login"), "{e}");
+    assert_eq!(kube_error("dev", "Unauthorized"), "dev: Unauthorized");
+}
