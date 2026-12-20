@@ -837,6 +837,51 @@ pub fn check_assign(
     Ok(())
 }
 
+/// Params that parse but make no sense: a blank title, a reminder before no due date, an
+/// unknown actor. The engine and the fake engine both refuse these.
+pub fn check_params(cmd: &crate::protocol::Command) -> Result<(), EngineError> {
+    use crate::protocol::Command::*;
+    let bad = |m: &str| Err(EngineError::new(ErrorCode::InvalidParams, m));
+    let blank = |s: &str| s.trim().is_empty();
+    let blank_patch = |t: &Option<String>| t.as_deref().is_some_and(blank);
+    match cmd {
+        RowCreate(n) if blank(&n.title) => bad("title must not be blank"),
+        TaskCreate(n) if blank(&n.title) => bad("title must not be blank"),
+        TodoCreate(n) if blank(&n.title) => bad("title must not be blank"),
+        ArtifactAdd(a) if blank(&a.title) => bad("title must not be blank"),
+        Notify { title, .. } if blank(title) => bad("title must not be blank"),
+        RowUpdate { patch, .. } if blank_patch(&patch.title) => bad("title must not be blank"),
+        TaskUpdate { patch, .. } if blank_patch(&patch.title) => bad("title must not be blank"),
+        TodoUpdate { patch, .. } if blank_patch(&patch.title) => bad("title must not be blank"),
+        TodoCreate(n) => n
+            .reminders
+            .iter()
+            .try_for_each(|w| check_reminder(w, n.due_at)),
+        ActionsList(f)
+            if f.actor.as_deref().is_some_and(|a| {
+                !["me", "agent", "ask_claude", "integration", "api"].contains(&a)
+            }) =>
+        {
+            bad("actor must be me, agent, ask_claude, integration or api")
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A reminder "before due" needs a todo with a due date, or it never fires.
+pub fn check_reminder(
+    when: &crate::todo::ReminderWhen,
+    due: Option<Timestamp>,
+) -> Result<(), EngineError> {
+    match (when, due) {
+        (crate::todo::ReminderWhen::BeforeDue { .. }, None) => Err(EngineError::new(
+            ErrorCode::InvalidParams,
+            "a before_due reminder needs the todo to have a due_at",
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Which role a task kind needs.
 pub fn role_for(kind: TaskKind) -> AgentRole {
     use TaskKind::*;
@@ -2076,6 +2121,41 @@ mod tests {
         assert_eq!(check_move(&t, Waiting), Ok(MoveStep::Reopen));
         t.kind = TaskKind::Merge;
         assert!(check_move(&t, Waiting).is_err(), "a merge uses its buttons");
+    }
+
+    #[test]
+    fn check_params_refuses_blank_titles_a_reminder_with_no_due_date_and_unknown_actors() {
+        use crate::protocol::Command;
+        use crate::todo::{NewTodo, ReminderWhen};
+        let code = |c: Command| check_params(&c).map_err(|e| e.code);
+        assert_eq!(
+            code(Command::RowCreate(NewRow::new(RowKind::Bug, "  "))),
+            Err(ErrorCode::InvalidParams)
+        );
+        assert_eq!(
+            code(Command::RowCreate(NewRow::new(RowKind::Bug, "x"))),
+            Ok(())
+        );
+        let todo = |due: bool| NewTodo {
+            title: "x".into(),
+            body_md: String::new(),
+            due_at: due.then(chrono::Utc::now),
+            links: vec![],
+            reminders: vec![ReminderWhen::BeforeDue { minutes: 60 }],
+        };
+        assert_eq!(
+            code(Command::TodoCreate(todo(false))),
+            Err(ErrorCode::InvalidParams)
+        );
+        assert_eq!(code(Command::TodoCreate(todo(true))), Ok(()));
+        let actor = |a: &str| {
+            Command::ActionsList(crate::actions::ActionFilter {
+                actor: Some(a.into()),
+                ..Default::default()
+            })
+        };
+        assert_eq!(code(actor("bogus")), Err(ErrorCode::InvalidParams));
+        assert_eq!(code(actor("ask_claude")), Ok(()));
     }
 
     #[test]

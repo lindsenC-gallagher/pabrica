@@ -1743,7 +1743,8 @@ impl State {
                 Reply::RowCreated { id: row }
             }
             ReminderSet { todo, when } => {
-                self.todo_index(&todo)?;
+                let due = self.todos[self.todo_index(&todo)?].due_at;
+                pabrica_core::check_reminder(&when, due)?;
                 let id = self.add_reminder(&todo, when);
                 Reply::Created { id: id.0 }
             }

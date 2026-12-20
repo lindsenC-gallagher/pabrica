@@ -1956,7 +1956,11 @@ impl Core {
             }
         };
         // `R7`/`T42` become full ids once, here, before any check reads them.
-        let command = match self.state.resolve_short_refs(command) {
+        let command = match self
+            .state
+            .resolve_short_refs(command)
+            .and_then(|c| pabrica_core::check_params(&c).map(|()| c))
+        {
             Ok(c) => c,
             Err(e) => {
                 let _ = reply.send(Err(e));

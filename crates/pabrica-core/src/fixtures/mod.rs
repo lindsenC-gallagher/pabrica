@@ -186,6 +186,7 @@ impl FakeState {
         let board = |refs: Vec<EntityRef>| vec![Event::changed(Topic::Board, refs)];
         let now = Utc::now();
         let cmd = crate::resolve_short_refs(cmd, &self.rows, &self.tasks)?;
+        crate::check_params(&cmd)?;
         Ok(match cmd {
             BoardGet { filter } => (Reply::Board(self.board(&filter)), vec![]),
             // The demo shows this checkout's files.
@@ -680,7 +681,8 @@ impl FakeState {
                 (Reply::RowCreated { id: row }, events)
             }
             ReminderSet { todo, when } => {
-                self.todo_mut(&todo)?;
+                let due = self.todo_mut(&todo)?.due_at;
+                crate::check_reminder(&when, due)?;
                 let id = ReminderId::new();
                 self.reminders.push(Reminder {
                     id: id.clone(),
