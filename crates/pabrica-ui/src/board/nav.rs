@@ -355,21 +355,15 @@ pub fn column_moves(
         .collect()
 }
 
-/// My open feature or bug row whose PR can merge now, so its lane turns green. Mirrors
-/// `pabrica_integrations::diff::is_merge_ready`; with no PR snapshot yet, an open Merge task says so.
+/// My open feature or bug row whose PR can merge now, so its lane turns green.
+/// With no PR snapshot yet, an open Merge task says so.
 pub fn ready_to_merge(v: &RowView) -> bool {
-    use pabrica_core::{CheckRollup, Mergeable, PrState, ReviewDecision, TaskKind};
+    use pabrica_core::TaskKind;
     if !v.row.is_open() || !matches!(v.row.kind, RowKind::Feature | RowKind::Bug) {
         return false;
     }
     match &v.pr {
-        Some(p) => {
-            p.state == PrState::Open
-                && !p.draft
-                && p.review == ReviewDecision::Approved
-                && p.checks == CheckRollup::Success
-                && p.mergeable == Mergeable::Mergeable
-        }
+        Some(p) => pabrica_core::is_merge_ready(p),
         None => {
             v.row.pr.is_some()
                 && v.tasks

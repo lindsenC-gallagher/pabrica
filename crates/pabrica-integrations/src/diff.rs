@@ -11,14 +11,7 @@ pub fn default_test_pattern() -> Regex {
     Regex::new("(?i)test").expect("constant regex")
 }
 
-/// Approved, green, mergeable and not a draft.
-pub fn is_merge_ready(s: &PrSnapshot) -> bool {
-    s.state == PrState::Open
-        && !s.draft
-        && s.review == ReviewDecision::Approved
-        && s.checks == CheckRollup::Success
-        && s.mergeable == Mergeable::Mergeable
-}
+pub use pabrica_core::is_merge_ready;
 
 /// Splits failed check names into (tests, other CI).
 pub fn split_failures(failed: &[String], tests: &Regex) -> (Vec<String>, Vec<String>) {

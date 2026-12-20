@@ -751,6 +751,15 @@ pub fn row_should_close(row: &Row, tasks: &[Task], pr: Option<&PrSnapshot>) -> b
     }
 }
 
+/// Approved, green, mergeable and not a draft.
+pub fn is_merge_ready(s: &PrSnapshot) -> bool {
+    s.state == PrState::Open
+        && !s.draft
+        && s.review == ReviewDecision::Approved
+        && s.checks == CheckRollup::Success
+        && s.mergeable == Mergeable::Mergeable
+}
+
 /// Which role a task kind needs.
 pub fn role_for(kind: TaskKind) -> AgentRole {
     use TaskKind::*;
