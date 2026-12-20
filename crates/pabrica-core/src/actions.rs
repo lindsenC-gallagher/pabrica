@@ -243,6 +243,7 @@ pub fn changed_keys(patch: &serde_json::Value) -> Vec<String> {
     let mut out = Vec::new();
     walk("", patch, &mut out);
     out.retain(|k| !k.is_empty());
+    out.sort();
     out
 }
 
