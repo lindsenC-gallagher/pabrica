@@ -96,8 +96,8 @@ pub struct BoardView {
     _watch: Task<()>,
 }
 
-/// How long a card slides into its new column.
-pub(super) const SLIDE: Duration = Duration::from_millis(250);
+/// How long a card takes to slide into its new column: slow enough to follow by eye.
+pub(super) const SLIDE: Duration = Duration::from_millis(650);
 
 /// A card moving between columns; `seq` gives each move its own animation id.
 #[derive(Clone, Copy)]
@@ -198,16 +198,12 @@ impl BoardView {
         let engine = self.engine.clone();
         let filter = self.filter.clone();
         let base = nav::without_chips(&filter);
+        let totals = nav::totals_filter(&filter);
         self.fetching = true;
         self.busy_changed(cx);
         cx.spawn(async move |this, cx| {
             let result = engine.call(Command::BoardGet { filter }).await;
-            // Totals take in closed rows too: headers read active/all.
-            let everything = BoardFilter {
-                include_closed: true,
-                ..BoardFilter::default()
-            };
-            let all = engine.call(Command::BoardGet { filter: everything }).await;
+            let all = engine.call(Command::BoardGet { filter: totals }).await;
             let _ = this.update(cx, |this, cx| {
                 if let Ok(Reply::Board(a)) = &all {
                     this.chip_counts = nav::chip_counts(&a.rows, &base);
@@ -1089,6 +1085,21 @@ impl BoardView {
         self.filter.include_closed = !self.filter.include_closed;
         self.filter_changed(cx);
         cx.notify();
+    }
+
+    /// Shows only rows of `kind`, or every kind for `None`; keeps the other filters.
+    pub(crate) fn set_kind(&mut self, kind: Option<RowKind>, cx: &mut Context<Self>) {
+        let kinds: Vec<_> = kind.into_iter().collect();
+        if self.filter.kinds != kinds {
+            self.filter.kinds = kinds;
+            self.filter_changed(cx);
+            cx.notify();
+        }
+    }
+
+    /// The one row kind the board shows, if it is narrowed to one.
+    pub(crate) fn kind(&self) -> Option<RowKind> {
+        nav::single_kind(&self.filter)
     }
 
     pub(crate) fn toggle_chip(&mut self, chip: Chip, cx: &mut Context<Self>) {

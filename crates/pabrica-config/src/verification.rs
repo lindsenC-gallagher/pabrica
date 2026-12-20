@@ -54,7 +54,10 @@ environments:
         let c: VerificationConfig = serde_saphyr::from_str(YAML).unwrap();
         let out = serde_json::to_string(&c).unwrap().to_lowercase();
         for word in ["password", "secret", "token"] {
-            assert!(!out.contains(word), "verification config should not hold {word}");
+            assert!(
+                !out.contains(word),
+                "verification config should not hold {word}"
+            );
         }
     }
 }

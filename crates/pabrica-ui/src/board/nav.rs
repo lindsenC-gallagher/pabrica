@@ -484,11 +484,28 @@ pub fn column_count(c: &BoardCounts, col: Option<Column>) -> u32 {
     }
 }
 
-/// "2/5": shown on the board now, then everything including closed rows and filtered ones.
+/// "2/5": shown on the board now, then everything the board could show with no filter on.
 pub fn count_label(shown: u32, total: Option<u32>) -> String {
     match total {
         Some(t) => format!("{shown}/{t}"),
         None => shown.to_string(),
+    }
+}
+
+/// What column totals count: every row the board can show, so closed rows only while the
+/// graveyard is shown.
+pub fn totals_filter(f: &BoardFilter) -> BoardFilter {
+    BoardFilter {
+        include_closed: f.include_closed,
+        ..BoardFilter::default()
+    }
+}
+
+/// The kind the board is narrowed to, when the filter names exactly one.
+pub fn single_kind(f: &BoardFilter) -> Option<RowKind> {
+    match f.kinds.as_slice() {
+        [k] => Some(*k),
+        _ => None,
     }
 }
 
@@ -975,6 +992,24 @@ mod tests {
     }
 
     #[test]
+    fn a_row_kind_narrows_the_board_and_combines_with_the_other_filters() {
+        let state = FakeState::sample();
+        let mut f = BoardFilter {
+            kinds: vec![RowKind::Feature],
+            ..Default::default()
+        };
+        assert_eq!(single_kind(&f), Some(RowKind::Feature));
+        let features = state.board(&f).rows;
+        assert!(!features.is_empty());
+        assert!(features.iter().all(|r| r.row.kind == RowKind::Feature));
+        f.assigned_to_me = true;
+        let mine = state.board(&f).rows;
+        assert!(mine.len() <= features.len());
+        assert!(mine.iter().all(|r| r.row.kind == RowKind::Feature));
+        assert_eq!(single_kind(&BoardFilter::default()), None, "All");
+    }
+
+    #[test]
     fn the_graveyard_is_hidden_by_default_and_shown_last() {
         let state = FakeState::sample();
         let mut hidden = state.board(&BoardFilter::default());
@@ -1241,6 +1276,32 @@ mod tests {
     }
 
     #[test]
+    fn column_totals_leave_out_the_hidden_graveyard() {
+        let state = FakeState::sample();
+        let mut f = BoardFilter {
+            text: Some("x".into()),
+            assigned_to_me: true,
+            ..Default::default()
+        };
+        let hidden = state.board(&totals_filter(&f));
+        assert!(
+            hidden.rows.iter().all(|r| r.row.is_open()),
+            "no graveyard rows"
+        );
+        assert_eq!(
+            totals_filter(&f),
+            BoardFilter::default(),
+            "other filters dropped"
+        );
+        f.include_closed = true;
+        let shown = state.board(&totals_filter(&f));
+        assert!(
+            shown.counts.rows > hidden.counts.rows,
+            "the graveyard counts once shown"
+        );
+    }
+
+    #[test]
     fn new_rows_start_on_the_default_repo_or_the_first() {
         let repos: Vec<RepoId> = vec!["a".into(), "b".into()];
         let cfg = |d: serde_json::Value| serde_json::json!({"app": {"default_repo": d}});
@@ -1455,4 +1516,36 @@ pub fn closing_ends_row(view: &RowView, task: &TaskId) -> bool {
 pub fn branch_url(pr: &pabrica_core::PrSnapshot) -> Option<String> {
     let (repo, _) = pr.url.rsplit_once("/pull/")?;
     (!pr.head_branch.is_empty()).then(|| format!("{repo}/tree/{}", pr.head_branch))
+}
+
+/// Starts and ends gently, so a sliding card can be followed to where it lands.
+pub fn ease_in_out_cubic(t: f32) -> f32 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+#[cfg(test)]
+mod slide_tests {
+    use super::*;
+
+    #[test]
+    fn a_card_slides_slowly_and_eases_in_and_out() {
+        assert!(
+            super::super::SLIDE.as_millis() >= 500,
+            "slow enough to follow"
+        );
+        assert_eq!(ease_in_out_cubic(0.0), 0.0);
+        assert_eq!(ease_in_out_cubic(0.5), 0.5);
+        assert_eq!(ease_in_out_cubic(1.0), 1.0);
+        // Gentle at both ends, so a tenth of the time moves the card well under a tenth of the way.
+        assert!(ease_in_out_cubic(0.1) < 0.01);
+        assert!(ease_in_out_cubic(0.9) > 0.99);
+        let steps: Vec<f32> = (0..=20)
+            .map(|i| ease_in_out_cubic(i as f32 / 20.0))
+            .collect();
+        assert!(steps.windows(2).all(|w| w[1] >= w[0]), "never goes back");
+    }
 }

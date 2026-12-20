@@ -4723,7 +4723,6 @@ fn an_evidence_step_saves_into_its_rows_folder_and_fills_the_pr_evidence_section
     );
 }
 
-
 #[test]
 fn each_pool_clone_gets_an_agent_named_after_its_repo_and_folder() {
     use crate::state::clone_agent_name;
