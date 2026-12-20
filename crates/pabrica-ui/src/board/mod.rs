@@ -818,7 +818,7 @@ impl BoardView {
         if mine {
             self.send(vec![Command::TaskStart { id }], "Started", cx);
         } else {
-            self.status = Some("Only a waiting task assigned to you can be started by hand".into());
+            self.status = Some("You can only start a waiting task that is assigned to you".into());
             cx.notify();
         }
     }

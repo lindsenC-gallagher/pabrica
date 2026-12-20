@@ -246,7 +246,7 @@ impl Render for NewRowForm {
             .child(Self::field("Kind", None, kinds, cx))
             .child(Self::field(
                 "Title",
-                Some("Leave it blank with a link to take the PR's title, else the work item's."),
+                Some("Leave it blank to use the linked PR's title, or the work item's."),
                 Input::new(&self.title),
                 cx,
             ))
@@ -293,7 +293,7 @@ impl Render for NewRowForm {
                 });
             col = col.child(Self::field(
                 "Start",
-                Some("For work already under way. Auto: a draft PR starts at Review, a ready one at Human review. A step marks the ones before it done."),
+                Some("For work already under way. Auto starts a draft PR at Review and a ready one at Human review. Picking a step marks the steps before it done."),
                 start,
                 cx,
             ));

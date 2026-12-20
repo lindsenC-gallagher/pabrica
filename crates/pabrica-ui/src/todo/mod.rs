@@ -509,7 +509,7 @@ impl TodoPage {
             return;
         }
         let placeholder = match &kind {
-            PromptKind::New => "New todo, e.g. \"Send KPIs fri 3pm\"",
+            PromptKind::New => "New todo, such as \"Send KPIs fri 3pm\"",
             PromptKind::Due(_) => "Due: today, tomorrow 3pm, fri, in 2 days, 2027-01-05, or none",
             PromptKind::Reminder(_) => "Remind: 1h before, 30m before, fri 9am, in 2 hours",
             PromptKind::Link(_) => {
