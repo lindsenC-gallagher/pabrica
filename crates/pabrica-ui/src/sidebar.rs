@@ -1832,8 +1832,10 @@ pub fn claude_light(limits: Option<&pabrica_core::limits::ClaudeLimits>) -> (Lig
 }
 
 impl Sidebar {
-    /// TFS, GitHub and Claude icons for the status bar, coloured by their light.
-    pub fn service_lights(&self, cx: &gpui::App) -> AnyElement {
+    /// TFS, GitHub and Claude icons for the status bar, coloured by their light. A click opens
+    /// that service's Settings section; hover shows the full detail, wrapped.
+    pub fn service_lights(sidebar: &gpui::Entity<Self>, cx: &gpui::App) -> AnyElement {
+        let this = sidebar.read(cx);
         let theme = cx.theme();
         let color = |l: Light| match l {
             Light::Up => theme.success,
@@ -1845,30 +1847,51 @@ impl Sidebar {
                 "svc-ado",
                 Icon::new(gpui_kit_assets::IconName::SquareKanban),
                 "Azure DevOps",
-                provider_light(&self.health, "ado"),
+                "ado",
+                provider_light(&this.health, "ado"),
             ),
             (
                 "svc-github",
                 Icon::new(IconName::Github),
                 "GitHub",
-                provider_light(&self.health, "github"),
+                "github",
+                provider_light(&this.health, "github"),
             ),
             (
                 "svc-claude",
                 Icon::new(IconName::Bot),
                 "Claude",
-                claude_light(self.queue.as_ref().map(|q| &q.claude_limits)),
+                "usage",
+                claude_light(this.queue.as_ref().map(|q| &q.claude_limits)),
             ),
         ];
         let mut row = h_flex().gap_2().items_center();
-        for (id, icon, name, (light, why)) in lights {
-            let tip = format!("{name}\n{why}");
+        for (id, icon, name, slug, (light, why)) in lights {
+            let sidebar = sidebar.clone();
             row = row.child(
                 div()
                     .id(id)
+                    .cursor_pointer()
                     .child(icon.xsmall().text_color(color(light)))
+                    .on_click(move |_, _, cx| {
+                        sidebar.update(cx, |_, cx| {
+                            cx.emit(SidebarEvent::Go(Route::Settings(Some(slug.into()))))
+                        })
+                    })
                     .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                        let why = why.clone();
+                        gpui_component::tooltip::Tooltip::element(move |_, _| {
+                            // Errors carry long URLs: wrap them rather than run off the screen.
+                            v_flex()
+                                .max_w(px(560.0))
+                                .gap_1()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                                .children(
+                                    why.lines()
+                                        .map(|l| div().whitespace_normal().child(l.to_owned())),
+                                )
+                        })
+                        .build(window, cx)
                     }),
             );
         }

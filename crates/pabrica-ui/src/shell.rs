@@ -1763,7 +1763,7 @@ impl Render for Workspace {
             .when(!in_tab, |p| p.child(self.limits.clone()))
             .child(main);
         let hints = self.page == Page::Board && !in_tab;
-        let lights = self.sidebar.read(cx).service_lights(cx);
+        let lights = Sidebar::service_lights(&self.sidebar, cx);
         let status = crate::board::status_bar(self.board.read(cx), hints, lights, cx);
         let theme = cx.theme();
         let root = root.bg(theme.background).text_color(theme.foreground);
