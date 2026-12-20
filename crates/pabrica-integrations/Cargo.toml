@@ -18,6 +18,8 @@ chrono.workspace = true
 flume.workspace = true
 futures.workspace = true
 htmd.workspace = true
+# Markdown to HTML for work item comments (already in the tree through gpui-component).
+markdown = "1.0.0"
 # The proxy rules reqwest uses (env, then the OS settings), to route off-host image hops.
 http = "1.4"
 hyper-util = { version = "0.1.22", default-features = false, features = ["client-proxy", "client-proxy-system"] }

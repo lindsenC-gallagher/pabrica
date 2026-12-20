@@ -349,6 +349,39 @@ pub struct CheckRun {
     pub summary: Option<String>,
 }
 
+/// A PR's unified diff against its base (`pr.diff`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrDiffText {
+    pub text: String,
+    /// The diff was longer and was cut.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+impl PrDiffText {
+    /// Longest diff `pr.diff` returns, in bytes.
+    pub const CAP: usize = 200_000;
+
+    /// `text` cut to [`Self::CAP`] at a line end.
+    pub fn capped(text: String) -> Self {
+        if text.len() <= Self::CAP {
+            return Self {
+                text,
+                truncated: false,
+            };
+        }
+        let mut end = Self::CAP;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let end = text[..end].rfind('\n').map_or(end, |i| i + 1);
+        Self {
+            text: text[..end].to_owned(),
+            truncated: true,
+        }
+    }
+}
+
 /// Everything the native PR pane shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PrDetail {
@@ -366,6 +399,19 @@ pub struct PrDetail {
     /// When the host last gave this detail; `None` from an older cache, so it counts as stale.
     #[serde(default)]
     pub fetched_at: Option<Timestamp>,
+    /// Lines and files changed; `None` where the host does not say.
+    #[serde(default)]
+    pub size: Option<PrSize>,
+    /// Teams asked to review now; `None` where the host has no teams.
+    #[serde(default)]
+    pub team_reviewers: Option<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrSize {
+    pub additions: u32,
+    pub deletions: u32,
+    pub changed_files: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

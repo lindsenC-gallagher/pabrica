@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pabrica_core::{
-    CheckRollup, EntityRef, EventKind, MergeMethod, Mergeable, PrRef, PrState, RemoteState,
+    CheckRollup, EntityRef, EventKind, MergeMethod, Mergeable, PrRef, PrSize, PrState, RemoteState,
     ReviewDecision,
 };
 use serde_json::Value;
@@ -514,6 +514,15 @@ async fn pr_detail_has_everything_the_pane_needs_and_caches() {
     assert_eq!(d.author, "octo-me");
     assert!(d.body_md.contains("**expired**"));
     assert_eq!(d.labels, vec!["bug", "auth"]);
+    assert_eq!(
+        d.size,
+        Some(PrSize {
+            additions: 40,
+            deletions: 12,
+            changed_files: 3
+        })
+    );
+    assert_eq!(d.team_reviewers, Some(vec!["web-core".to_owned()]));
     let checks: Vec<(&str, CheckRollup)> = d
         .checks
         .iter()
@@ -1254,5 +1263,84 @@ async fn a_branch_with_a_merge_queue_gets_the_pr_queued_not_merged() {
     assert_eq!(
         enqueue["variables"],
         serde_json::json!({ "id": "PR_node12", "sha": "abc123" })
+    );
+}
+
+#[tokio::test]
+async fn replies_comments_descriptions_and_diffs_go_to_the_right_routes() {
+    let fake = FakeTransport::new();
+    fake.on(Method::Post, GQL, ok("resolve_thread"))
+        .on(
+            Method::Post,
+            &format!("{API}/repos/acme/web/issues/12/comments"),
+            json(201, "{}"),
+        )
+        .on(
+            Method::Patch,
+            &format!("{API}/repos/acme/web/pulls/12"),
+            json(200, "{}"),
+        )
+        .on(
+            Method::Get,
+            &format!("{API}/repos/acme/web/pulls/12"),
+            json(200, "diff --git a/x b/x\n"),
+        );
+    let gh = provider(&fake);
+    let p = pr("acme/web", 12);
+    for action in [
+        ProviderAction::Reply {
+            pr: p.clone(),
+            thread_id: Some("PRRT_1".into()),
+            body: "On it.".into(),
+        },
+        ProviderAction::Reply {
+            pr: p.clone(),
+            thread_id: None,
+            body: "Thanks all.".into(),
+        },
+        ProviderAction::UpdateDescription {
+            pr: p.clone(),
+            body: "## Why".into(),
+        },
+        ProviderAction::ResolveThread {
+            pr: p.clone(),
+            thread_id: "PRRT_2".into(),
+            body: String::new(),
+        },
+    ] {
+        gh.act(action).await.unwrap();
+    }
+    assert_eq!(gh.pr_diff(&p).await.unwrap(), "diff --git a/x b/x\n");
+    let reqs = fake.requests();
+    let body =
+        |i: usize| -> Value { serde_json::from_slice(reqs[i].body.as_ref().unwrap()).unwrap() };
+    let reply = body(0);
+    assert!(
+        !reply["query"]
+            .as_str()
+            .unwrap()
+            .contains("resolveReviewThread")
+    );
+    assert_eq!(reply["variables"]["body"], "On it.");
+    assert_eq!(body(1)["body"], "Thanks all.");
+    assert_eq!(body(2)["body"], "## Why");
+    let resolve = body(3);
+    assert!(
+        !resolve["query"]
+            .as_str()
+            .unwrap()
+            .contains("addPullRequestReviewThreadReply")
+    );
+    assert_eq!(
+        reqs[4].header("accept"),
+        Some("application/vnd.github.diff")
+    );
+    assert_eq!(
+        reqs[4]
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("accept"))
+            .count(),
+        1
     );
 }

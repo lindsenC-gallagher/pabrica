@@ -683,3 +683,103 @@ async fn the_poll_keeps_each_items_parent_with_its_title() {
     assert_eq!(got.url, format!("{PROJ}/_workitems/edit/90"));
     assert_eq!(p.last_snapshot(&wi(101)).unwrap().parent, None);
 }
+
+/// A comment on item 100 as the comments API sends it.
+fn comment(id: u64, by_me: bool, html: &str, at: chrono::DateTime<Utc>) -> Value {
+    let who = match by_me {
+        true => {
+            json!({ "displayName": "Sam Example", "uniqueName": "EXAMPLE\\sam", "id": "6f1d2c3b-0000-4000-8000-000000000001" })
+        }
+        false => {
+            json!({ "displayName": "Alex Tester", "uniqueName": "EXAMPLE\\alex", "id": "6f1d2c3b-0000-4000-8000-000000000002" })
+        }
+    };
+    json!({ "workItemId": 100, "id": id, "version": 1, "text": html, "createdBy": who, "createdDate": at })
+}
+
+/// Polls twice; the second sees item 100's comment count move and reads `comments`.
+async fn claude_events_from(comments: Vec<Value>) -> Vec<EventKind> {
+    let fake = FakeTransport::new();
+    let list =
+        json!({ "totalCount": comments.len(), "count": comments.len(), "comments": comments });
+    fake.on(Method::Get, CONN, ok("connection_data"))
+        .on(Method::Post, WIQL, ok("wiql_watch"))
+        .on(Method::Post, WIQL_MENTIONS, ok("wiql_mentions"))
+        .on(
+            Method::Get,
+            &comments_url(100),
+            json(200, &list.to_string()),
+        )
+        .on(Method::Get, &comments_url(103), ok("comments_103"));
+    let url = batch_url("100,101,102,103", "7.0");
+    fake.on(Method::Get, &url, batch(|_| {}));
+    fake.on(
+        Method::Get,
+        &url,
+        batch(|i| set(i, 100, 6, "System.CommentCount", json!(9))),
+    );
+    let p = provider(&fake);
+    p.poll(&tracked()).await.unwrap();
+    kinds(&p.poll(&tracked()).await.unwrap())
+        .into_iter()
+        .map(|(_, k)| k)
+        .filter(|k| {
+            matches!(
+                k,
+                EventKind::ClaudeMention { .. } | EventKind::ClaudeAnswered { .. }
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn my_recent_claude_asks_on_a_work_item_become_events_and_answers_close_them() {
+    let now = Utc::now();
+    let hour = chrono::Duration::hours(1);
+    let evs = claude_events_from(vec![
+        comment(1, true, "<div>@claude why does the hinge fail?</div>", now - hour),
+        comment(2, true, "<div>@claude an old ask</div>", now - chrono::Duration::days(8)),
+        comment(3, false, "<div>@claude what about me?</div>", now - hour),
+        comment(
+            4,
+            true,
+            "<div><a href=\"#\" data-vss-mention=\"version:2.0,abc\">@Claude Smith</a> can you look?</div>",
+            now - hour,
+        ),
+    ])
+    .await;
+    let [
+        EventKind::ClaudeMention {
+            comment_id,
+            excerpt,
+            url,
+            ..
+        },
+    ] = evs.as_slice()
+    else {
+        panic!("{evs:?}");
+    };
+    assert_eq!(comment_id, "1");
+    assert!(excerpt.contains("hinge"), "{excerpt}");
+    assert!(url.ends_with("#comment-1"), "{url}");
+
+    let answered = claude_events_from(vec![
+        comment(
+            1,
+            true,
+            "<div>@claude why does the hinge fail?</div>",
+            now - hour,
+        ),
+        comment(
+            5,
+            true,
+            "<p>The pin wears.</p><p><em>🤖 Generated with Claude Code (Claude Opus)</em></p>",
+            now,
+        ),
+    ])
+    .await;
+    assert!(
+        matches!(answered.as_slice(), [EventKind::ClaudeMention { .. }, EventKind::ClaudeAnswered { comment_id, .. }] if comment_id == "1"),
+        "{answered:?}"
+    );
+}

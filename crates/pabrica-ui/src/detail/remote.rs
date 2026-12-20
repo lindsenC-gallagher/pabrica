@@ -7,9 +7,11 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use pabrica_core::{
-    CheckRollup, Comment, EntityRef, PrRef, PrSnapshot, RemoteState, Timestamp, WorkItemLink,
+    CheckRollup, Comment, EntityRef, PrDetail, PrRef, PrSnapshot, RemoteState, Timestamp,
+    WorkItemLink, WorkItemRef,
 };
 
+use super::checks;
 use super::views::{chip, markdown_with, muted, section};
 use super::{DetailPane, DetailTarget};
 use crate::markdown::RemoteImages;
@@ -115,6 +117,74 @@ fn refresh_bar(
     bar
 }
 
+/// A button that opens the chat about `target` in the side panel, asking `prompt` when given.
+fn ask_button(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    target: EntityRef,
+    prompt: Option<String>,
+) -> Button {
+    Button::new(id)
+        .label(label)
+        .small()
+        .ghost()
+        .on_click(move |_, window, cx| {
+            let ask = crate::chat::AskAbout {
+                target: target.clone(),
+                prompt: prompt.clone(),
+            };
+            window.dispatch_action(Box::new(ask), cx);
+        })
+}
+
+/// Claude's description and work item checks, then the warnings that need no Claude.
+fn check_bar(pane: &DetailPane, d: &PrDetail, pr: &EntityRef, cx: &Context<DetailPane>) -> Div {
+    let theme = cx.theme();
+    let mut buttons = h_flex().gap_1().flex_wrap();
+    buttons = match pabrica_core::description_opted_out(&d.body_md) {
+        true => buttons.child(muted("The description asks to be left alone.", cx)),
+        false => buttons.child(ask_button(
+            "pr-check-desc",
+            "Check description",
+            pr.clone(),
+            Some(checks::DESCRIPTION_PROMPT.into()),
+        )),
+    };
+    let linked = pane
+        .row
+        .as_ref()
+        .and_then(|r| r.view.row.work_item.clone())
+        .or_else(|| {
+            let (provider, project) = pane.ado.clone()?;
+            let s = &d.snapshot;
+            let id = *checks::ab_ids(&s.title, &s.head_branch, &d.body_md).first()?;
+            Some(WorkItemRef {
+                provider: provider.into(),
+                project,
+                id,
+            })
+        });
+    if let Some(wi) = linked {
+        buttons = buttons.child(ask_button(
+            "pr-check-wi",
+            "Check work item",
+            pr.clone(),
+            Some(checks::work_item_prompt(&wi)),
+        ));
+    }
+    let mut out = v_flex().gap_1().child(buttons);
+    for (i, w) in checks::warnings(d, &pane.other_prs).into_iter().enumerate() {
+        out = out.child(
+            div()
+                .id(("pr-warn", i))
+                .text_xs()
+                .text_color(theme.warning)
+                .child(w),
+        );
+    }
+    out
+}
+
 pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoElement {
     let theme = cx.theme().clone();
     let cached = pane
@@ -126,6 +196,13 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
     let Some(snap) = &pane.pr_snap else {
         return body.child(muted("Loading the pull request...", cx));
     };
+    let pr = EntityRef::Pr(snap.pr.clone());
+    body = body.child(h_flex().gap_1().flex_wrap().child(ask_button(
+        "pr-ask",
+        "Ask Claude",
+        pr.clone(),
+        None,
+    )));
     body = body.child(div().text_lg().child(snap.title.clone())).child(
         h_flex()
             .gap_2()
@@ -148,6 +225,7 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
         return body;
     };
     let images = RemoteImages::new(pane.engine.clone(), d.snapshot.pr.provider.clone());
+    body = body.child(check_bar(pane, d, &pr, cx));
     let mut labels = h_flex().gap_1().flex_wrap().child(
         div()
             .text_xs()
@@ -201,13 +279,25 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
                 theme.warning
             })
             .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "{place}{}",
-                        if t.resolved { " · resolved" } else { "" }
-                    )),
+                h_flex()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{place}{}",
+                                if t.resolved { " · resolved" } else { "" }
+                            )),
+                    )
+                    .children((!t.resolved).then(|| {
+                        let prompt = format!(
+                            "Draft a reply to the review thread {} ({place}). Read the thread and the code it points at first.",
+                            t.id
+                        );
+                        ask_button(("pr-th-ask", i), "Draft reply", pr.clone(), Some(prompt))
+                            .xsmall()
+                    })),
             );
         for (j, c) in t.comments.iter().enumerate() {
             thread = thread.child(comment(c, format!("pr-th-{i}-{j}"), &images, cx));
@@ -306,6 +396,12 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
     let Some(snap) = &pane.wi_snap else {
         return body.child(muted("Loading the work item...", cx));
     };
+    body = body.child(h_flex().gap_1().child(ask_button(
+        "wi-ask",
+        "Ask Claude",
+        EntityRef::WorkItem(snap.wi.clone()),
+        None,
+    )));
     let d = pane.wi.as_ref();
     let color: Hsla = gpui::rgb(type_color(&snap.kind)).into();
     let mut meta = h_flex()

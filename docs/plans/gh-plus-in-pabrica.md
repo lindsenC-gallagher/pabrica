@@ -1,6 +1,6 @@
 # Plan: pabrica serves gh-plus
 
-Status: replaced on 2026-12-19: pabrica rebuilds these features itself and does not serve the extension (see later.md). The feature table below is still the checklist. Nothing is built yet. Nothing in `C:\Dev\gh-plus` changes, ever: not the extension, not the bridge, not its scripts.
+Status: replaced on 2026-12-19: pabrica rebuilds these features itself and does not serve the extension (see later.md). The feature table below is still the checklist; rows marked **Built** or **Left** say where each one stands. The bridge, proxy and extension sections are dead. Nothing in `C:\Dev\gh-plus` changes, ever: not the extension, not the bridge, not its scripts.
 
 ## Recommendation
 
@@ -26,27 +26,27 @@ Read from `gh-plus/bridge/server.mjs`, `bridge/lib/config.mjs` and `extension/ba
 
 | gh-plus feature | Routes | pabrica today | Verdict |
 |---|---|---|---|
-| Ask Claude (PR, comment, diff) | `/chat`, `/chat/*`, `/chat/draft-reply`, `/chat/post-reply` | `orchestrator/src/chat.rs` `ChatStore::send`, `confirm`. Board-wide, no draft-and-post | Part |
-| Ask Claude on TFS, approve cards | `/tfs/chat*`, `/approve` | Same chat; `confirm` is the approve card | Part |
+| Ask Claude (PR, comment, diff) | `/chat`, `/chat/*`, `/chat/draft-reply`, `/chat/post-reply` | `orchestrator/src/chat.rs` `ChatStore::send`, `confirm`. Board-wide, no draft-and-post | **Built** (2026-12-20): a chat per PR and work item (`chat.for`), drafts as cards, Post via `chat.approve` (`chat.md`) |
+| Ask Claude on TFS, approve cards | `/tfs/chat*`, `/approve` | Same chat; `confirm` is the approve card | **Built** (2026-12-20): reply, resolve and description cards with Post and Reject |
 | Robot, task list | `/annotations`, `/tasks*` | Board, `Event::Activity` (U19) | Part |
 | Fix failing CI | (tick) | `FixCi`, `FixTests` from `CiFailed` (`core/src/rules.rs` `tasks_for_event`) | Board |
 | Fix merge conflicts | (tick) | `ResolveConflict`, `UpdateBranch` | Board |
 | `@claude` on PRs | (tick) | `ClaudeMention`, `rules::claude_answer_for` | Board |
-| `@claude` on TFS items | `/wi/annotations` | ADO `Mention` task | Part: answer, not only notify |
+| `@claude` on TFS items | `/wi/annotations` | ADO `Mention` task | **Built** (2026-12-20): the item's chat drafts the answer; posted on my Post, or by itself on a YOLO row |
 | Addressed threads | in `/annotations` | `AwaitAuthor`, `CheckReply`, `rules::check_reply_for` | Board |
-| Inbox colours, re-review | `/inbox*` | `ReReview`, rows | Part |
+| Inbox colours, re-review | `/inbox*` | `ReReview`, rows | **Left** (2026-12-20): `ReReview` rows already put re-reviews on the board, coloured by phase. Inbox colours need a PR inbox page, which pabrica does not have |
 | Activate on draft, Resolve on ready | `/clicked`, `/ready/resolve` | `MarkReady`, `CleanupReady`, `ProviderAction::MarkReady` | Board |
 | Merge cleanup | `/merge/cleanup` | `CleanupMerged`, `Provider::update_work_item` | Board |
 | Checks on my TFS items | `/tfsme*` | `FillTfs`, ADO poller | Part |
 | Claude resolve, auto-resolve | `/resolve/*`, `/autoresolve` | `AddressComment`, `TriageComment`, `task.triage`, `ProviderAction::ResolveThread` | Board, keep diff-before-push |
 | Verdict and author pills | in `/annotations` | `TriageComment` judges AI-written and agree | Part |
 | Skill buttons, review panel | `/skills*`, `/findings*`, `/page/<id>` | `PrSummary`, `CodeReview` tasks | Part: findings model is new |
-| Specs tab | `/specs` | row history | Gap |
-| Description check | `/describe/update` | none | Gap |
-| Work item check | `/workitem/ask` | `AB#` linking | Gap |
-| Big PR, duplicates, team reviewers, translations | `/robot/ignore`, `/viewed` | none | Gap: small, no Claude |
+| Specs tab | `/specs` | row history | **Left** (2026-12-20): needs a rule for which spec files belong to a PR; the row Files tab already opens any spec in the clone |
+| Description check | `/describe/update` | none | **Built** (2026-12-20): Check description on the PR pane proposes a `pabrica-description` card; opt-out markers hide it and block the post |
+| Work item check | `/workitem/ask` | `AB#` linking | **Built** (2026-12-20): Check work item gives a verdict per acceptance criterion in the PR's chat |
+| Big PR, duplicates, team reviewers, translations | `/robot/ignore`, `/viewed` | none | **Built** (2026-12-20) except translations: warnings on the PR pane. **Left**: translations, and re-requesting dropped teams (a provider write with no click) |
 | Standup follow-ups | `/standup/undo` | todo list (`core/src/todo.rs`) | Part |
-| Unslop | `/unslop` | none | Gap: one chat prompt |
+| Unslop | `/unslop` | none | **Built** (2026-12-20): Plain words on a card |
 | Guard refusals | `/guard/seen` | `agents/src/contain.rs`, C7, C8 | Part |
 | Settings, models | `/hello`, `/settings*` | Models section (U3) | Have |
 | Liveness | `/heartbeat`, `/closed`, `/state` | none | Gap: small |

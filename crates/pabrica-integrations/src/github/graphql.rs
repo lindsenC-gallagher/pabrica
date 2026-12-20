@@ -30,9 +30,10 @@ const DETAIL_QUERY: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
     number title url state isDraft isInMergeQueue mergeable mergeStateStatus reviewDecision updatedAt
-    headRefOid headRefName baseRefName body
+    headRefOid headRefName baseRefName body additions deletions changedFiles
     author { login __typename }
     labels(first: 20) { nodes { name } }
+    reviewRequests(first: 30) { nodes { requestedReviewer { __typename ... on Team { slug } } } }
     comments(first: 100) { pageInfo { hasNextPage endCursor } nodes { id author { login __typename } body url createdAt } }
     commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes {
       __typename
@@ -51,6 +52,16 @@ mutation($thread: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { id } }
   resolveReviewThread(input: { threadId: $thread }) { thread { isResolved } }
 }
+"#;
+
+pub const REPLY: &str = r#"
+mutation($thread: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { id } }
+}
+"#;
+
+pub const RESOLVE: &str = r#"
+mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { isResolved } } }
 "#;
 
 pub const MARK_READY: &str = r#"
@@ -343,6 +354,48 @@ pub struct PrNode {
     /// My latest opinionated review, when the poll asked with my login.
     #[serde(default)]
     pub my_reviews: Conn<MyReviewNode>,
+    #[serde(default)]
+    pub additions: Option<u32>,
+    #[serde(default)]
+    pub deletions: Option<u32>,
+    #[serde(default)]
+    pub changed_files: Option<u32>,
+    #[serde(default)]
+    pub review_requests: Conn<ReviewRequest>,
+}
+
+impl PrNode {
+    /// Lines and files changed; only the detail query asks.
+    pub fn size(&self) -> Option<pabrica_core::PrSize> {
+        Some(pabrica_core::PrSize {
+            additions: self.additions?,
+            deletions: self.deletions?,
+            changed_files: self.changed_files?,
+        })
+    }
+
+    /// Teams asked to review now.
+    pub fn team_reviewers(&self) -> Vec<String> {
+        self.review_requests
+            .nodes
+            .iter()
+            .filter_map(|r| r.as_ref()?.requested_reviewer.as_ref()?.slug.clone())
+            .collect()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewRequest {
+    #[serde(default)]
+    pub requested_reviewer: Option<Reviewer>,
+}
+
+/// A user or a team; only a team has a slug.
+#[derive(Debug, Deserialize)]
+pub struct Reviewer {
+    #[serde(default)]
+    pub slug: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

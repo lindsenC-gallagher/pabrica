@@ -28,10 +28,21 @@ pub enum ProviderAction {
         method: MergeMethod,
         sha: Option<String>,
     },
-    /// Replies `body` on the review thread `thread_id`, then resolves it.
+    /// Replies `body` on the review thread `thread_id` (when not empty), then resolves it.
     ResolveThread {
         pr: PrRef,
         thread_id: String,
+        body: String,
+    },
+    /// Replies `body` on review thread `thread_id`, or comments on the PR when `None`.
+    Reply {
+        pr: PrRef,
+        thread_id: Option<String>,
+        body: String,
+    },
+    /// Replaces the PR description.
+    UpdateDescription {
+        pr: PrRef,
         body: String,
     },
 }
@@ -41,7 +52,9 @@ impl ProviderAction {
         match self {
             ProviderAction::MarkReady(pr)
             | ProviderAction::Merge { pr, .. }
-            | ProviderAction::ResolveThread { pr, .. } => pr,
+            | ProviderAction::ResolveThread { pr, .. }
+            | ProviderAction::Reply { pr, .. }
+            | ProviderAction::UpdateDescription { pr, .. } => pr,
         }
     }
 }
@@ -97,6 +110,10 @@ pub trait Provider: Send + Sync {
     /// An image a body on this host shows (`image.get`), fetched with this account's sign-in.
     /// Refuses URLs on any other host, so the token never leaves the provider.
     async fn fetch_image(&self, _url: &str) -> Result<FetchedImage, ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
+    /// The PR's unified diff against its base (`pr.diff`), capped by the caller.
+    async fn pr_diff(&self, _pr: &PrRef) -> Result<String, ProviderError> {
         Err(ProviderError::Unsupported)
     }
     /// Opens a PR, or returns the open one that already has `head`.
@@ -210,6 +227,11 @@ impl SeenKeys {
         }
         true
     }
+}
+
+/// Markdown as the HTML a work item comment takes. Raw HTML in it is escaped.
+pub fn markdown_to_html(md: &str) -> String {
+    markdown::to_html(md)
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::BoardFilter;
 use crate::ids::*;
+use crate::proposal::Proposal;
 use crate::refs::EntityRef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -90,6 +91,9 @@ pub struct Chat {
     #[serde(default)]
     pub allow_writes: bool,
     pub updated_at: Timestamp,
+    /// The PR or work item this chat is about; `None` for a board-wide chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<EntityRef>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -131,6 +135,9 @@ pub struct ChatMessage {
     #[serde(default)]
     pub context_label: Option<String>,
     pub at: Timestamp,
+    /// What the answer proposes to post, as approve cards.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proposals: Vec<Proposal>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -156,4 +163,9 @@ pub enum ChatDeltaKind {
     },
     /// pabrica added a notice to the chat.
     Notice(ChatMessage),
+    /// A card changed: I approved, rejected, or posting failed.
+    Proposal {
+        message: MessageId,
+        proposal: Proposal,
+    },
 }

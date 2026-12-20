@@ -187,6 +187,15 @@ impl GithubProvider {
         format!("{}{path}", self.cfg.api_base)
     }
 
+    /// A GraphQL mutation whose only answer that matters is its first error.
+    async fn mutate(&self, body: &serde_json::Value) -> Result<ActOutcome, ProviderError> {
+        let resp: Response<serde_json::Value> = self.graphql(body).await?;
+        match resp.errors.first() {
+            Some(e) => Err(ProviderError::Other(e.message.clone())),
+            None => Ok(ActOutcome::Done),
+        }
+    }
+
     async fn graphql<T: serde::de::DeserializeOwned>(
         &self,
         body: &serde_json::Value,
@@ -767,6 +776,8 @@ impl Provider for GithubProvider {
             labels: node.labels.iter().map(|l| l.name.clone()).collect(),
             from_cache: false,
             fetched_at: Some(chrono::Utc::now()),
+            size: node.size(),
+            team_reviewers: Some(node.team_reviewers()),
         };
         self.client.remember(&key, &detail);
         Ok(detail)
@@ -862,17 +873,54 @@ impl Provider for GithubProvider {
             ProviderAction::ResolveThread {
                 thread_id, body, ..
             } => {
+                let req = match body.trim() {
+                    "" => serde_json::json!({
+                        "query": graphql::RESOLVE,
+                        "variables": { "thread": thread_id },
+                    }),
+                    _ => serde_json::json!({
+                        "query": graphql::REPLY_AND_RESOLVE,
+                        "variables": { "thread": thread_id, "body": body },
+                    }),
+                };
+                self.mutate(&req).await
+            }
+            ProviderAction::Reply {
+                thread_id: Some(thread),
+                body,
+                ..
+            } => {
                 let req = serde_json::json!({
-                    "query": graphql::REPLY_AND_RESOLVE,
-                    "variables": { "thread": thread_id, "body": body },
+                    "query": graphql::REPLY,
+                    "variables": { "thread": thread, "body": body },
                 });
-                let resp: Response<serde_json::Value> = self.graphql(&req).await?;
-                match resp.errors.first() {
-                    Some(e) => Err(ProviderError::Other(e.message.clone())),
-                    None => Ok(ActOutcome::Done),
-                }
+                self.mutate(&req).await
+            }
+            ProviderAction::Reply {
+                pr,
+                thread_id: None,
+                body,
+            } => {
+                let url = self.api(&format!("/repos/{}/issues/{}/comments", pr.repo, pr.number));
+                let body = serde_json::json!({ "body": body });
+                self.client.send(Method::Post, &url, Some(&body)).await?;
+                Ok(ActOutcome::Done)
+            }
+            ProviderAction::UpdateDescription { pr, body } => {
+                let url = self.api(&format!("/repos/{}/pulls/{}", pr.repo, pr.number));
+                let body = serde_json::json!({ "body": body });
+                self.client.send(Method::Patch, &url, Some(&body)).await?;
+                Ok(ActOutcome::Done)
             }
         }
+    }
+
+    async fn pr_diff(&self, pr: &PrRef) -> Result<String, ProviderError> {
+        let url = self.api(&format!("/repos/{}/pulls/{}", pr.repo, pr.number));
+        Ok(self
+            .client
+            .get_text(&url, "application/vnd.github.diff")
+            .await?)
     }
 
     fn rate(&self) -> RateState {

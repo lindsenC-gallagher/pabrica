@@ -147,3 +147,62 @@ No chat message is posted: the row is the record. Tests: `a_prompt_row_is_titled
 - **Saved**: chats and the Claude session id persist in kv, so a chat resumes with `--resume` after a restart.
 - **Tests**: AC1, AC4, AC5, AC6 and AC8 with fakes.
 - **Long chats (2026-12-17):** after a turn that leaves the context at `agents.context.fresh_at` or more, the chat ends its Claude process and drops the session id. The next message starts a fresh session whose first turn opens with a short summary of the chat (newest messages, each cut short, about 4,000 characters at most; `StoredChat::seed`, kept across restarts). Test: `a_chat_near_its_context_limit_starts_fresh_with_a_summary`. The chat also gets a `ChatRole::Notice` message, streamed as `ChatDeltaKind::Notice` and shown as a small muted line in the panel (test: `a_fresh_session_notice_shows_in_the_chat`). Notices are left out of the summary. Left: the summary is built from the messages, not written by Claude.
+
+## Ask Claude on a PR or work item (2026-12-20)
+
+Each PR and work item has its own chat, kept with the others. Claude drafts what to post; nothing is posted until you click **Post** on its card.
+
+**What you see**
+
+- **Ask Claude** on the PR or work item pane opens that item's chat in the side panel. The history is still there next time.
+- **Draft reply** on an open review thread opens the PR's chat and asks Claude to draft a reply to that thread.
+- Drafts show as **cards** under the answer: what it is (reply on a thread, new comment, reply and resolve, new PR description), the text in a box you can edit, and **Post** and **Reject**.
+- Under the box: the line the post ends with, `*🤖 Generated with Claude Code (<model> <effort>)*`, from the chat's model and effort when Claude drafted it.
+- A card shows **Posted**, **Rejected**, or **Not posted** with the reason. A failed card can be posted again.
+
+**How it works**
+
+1. `chat.for { target }` returns the chat whose `Chat.subject` is that PR or work item, or makes one titled `PR o/app#7` or `Work item 1234`.
+2. Each turn of a subject chat starts with a line naming the item and the `pr.get`, `pr.diff` or `workitem.get` call that reads it. The system prompt says how to write drafts.
+3. Claude writes each draft as a fenced block, opened with four backticks: `pabrica-reply thread=<id>`, `pabrica-reply`, `pabrica-resolve thread=<id>` or `pabrica-description`.
+4. When the turn ends, `core::take_proposals` takes the blocks out of the answer. Each becomes a `Proposal` on the `ChatMessage`, with the footer (`core::ai_footer`). In a board-wide chat the blocks stay as text.
+5. `chat.approve { chat, message, proposal, approve, body }` is app-window only. Reject marks the card. Approve posts through the subject's provider (`chat::post`), with your edited `body` and the footer, then sends `ChatDeltaKind::Proposal` with the new state and refreshes the PR.
+6. A card is marked as posting while its call runs, so a second click does not post twice.
+
+| Card | PR | Work item |
+|---|---|---|
+| `pabrica-reply thread=<id>` | `ProviderAction::Reply` on the thread | refused |
+| `pabrica-reply` | `ProviderAction::Reply`, a PR comment | `update_work_item` with only a comment (HTML) |
+| `pabrica-resolve thread=<id>` | `ProviderAction::ResolveThread`; an empty body only resolves | refused |
+| `pabrica-description` | `ProviderAction::UpdateDescription`, after a fresh read | refused |
+
+**Rules**
+
+- Only the window posts. Claude has no command that posts: `chat.approve` is in `Command::UI_ONLY`.
+- **Opt-out markers.** A description with `<!-- claude:no-update -->`, "do not update", "hands off" and the like (`core::description_opted_out`) is never overwritten. `chat::post` reads the PR fresh before it updates, so a marker added after the draft still counts. The system prompt also tells Claude not to propose one.
+- The footer is added once: a body that already says "Generated with Claude Code" is left as is.
+
+**Tests:** `a_pr_has_one_chat_that_drafts_a_reply_i_edit_and_post`, `only_the_window_posts_a_card_and_a_rejected_one_posts_nothing`, `a_protected_description_is_never_overwritten`, `a_board_chat_keeps_its_blocks_as_text` (engine, `chat_tests.rs`), and the `proposal` tests in core.
+
+**`@claude` on a TFS work item (2026-12-20).** It answers, as the Claude app does on GitHub, but through pabrica:
+
+1. The ADO poller reads an item's comments when its comment count moves. My comments that say `@claude` (person mentions taken out first) give `ClaudeMention`, through the same `diff::claude_events` GitHub uses. A later comment of mine with the 🤖 footer gives `ClaudeAnswered`. On first sight, answered asks are history, and asks over a week old are left.
+2. The engine sends my ask into the work item's chat (`Chats::answer_mention`), quoting it with `(comment <id>)`. An ask already in the chat is not sent again, so a restart does not ask twice.
+3. Claude answers with one `pabrica-reply` card. Outside YOLO, I get a "Claude drafted an answer" notification, and the card waits for my **Post**. When an open YOLO row has the work item, the card posts itself.
+4. Other people's `@claude` comments are ignored.
+
+Tests: `my_claude_ask_on_a_work_item_is_drafted_and_waits_for_my_post`, `on_a_yolo_rows_work_item_the_answer_posts_itself` (engine), `my_recent_claude_asks_on_a_work_item_become_events_and_answers_close_them` (ADO).
+
+**Checks on a PR (2026-12-20).** The PR pane has a row of checks under Ask Claude. The Claude ones send a prompt to the PR's chat, so their answer and any card land there.
+
+| Check | Needs Claude | What it does |
+|---|---|---|
+| **Check description** | yes | Compares the description with `pr.diff`. When it is out of date, proposes a new one as a `pabrica-description` card. Hidden when the description opts out (`<!-- claude:no-update -->`, "do not update", "hands off"); the engine refuses such a post anyway. |
+| **Check work item** | yes | Reads the linked work item (the row's, else the first `AB#` in the title, then the branch, then the description) and gives a met, partly, not met or can't tell verdict per acceptance criterion. Shown only when a work item is known and ADO is set up. |
+| **Big PR** | no | Warns at over 500 changed lines or 25 files (GitHub gives the size). |
+| **Maybe a duplicate** | no | Warns when another open PR on the board has the same head branch, or names the same `AB#` work item. |
+| **No team reviewer** | no | Warns when a ready, open GitHub PR has no team asked to review and no approvals yet. |
+
+**Plain words.** Every open card has a **Plain words** button. It rejects the card and asks Claude for the draft again, rewritten by the unslop rules gh-plus used, as a new card of the same kind.
+
+Tests: `detail::checks` tests (ids, prompts, warnings), `chat::plain_words_tests`.

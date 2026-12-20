@@ -722,6 +722,8 @@ impl Provider for GitlabProvider {
             snapshot: o.snap,
             from_cache: false,
             fetched_at: Some(chrono::Utc::now()),
+            size: None,
+            team_reviewers: None,
         };
         self.client.remember(&key, &detail);
         Ok(detail)
@@ -821,11 +823,33 @@ impl Provider for GitlabProvider {
                 body,
             } => {
                 let d = format!("/discussions/{thread_id}");
-                let note = serde_json::json!({ "body": body });
-                let url = self.mr_api(&pr, &format!("{d}/notes"));
-                self.client.send(Method::Post, &url, Some(&note)).await?;
+                if !body.trim().is_empty() {
+                    let note = serde_json::json!({ "body": body });
+                    let url = self.mr_api(&pr, &format!("{d}/notes"));
+                    self.client.send(Method::Post, &url, Some(&note)).await?;
+                }
                 let url = self.mr_api(&pr, &format!("{d}?resolved=true"));
                 self.client.send(Method::Put, &url, None).await?;
+                Ok(ActOutcome::Done)
+            }
+            ProviderAction::Reply {
+                pr,
+                thread_id,
+                body,
+            } => {
+                let path = match thread_id {
+                    Some(t) => format!("/discussions/{t}/notes"),
+                    None => "/notes".into(),
+                };
+                let note = serde_json::json!({ "body": body });
+                let url = self.mr_api(&pr, &path);
+                self.client.send(Method::Post, &url, Some(&note)).await?;
+                Ok(ActOutcome::Done)
+            }
+            ProviderAction::UpdateDescription { pr, body } => {
+                let url = self.mr_api(&pr, "");
+                let body = serde_json::json!({ "description": body });
+                self.client.send(Method::Put, &url, Some(&body)).await?;
                 Ok(ActOutcome::Done)
             }
         }

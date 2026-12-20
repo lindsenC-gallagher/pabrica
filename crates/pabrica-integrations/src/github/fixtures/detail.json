@@ -14,6 +14,8 @@
     "baseRefName": "main",
     "body": "## Why\n\nLogin looped on **expired** sessions.\n\nFixes AB#1234",
     "author": {"login": "octo-me", "__typename": "User"},
+    "additions": 40, "deletions": 12, "changedFiles": 3,
+    "reviewRequests": {"nodes": [{"requestedReviewer": {"__typename": "Team", "slug": "web-core"}}, {"requestedReviewer": {"__typename": "User"}}]},
     "labels": {"nodes": [{"name": "bug"}, {"name": "auth"}]},
     "comments": {"nodes": [
       {"id": "IC_1", "author": {"login": "sam", "__typename": "User"}, "body": "Looks close.", "url": "https://github.com/acme/web/pull/12#issuecomment-100", "createdAt": "2026-12-16T08:00:00Z"},

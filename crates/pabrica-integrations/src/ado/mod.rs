@@ -460,19 +460,42 @@ impl AdoProvider {
         }
     }
 
+    /// Mentions of me by others, and my own `@claude` comments with pabrica's answers (`ClaudeMention`
+    /// and `ClaudeAnswered`, as on GitHub). On first sight, answered asks are history; asks over a week old are left.
     async fn mentions(
         &self,
         wi: &WorkItemRef,
         me: &Me,
+        first_sight: bool,
     ) -> Result<Vec<IntegrationEvent>, ProviderError> {
         let display = me.identity.display_name.as_deref().unwrap_or_default();
         let names = [display, me.identity.login.as_str()];
         let web = self.web_url(wi);
-        Ok(self
-            .comments(wi)
-            .await?
-            .into_iter()
+        let comments = self.comments(wi).await?;
+        let remarks: Vec<crate::diff::Remark> = comments
+            .iter()
             .filter_map(|c| {
+                let person = wire::person(&c.created_by).unwrap_or_default();
+                let author = match me.is(&person) {
+                    true => me.identity.login.clone(),
+                    false => person.display,
+                };
+                Some(crate::diff::Remark {
+                    id: c.id.to_string(),
+                    author,
+                    body: html_to_markdown(&wire::without_person_mentions(c.text.as_deref()?)),
+                    url: format!("{web}#comment-{}", c.id),
+                    at: c.created_date,
+                })
+            })
+            .collect();
+        let target = EntityRef::WorkItem(wi.clone());
+        let week_ago = Utc::now() - chrono::Duration::days(7);
+        let asks = crate::diff::claude_events(&target, &remarks, &me.identity, "", first_sight)
+            .into_iter()
+            .filter(|e| !matches!(e.kind, EventKind::ClaudeMention { .. }) || e.at > week_ago);
+        Ok(asks
+            .chain(comments.into_iter().filter_map(|c| {
                 let html = c.text.as_deref()?;
                 let author = wire::person(&c.created_by).unwrap_or_default();
                 if me.is(&author) || !wire::mentions(html, Some(&me.id), &names) {
@@ -488,7 +511,7 @@ impl AdoProvider {
                     kind,
                     c.created_date,
                 ))
-            })
+            }))
             .collect())
     }
 
@@ -594,7 +617,8 @@ impl AdoProvider {
                     None => mentioned.contains(&item.id),
                 };
                 if check_comments {
-                    let found = self.mentions(&wi, &me).await?;
+                    let first = self.store.get(&wi).is_none();
+                    let found = self.mentions(&wi, &me, first).await?;
                     evs.extend(self.fresh(found)?);
                 }
                 // Stored last, so a failed comment read is retried next round.

@@ -4,9 +4,11 @@
 //! outbox, and the engine carries it out.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use pabrica_agents::{AgentControl, AgentEvent};
 use pabrica_core::*;
+use pabrica_integrations::{Provider, ProviderAction};
 use serde_json::{Value, json};
 
 use crate::persist::{Change, StoredChat};
@@ -48,6 +50,10 @@ pub struct ChatOut {
     pub events: Vec<Event>,
     pub controls: Vec<(ChatId, AgentControl)>,
     pub launches: Vec<ChatLaunch>,
+    /// Cards to post with no click: the answer to my `@claude` on a YOLO row's work item.
+    pub posts: Vec<(ChatId, MessageId, String)>,
+    /// Answers to my `@claude` drafted and waiting for my Post, to tell me about.
+    pub drafted: Vec<EntityRef>,
 }
 
 /// The live side of one chat. Lost on restart; the Claude session id is not.
@@ -79,6 +85,12 @@ pub struct Chats {
     pub out: ChatOut,
     /// At this share of the context limit, the next message starts a fresh session (config `agents.context.fresh_at`).
     pub fresh_at: f32,
+    /// The disclaimer for drafts from the next turn: the chat model and effort (`ai_footer`).
+    pub footer: String,
+    /// Cards being posted now, so a second click does not post twice.
+    posting: std::collections::HashSet<String>,
+    /// Chats answering my `@claude` comment, and whether the answer posts with no click (YOLO).
+    answering: HashMap<ChatId, bool>,
 }
 
 impl Chats {
@@ -103,6 +115,9 @@ impl Chats {
             runs: HashMap::new(),
             out: ChatOut::default(),
             fresh_at: pabrica_agents::ContextPolicy::default().fresh_at,
+            footer: ai_footer("opus", None),
+            posting: Default::default(),
+            answering: HashMap::new(),
         }
     }
 
@@ -152,12 +167,39 @@ impl Chats {
     }
 
     pub fn create(&mut self, now: Timestamp) -> Reply {
+        self.create_about(None, NEW_TITLE.into(), now)
+    }
+
+    /// The chat about a PR or work item, made on first use.
+    pub fn for_subject(&mut self, target: EntityRef, now: Timestamp) -> Result<Reply, EngineError> {
+        let title = match &target {
+            EntityRef::Pr(pr) => format!("PR {}#{}", pr.repo, pr.number),
+            EntityRef::WorkItem(wi) => format!("Work item {}", wi.id),
+            _ => {
+                return Err(EngineError::new(
+                    ErrorCode::InvalidParams,
+                    "only a PR or a work item has its own chat",
+                ));
+            }
+        };
+        if let Some(c) = self
+            .list
+            .iter()
+            .find(|c| c.detail.chat.subject.as_ref() == Some(&target))
+        {
+            return Ok(Reply::Chat(Box::new(c.detail.clone())));
+        }
+        Ok(self.create_about(Some(target), title, now))
+    }
+
+    fn create_about(&mut self, subject: Option<EntityRef>, title: String, now: Timestamp) -> Reply {
         let chat = Chat {
             id: ChatId::new(),
-            title: NEW_TITLE.into(),
+            title,
             session: SessionId::new(),
             allow_writes: false,
             updated_at: now,
+            subject,
         };
         self.list.push(StoredChat {
             detail: ChatDetail {
@@ -228,7 +270,14 @@ impl Chats {
         }
         let answer = MessageId::new();
         run.answer = Some(answer.clone());
-        let turn = turn_text(&text, context.as_ref());
+        let turn = match &self.list[i].detail.chat.subject {
+            Some(s) => format!(
+                "{}\n\n{}",
+                subject_line(s),
+                turn_text(&text, context.as_ref())
+            ),
+            None => turn_text(&text, context.as_ref()),
+        };
         let msg = if let Some(request_id) = run.question.take() {
             Some(AgentControl::Answer {
                 request_id,
@@ -272,6 +321,7 @@ impl Chats {
             tool_calls: Vec::new(),
             context_label: context.as_ref().map(context_label),
             at: now,
+            proposals: Vec::new(),
         });
         c.messages.push(ChatMessage {
             id: answer,
@@ -281,6 +331,7 @@ impl Chats {
             tool_calls: Vec::new(),
             context_label: None,
             at: now,
+            proposals: Vec::new(),
         });
         self.save(i);
         Ok(Reply::Ok)
@@ -625,10 +676,149 @@ impl Chats {
             tool_calls: Vec::new(),
             context_label: None,
             at: c.detail.chat.updated_at,
+            proposals: Vec::new(),
         };
         c.detail.messages.push(notice.clone());
         self.save(i);
         self.delta(id, ChatDeltaKind::Notice(notice));
+    }
+
+    /// My `@claude` comment `comment_id` on a work item: its chat drafts the answer as a card.
+    /// An ask already sent (after a restart, say) is not sent again.
+    pub fn answer_mention(
+        &mut self,
+        target: EntityRef,
+        comment_id: &str,
+        excerpt: &str,
+        url: &str,
+        yolo: bool,
+        now: Timestamp,
+    ) -> Result<(), EngineError> {
+        let Reply::Chat(d) = self.for_subject(target, now)? else {
+            return Ok(());
+        };
+        let marker = format!("(comment {comment_id})");
+        if d.messages.iter().any(|m| m.text_md.contains(&marker)) {
+            return Ok(());
+        }
+        let text = format!(
+            "Answer my @claude comment on this work item {marker}: {url}\n\n> {excerpt}\n\n\
+             Read the work item and its comments first. Write the answer as one `pabrica-reply` block, \
+             with no thread, so it goes in as a new comment."
+        );
+        self.answering.insert(d.chat.id.clone(), yolo);
+        self.send(&d.chat.id, text, None, now).map(|_| ())
+    }
+
+    /// A card I approve: the chat's subject, its action with my edits, and its footer.
+    /// The card stays "posting" until [`Self::posted`], so a second click does not post twice.
+    pub fn take_for_posting(
+        &mut self,
+        id: &ChatId,
+        message: &MessageId,
+        proposal: &str,
+        body: Option<String>,
+    ) -> Result<(EntityRef, ProposedAction, String), EngineError> {
+        let i = self.index(id)?;
+        let subject = self.list[i].detail.chat.subject.clone().ok_or_else(|| {
+            EngineError::new(ErrorCode::Rule, "this chat is not about a PR or work item")
+        })?;
+        let p = self.card(i, message, proposal)?.clone();
+        if !matches!(p.state, ProposalState::Proposed | ProposalState::Failed) {
+            return Err(EngineError::new(
+                ErrorCode::Rule,
+                "this card was already decided",
+            ));
+        }
+        let key = format!("{id}/{message}/{proposal}");
+        if !self.posting.insert(key) {
+            return Err(EngineError::new(
+                ErrorCode::Conflict,
+                "this card is being posted",
+            ));
+        }
+        let action = match body {
+            Some(b) => p.action.with_body(b),
+            None => p.action.clone(),
+        };
+        Ok((subject, action, p.footer.clone()))
+    }
+
+    /// Posting ended: the card shows Posted, or Failed with why, and keeps what was posted.
+    pub fn posted(
+        &mut self,
+        id: &ChatId,
+        message: &MessageId,
+        proposal: &str,
+        action: ProposedAction,
+        result: Result<(), String>,
+    ) {
+        self.posting.remove(&format!("{id}/{message}/{proposal}"));
+        let (state, error) = match result {
+            Ok(()) => (ProposalState::Posted, None),
+            Err(e) => (ProposalState::Failed, Some(e)),
+        };
+        self.set_card(id, message, proposal, |p| {
+            p.action = action;
+            p.state = state;
+            p.error = error;
+        });
+    }
+
+    /// I rejected a card: nothing is posted.
+    pub fn reject(
+        &mut self,
+        id: &ChatId,
+        message: &MessageId,
+        proposal: &str,
+    ) -> Result<Reply, EngineError> {
+        let i = self.index(id)?;
+        if self.card(i, message, proposal)?.state == ProposalState::Posted {
+            return Err(EngineError::new(
+                ErrorCode::Rule,
+                "this card was already posted",
+            ));
+        }
+        self.set_card(id, message, proposal, |p| p.state = ProposalState::Rejected);
+        Ok(Reply::Ok)
+    }
+
+    fn card(
+        &self,
+        i: usize,
+        message: &MessageId,
+        proposal: &str,
+    ) -> Result<&Proposal, EngineError> {
+        self.list[i]
+            .detail
+            .messages
+            .iter()
+            .find(|m| &m.id == message)
+            .and_then(|m| m.proposals.iter().find(|p| p.id == proposal))
+            .ok_or_else(|| EngineError::not_found(format!("card {proposal}")))
+    }
+
+    fn set_card(
+        &mut self,
+        id: &ChatId,
+        message: &MessageId,
+        proposal: &str,
+        change: impl FnOnce(&mut Proposal),
+    ) {
+        let Ok(i) = self.index(id) else { return };
+        let found = self.list[i]
+            .detail
+            .messages
+            .iter_mut()
+            .find(|m| &m.id == message)
+            .and_then(|m| m.proposals.iter_mut().find(|p| p.id == proposal));
+        if let Some(p) = found {
+            change(p);
+            let proposal = p.clone();
+            self.save(i);
+            let message = message.clone();
+            self.delta(id, ChatDeltaKind::Proposal { message, proposal });
+        }
     }
 
     fn finish(&mut self, id: &ChatId, error: Option<String>, now: Timestamp) {
@@ -637,12 +827,44 @@ impl Chats {
         };
         let Ok(i) = self.index(id) else { return };
         let mut settled = Vec::new();
+        let about = self.list[i].detail.chat.subject.is_some();
+        let footer = self.footer.clone();
+        let mut first_reply = None;
         if let Some(m) = self.list[i]
             .detail
             .messages
             .iter_mut()
             .find(|m| m.id == answer)
         {
+            // A chat about a PR or work item turns its drafts into cards.
+            if about {
+                let (text, found) = take_proposals(&m.text_md);
+                if !found.is_empty() {
+                    m.text_md = text;
+                    let n = m.proposals.len();
+                    m.proposals
+                        .extend(found.into_iter().enumerate().map(|(k, action)| Proposal {
+                            id: format!("p{}", n + k + 1),
+                            action,
+                            state: ProposalState::Proposed,
+                            footer: footer.clone(),
+                            error: None,
+                        }));
+                    first_reply = m
+                        .proposals
+                        .iter()
+                        .find(|p| {
+                            matches!(
+                                p.action,
+                                ProposedAction::Reply {
+                                    thread_id: None,
+                                    ..
+                                }
+                            )
+                        })
+                        .map(|p| p.id.clone());
+                }
+            }
             for c in m.tool_calls.iter_mut() {
                 let to = match c.state {
                     ToolCallState::Running => ToolCallState::Done,
@@ -658,6 +880,18 @@ impl Chats {
             r.passes.clear();
         }
         self.list[i].detail.chat.updated_at = now;
+        // The answer to my `@claude`: posted at once on a YOLO row, else waiting for me.
+        if let Some(card) = first_reply
+            && let Some(yolo) = self.answering.remove(id)
+        {
+            match yolo {
+                true => self.out.posts.push((id.clone(), answer.clone(), card)),
+                false => self
+                    .out
+                    .drafted
+                    .extend(self.list[i].detail.chat.subject.clone()),
+            }
+        }
         self.save(i);
         for c in settled {
             self.delta(id, ChatDeltaKind::ToolCall(c));
@@ -702,8 +936,111 @@ work out what \"this\" or \"here\" means. Only the newest block is current.
 [title](pabrica://row/<id>), tasks as [title](pabrica://task/<id>), todos as \
 [title](pabrica://todo/<id>). Link PRs with their web URL.
 - Do not edit files in the working folder.
-- Answer in short markdown."
+- Answer in short markdown.
+
+A chat about one PR or work item (its messages start with \"This chat is about\"):
+- You cannot post to the PR or work item. When the person asks for a reply, a comment, a \
+resolved thread or a new PR description, write each draft as a fenced block in your answer, \
+opened and closed with four backticks so code blocks inside it stay whole. pabrica shows it \
+as a card the person can edit, then post or reject. The info string says what it is:
+  - `pabrica-reply thread=<review thread id>`: a reply on a review thread.
+  - `pabrica-reply`: a new comment on the PR or work item.
+  - `pabrica-resolve thread=<review thread id>`: reply (the body may be empty) and resolve the thread.
+  - `pabrica-description`: a whole new PR description.
+- Example:
+````pabrica-reply thread=PRRT_kwDOabc
+Good catch. Fixed in the next commit.
+````
+- Review thread ids are the `id` of each thread in `pr.get`.
+- Write drafts in plain words, as the person would say them. Do not add an AI footer: pabrica adds it.
+- Never propose a new description when the current one asks to be left alone \
+(`<!-- claude:no-update -->`, \"do not update\", \"hands off\"). Say so instead."
         .to_owned()
+}
+
+/// The line each turn of a chat about a PR or work item starts with: what it is and how to read it.
+fn subject_line(s: &EntityRef) -> String {
+    match s {
+        EntityRef::Pr(pr) => {
+            let p = json!({ "pr": pr }).to_string();
+            format!(
+                "This chat is about pull request {}#{} on {}. Read it with `pabrica api pr.get '{p}'` \
+                 and its diff with `pabrica api pr.diff '{p}'`.",
+                pr.repo, pr.number, pr.provider
+            )
+        }
+        EntityRef::WorkItem(wi) => {
+            let w = json!({ "wi": wi }).to_string();
+            format!(
+                "This chat is about work item {} on {}. Read it with `pabrica api workitem.get '{w}'`.",
+                wi.id, wi.provider
+            )
+        }
+        other => format!("This chat is about {}.", other.key()),
+    }
+}
+
+/// Posts an approved card on the chat's PR or work item, with the AI footer.
+pub async fn post(
+    provider: Arc<dyn Provider>,
+    subject: EntityRef,
+    action: ProposedAction,
+    footer: String,
+) -> Result<(), String> {
+    let body = with_footer(action.body(), &footer);
+    let call = match (subject, action) {
+        (EntityRef::Pr(pr), ProposedAction::Reply { thread_id, .. }) => ProviderAction::Reply {
+            pr,
+            thread_id,
+            body,
+        },
+        (EntityRef::Pr(pr), ProposedAction::Resolve { thread_id, body: b }) => {
+            // An empty reply only resolves, so it gets no footer.
+            let body = if b.trim().is_empty() { b } else { body };
+            ProviderAction::ResolveThread {
+                pr,
+                thread_id,
+                body,
+            }
+        }
+        (EntityRef::Pr(pr), ProposedAction::Description { .. }) => {
+            // Read it fresh: the person may have protected it since Claude drafted.
+            let now = provider
+                .pr_detail(&pr, true)
+                .await
+                .map_err(|e| e.to_string())?;
+            if description_opted_out(&now.body_md) {
+                return Err(
+                    "The description asks to be left alone, so pabrica will not change it.".into(),
+                );
+            }
+            ProviderAction::UpdateDescription { pr, body }
+        }
+        (
+            EntityRef::WorkItem(wi),
+            ProposedAction::Reply {
+                thread_id: None, ..
+            },
+        ) => {
+            let draft = WorkItemDraft {
+                fields: Default::default(),
+                comment: Some(pabrica_integrations::markdown_to_html(&body)),
+            };
+            return provider
+                .update_work_item(&wi, &draft)
+                .await
+                .map_err(|e| e.to_string());
+        }
+        (EntityRef::WorkItem(_), _) => {
+            return Err("A work item takes only new comments.".into());
+        }
+        _ => return Err("This chat is not about a PR or work item.".into()),
+    };
+    provider
+        .act(call)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Shown in the chat when a long chat moves to a fresh session.

@@ -1291,6 +1291,19 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens the chat about a PR or work item (Ask Claude, Draft reply and the checks on its pane).
+    fn ask_about(
+        &mut self,
+        a: &crate::chat::AskAbout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_chat(window, cx);
+        let (target, prompt) = (a.target.clone(), a.prompt.clone());
+        self.chat_panel
+            .update(cx, |c, cx| c.open_subject(target, prompt, cx));
+    }
+
     fn close_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chat_open = false;
         self.focus_page(window, cx);
@@ -1673,6 +1686,9 @@ impl Render for Workspace {
             .w_full()
             .track_focus(&self.focus)
             .key_context(keymap::WORKSPACE);
+        root = root.on_action(
+            cx.listener(|ws, a: &crate::chat::AskAbout, window, cx| ws.ask_about(a, window, cx)),
+        );
         // Vim keys reuse Back and Forward, which SHORTCUTS already routes.
         let vim = VIM_SHORTCUTS
             .iter()

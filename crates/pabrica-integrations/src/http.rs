@@ -666,6 +666,13 @@ impl CachedClient {
         check(self.exchange(method, url, headers, bytes).await?)
     }
 
+    /// A non-cached GET with its own `Accept`, the body as text (a diff, say).
+    pub async fn get_text(&self, url: &str, accept: &str) -> Result<String, HttpError> {
+        let headers = vec![("Accept".into(), accept.into())];
+        let resp = check(self.exchange(Method::Get, url, headers, None).await?)?;
+        Ok(String::from_utf8_lossy(&resp.body).into_owned())
+    }
+
     /// Sends one request: honours a pause, adds auth, records rate headers.
     async fn exchange(
         &self,
@@ -687,6 +694,8 @@ impl CachedClient {
         };
         let mut headers = self.default_headers.clone();
         headers.extend(self.auth.header());
+        // A header the caller sets, such as `Accept`, replaces the default one.
+        headers.retain(|(k, _)| !extra.iter().any(|(e, _)| e.eq_ignore_ascii_case(k)));
         headers.extend(extra);
         let resp = self
             .transport

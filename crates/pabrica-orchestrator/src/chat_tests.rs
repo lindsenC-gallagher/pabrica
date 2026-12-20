@@ -1,0 +1,276 @@
+//! Ask Claude on a PR or work item: one chat per subject, drafts as cards, posted only on my approve.
+
+use super::*;
+
+impl H {
+    async fn chat_for(&self, target: EntityRef) -> ChatId {
+        match self.call(Command::ChatFor { target }).await {
+            Reply::Chat(d) => d.chat.id,
+            r => panic!("{r:?}"),
+        }
+    }
+
+    /// Sends `text` on `chat`, and has Claude answer `answer` on session `n`.
+    async fn answer(&self, chat: &ChatId, n: usize, text: &str, answer: &str) {
+        self.call(ask(chat, text)).await;
+        self.sessions(n + 1).await;
+        self.driver
+            .emit(n, AgentEvent::AssistantText(answer.into()));
+        self.driver.emit(
+            n,
+            AgentEvent::TurnEnded {
+                is_error: false,
+                last_text: String::new(),
+            },
+        );
+        self.deltas_until(is_done).await;
+    }
+
+    async fn approve(&self, chat: &ChatId, body: Option<&str>) -> Result<Reply, EngineError> {
+        let d = self.chat(chat).await;
+        let m = d
+            .messages
+            .iter()
+            .rfind(|m| !m.proposals.is_empty())
+            .unwrap();
+        self.engine
+            .call(Command::ChatApprove {
+                chat: chat.clone(),
+                message: m.id.clone(),
+                proposal: m.proposals[0].id.clone(),
+                approve: true,
+                body: body.map(str::to_owned),
+            })
+            .await
+    }
+
+    fn acted(&self) -> Vec<ProviderAction> {
+        self.provider.actions.lock().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn a_pr_has_one_chat_that_drafts_a_reply_i_edit_and_post() {
+    let h = H::new();
+    let pr = EntityRef::Pr(pr_ref());
+    let chat = h.chat_for(pr.clone()).await;
+    assert_eq!(h.chat_for(pr.clone()).await, chat, "one chat per PR");
+    let d = h.chat(&chat).await;
+    assert_eq!(d.chat.title, "PR o/app#7");
+    assert_eq!(d.chat.subject, Some(pr));
+
+    h.answer(
+        &chat,
+        0,
+        "Draft a reply to the thread",
+        "Here is a draft.\n\n````pabrica-reply thread=PRRT_1\nGood catch, fixed.\n````",
+    )
+    .await;
+    let spec = h.driver.spec(0);
+    assert!(
+        spec.prompt
+            .starts_with("This chat is about pull request o/app#7"),
+        "{}",
+        spec.prompt
+    );
+    assert!(spec.system_append.contains("pabrica-reply thread="));
+    let d = h.chat(&chat).await;
+    let answer = &d.messages[1];
+    assert_eq!(answer.text_md, "Here is a draft.");
+    assert_eq!(answer.proposals.len(), 1);
+    assert_eq!(answer.proposals[0].state, ProposalState::Proposed);
+    assert!(h.acted().is_empty(), "nothing is posted before I approve");
+
+    assert_eq!(
+        h.approve(&chat, Some("Good catch, fixed in abc.")).await,
+        Ok(Reply::Ok)
+    );
+    let footer = ai_footer("opus", None);
+    assert_eq!(
+        h.acted(),
+        vec![ProviderAction::Reply {
+            pr: pr_ref(),
+            thread_id: Some("PRRT_1".into()),
+            body: format!("Good catch, fixed in abc.\n\n{footer}"),
+        }]
+    );
+    h.until(|| async {
+        h.chat(&chat).await.messages[1].proposals[0].state == ProposalState::Posted
+    })
+    .await;
+    let card = &h.chat(&chat).await.messages[1].proposals[0];
+    assert_eq!(card.action.body(), "Good catch, fixed in abc.");
+    let again = h.approve(&chat, None).await.unwrap_err();
+    assert_eq!(again.code, ErrorCode::Rule);
+    assert_eq!(h.acted().len(), 1);
+}
+
+#[tokio::test]
+async fn only_the_window_posts_a_card_and_a_rejected_one_posts_nothing() {
+    let h = H::new();
+    let chat = h.chat_for(EntityRef::Pr(pr_ref())).await;
+    h.answer(&chat, 0, "Draft", "```pabrica-reply\nThanks all.\n```")
+        .await;
+    let d = h.chat(&chat).await;
+    let approve = |approve| Command::ChatApprove {
+        chat: chat.clone(),
+        message: d.messages[1].id.clone(),
+        proposal: "p1".into(),
+        approve,
+        body: None,
+    };
+    let from_api = h.engine.for_socket().call(approve(true)).await.unwrap_err();
+    assert_eq!(from_api.code, ErrorCode::Forbidden);
+    assert_eq!(h.call(approve(false)).await, Reply::Ok);
+    assert_eq!(
+        h.chat(&chat).await.messages[1].proposals[0].state,
+        ProposalState::Rejected
+    );
+    assert!(h.approve(&chat, None).await.is_err());
+    assert!(h.acted().is_empty());
+}
+
+#[tokio::test]
+async fn a_protected_description_is_never_overwritten() {
+    let h = H::new();
+    h.provider.details.lock().unwrap().insert(
+        pr_ref(),
+        detail(PrState::Open, "fix", "## Why\n<!-- claude:no-update -->"),
+    );
+    let chat = h.chat_for(EntityRef::Pr(pr_ref())).await;
+    h.answer(
+        &chat,
+        0,
+        "Update the description",
+        "````pabrica-description\n## Why\nNew text.\n````",
+    )
+    .await;
+    let err = h.approve(&chat, None).await.unwrap_err();
+    assert!(err.message.contains("left alone"), "{err:?}");
+    assert!(h.acted().is_empty());
+    h.until(|| async {
+        h.chat(&chat).await.messages[1].proposals[0].state == ProposalState::Failed
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_board_chat_keeps_its_blocks_as_text() {
+    let h = H::new();
+    let chat = h.new_chat().await;
+    let block = "```pabrica-reply\nHi\n```";
+    h.answer(&chat, 0, "Draft", block).await;
+    let d = h.chat(&chat).await;
+    assert_eq!(d.messages[1].text_md, block);
+    assert!(d.messages[1].proposals.is_empty());
+    let bad = h
+        .engine
+        .call(Command::ChatFor {
+            target: EntityRef::Url("https://example.com".into()),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(bad.code, ErrorCode::InvalidParams);
+}
+
+/// A work item on the fake provider, so my identity there is `octo-me`.
+fn wi() -> WorkItemRef {
+    WorkItemRef {
+        provider: "github:github.com".into(),
+        project: "Doors".into(),
+        id: 1234,
+    }
+}
+
+impl H {
+    fn ask_on_work_item(&self, comment_id: &str, author: &str) {
+        let kind = EventKind::ClaudeMention {
+            comment_id: comment_id.into(),
+            author: author.into(),
+            excerpt: "@claude why does the hinge fail?".into(),
+            url: format!("https://tfs/_workitems/edit/1234#comment-{comment_id}"),
+        };
+        let ev = IntegrationEvent::new(EntityRef::WorkItem(wi()), kind, self.clock.now());
+        self.events_in.send(vec![ev]).unwrap();
+    }
+
+    /// Claude answers the `@claude` ask on session `n` with one reply block.
+    async fn answers_the_ask(&self, n: usize) {
+        self.sessions(n + 1).await;
+        let spec = self.driver.spec(n);
+        assert!(spec.prompt.contains("(comment c1)"), "{}", spec.prompt);
+        assert!(spec.prompt.contains("hinge"));
+        self.driver.emit(
+            n,
+            AgentEvent::AssistantText("```pabrica-reply\nThe pin wears out.\n```".into()),
+        );
+        self.driver.emit(
+            n,
+            AgentEvent::TurnEnded {
+                is_error: false,
+                last_text: String::new(),
+            },
+        );
+    }
+}
+
+#[tokio::test]
+async fn my_claude_ask_on_a_work_item_is_drafted_and_waits_for_my_post() {
+    let h = H::new();
+    // Resent until the poller has told the engine who I am; the comment id dedupes the repeats.
+    h.until(|| async {
+        h.ask_on_work_item("c9", "sam");
+        h.ask_on_work_item("c1", "octo-me");
+        h.driver.count() > 0
+    })
+    .await;
+    h.answers_the_ask(0).await;
+    h.until(|| async {
+        h.notifications()
+            .await
+            .iter()
+            .any(|n| n.title.starts_with("Claude drafted an answer"))
+    })
+    .await;
+    assert_eq!(h.driver.count(), 1, "only my own ask is answered");
+    let chat = h.chat_for(EntityRef::WorkItem(wi())).await;
+    let d = h.chat(&chat).await;
+    assert_eq!(d.messages[1].proposals.len(), 1);
+    assert!(h.provider.wi_writes.lock().unwrap().is_empty());
+
+    // The same ask seen again (a restart, say) is not asked twice.
+    h.ask_on_work_item("c1", "octo-me");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(h.chat(&chat).await.messages.len(), 2);
+
+    assert_eq!(h.approve(&chat, None).await, Ok(Reply::Ok));
+    let writes = h.provider.wi_writes.lock().unwrap().clone();
+    let comment = writes[0].1.comment.clone().unwrap();
+    assert!(writes[0].1.fields.is_empty());
+    assert!(comment.contains("<p>The pin wears out.</p>"), "{comment}");
+    assert!(comment.contains("Generated with Claude Code"), "{comment}");
+}
+
+#[tokio::test]
+async fn on_a_yolo_rows_work_item_the_answer_posts_itself() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    let mut row = NewRow::new(RowKind::Feature, "Hinge");
+    row.work_item = Some(wi());
+    row.yolo = true;
+    h.call(Command::RowCreate(row)).await;
+    let before = h.driver.count();
+    h.until(|| async {
+        h.ask_on_work_item("c1", "octo-me");
+        h.driver.count() > before
+    })
+    .await;
+    h.answers_the_ask(before).await;
+    h.until(|| async { !h.provider.wi_writes.lock().unwrap().is_empty() })
+        .await;
+    let chat = h.chat_for(EntityRef::WorkItem(wi())).await;
+    h.until(|| async {
+        h.chat(&chat).await.messages[1].proposals[0].state == ProposalState::Posted
+    })
+    .await;
+}

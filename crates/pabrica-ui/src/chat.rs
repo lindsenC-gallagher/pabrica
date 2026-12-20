@@ -9,7 +9,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
@@ -17,8 +17,9 @@ use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use pabrica_core::{
     BoardFilter, Chat, ChatDeltaKind, ChatDetail, ChatId, ChatMessage, ChatRole, Command,
-    EngineError, EngineHandle, EntityRef, Event, MessageId, NewRow, Page, PrRef, Reply, RepoId,
-    RowId, RowKind, ScreenContext, ToolCallState, ToolCallView, Topic, Topics,
+    EngineError, EngineHandle, EntityRef, Event, MessageId, NewRow, Page, PrRef, Proposal,
+    ProposalState, Reply, RepoId, RowId, RowKind, ScreenContext, ToolCallState, ToolCallView,
+    Topic, Topics,
 };
 use serde_json::Value;
 
@@ -32,6 +33,14 @@ pub enum ChatPanelEvent {
     Open(EntityRef),
     /// "Create + new row" made this Prompt row: show it on the board.
     RowCreated(RowId),
+}
+
+/// Opens the chat about a PR or work item, and sends `prompt` in it when given.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = pabrica, no_json)]
+pub struct AskAbout {
+    pub target: EntityRef,
+    pub prompt: Option<String>,
 }
 
 /// The key that sends the prompt off as a new Prompt row.
@@ -177,6 +186,29 @@ fn filter_count(f: &BoardFilter) -> usize {
     .count()
 }
 
+/// Asks for a draft again in plain words, as one block of the same kind (unslop, from gh-plus).
+fn plain_words_prompt(action: &pabrica_core::ProposedAction, draft: &str) -> String {
+    use pabrica_core::ProposedAction as A;
+    let info = match action {
+        A::Reply {
+            thread_id: Some(t), ..
+        } => format!("reply thread={t}"),
+        A::Reply {
+            thread_id: None, ..
+        } => "reply".into(),
+        A::Resolve { thread_id, .. } => format!("resolve thread={thread_id}"),
+        A::Description { .. } => "description".into(),
+    };
+    format!(
+        "Rewrite this draft in plain words for a developer who knows the product but has not read \
+         this code. Lead with the main point. Short sentences, one idea each. Describe behaviour, not \
+         code names, unless the reader needs a name to act. Use fewer words than the draft. Keep its \
+         meaning, links, `AB#` references and @handles, and add nothing it does not say. No em \
+         dashes, no filler, no \"not X, but Y\". Give it back as one `pabrica-{info}` block.\n\n\
+         The draft:\n\n````text\n{draft}\n````"
+    )
+}
+
 fn short(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_owned()
@@ -264,6 +296,7 @@ impl Conversation {
             tool_calls: Vec::new(),
             context_label: label,
             at: chrono::Utc::now(),
+            proposals: Vec::new(),
         });
         self.busy = true;
         self.error = None;
@@ -300,6 +333,17 @@ impl Conversation {
                 self.messages.push(m.clone());
                 false
             }
+            ChatDeltaKind::Proposal { message, proposal } => {
+                let card = self
+                    .messages
+                    .iter_mut()
+                    .find(|m| &m.id == message)
+                    .and_then(|m| m.proposals.iter_mut().find(|p| p.id == proposal.id));
+                if let Some(p) = card {
+                    *p = proposal.clone();
+                }
+                false
+            }
         }
     }
 
@@ -330,6 +374,7 @@ impl Conversation {
             tool_calls: Vec::new(),
             context_label: None,
             at: chrono::Utc::now(),
+            proposals: Vec::new(),
         });
         let last = self.messages.len() - 1;
         &mut self.messages[last]
@@ -363,6 +408,8 @@ pub struct ChatPanel {
     /// Ask Claude's model and effort, from `agents.chat_model` and `agents.chat_effort`.
     model: String,
     effort: Option<String>,
+    /// The edit box of each card waiting on me, by `message/card`.
+    drafts: std::collections::HashMap<String, Entity<TextareaState>>,
 }
 
 impl EventEmitter<ChatPanelEvent> for ChatPanel {}
@@ -442,6 +489,7 @@ impl ChatPanel {
             _links: open_links,
             model: "opus".into(),
             effort: None,
+            drafts: Default::default(),
         };
         panel.load_latest(cx);
         panel.load_model(cx);
@@ -681,6 +729,7 @@ impl ChatPanel {
                 session: Default::default(),
                 allow_writes: false,
                 updated_at: chrono::Utc::now(),
+                subject: None,
             });
             for m in &mut self.convo.messages {
                 m.chat = id.clone();
@@ -714,6 +763,102 @@ impl ChatPanel {
                 },
                 cx,
             );
+        }
+    }
+
+    /// Shows the chat about `target`, made on first use, and asks `prompt` in it when given.
+    pub fn open_subject(
+        &mut self,
+        target: EntityRef,
+        prompt: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let reply = engine.call(Command::ChatFor { target }).await;
+            let _ = this.update(cx, |this, cx| {
+                match reply {
+                    Ok(Reply::Chat(d)) => {
+                        this.convo = Conversation::default();
+                        this.convo.load(*d);
+                        this.scroll.scroll_to_bottom();
+                        if let Some(p) = prompt {
+                            this.ask(p, cx);
+                        }
+                    }
+                    other => this.convo.error = Some(describe(other)),
+                }
+                this.refresh_chats(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Post (with my edits) or reject a card. Only the window may post.
+    fn decide_card(
+        &mut self,
+        message: MessageId,
+        card: String,
+        approve: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.convo.id().cloned() else {
+            return;
+        };
+        let key = format!("{message}/{card}");
+        let body = self
+            .drafts
+            .get(&key)
+            .map(|d| d.read(cx).value().trim().to_owned());
+        self.call(
+            Command::ChatApprove {
+                chat,
+                message,
+                proposal: card,
+                approve,
+                body: body.filter(|_| approve),
+            },
+            cx,
+        );
+    }
+
+    /// Rejects the card and asks Claude for the draft again in plain words, as a new card.
+    fn plain_words(&mut self, message: MessageId, card: String, cx: &mut Context<Self>) {
+        let Some(p) = self
+            .convo
+            .messages
+            .iter()
+            .find(|m| m.id == message)
+            .and_then(|m| m.proposals.iter().find(|p| p.id == card))
+        else {
+            return;
+        };
+        let draft = self.drafts.get(&format!("{message}/{card}")).map_or_else(
+            || p.action.body().to_owned(),
+            |d| d.read(cx).value().trim().to_owned(),
+        );
+        let prompt = plain_words_prompt(&p.action, &draft);
+        self.decide_card(message, card, false, cx);
+        self.ask(prompt, cx);
+    }
+
+    /// Makes the edit box of each card still waiting on me.
+    fn sync_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for m in &self.convo.messages {
+            for p in &m.proposals {
+                let key = format!("{}/{}", m.id, p.id);
+                let open = matches!(p.state, ProposalState::Proposed | ProposalState::Failed);
+                if open && !self.drafts.contains_key(&key) {
+                    let body = p.action.body().to_owned();
+                    let d = cx.new(|cx| {
+                        let mut s = TextareaState::new(window, cx);
+                        s.set_value(body, window, cx);
+                        s
+                    });
+                    self.drafts.insert(key, d);
+                }
+            }
         }
     }
 
@@ -840,7 +985,109 @@ impl ChatPanel {
                 ),
             );
         }
+        for p in &m.proposals {
+            col = col.child(self.card(ix, m, p, cx));
+        }
         col.into_any_element()
+    }
+
+    /// An approve card: what Claude drafted, in a box I can edit, with Post and Reject.
+    fn card(
+        &self,
+        ix: usize,
+        m: &ChatMessage,
+        p: &Proposal,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = cx.theme().clone();
+        let key = format!("{}/{}", m.id, p.id);
+        let id = |what: &str| SharedString::from(format!("card-{what}-{ix}-{}", p.id));
+        let (state, color) = match p.state {
+            ProposalState::Proposed => ("Waiting for you", theme.warning),
+            ProposalState::Posted => ("Posted", theme.success),
+            ProposalState::Rejected => ("Rejected", theme.muted_foreground),
+            ProposalState::Failed => ("Not posted", theme.danger),
+        };
+        let mut head = h_flex()
+            .gap_2()
+            .text_xs()
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(p.action.label()),
+            )
+            .child(div().text_color(color).child(state));
+        if let Some(t) = p.action.thread() {
+            head = head.child(div().text_color(theme.muted_foreground).child(short(t, 24)));
+        }
+        let mut card = v_flex()
+            .gap_2()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(color)
+            .child(head);
+        let open = matches!(p.state, ProposalState::Proposed | ProposalState::Failed);
+        match self.drafts.get(&key).filter(|_| open) {
+            Some(draft) => {
+                card = card.child(Textarea::new(draft).h(px(140.0)));
+                if let Some(e) = &p.error {
+                    card = card.child(div().text_xs().text_color(theme.danger).child(e.clone()));
+                }
+                if !p.footer.is_empty() {
+                    card = card.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("Ends with: {}", p.footer.trim_matches('*'))),
+                    );
+                }
+                let (msg, c1, c2) = (m.id.clone(), p.id.clone(), p.id.clone());
+                let msg2 = msg.clone();
+                let (msg3, c3) = (msg.clone(), p.id.clone());
+                card = card.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new(id("post"))
+                                .label("Post")
+                                .primary()
+                                .xsmall()
+                                .on_click(cx.listener(move |c, _: &ClickEvent, _, cx| {
+                                    c.decide_card(msg.clone(), c1.clone(), true, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new(id("plain"))
+                                .label("Plain words")
+                                .ghost()
+                                .xsmall()
+                                .tooltip("Reject this draft and ask for it again in plain words")
+                                .on_click(cx.listener(move |c, _: &ClickEvent, _, cx| {
+                                    c.plain_words(msg3.clone(), c3.clone(), cx)
+                                })),
+                        )
+                        .child(
+                            Button::new(id("reject"))
+                                .label("Reject")
+                                .outline()
+                                .xsmall()
+                                .on_click(cx.listener(move |c, _: &ClickEvent, _, cx| {
+                                    c.decide_card(msg2.clone(), c2.clone(), false, cx)
+                                })),
+                        ),
+                );
+            }
+            None => {
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(short(p.action.body(), 400)),
+                );
+            }
+        }
+        card.into_any_element()
     }
 
     fn tool_call(
@@ -1092,7 +1339,8 @@ fn describe(reply: Result<Reply, EngineError>) -> String {
 }
 
 impl Render for ChatPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_drafts(window, cx);
         let theme = cx.theme().clone();
         let mut list = v_flex()
             .id("chat-messages")
@@ -1281,6 +1529,7 @@ mod tests {
             session: SessionId::from("s"),
             allow_writes: false,
             updated_at: chrono::Utc::now(),
+            subject: None,
         }
     }
 
@@ -1406,6 +1655,7 @@ mod tests {
             tool_calls: vec![],
             context_label: None,
             at: chrono::Utc::now(),
+            proposals: vec![],
         };
         assert!(!c.apply(&id, &ChatDeltaKind::Notice(notice.clone())));
         assert_eq!(c.messages.last(), Some(&notice));
@@ -1505,5 +1755,74 @@ mod tests {
         assert_eq!(context, ctx);
         assert_eq!(c.messages[0].context_label.as_deref(), Some("PR #482 o/r"));
         assert_eq!(c.messages[1].text_md, "Nothing is blocked.");
+    }
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+    use pabrica_core::{ProposedAction, SessionId};
+
+    #[test]
+    fn a_card_change_updates_its_answer() {
+        let id = ChatId::from("c1");
+        let card = |state| Proposal {
+            id: "p1".into(),
+            action: ProposedAction::Reply {
+                thread_id: Some("T1".into()),
+                body: "Fixed.".into(),
+            },
+            state,
+            footer: String::new(),
+            error: None,
+        };
+        let mut c = Conversation {
+            chat: Some(Chat {
+                id: id.clone(),
+                title: "PR o/app#7".into(),
+                session: SessionId::from("s"),
+                allow_writes: false,
+                updated_at: chrono::Utc::now(),
+                subject: None,
+            }),
+            messages: vec![ChatMessage {
+                id: "m1".into(),
+                chat: id.clone(),
+                role: ChatRole::Assistant,
+                text_md: "Draft below.".into(),
+                tool_calls: vec![],
+                context_label: None,
+                at: chrono::Utc::now(),
+                proposals: vec![card(ProposalState::Proposed)],
+            }],
+            ..Default::default()
+        };
+        let posted = ChatDeltaKind::Proposal {
+            message: "m1".into(),
+            proposal: card(ProposalState::Posted),
+        };
+        assert!(!c.apply(&id, &posted));
+        assert_eq!(c.messages[0].proposals[0].state, ProposalState::Posted);
+    }
+}
+
+#[cfg(test)]
+mod plain_words_tests {
+    use super::*;
+    use pabrica_core::ProposedAction;
+
+    #[test]
+    fn plain_words_asks_for_the_same_kind_of_block() {
+        let reply = ProposedAction::Reply {
+            thread_id: Some("T1".into()),
+            body: String::new(),
+        };
+        let p = plain_words_prompt(&reply, "Fixed it.");
+        assert!(p.contains("`pabrica-reply thread=T1`"), "{p}");
+        assert!(p.ends_with("````text\nFixed it.\n````"), "{p}");
+        let d = ProposedAction::Description {
+            body: String::new(),
+        };
+        assert!(plain_words_prompt(&d, "x").contains("`pabrica-description`"));
     }
 }

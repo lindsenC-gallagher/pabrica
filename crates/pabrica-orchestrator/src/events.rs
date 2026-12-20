@@ -27,6 +27,26 @@ impl State {
         match ev.target.clone() {
             EntityRef::Pr(pr) => self.on_pr_event(pr, ev, now),
             EntityRef::WorkItem(wi) => {
+                if let EventKind::ClaudeMention {
+                    comment_id,
+                    author,
+                    excerpt,
+                    url,
+                } = &ev.kind
+                    && self.me_on(&wi.provider).is(author)
+                {
+                    let yolo = self
+                        .rows
+                        .iter()
+                        .any(|r| r.is_open() && r.yolo && r.work_item.as_ref() == Some(&wi));
+                    self.out.effects.push(Effect::AnswerMention {
+                        wi: wi.clone(),
+                        comment_id: comment_id.clone(),
+                        excerpt: excerpt.clone(),
+                        url: url.clone(),
+                        yolo,
+                    });
+                }
                 if let EventKind::WorkItemChanged { fields, .. } = &ev.kind {
                     let title = self.title_of(&EntityRef::WorkItem(wi.clone()));
                     self.notify(

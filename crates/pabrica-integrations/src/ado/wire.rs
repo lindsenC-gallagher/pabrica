@@ -404,6 +404,26 @@ pub(super) fn is_closed_state(state: &str) -> bool {
     )
 }
 
+/// Comment HTML without its person mentions, so a mention of someone called Claude is not an `@claude` ask.
+pub(super) fn without_person_mentions(html: &str) -> String {
+    let lower = html.to_lowercase();
+    let mut out = String::new();
+    let mut at = 0;
+    while let Some(start) = lower[at..].find("<a ").map(|i| at + i) {
+        let Some(close) = lower[start..].find("</a>").map(|i| start + i + 4) else {
+            break;
+        };
+        let tag_end = lower[start..].find('>').map_or(close, |i| start + i);
+        out.push_str(&html[at..start]);
+        if !lower[start..tag_end].contains("data-vss-mention") {
+            out.push_str(&html[start..close]);
+        }
+        at = close;
+    }
+    out.push_str(&html[at..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

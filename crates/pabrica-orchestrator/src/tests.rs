@@ -224,6 +224,8 @@ struct FakeProvider {
     detail_reads: Arc<Mutex<Vec<bool>>>,
     /// When set, a non-fresh `pr_detail` answers from a cache fetched at this time.
     cached_at: Arc<Mutex<Option<Timestamp>>>,
+    /// Every `update_work_item` call.
+    wi_writes: Arc<Mutex<Vec<(WorkItemRef, WorkItemDraft)>>>,
 }
 
 #[async_trait]
@@ -274,6 +276,17 @@ impl Provider for FakeProvider {
             (None, _) => {}
         }
         Ok(d)
+    }
+    async fn update_work_item(
+        &self,
+        wi: &WorkItemRef,
+        draft: &WorkItemDraft,
+    ) -> Result<(), ProviderError> {
+        self.wi_writes
+            .lock()
+            .unwrap()
+            .push((wi.clone(), draft.clone()));
+        Ok(())
     }
     async fn refresh_pr(&self, _pr: &PrRef) -> Result<Vec<IntegrationEvent>, ProviderError> {
         Ok(std::mem::take(&mut *self.refreshed.lock().unwrap()))
@@ -363,6 +376,8 @@ fn detail(state: PrState, branch: &str, body: &str) -> PrDetail {
         labels: vec![],
         from_cache: false,
         fetched_at: None,
+        size: None,
+        team_reviewers: None,
     }
 }
 
@@ -4067,6 +4082,9 @@ mod yolo_tests;
 
 #[path = "comment_tests.rs"]
 mod comment_tests;
+
+#[path = "chat_tests.rs"]
+mod chat_tests;
 
 #[path = "actions_tests.rs"]
 mod actions_tests;
