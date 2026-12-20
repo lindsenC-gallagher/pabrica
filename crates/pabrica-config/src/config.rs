@@ -214,7 +214,7 @@ impl Config {
         {
             bad(
                 "network.proxy".into(),
-                "must be an http:// or https:// URL with a host, e.g. http://proxy.corp:8080"
+                "must be an http:// or https:// URL with a host, such as http://proxy.corp:8080"
                     .into(),
             );
         }
@@ -329,7 +329,7 @@ impl ThemeChoice {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OrchestratorConfig {
-    /// Agents pick up ready work without being told.
+    /// Agents pick up ready work on their own.
     pub auto_start: bool,
     /// At least 1.
     pub max_parallel_agents: u32,

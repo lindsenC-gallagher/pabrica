@@ -15,7 +15,7 @@ app:
   default_page: board
 
 # The work queue.
-#   auto_start: agents pick up ready work without being told.
+#   auto_start: agents pick up ready work on their own.
 #   max_parallel_agents: how many general agents run, Agent 1 to N (1 to 10).
 #   max_active_rows: most rows in flight at once; started rows finish first. 0 means no cap.
 orchestrator:
@@ -24,18 +24,18 @@ orchestrator:
   max_active_rows: 2
 
 # Agents. pabrica runs `orchestrator.max_parallel_agents` general agents, Agent 1 to N, and you.
-#   context: share of the context window at which a session compacts, and starts fresh.
+#   context: how full the context window gets before a session compacts, and before it starts fresh.
 #   permission_mode: passed to `claude --permission-mode`.
 #   chat_model: the model for Ask Claude.
 #   claude_path: the `claude` executable; leave out to use PATH.
-#   models: model per task kind, e.g. `develop: opus`. Settings → Pipeline sets these three.
+#   models: model per task kind, such as `develop: opus`. Settings → Pipeline sets these three.
 #   effort: `claude --effort` per task kind (low | medium | high | xhigh | max).
 #   clean_session: per task kind, whether it starts fresh (true) or carries on the row's
 #     earlier session (false). By default Plan and fixes carry on, the rest start fresh.
 #   allowed_tools: Claude Code permission rules your task sessions run without asking
-#     (`--allowedTools`), e.g. ["Bash(git status)", "Bash(git commit *)"].
+#     (`--allowedTools`), such as ["Bash(git status)", "Bash(git commit *)"].
 #     Never given to sessions reviewing someone else's code. Repos can add their own.
-#   web_hosts: hosts a YOLO row's agents may WebFetch without asking, e.g. ["docs.rs"].
+#   web_hosts: hosts a YOLO row's agents may WebFetch without asking, such as ["docs.rs"].
 #     Every other fetch, and every web search, waits for you.
 agents:
   context:
@@ -67,7 +67,7 @@ integrations:
 keymap: {}
 
 # Notifications.
-#   per_kind: kind -> { in_app: true|false, os: true|false }, e.g. `merge_ready: { in_app: true, os: true }`.
+#   per_kind: kind -> { in_app: true|false, os: true|false }, such as `merge_ready: { in_app: true, os: true }`.
 #   quiet_hours: { start: "22:00:00", end: "07:00:00" }, or leave out.
 notifications:
   per_kind: {}
@@ -80,7 +80,7 @@ data:
   notifications_days: 90
 
 # Network.
-#   proxy: one proxy URL for every provider request, e.g. http://proxy.corp:8080
+#   proxy: one proxy URL for every provider request, such as http://proxy.corp:8080
 #     (http://user:pass@host:port works too). Leave out to use HTTPS_PROXY, HTTP_PROXY
 #     and NO_PROXY, then the OS proxy settings (Windows: Internet Options).
 network: {}

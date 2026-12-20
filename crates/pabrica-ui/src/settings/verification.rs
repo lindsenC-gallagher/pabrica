@@ -85,7 +85,7 @@ impl SettingsPage {
             .child(self.text_row(
                 &format!("{base}.name"),
                 "Name",
-                "Shown in the matrix, e.g. CC 9.30 on-prem.",
+                "Shown in the matrix, such as CC 9.30 on-prem.",
                 FieldKind::Text,
                 window,
                 cx,

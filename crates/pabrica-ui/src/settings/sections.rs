@@ -274,7 +274,7 @@ impl SettingsPage {
             .child(self.switch_row(
                 "orchestrator.auto_start",
                 "Start the queue on launch",
-                "Agents pick up ready work without being told.",
+                "Agents pick up ready work on their own.",
                 cx,
             ))
             .child(self.row(
@@ -291,7 +291,7 @@ impl SettingsPage {
             .child(self.text_row(
                 "orchestrator.max_parallel_agents",
                 "Agents",
-                "General agents, Agent 1 to N (up to 10). Each takes any task, on the model its task kind sets. Lowering it stops new sessions; running ones finish.",
+                "General agents, Agent 1 to N (up to 10). Each takes any task, on the model set for that kind of task. Lowering it stops new sessions; running ones finish.",
                 FieldKind::Count { min: 1 },
                 window,
                 cx,
@@ -330,7 +330,7 @@ impl SettingsPage {
             .child(self.text_row(
                 "agents.context.compact_at",
                 "Compact at",
-                "Share of the context window at which a session is compacted.",
+                "Compact a session when it fills this share of its context window.",
                 FieldKind::Fraction,
                 window,
                 cx,
@@ -338,7 +338,7 @@ impl SettingsPage {
             .child(self.text_row(
                 "agents.context.fresh_at",
                 "Start fresh at",
-                "Share at which a session hands off to a new one.",
+                "Hand off to a new session when it fills this share.",
                 FieldKind::Fraction,
                 window,
                 cx,
@@ -354,7 +354,7 @@ impl SettingsPage {
             .child(self.text_row(
                 "agents.allowed_tools",
                 "Allowed tools",
-                "Permission rules task sessions get on your own repos, comma separated, e.g. Bash(cargo test *). Each repo can add its own in the file.",
+                "Permission rules task sessions get on your own repos, comma separated, such as Bash(cargo test *). Each repo can add its own in the file.",
                 FieldKind::List,
                 window,
                 cx,
@@ -454,7 +454,7 @@ impl SettingsPage {
                     .child(self.text_row(
                         &format!("{base}.pool"),
                         "Clone pool",
-                        "Full paths of existing clones rows take turns in, comma separated. Overrides isolation. Each clone gets its own agent, named after it.",
+                        "Full paths of existing clones that rows take turns in, comma separated. Overrides isolation. Each clone gets its own agent, named after it.",
                         FieldKind::List,
                         window,
                         cx,
@@ -462,7 +462,7 @@ impl SettingsPage {
                     .child(self.text_row(
                         &format!("{base}.init_prompt"),
                         "Clone set-up prompt",
-                        "Claude Code runs this in a pool clone with uncommitted changes before passing it over, e.g. stash work in progress but keep local set-up. The clone is used if it is clean afterwards.",
+                        "Claude Code runs this in a pool clone that has uncommitted changes before handing it to a row, such as: stash work in progress but keep local set-up. pabrica uses the clone only if it is clean afterwards.",
                         FieldKind::Optional,
                         window,
                         cx,
@@ -470,7 +470,7 @@ impl SettingsPage {
                     .child(self.text_row(
                         &format!("{base}.agent_prefix"),
                         "Agent name prefix",
-                        "Clone agents are named prefix-clone, e.g. ccws-3. Blank uses a short form of the repo id.",
+                        "Clone agents are named prefix-clone, such as ccws-3. Blank uses a short form of the repo id.",
                         FieldKind::Optional,
                         window,
                         cx,
@@ -620,7 +620,7 @@ impl SettingsPage {
                         .child(self.text_row(
                             &format!("{base}.base_url"),
                             "Collection URL",
-                            "e.g. https://tfs.example.com/tfs/DefaultCollection",
+                            "Such as https://tfs.example.com/tfs/DefaultCollection",
                             FieldKind::Url,
                             window,
                             cx,
@@ -655,7 +655,7 @@ impl SettingsPage {
                         .child(self.text_row(
                             &format!("{base}.base_url"),
                             "URL",
-                            "e.g. https://gitlab.com",
+                            "Such as https://gitlab.com",
                             FieldKind::Url,
                             window,
                             cx,
@@ -842,7 +842,7 @@ impl SettingsPage {
         let mut col = v_flex().child(self.text_row(
             "notifications.quiet_hours",
             "Quiet hours",
-            "No toasts between these times, e.g. 22:00-07:00. The feed still fills. Blank turns them off.",
+            "No toasts between these times, such as 22:00-07:00. The feed still fills. Blank turns them off.",
             FieldKind::QuietHours,
             window,
             cx,
@@ -1015,7 +1015,7 @@ impl SettingsPage {
             .child(self.text_row(
                 "appearance.font_family",
                 "Font",
-                "An installed font, e.g. JetBrains Mono or Segoe UI. The theme's font is used if it is not installed.",
+                "An installed font, such as JetBrains Mono or Segoe UI. If it is not installed, the theme's font is used.",
                 FieldKind::Text,
                 window,
                 cx,
@@ -1137,7 +1137,7 @@ impl SettingsPage {
             "network.proxy",
             "Proxy",
             "One http:// or https:// proxy for GitHub, GitLab and Azure DevOps, \
-             e.g. http://proxy.corp:8080. Leave blank to use HTTPS_PROXY, HTTP_PROXY \
+             such as http://proxy.corp:8080. Leave blank to use HTTPS_PROXY, HTTP_PROXY \
              and NO_PROXY, then the system proxy. PAC files and WPAD are not read.",
             FieldKind::Optional,
             window,

@@ -1,6 +1,6 @@
 # Usage wiring for the orchestrator (U3) (applied 2026-12-17)
 
-The usage agent built everything outside `pabrica-orchestrator`. Apply this to make the Settings → Usage section show real numbers. Until then it shows "Usage is not recorded by this engine yet."
+The usage agent built everything outside `pabrica-orchestrator`. Apply this to make the Settings → Usage section show real numbers. Until then it shows "This engine does not record usage yet."
 
 1. **`app.rs`**: `let (usage_tx, usage_rx) = flume::unbounded();`, build the driver with `ClaudeDriver::locate(..).map(|d| d.with_usage_sink(usage_tx))`, and pass `usage: Some(usage_rx)` in `EngineDeps`.
 2. **`engine.rs`**:

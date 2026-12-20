@@ -63,7 +63,7 @@ impl SettingsPage {
         col = col
             .child(self.section_title("Each task", cx))
             .child(div().text_sm().text_color(muted).pb_2().child(
-                "Pick the model and effort for each task, whether it starts a clean session or carries on the row's earlier one, a skill it should run (such as pr-summarise), and your own instructions, which go after the built-in prompt.",
+                "For each task, pick the model and effort, a clean session or the row's earlier one, a skill to run (such as pr-summarise), and your own instructions. Yours go after the built-in prompt.",
             ))
             .child(
                 h_flex()
@@ -589,7 +589,7 @@ pub(super) fn summary_or_note(
         Ok(pabrica_core::Reply::Usage(s)) => Ok(*s),
         Ok(other) => Err(format!("Unexpected answer: {other:?}")),
         Err(e) if e.code == pabrica_core::ErrorCode::Unsupported => {
-            Err("Usage is not recorded by this engine yet.".into())
+            Err("This engine does not record usage yet.".into())
         }
         Err(e) => Err(e.message),
     }
@@ -613,7 +613,7 @@ mod tests {
     #[test]
     fn an_engine_without_usage_gives_a_note_not_an_error_page() {
         let note = summary_or_note(Err(EngineError::unsupported("usage.summary"))).unwrap_err();
-        assert!(note.contains("not recorded"), "{note}");
+        assert!(note.contains("does not record usage"), "{note}");
         assert!(summary_or_note(Ok(Reply::Ok)).is_err());
     }
 }
