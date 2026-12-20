@@ -33,7 +33,6 @@ use crate::terminal::{TerminalEvent, TerminalView};
 
 /// What the pane shows. PR and work item targets are for history and the palette to open.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum DetailTarget {
     Row(RowId),
     Task(TaskId),
