@@ -35,6 +35,8 @@ orchestrator:
 #   allowed_tools: Claude Code permission rules your task sessions run without asking
 #     (`--allowedTools`), e.g. ["Bash(git status)", "Bash(git commit *)"].
 #     Never given to sessions reviewing someone else's code. Repos can add their own.
+#   web_hosts: hosts a YOLO row's agents may WebFetch without asking, e.g. ["docs.rs"].
+#     Every other fetch, and every web search, waits for you.
 agents:
   context:
     compact_at: 0.6

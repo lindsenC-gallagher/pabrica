@@ -157,6 +157,8 @@ pub struct State {
     pub evidence_root: std::path::PathBuf,
     /// `verification.environments`: where a Verify matrix task checks the change.
     pub verify_envs: Vec<pabrica_core::VerifyEnvironment>,
+    /// `agents.web_hosts`: hosts a YOLO agent may `WebFetch` without asking (S6).
+    pub web_hosts: Vec<String>,
     /// `Auto` rows held until their PR's state is known, with the hold they asked for.
     pub(crate) auto_start_pending: HashMap<RowId, bool>,
     /// PagerDuty incidents followed, with their rows; saved in kv `pagerduty.incidents`.
@@ -265,6 +267,7 @@ impl State {
             task_instructions: Default::default(),
             evidence_root: std::path::PathBuf::from("evidence"),
             verify_envs: Vec::new(),
+            web_hosts: Vec::new(),
             auto_start_pending: HashMap::new(),
             claude_limits: Default::default(),
             incidents: loaded
@@ -325,6 +328,7 @@ impl State {
         self.task_skills = c.agents.skills.clone();
         self.task_instructions = c.agents.instructions.clone();
         self.verify_envs = c.verification.environments.clone();
+        self.web_hosts = c.agents.web_hosts.clone();
         self.limits = Limits {
             max_parallel_agents: c.orchestrator.max_parallel_agents as usize,
             max_active_rows: c.orchestrator.max_active_rows as usize,

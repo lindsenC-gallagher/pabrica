@@ -28,7 +28,13 @@ pub struct YoloState {
 /// Why a permission request stays with me even in a YOLO row, or `None` when pabrica may allow it.
 ///
 /// These are the hard limits from DECISIONS U9. When in doubt the answer is "ask me".
-pub fn hard_limit(tool: &str, input: &Value, cwd: &Path) -> Option<&'static str> {
+/// `web_hosts` are the hosts `WebFetch` may reach without asking (`agents.web_hosts`).
+pub fn hard_limit(
+    tool: &str,
+    input: &Value,
+    cwd: &Path,
+    web_hosts: &[String],
+) -> Option<&'static str> {
     let field = |k: &str| input.get(k).and_then(Value::as_str);
     match tool {
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "Read" | "Grep" | "Glob" => {
@@ -39,9 +45,32 @@ pub fn hard_limit(tool: &str, input: &Value, cwd: &Path) -> Option<&'static str>
             (!inside(path, cwd)).then_some("it is outside the row's worktree")
         }
         "Bash" => bash_limit(field("command").unwrap_or(""), cwd),
-        "WebFetch" | "WebSearch" => None,
+        // Text the agent read could tell it to send the row's code to a page (security review S6).
+        "WebFetch" => (!field("url").is_some_and(|u| allowed_host(u, web_hosts)))
+            .then_some("it reaches a web host not in agents.web_hosts"),
+        "WebSearch" => Some("a web search can carry what the agent read off the machine"),
         _ => Some("pabrica cannot tell what this tool touches"),
     }
+}
+
+/// Whether `url` is `https` on one of `hosts` or a subdomain of one.
+fn allowed_host(url: &str, hosts: &[String]) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    hosts
+        .iter()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .any(|h| !h.is_empty() && (host == h || host.ends_with(&format!(".{h}"))))
 }
 
 fn bash_limit(command: &str, cwd: &Path) -> Option<&'static str> {
@@ -560,7 +589,7 @@ impl State {
             && !task.is_assigned_to_me()
             && self
                 .session(session)
-                .is_some_and(|s| hard_limit(tool, input, &s.cwd).is_none())
+                .is_some_and(|s| hard_limit(tool, input, &s.cwd, &self.web_hosts).is_none())
     }
 
     /// Records an automatic Allow as one low decision per task and tool, listing what ran.

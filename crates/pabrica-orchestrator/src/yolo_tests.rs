@@ -384,8 +384,9 @@ async fn only_i_switch_yolo_and_it_swaps_human_review_for_signoff() {
 #[test]
 fn the_hard_limit_list() {
     let cwd = std::path::Path::new("C:/data/worktrees/app/export");
-    let bash = |c: &str| hard_limit("Bash", &serde_json::json!({ "command": c }), cwd);
-    let file = |tool: &str, p: &str| hard_limit(tool, &serde_json::json!({ "file_path": p }), cwd);
+    let bash = |c: &str| hard_limit("Bash", &serde_json::json!({ "command": c }), cwd, &[]);
+    let file =
+        |tool: &str, p: &str| hard_limit(tool, &serde_json::json!({ "file_path": p }), cwd, &[]);
     for ok in [
         "cargo test",
         "cargo build --release 2>/dev/null",
@@ -411,6 +412,8 @@ fn the_hard_limit_list() {
         "pabrica api secret.set '{}'",
         "pabrica api config.patch '{}'",
         "pabrica api terminal.input '{}'",
+        "pabrica api app.action '{}'",
+        "pabrica api chat.send '{}'",
         "npm install left-pad",
         "cargo install ripgrep",
         "curl https://example.com",
@@ -429,7 +432,38 @@ fn the_hard_limit_list() {
     assert_eq!(file("Write", "src/new.rs"), None);
     assert!(file("Write", "C:/data/worktrees/app/other/x.rs").is_some());
     assert!(file("Edit", "../outside.rs").is_some());
-    assert!(hard_limit("mcp__github__merge", &serde_json::json!({}), cwd).is_some());
+    assert!(hard_limit("mcp__github__merge", &serde_json::json!({}), cwd, &[]).is_some());
+}
+
+#[test]
+fn web_fetches_ask_unless_the_host_is_listed() {
+    let cwd = std::path::Path::new("C:/data/worktrees/app/export");
+    let hosts = ["docs.rs".to_owned()];
+    let fetch = |url: &str| hard_limit("WebFetch", &serde_json::json!({ "url": url }), cwd, &hosts);
+    assert_eq!(fetch("https://docs.rs/serde"), None);
+    assert_eq!(fetch("https://www.docs.rs/serde"), None);
+    for asks in [
+        "https://evil.example.com/?q=secret",
+        "http://docs.rs/serde",
+        "https://docs.rs.evil.example.com/",
+        "https://docs.rs@evil.example.com/",
+    ] {
+        assert!(fetch(asks).is_some(), "{asks}");
+    }
+    let unlisted = hard_limit(
+        "WebFetch",
+        &serde_json::json!({ "url": "https://docs.rs" }),
+        cwd,
+        &[],
+    );
+    assert!(unlisted.is_some());
+    let search = hard_limit(
+        "WebSearch",
+        &serde_json::json!({ "query": "x" }),
+        cwd,
+        &hosts,
+    );
+    assert!(search.is_some());
 }
 
 #[tokio::test]
