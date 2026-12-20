@@ -903,6 +903,7 @@ mod tests {
         assert_eq!(ui.sidebar.width, Some(300.0));
         assert_eq!(ui.sidebar.collapsed_sections, ["agents"]);
         assert_eq!(ui.detail.pinned, None);
+        assert!(!ui.editor.vim, "vim keys are off unless asked for");
         // Unset fields stay out of the file.
         assert_eq!(
             serde_json::to_value(&ui.detail).unwrap(),
@@ -928,6 +929,23 @@ pub struct UiConfig {
     /// Vim-style keys in the web view, like the Vimium extension.
     #[serde(skip_serializing_if = "WebKeysConfig::is_default")]
     pub web_keys: WebKeysConfig,
+    /// The row Files tab editor.
+    #[serde(skip_serializing_if = "EditorUiConfig::is_default")]
+    pub editor: EditorUiConfig,
+}
+
+/// The row Files tab editor.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorUiConfig {
+    /// Vim keys (normal and insert mode); off by default.
+    pub vim: bool,
+}
+
+impl EditorUiConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Vim-style keys in the web view, with ways to turn them off where they clash with a site's.
@@ -983,6 +1001,7 @@ impl Default for UiConfig {
             webview: true,
             pins: Vec::new(),
             web_keys: WebKeysConfig::default(),
+            editor: EditorUiConfig::default(),
         }
     }
 }

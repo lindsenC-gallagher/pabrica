@@ -4,6 +4,8 @@
 
 #[path = "lsp.rs"]
 mod lsp;
+#[path = "vim.rs"]
+mod vim;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -13,9 +15,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyBinding, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, div, px,
+    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{
@@ -26,6 +28,7 @@ use gpui_component::{ActiveTheme, WindowExt as _, h_flex, v_flex};
 use lsp::LspClient;
 use lsp_types as lt;
 use pabrica_core::{Command, EngineHandle, Reply, RowId};
+use serde_json::Value;
 
 gpui::actions!(files, [FindReferences, SaveFile]);
 
@@ -242,6 +245,9 @@ pub struct FilesView {
     _editor_sub: Option<Subscription>,
     _idle: Task<()>,
     _release: Subscription,
+    /// Vim keys, when `ui.editor.vim` is on.
+    vim: Option<vim::Vim>,
+    _vim_keys: Option<Subscription>,
 }
 
 impl FilesView {
@@ -256,8 +262,15 @@ impl FilesView {
             ]);
         }
         cx.spawn(async move |this, cx| {
+            let vim = match engine.call(Command::ConfigGet).await {
+                Ok(Reply::Config(c)) => c.pointer("/ui/editor/vim") == Some(&Value::Bool(true)),
+                _ => false,
+            };
             let reply = engine.call(Command::RowFolder { id: row }).await;
             let _ = this.update(cx, |v, cx| {
+                if vim {
+                    v.start_vim(cx);
+                }
                 match reply {
                     Ok(Reply::Folder { path, untrusted }) => {
                         v.root = Some(path);
@@ -305,6 +318,8 @@ impl FilesView {
             _editor_sub: None,
             _idle: idle,
             _release: release,
+            vim: None,
+            _vim_keys: None,
         }
     }
 
@@ -634,6 +649,71 @@ impl FilesView {
         cx.notify();
     }
 
+    /// Vim keys run ahead of the editor's own key bindings, while the editor has focus.
+    fn start_vim(&mut self, cx: &mut Context<Self>) {
+        self.vim = Some(vim::Vim::default());
+        let this = cx.entity().downgrade();
+        self._vim_keys = Some(cx.intercept_keystrokes(move |ev, window, cx| {
+            let _ = this.update(cx, |v, cx| v.vim_key(&ev.keystroke, window, cx));
+        }));
+    }
+
+    /// In normal mode the editor takes no typing; vim edits it instead.
+    fn vim_holds_keys(&self) -> bool {
+        self.vim
+            .as_ref()
+            .is_some_and(|v| v.mode != vim::Mode::Insert)
+    }
+
+    fn vim_key(&mut self, ks: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(vim), Some(editor)) = (self.vim.as_mut(), self.editor.clone()) else {
+            return;
+        };
+        let m = &ks.modifiers;
+        if m.control || m.alt || m.platform || !editor.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let key = match (ks.key.as_str(), ks.key_char.as_deref()) {
+            (k @ ("escape" | "enter" | "backspace" | "tab"), _) => k,
+            (_, Some(c)) if !c.is_empty() => c,
+            (k, _) => k,
+        };
+        if vim.mode == vim::Mode::Insert && key != "escape" {
+            return;
+        }
+        let (text, cursor) = {
+            let e = editor.read(cx);
+            (e.value().to_string(), e.cursor())
+        };
+        let out = vim.key(key, &text, cursor);
+        if out.handled {
+            cx.stop_propagation();
+        }
+        let edits = !self.untrusted && (out.restore.is_some() || out.edit.is_some());
+        editor.update(cx, |e, cx| {
+            if edits {
+                if let Some(t) = out.restore {
+                    e.set_value(t, window, cx);
+                }
+                if let Some((range, t)) = out.edit {
+                    e.set_selected_range(range, cx);
+                    e.replace(t, window, cx);
+                }
+            }
+            if let Some(c) = out.cursor {
+                let at = e.text().offset_to_position(c);
+                e.set_cursor_position(at, window, cx);
+            }
+        });
+        if edits {
+            self.changed(cx);
+        }
+        if out.save {
+            self.save(&SaveFile, window, cx);
+        }
+        cx.notify();
+    }
+
     fn lsp_status(&self) -> Option<String> {
         let path = self.selected.as_ref()?;
         lsp::ts_language_id(path)?;
@@ -815,7 +895,7 @@ impl Render for FilesView {
                 .min_h_0()
                 .child(
                     Editor::new(state)
-                        .readonly(self.untrusted)
+                        .readonly(self.untrusted || self.vim_holds_keys())
                         .bordered(false)
                         .h_full(),
                 )
@@ -830,25 +910,28 @@ impl Render for FilesView {
             .map(|path| {
                 let name = format!("{}{}", self.rel(path), if self.dirty { " ●" } else { "" });
                 let msg = self.note.clone().or_else(|| self.lsp_status());
-                h_flex()
-                    .flex_none()
+                let line = h_flex()
                     .gap_3()
+                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .when(self.untrusted, |d| {
+                        d.child(div().text_color(theme.muted_foreground).child("Read only"))
+                    })
+                    .children(self.vim.as_ref().map(|v| {
+                        div()
+                            .flex_none()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(v.label())
+                    }));
+                // The message wraps: an install command cut short is no use.
+                v_flex()
+                    .flex_none()
                     .px_3()
                     .py_1()
                     .text_xs()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(div().flex_none().child(name))
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .text_color(theme.muted_foreground)
-                            .children(msg),
-                    )
-                    .when(self.untrusted, |d| {
-                        d.child(div().text_color(theme.muted_foreground).child("Read only"))
-                    })
+                    .child(line)
+                    .children(msg.map(|m| div().text_color(theme.muted_foreground).child(m)))
             });
         let refs = self.render_refs(cx);
         h_flex()
