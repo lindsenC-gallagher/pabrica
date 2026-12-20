@@ -2,9 +2,11 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Tester leftovers (2026-12-20).** `app.action` with an unknown name still returns ok: the engine cannot see the window's action names, so the call would need to wait for the window's answer. The demo profile's DevOps page still reads the real kubeconfig and AWS profile; a demo should use fakes. A debug build overflows the main thread's stack when `app.navigate` opens a task (row detail works; the tester's bcdf9a1 build did not), so find the deep frame.
+
 - **UI should not depend on pabrica-agents (2026-12-20, architecture review A2).** The UI crate pulls in `pabrica-agents` and starts language server processes itself through `contain::*`. First step: move `CLAUDE_KINDS`, `devcontainer::same_folder` and `contain` into core or a small shared crate. Full fix: the engine runs language servers behind `lsp.*` commands, and the Files tab only talks to the engine.
 
-- **Tidy the API names and bump the version (2026-12-20, architecture review A12).** Some method names drifted: `devops.logs.query` has three parts where others have two, the action log's command is `ActionLog` in code but `actions.record` on the wire, and `pagerduty.test` and `app.screen_set` do not follow the `<noun>.<verb>` pattern. `PROTOCOL_VERSION` is still 1. Rename with old names kept as aliases for a while, then raise the version.
+- **Tidy the API names and bump the version (2026-12-20, architecture review A12).** Some method names drifted: `devops.logs.query` has three parts where others have two, the action log's command is `ActionLog` in code but `actions.record` on the wire, and `pagerduty.test` and `app.screen_set` do not follow the `<noun>.<verb>` pattern. Params drifted too (tester B18): `artifact.add` takes `row_id` but `artifact.list` takes `row`, `chat.delete`/`chat.get` take `id` while other chat calls take `chat`, and `secret.status` is logged as kind `config_change` though it only reads. `PROTOCOL_VERSION` is still 1. Rename with old names kept as aliases for a while, then raise the version.
 
 - **Incident key on rows (2026-12-20, architecture review A13).** The link from a PagerDuty incident to its row lives in one kv blob (`pagerduty.incidents`). Add a `rows.incident_key` column with an index, so finding a row by incident is a lookup and survives the blob being lost.
 
