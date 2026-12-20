@@ -1636,7 +1636,13 @@ impl Workspace {
                         Button::new("ask-claude")
                             .icon(IconName::Bot)
                             .label("Ask Claude")
-                            .loading(self.chat_panel.read(cx).busy())
+                            // Not `.loading`: that makes the button ignore clicks, so chat could not reopen.
+                            .children(
+                                self.chat_panel
+                                    .read(cx)
+                                    .busy()
+                                    .then(|| gpui_component::spinner::Spinner::new().xsmall()),
+                            )
                             .child(crate::keymap::key_hint(&ask_keys))
                             .primary()
                             .small()
