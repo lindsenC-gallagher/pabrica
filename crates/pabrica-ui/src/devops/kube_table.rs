@@ -133,9 +133,11 @@ impl TableDelegate for KubeTable {
             return Column::new("", "");
         };
         let col = Column::new(c.key, c.name).width(px(c.width)).movable(false);
-        if c.key == STAR {
-            return col.resizable(false).min_width(px(24.0));
-        }
+        let col = if c.key == STAR {
+            col.resizable(false).min_width(px(24.0))
+        } else {
+            col
+        };
         match &self.sort {
             Some((k, true)) if k == c.key => col.descending(),
             Some((k, false)) if k == c.key => col.ascending(),

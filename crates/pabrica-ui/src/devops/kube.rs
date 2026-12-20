@@ -380,7 +380,10 @@ pub fn build_lines(
             (!favs || is_favourite(view, r)) && matches(r, filter, cols, now)
         })
         .collect();
-    if let Some((key, desc)) = sort
+    if let Some((STAR, desc)) = sort {
+        // Starred first ascending; stable, so ties keep their order.
+        shown.sort_by_key(|&i| is_favourite(view, &items[i]) == desc);
+    } else if let Some((key, desc)) = sort
         && let Some(c) = columns(items.first().map_or(KubeKind::Pods, |r| r.kind))
             .into_iter()
             .find(|c| c.key == key)
@@ -563,6 +566,29 @@ mod tests {
         assert_eq!(run(&view), [Line::Item(0)], "favourites only");
         view.show_all = true;
         assert_eq!(run(&view).len(), 2);
+        view.favourites[0].name = "alarms".into();
+        let star_sort = |desc: bool| {
+            build_lines(
+                &items,
+                &[],
+                &cols,
+                &Filter::default(),
+                &view,
+                Some((STAR, desc)),
+                &HashSet::new(),
+                now(),
+            )
+        };
+        assert_eq!(
+            star_sort(false),
+            [Line::Item(1), Line::Item(0)],
+            "starred first"
+        );
+        assert_eq!(
+            star_sort(true),
+            [Line::Item(0), Line::Item(1)],
+            "starred last"
+        );
         view.show_all = false;
         view.favourites.clear();
         assert_eq!(run(&view).len(), 2, "no favourites shows everything");
