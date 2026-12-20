@@ -1626,20 +1626,6 @@ fn pin_icon_url(pin: &pabrica_config::PinConfig) -> String {
     }
 }
 
-/// Downloads an icon and returns it as PNG, which gpui draws; `.ico` files are converted.
-fn fetch_icon(url: &str) -> Option<Vec<u8>> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .ok()?;
-    let resp = client.get(url).send().ok()?.error_for_status().ok()?;
-    let bytes = resp.bytes().ok()?;
-    let decoded = image::load_from_memory(&bytes).ok()?;
-    let mut png = std::io::Cursor::new(Vec::new());
-    decoded.write_to(&mut png, image::ImageFormat::Png).ok()?;
-    Some(png.into_inner())
-}
-
 /// A pinned page being dragged: its index and title.
 #[derive(Clone)]
 struct DragPin(usize, SharedString);
@@ -1701,15 +1687,11 @@ impl Sidebar {
                 continue;
             }
             self.favicons.insert(url.clone(), None);
+            let engine = self.engine.clone();
             cx.spawn(async move |this, cx| {
-                let fetch = url.clone();
-                let png = cx
-                    .background_executor()
-                    .spawn(async move { fetch_icon(&fetch) })
-                    .await;
-                let image = png.map(|b| {
-                    std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, b))
-                });
+                let image = crate::webview::fetch_icon(engine, url.clone())
+                    .await
+                    .map(|(format, b)| std::sync::Arc::new(gpui::Image::from_bytes(format, b)));
                 let _ = this.update(cx, |s, cx| {
                     s.favicons.insert(url, image);
                     cx.notify();

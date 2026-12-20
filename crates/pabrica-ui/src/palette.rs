@@ -380,45 +380,10 @@ fn link_entries(link: &Link, item: Option<&str>) -> Vec<Entry> {
         .collect()
 }
 
-/// The text of the page's `<title>`, with spaces tidied and common entities decoded.
-pub fn title_from_html(html: &str) -> Option<String> {
-    let lower = html.to_ascii_lowercase();
-    let open = lower.find("<title")?;
-    let start = open + lower[open..].find('>')? + 1;
-    let end = start + lower[start..].find("</title")?;
-    let raw = html[start..end]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let text = raw
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&");
-    (!text.is_empty()).then_some(text)
-}
-
 /// A pin's title when the page gives none: its host, without `www.`.
 pub fn fallback_title(url: &str) -> String {
     let host = crate::webview::host_of(url).unwrap_or_else(|| url.to_owned());
     host.strip_prefix("www.").unwrap_or(&host).to_owned()
-}
-
-/// Reads the page's title; `None` when it cannot be fetched or has none.
-fn fetch_title(url: &str) -> Option<String> {
-    use std::io::Read;
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .ok()?;
-    let resp = client.get(url).send().ok()?.error_for_status().ok()?;
-    // The title sits in the head; no need for the whole page.
-    let mut head = Vec::new();
-    resp.take(256 * 1024).read_to_end(&mut head).ok()?;
-    title_from_html(&String::from_utf8_lossy(&head))
 }
 
 /// `pins` with a new pin for `url` at the end, or `None` if it is pinned already.
@@ -818,16 +783,13 @@ impl Palette {
     /// Adds `url` to `ui.pins`, as Settings → Pinned pages does, titled from the page if need be.
     fn pin(&self, url: String, title: Option<String>, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |_, _| {
             let title = match title {
                 Some(t) => t,
-                None => {
-                    let fetch = url.clone();
-                    cx.background_executor()
-                        .spawn(async move { fetch_title(&fetch) })
-                        .await
-                        .unwrap_or_else(|| fallback_title(&url))
-                }
+                None => match engine.call(Command::WebTitle { url: url.clone() }).await {
+                    Ok(Reply::WebTitle { title: Some(t) }) => t,
+                    _ => fallback_title(&url),
+                },
             };
             let Ok(Reply::Config(config)) = engine.call(Command::ConfigGet).await else {
                 return;
@@ -1138,14 +1100,6 @@ mod tests {
             pin,
             Some(&Target::Pin(pr_url.into(), Some("Login fix".into())))
         );
-
-        let html = "<html><HEAD><Title data-x=1>\n  Docs &amp; notes\t- Example </title></head>";
-        assert_eq!(
-            title_from_html(html).as_deref(),
-            Some("Docs & notes - Example")
-        );
-        assert_eq!(title_from_html("<title> </title>"), None);
-        assert_eq!(title_from_html("<p>no title</p>"), None);
         assert_eq!(fallback_title("https://www.google.com/a"), "google.com");
     }
 

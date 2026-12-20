@@ -142,12 +142,12 @@ impl WebPane {
                 if self.icon.as_ref().is_some_and(|(u, _)| *u == url) {
                     return;
                 }
+                let Some(engine) = super::engine(cx) else {
+                    return;
+                };
                 self.icon = Some((url.clone(), None));
                 cx.spawn(async move |this, cx| {
-                    let fetch = url.clone();
-                    let image = cx
-                        .background_executor()
-                        .spawn(async move { super::fetch_icon(&fetch) })
+                    let image = super::fetch_icon(engine, url.clone())
                         .await
                         .map(|(format, bytes)| Arc::new(gpui::Image::from_bytes(format, bytes)));
                     let _ = this.update(cx, |this, cx| {

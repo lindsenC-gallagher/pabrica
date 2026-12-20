@@ -231,6 +231,12 @@ pub fn examples() -> Vec<Command> {
             provider: sample::ado(),
             url: format!("{}0d5e7a10-1234?fileName=schedule.png", sample::IMAGE_BASE),
         },
+        WebIcon {
+            url: "https://example.com/favicon.ico".into(),
+        },
+        WebTitle {
+            url: "https://example.com/".into(),
+        },
         IntegrationStatus,
         IntegrationTest {
             draft: IntegrationDraft::Github {

@@ -215,26 +215,29 @@ pub fn pick_icon(page: &str, hrefs: &[String]) -> Option<String> {
     Some(format!("{}/favicon.ico", &page[..end]))
 }
 
-/// Downloads an icon: PNG and ICO come back as PNG, SVG as is. `None` if it is neither.
-pub fn fetch_icon(url: &str) -> Option<(gpui::ImageFormat, Vec<u8>)> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .ok()?;
-    let resp = client.get(url).send().ok()?.error_for_status().ok()?;
-    icon_bytes(resp.bytes().ok()?.to_vec())
+/// Fetches an icon through the engine (`web.icon`, so `network.proxy` applies): PNG or SVG.
+pub async fn fetch_icon(
+    engine: pabrica_core::EngineHandle,
+    url: String,
+) -> Option<(gpui::ImageFormat, Vec<u8>)> {
+    use pabrica_core::{Command, Reply};
+    let Reply::Image {
+        content_type,
+        bytes,
+    } = engine.call(Command::WebIcon { url }).await.ok()?
+    else {
+        return None;
+    };
+    let format = match content_type.as_deref() {
+        Some("image/svg+xml") => gpui::ImageFormat::Svg,
+        _ => gpui::ImageFormat::Png,
+    };
+    Some((format, bytes))
 }
 
-/// Turns downloaded icon bytes into something gpui draws.
-pub fn icon_bytes(bytes: Vec<u8>) -> Option<(gpui::ImageFormat, Vec<u8>)> {
-    if let Ok(decoded) = image::load_from_memory(&bytes) {
-        let mut png = std::io::Cursor::new(Vec::new());
-        decoded.write_to(&mut png, image::ImageFormat::Png).ok()?;
-        return Some((gpui::ImageFormat::Png, png.into_inner()));
-    }
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
-    head.contains("<svg")
-        .then_some((gpui::ImageFormat::Svg, bytes))
+/// The engine, once `init` has run.
+pub fn engine(cx: &App) -> Option<pabrica_core::EngineHandle> {
+    cx.try_global::<Engine>().map(|e| e.0.clone())
 }
 
 /// The policy in force; the default until the config has loaded.
@@ -489,13 +492,6 @@ mod tests {
         );
         assert_eq!(PageMessage::parse(r#"{"kind":"nope"}"#), None);
         assert_eq!(PageMessage::parse("not json"), None);
-    }
-
-    #[test]
-    fn icon_bytes_keep_svg_and_reject_html() {
-        let svg = br#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>"#.to_vec();
-        assert_eq!(icon_bytes(svg.clone()), Some((gpui::ImageFormat::Svg, svg)));
-        assert_eq!(icon_bytes(b"<html>404</html>".to_vec()), None);
     }
 
     #[test]

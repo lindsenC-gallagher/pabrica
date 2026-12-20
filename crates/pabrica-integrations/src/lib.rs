@@ -12,6 +12,7 @@ mod http;
 pub mod pagerduty;
 pub mod poller;
 mod provider;
+pub mod web;
 
 pub use http::*;
 pub use provider::*;

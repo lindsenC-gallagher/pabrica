@@ -612,6 +612,24 @@ An upload or attachment image from that account's host, bytes in base64. Not fro
 pabrica api image.get '{"provider":"ado:work","url":"https://tfs.example.com/tfs/DefaultCollection/_apis/wit/attachments/0d5e7a10-1234?fileName=schedule.png"}'
 ```
 
+### web
+
+#### `web.icon`
+
+A web page's icon as PNG or SVG, bytes in base64, fetched with no sign-in through network.proxy. Read-only.
+
+```sh
+pabrica api web.icon '{"url":"https://example.com/favicon.ico"}'
+```
+
+#### `web.title`
+
+A web page's title, fetched with no sign-in through network.proxy. Read-only.
+
+```sh
+pabrica api web.title '{"url":"https://example.com/"}'
+```
+
 ### integration
 
 #### `integration.status`

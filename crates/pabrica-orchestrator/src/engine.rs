@@ -572,6 +572,10 @@ fn remote(e: ProviderError) -> EngineError {
     EngineError::new(ErrorCode::Remote, e.to_string())
 }
 
+fn web_error(e: pabrica_integrations::HttpError) -> EngineError {
+    EngineError::new(ErrorCode::Remote, e.to_string())
+}
+
 /// One provider's share of what is tracked. Issue URLs name no account; each provider keeps
 /// its own host.
 fn tracked_for(all: &Tracked, id: &ProviderId) -> Tracked {
@@ -601,6 +605,15 @@ fn tracked_for(all: &Tracked, id: &ProviderId) -> Tracked {
 impl Core {
     fn now(&self) -> Timestamp {
         self.deps.clock.now()
+    }
+
+    /// For `web.*`: plain fetches with no sign-in, through `network.proxy`.
+    fn web_options(&self) -> pabrica_integrations::TransportOptions {
+        pabrica_integrations::TransportOptions {
+            proxy: self.deps.config.current().network.proxy.clone(),
+            timeout: Duration::from_secs(10),
+            ..Default::default()
+        }
     }
 
     /// Drops data past `data.*` retention, in memory and in the store. The action log stays.
@@ -980,6 +993,7 @@ impl Core {
             {
                 self.controls.remove(&session);
                 forget_process(&session, pid);
+                self.state.revoke_token(&session);
             }
             // The stopped headless process of a session the human took over.
             Internal::Agent { session, pid, .. } | Internal::Gone { session, pid, .. }
@@ -997,6 +1011,7 @@ impl Core {
                 if matches!(event, AgentEvent::Exited { .. }) {
                     self.controls.remove(&session);
                     forget_process(&session, pid);
+                    self.state.revoke_token(&session);
                 }
                 if let AgentEvent::ToolUse { name, summary } = &event
                     && let Some(s) = self.state.session(&session)
@@ -1014,6 +1029,7 @@ impl Core {
             Internal::Gone { session, pid, .. } => {
                 self.controls.remove(&session);
                 forget_process(&session, pid);
+                self.state.revoke_token(&session);
                 self.state.session_gone(&session, None, now);
             }
             Internal::Integration(evs) => self.integration(evs),
@@ -2238,6 +2254,35 @@ impl Core {
                         content_type: Some(img.content_type.into()),
                         bytes: img.bytes,
                     }));
+                });
+                return;
+            }
+            WebIcon { url } => {
+                let opts = self.web_options();
+                tokio::spawn(async move {
+                    let r = async {
+                        let http = pabrica_integrations::ReqwestTransport::new(&opts)?;
+                        pabrica_integrations::web::icon(&http, &url).await
+                    };
+                    let _ = reply.send(r.await.map_err(web_error).map(|i| Reply::Image {
+                        content_type: Some(i.content_type.into()),
+                        bytes: i.bytes,
+                    }));
+                });
+                return;
+            }
+            WebTitle { url } => {
+                let opts = self.web_options();
+                tokio::spawn(async move {
+                    let r = async {
+                        let http = pabrica_integrations::ReqwestTransport::new(&opts)?;
+                        pabrica_integrations::web::page_title(&http, &url).await
+                    };
+                    let _ = reply.send(
+                        r.await
+                            .map_err(web_error)
+                            .map(|title| Reply::WebTitle { title }),
+                    );
                 });
                 return;
             }

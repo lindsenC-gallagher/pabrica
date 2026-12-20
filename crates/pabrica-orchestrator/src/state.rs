@@ -2663,6 +2663,12 @@ impl State {
             .clone()
     }
 
+    /// Forgets `id`'s token once its process is gone, so a leaked token stops working (S10).
+    /// A resume or a take-over makes a new one.
+    pub fn revoke_token(&mut self, id: &SessionId) {
+        self.tokens.remove(id);
+    }
+
     /// The session a socket client speaks for. A named session or a token must be proven by the
     /// token the engine gave that session, so an agent cannot borrow another session's id.
     pub fn claimed_session(

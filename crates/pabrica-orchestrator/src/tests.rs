@@ -4125,6 +4125,26 @@ async fn an_agents_new_task_is_its_own_unassigned_and_never_a_secret_or_host_wri
 }
 
 #[tokio::test]
+async fn a_sessions_token_stops_working_once_its_process_exits() {
+    let h = H::new();
+    h.feature("revoke").await;
+    h.sessions(1).await;
+    let token = h.driver.env_of(0, "PABRICA_SESSION_TOKEN");
+    let agent = h.engine.for_socket().with_token(Some(token));
+    assert!(agent.call(Command::AgentList).await.is_ok());
+    h.driver.emit(0, AgentEvent::Exited { code: Some(1) });
+    let mut refused = false;
+    for _ in 0..300 {
+        if agent.call(Command::AgentList).await.is_err() {
+            refused = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(refused, "a dead session's token still works");
+}
+
+#[tokio::test]
 async fn an_old_processs_late_exit_keeps_the_resumed_one_registered() {
     let h = H::new();
     h.feature("take over").await;

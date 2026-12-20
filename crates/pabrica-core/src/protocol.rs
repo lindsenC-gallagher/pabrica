@@ -267,6 +267,12 @@ pub enum Command {
     /// An image a PR, issue or work item body shows, fetched with that account's sign-in.
     #[serde(rename = "image.get")]
     ImageGet { provider: ProviderId, url: String },
+    /// A web page's icon as PNG (or SVG), fetched without any sign-in through `network.proxy`.
+    #[serde(rename = "web.icon")]
+    WebIcon { url: String },
+    /// A web page's `<title>`, fetched without any sign-in through `network.proxy`.
+    #[serde(rename = "web.title")]
+    WebTitle { url: String },
     #[serde(rename = "integration.status")]
     IntegrationStatus,
     #[serde(rename = "integration.test")]
@@ -794,6 +800,16 @@ impl Command {
             Access::Read,
         ),
         m(
+            "web.icon",
+            "A web page's icon as PNG or SVG, bytes in base64, fetched with no sign-in through network.proxy",
+            Access::Read,
+        ),
+        m(
+            "web.title",
+            "A web page's title, fetched with no sign-in through network.proxy",
+            Access::Read,
+        ),
+        m(
             "integration.status",
             "Health of each connected account",
             Access::Read,
@@ -1079,6 +1095,8 @@ impl Command {
             PrDiff { .. } => "pr.diff",
             WorkItemGet { .. } => "workitem.get",
             ImageGet { .. } => "image.get",
+            WebIcon { .. } => "web.icon",
+            WebTitle { .. } => "web.title",
             IntegrationStatus => "integration.status",
             IntegrationTest { .. } => "integration.test",
             ConfigGet => "config.get",
@@ -1234,6 +1252,10 @@ pub enum Reply {
         content_type: Option<String>,
         #[serde(with = "crate::base64")]
         bytes: Vec<u8>,
+    },
+    /// For `web.title`: the page's title, if it has one.
+    WebTitle {
+        title: Option<String>,
     },
     Integrations(Vec<IntegrationHealth>),
     Identity(Identity),
