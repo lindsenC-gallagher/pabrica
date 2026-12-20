@@ -619,12 +619,12 @@ impl Command {
         ),
         m(
             "row.folder",
-            "The folder a row works in, made ready first (a worktree or clone may be created)",
+            "The folder a row works in. Makes its worktree or clone first if needed",
             Access::Write,
         ),
         m(
             "row.create",
-            "Create a row; its pipeline tasks are added. `start`: \"auto\" (from its PR) or {\"step\":\"develop\"}",
+            "Create a row with its pipeline's tasks. `start`: \"auto\" (from its PR) or {\"step\":\"develop\"}",
             Access::Write,
         ),
         m(
@@ -701,7 +701,7 @@ impl Command {
         m("agent.list", "The agent roster", Access::Read),
         m(
             "session.list",
-            "Claude sessions, optionally for one task",
+            "Claude sessions, all or for one task",
             Access::Read,
         ),
         m(
@@ -782,7 +782,7 @@ impl Command {
         ),
         m(
             "pr.get",
-            "A pull request's detail from cache, refreshed in the background when over 60 s old; fresh asks the host now",
+            "A pull request's detail from cache. It refreshes in the background when over 60 s old; `fresh` asks the host now",
             Access::UntrustedRead,
         ),
         m("pr.refresh", "Poll one pull request now", Access::Read),
@@ -803,7 +803,7 @@ impl Command {
         ),
         m(
             "workitem.get",
-            "A work item's detail from cache, refreshed in the background when over 2 min old; fresh asks the host now",
+            "A work item's detail from cache. It refreshes in the background when over 2 min old; `fresh` asks the host now",
             Access::UntrustedRead,
         ),
         m(
@@ -925,7 +925,7 @@ impl Command {
         ),
         m(
             "orchestrator.pause",
-            "Stop agents picking up new work",
+            "Stop agents from picking up new work",
             Access::AgentDenied,
         ),
         m(
@@ -1000,12 +1000,12 @@ impl Command {
         m("app.focus", "Bring the window to the front", Access::Read),
         m(
             "app.navigate",
-            "Open a page or an item in the GUI",
+            "Open a page or an item in the window",
             Access::AgentDenied,
         ),
         m(
             "app.action",
-            "Run a named UI action in the GUI, as its key would, e.g. pabrica::ShowTodo or board::CloseRow",
+            "Run a named UI action in the window, as its key would, such as pabrica::ShowTodo or board::CloseRow",
             Access::NoSession,
         ),
         m("app.screen", "What is on screen now", Access::Read),

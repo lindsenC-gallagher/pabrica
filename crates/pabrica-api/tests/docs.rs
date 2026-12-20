@@ -115,7 +115,8 @@ fn reference() -> String {
             Access::Confirm => {
                 "Changes state. Not from an agent session; an API client without a session waits for your OK in the window."
             }
-            Access::WindowOnly => "Changes state. App window only.",
+            // Every window-only help already starts by saying so.
+            Access::WindowOnly => "Changes state.",
         };
         out.push_str(&format!(
             "\n#### `{}`\n\n{}. {kind}\n\n```sh\n{}\n```\n",

@@ -97,7 +97,7 @@ impl NotificationKind {
             AgentPermission => "An agent needs permission",
             AgentFailed => "An agent failed and stopped",
             MergeReady => "PR approved, green and ready to merge",
-            HumanReviewReady => "PR ready for your review, then Ready for review",
+            HumanReviewReady => "PR ready for you to review and mark ready",
             RowClosed => "PR merged and its row closed",
             Reminder => "Todo reminder",
             IntegrationProblem => "Sign-in failed or rate limited",

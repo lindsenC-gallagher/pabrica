@@ -156,7 +156,7 @@ pabrica api row.get '{"id":"row_feature"}'
 
 #### `row.folder`
 
-The folder a row works in, made ready first (a worktree or clone may be created). Changes state.
+The folder a row works in. Makes its worktree or clone first if needed. Changes state.
 
 ```sh
 pabrica api row.folder '{"id":"row_feature"}'
@@ -164,7 +164,7 @@ pabrica api row.folder '{"id":"row_feature"}'
 
 #### `row.create`
 
-Create a row; its pipeline tasks are added. `start`: "auto" (from its PR) or {"step":"develop"}. Changes state.
+Create a row with its pipeline's tasks. `start`: "auto" (from its PR) or {"step":"develop"}. Changes state.
 
 ```sh
 pabrica api row.create '{"kind":"bug","title":"Crash on empty config"}'
@@ -338,7 +338,7 @@ pabrica api agent.list
 
 #### `session.list`
 
-Claude sessions, optionally for one task. Read-only.
+Claude sessions, all or for one task. Read-only.
 
 ```sh
 pabrica api session.list '{"task":"task_3"}'
@@ -354,7 +354,7 @@ pabrica api session.transcript '{"after":10,"id":"ses_develop"}'
 
 #### `session.permission`
 
-App window only: allow or deny a session's permission request. Changes state. App window only.
+App window only: allow or deny a session's permission request. Changes state.
 
 ```sh
 pabrica api session.permission '{"allow":true,"id":"ses_develop","request_id":"req_1"}'
@@ -398,7 +398,7 @@ pabrica api decision.list '{"row":"row_feature"}'
 
 #### `decision.review`
 
-App window only: accept or reject a decision on a YOLO row's Signoff. Changes state. App window only.
+App window only: accept or reject a decision on a YOLO row's Signoff. Changes state.
 
 ```sh
 pabrica api decision.review '{"accept":false,"id":"dec_1","note":"Use RRULE after all"}'
@@ -554,7 +554,7 @@ pabrica api history.clear '{"before":"2026-12-18T15:00:00Z"}'
 
 #### `pr.get`
 
-A pull request's detail from cache, refreshed in the background when over 60 s old; fresh asks the host now. Read-only. A review of someone else's code may call it about its own row.
+A pull request's detail from cache. It refreshes in the background when over 60 s old; `fresh` asks the host now. Read-only. A review of someone else's code may call it about its own row.
 
 ```sh
 pabrica api pr.get '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"}}'
@@ -570,7 +570,7 @@ pabrica api pr.refresh '{"pr":{"number":42,"provider":"github:github.com","repo"
 
 #### `pr.mark_ready`
 
-App window only: mark a draft pull request ready for review. Changes state. App window only.
+App window only: mark a draft pull request ready for review. Changes state.
 
 ```sh
 pabrica api pr.mark_ready '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"}}'
@@ -578,7 +578,7 @@ pabrica api pr.mark_ready '{"pr":{"number":42,"provider":"github:github.com","re
 
 #### `pr.merge`
 
-App window only: merge a pull request after asking the human. Changes state. App window only.
+App window only: merge a pull request after asking the human. Changes state.
 
 ```sh
 pabrica api pr.merge '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"}}'
@@ -596,7 +596,7 @@ pabrica api pr.diff '{"pr":{"number":42,"provider":"github:github.com","repo":"e
 
 #### `workitem.get`
 
-A work item's detail from cache, refreshed in the background when over 2 min old; fresh asks the host now. Read-only. A review of someone else's code may call it about its own row.
+A work item's detail from cache. It refreshes in the background when over 2 min old; `fresh` asks the host now. Read-only. A review of someone else's code may call it about its own row.
 
 ```sh
 pabrica api workitem.get '{"fresh":true,"wi":{"id":1234,"project":"Doors","provider":"ado:work"}}'
@@ -836,7 +836,7 @@ pabrica api incident.list
 
 #### `incident.set_status`
 
-App window only: acknowledge or resolve a PagerDuty incident. Changes state. App window only.
+App window only: acknowledge or resolve a PagerDuty incident. Changes state.
 
 ```sh
 pabrica api incident.set_status '{"id":"Q1SAMPLE","status":"acknowledged"}'
@@ -864,7 +864,7 @@ pabrica api orchestrator.status
 
 #### `orchestrator.pause`
 
-Stop agents picking up new work. Changes state. Not from an agent session; a chat always asks first.
+Stop agents from picking up new work. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api orchestrator.pause
@@ -968,7 +968,7 @@ pabrica api chat.send '{"chat":"chat_1","context":{"page":"board","summary":"Boa
 
 #### `chat.confirm`
 
-App window only: allow or deny a chat's pending change. Changes state. App window only.
+App window only: allow or deny a chat's pending change. Changes state.
 
 ```sh
 pabrica api chat.confirm '{"allow":false,"call_id":"call_1","chat":"chat_1"}'
@@ -992,7 +992,7 @@ pabrica api chat.delete '{"id":"chat_1"}'
 
 #### `chat.set_allow_writes`
 
-App window only: let a chat make changes without asking. Changes state. App window only.
+App window only: let a chat make changes without asking. Changes state.
 
 ```sh
 pabrica api chat.set_allow_writes '{"allow":true,"chat":"chat_1"}'
@@ -1008,7 +1008,7 @@ pabrica api chat.for '{"target":{"kind":"pr","ref":{"number":42,"provider":"gith
 
 #### `chat.approve`
 
-App window only: post a chat card's draft to the PR or work item, or reject it. Changes state. App window only.
+App window only: post a chat card's draft to the PR or work item, or reject it. Changes state.
 
 ```sh
 pabrica api chat.approve '{"approve":true,"body":"Thanks, fixed in the next commit.","chat":"chat_1","message":"msg_1","proposal":"p1"}'
@@ -1060,7 +1060,7 @@ pabrica api app.focus
 
 #### `app.navigate`
 
-Open a page or an item in the GUI. Changes state. Not from an agent session; a chat always asks first.
+Open a page or an item in the window. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api app.navigate '{"route":{"target":{"kind":"row","ref":"row_feature"},"type":"entity"}}'
@@ -1068,7 +1068,7 @@ pabrica api app.navigate '{"route":{"target":{"kind":"row","ref":"row_feature"},
 
 #### `app.action`
 
-Run a named UI action in the GUI, as its key would, e.g. pabrica::ShowTodo or board::CloseRow. Changes state. Not from an agent session or a chat.
+Run a named UI action in the window, as its key would, such as pabrica::ShowTodo or board::CloseRow. Changes state. Not from an agent session or a chat.
 
 ```sh
 pabrica api app.action '{"name":"pabrica::ShowTodo"}'
@@ -1116,7 +1116,7 @@ pabrica api app.repo_ranking
 
 #### `app.confirm`
 
-App window only: answer a confirmation request. Changes state. App window only.
+App window only: answer a confirmation request. Changes state.
 
 ```sh
 pabrica api app.confirm '{"allow":true,"id":"confirm_1"}'
@@ -1146,7 +1146,7 @@ pabrica api version
 
 #### `demo`
 
-Demo profile window only: inject events and drive simulated agents. Changes state. App window only.
+Demo profile window only: inject events and drive simulated agents. Changes state.
 
 ```sh
 pabrica api demo '{"action":"event","kind":{"checks":["build"],"head_sha":"demo1","type":"ci_failed"},"row":"row_feature"}'
