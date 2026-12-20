@@ -52,6 +52,7 @@ fn main() -> anyhow::Result<()> {
     }
     let cli = Cli::parse();
     pabrica_ui::set_commit(env!("PABRICA_GIT_SHA"));
+    pabrica_ui::set_version(env!("PABRICA_VERSION"));
     // Before anything reads a path or the keystore: every later lookup follows the profile.
     if cli.demo {
         pabrica_config::set_profile(Profile::Demo);

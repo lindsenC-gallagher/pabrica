@@ -29,6 +29,6 @@ mod todo;
 mod webview;
 mod zoom;
 
-pub use app::{run, set_commit};
+pub use app::{run, set_commit, set_version};
 pub use board::BoardView;
 pub use shell::Workspace;

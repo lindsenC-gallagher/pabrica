@@ -10,10 +10,43 @@ fn main() {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
         .unwrap_or_default();
     println!("cargo:rustc-env=PABRICA_GIT_SHA={sha}");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rustc-env=PABRICA_VERSION={}", version());
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=assets/pabrica.ico");
         embed_resource::compile("assets/pabrica.rc", embed_resource::NONE)
             .manifest_optional()
             .unwrap();
+    }
+}
+
+/// `Cargo.toml`'s version with the commits since that version line last changed added to the
+/// patch: `0.1.0` plus 471 commits is `0.1.471`. Bump major or minor by hand; the count restarts.
+fn version() -> String {
+    let base = env!("CARGO_PKG_VERSION");
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    let line = format!("-Sversion = \"{base}\"");
+    let count = git(&["log", "-1", "--format=%H", &line, "--", "Cargo.toml"])
+        .and_then(|since| git(&["rev-list", "--count", &format!("{since}..HEAD")]))
+        .and_then(|n| n.parse::<u64>().ok());
+    let mut parts = base.splitn(3, '.');
+    match (
+        parts.next(),
+        parts.next(),
+        parts.next().and_then(|p| p.parse::<u64>().ok()),
+        count,
+    ) {
+        (Some(major), Some(minor), Some(patch), Some(n)) => {
+            format!("{major}.{minor}.{}", patch + n)
+        }
+        _ => base.to_owned(),
     }
 }

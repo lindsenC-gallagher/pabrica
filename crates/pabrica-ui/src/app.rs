@@ -16,6 +16,18 @@ pub fn set_commit(sha: &'static str) {
     let _ = COMMIT.set(sha);
 }
 
+static VERSION: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// The version for the window title, with the commits since the last bump in the patch (`build.rs`).
+pub fn set_version(v: &'static str) {
+    let _ = VERSION.set(v);
+}
+
+/// The version `main` set, else the crate's own.
+pub fn version() -> &'static str {
+    VERSION.get().copied().unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
 /// `pabrica 0.1.0 (348ce23) · debug · built 20 Dec 18:02`, so the build running is plain to see.
 pub fn window_title() -> String {
     let name = if pabrica_config::profile().is_demo() {
@@ -42,10 +54,8 @@ pub fn window_title() -> String {
             format!(" · built {}", t.format("%-d %b %H:%M"))
         })
         .unwrap_or_default();
-    format!(
-        "{name} {}{commit} · {kind}{built}",
-        env!("CARGO_PKG_VERSION")
-    )
+    let version = version();
+    format!("{name} {version}{commit} · {kind}{built}")
 }
 
 #[path = "demo_window.rs"]
@@ -97,14 +107,9 @@ mod title_tests {
     #[test]
     fn the_title_names_the_version_commit_kind_and_build_time() {
         super::set_commit("abc1234");
+        super::set_version("0.1.471");
         let t = super::window_title();
-        assert!(
-            t.starts_with(&format!(
-                "pabrica {} (abc1234) · debug",
-                env!("CARGO_PKG_VERSION")
-            )),
-            "{t}"
-        );
+        assert!(t.starts_with("pabrica 0.1.471 (abc1234) · debug"), "{t}");
         assert!(t.contains(" · built "), "{t}");
     }
 }

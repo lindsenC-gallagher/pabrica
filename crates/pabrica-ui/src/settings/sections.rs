@@ -1380,9 +1380,6 @@ fn iso(i: Isolation) -> &'static str {
     }
 }
 
-/// The app's version, from the workspace's semver `version` in Cargo.toml.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
 fn about(cx: &gpui::App) -> impl IntoElement {
     let theme = cx.theme();
     v_flex()
@@ -1393,7 +1390,11 @@ fn about(cx: &gpui::App) -> impl IntoElement {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child("pabrica"),
         )
-        .child(div().text_sm().child(format!("Version {VERSION}")))
+        .child(
+            div()
+                .text_sm()
+                .child(format!("Version {}", crate::app::version())),
+        )
         .child(
             div()
                 .text_xs()
@@ -1480,17 +1481,17 @@ impl SettingsPage {
 mod about_tests {
     #[test]
     fn the_version_is_semver() {
-        let parts: Vec<&str> = super::VERSION
+        let parts: Vec<&str> = crate::app::version()
             .split(['-', '+'])
             .next()
             .unwrap()
             .split('.')
             .collect();
-        assert_eq!(parts.len(), 3, "{}", super::VERSION);
+        assert_eq!(parts.len(), 3, "{}", crate::app::version());
         assert!(
             parts.iter().all(|p| p.parse::<u64>().is_ok()),
             "{}",
-            super::VERSION
+            crate::app::version()
         );
     }
 }
