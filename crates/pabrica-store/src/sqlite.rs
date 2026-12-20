@@ -34,8 +34,23 @@ impl Store {
         }
         let conn = Connection::open(path)?;
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
+        backup_before_migration(&conn, path)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         Self::init(conn)
+    }
+
+    /// A consistent copy of the open database at `dest` (`VACUUM INTO`), never a plain file copy.
+    pub fn backup_to(&self, dest: &Path) -> Result<(), StoreError> {
+        if let Some(dir) = dest.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| StoreError::Other(format!("create {}: {e}", dir.display())))?;
+        }
+        if dest.exists() {
+            std::fs::remove_file(dest)
+                .map_err(|e| StoreError::Other(format!("replace {}: {e}", dest.display())))?;
+        }
+        let to = dest.to_string_lossy().into_owned();
+        self.read(|c| Ok(c.execute("VACUUM INTO ?1", [to]).map(|_| ())?))
     }
 
     /// An in-memory database, for tests.
@@ -252,4 +267,45 @@ pub(crate) fn query_one<T: DeserializeOwned, P: Params>(
     json.map(|j| serde_json::from_str(&j))
         .transpose()
         .map_err(Into::into)
+}
+
+/// Before a schema migration, a copy of the database as it was, in `backups/` beside it.
+fn backup_before_migration(conn: &Connection, path: &Path) -> Result<(), StoreError> {
+    let found: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if found == 0 || found >= crate::SCHEMA_VERSION {
+        return Ok(());
+    }
+    let dir = path.parent().unwrap_or(Path::new(".")).join("backups");
+    let dest = dir.join(format!("before-migration-v{found}.db"));
+    if dest.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| StoreError::Other(format!("create {}: {e}", dir.display())))?;
+    conn.execute("VACUUM INTO ?1", [dest.to_string_lossy().into_owned()])?;
+    tracing::info!("backed up the database to {} before migrating", dest.display());
+    Ok(())
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn a_backup_is_a_whole_database_and_old_schemas_are_copied_before_migrating() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("pabrica.db");
+        {
+            let mut conn = Connection::open(&db).unwrap();
+            crate::migrations::migrate(&mut conn, &crate::migrations::MIGRATIONS[..1]).unwrap();
+        }
+        let store = Store::open(&db).unwrap();
+        assert!(dir.path().join("backups/before-migration-v1.db").exists());
+        store.kv_set("k", &"v").unwrap();
+        let copy = dir.path().join("backups/2026-12-21/pabrica.db");
+        store.backup_to(&copy).unwrap();
+        store.backup_to(&copy).unwrap();
+        let back = Store::open(&copy).unwrap();
+        assert_eq!(back.kv_get::<String>("k").unwrap().as_deref(), Some("v"));
+    }
 }

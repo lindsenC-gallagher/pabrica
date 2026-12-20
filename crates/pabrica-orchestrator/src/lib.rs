@@ -6,6 +6,7 @@ mod action_sink;
 mod actions;
 mod app;
 mod autostart;
+pub mod backup;
 mod chat;
 mod clock;
 mod connect;

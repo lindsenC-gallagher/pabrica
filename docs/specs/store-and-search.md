@@ -97,6 +97,7 @@ The palette calls `Command::Search` for local hits and `Command::SearchRemote` f
 
 ## Status
 
+- **Backups (2026-12-21):** once a day (at start, then checked hourly) `backup::daily` writes `<data>/backups/<date>/pabrica.db` with `Store::backup_to` (`VACUUM INTO`, never a plain file copy) and copies the config folder to `config/` beside it. It keeps the last 7 days and the newest of each of the 4 weeks before that. `Store::open` also writes `backups/before-migration-v<N>.db` before migrating an older schema. Secrets stay in the keystore. Left: a copy before each config rewrite, the integrity check with an offer to restore on start, and Settings → Backups (list, Restore, Back up now). Tests: `a_backup_is_a_whole_database_and_old_schemas_are_copied_before_migrating`, `keeps_seven_days_then_one_a_week_for_four_weeks`, `a_backup_holds_the_database_and_config_once_a_day`.
 **Store side done (S1).** 43 tests pass, clippy clean.
 
 - **Done:** `Store` (sync, cheap `Clone`, one connection behind a mutex) with `open` (WAL, foreign keys) and `open_in_memory`. Migration 1 holds every table above; migrations run in order, each in a transaction, and a newer database is refused with `StoreError::TooNew`.

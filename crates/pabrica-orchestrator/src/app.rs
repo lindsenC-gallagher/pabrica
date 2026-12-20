@@ -43,6 +43,7 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
     let db = paths.data_dir.join("pabrica.db");
     let store = Store::open(&db).context("opening the database")?;
     install_panic_hook(db);
+    start_backups(&store, paths)?;
     let secrets: Arc<dyn SecretStore> = Arc::new(system_secret_store());
     let cfg = config.current();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -245,4 +246,28 @@ mod crash_tests {
         assert!(log.contains("location: src/x.rs:9") && log.contains("thread: main"));
         assert!(log.contains("backtrace:"));
     }
+}
+
+/// Today's backup now, then a check every hour, so an app left running still backs up daily.
+fn start_backups(store: &Store, paths: &Paths) -> anyhow::Result<()> {
+    let (store, data, config) = (
+        store.clone(),
+        paths.data_dir.clone(),
+        paths.config_dir.clone(),
+    );
+    std::thread::Builder::new()
+        .name("pabrica-backup".into())
+        .spawn(move || {
+            loop {
+                let today = chrono::Local::now().date_naive();
+                match crate::backup::daily(&store, &data, &config, today) {
+                    Ok(Some(dir)) => tracing::info!("backed up to {}", dir.display()),
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!("backup failed: {e:#}"),
+                }
+                std::thread::sleep(Duration::from_secs(60 * 60));
+            }
+        })
+        .context("starting the backup thread")?;
+    Ok(())
 }

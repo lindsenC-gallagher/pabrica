@@ -2293,7 +2293,9 @@ mod tests {
             git(&w.path, &["rev-parse", "HEAD"]).await.unwrap()
         );
         assert_eq!(
-            std::fs::read_to_string(w.path.join("f.txt")).unwrap().trim_end(),
+            std::fs::read_to_string(w.path.join("f.txt"))
+                .unwrap()
+                .trim_end(),
             "row",
             "undone"
         );
