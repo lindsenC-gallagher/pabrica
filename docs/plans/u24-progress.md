@@ -31,7 +31,7 @@ Each was briefed in the transcript. Read the diff in the named files before carr
 | Feature | Main files | Where it stopped |
 |---|---|---|
 | Graveyard, green row for my mergeable PR, board key chips, slide animation between columns | `pabrica-ui/src/board/*` | Clippy running. Animation probably not started. Two duplicate fns (`reveal`, `index`) were reported, but the build is now clean |
-| Usage banner at 80% (5-hour and weekly) | `pabrica-core/src/limits.rs`, `pabrica-ui/src/limits.rs`, `pabrica-agents/src/stream.rs` | Demo controls done. Check that the banner is hooked into `shell.rs` under the top bar |
+| Usage banner at 80% (5-hour and weekly) | `pabrica-core/src/limits.rs`, `pabrica-ui/src/limits.rs`, `pabrica-agents/src/stream.rs` | Done 2026-12-20: the banner was never hooked in. The sidebar Claude light only goes red when a window refuses, so it did not replace the 80% warning. The banner now shows under the top bar in `shell.rs` |
 | Clone pool for cc-workspaces 1 to 9 | `pabrica-config` `RepoConfig.pool`, `orchestrator/src/workspace.rs`, `scheduler.rs` | Tests were running. Still to do: give the user the YAML for their config and apply it **only with their OK** |
 | Re-review when my approval is reset, plus one task per comment I leave on others' PRs (AwaitAuthor, then CheckReply, then me) | `core` integration/rules/model, `pabrica-integrations`, `orchestrator/events.rs` | Was writing spec status. Comment-task part may be partial |
 | Vim mode (Shift+HJKL, Ctrl+F/B, Space leader menu) | `pabrica-ui/src/leader.rs`, `keymap.rs`, `shell.rs`, Settings, Keyboard | Mid-build |
