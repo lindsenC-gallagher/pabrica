@@ -382,11 +382,11 @@ impl ClaudeDriver {
 
     pub fn launch_spec(&self, spec: &SessionSpec) -> LaunchSpec {
         let (program, args, env) = match &spec.container {
-            // The env goes into the container; `claude` there is the container's own.
+            // The env goes into the container by name; `claude` there is the container's own.
             Some(c) => (
                 PathBuf::from("docker"),
                 c.exec_args("claude", &claude_args(spec), &spec.env, false),
-                Vec::new(),
+                spec.env.clone(),
             ),
             None => (self.program.clone(), claude_args(spec), spec.env.clone()),
         };

@@ -57,7 +57,7 @@ impl PtySpec {
             args: c.exec_args(program, &self.args, &self.env, true),
             cwd: self.cwd,
             size: self.size,
-            env: Vec::new(),
+            env: self.env,
         }
     }
 }

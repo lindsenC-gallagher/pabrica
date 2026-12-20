@@ -24,6 +24,7 @@ const CLI_PATH: &str = "/usr/local/bin/pabrica";
 
 impl Container {
     /// `docker exec` arguments that run `program args` in the container's folder with `env`.
+    /// Only the names go on the command line (`-e NAME`): set the values in docker's own env (S8).
     /// `tty` for a terminal, else stdin and stdout are piped (an agent's stream-json).
     pub fn exec_args(
         &self,
@@ -42,8 +43,8 @@ impl Container {
             "-w".into(),
             self.workdir.clone(),
         ]);
-        for (k, v) in env {
-            a.extend(["-e".into(), format!("{k}={v}")]);
+        for (k, _) in env {
+            a.extend(["-e".into(), k.clone()]);
         }
         a.push(self.id.clone());
         a.push(program.into());
@@ -306,7 +307,7 @@ mod tests {
                 "-w",
                 "/workspaces/app",
                 "-e",
-                "PABRICA_TASK_ID=t1",
+                "PABRICA_TASK_ID",
                 "abc",
                 "claude",
                 "-p"
@@ -316,6 +317,39 @@ mod tests {
             c.exec_args("bash", &[], &[], true)
                 .contains(&"-t".to_owned())
         );
+    }
+
+    #[test]
+    fn secrets_stay_off_the_docker_command_line() {
+        let c = Container {
+            id: "abc".into(),
+            user: "dev".into(),
+            workdir: "/w".into(),
+        };
+        let env = [
+            ("PABRICA_SESSION_TOKEN".to_owned(), "tok-123".to_owned()),
+            (
+                "PABRICA_VERIFY_SECRET_ADMIN".to_owned(),
+                "hunter2".to_owned(),
+            ),
+        ];
+        let pty = crate::PtySpec {
+            program: "bash".into(),
+            args: vec![],
+            cwd: "/w".into(),
+            size: pabrica_core::PtySize { rows: 24, cols: 80 },
+            env: env.to_vec(),
+        }
+        .in_container(&c, "bash");
+        for args in [c.exec_args("claude", &[], &env, false), pty.args] {
+            assert!(
+                args.iter()
+                    .all(|a| !a.contains("tok-123") && !a.contains("hunter2"))
+            );
+            assert!(args.contains(&"PABRICA_SESSION_TOKEN".to_owned()));
+        }
+        // The values reach docker through its own env, which `-e NAME` passes on.
+        assert_eq!(pty.env, env);
     }
 
     #[test]
