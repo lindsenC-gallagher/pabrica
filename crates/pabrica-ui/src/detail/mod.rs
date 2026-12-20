@@ -28,6 +28,7 @@ use pabrica_core::{
 
 pub use session::{PendingPermission, pending_permission};
 
+use crate::keymap::detail as k;
 use crate::panel::{self, Side};
 use crate::terminal::{TerminalEvent, TerminalView};
 
@@ -820,6 +821,19 @@ impl DetailPane {
         }
     }
 
+    /// `s`: starts the task when it waits on me, as the Start button does.
+    fn start_task(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = &self.task else { return };
+        let task = &t.view.task;
+        if task.is_assigned_to_me() && task.status == pabrica_core::TaskStatus::Waiting {
+            let id = task.id.clone();
+            self.run(vec![Command::TaskStart { id }], "Started", cx);
+        } else {
+            self.status = Some("You can only start a waiting task that is assigned to you".into());
+            cx.notify();
+        }
+    }
+
     /// Human review: close it, then mark the PR ready.
     fn approve(&mut self, cx: &mut Context<Self>) {
         let Some(t) = &self.task else { return };
@@ -1022,6 +1036,18 @@ impl Render for DetailPane {
             .relative()
             .track_focus(&self.focus)
             .key_context("Detail")
+            .on_action(cx.listener(|this, _: &k::OpenInBrowser, _, cx| this.open_in_browser(cx)))
+            .on_action(cx.listener(|this, _: &k::OpenHere, _, cx| this.open_here(cx)))
+            .on_action(cx.listener(|this, _: &k::Refresh, _, cx| this.refresh_remote(cx)))
+            .on_action(cx.listener(|this, _: &k::NextTab, _, cx| this.step_tab(true, cx)))
+            .on_action(cx.listener(|this, _: &k::PrevTab, _, cx| this.step_tab(false, cx)))
+            .on_action(cx.listener(|this, _: &k::OpenShell, w, cx| this.open_shell(w, cx)))
+            .on_action(cx.listener(|this, _: &k::Allow, _, cx| this.answer_permission(true, cx)))
+            .on_action(cx.listener(|this, _: &k::Deny, _, cx| this.answer_permission(false, cx)))
+            .on_action(cx.listener(|this, _: &k::FocusReply, w, cx| this.focus_reply(w, cx)))
+            .on_action(cx.listener(|this, _: &k::CloseTask, _, cx| this.close_task(cx)))
+            .on_action(cx.listener(|this, _: &k::StartTask, _, cx| this.start_task(cx)))
+            .on_action(cx.listener(|_, _: &k::Close, _, cx| cx.emit(DetailEvent::Close)))
             .h_full()
             .overflow_hidden()
             .bg(theme.background)

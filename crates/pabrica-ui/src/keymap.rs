@@ -94,12 +94,35 @@ gpui::actions!(
     ]
 );
 
+/// The detail pane's own keys, named apart from the board's so each can be remapped.
+pub mod detail {
+    gpui::actions!(
+        detail,
+        [
+            OpenInBrowser,
+            OpenHere,
+            Refresh,
+            NextTab,
+            PrevTab,
+            OpenShell,
+            Allow,
+            Deny,
+            FocusReply,
+            CloseTask,
+            StartTask,
+            Close
+        ]
+    );
+}
+
 /// Key context of the app shell.
 pub const WORKSPACE: &str = "Workspace";
 /// Key context of the sidebar when it has focus.
 pub const SIDEBAR: &str = "Sidebar";
 /// Key context of the notification feed.
 pub const FEED: &str = "Feed";
+/// The detail pane with focus on the pane itself, not a text box, terminal or the Files viewer.
+pub const DETAIL: &str = "Detail && !Input && !Terminal && !FilesView";
 
 /// One default shortcut.
 pub struct Shortcut {
@@ -137,6 +160,7 @@ pub const NAV: &str = "Navigation";
 pub const TOOLS: &str = "Tools";
 pub const SIDEBAR_GROUP: &str = "Sidebar";
 pub const FEED_GROUP: &str = "Notifications";
+pub const DETAIL_GROUP: &str = "Detail pane";
 
 /// The default shortcuts, in the order the key-hint overlay lists them.
 pub static SHORTCUTS: &[Shortcut] = &[
@@ -544,6 +568,102 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(SnoozeSelected),
         FEED_GROUP,
         "Snooze for an hour",
+        false,
+    ),
+    s(
+        "o",
+        Some(DETAIL),
+        || Box::new(detail::OpenInBrowser),
+        DETAIL_GROUP,
+        "Open the PR or work item",
+        false,
+    ),
+    s(
+        "shift-o",
+        Some(DETAIL),
+        || Box::new(detail::OpenHere),
+        DETAIL_GROUP,
+        "Open it in a pabrica tab",
+        false,
+    ),
+    s(
+        "r",
+        Some(DETAIL),
+        || Box::new(detail::Refresh),
+        DETAIL_GROUP,
+        "Refresh the PR",
+        false,
+    ),
+    s(
+        "]",
+        Some(DETAIL),
+        || Box::new(detail::NextTab),
+        DETAIL_GROUP,
+        "Next tab",
+        false,
+    ),
+    s(
+        "[",
+        Some(DETAIL),
+        || Box::new(detail::PrevTab),
+        DETAIL_GROUP,
+        "Previous tab",
+        false,
+    ),
+    s(
+        "ctrl-t",
+        Some(DETAIL),
+        || Box::new(detail::OpenShell),
+        DETAIL_GROUP,
+        "Shell in the row's folder",
+        false,
+    ),
+    s(
+        "y",
+        Some(DETAIL),
+        || Box::new(detail::Allow),
+        DETAIL_GROUP,
+        "Allow the permission request",
+        false,
+    ),
+    s(
+        "shift-n",
+        Some(DETAIL),
+        || Box::new(detail::Deny),
+        DETAIL_GROUP,
+        "Deny the permission request",
+        false,
+    ),
+    s(
+        "shift-r",
+        Some(DETAIL),
+        || Box::new(detail::FocusReply),
+        DETAIL_GROUP,
+        "Reply to the agent",
+        false,
+    ),
+    s(
+        "c",
+        Some(DETAIL),
+        || Box::new(detail::CloseTask),
+        DETAIL_GROUP,
+        "Close the task",
+        false,
+    ),
+    s(
+        "s",
+        Some(DETAIL),
+        || Box::new(detail::StartTask),
+        DETAIL_GROUP,
+        "Start my task",
+        false,
+    ),
+    s(
+        "escape",
+        Some(DETAIL),
+        || Box::new(detail::Close),
+        DETAIL_GROUP,
+        "Close the pane",
         false,
     ),
 ];
