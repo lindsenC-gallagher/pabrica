@@ -10,8 +10,6 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Verification on Justin's test environment (2026-12-20).** A verification step that runs a change against Justin's test environment: several Command Centre versions, cloud and on-prem, and different devices and screen sizes.
 
-- **Smoother, slower column animation (2026-12-20).** When a task moves between columns, slow the slide down and ease it, so you can see where the card went.
-
 - **Humanizer pass over the UI text (2026-12-19).** Run the `humanizer` skill over every string a user sees: labels, setting descriptions, placeholders, empty states, toasts, notifications, errors, tooltips, the help in `Command::METHODS` and `docs/api.md`. Plain, short, no AI-sounding filler. Keep meaning and key terms; update tests that match on the old text.
 
 - **Architecture, security and tester review (2026-12-19).** Run three separate review agents over the whole app: architecture (crate boundaries, engine vs UI split, protocol and store design), security (the API pipe, tokens and the keystore, web view, agent permissions, untrusted repo content, the planned extension endpoint) and a tester (find bugs by using the app through `pabrica api` and screenshots, never synthetic input). Triage what they find, fix the real issues in small commits with tests, and park the rest here.

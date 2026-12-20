@@ -3,7 +3,7 @@
 use gpui::{
     Animation, AnimationExt, AnyElement, AppContext, Context, Div, Entity, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, ease_out_quint, list, prelude::*, px,
+    StatefulInteractiveElement, Styled, Window, div, list, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
@@ -523,7 +523,7 @@ fn slide_in(
         .child(card)
         .with_animation(
             ("slide", s.seq as usize),
-            Animation::new(SLIDE).with_easing(ease_out_quint()),
+            Animation::new(SLIDE).with_easing(super::nav::ease_in_out_cubic),
             move |d, p| d.left(px(start * (1.0 - p))).opacity(0.4 + 0.6 * p),
         )
         .into_any_element()

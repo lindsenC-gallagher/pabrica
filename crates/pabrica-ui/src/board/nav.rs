@@ -1517,3 +1517,35 @@ pub fn branch_url(pr: &pabrica_core::PrSnapshot) -> Option<String> {
     let (repo, _) = pr.url.rsplit_once("/pull/")?;
     (!pr.head_branch.is_empty()).then(|| format!("{repo}/tree/{}", pr.head_branch))
 }
+
+/// Starts and ends gently, so a sliding card can be followed to where it lands.
+pub fn ease_in_out_cubic(t: f32) -> f32 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+#[cfg(test)]
+mod slide_tests {
+    use super::*;
+
+    #[test]
+    fn a_card_slides_slowly_and_eases_in_and_out() {
+        assert!(
+            super::super::SLIDE.as_millis() >= 500,
+            "slow enough to follow"
+        );
+        assert_eq!(ease_in_out_cubic(0.0), 0.0);
+        assert_eq!(ease_in_out_cubic(0.5), 0.5);
+        assert_eq!(ease_in_out_cubic(1.0), 1.0);
+        // Gentle at both ends, so a tenth of the time moves the card well under a tenth of the way.
+        assert!(ease_in_out_cubic(0.1) < 0.01);
+        assert!(ease_in_out_cubic(0.9) > 0.99);
+        let steps: Vec<f32> = (0..=20)
+            .map(|i| ease_in_out_cubic(i as f32 / 20.0))
+            .collect();
+        assert!(steps.windows(2).all(|w| w[1] >= w[0]), "never goes back");
+    }
+}

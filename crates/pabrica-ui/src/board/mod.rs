@@ -96,8 +96,8 @@ pub struct BoardView {
     _watch: Task<()>,
 }
 
-/// How long a card slides into its new column.
-pub(super) const SLIDE: Duration = Duration::from_millis(250);
+/// How long a card takes to slide into its new column: slow enough to follow by eye.
+pub(super) const SLIDE: Duration = Duration::from_millis(650);
 
 /// A card moving between columns; `seq` gives each move its own animation id.
 #[derive(Clone, Copy)]
