@@ -110,6 +110,7 @@ pub struct ActionRecord {
 
 /// `actions.list` filters. Everything is optional.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ActionFilter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<Timestamp>,
@@ -179,8 +180,9 @@ fn secret_name(key: &str) -> bool {
         || k == "value"
 }
 
+/// Whether `s` holds a token anywhere, as in `curl -H 'Authorization: Bearer ...'` (security review S12).
 fn secret_value(s: &str) -> bool {
-    [
+    const PREFIXES: [&str; 10] = [
         "ghp_",
         "gho_",
         "ghu_",
@@ -190,12 +192,27 @@ fn secret_value(s: &str) -> bool {
         "sk-",
         "xoxb-",
         "xoxp-",
-        "Bearer ",
-        "Basic ",
-        "-----BEGIN",
-    ]
-    .iter()
-    .any(|p| s.starts_with(p))
+        "xapp-",
+    ];
+    let token_char = |c: char| c.is_ascii_alphanumeric() || "-_.+/=".contains(c);
+    // `word` at a word start, followed by at least `min` token characters.
+    let found = |word: &str, min: usize| {
+        s.match_indices(word).any(|(i, _)| {
+            let prev = s[..i].chars().next_back();
+            let starts = prev.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            starts
+                && s[i + word.len()..]
+                    .chars()
+                    .take_while(|c| token_char(*c))
+                    .count()
+                    >= min
+        })
+    };
+    s.contains("-----BEGIN")
+        || PREFIXES.iter().any(|p| found(p, 8))
+        || ["Bearer ", "bearer ", "Basic ", "basic ", "token "]
+            .iter()
+            .any(|p| found(p, 16))
 }
 
 /// `params` safe to keep: secret-looking fields hidden, long text cut to its length.
@@ -259,7 +276,7 @@ mod tests {
             "key": "github.token",
             "value": "abc",
             "nested": {"api_token": "t", "Password": "p", "title": "fine"},
-            "list": ["ghp_123", "ok"],
+            "list": ["ghp_0123456789abcdef", "ok"],
             "body": long,
         });
         assert_eq!(
@@ -272,6 +289,25 @@ mod tests {
                 "body": format!("({} chars)", PAYLOAD_TEXT_MAX + 1),
             })
         );
+    }
+
+    #[test]
+    fn a_token_anywhere_in_a_string_is_hidden() {
+        for secret in [
+            "curl -H 'Authorization: Bearer abcdefghijklmnop0123' https://api.example.com",
+            "git push https://x:ghp_0123456789abcdefghij@github.com/o/r",
+            "export KEY=sk-ant-api03-abcdefgh",
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+        ] {
+            assert_eq!(scrub_payload(&json!(secret)), json!("(hidden)"), "{secret}");
+        }
+        for fine in [
+            "task-123 is done",
+            "Basic setup of the desk-top",
+            "ask-me later",
+        ] {
+            assert_eq!(scrub_payload(&json!(fine)), json!(fine), "{fine}");
+        }
     }
 
     #[test]

@@ -107,8 +107,16 @@ pub fn run_cli_on(
     };
     // `actions.export` is `actions.list` printed one action per line, for analysis tools.
     let (method, params, export) = match export_format(&method, params) {
-        Ok((params, format)) => ("actions.list".to_owned(), params, Some(format)),
-        Err(params) => (method, params, None),
+        Ok((params, Some(format))) => ("actions.list".to_owned(), params, Some(format)),
+        Ok((params, None)) => (method, params, None),
+        Err(e) => {
+            print_response(
+                out,
+                &Response::err(0, ErrorCode::InvalidParams, e),
+                args.pretty,
+            );
+            return EXIT_API_ERROR;
+        }
     };
     // Check locally first, so a typo fails fast even when the app is not running.
     if let Err(e) = Command::from_method(&method, params.clone()) {
@@ -244,9 +252,9 @@ enum Export {
 fn export_format(
     method: &str,
     mut params: serde_json::Value,
-) -> Result<(serde_json::Value, Export), serde_json::Value> {
+) -> Result<(serde_json::Value, Option<Export>), String> {
     if method != "actions.export" {
-        return Err(params);
+        return Ok((params, None));
     }
     let format = params
         .as_object_mut()
@@ -254,9 +262,10 @@ fn export_format(
         .and_then(|f| f.as_str().map(str::to_owned));
     let format = match format.as_deref() {
         Some("csv") => Export::Csv,
-        _ => Export::Jsonl,
+        None | Some("jsonl") => Export::Jsonl,
+        Some(f) => return Err(format!("format must be jsonl or csv, not {f}")),
     };
-    Ok((params, format))
+    Ok((params, Some(format)))
 }
 
 const CSV_COLUMNS: [&str; 9] = [
@@ -332,12 +341,13 @@ mod export_tests {
     #[test]
     fn export_takes_the_format_out_and_lists_instead() {
         let (p, f) = export_format("actions.export", json!({"format": "csv", "limit": 0})).unwrap();
-        assert_eq!((p, f), (json!({"limit": 0}), Export::Csv));
+        assert_eq!((p, f), (json!({"limit": 0}), Some(Export::Csv)));
         assert_eq!(
             export_format("actions.export", json!(null)).unwrap().1,
-            Export::Jsonl
+            Some(Export::Jsonl)
         );
-        assert!(export_format("board.get", json!({})).is_err());
+        assert!(export_format("actions.export", json!({"format": "xml"})).is_err());
+        assert_eq!(export_format("board.get", json!({})).unwrap().1, None);
     }
 
     #[test]

@@ -1193,8 +1193,21 @@ impl Command {
             if let Some(p) = params {
                 o.insert("params".into(), p);
             }
-            serde_json::from_value::<Command>(o.into())
+            serde_path_to_error::deserialize::<_, Command>(serde_json::Value::Object(o))
         };
+        // BoardFilter also loads from config.yaml, which keeps unknown keys, so only the API refuses them.
+        let filter_keys = params.get("filter").and_then(serde_json::Value::as_object);
+        if method == "board.get"
+            && let Some(k) = filter_keys.and_then(|f| {
+                let known = serde_json::to_value(BoardFilter::default()).unwrap_or_default();
+                f.keys().find(|k| known.get(k.as_str()).is_none()).cloned()
+            })
+        {
+            return Err(EngineError::new(
+                ErrorCode::InvalidParams,
+                format!("filter has no field {k}"),
+            ));
+        }
         let empty = params.is_null() || params.as_object().is_some_and(|o| o.is_empty());
         // Unit variants want no params; struct variants with defaults want `{}`.
         attempt(Some(if params.is_null() {
@@ -1209,7 +1222,23 @@ impl Command {
                 Err(e)
             }
         })
-        .map_err(|e| EngineError::new(ErrorCode::InvalidParams, e.to_string()))
+        .map_err(|e| EngineError::new(ErrorCode::InvalidParams, param_error(&e)))
+    }
+}
+
+/// A params error that names its field, e.g. "until must be an RFC 3339 time".
+fn param_error(e: &serde_path_to_error::Error<serde_json::Error>) -> String {
+    let path = e.path().to_string();
+    let field = path.strip_prefix("params.").unwrap_or("");
+    let inner = e.inner().to_string();
+    // chrono's parse errors say nothing about times or fields.
+    let time = ["input ", "premature end of input", "trailing input"]
+        .iter()
+        .any(|p| inner.starts_with(p));
+    match field {
+        "" => inner,
+        f if time => format!("{f} must be an RFC 3339 time, like 2026-12-20T09:00:00Z"),
+        f => format!("{f}: {inner}"),
     }
 }
 
@@ -1817,5 +1846,42 @@ mod access_tests {
             assert!(agent_denied(name), "{name}");
         }
         assert!(Command::info("app.action").is_some_and(|m| m.access.chat_denied()));
+    }
+}
+
+#[cfg(test)]
+mod params_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn message(method: &str, params: serde_json::Value) -> String {
+        let e = Command::from_method(method, params).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams);
+        e.message
+    }
+
+    #[test]
+    fn a_bad_time_names_its_field() {
+        assert!(
+            message("dnd.set", json!({"until": "garbage"}))
+                .starts_with("until must be an RFC 3339 time")
+        );
+        assert!(
+            message("actions.list", json!({"since": "yesterday"})).starts_with("since must be")
+        );
+        assert!(
+            message("todo.create", json!({"title": "x", "due_at": "tomorrow"}))
+                .starts_with("due_at must be")
+        );
+    }
+
+    #[test]
+    fn unknown_filter_keys_are_refused() {
+        assert_eq!(
+            message("board.get", json!({"filter": {"kind": "bug"}})),
+            "filter has no field kind"
+        );
+        assert!(Command::from_method("board.get", json!({"filter": {"kinds": ["bug"]}})).is_ok());
+        assert!(message("actions.list", json!({"nope": 1})).contains("nope"));
     }
 }

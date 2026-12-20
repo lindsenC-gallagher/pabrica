@@ -29,7 +29,7 @@ pabrica api version --pretty                         # indented output
 
 `not_found`, `invalid_params`, `unknown_method`, `rule` (breaks a board rule, such as an illegal status change), `conflict`, `unsupported`, `denied` (you said no), `remote` (GitHub, ADO or GitLab failed), `internal`, `stopped` (the engine shut down), `forbidden` (only the pabrica window may do this, or an agent session reached past its own task).
 
-`invalid_params` also covers params that parse but make no sense: a blank title, a `before_due` reminder on a todo with no `due_at`, or an `actions.list` actor that is not one of the five.
+`invalid_params` names the field it is about, such as `until must be an RFC 3339 time`. It also covers params that parse but make no sense: a blank title, a `before_due` reminder on a todo with no `due_at`, an `actions.list` actor that is not one of the five, an unknown key in a `board.get` or `actions.list` filter, or an `actions.export` format other than `jsonl` or `csv`.
 
 Inside an agent session the CLI sends `PABRICA_SESSION_ID` and `PABRICA_SESSION_TOKEN` with each call. A session id without its matching token is refused. A call from a session may change only its own task and row, and may not use `config.patch`, `secret.set`, `secret.delete`, `terminal.*` or `image.get`. Snoozing or reopening a Human review or Merge task works only from the window.
 
