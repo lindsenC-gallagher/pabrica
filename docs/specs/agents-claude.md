@@ -209,6 +209,7 @@ Agents: Agent 1 to N, all dynamic, and me (human). There is no roster to configu
 
 ## Status
 
+- **Cleanup briefs (2026-12-21):** Ready-for-review cleanup checks that the PR's `AB#` work item is the right one and blocks with what looks wrong when it is not. Post-merge cleanup lists what is left (work item state, open threads, TODOs the diff added, follow-ups asked for) without doing any of it. Both write nothing. Test: `cleanup_tasks_check_the_work_item_and_write_nothing`.
 S6 driver done (2026-12-16). In `pabrica-agents`:
 
 - **Done:** `ClaudeDriver` (spawns `claude -p` in stream-json mode behind a `Launcher` trait), `FakeDriver`, stream parser `stream::parse_line` + `StreamState`, session helpers (`apply_event`, `needs_human`, `resume_spec`, `state_after_restart`, `transcript_event`), `ContextPolicy`/`decide`/`ContextMonitor`/`handoff_request`, `ModelTable`/`pick_model`/`default_roster`, `system_rules` and `task_prompt`.

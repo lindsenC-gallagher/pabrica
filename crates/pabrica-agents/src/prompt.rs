@@ -123,6 +123,23 @@ pub fn kind_brief(kind: TaskKind) -> Option<&'static str> {
              - Written by a person: the summary is your verdict (the signals you used, whether you agree, the fix you propose). The human decides.\n\
              When in doubt about either question, call `task.block` with your verdict instead: the human decides."
         }
+        TaskKind::CleanupReady => {
+            "The PR just went ready for review. Check that the work item it links (`AB#<id>` in the title or body) \
+             is the right one for this change. Read the PR with `pabrica api pr.get` and the work item with \
+             `pabrica api workitem.get`, and compare what the work item asks with what the PR changes. \
+             Do not change, create or commit any files, and do not write to the PR or the work item. \
+             If the link is right, say so in one line with `task.complete`. If it is missing, points at \
+             another item, or the PR does more or less than the item asks, call `task.block` saying what looks \
+             wrong and which item you think it should be."
+        }
+        TaskKind::CleanupMerged => {
+            "The PR is merged. List what is left to tidy, for the human; do not do any of it. Read the PR \
+             with `pabrica api pr.get` and its work item (`AB#<id>` in the title or body) with \
+             `pabrica api workitem.get`. Report with `task.complete`, in short bullets: the work item's state \
+             and whether it should move on (for example Resolved or Closed), review threads still open, \
+             TODO or FIXME comments the diff added, and follow-ups people asked for in comments. \
+             Do not change, create or commit any files, and do not write to the PR or the work item."
+        }
         _ => return None,
     })
 }
@@ -567,5 +584,22 @@ mod tests {
         assert!(r.contains("recommended answer"), "{r}");
         let p = kind_brief(TaskKind::Plan).unwrap();
         assert!(p.contains("answers") && p.contains("send it back"), "{p}");
+    }
+
+    #[test]
+    fn cleanup_tasks_check_the_work_item_and_write_nothing() {
+        let ready = kind_brief(TaskKind::CleanupReady).unwrap();
+        assert!(
+            ready.contains("AB#") && ready.contains("`task.block`"),
+            "{ready}"
+        );
+        let merged = kind_brief(TaskKind::CleanupMerged).unwrap();
+        assert!(
+            merged.contains("TODO") && merged.contains("do not do any of it"),
+            "{merged}"
+        );
+        for b in [ready, merged] {
+            assert!(b.contains("do not write to the PR or the work item"), "{b}");
+        }
     }
 }
