@@ -31,7 +31,7 @@ pabrica api version --pretty                         # indented output
 
 `invalid_params` names the field it is about, such as `until must be an RFC 3339 time`. It also covers params that parse but make no sense: a blank title, a `before_due` reminder on a todo with no `due_at`, an `actions.list` actor that is not one of the five, an unknown key in a `board.get` or `actions.list` filter, or an `actions.export` format other than `jsonl` or `csv`.
 
-Inside an agent session the CLI sends `PABRICA_SESSION_ID` and `PABRICA_SESSION_TOKEN` with each call. A session id without its matching token is refused. A call from a session may change only its own task and row, and may not use `config.patch`, `secret.set`, `secret.delete`, `terminal.*` or `image.get`. Snoozing or reopening a Human review or Merge task works only from the window.
+Inside an agent session the CLI sends `PABRICA_SESSION_ID` and `PABRICA_SESSION_TOKEN` with each call. A session id without its matching token is refused. A call from a session may change only its own task and row. Each method below says who may call it: "Not from an agent session" methods (such as `app.navigate`, `chat.send`, `task.reply`, `config.patch` and `terminal.*`) are refused with `forbidden`, and a chat always asks you first. A session's token stops working when its process exits. A task an agent creates is always its own: no assignee, and not a Verify matrix, draft PR, mark ready, merge, review, signoff, Fill in TFS, cleanup or Claude mention task. A review of someone else's code may read only its own row, task, PR and work item. Snoozing or reopening a Human review or Merge task works only from the window.
 
 ### Calls the window must allow
 

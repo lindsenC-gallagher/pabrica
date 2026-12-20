@@ -127,7 +127,8 @@ A feature or bug row with `yolo` on runs to the end without me. Agents decide, p
 
 - merging, marking ready (`gh pr merge/ready`, `pabrica api pr.merge/pr.mark_ready`)
 - a force push, `git push` naming `main`/`master`, a `+` or `:` refspec, or `--delete`
-- `secret.*`, `config.patch`, `terminal.*`
+- any `pabrica api` method an agent may not call (`secret.*`, `config.patch`, `terminal.*`, `app.*` navigation and actions, chat writes, `task.reply`, notifications, `dnd.set`; DECISIONS C9)
+- `WebFetch` to a host not in `agents.web_hosts` (default empty), and every `WebSearch` (DECISIONS C12)
 - deleting a branch (`git branch -d/-D`) or a worktree (`git worktree remove/prune`)
 - network installs: `npm/pnpm/yarn install|add`, `pip install`, `cargo install|add`, `go get`, `curl`, `wget`, `winget`, `npx` and the like
 - any path outside the worktree (absolute elsewhere, `..`, `~`), `sudo`, command substitution, MCP or unknown tools

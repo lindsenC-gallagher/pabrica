@@ -64,8 +64,23 @@ Method names are the serde names of `core::protocol::Command` variants, so the A
 | **app** | `app.focus`, `app.navigate`, `app.screen`, `notify`, `events.subscribe`, `version` |
 
 - **`app.screen`** returns what is on screen now: page, selection and filter. The chat feature uses it.
-- **`app.navigate`** opens a page or an entity in the GUI.
-- **Only the app window merges.** `pr.merge`, `pr.mark_ready`, `app.confirm` and `session.permission` are refused on the socket with `forbidden`. So are `task.close`, `task.complete` and `task.update` on a Human review or Merge task. Each request carries its origin (`Origin::Ui` in process, `Origin::Socket` for the API server), and the engine checks it. Socket subscribers never get `confirm_request` events (review finding 3, decision D11).
+- **`app.navigate`** opens a page or an entity in the GUI. A URL route opens only `http`, `https` or `mailto`; anything else (`file:`, `ms-msdt:`, `search-ms:`) is dropped, so a link cannot run a program (DECISIONS C9).
+- **Who may call what.** Each entry in `Command::METHODS` has an `Access` level, and every caller check reads it. `docs/api.md` prints it after each method's help.
+
+  | Access | Window | Plain API client | Agent session | Chat |
+  |---|---|---|---|---|
+  | `Read` | yes | yes | yes, not on an untrusted row | yes |
+  | `UntrustedRead` | yes | yes | yes, own row only when untrusted | yes |
+  | `ReadNoSession` | yes | yes | no | no |
+  | `Write` | yes | yes (my OK if an agent owns the target) | own task or row | asks unless changes are allowed |
+  | `ChatAsk` | yes | as `Write` | own task or row | always asks |
+  | `AgentDenied` | yes | as `Write` | no | always asks |
+  | `NoSession` | yes | as `Write` | no | no |
+  | `Confirm` | yes | my OK in the window | no | always asks |
+  | `WindowOnly` | yes | no | no | no |
+
+  `app.action` is `NoSession`; `app.navigate`, chat writes, `task.reply`, `notification.*` writes and `dnd.set` are `AgentDenied`; `chat.confirm` and `chat.set_allow_writes` are `WindowOnly` (security review, 2026-12-20).
+- **Only the app window merges.** `pr.merge`, `pr.mark_ready`, `app.confirm`, `session.permission`, `chat.confirm` and `chat.set_allow_writes` are refused on the socket with `forbidden`. So are `task.close`, `task.complete` and `task.update` on a Human review or Merge task. Each request carries its origin (`Origin::Ui` in process, `Origin::Socket` for the API server), and the engine checks it. Socket subscribers never get `confirm_request` events (review finding 3, decision D11).
 - **`secret.get` does not exist.**
 
 ## Key types
