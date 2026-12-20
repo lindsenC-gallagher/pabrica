@@ -456,6 +456,7 @@ fn open_temp(cx: &mut App, content: &str, ext: &str) {
     let dir = std::env::temp_dir().join("pabrica-diagrams");
     let path = dir.join(format!("{:x}.{ext}", key(content, false)));
     if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&path, content).is_ok() {
+        // Our own generated file, never a link from content.
         cx.open_url(&file_url(&path));
     }
 }

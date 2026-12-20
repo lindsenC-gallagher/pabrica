@@ -92,6 +92,43 @@ impl LinkPolicy {
     }
 }
 
+/// Schemes pabrica hands to the system. Others (`file:`, `ms-msdt:`, `search-ms:`) can run code.
+pub fn safe_scheme(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(s, _)| {
+        ["http", "https", "mailto"]
+            .iter()
+            .any(|k| s.eq_ignore_ascii_case(k))
+    })
+}
+
+/// Whether the web view may show `url`: `http(s)` pages only.
+pub fn web_scheme(url: &str) -> bool {
+    safe_scheme(url) && url.contains("://")
+}
+
+/// Opens `url` with the system handler, but only for a safe scheme (security review S1, S5).
+pub fn open_external(url: &str, cx: &mut App) {
+    if safe_scheme(url) {
+        cx.open_url(url);
+    } else {
+        eprintln!("pabrica: not opening {url}: only http, https and mailto links open");
+    }
+}
+
+/// Opens an agent-reported screenshot with the system viewer, only if it is an image file.
+pub fn open_image(path: &std::path::Path, cx: &mut App) {
+    let image = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["png", "jpg", "jpeg", "gif", "webp", "bmp"]
+            .iter()
+            .any(|k| e.eq_ignore_ascii_case(k))
+    });
+    if image {
+        cx.open_with_system(path);
+    } else {
+        eprintln!("pabrica: not opening {}: not an image", path.display());
+    }
+}
+
 /// The lower-case host of an `http(s)://` URL, or of a bare host such as `github.com`.
 pub fn host_of(url: &str) -> Option<String> {
     let rest = match url.split_once("://") {
@@ -136,6 +173,16 @@ impl PageMessage {
             _ => None,
         }
     }
+}
+
+/// Whether a web view tab may go to `url`: web pages only, never `file:` or an app protocol (S11).
+pub fn may_navigate(url: &str) -> bool {
+    web_scheme(url) || url.starts_with("about:") || url.starts_with("blob:")
+}
+
+/// Whether page `from` may send `message`. Copy and icon fetches only from code hosts (S11).
+pub fn page_may_send(policy: &LinkPolicy, from: &str, message: &PageMessage) -> bool {
+    *message == PageMessage::Close || policy.is_code_link(from)
 }
 
 /// Reports the page's favicon links once the page has its head.
@@ -226,7 +273,7 @@ pub fn open(url: &str, cx: &mut App) {
     if policy(cx).opens_here(url) {
         open_here(url, cx);
     } else {
-        cx.open_url(url);
+        open_external(url, cx);
     }
 }
 
@@ -246,7 +293,7 @@ pub fn set_host(f: impl Fn(String, &mut App) + 'static, cx: &mut App) {
 pub fn open_here(url: &str, cx: &mut App) {
     match cx.try_global::<Host>().map(|h| h.0.clone()) {
         Some(host) => host(url.to_owned(), cx),
-        None => cx.open_url(url),
+        None => open_external(url, cx),
     }
 }
 
@@ -280,7 +327,7 @@ impl LinkAction {
     pub fn run(self, url: &str, cx: &mut App) {
         match self {
             LinkAction::OpenHere => open_here(url, cx),
-            LinkAction::OpenInBrowser => cx.open_url(url),
+            LinkAction::OpenInBrowser => open_external(url, cx),
             LinkAction::CopyLink => cx.write_to_clipboard(ClipboardItem::new_string(url.into())),
         }
     }
@@ -463,5 +510,46 @@ mod tests {
             .map(|a| a.label())
             .collect();
         assert_eq!(labels, ["Open here", "Open in browser", "Copy link"]);
+    }
+
+    #[test]
+    fn only_web_and_mail_links_reach_the_system() {
+        for ok in [
+            "https://example.com/a",
+            "HTTP://example.com",
+            "mailto:me@example.com",
+        ] {
+            assert!(safe_scheme(ok), "{ok}");
+        }
+        for bad in [
+            "file:///C:/Users/me/run.bat",
+            r"file://\\host\share\x.exe",
+            r"search-ms:query=x&crumb=location:\\host\share",
+            "ms-msdt:/id PCWDiagnostic",
+            r"C:\Windows\System32\calc.exe",
+            "javascript:alert(1)",
+            " https://example.com",
+            "run.bat",
+        ] {
+            assert!(!safe_scheme(bad), "{bad}");
+            assert!(!may_navigate(bad), "{bad}");
+        }
+        assert!(!web_scheme("mailto:me@example.com"));
+        assert!(may_navigate("https://login.example.com/sso"));
+    }
+
+    #[test]
+    fn only_code_host_pages_may_copy_or_fetch_icons() {
+        let p = LinkPolicy::from_config(&config());
+        let copy = PageMessage::Copy("x".into());
+        assert!(page_may_send(&p, "https://github.com/o/r", &copy));
+        assert!(!page_may_send(&p, "https://evil.example.org/", &copy));
+        let icons = PageMessage::Icons(vec![]);
+        assert!(!page_may_send(&p, "https://evil.example.org/", &icons));
+        assert!(page_may_send(
+            &p,
+            "https://evil.example.org/",
+            &PageMessage::Close
+        ));
     }
 }

@@ -433,7 +433,7 @@ impl Workspace {
                 if crate::webview::policy(cx).opens_here(&u) {
                     self.open_web(u, window, cx);
                 } else {
-                    cx.open_url(&u);
+                    crate::webview::open_external(&u, cx);
                 }
                 return;
             }
@@ -449,15 +449,18 @@ impl Workspace {
     /// Shows `url` in a web view tab, switching to its tab if one has it open already.
     /// Opens the browser instead if the web view cannot start.
     fn open_web(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::webview::web_scheme(&url) {
+            return crate::webview::open_external(&url, cx);
+        }
         if let Some(i) = self.tabs.iter().position(|(p, _)| p.read(cx).url() == url) {
             return self.switch_tab(Some(i), cx);
         }
         let pane = cx.new(|cx| WebPane::new(url.clone(), window, cx));
         if !pane.read(cx).started() {
-            return cx.open_url(&url);
+            return crate::webview::open_external(&url, cx);
         }
         let sub = cx.subscribe_in(&pane, window, |ws, _, ev: &NewTab, window, cx| {
-            ws.open_web(ev.0.clone(), window, cx)
+            ws.open_page_tab(ev.0.clone(), window, cx)
         });
         let close = cx.subscribe(&pane, |ws, pane, _: &CloseTab, cx| {
             if let Some(i) = ws.tabs.iter().position(|(p, _)| *p == pane) {
@@ -468,8 +471,20 @@ impl Workspace {
         self.switch_tab(Some(self.tabs.len() - 1), cx);
     }
 
+    /// A tab a page asked for with `window.open`; capped so a page cannot flood the window.
+    fn open_page_tab(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        const MAX_TABS: usize = 20;
+        if self.tabs.len() >= MAX_TABS {
+            return eprintln!("pabrica: not opening {url}: {MAX_TABS} web tabs are open");
+        }
+        self.open_web(url, window, cx);
+    }
+
     /// Shows a pinned page in place of the page, with no tab. Its pane stays loaded when you leave.
     fn open_pin(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::webview::web_scheme(&url) {
+            return crate::webview::open_external(&url, cx);
+        }
         let i = match self
             .pinned
             .iter()
@@ -479,11 +494,11 @@ impl Workspace {
             None => {
                 let pane = cx.new(|cx| WebPane::new(url.clone(), window, cx));
                 if !pane.read(cx).started() {
-                    return cx.open_url(&url);
+                    return crate::webview::open_external(&url, cx);
                 }
                 // Links it opens in a new window become ordinary web tabs.
                 let sub = cx.subscribe_in(&pane, window, |ws, _, ev: &NewTab, window, cx| {
-                    ws.open_web(ev.0.clone(), window, cx)
+                    ws.open_page_tab(ev.0.clone(), window, cx)
                 });
                 self.pinned.push((pane, sub));
                 self.pinned.len() - 1

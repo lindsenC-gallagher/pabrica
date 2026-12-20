@@ -276,7 +276,7 @@ impl WebPane {
                     .label("Open in browser")
                     .ghost()
                     .small()
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                    .on_click(move |_, _, cx| super::open_external(&url, cx)),
             )
     }
 }
@@ -319,15 +319,19 @@ fn build(
 ) -> anyhow::Result<WebView> {
     platform::init()?;
     let (title, nav, open, page) = (tx.clone(), tx.clone(), tx.clone(), tx);
+    let code = super::policy(cx);
     let builder = WebViewBuilder::new_with_web_context(context)
         .with_url(url)
         .with_initialization_script(super::ICON_SCRIPT)
         .with_initialization_script(super::keys::script(&super::policy(cx).keys))
         .with_ipc_handler(move |req| {
-            if let Some(m) = super::PageMessage::parse(req.body()) {
+            if let Some(m) = super::PageMessage::parse(req.body())
+                .filter(|m| super::page_may_send(&code, &req.uri().to_string(), m))
+            {
                 let _ = page.send(Report::Page(m));
             }
         })
+        .with_navigation_handler(|url| super::may_navigate(&url))
         .with_bounds(rect(Bounds::default()))
         .with_document_title_changed_handler(move |t| {
             let _ = title.send(Report::Title(t));

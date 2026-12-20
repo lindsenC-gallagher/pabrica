@@ -79,7 +79,7 @@ pub(super) fn matrix_view(
                         Some(path) => cell
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.secondary))
-                            .on_click(move |_, _, cx| cx.open_with_system(&path)),
+                            .on_click(move |_, _, cx| crate::webview::open_image(&path, cx)),
                         None => cell,
                     }
                 }
