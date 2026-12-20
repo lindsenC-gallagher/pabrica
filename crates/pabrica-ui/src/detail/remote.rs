@@ -194,7 +194,7 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
         .map(|p| p.fetched_at);
     let mut body = v_flex().gap_1().child(refresh_bar(pane, cached, cx));
     let Some(snap) = &pane.pr_snap else {
-        return body.child(muted("Loading the pull request...", cx));
+        return body.child(not_loaded(pane, "Loading the pull request...", cx));
     };
     let pr = EntityRef::Pr(snap.pr.clone());
     body = body.child(h_flex().gap_1().flex_wrap().child(ask_button(
@@ -394,7 +394,7 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
         .map(|w| w.fetched_at);
     let mut body = v_flex().gap_1().child(refresh_bar(pane, cached, cx));
     let Some(snap) = &pane.wi_snap else {
-        return body.child(muted("Loading the work item...", cx));
+        return body.child(not_loaded(pane, "Loading the work item...", cx));
     };
     body = body.child(h_flex().gap_1().child(ask_button(
         "wi-ask",
@@ -565,6 +565,17 @@ fn link_line(i: usize, l: &WorkItemLink, cx: &mut Context<DetailPane>) -> impl I
             None => crate::webview::open(&url, cx),
         }));
     crate::webview::with_link_menu(line, menu_url)
+}
+
+/// The line in place of a PR or work item that has not loaded: `loading`, or why it never will.
+fn not_loaded(pane: &DetailPane, loading: &'static str, cx: &Context<DetailPane>) -> Div {
+    match pane.remote_note {
+        Some(_) => muted(
+            "Could not load it, and nothing is cached. Check Settings → Integrations, then Refresh.",
+            cx,
+        ),
+        None => muted(loading, cx),
+    }
 }
 
 #[cfg(test)]
