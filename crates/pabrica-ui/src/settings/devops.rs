@@ -28,7 +28,6 @@ impl SettingsPage {
         };
         let mut col = v_flex()
             .gap_2()
-            .child(div().text_lg().child("DevOps"))
             .child(div().text_xs().text_color(theme.muted_foreground).child(
                 "What the DevOps page reads. Sign-in stays with kubectl and the aws CLI, so nothing secret is kept here. Make dashboards on the DevOps page.",
             ))

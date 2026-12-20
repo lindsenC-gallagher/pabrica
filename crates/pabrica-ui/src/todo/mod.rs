@@ -1244,7 +1244,7 @@ impl Render for TodoPage {
             footer = footer.child(div().text_color(theme.muted_foreground).child(s.clone()));
         }
         footer = footer.child(div().flex_1()).child(
-            div().text_color(theme.muted_foreground).child(
+            div().min_w_0().text_color(theme.muted_foreground).child(
                 "n new · e edit · x done · d due · r remind · s snooze · l link · p promote · Del delete · / filter",
             ),
         );

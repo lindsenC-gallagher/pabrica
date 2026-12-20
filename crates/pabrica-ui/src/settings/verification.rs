@@ -28,7 +28,6 @@ impl SettingsPage {
         let envs = self.config.verification.environments.clone();
         let mut col = v_flex()
             .gap_2()
-            .child(div().text_lg().child("Verification"))
             .child(div().text_xs().text_color(theme.muted_foreground).child(
                 "Where a Verify matrix task checks a change: each environment at each screen size. Add the task to a pipeline in Settings → Pipeline.",
             ));

@@ -227,16 +227,21 @@ fn form_bar(
 
 fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
     let theme = cx.theme().clone();
-    let head = |label: &str, col: Option<Column>| {
-        let Some(s) = &this.snapshot else {
-            return label.to_owned();
-        };
-        let shown = super::nav::column_count(&s.counts, col);
-        let total = this
-            .totals
-            .as_ref()
-            .map(|t| super::nav::column_count(t, col));
-        format!("{label}  {}", super::nav::count_label(shown, total))
+    // In a narrow column the count drops under the label, so neither wraps mid-word.
+    let head = |label: &'static str, col: Option<Column>| {
+        let count = this.snapshot.as_ref().map(|s| {
+            let shown = super::nav::column_count(&s.counts, col);
+            let total = this
+                .totals
+                .as_ref()
+                .map(|t| super::nav::column_count(t, col));
+            super::nav::count_label(shown, total)
+        });
+        h_flex()
+            .flex_wrap()
+            .gap_x_2()
+            .child(div().whitespace_nowrap().child(label))
+            .children(count.map(|c| div().whitespace_nowrap().child(c)))
     };
     let mut header = h_flex()
         .border_b_1()
@@ -891,26 +896,32 @@ fn row_header(
             .into_any_element(),
         (None, None) => div().into_any_element(),
     };
-    chips = chips
-        .child(
-            line()
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .w(px(68.0))
-                        .text_color(theme.muted_foreground)
-                        .child(gpui_component::Icon::new(gpui_component::IconName::Github).xsmall())
-                        .child(":"),
-                )
-                .child(pr_value),
-        )
-        .children(pr_status)
-        .child(ado_item)
-        .child(ado_task)
-        .child(
-            line()
-                .child(label("branch:".into()))
-                .children(super::nav::branch_line(view).map(|b| {
+    // A personal row has no code: its blank PR, ADO and branch lines would be noise.
+    let code = view.row.kind != pabrica_core::RowKind::Personal
+        || view.row.pr.is_some()
+        || view.row.work_item.is_some();
+    chips = chips.when(code, |chips| {
+        chips
+            .child(
+                line()
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .w(px(68.0))
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                gpui_component::Icon::new(gpui_component::IconName::Github)
+                                    .xsmall(),
+                            )
+                            .child(":"),
+                    )
+                    .child(pr_value),
+            )
+            .children(pr_status)
+            .child(ado_item)
+            .child(ado_task)
+            .child(line().child(label("branch:".into())).children(
+                super::nav::branch_line(view).map(|b| {
                     let url = view.pr.as_ref().and_then(super::nav::branch_url);
                     value(b.clone())
                         .id(("branch-line", index))
@@ -926,8 +937,9 @@ fn row_header(
                                     crate::webview::open(&url, cx);
                                 })
                         })
-                })),
-        );
+                }),
+            ))
+    });
     chips = chips.child(chip(view.row.kind.label(), kind).bg(kind.opacity(0.12)));
     if let Some(w) = &view.work_item {
         chips = chips.child(chip(
@@ -1062,6 +1074,8 @@ fn card(
     let who = t.assignee_name.clone();
     let mut meta = h_flex()
         .gap_1()
+        // A narrow column puts who has it on its own line instead of clipping it.
+        .flex_wrap()
         .items_center()
         .child(short_ref(t.task.short_ref(), cx))
         .child(

@@ -723,7 +723,7 @@ impl Render for Palette {
             .bordered(false)
             .large()
             .max_h(gpui::px(420.0))
-            .placeholder("Search rows, tasks, todos, PRs, work items, agents, or paste a link.  > commands  # numbers  @ agents  t: todos");
+            .placeholder("Search or paste a link  > commands  # ids  @ agents");
         let mut i = 0;
         while i < self.entries.len() {
             let group = self.entries[i].group;

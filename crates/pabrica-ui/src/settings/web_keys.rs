@@ -83,7 +83,7 @@ impl SettingsPage {
             let off = cfg.off_keys.iter().any(|k| k == key);
             every = every.child(
                 Checkbox::new(SharedString::from(format!("web-key-off-{key}")))
-                    .label(format!("{key}   {what}"))
+                    .label(format!("{key:<2}  {what}"))
                     .checked(off)
                     .on_click(cx.listener(move |p, on: &bool, _, cx| {
                         let list = toggled(&p.config.ui.web_keys.off_keys, key, *on);
