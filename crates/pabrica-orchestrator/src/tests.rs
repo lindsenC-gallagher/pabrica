@@ -4145,6 +4145,46 @@ async fn a_sessions_token_stops_working_once_its_process_exits() {
 }
 
 #[tokio::test]
+async fn a_verify_sessions_live_password_never_reaches_the_log() {
+    let mut cfg = config();
+    cfg.verification.environments =
+        serde_json::from_value(serde_json::json!([{ "name": "CC" }])).unwrap();
+    let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
+    h.secrets
+        .set(&pabrica_core::verify_secret_key("CC"), "hunter2-pw")
+        .unwrap();
+    let mut n = NewRow::new(RowKind::Personal, "verify");
+    n.repo = Some("app".into());
+    let Reply::Created { id } = h.call(Command::RowCreate(n)).await else {
+        panic!()
+    };
+    let mut t = NewTask::manual(RowId(id), "Verify");
+    t.kind = TaskKind::VerifyMatrix;
+    h.call(Command::TaskCreate(t)).await;
+    h.sessions(1).await;
+    assert_eq!(h.driver.env_of(0, "PABRICA_VERIFY_SECRET_CC"), "hunter2-pw");
+    h.driver.emit(
+        0,
+        AgentEvent::ToolUse {
+            name: "Bash".into(),
+            summary: "Bash: login --password hunter2-pw".into(),
+        },
+    );
+    let logged = || async {
+        let Reply::Actions(a) = h.call(Command::ActionsList(Default::default())).await else {
+            panic!()
+        };
+        a.into_iter()
+            .find(|a| a.kind == ActionKind::AgentToolCall)
+            .map(|a| a.payload.to_string())
+    };
+    h.until(|| async { logged().await.is_some() }).await;
+    let summary = logged().await.unwrap();
+    assert!(!summary.contains("hunter2-pw"), "{summary}");
+    assert!(summary.contains("(hidden)"), "{summary}");
+}
+
+#[tokio::test]
 async fn an_old_processs_late_exit_keeps_the_resumed_one_registered() {
     let h = H::new();
     h.feature("take over").await;

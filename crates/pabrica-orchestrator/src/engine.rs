@@ -607,6 +607,32 @@ impl Core {
         self.deps.clock.now()
     }
 
+    /// A Verify matrix session's tool call with its live passwords hidden, before the log and the
+    /// transcript see it (security review S12).
+    fn hide_verify_secrets(&self, session: &SessionId, event: AgentEvent) -> AgentEvent {
+        let AgentEvent::ToolUse { name, summary } = event else {
+            return event;
+        };
+        let kind = self
+            .state
+            .session(session)
+            .and_then(|s| self.state.task(s.task_id.as_ref()?).ok())
+            .map(|t| t.kind);
+        let secrets = match kind {
+            Some(k @ TaskKind::VerifyMatrix) => crate::verify::verify_secret_env(
+                k,
+                &self.deps.config.current().verification.environments,
+                self.deps.secrets.as_deref(),
+            ),
+            _ => Vec::new(),
+        };
+        let summary = secrets
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .fold(summary, |s, (_, v)| s.replace(v.as_str(), "(hidden)"));
+        AgentEvent::ToolUse { name, summary }
+    }
+
     /// For `web.*`: plain fetches with no sign-in, through `network.proxy`.
     fn web_options(&self) -> pabrica_integrations::TransportOptions {
         pabrica_integrations::TransportOptions {
@@ -1013,6 +1039,7 @@ impl Core {
                     forget_process(&session, pid);
                     self.state.revoke_token(&session);
                 }
+                let event = self.hide_verify_secrets(&session, event);
                 if let AgentEvent::ToolUse { name, summary } = &event
                     && let Some(s) = self.state.session(&session)
                 {
