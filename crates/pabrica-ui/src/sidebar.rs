@@ -1997,7 +1997,7 @@ mod light_tests {
         bad.message = Some("sign in with aws sso login".into());
         assert_eq!(devops_light(std::slice::from_ref(&ok), "k8s").0, Light::Up);
         assert_eq!(
-            devops_light(&[ok.clone()], "aws").0,
+            devops_light(std::slice::from_ref(&ok), "aws").0,
             Light::Down,
             "other prefix"
         );
