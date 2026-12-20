@@ -898,15 +898,22 @@ impl BoardView {
         }
         let cmd = Command::TaskMove { id, to };
         let done = format!("Moved to {}", col.label());
-        if !nav::agent_working(t) {
-            self.send_drag(cmd, col, done, cx);
-            return;
-        }
-        let title = format!(
-            "{} is working on this task",
-            t.assignee_name.as_deref().unwrap_or("An agent")
-        );
-        let description = format!("Move it to {} and stop the agent?", col.label());
+        let (title, description) = if nav::agent_working(t) {
+            (
+                format!(
+                    "{} is working on this task",
+                    t.assignee_name.as_deref().unwrap_or("An agent")
+                ),
+                format!("Move it to {} and stop the agent?", col.label()),
+            )
+        } else if let Some(left) = nav::pr_left_alone(t.task.kind, to) {
+            (
+                format!("Close {} without its button?", t.task.kind.label()),
+                left.to_owned(),
+            )
+        } else {
+            return self.send_drag(cmd, col, done, cx);
+        };
         let board = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (board, cmd, done) = (board.clone(), cmd.clone(), done.clone());

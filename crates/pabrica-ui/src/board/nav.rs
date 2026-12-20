@@ -607,6 +607,23 @@ pub fn agent_working(t: &TaskView) -> bool {
         .is_some_and(|s| matches!(s.state, SessionState::Running | SessionState::Starting))
 }
 
+/// What a drop on Closed skips for a task that has its own button, said before it happens.
+pub fn pr_left_alone(
+    kind: pabrica_core::TaskKind,
+    to: pabrica_core::TaskStatus,
+) -> Option<&'static str> {
+    use pabrica_core::TaskKind::*;
+    if to != pabrica_core::TaskStatus::Closed {
+        return None;
+    }
+    match kind {
+        HumanReview => Some("This closes the task only. The PR is not marked ready for review."),
+        Signoff => Some("This closes the task only. Nothing is signed off on the PR."),
+        Merge => Some("This closes the task only. The PR is not merged."),
+        _ => None,
+    }
+}
+
 /// How many avatars a row header shows before a "+N" badge.
 pub const AVATARS_SHOWN: usize = 4;
 
@@ -684,6 +701,22 @@ pub fn rank_repos(repos: &[RepoId], ranking: &[RepoId]) -> Vec<RepoId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_an_approval_or_merge_by_drag_says_the_pr_is_left_alone() {
+        use pabrica_core::{TaskKind, TaskStatus};
+        for kind in [TaskKind::HumanReview, TaskKind::Signoff, TaskKind::Merge] {
+            assert!(
+                pr_left_alone(kind, TaskStatus::Closed).is_some(),
+                "{kind:?}"
+            );
+            assert!(
+                pr_left_alone(kind, TaskStatus::Waiting).is_none(),
+                "{kind:?}"
+            );
+        }
+        assert!(pr_left_alone(TaskKind::Develop, TaskStatus::Closed).is_none());
+    }
 
     #[test]
     fn the_new_row_repo_list_puts_the_most_used_first() {

@@ -781,12 +781,8 @@ pub fn check_move(task: &Task, to: TaskStatus) -> Result<MoveStep, EngineError> 
     use TaskStatus::*;
     let rule = |m: &str| Err(EngineError::new(ErrorCode::Rule, m));
     // A remote task (@claude on GitHub) may still be closed by hand: nothing local runs it.
-    if (task.kind.runs_remotely() && to != Closed)
-        || matches!(
-            task.kind,
-            TaskKind::HumanReview | TaskKind::Signoff | TaskKind::Merge
-        )
-    {
+    // Human review, Signoff and Merge drag like any task; a drop on Closed leaves the PR alone.
+    if task.kind.runs_remotely() && to != Closed {
         return rule("use the buttons in the task's detail pane for this task");
     }
     match (task.status, to) {
@@ -2119,8 +2115,11 @@ mod tests {
         assert!(check_move(&t, InProgress).is_err());
         t.status = Closed;
         assert_eq!(check_move(&t, Waiting), Ok(MoveStep::Reopen));
-        t.kind = TaskKind::Merge;
-        assert!(check_move(&t, Waiting).is_err(), "a merge uses its buttons");
+        // Approvals and merges drag too (2026-12-21); closing one leaves the PR as it is.
+        for kind in [TaskKind::Merge, TaskKind::HumanReview, TaskKind::Signoff] {
+            t.kind = kind;
+            assert_eq!(check_move(&t, Waiting), Ok(MoveStep::Reopen), "{kind:?}");
+        }
     }
 
     #[test]

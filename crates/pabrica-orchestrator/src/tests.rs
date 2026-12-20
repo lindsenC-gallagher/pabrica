@@ -4496,12 +4496,10 @@ async fn task_move_drags_a_task_to_a_column_as_me() {
     assert_eq!(h.task(&develop).await.status, TaskStatus::Closed);
 
     let err = |c: Command| async { h.engine.call(c).await.unwrap_err().code };
+    // A human review drags to Closed like any task (2026-12-21): the PR is left as it is.
     let human = of(TaskKind::HumanReview);
-    assert_eq!(
-        err(to(&human, TaskStatus::Closed)).await,
-        ErrorCode::Rule,
-        "approve has its own button"
-    );
+    h.call(to(&human, TaskStatus::Closed)).await;
+    assert_eq!(h.task(&human).await.status, TaskStatus::Closed);
     assert_eq!(
         err(to(&develop, TaskStatus::Blocked)).await,
         ErrorCode::Rule
