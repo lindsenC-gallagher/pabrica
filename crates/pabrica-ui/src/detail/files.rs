@@ -30,6 +30,12 @@ use pabrica_core::{Command, EngineHandle, Reply, RowId};
 gpui::actions!(files, [FindReferences, SaveFile]);
 
 const CONTEXT: &str = "FilesView";
+// gpui 0.3 cannot parse "secondary-s".
+const SAVE_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-s"
+} else {
+    "ctrl-s"
+};
 
 /// Folders the tree leaves out: version control and build output.
 const SKIP: [&str; 7] = [
@@ -246,7 +252,7 @@ impl FilesView {
             cx.bind_keys([
                 KeyBinding::new("f12", GoToDefinition, Some(CONTEXT)),
                 KeyBinding::new("shift-f12", FindReferences, Some(CONTEXT)),
-                KeyBinding::new("secondary-s", SaveFile, Some(CONTEXT)),
+                KeyBinding::new(SAVE_KEYS, SaveFile, Some(CONTEXT)),
             ]);
         }
         cx.spawn(async move |this, cx| {
