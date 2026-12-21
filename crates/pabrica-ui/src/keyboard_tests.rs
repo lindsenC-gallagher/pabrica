@@ -118,3 +118,22 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
     cx.run_until_parked();
 }
+
+#[test]
+fn esc_from_the_new_row_dialog_gives_the_keys_back_to_the_board() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let board = cx.update(|_, cx| ws.read(cx).board.focus_handle(cx));
+        cx.simulate_keystrokes("space N");
+        assert_ne!(focused(cx), Some(board.clone()), "the dialog has the keys");
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            focused(cx),
+            Some(board),
+            "Esc hands the keys back to the board"
+        );
+    });
+}

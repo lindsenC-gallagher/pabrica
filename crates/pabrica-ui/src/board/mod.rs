@@ -716,8 +716,15 @@ impl BoardView {
             },
         );
         self._subs.push(sub);
+        let board = self.focus.clone();
         window.open_dialog(cx, move |d, _, _| {
-            d.w(px(560.0)).close_button(false).p_0().child(form.clone())
+            let board = board.clone();
+            d.w(px(560.0))
+                .close_button(false)
+                .p_0()
+                // Esc closes the dialog itself; the keys go back to the board as Cancel's do.
+                .on_close(move |_, window, cx| window.focus(&board, cx))
+                .child(form.clone())
         });
     }
 
