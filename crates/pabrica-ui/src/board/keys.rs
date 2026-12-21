@@ -93,6 +93,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("alt-j", MoveRowDown, b),
         KeyBinding::new("alt-shift-up", MoveTaskUp, b),
         KeyBinding::new("alt-shift-down", MoveTaskDown, b),
+        KeyBinding::new("alt-shift-k", MoveTaskUp, b),
+        KeyBinding::new("alt-shift-j", MoveTaskDown, b),
         KeyBinding::new("x", ToggleClosed, b),
         KeyBinding::new("g", ToggleGraveyard, b),
         KeyBinding::new("d d", CloseRow, b),

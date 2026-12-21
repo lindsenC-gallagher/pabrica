@@ -447,6 +447,18 @@ pub fn on_resize_agents<E: InteractiveElement>(el: E, bottom_pad: f32) -> E {
     })
 }
 
+/// How far one widen or narrow key moves a panel's edge.
+pub const RESIZE_STEP: f32 = 40.0;
+
+/// Widens `side` by `by` px (narrows for a negative `by`), as dragging its edge does.
+pub fn resize_by(side: Side, by: f32, window: &mut Window, cx: &mut App) {
+    let window_w = f32::from(window.viewport_size().width);
+    update(cx, |p| {
+        let w = p.width(side, window_w) + by;
+        p.resize(side, w, window_w)
+    });
+    window.refresh();
+}
 #[cfg(test)]
 mod tests {
     use super::*;

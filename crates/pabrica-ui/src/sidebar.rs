@@ -184,7 +184,7 @@ pub struct Sidebar {
     focus: FocusHandle,
     recent: Vec<RecentItem>,
     /// Pinned web pages, from `ui.pins`, above Recent.
-    pins: Vec<pabrica_config::PinConfig>,
+    pub(crate) pins: Vec<pabrica_config::PinConfig>,
     /// Icons by image URL; `None` while loading or when it failed.
     favicons: HashMap<String, Option<std::sync::Arc<gpui::Image>>>,
     blocked: u32,
@@ -1256,6 +1256,8 @@ impl Render for Sidebar {
             )
             .on_action(cx.listener(|s, _: &SelectNext, _, cx| s.go_to(s.cursor + 1, cx)))
             .on_action(cx.listener(|s, _: &NextKind, w, cx| s.step_kind(1, w, cx)))
+            .on_action(cx.listener(|s, _: &keymap::MoveUp, _, cx| s.move_pin_by(-1, cx)))
+            .on_action(cx.listener(|s, _: &keymap::MoveDown, _, cx| s.move_pin_by(1, cx)))
             .on_action(cx.listener(|s, _: &PrevKind, w, cx| s.step_kind(-1, w, cx)))
             .on_action(cx.listener(|s, _: &OpenSelected, _, cx| s.open(s.cursor, cx)))
             .on_action(cx.listener(|s, _: &TogglePin, _, cx| s.toggle_pin(cx)))
@@ -1824,6 +1826,20 @@ pub fn moved<T: Clone>(list: &[T], from: usize, to: usize) -> Vec<T> {
 
 impl Sidebar {
     /// Drops pin `from` on pin `to`'s place and saves the new order to `ui.pins`.
+    /// Alt+K / Alt+J: moves the pin under the cursor up or down, as dragging it does.
+    fn move_pin_by(&mut self, by: isize, cx: &mut Context<Self>) {
+        let shown = self.shown_pins().len();
+        let Some(from) = self
+            .cursor
+            .checked_sub(Page::ALL.len())
+            .filter(|p| *p < shown)
+        else {
+            return;
+        };
+        let to = from.saturating_add_signed(by).min(shown - 1);
+        self.move_pin(from, to, cx);
+    }
+
     fn move_pin(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         if from == to {
             return;

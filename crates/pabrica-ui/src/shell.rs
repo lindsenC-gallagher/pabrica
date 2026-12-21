@@ -991,6 +991,14 @@ impl Workspace {
             panel::toggle_modal(window, cx);
         } else if is(&TogglePinDetail) {
             panel::toggle_pin(Side::Detail, window, cx);
+        } else if is(&keymap::WidenPanel) || is(&keymap::NarrowPanel) {
+            let side = if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
+                Side::Sidebar
+            } else {
+                Side::Detail
+            };
+            let by = if is(&keymap::WidenPanel) { 1.0 } else { -1.0 };
+            panel::resize_by(side, by * panel::RESIZE_STEP, window, cx);
         } else if let Some(step) = [(&ZoomIn as &dyn Action, 1), (&ZoomOut, -1), (&ZoomReset, 0)]
             .into_iter()
             .find_map(|(z, s)| is(z).then_some(s))

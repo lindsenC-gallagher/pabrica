@@ -64,6 +64,8 @@ gpui::actions!(
         OpenPageInBrowser,
         FocusWebPage,
         ReleaseKeys,
+        WidenPanel,
+        NarrowPanel,
     ]
 );
 
@@ -106,7 +108,9 @@ gpui::actions!(
         HalfPageUp,
         NextKind,
         PrevKind,
-        LeaveFilter
+        LeaveFilter,
+        MoveUp,
+        MoveDown
     ]
 );
 
@@ -489,6 +493,38 @@ pub static SHORTCUTS: &[Shortcut] = &[
         NAV,
         "Close the tab",
         true,
+    ),
+    s(
+        "alt-shift-right",
+        Some(NOT_TYPING),
+        || Box::new(WidenPanel),
+        NAV,
+        "Widen the focused panel: the sidebar, else the right-hand one",
+        true,
+    ),
+    s(
+        "alt-shift-left",
+        Some(NOT_TYPING),
+        || Box::new(NarrowPanel),
+        NAV,
+        "Narrow the focused panel",
+        true,
+    ),
+    s(
+        "alt-k",
+        Some(SIDEBAR),
+        || Box::new(MoveUp),
+        SIDEBAR_GROUP,
+        "Move the pinned page up",
+        false,
+    ),
+    s(
+        "alt-j",
+        Some(SIDEBAR),
+        || Box::new(MoveDown),
+        SIDEBAR_GROUP,
+        "Move the pinned page down",
+        false,
     ),
     s(
         "ctrl-shift-j",

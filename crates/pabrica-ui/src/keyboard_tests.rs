@@ -740,3 +740,95 @@ fn on_a_signoff_b_starts_rejecting_the_first_waiting_decision() {
         assert_ne!(focused(cx), Some(pane), "b opened the reject note");
     });
 }
+
+#[test]
+fn alt_shift_arrows_resize_the_focused_panel_and_alt_j_k_move_a_pin() {
+    big_stack(|| {
+        use crate::panel::{self, Side};
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+        let pin = |t: &str| pabrica_config::PinConfig {
+            title: t.into(),
+            url: format!("https://{t}.example.com"),
+            icon: None,
+        };
+        sidebar.update(cx, |s, _| s.pins = vec![pin("a"), pin("b")]);
+        let width =
+            |side, cx: &mut VisualTestContext| cx.update(|_, cx| panel::panels(cx).get(side).width);
+        cx.simulate_keystrokes("space 0");
+        let before = width(Side::Sidebar, cx);
+        cx.simulate_keystrokes("alt-shift-right");
+        assert_eq!(
+            width(Side::Sidebar, cx),
+            before + panel::RESIZE_STEP,
+            "widened"
+        );
+        cx.simulate_keystrokes("alt-shift-left alt-shift-left");
+        assert_eq!(
+            width(Side::Sidebar, cx),
+            before - panel::RESIZE_STEP,
+            "narrowed"
+        );
+        // The first pin sits right after the pages: Alt+J moves it below the second.
+        let first = pabrica_core::Page::ALL.len();
+        sidebar.update(cx, |s, _| s.cursor = first);
+        cx.simulate_keystrokes("alt-j");
+        let titles = sidebar.read_with(cx, |s, _| {
+            s.pins.iter().map(|p| p.title.clone()).collect::<Vec<_>>()
+        });
+        assert_eq!(titles, ["b", "a"], "Alt+J moved the pin down");
+        assert_eq!(
+            sidebar.read_with(cx, |s, _| s.cursor),
+            first + 1,
+            "the cursor goes with it"
+        );
+        cx.simulate_keystrokes("alt-k");
+        let titles = sidebar.read_with(cx, |s, _| {
+            s.pins.iter().map(|p| p.title.clone()).collect::<Vec<_>>()
+        });
+        assert_eq!(titles, ["a", "b"], "Alt+K moved it back up");
+        // With the detail pane focused, the keys resize it instead.
+        let id = FakeState::sample().tasks[0].id.clone();
+        open_detail(&ws, pabrica_core::EntityRef::Task(id), cx);
+        let detail = width(Side::Detail, cx);
+        cx.simulate_keystrokes("alt-shift-left");
+        assert_eq!(
+            width(Side::Detail, cx),
+            detail - panel::RESIZE_STEP,
+            "the pane narrowed"
+        );
+    });
+}
+
+#[test]
+fn alt_shift_j_moves_the_selected_task_down_its_row() {
+    big_stack(|| {
+        let state = FakeState::sample();
+        let row = state.rows[0].id.clone();
+        let mut tasks: Vec<_> = state.tasks.iter().filter(|t| t.row_id == row).collect();
+        tasks.sort_by_key(|t| t.order);
+        let first = tasks[0].id.clone();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let board = ws.read_with(cx, |w, _| w.board.clone());
+        board.update(cx, |b, cx| {
+            b.select_entity(&pabrica_core::EntityRef::Task(first.clone()), cx)
+        });
+        let focus = cx.update(|_, cx| board.focus_handle(cx));
+        cx.update(|w, cx| w.focus(&focus, cx));
+        let order = |cx: &mut VisualTestContext| {
+            let engine = ws.read_with(cx, |w, _| w.engine.clone());
+            let Ok(pabrica_core::Reply::Task(t)) =
+                engine.call_blocking(pabrica_core::Command::TaskGet { id: first.clone() })
+            else {
+                panic!("no task");
+            };
+            t.view.task.order
+        };
+        let before = order(cx);
+        cx.simulate_keystrokes("alt-shift-j");
+        settle(cx);
+        assert!(order(cx) > before, "Alt+Shift+J moved it down");
+    });
+}
