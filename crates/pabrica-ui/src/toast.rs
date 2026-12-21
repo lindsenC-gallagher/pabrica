@@ -24,8 +24,8 @@ use pabrica_core::{
 };
 
 use crate::keymap::{
-    DismissSelected, Jump, LeaveFilter, MarkAllRead, NextTab, OpenSelected, PrevTab, SelectNext,
-    SelectPrev, SnoozeSelected,
+    DismissSelected, FocusFilter, Jump, LeaveFilter, MarkAllRead, MarkRead, NextTab, OpenSelected,
+    PrevTab, SelectNext, SelectPrev, SnoozeSelected,
 };
 
 /// The feed icon, so a mention, a PR, a work item change and the rest tell apart at a glance.
@@ -555,6 +555,14 @@ impl Feed {
         window.focus(&self.focus, cx);
     }
 
+    fn mark_read(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(id) = self.items.get(ix).map(|n| n.id.clone()) else {
+            return;
+        };
+        mark_read(&self.engine, id.clone(), cx);
+        self.set_read(&[id], cx);
+    }
+
     fn mark_all_read(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<NotificationId> = self
             .items
@@ -729,6 +737,10 @@ impl Render for Feed {
             .on_action(cx.listener(|f, _: &DismissSelected, _, cx| f.dismiss(f.cursor, cx)))
             .on_action(cx.listener(|f, _: &SnoozeSelected, w, cx| f.ask_snooze(f.cursor, w, cx)))
             .on_action(cx.listener(|f, _: &MarkAllRead, _, cx| f.mark_all_read(cx)))
+            .on_action(cx.listener(|f, _: &MarkRead, _, cx| f.mark_read(f.cursor, cx)))
+            .on_action(cx.listener(|f, _: &FocusFilter, window, cx| {
+                f.filter.update(cx, |s, cx| s.focus(window, cx))
+            }))
             .on_action(
                 cx.listener(|f, _: &NextTab, _, cx| f.show_group(step_group(f.group, 1), cx)),
             )

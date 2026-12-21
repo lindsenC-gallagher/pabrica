@@ -513,6 +513,26 @@ fn brackets_step_the_feed_tabs_and_s_asks_how_long_to_snooze() {
             "2 picks 1 hour"
         );
         assert_eq!(feed.read_with(cx, |f, _| f.items.len()), before - 1);
+        // With the feed focused, the leader's `w` is the feed's menu, not the board's.
+        let list = cx.update(|_, cx| feed.focus_handle(cx));
+        assert_eq!(
+            focused(cx),
+            Some(list),
+            "the feed has the keys after the picker"
+        );
+        let first = |cx: &mut VisualTestContext| feed.read_with(cx, |f, _| f.items[0].id.clone());
+        let gone = first(cx);
+        cx.simulate_keystrokes("space w");
+        assert_eq!(
+            ws.read_with(cx, |w, _| w.leader.map(|l| l.0)),
+            Some("Notifications")
+        );
+        cx.simulate_keystrokes("x");
+        settle(cx);
+        assert!(
+            feed.read_with(cx, |f, _| f.items.iter().all(|n| n.id != gone)),
+            "space w x dismisses"
+        );
     });
 }
 

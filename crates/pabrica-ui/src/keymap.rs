@@ -102,6 +102,8 @@ gpui::actions!(
         NextTab,
         PrevTab,
         MarkAllRead,
+        MarkRead,
+        FocusFilter,
         SelectFirst,
         SelectLast,
         HalfPageDown,

@@ -297,9 +297,9 @@ impl Workspace {
         let Some(key) = leader::typed(ks) else {
             return false;
         };
-        // `w` opens the menu of the page on show.
-        let page =
-            leader::page_menu(self.page).filter(|_| std::ptr::eq(menu, leader::ROOT) && key == "w");
+        // `w` opens the focused panel's menu, else the page's.
+        let page = leader::w_menu(self.focused_panel(window, cx), self.page)
+            .filter(|_| std::ptr::eq(menu, leader::ROOT) && key == "w");
         let step = match page {
             Some((title, entries)) => Step::Open(title, entries),
             None => leader::step(menu, &key, self.page),
@@ -323,10 +323,15 @@ impl Workspace {
     }
 
     /// The bottom-right which-key menu, while the leader is open.
-    pub(super) fn leader_menu(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+    pub(super) fn leader_menu(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<gpui::AnyElement> {
         let (title, menu) = self.leader?;
         let theme = cx.theme();
-        let page = leader::page_menu(self.page).filter(|_| std::ptr::eq(menu, leader::ROOT));
+        let page = leader::w_menu(self.focused_panel(window, cx), self.page)
+            .filter(|_| std::ptr::eq(menu, leader::ROOT));
         let mut items = h_flex().flex_wrap().gap_1().w(px(440.0));
         // The root lists this page's keys too, under `w`.
         let page_items = page.map(|(name, entries)| (name, entries.iter().map(move |e| (e, true))));
@@ -401,6 +406,17 @@ impl Workspace {
         } else {
             Pane::Page
         }
+    }
+
+    /// The side panel that has the keys, if any; its menu takes the leader's `w`.
+    pub(super) fn focused_panel(&self, window: &Window, cx: &gpui::App) -> Option<leader::Panel> {
+        self.right_focus(cx)
+            .filter(|f| f.contains_focused(window, cx))
+            .map(|_| match (self.feed_open, self.chat_open) {
+                (true, _) => leader::Panel::Feed,
+                (_, true) => leader::Panel::Chat,
+                _ => leader::Panel::Detail,
+            })
     }
 
     /// The open right-side panel's focus; one shows at a time (U8).

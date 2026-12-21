@@ -235,6 +235,70 @@ pub fn page_menu(page: pabrica_core::Page) -> Option<(&'static str, &'static [En
     }
 }
 
+/// A side panel with the keys: its own menu takes `w` before the page's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Panel {
+    Feed,
+    Detail,
+    Chat,
+}
+
+/// The `w` menu of a focused side panel.
+pub fn panel_menu(panel: Panel) -> (&'static str, &'static [Entry]) {
+    match panel {
+        Panel::Feed => ("Notifications", FEED_KEYS),
+        Panel::Detail => ("Detail", DETAIL),
+        Panel::Chat => ("Ask Claude", CHAT),
+    }
+}
+
+/// The `w` menu: the focused panel's, else the page's.
+pub fn w_menu(panel: Option<Panel>, page: Page) -> Option<(&'static str, &'static [Entry])> {
+    panel.map(panel_menu).or_else(|| page_menu(page))
+}
+
+/// Feed actions go to the focused feed.
+static FEED_KEYS: &[Entry] = &[
+    named("o", "Open and mark read", "list::OpenSelected"),
+    named("r", "Mark read", "list::MarkRead"),
+    named("s", "Snooze", "list::SnoozeSelected"),
+    named("x", "Dismiss", "list::DismissSelected"),
+    named("A", "Mark all read", "list::MarkAllRead"),
+    named("]", "Next tab", "list::NextTab"),
+    named("[", "Previous tab", "list::PrevTab"),
+    named("/", "Filter", "list::FocusFilter"),
+];
+
+static DETAIL: &[Entry] = &[
+    run("o", "detail::OpenInBrowser"),
+    run("O", "detail::OpenHere"),
+    run("r", "detail::Refresh"),
+    run("]", "detail::NextTab"),
+    run("[", "detail::PrevTab"),
+    run("y", "detail::Allow"),
+    run("N", "detail::Deny"),
+    run("R", "detail::FocusReply"),
+    run("a", "detail::Approve"),
+    run("b", "detail::SendBack"),
+    run("M", "detail::Merge"),
+    run("c", "detail::CloseTask"),
+    run("C", "detail::Reopen"),
+    run("s", "detail::StartTask"),
+    run("t", "detail::TryAgain"),
+    run("e", "detail::Edit"),
+    run("f", "detail::Files"),
+    run("g", "detail::Links"),
+];
+
+static CHAT: &[Entry] = &[
+    named("i", "Type in the box", "chat::StartTyping"),
+    run("c", "pabrica::NewChat"),
+    named("m", "Next model", "chat::NextModel"),
+    named("e", "Next effort", "chat::NextEffort"),
+    named("g", "Links in the chat", "chat::PickLink"),
+    named("s", "Stop the answer", "chat::StopAnswer"),
+];
+
 static ZOOM: &[Entry] = &[
     run("=", "pabrica::ZoomIn"),
     run("-", "pabrica::ZoomOut"),
@@ -357,6 +421,26 @@ mod tests {
             );
         }
         assert_eq!(ROOT[1].label(), "Ask Claude");
+    }
+
+    #[test]
+    fn w_takes_the_focused_panel_s_menu_before_the_page_s() {
+        assert_eq!(w_menu(None, Page::Board).map(|m| m.0), Some("Board"));
+        assert_eq!(
+            w_menu(Some(Panel::Feed), Page::Board).map(|m| m.0),
+            Some("Notifications")
+        );
+        assert_eq!(
+            w_menu(Some(Panel::Chat), Page::Settings).map(|m| m.0),
+            Some("Ask Claude")
+        );
+        assert_eq!(w_menu(None, Page::Settings), None);
+        for p in [Panel::Feed, Panel::Detail, Panel::Chat] {
+            for e in panel_menu(p).1 {
+                let name = e.action().unwrap_or_default();
+                assert_ne!(e.label(), name, "{name} needs a label or a shortcut");
+            }
+        }
     }
 
     #[test]

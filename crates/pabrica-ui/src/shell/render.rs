@@ -245,7 +245,7 @@ impl Render for Workspace {
                     .child(self.toasts.clone()),
             )
             .children(
-                self.leader_menu(cx)
+                self.leader_menu(window, cx)
                     .map(|m| div().absolute().bottom(px(36.0)).right_4().child(m)),
             )
             .child(crate::telemetry::mouse_layer())
