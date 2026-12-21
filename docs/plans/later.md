@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Ask Claude panel: the keyboard cursor moves line by line (2026-12-21).** With the panel focused (not its box), the cursor steps through the transcript one line at a time. It should step through the panel's parts instead: first the buttons, then the text box, then the elements inside the chat (each message, tool line, confirm card and link). `Enter`, or `i` in vim style, on the text box focuses it so you can type.
+
 - **Show whether a session runs in the dev container (2026-12-21).** The Session and Terminal tabs (and the take-over) should say "In dev container" or "On host", and why when it is the host: an untrusted row (C10), no `devcontainer` on the repo, or the container failed to start. Seen on T97: the take-over ran on the host and nothing on screen said so. The sidebar's agent icon already knows `container_up`; this is about the session itself.
 
 - **Can't scroll up in a taken-over Claude session (2026-12-21).** Seen on T97 after "Take over in terminal". Claude Code runs on the alternate screen, where `TerminalView::on_scroll` turns the wheel into Up/Down arrows (prompt history to Claude) and Shift+PageUp scrolls pabrica's empty scrollback. Fix: when the program turns on mouse reporting, forward the wheel as mouse events (SGR when asked) instead of arrows. Add a test in the terminal view.
