@@ -33,8 +33,8 @@ use crate::keymap::{
     self, ActiveKeys, AskClaude, Dismiss, FocusPaneLeft, FocusPaneNext, FocusPanePrev,
     FocusPaneRight, FocusSidebar, GoBack, GoForward, Leader, NewChat, OpenFeed, OpenMentions,
     OpenOtherFeed, OpenPalette, OpenPrFeed, OpenWaiting, Quit, SHORTCUTS, ShowBoard, ShowDevops,
-    ShowHistory, ShowSettings, ShowTodo, ToggleKeyHints, TogglePinDetail, ToggleQueue,
-    ToggleSidebar, VIM_SHORTCUTS, ZoomIn, ZoomOut, ZoomReset, display_keys,
+    ShowHistory, ShowSettings, ShowTodo, ToggleKeyHints, ToggleModalDetail, TogglePinDetail,
+    ToggleQueue, ToggleSidebar, VIM_SHORTCUTS, ZoomIn, ZoomOut, ZoomReset, display_keys,
 };
 use crate::leader::{self, Step};
 use crate::palette::{Palette, PaletteEvent, Run, kind_label};
@@ -974,6 +974,8 @@ impl Workspace {
             } else {
                 self.focus_page(window, cx);
             }
+        } else if is(&ToggleModalDetail) {
+            panel::toggle_modal(window, cx);
         } else if is(&TogglePinDetail) {
             panel::toggle_pin(Side::Detail, window, cx);
         } else if let Some(step) = [(&ZoomIn as &dyn Action, 1), (&ZoomOut, -1), (&ZoomReset, 0)]
@@ -1864,7 +1866,8 @@ fn send(engine: &EngineHandle, cmd: Command, cx: &mut gpui::App) {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = panel::panels(cx);
-        let detail_pinned = layout.detail.pinned;
+        let modal = layout.detail.modal;
+        let detail_pinned = layout.detail.pinned && !modal;
         let board_detail =
             detail_pinned && self.page == Page::Board && self.board.read(cx).has_detail();
         let detail_min = if (self.detail.is_some() && detail_pinned) || board_detail {
@@ -1928,7 +1931,16 @@ impl Render for Workspace {
         let mut overlay = h_flex().absolute().top_0().bottom_0().right_0();
         // The native web view draws over GPUI, so anything overlaying it hides it.
         let mut covered = window.has_active_dialog(cx) || self.leader.is_some();
+        // Big view: the detail pane, chat and feed side by side in one modal over the window.
+        let mut in_modal: Vec<gpui::AnyElement> = Vec::new();
+        let board_pane = (modal && !in_tab && self.page == Page::Board)
+            .then(|| self.board.read(cx).detail_pane())
+            .flatten();
         match self.detail.as_ref().filter(|_| !in_tab) {
+            Some((pane, _)) if modal => in_modal.push(pane.clone().into_any_element()),
+            None if board_pane.is_some() => {
+                in_modal.extend(board_pane.map(|p| p.into_any_element()));
+            }
             Some((pane, _)) if detail_pinned => row = row.child(pane.clone()),
             Some((pane, _)) => {
                 covered = true;
@@ -1949,6 +1961,19 @@ impl Render for Workspace {
             None => {}
         }
         for ((w, el), docks) in panels.into_iter().zip(dock) {
+            if modal {
+                in_modal.push(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h_full()
+                        .border_l_1()
+                        .border_color(cx.theme().border)
+                        .child(el)
+                        .into_any_element(),
+                );
+                continue;
+            }
             let panel = side_panel(w, cx).p_0().child(el);
             if docks {
                 row = row.child(panel);
@@ -1957,6 +1982,10 @@ impl Render for Workspace {
                 overlay = overlay.child(panel.shadow_lg().occlude());
             }
         }
+        let modal_el = (!in_modal.is_empty()).then(|| {
+            covered = true;
+            panel::modal_frame(h_flex().size_full().children(in_modal), cx)
+        });
         for (i, (pane, _)) in self.tabs.iter().enumerate() {
             pane.read(cx)
                 .set_shown(self.preview.is_none() && self.active_tab == Some(i) && !covered);
@@ -2039,6 +2068,7 @@ impl Render for Workspace {
                     .child(page),
             )
             .child(status)
+            .children(modal_el)
             .child(
                 div()
                     .absolute()

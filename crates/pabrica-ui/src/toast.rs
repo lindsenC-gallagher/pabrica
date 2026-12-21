@@ -555,6 +555,7 @@ impl Render for Feed {
                                     .child(crate::keymap::key_hint("Shift+A"))
                                     .on_click(cx.listener(|f, _, _, cx| f.mark_all_read(cx))),
                             )
+                            .child(crate::panel::modal_button("feed-modal", cx))
                             .child(
                                 Button::new("feed-close")
                                     .icon(gpui_component::IconName::Close)

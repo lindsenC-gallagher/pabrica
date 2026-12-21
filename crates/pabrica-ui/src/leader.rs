@@ -78,6 +78,7 @@ pub static ROOT: &[Entry] = &[
     run("q", "pabrica::ToggleQueue"),
     run("e", "pabrica::ToggleSidebar"),
     run("p", "pabrica::TogglePinDetail"),
+    run("P", "pabrica::ToggleModalDetail"),
     run("?", "pabrica::ToggleKeyHints"),
     run("[", "pabrica::GoBack"),
     run("]", "pabrica::GoForward"),

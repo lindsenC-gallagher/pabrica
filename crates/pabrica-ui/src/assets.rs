@@ -20,7 +20,9 @@ gpui_kit_assets::icon_assets!(
         SquareKanban,
         Hourglass,
         Cloud,
-        ShipWheel
+        ShipWheel,
+        Maximize2,
+        Minimize2
     ]
 );
 

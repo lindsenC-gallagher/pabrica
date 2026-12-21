@@ -59,6 +59,8 @@ pub struct Panel {
     pub pinned: bool,
     /// The sidebar only: shown as an icon rail.
     pub collapsed: bool,
+    /// The detail pane only: chat, feed and detail draw as a big modal over the window.
+    pub modal: bool,
     pub width: f32,
 }
 
@@ -75,6 +77,7 @@ impl Default for Panels {
         let p = |side: Side| Panel {
             pinned: true,
             collapsed: false,
+            modal: false,
             width: side.default_width(),
         };
         Self {
@@ -110,6 +113,11 @@ impl Panels {
         p.pinned = !p.pinned;
     }
 
+    /// The detail pane goes modal, or back to pinned or floating as it was.
+    pub fn toggle_modal(&mut self) {
+        self.detail.modal = !self.detail.modal;
+    }
+
     pub fn resize(&mut self, side: Side, w: f32, window_w: f32) {
         self.get_mut(side).width = side.clamp(w, window_w);
     }
@@ -128,6 +136,9 @@ impl Panels {
             let p = out.get_mut(side);
             if let Some(b) = v.get("pinned").and_then(Value::as_bool) {
                 p.pinned = b;
+            }
+            if let Some(b) = v.get("modal").and_then(Value::as_bool) {
+                p.modal = b;
             }
             if let Some(b) = v.get("collapsed").and_then(Value::as_bool) {
                 p.collapsed = b;
@@ -149,7 +160,7 @@ impl Panels {
         let (s, d) = (self.sidebar, self.detail);
         json!({ "ui": {
             "sidebar": { "collapsed": s.collapsed, "width": s.width.round(), "agents_height": self.agents_height.map(f32::round) },
-            "detail": { "pinned": d.pinned, "width": d.width.round() },
+            "detail": { "pinned": d.pinned, "modal": d.modal, "width": d.width.round() },
         } })
     }
 }
@@ -250,6 +261,67 @@ pub fn pin_button(side: Side, cx: &App) -> gpui_component::button::Button {
     .small()
     .tooltip(format!("{tip}  {keys}"))
     .on_click(move |_, window, cx| toggle_pin(side, window, cx))
+}
+
+/// Makes the right-side panels a big modal, or puts them back, and redraws.
+pub fn toggle_modal(window: &mut Window, cx: &mut App) {
+    update(cx, |p| p.toggle_modal());
+    window.refresh();
+}
+
+/// The header button beside the pin that makes the right-side panels a big modal and back.
+pub fn modal_button(id: &'static str, cx: &App) -> gpui_component::button::Button {
+    use gpui_component::Sizable;
+    use gpui_component::button::{Button, ButtonVariants};
+    use gpui_kit_assets::IconName;
+    let keys = crate::keymap::ActiveKeys::get(cx)
+        .label(&crate::keymap::ToggleModalDetail)
+        .unwrap_or_default();
+    let (icon, tip) = if panels(cx).detail.modal {
+        (IconName::Minimize2, "Back to the side")
+    } else {
+        (IconName::Maximize2, "Big view")
+    };
+    Button::new(id)
+        .icon(icon)
+        .ghost()
+        .small()
+        .tooltip(format!("{tip}  {keys}"))
+        .on_click(|_, window, cx| toggle_modal(window, cx))
+}
+
+/// Margin between the window's edge and a modal panel.
+pub const MODAL_MARGIN: f32 = 24.0;
+
+/// `content` over the whole window with a margin, the page dimmed behind; a click on the
+/// dimmed margin leaves the modal.
+pub fn modal_frame(content: impl IntoElement, cx: &App) -> gpui::Div {
+    use gpui::ParentElement as _;
+    let theme = cx.theme();
+    div()
+        .absolute()
+        .inset_0()
+        .p(px(MODAL_MARGIN))
+        .bg(gpui::black().opacity(0.45))
+        .occlude()
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+            toggle_modal(window, cx)
+        })
+        .child(
+            div()
+                .size_full()
+                .flex()
+                .overflow_hidden()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .shadow_lg()
+                // Clicks inside stay inside, so only the margin closes it.
+                .occlude()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(content),
+        )
 }
 
 /// The pin button's icon and tooltip: a pinned panel offers to unpin.
@@ -435,6 +507,21 @@ mod tests {
         assert!(p.sidebar.pinned);
         p.toggle_pin(Side::Detail);
         assert!(p.detail.pinned);
+    }
+
+    #[test]
+    fn the_big_view_keeps_the_pin_to_go_back_to_and_is_saved() {
+        let mut p = Panels::default();
+        p.toggle_pin(Side::Detail);
+        p.toggle_modal();
+        assert!(p.detail.modal && !p.detail.pinned);
+        let back = Panels::from_config(&p.patch());
+        assert!(back.detail.modal);
+        p.toggle_modal();
+        assert!(
+            !p.detail.modal && !p.detail.pinned,
+            "back to floating, as it was"
+        );
     }
 
     #[test]

@@ -91,6 +91,8 @@ pub(super) fn render(
     let mut root = h_flex().absolute().inset_0().child(board);
     let mut overlay = None;
     match &this.detail {
+        // Modal: the shell draws it over the whole window.
+        Some(_) if crate::panel::panels(cx).detail.modal => {}
         Some(d) if crate::panel::panels(cx).detail.pinned => root = root.child(d.clone()),
         // Floating: over the board's right side; a click elsewhere hides it.
         Some(d) => {

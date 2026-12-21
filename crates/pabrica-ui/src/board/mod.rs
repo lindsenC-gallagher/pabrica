@@ -606,6 +606,11 @@ impl BoardView {
         cx.notify();
     }
 
+    /// The open row's pane, for the shell to draw in the big modal.
+    pub(crate) fn detail_pane(&self) -> Option<Entity<DetailPane>> {
+        self.detail.clone()
+    }
+
     pub fn has_detail(&self) -> bool {
         self.detail.is_some()
     }

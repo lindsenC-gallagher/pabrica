@@ -26,6 +26,7 @@ gpui::actions!(
         ToggleKeyHints,
         ToggleSidebar,
         TogglePinDetail,
+        ToggleModalDetail,
         FocusSidebar,
         AskClaude,
         NewChat,
@@ -320,6 +321,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(TogglePinDetail),
         NAV,
         "Pin or float the detail pane",
+        true,
+    ),
+    s(
+        "ctrl-shift-m",
+        None,
+        || Box::new(ToggleModalDetail),
+        NAV,
+        "Big view for the detail pane, chat and notifications, or back",
         true,
     ),
     s(

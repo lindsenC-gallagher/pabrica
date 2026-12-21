@@ -953,6 +953,7 @@ impl ChatPanel {
                             .xsmall()
                             .on_click(cx.listener(|p, _, _, cx| p.new_chat(cx))),
                     )
+                    .child(crate::panel::modal_button("chat-modal", cx).xsmall())
                     .child(
                         Button::new("chat-close")
                             .icon(IconName::Close)

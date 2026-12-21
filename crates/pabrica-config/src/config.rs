@@ -1098,6 +1098,9 @@ pub struct PanelUiConfig {
     /// The sidebar only: shown as an icon rail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collapsed: Option<bool>,
+    /// The detail pane only: drawn as a big modal over the window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modal: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<f32>,
     /// The sidebar only: the Agents section's height, set by dragging the divider above it.

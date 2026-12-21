@@ -234,6 +234,7 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
                 }),
         )
         .child(open_button(pane, cx))
+        .child(crate::panel::modal_button("detail-modal", cx))
         .child(crate::panel::pin_button(crate::panel::Side::Detail, cx))
         .child(
             Button::new("detail-close")

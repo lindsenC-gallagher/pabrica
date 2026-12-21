@@ -1092,7 +1092,14 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::StartTask, _, cx| this.start_task(cx)))
             .on_action(cx.listener(|this, _: &k::TryAgain, _, cx| this.retry(false, cx)))
             .on_action(cx.listener(|this, _: &k::StartOver, _, cx| this.retry(true, cx)))
-            .on_action(cx.listener(|_, _: &k::Close, _, cx| cx.emit(DetailEvent::Close)))
+            .on_action(cx.listener(|_, _: &k::Close, window, cx| {
+                // In the big view, Esc goes back to the side first.
+                if panel::panels(cx).detail.modal {
+                    panel::toggle_modal(window, cx);
+                } else {
+                    cx.emit(DetailEvent::Close)
+                }
+            }))
             .h_full()
             .overflow_hidden()
             .bg(theme.background)
@@ -1102,6 +1109,9 @@ impl Render for DetailPane {
             .child(footer.pb_2());
         if self.fill {
             return pane.size_full();
+        }
+        if layout.detail.modal {
+            return pane.flex_1().min_w(px(0.0));
         }
         let pane = pane
             // Pinned, it narrows before the board does; see the layout notes in docs/specs/board.md.
