@@ -51,8 +51,34 @@ gpui::actions!(
         CloseEditor,
         Save,
         ToggleView,
+        FocusTitle,
+        Chips,
+        ChipNext,
+        ChipPrev,
+        ChipOpen,
+        ChipRemove,
+        ChipLeave,
     ]
 );
+
+/// One chip under the editor title, in the order they show.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Chip {
+    Due,
+    AddReminder,
+    Reminder(pabrica_core::ReminderId),
+    Link(EntityRef),
+}
+
+fn chips_of(t: &TodoView) -> Vec<Chip> {
+    let reminders = t.reminders.iter().map(|r| Chip::Reminder(r.id.clone()));
+    let links = t.todo.links.iter().map(|l| Chip::Link(l.clone()));
+    [Chip::Due, Chip::AddReminder]
+        .into_iter()
+        .chain(reminders)
+        .chain(links)
+        .collect()
+}
 
 /// What `u` reverses: the last delete or promote.
 enum UndoStep {
@@ -66,6 +92,8 @@ enum UndoStep {
 const LIST: &str = "TodoList";
 const PROMPT: &str = "TodoPrompt";
 const EDITOR: &str = "TodoEditor";
+/// The editor's due, reminder and link chips with the keys.
+const CHIPS: &str = "TodoChips";
 
 struct Bound;
 impl Global for Bound {}
@@ -104,6 +132,16 @@ fn bind(cx: &mut App) {
         KeyBinding::new("escape", CloseEditor, Some(EDITOR)),
         KeyBinding::new("ctrl-s", Save, Some(EDITOR)),
         KeyBinding::new("ctrl-e", ToggleView, Some(EDITOR)),
+        KeyBinding::new("ctrl-shift-t", FocusTitle, Some(EDITOR)),
+        KeyBinding::new("c", Chips, l),
+        KeyBinding::new("l", ChipNext, Some(CHIPS)),
+        KeyBinding::new("right", ChipNext, Some(CHIPS)),
+        KeyBinding::new("h", ChipPrev, Some(CHIPS)),
+        KeyBinding::new("left", ChipPrev, Some(CHIPS)),
+        KeyBinding::new("enter", ChipOpen, Some(CHIPS)),
+        KeyBinding::new("x", ChipRemove, Some(CHIPS)),
+        KeyBinding::new("delete", ChipRemove, Some(CHIPS)),
+        KeyBinding::new("escape", ChipLeave, Some(CHIPS)),
     ]);
     cx.bind_keys(crate::keymap::jump_bindings(LIST));
 }
@@ -131,10 +169,10 @@ enum ViewMode {
     Preview,
 }
 
-struct Editor {
-    id: TodoId,
-    title: Entity<InputState>,
-    body: Entity<TextareaState>,
+pub(crate) struct Editor {
+    pub(crate) id: TodoId,
+    pub(crate) title: Entity<InputState>,
+    pub(crate) body: Entity<TextareaState>,
     preview: SharedString,
     mode: ViewMode,
     dirty: bool,
@@ -148,12 +186,15 @@ pub struct TodoPage {
     done_open: bool,
     filter: String,
     prompt: Option<Prompt>,
-    editor: Option<Editor>,
+    pub(crate) editor: Option<Editor>,
     /// The last deleted todo, so `u` or Ctrl+Z can bring it back.
     undo: Option<UndoStep>,
     status: Option<String>,
     error: Option<String>,
     focus: FocusHandle,
+    /// The editor's chips when they have the keys (`c`), and the chip under the cursor.
+    chips_focus: FocusHandle,
+    chip: usize,
     scroll: ScrollHandle,
     refocus: bool,
     mermaid: Arc<dyn MermaidRenderer>,
@@ -207,6 +248,8 @@ impl TodoPage {
             status: None,
             error: None,
             focus: cx.focus_handle(),
+            chips_focus: cx.focus_handle(),
+            chip: 0,
             scroll: ScrollHandle::new(),
             refocus: true,
             mermaid: default_renderer(),
@@ -675,7 +718,13 @@ impl TodoPage {
             s
         });
         let subs = vec![
-            cx.subscribe_in(&title, window, |this, _, ev: &InputEvent, _, cx| {
+            cx.subscribe_in(&title, window, |this, _, ev: &InputEvent, window, cx| {
+                // Enter in the title goes on to the body.
+                if matches!(ev, InputEvent::PressEnter { .. })
+                    && let Some(e) = &this.editor
+                {
+                    e.body.update(cx, |s, cx| s.focus(window, cx));
+                }
                 if matches!(ev, InputEvent::Change)
                     && let Some(e) = &mut this.editor
                 {
@@ -729,6 +778,71 @@ impl TodoPage {
         };
         let id = e.id.clone();
         self.send(vec![Command::TodoUpdate { id, patch }], "Saved", cx);
+    }
+
+    /// `c`: the chips under the editor title get the keys, opening the editor first.
+    fn focus_chips(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.sel.clone() else {
+            return;
+        };
+        if self.editor.as_ref().is_none_or(|e| e.id != id) {
+            self.open_todo(id, window, cx);
+        }
+        self.chip = 0;
+        window.focus(&self.chips_focus, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn editor_chips(&self) -> Vec<Chip> {
+        let t = self.editor.as_ref().and_then(|e| self.view(&e.id));
+        t.map(chips_of).unwrap_or_default()
+    }
+
+    fn step_chip(&mut self, by: isize, cx: &mut Context<Self>) {
+        let last = self.editor_chips().len().saturating_sub(1);
+        self.chip = self.chip.saturating_add_signed(by).min(last);
+        cx.notify();
+    }
+
+    /// Enter on a chip does what a click on it does.
+    fn open_chip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.editor.as_ref().map(|e| e.id.clone()) else {
+            return;
+        };
+        match self.editor_chips().get(self.chip).cloned() {
+            Some(Chip::Due) => self.open_prompt(PromptKind::Due(id), window, cx),
+            Some(Chip::AddReminder) => self.open_prompt(PromptKind::Reminder(id), window, cx),
+            Some(Chip::Link(l)) => self.open_link(l, window, cx),
+            Some(Chip::Reminder(_)) | None => {}
+        }
+    }
+
+    /// `x` on a reminder or link chip removes it, as its × does.
+    fn remove_chip(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.editor.as_ref().map(|e| e.id.clone()) else {
+            return;
+        };
+        match self.editor_chips().get(self.chip).cloned() {
+            Some(Chip::Reminder(rid)) => self.send(
+                vec![Command::ReminderDelete { id: rid }],
+                "Reminder removed",
+                cx,
+            ),
+            Some(Chip::Link(l)) => self.remove_link(id, l, cx),
+            _ => {}
+        }
+        self.chip = self.chip.saturating_sub(1);
+    }
+
+    /// Ctrl+Shift+T: the title box, or back to the body from it.
+    fn focus_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(e) = &self.editor {
+            if e.title.read(cx).focus_handle(cx).is_focused(window) {
+                e.body.update(cx, |s, cx| s.focus(window, cx));
+            } else {
+                e.title.update(cx, |s, cx| s.focus(window, cx));
+            }
+        }
     }
 
     fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1059,8 +1173,10 @@ impl TodoPage {
         list
     }
 
-    fn render_editor(&self, e: &Editor, cx: &Context<Self>) -> impl IntoElement {
+    fn render_editor(&self, e: &Editor, keyed: bool, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        // The chip under the `c` cursor, counted in the order `chips_of` lists them.
+        let on = |i: usize| keyed && i == self.chip;
         let (now, tz) = (Utc::now(), local_tz());
         let t = self.view(&e.id).cloned();
         let mut meta = h_flex().gap_2().flex_wrap().text_xs();
@@ -1071,41 +1187,55 @@ impl TodoPage {
                 || "+ Due date".to_string(),
                 |d| format!("Due {}", logic::due_label(d, now, tz)),
             );
-            meta = meta.child(chip("ed-due".into(), due, cx).on_click(cx.listener({
-                let id = id.clone();
-                move |this, _, window, cx| this.open_prompt(PromptKind::Due(id.clone()), window, cx)
-            })));
-            meta = meta.child(chip("ed-remind".into(), "+ Reminder".into(), cx).on_click(
-                cx.listener(move |this, _, window, cx| {
+            meta = meta.child(
+                crate::theme::keyboard_cursor(chip("ed-due".into(), due, cx), on(0), cx).on_click(
+                    cx.listener({
+                        let id = id.clone();
+                        move |this, _, window, cx| {
+                            this.open_prompt(PromptKind::Due(id.clone()), window, cx)
+                        }
+                    }),
+                ),
+            );
+            meta = meta.child(
+                crate::theme::keyboard_cursor(
+                    chip("ed-remind".into(), "+ Reminder".into(), cx),
+                    on(1),
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_prompt(PromptKind::Reminder(id.clone()), window, cx)
-                }),
-            ));
-            for r in &t.reminders {
+                })),
+            );
+            for (k, r) in t.reminders.iter().enumerate() {
                 let rid = r.id.clone();
-                meta = meta.child(
-                    chip(
-                        format!("rem-{}", r.id.as_str()).into(),
-                        format!("◷ {} ×", logic::reminder_label(&t.todo, r, now, tz)),
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                let c = chip(
+                    format!("rem-{}", r.id.as_str()).into(),
+                    format!("◷ {} ×", logic::reminder_label(&t.todo, r, now, tz)),
+                    cx,
+                );
+                meta = meta.child(crate::theme::keyboard_cursor(c, on(2 + k), cx).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         this.send(
                             vec![Command::ReminderDelete { id: rid.clone() }],
                             "Reminder removed",
                             cx,
                         )
-                    })),
-                );
+                    }),
+                ));
             }
             for (i, link) in t.todo.links.iter().enumerate() {
                 let (open, remove, tid) = (link.clone(), link.clone(), t.todo.id.clone());
                 meta = meta
                     .child(
-                        chip(format!("ed-link-{i}").into(), logic::link_label(link), cx).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.open_link(open.clone(), window, cx)
-                            }),
-                        ),
+                        crate::theme::keyboard_cursor(
+                            chip(format!("ed-link-{i}").into(), logic::link_label(link), cx),
+                            on(2 + t.reminders.len() + i),
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| this.open_link(open.clone(), window, cx),
+                        )),
                     )
                     .child(
                         chip(format!("ed-unlink-{i}").into(), "×".into(), cx).on_click(
@@ -1169,6 +1299,7 @@ impl TodoPage {
             )
             .on_action(cx.listener(|this, _: &Save, _, cx| this.save_editor(cx)))
             .on_action(cx.listener(|this, _: &ToggleView, _, cx| this.toggle_view(cx)))
+            .on_action(cx.listener(|this, _: &FocusTitle, w, cx| this.focus_title(w, cx)))
             .w(gpui::relative(0.6))
             .h_full()
             .p_3()
@@ -1207,7 +1338,15 @@ impl TodoPage {
                             ),
                     ),
             )
-            .child(meta)
+            .child(
+                meta.track_focus(&self.chips_focus)
+                    .key_context(CHIPS)
+                    .on_action(cx.listener(|this, _: &ChipNext, _, cx| this.step_chip(1, cx)))
+                    .on_action(cx.listener(|this, _: &ChipPrev, _, cx| this.step_chip(-1, cx)))
+                    .on_action(cx.listener(|this, _: &ChipOpen, w, cx| this.open_chip(w, cx)))
+                    .on_action(cx.listener(|this, _: &ChipRemove, _, cx| this.remove_chip(cx)))
+                    .on_action(cx.listener(|this, _: &ChipLeave, w, cx| w.focus(&this.focus, cx))),
+            )
             .child(body.flex_1().min_h_0())
     }
 }
@@ -1224,7 +1363,10 @@ impl Render for TodoPage {
         let theme = cx.theme().clone();
         let prompt = self.render_prompt(cx);
         let list = self.render_list(cx);
-        let editor = self.editor.as_ref().map(|e| self.render_editor(e, cx));
+        let editor = self
+            .editor
+            .as_ref()
+            .map(|e| self.render_editor(e, self.chips_focus.is_focused(window), cx));
 
         let overdue = logic::badge_count(
             &self
@@ -1333,6 +1475,7 @@ impl Render for TodoPage {
                 this.open_prompt(PromptKind::Filter, window, cx)
             }))
             .on_action(cx.listener(|this, _: &Promote, _, cx| this.promote(cx)))
+            .on_action(cx.listener(|this, _: &Chips, w, cx| this.focus_chips(w, cx)))
             .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.reorder(true, cx)))
             .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.reorder(false, cx)))
             .on_action(cx.listener(|this, _: &ToggleDoneSection, _, cx| {

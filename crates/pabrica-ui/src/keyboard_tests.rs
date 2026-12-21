@@ -485,3 +485,57 @@ fn todo_and_the_palette_jump_with_gg_g_and_half_pages() {
         assert!(start.is_some() && start != end, "{start:?} {end:?}");
     });
 }
+
+#[test]
+fn todo_chips_and_title_are_reached_by_key() {
+    big_stack(|| {
+        use pabrica_core::{EntityRef, TodoId};
+        let mut state = FakeState::sample();
+        let kpis = TodoId::from("todo_kpis");
+        let flights = TodoId::from("todo_flights");
+        let t = state.todos.iter_mut().find(|t| t.id == kpis).unwrap();
+        t.links = vec![
+            EntityRef::Url("https://example.com".into()),
+            EntityRef::Todo(flights.clone()),
+        ];
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, state);
+        let todo = ws.read_with(cx, |w, _| w.todo.clone());
+        cx.simulate_keystrokes("space t");
+        settle(cx);
+        todo.update(cx, |t, _| t.sel = Some(kpis.clone()));
+        let list = cx.update(|_, cx| todo.focus_handle(cx));
+        // c: the chips get the keys; l l reaches the reminder and x removes it.
+        cx.simulate_keystrokes("c");
+        let chips = |cx: &mut VisualTestContext| todo.read_with(cx, |t, _| t.editor_chips());
+        assert_eq!(chips(cx).len(), 5, "due, + reminder, a reminder, two links");
+        cx.simulate_keystrokes("l l x");
+        settle(cx);
+        // The page refetches 100 ms after the change event.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        settle(cx);
+        assert_eq!(chips(cx).len(), 4, "x removed the reminder");
+        // From + Reminder, l l is the second link: Enter opens it, here a todo.
+        cx.simulate_keystrokes("l l enter");
+        settle(cx);
+        let open = todo.read_with(cx, |t, _| t.editor.as_ref().map(|e| e.id.clone()));
+        assert_eq!(open, Some(flights), "Enter opened the second link");
+        // The title: Ctrl+Shift+T from the body, Enter back to the body.
+        let (title, body) = todo.read_with(cx, |t, cx| {
+            let e = t.editor.as_ref().unwrap();
+            (e.title.focus_handle(cx), e.body.focus_handle(cx))
+        });
+        cx.update(|w, cx| w.focus(&body, cx));
+        cx.simulate_keystrokes("ctrl-shift-t");
+        assert_eq!(focused(cx), Some(title), "Ctrl+Shift+T reaches the title");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            focused(cx),
+            Some(body),
+            "Enter in the title goes to the body"
+        );
+        cx.simulate_keystrokes("escape");
+        assert_eq!(focused(cx), Some(list), "Esc closes the editor");
+    });
+}
