@@ -1,0 +1,451 @@
+use super::*;
+
+impl Core {
+    /// The demo window's commands (U6). Refused unless this engine runs the demo profile.
+    pub(super) fn demo(&mut self, cmd: DemoCommand, now: Timestamp) -> Result<Reply, EngineError> {
+        let Some(kit) = self.deps.demo.clone() else {
+            return Err(EngineError::new(
+                ErrorCode::Forbidden,
+                "demo only works in the --demo profile",
+            ));
+        };
+        match cmd {
+            DemoCommand::Event { row, kind } => {
+                let row = self.state.row(&row)?.clone();
+                let target = match (&kind, &row.pr, &row.work_item) {
+                    (EventKind::WorkItemChanged { .. }, _, Some(wi)) | (_, None, Some(wi)) => {
+                        EntityRef::WorkItem(wi.clone())
+                    }
+                    (_, Some(pr), _) => EntityRef::Pr(pr.clone()),
+                    _ => {
+                        return Err(EngineError::new(
+                            ErrorCode::InvalidParams,
+                            format!("\"{}\" has no PR or work item", row.title),
+                        ));
+                    }
+                };
+                let provider = match &target {
+                    EntityRef::WorkItem(wi) => wi.provider.clone(),
+                    EntityRef::Pr(pr) => pr.provider.clone(),
+                    _ => unreachable!("the target is a PR or a work item"),
+                };
+                // The demo has no accounts, so it says who "me" is, as a provider would.
+                if !self.knows_me_on(&provider) {
+                    self.internal(Internal::Identity(Identity {
+                        provider,
+                        login: crate::sim::DEMO_LOGIN.into(),
+                        display_name: Some("Me (demo)".into()),
+                    }));
+                }
+                self.integration(vec![IntegrationEvent::new(target, kind, now)]);
+                Ok(Reply::Ok)
+            }
+            DemoCommand::Agents { simulated } => {
+                kit.agents.set_simulated(simulated);
+                Ok(Reply::Ok)
+            }
+            DemoCommand::Agent { task, act } => kit
+                .agents
+                .act(&task, act)
+                .map(|()| Reply::Ok)
+                .map_err(|e| EngineError::new(ErrorCode::NotFound, e)),
+            DemoCommand::AutoPlay { secs } => {
+                kit.agents.set_autoplay(secs);
+                Ok(Reply::Ok)
+            }
+            // The loop schedules after every command, so this one only has to arrive.
+            DemoCommand::Tick => {
+                self.on_tick(now);
+                Ok(Reply::Ok)
+            }
+            DemoCommand::FireDue => {
+                if let Some(at) = self.next_due(now) {
+                    kit.clock.jump_to(at + chrono::Duration::seconds(1));
+                }
+                Ok(Reply::Ok)
+            }
+            DemoCommand::Status => Ok(Reply::Demo(Box::new(self.demo_status(&kit)))),
+            DemoCommand::Incident { incident } => {
+                let cfg = self.deps.config.current();
+                self.state
+                    .on_incidents(vec![*incident], false, &cfg.pagerduty, now);
+                Ok(Reply::Ok)
+            }
+            DemoCommand::Limits { limits } => {
+                self.state.claude_limits.merge(limits, now);
+                Ok(Reply::Ok)
+            }
+        }
+    }
+
+    /// The next reminder, snoozed task or snoozed notification after `now`.
+    pub(super) fn next_due(&self, now: Timestamp) -> Option<Timestamp> {
+        let s = &self.state;
+        let reminders = s
+            .reminders
+            .iter()
+            .filter(|r| r.fired_at.is_none())
+            .filter_map(|r| {
+                r.snoozed_until.or(match r.when {
+                    ReminderWhen::At { at } => Some(at),
+                    ReminderWhen::BeforeDue { minutes } => {
+                        let todo = s.todos.iter().find(|t| t.id == r.todo_id)?;
+                        Some(todo.due_at? - chrono::Duration::minutes(minutes.into()))
+                    }
+                })
+            });
+        s.task_snoozes
+            .values()
+            .chain(s.snoozed.values())
+            .copied()
+            .chain(reminders)
+            .filter(|t| *t > now)
+            .min()
+    }
+
+    pub(super) fn demo_status(&self, kit: &crate::sim::DemoKit) -> DemoStatus {
+        let o = self.state.orchestrator();
+        let running = self
+            .state
+            .live
+            .iter()
+            .filter_map(|id| self.state.session(id))
+            .filter_map(|s| {
+                let task = self.state.task(s.task_id.as_ref()?).ok()?;
+                let agent = self.state.agents.iter().find(|a| a.id == s.agent_id);
+                Some(DemoRunning {
+                    agent: agent.map_or_else(|| s.agent_id.0.clone(), |a| a.name.clone()),
+                    task: task.id.clone(),
+                    task_title: task.title.clone(),
+                    row_title: self
+                        .state
+                        .row(&task.row_id)
+                        .map(|r| r.title.clone())
+                        .unwrap_or_default(),
+                    simulated: kit.agents.runs(&task.id),
+                })
+            })
+            .collect();
+        DemoStatus {
+            simulated: kit.agents.simulated(),
+            autoplay_secs: kit.agents.autoplay(),
+            clock_offset_secs: kit.clock.offset().num_seconds(),
+            paused: o.paused,
+            max_parallel_agents: o.max_parallel_agents,
+            running,
+        }
+    }
+
+    /// Why a socket client may not send `command`, if it may not (review finding 3).
+    pub(super) fn ui_only(&self, command: &Command) -> Option<String> {
+        if command.ui_only() {
+            return Some(format!(
+                "{} only works from the pabrica window, not the API",
+                command.method()
+            ));
+        }
+        // Typing into a local shell runs anything: the window only (the user's ask, 2026-12-20).
+        if let Command::TerminalInput { id, .. }
+        | Command::TerminalResize { id, .. }
+        | Command::TerminalClose { id } = command
+            && self.terminals.get(id).is_some_and(|t| t.local)
+        {
+            return Some(format!(
+                "{} on a local terminal only works from the pabrica window",
+                command.method()
+            ));
+        }
+        let task = match command {
+            Command::TaskClose { id, .. }
+            | Command::TaskComplete { id, .. }
+            | Command::TaskUpdate { id, .. }
+            | Command::TaskReopen { id, .. }
+            | Command::TaskSnooze { id, .. }
+            | Command::TaskAssign { id, .. }
+            | Command::TaskMove { id, .. }
+            | Command::TaskTriage { id, .. } => self.state.task(id).ok()?,
+            _ => return None,
+        };
+        matches!(
+            task.kind,
+            TaskKind::HumanReview | TaskKind::Signoff | TaskKind::Merge
+        )
+        .then(|| {
+            format!(
+                "{} on a {} task only works from the pabrica window",
+                command.method(),
+                task.kind.label()
+            )
+        })
+    }
+
+    /// Why an agent session may not send `command`: a write about another task or row (review 2, finding 2).
+    pub(super) fn foreign(&self, session: Option<&SessionId>, command: &Command) -> Option<String> {
+        let task = session
+            .and_then(|s| self.state.session(s))
+            .and_then(|s| s.task_id.as_ref())
+            .and_then(|t| self.state.task(t).ok())?;
+        let params = serde_json::to_value(command).ok()?.get("params").cloned();
+        let own = params.is_none_or(|p| crate::events::own_target(&p, task));
+        let method = command.method();
+        if agent_may_not(command) {
+            return Some(format!("{method} does not work from an agent session"));
+        }
+        if !command.writes()
+            && let Ok(row) = self.state.row(&task.row_id)
+            && self.state.untrusted(row)
+            && !crate::events::untrusted_read_ok(command, task, row)
+        {
+            return Some(format!(
+                "{method} does not work from a review of someone else's code"
+            ));
+        }
+        (command.writes() && !own).then(|| {
+            format!(
+                "{} from an agent session may only touch its own task {}",
+                command.method(),
+                task.id
+            )
+        })
+    }
+
+    /// `decision.add` from a task session defaults `made_by` and `task_id` to that session's.
+    /// A task an agent session creates is the agent's, and waits for the agent's own task, so a
+    /// Prompt row's planner finishes creating tasks before any of them starts.
+    pub(super) fn decision_defaults(
+        &self,
+        command: Command,
+        session: Option<&SessionId>,
+    ) -> Command {
+        let s = session.and_then(|s| self.state.session(s));
+        let command = match command {
+            Command::TaskCreate(mut t) if session.is_some() => {
+                // A session's task is always the agent's: an Event origin would reply on a thread (S7).
+                t.origin = TaskOrigin::Agent;
+                if let Some(own) = s.and_then(|s| s.task_id.clone())
+                    && !t.depends_on.contains(&own)
+                {
+                    t.depends_on.push(own);
+                }
+                Command::TaskCreate(t)
+            }
+            c => c,
+        };
+        let Command::DecisionAdd(mut d) = command else {
+            return command;
+        };
+        if let Some(s) = s {
+            d.made_by.get_or_insert_with(|| s.agent_id.clone());
+            if d.task_id.is_none() {
+                d.task_id = s.task_id.clone();
+            }
+        }
+        Command::DecisionAdd(d)
+    }
+
+    /// Answers one request and logs it with who sent it. Logging never changes the answer.
+    pub(super) async fn command(&mut self, mut env: Envelope) {
+        let actor = self.actor_of(&env);
+        if let Command::ActionsRecordMany { items } = &env.command {
+            let now = self.now();
+            for i in items {
+                self.log.record(crate::actions::item(i, actor.clone(), now));
+            }
+        }
+        let Some(draft) = crate::actions::draft(&env.command, actor, self.now()) else {
+            return self.command_checked(env).await;
+        };
+        if crate::actions::COUNTED.contains(&draft.name.as_str()) {
+            let bytes = match &env.command {
+                Command::TerminalInput { bytes, .. } => bytes.len() as u64,
+                _ => 0,
+            };
+            self.log
+                .count(draft, bytes, crate::action_sink::COUNT_WINDOW);
+            return self.command_checked(env).await;
+        }
+        let (tx, rx) = flume::bounded(1);
+        let reply = std::mem::replace(&mut env.reply, tx);
+        self.command_checked(env).await;
+        match rx.try_recv() {
+            Ok(r) => {
+                let a = crate::actions::finish(draft, &r);
+                self.log.record(a);
+                let _ = reply.send(r);
+            }
+            // Answered later (a confirm, a shell, a clone): log it when the answer comes.
+            Err(_) => {
+                let internal = self.tx.clone();
+                tokio::spawn(async move {
+                    let r = rx
+                        .recv_async()
+                        .await
+                        .unwrap_or_else(|_| Err(EngineError::new(ErrorCode::Stopped, "no answer")));
+                    let _ = internal.send(Internal::Action(crate::actions::finish(draft, &r)));
+                    let _ = reply.send(r);
+                });
+            }
+        }
+    }
+
+    /// Who sent `env`: me in the window, an agent or chat by its session, or an API client.
+    pub(super) fn actor_of(&self, env: &Envelope) -> Actor {
+        let claimed = self
+            .state
+            .claimed_session(env.session.as_ref(), env.token.as_deref());
+        match (claimed, env.origin) {
+            (Ok(Some(s)), _) => match self.chats.by_session(&s) {
+                Some(chat) => Actor::AskClaude { chat },
+                None => Actor::Agent {
+                    agent: self
+                        .state
+                        .session(&s)
+                        .map(|x| x.agent_id.clone())
+                        .unwrap_or_else(|| AgentId("unknown".into())),
+                    session: s,
+                },
+            },
+            (Ok(None), Origin::Ui) => Actor::Me,
+            _ => Actor::Api {
+                connection: env.connection,
+            },
+        }
+    }
+
+    pub(super) async fn command_checked(&mut self, env: Envelope) {
+        let Envelope {
+            command,
+            origin,
+            session,
+            token,
+            connection,
+            reply,
+        } = env;
+        let session = match self
+            .state
+            .claimed_session(session.as_ref(), token.as_deref())
+        {
+            Ok(s) => s,
+            Err(why) => {
+                let _ = reply.send(Err(EngineError::new(ErrorCode::Forbidden, why)));
+                return;
+            }
+        };
+        // `R7`/`T42` become full ids once, here, before any check reads them.
+        let command = match self
+            .state
+            .resolve_short_refs(command)
+            .and_then(|c| pabrica_core::check_params(&c).map(|()| c))
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = reply.send(Err(e));
+                return;
+            }
+        };
+        let refused = (origin == Origin::Socket && !socket_acts_as_window())
+            .then(|| self.ui_only(&command))
+            .flatten()
+            .or_else(|| self.foreign(session.as_ref(), &command))
+            .or_else(|| {
+                // Images are fetched with my token: never for an agent or a chat (review 3, finding 4).
+                (session.is_some() && matches!(command, Command::ImageGet { .. }))
+                    .then(|| "image.get does not work from an agent session or a chat".to_owned())
+            })
+            .or_else(|| {
+                let s = session.as_ref()?;
+                self.chats.refuses(s, &command)
+            })
+            .or_else(|| {
+                // Only I switch YOLO on or off, never an agent or a chat (U9).
+                let sets = match &command {
+                    Command::RowUpdate { patch, .. } => patch.yolo.is_some(),
+                    Command::RowCreate(new) => new.yolo,
+                    _ => false,
+                };
+                (session.is_some() && sets)
+                    .then(|| "an agent session may not switch YOLO mode".to_owned())
+            })
+            .or_else(|| match &command {
+                Command::TaskCreate(t) if session.is_some() => session_may_not_create(t),
+                _ => None,
+            });
+        if let Some(why) = refused {
+            let _ = reply.send(Err(EngineError::new(ErrorCode::Forbidden, why)));
+            return;
+        }
+        let command = self.decision_defaults(command, session.as_ref());
+        let now = self.now();
+        // A socket client without a session token may be an agent's escaped child (WMI, Task
+        // Scheduler, COM), so trust-sensitive writes wait for my OK in the window (DECISIONS C7).
+        if origin == Origin::Socket
+            && !socket_acts_as_window()
+            && session.is_none()
+            && let Some(what) = self.needs_approval(&command)
+            && !connection.is_some_and(|c| self.allowed.get(&c).is_some_and(|t| *t > now))
+        {
+            let id = NotificationId::new().0;
+            self.bus.publish(Event::ConfirmRequest {
+                id: id.clone(),
+                title: format!("An API client wants to {what}"),
+                command: Box::new(command.clone()),
+                per_connection: connection.is_some(),
+            });
+            self.approvals.insert(
+                id,
+                Approval {
+                    command,
+                    connection,
+                    reply,
+                    asked: now,
+                },
+            );
+            return;
+        }
+        self.execute(command, reply).await;
+    }
+
+    /// Runs the commands I allowed since the last message.
+    pub(super) async fn run_approved(&mut self) {
+        for (command, reply) in std::mem::take(&mut self.approved) {
+            self.execute(command, reply).await;
+        }
+    }
+
+    /// What a write from a socket client without a token would do, when it needs my OK: config,
+    /// secrets, terminals, and any write to a task or row a running agent session owns.
+    pub(super) fn needs_approval(&self, command: &Command) -> Option<String> {
+        let method = command.method();
+        let params = serde_json::to_value(command)
+            .ok()
+            .and_then(|v| v.get("params").cloned())
+            .unwrap_or_default();
+        let s = |k: &str| params.get(k).and_then(serde_json::Value::as_str);
+        if method.starts_with("secret.") && command.writes() {
+            return Some(format!("{method} {}", s("key").unwrap_or("")));
+        }
+        if command.access() == Access::Confirm {
+            let mut p = params.to_string();
+            if method == "terminal.input" {
+                p = "(keystrokes)".into();
+            }
+            return Some(format!("{method} {}", short_text(&p, 160)));
+        }
+        if !command.writes() {
+            return None;
+        }
+        let task = s("task_id").or_else(|| method.starts_with("task.").then(|| s("id")).flatten());
+        let row = s("row_id").or_else(|| method.starts_with("row.").then(|| s("id")).flatten());
+        let owned = self
+            .state
+            .live
+            .iter()
+            .filter_map(|id| self.state.session(id)?.task_id.as_ref())
+            .filter_map(|t| self.state.task(t).ok())
+            .find(|t| task == Some(t.id.0.as_str()) || row == Some(t.row_id.0.as_str()))?;
+        Some(format!(
+            "{method} on \"{}\", which an agent is working on",
+            owned.title
+        ))
+    }
+}

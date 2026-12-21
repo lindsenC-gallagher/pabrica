@@ -1,0 +1,255 @@
+use super::*;
+
+impl Core {
+    pub(super) fn internal(&mut self, m: Internal) {
+        let now = self.now();
+        if let Some(a) = internal_record(&m, now) {
+            self.log.record(a);
+        }
+        match m {
+            Internal::Launched {
+                session,
+                workspace,
+                handle,
+                effort,
+            } => {
+                if let Some(s) = self.state.sessions.iter_mut().find(|s| s.id == session) {
+                    s.effort = effort;
+                }
+                self.launched(session, workspace, handle, now)
+            }
+            Internal::LaunchFailed { session, error } => {
+                self.state.session_failed(&session, error, now);
+            }
+            // An older process of a resumed session: forget only that process (review 3, finding 6).
+            Internal::Agent {
+                session,
+                epoch,
+                pid,
+                event,
+            } if self.launches.get(&session) != Some(&epoch) => {
+                if matches!(event, AgentEvent::Exited { .. }) {
+                    forget_process(&session, pid);
+                }
+            }
+            Internal::Gone {
+                session,
+                epoch,
+                pid,
+            } if self.launches.get(&session) != Some(&epoch) => forget_process(&session, pid),
+            // A finished task's process is gone: its slot is free.
+            Internal::Agent {
+                session,
+                pid,
+                event: AgentEvent::Exited { .. },
+                ..
+            }
+            | Internal::Gone { session, pid, .. }
+                if self.state.finishing.remove(&session) =>
+            {
+                self.controls.remove(&session);
+                forget_process(&session, pid);
+                self.state.revoke_token(&session);
+            }
+            // The stopped headless process of a session the human took over.
+            Internal::Agent { session, pid, .. } | Internal::Gone { session, pid, .. }
+                if self.state.is_interactive(&session) =>
+            {
+                self.controls.remove(&session);
+                forget_process(&session, pid);
+            }
+            Internal::Agent {
+                session,
+                pid,
+                event,
+                ..
+            } => {
+                if matches!(event, AgentEvent::Exited { .. }) {
+                    self.controls.remove(&session);
+                    forget_process(&session, pid);
+                    self.state.revoke_token(&session);
+                }
+                let event = self.hide_verify_secrets(&session, event);
+                if let AgentEvent::ToolUse { name, summary } = &event
+                    && let Some(s) = self.state.session(&session)
+                {
+                    let actor = Actor::Agent {
+                        agent: s.agent_id.clone(),
+                        session: session.clone(),
+                    };
+                    let task = s.task_id.as_ref().map(|t| t.0.clone());
+                    let a = crate::actions::tool_call(actor, task, name, summary, now);
+                    self.state.out.changes.push(Change::Action(a));
+                }
+                self.state.on_agent_event(&session, event, now);
+            }
+            Internal::Gone { session, pid, .. } => {
+                self.controls.remove(&session);
+                forget_process(&session, pid);
+                self.state.revoke_token(&session);
+                self.state.session_gone(&session, None, now);
+            }
+            Internal::Integration(evs) => self.integration(evs),
+            // A poll that finished as its provider was stopped is stale.
+            Internal::PollStarted(id, round) if self.providers.contains_key(&id) => {
+                self.set_activity(poll_key(&id), Some(poll_label(&id, &round)));
+            }
+            Internal::PollStarted(..) => {}
+            Internal::Polled(h) if !self.providers.contains_key(&h.id) => {
+                self.set_activity(poll_key(&h.id), None)
+            }
+            Internal::Polled(mut h) => {
+                self.set_activity(poll_key(&h.id), None);
+                h.identity = self
+                    .state
+                    .identities
+                    .iter()
+                    .find(|i| i.provider == h.id)
+                    .map(|i| i.login.clone());
+                if h.identity.is_none()
+                    && let Some(p) = self.provider(&h.id)
+                {
+                    // The start-up fetch may have failed while polls now work.
+                    self.fetch_identity(p);
+                }
+                self.state.on_polled(h, now);
+            }
+            Internal::Identity(me) => {
+                self.state.identities.retain(|i| i.provider != me.provider);
+                if let Some(h) = self.state.health.get_mut(&me.provider) {
+                    h.identity = Some(me.login.clone());
+                }
+                self.state.identities.push(me);
+                let held = std::mem::take(&mut self.held);
+                self.integration(held);
+            }
+            Internal::PrDetail(d) => self.state.on_pr_detail(*d, now),
+            Internal::WorkItemDetail(d) => self.state.on_work_item_detail(*d),
+            Internal::CacheServed { target, fetched_at } => {
+                self.revalidate(target, fetched_at, now)
+            }
+            Internal::Revalidated(target) => {
+                self.revalidating.remove(&target);
+                if let Some(id) = provider_of(&target).cloned() {
+                    self.refresh_activity(&id);
+                }
+            }
+            Internal::MarkReadyFailed { pr, error, notify } => {
+                self.state.mark_ready_failed(&pr, error, notify, now);
+            }
+            Internal::MarkedReady(pr) => self.state.on_pr_ready(&pr, now),
+            Internal::MergeQueued(pr) => self.state.on_merge_queued(&pr, now),
+            Internal::PrRaised { task, result } => self.state.on_pr_raised(&task, result, now),
+            Internal::WorkItemWritten { task, wi, result } => {
+                self.state.on_work_item_written(&task, wi, result, now)
+            }
+            Internal::Pushed { row, result } => self.state.on_push(&row, result, now),
+            Internal::WorkspaceKept { row, path, why } => {
+                self.state.notify(
+                    NotificationKind::RowClosed,
+                    format!("Kept the folder of {}: {why}", row.title),
+                    format!("Nothing was deleted. Save or push the work in {path}, then delete the folder."),
+                    Some(EntityRef::Row(row.id.clone())),
+                    vec![crate::state::open_action(EntityRef::Row(row.id.clone()))],
+                    format!("kept:{}", row.id),
+                    now,
+                );
+            }
+            Internal::ShellReady {
+                row,
+                workspace,
+                size,
+                reply,
+            } => {
+                let r = workspace
+                    .map_err(|e| EngineError::new(ErrorCode::Internal, e))
+                    .and_then(|(ws, container)| {
+                        let mut spec = PtySpec::shell(ws.path, size);
+                        spec.env = vec![("PABRICA_ROW_ID".into(), row.to_string())];
+                        spec.env.extend(ws.env);
+                        spec.env.extend(container_api_env());
+                        if let Some(c) = &container {
+                            spec = spec.in_container(c, "bash");
+                        }
+                        self.start_terminal(spec, None, now)
+                    });
+                let _ = reply.send(r);
+            }
+            Internal::TakeOverReady {
+                session,
+                container,
+                size,
+                reply,
+            } => {
+                let r = container
+                    .map_err(|e| EngineError::new(ErrorCode::Internal, e))
+                    .and_then(|c| self.open_session_terminal(session, size, Some(c), now));
+                let _ = reply.send(r);
+            }
+            Internal::Usage(u) => crate::usage::record(&mut self.state, &self.chats, u, now),
+            Internal::Action(a) => self.log.record(a),
+            Internal::Limits(l) => self.state.claude_limits.merge(l, now),
+            Internal::TerminalGone(id) => {
+                if let Some(s) = self.terminals.remove(&id).and_then(|t| t.session) {
+                    self.state.hand_back(&s, now);
+                }
+            }
+            Internal::ChatLaunched {
+                chat,
+                epoch,
+                handle,
+            } => self.chat_launched(chat, epoch, handle),
+            Internal::ChatLaunchFailed { chat, epoch, error } => {
+                self.chats.launch_failed(&chat, epoch, error, now);
+            }
+            Internal::ChatEvent { chat, epoch, event } => {
+                self.chats.fresh_at = self.state.context_policy.fresh_at;
+                let cfg = self.deps.config.current();
+                let model = crate::chat::chat_model(&cfg.agents.chat_model);
+                let effort = cfg.agents.chat_effort.map(|e| e.as_str().to_owned());
+                self.chats.footer = ai_footer(&model, effort.as_deref());
+                if let AgentEvent::ToolUse { name, summary } = &event {
+                    let actor = Actor::AskClaude { chat: chat.clone() };
+                    let a = crate::actions::tool_call(actor, None, name, summary, now);
+                    self.state.out.changes.push(Change::Action(a));
+                }
+                self.chats.on_event(&chat, epoch, event, now)
+            }
+            Internal::CardPosted {
+                chat,
+                message,
+                proposal,
+                action,
+                result,
+                refresh,
+            } => {
+                if result.is_ok()
+                    && let Some(pr) = refresh
+                {
+                    self.refresh_pr(pr);
+                }
+                self.chats
+                    .posted(&chat, &message, &proposal, action, result);
+            }
+            Internal::Incidents(polled) => {
+                let cfg = self.deps.config.current();
+                self.state.on_pagerduty(polled, &cfg.pagerduty, now);
+            }
+            Internal::PollPagerDuty => {
+                self.pagerduty.soon();
+                self.poll_pagerduty(now);
+            }
+            Internal::DevopsChecked(list) => self.state.on_devops_checked(list),
+            Internal::ChatGone { chat, epoch } => {
+                if self
+                    .chat_controls
+                    .get(&chat)
+                    .is_some_and(|(g, _)| *g == epoch)
+                {
+                    self.chat_controls.remove(&chat);
+                }
+                self.chats.gone(&chat, epoch, now);
+            }
+        }
+    }
+}

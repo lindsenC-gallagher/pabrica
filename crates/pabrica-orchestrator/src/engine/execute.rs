@@ -1,0 +1,719 @@
+use super::*;
+
+impl Core {
+    /// Runs a command that passed every check.
+    pub(super) async fn execute(&mut self, command: Command, reply: ReplyTx) {
+        let now = self.now();
+        use Command::*;
+        let result: Result<Reply, EngineError> = match command {
+            Demo(cmd) => self.demo(cmd, now),
+            Search(q) => {
+                let mut hits: Vec<SearchHit> =
+                    short_ref_hit(&q, &self.state.rows, &self.state.tasks)
+                        .into_iter()
+                        .collect();
+                hits.extend(self.state.link_hits(&q));
+                hits.extend(match self.deps.store.search(&q).await {
+                    Ok(Some(found)) => found,
+                    _ => self.state.search_local(&q),
+                });
+                Ok(Reply::SearchHits(hits))
+            }
+            SearchRemote { text, providers } => {
+                let ps: Vec<Arc<dyn Provider>> = self
+                    .providers
+                    .iter()
+                    .filter(|(id, _)| providers.is_empty() || providers.contains(id))
+                    .map(|(_, l)| l.provider.clone())
+                    .collect();
+                tokio::spawn(async move {
+                    let all = futures::future::join_all(ps.iter().map(|p| p.search(&text))).await;
+                    let hits = all.into_iter().filter_map(Result::ok).flatten().collect();
+                    let _ = reply.send(Ok(Reply::RemoteHits(hits)));
+                });
+                return;
+            }
+            SessionTranscript { id, after } => self
+                .deps
+                .store
+                .transcript(&id, after)
+                .await
+                .map(Reply::Transcript)
+                .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string())),
+            PrGet { pr, fresh } => return self.fetch_pr(pr, fresh, Some(reply)),
+            PrRefresh { pr } => {
+                self.refresh_pr(pr);
+                Ok(Reply::Ok)
+            }
+            PrRefreshAll => {
+                for p in self.providers.values() {
+                    p.provider.make_all_due();
+                    if let Some(h) = &p.poll {
+                        h.refresh_now();
+                    }
+                }
+                Ok(Reply::Ok)
+            }
+            PrMarkReady { pr } => {
+                // The UI sends `task.close` then `pr.mark_ready`; the second must not act again.
+                if !self.state.needs_mark_ready(&pr) {
+                    Ok(Reply::Ok)
+                } else {
+                    if self.provider(&pr.provider).is_some() {
+                        self.state.marked_ready.insert(pr.clone());
+                    }
+                    return self.act(ProviderAction::MarkReady(pr), reply, None);
+                }
+            }
+            PrMerge { pr, method } => {
+                // Only the human merges (D11), only the head they approved, after an `app.confirm`.
+                let sha = match self.state.approved_merge_sha(&pr, now) {
+                    Ok(sha) => sha,
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                        return;
+                    }
+                };
+                let id = NotificationId::new().0;
+                self.bus.publish(Event::ConfirmRequest {
+                    id: id.clone(),
+                    title: format!("Merge {} #{} at {}?", pr.repo, pr.number, short(&sha)),
+                    command: Box::new(PrMerge {
+                        pr: pr.clone(),
+                        method,
+                    }),
+                    per_connection: false,
+                });
+                self.confirms.insert(id, (pr, method, sha, reply, now));
+                return;
+            }
+            AppConfirm {
+                id,
+                allow,
+                for_connection,
+            } if self.approvals.contains_key(&id) => {
+                if let Some(a) = self.approvals.remove(&id) {
+                    if !allow {
+                        let msg = "The user denied this call in the pabrica window";
+                        let _ = a.reply.send(Err(EngineError::new(ErrorCode::Denied, msg)));
+                    } else {
+                        if for_connection && let Some(c) = a.connection {
+                            self.allowed.insert(c, now + chrono::Duration::minutes(10));
+                        }
+                        self.approved.push((a.command, a.reply));
+                    }
+                }
+                Ok(Reply::Ok)
+            }
+            AppConfirm { id, allow, .. } => match self.confirms.remove(&id) {
+                Some((pr, method, sha, waiting, _)) => {
+                    // The head may have moved while the dialog was open.
+                    let check = if allow {
+                        self.state.approved_merge_sha(&pr, now)
+                    } else {
+                        Err(EngineError::new(
+                            ErrorCode::Denied,
+                            "The merge was not confirmed",
+                        ))
+                    };
+                    match check {
+                        Ok(now_sha) if now_sha == sha => {
+                            let merged = IntegrationEvent::new(
+                                EntityRef::Pr(pr.clone()),
+                                EventKind::PrMerged,
+                                now,
+                            );
+                            let sha = Some(sha);
+                            self.act(
+                                ProviderAction::Merge { pr, method, sha },
+                                waiting,
+                                Some(merged),
+                            );
+                        }
+                        Ok(_) => {
+                            let e = EngineError::new(ErrorCode::Conflict, "The PR head changed");
+                            let _ = waiting.send(Err(e));
+                        }
+                        Err(e) => {
+                            let _ = waiting.send(Err(e));
+                        }
+                    }
+                    Ok(Reply::Ok)
+                }
+                None => Err(EngineError::not_found(format!("confirmation {id}"))),
+            },
+            WorkItemGet { wi, fresh } => {
+                let Some(p) = self.provider(&wi.provider) else {
+                    let _ = reply.send(Err(EngineError::not_found(format!(
+                        "provider {}",
+                        wi.provider
+                    ))));
+                    return;
+                };
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let r = p.work_item_detail(&wi, fresh).await.map_err(remote);
+                    let served = r.as_ref().ok().and_then(|d| cache_served(d, wi));
+                    if let Ok(d) = &r {
+                        let _ = tx.send(Internal::WorkItemDetail(Box::new(d.clone())));
+                    }
+                    let _ = reply.send(r.map(|d| Reply::WorkItem(Box::new(d))));
+                    if let Some(m) = served {
+                        let _ = tx.send(m);
+                    }
+                });
+                return;
+            }
+            ImageGet { provider, url } => {
+                let Some(p) = self.provider(&provider) else {
+                    let _ = reply.send(Err(EngineError::not_found(format!("provider {provider}"))));
+                    return;
+                };
+                tokio::spawn(async move {
+                    let r = p.fetch_image(&url).await.map_err(remote);
+                    let _ = reply.send(r.map(|img| Reply::Image {
+                        content_type: Some(img.content_type.into()),
+                        bytes: img.bytes,
+                    }));
+                });
+                return;
+            }
+            WebIcon { url } => {
+                let opts = self.web_options();
+                tokio::spawn(async move {
+                    let r = async {
+                        let http = pabrica_integrations::ReqwestTransport::new(&opts)?;
+                        pabrica_integrations::web::icon(&http, &url).await
+                    };
+                    let _ = reply.send(r.await.map_err(web_error).map(|i| Reply::Image {
+                        content_type: Some(i.content_type.into()),
+                        bytes: i.bytes,
+                    }));
+                });
+                return;
+            }
+            WebTitle { url } => {
+                let opts = self.web_options();
+                tokio::spawn(async move {
+                    let r = async {
+                        let http = pabrica_integrations::ReqwestTransport::new(&opts)?;
+                        pabrica_integrations::web::page_title(&http, &url).await
+                    };
+                    let _ = reply.send(
+                        r.await
+                            .map_err(web_error)
+                            .map(|title| Reply::WebTitle { title }),
+                    );
+                });
+                return;
+            }
+            ConfigGet => serde_json::to_value(&*self.deps.config.current())
+                .map(Reply::Config)
+                .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string())),
+            ConfigPatch { patch } => {
+                let r = self.deps.config.patch(patch).await;
+                self.config_applied(r)
+            }
+            ConfigProblems => Ok(Reply::ConfigProblems(self.deps.config.problems())),
+            SecretSet { key, value } => {
+                let r = self.secrets(|s| s.set(&key, &value).map(|_| Reply::Ok));
+                self.reconcile_providers();
+                r
+            }
+            SecretDelete { key } => {
+                let r = self.secrets(|s| s.delete(&key).map(|_| Reply::Ok));
+                self.reconcile_providers();
+                r
+            }
+            SecretStatus { keys } => {
+                let keys = if keys.is_empty() {
+                    let cfg = self.deps.config.current();
+                    cfg.integrations.ids().iter().map(secret_key_for).collect()
+                } else {
+                    keys
+                };
+                self.secrets(|s| {
+                    keys.into_iter()
+                        .map(|key| {
+                            s.get(&key).map(|v| SecretState {
+                                set: v.is_some(),
+                                key,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(Reply::Secrets)
+                })
+            }
+            ThemeList => self.themes(|t| Ok::<_, String>(Reply::Themes(t.list()))),
+            ThemeGet { name } => {
+                let name = name.unwrap_or_else(|| self.active_theme());
+                self.themes(|t| t.load(&name).map(|th| Reply::Theme(Box::new(th))))
+            }
+            ThemeSave(theme) => {
+                self.themes(|t| t.save(&theme).map(|path| Reply::ThemeSaved { path }))
+            }
+            ThemeSet { name } => {
+                match self.themes(|t| t.load(&name).map(|th| Reply::Theme(Box::new(th)))) {
+                    Ok(Reply::Theme(theme)) => {
+                        let r = self.deps.config.set("app.theme", name.into()).await;
+                        let r = self.config_applied(r);
+                        if r.is_ok() {
+                            self.state.out.events.push(Event::ThemeChanged { theme });
+                        }
+                        r
+                    }
+                    other => other,
+                }
+            }
+            AutostartGet => self
+                .deps
+                .autostart
+                .is_enabled()
+                .map(|enabled| Reply::Autostart { enabled })
+                .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string())),
+            AutostartSet { enabled } => match self.deps.autostart.set_enabled(enabled) {
+                Ok(()) => {
+                    let r = self
+                        .deps
+                        .config
+                        .set("app.launch_at_login", enabled.into())
+                        .await;
+                    self.config_applied(r)
+                }
+                Err(e) => Err(EngineError::new(ErrorCode::Internal, e.to_string())),
+            },
+            AttachmentAdd { todo, name, bytes } => self.attach(todo, name, bytes).await,
+            IntegrationTest { draft } => {
+                let deps = self.deps.clone();
+                tokio::spawn(async move {
+                    let cfg = deps.config.current();
+                    let secrets = deps.secrets.as_deref();
+                    let connector = deps.connector.as_ref();
+                    let r = crate::connect::test_draft(connector, secrets, &cfg, &draft)
+                        .await
+                        .map(Reply::Identity)
+                        .map_err(|m| EngineError::new(ErrorCode::Remote, m));
+                    let _ = reply.send(r);
+                });
+                return;
+            }
+            IntegrationStatus => Ok(self.integration_status()),
+            BackupList => Ok(Reply::Backups(crate::backup::list(
+                &self.deps.options.data_dir,
+            ))),
+            BackupNow => {
+                let o = &self.deps.options;
+                let today = now.with_timezone(&chrono::Local).date_naive();
+                self.deps
+                    .store
+                    .backup_now(o.data_dir.clone(), o.config_dir.clone(), today)
+                    .await
+                    .map(|_| Reply::Ok)
+                    .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
+            }
+            BackupOffer => Ok(Reply::RestoreOffer(self.deps.options.restore_offer.clone())),
+            BackupRestore {
+                name,
+                config_only: true,
+            } => {
+                let o = &self.deps.options;
+                let stamp = now.with_timezone(&chrono::Local).format("%Y%m%d-%H%M%S");
+                crate::backup::restore_config(&o.data_dir, &o.config_dir, &name, &stamp.to_string())
+                    .map(|_| Reply::Ok)
+                    .map_err(|e| EngineError::new(ErrorCode::InvalidParams, format!("{e:#}")))
+            }
+            BackupRestore { name, .. } => {
+                crate::backup::stage_restore(&self.deps.options.data_dir, &name)
+                    .map(|_| Reply::Ok)
+                    .map_err(|e| EngineError::new(ErrorCode::InvalidParams, format!("{e:#}")))
+            }
+            CacheClear => self
+                .deps
+                .store
+                .clear_http_cache()
+                .await
+                .map(|_| Reply::Ok)
+                .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string())),
+            ChatList => Ok(self.chats.list()),
+            ChatCreate => Ok(self.chats.create(now)),
+            ChatGet { id } => self.chats.get(&id),
+            ChatSend {
+                chat,
+                text,
+                context,
+            } => self.chats.send(&chat, text, context, now),
+            ChatConfirm {
+                chat,
+                call_id,
+                allow,
+            } => self.chats.confirm(&chat, &call_id, allow),
+            ChatStop { chat } => self.chats.stop(&chat, now),
+            ChatDelete { id } => self.chats.delete(&id),
+            ChatSetAllowWrites { chat, allow } => self.chats.set_allow_writes(&chat, allow, now),
+            ChatFor { target } => self.chats.for_subject(target, now),
+            ChatApprove {
+                chat,
+                message,
+                proposal,
+                approve: false,
+                ..
+            } => self.chats.reject(&chat, &message, &proposal),
+            ChatApprove {
+                chat,
+                message,
+                proposal,
+                body,
+                ..
+            } => return self.post_card(chat, message, proposal, body, reply),
+            PrDiff { pr } => {
+                let Some(p) = self.provider(&pr.provider) else {
+                    let _ = reply.send(Err(EngineError::not_found(format!(
+                        "provider {}",
+                        pr.provider
+                    ))));
+                    return;
+                };
+                tokio::spawn(async move {
+                    let r = p.pr_diff(&pr).await.map_err(remote);
+                    let _ = reply.send(r.map(|t| Reply::Diff(Box::new(PrDiffText::capped(t)))));
+                });
+                return;
+            }
+            EventsSubscribe { .. } => Err(EngineError::unsupported(command.method())),
+            UsageSummary { range } => {
+                crate::usage::summary(&self.deps.store, &self.state, range, now).await
+            }
+            c if crate::pagerduty::handles(&c) => {
+                let tx = self.tx.clone();
+                let poll_now = move || {
+                    let _ = tx.send(Internal::PollPagerDuty);
+                };
+                crate::pagerduty::command(
+                    &self.state.incidents,
+                    c,
+                    self.pd_deps(),
+                    poll_now,
+                    reply,
+                );
+                return;
+            }
+            c if crate::devops::handles(&c) => {
+                let devops = self.deps.devops.clone();
+                let tx = self.tx.clone();
+                let checked = move |h| {
+                    let _ = tx.send(Internal::DevopsChecked(h));
+                };
+                let cfg = self.deps.config.current();
+                crate::devops::spawn(devops, c, cfg, now, reply, checked);
+                return;
+            }
+            ActionsList(f) => {
+                self.log.flush().await;
+                self.deps
+                    .store
+                    .actions(&f)
+                    .await
+                    .map(Reply::Actions)
+                    .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
+            }
+            // `command` already logged these.
+            ActionsRecord { .. } | ActionsRecordMany { .. } => Ok(Reply::Ok),
+            RowUpdateBranch { id } => match self.state.row(&id) {
+                Ok(r) if r.pr.is_none() => {
+                    Err(EngineError::new(ErrorCode::Rule, "The row has no PR."))
+                }
+                Ok(r) if self.state.untrusted(r) => Err(EngineError::new(
+                    ErrorCode::Rule,
+                    "This is someone else's PR: pabrica does not push to it.",
+                )),
+                Ok(r) => {
+                    self.update_branch(r.clone(), reply);
+                    return;
+                }
+                Err(e) => Err(e),
+            },
+            RowFolder { id } => match self.state.row(&id) {
+                Ok(r) => {
+                    self.row_folder(r.clone(), reply);
+                    return;
+                }
+                Err(e) => Err(e),
+            },
+            TerminalOpen {
+                target: TerminalTarget::Shell { row },
+                size,
+            } => match self.state.row(&row) {
+                Ok(r) => {
+                    self.open_shell(r.clone(), size, reply);
+                    return;
+                }
+                Err(e) => Err(e),
+            },
+            TerminalOpen {
+                target: TerminalTarget::Local { cwd },
+                size,
+            } => {
+                let dir = cwd
+                    .map(std::path::PathBuf::from)
+                    .filter(|p| p.is_dir())
+                    .or_else(|| {
+                        std::env::var_os("USERPROFILE")
+                            .or_else(|| std::env::var_os("HOME"))
+                            .map(Into::into)
+                    })
+                    .unwrap_or_else(|| ".".into());
+                let r = self.start_terminal(PtySpec::shell(dir, size), None, now);
+                if let Ok(Reply::Terminal { id }) = &r
+                    && let Some(t) = self.terminals.get_mut(id)
+                {
+                    t.local = true;
+                }
+                r
+            }
+            TerminalOpen {
+                target: TerminalTarget::Session { id },
+                size,
+            } => match self.container_folder(&id) {
+                Some(folder) => {
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        let container = pabrica_agents::devcontainer::attach(&folder)
+                            .await
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(Internal::TakeOverReady {
+                            session: id,
+                            container,
+                            size,
+                            reply,
+                        });
+                    });
+                    return;
+                }
+                None => self.open_session_terminal(id, size, None, now),
+            },
+            TerminalInput { id, bytes } => self.to_terminal(id, PtyInput::Bytes(bytes)),
+            TerminalResize { id, size } => {
+                let r = self.to_terminal(id, PtyInput::Resize(size));
+                // The view has subscribed by its first resize; release what was buffered.
+                if let Some(ready) = self.terminals.get_mut(&id).and_then(|t| t.ready.take()) {
+                    let _ = ready.send(());
+                }
+                r
+            }
+            TerminalClose { id } => self.to_terminal(id, PtyInput::Kill),
+            other => {
+                let mut r = self.state.handle(other, now);
+                // Temp runs live outside the state: chats here, set-up prompts in the registry.
+                if let Ok(Reply::Orchestrator(o)) = &mut r {
+                    o.temp = self
+                        .chats
+                        .temp()
+                        .into_iter()
+                        .chain(crate::temp::list())
+                        .collect();
+                }
+                r
+            }
+        };
+        let _ = reply.send(result);
+    }
+
+    /// `chat.approve`: posts a chat card through the subject's provider, off the loop.
+    pub(super) fn post_card(
+        &mut self,
+        chat: ChatId,
+        message: MessageId,
+        proposal: String,
+        body: Option<String>,
+        reply: ReplyTx,
+    ) {
+        let taken = self
+            .chats
+            .take_for_posting(&chat, &message, &proposal, body);
+        let (subject, action, footer) = match taken {
+            Ok(t) => t,
+            Err(e) => {
+                let _ = reply.send(Err(e));
+                return;
+            }
+        };
+        let provider_id = match &subject {
+            EntityRef::Pr(pr) => pr.provider.clone(),
+            EntityRef::WorkItem(wi) => wi.provider.clone(),
+            _ => ProviderId::from(""),
+        };
+        let refresh = match &subject {
+            EntityRef::Pr(pr) => Some(pr.clone()),
+            _ => None,
+        };
+        let tx = self.tx.clone();
+        let p = self.provider(&provider_id);
+        tokio::spawn(async move {
+            let result = match p {
+                Some(p) => crate::chat::post(p, subject, action.clone(), footer).await,
+                None => Err(format!("no signed-in account for {provider_id}")),
+            };
+            let answer = result
+                .clone()
+                .map(|_| Reply::Ok)
+                .map_err(|e| EngineError::new(ErrorCode::Remote, e));
+            let _ = tx.send(Internal::CardPosted {
+                chat,
+                message,
+                proposal,
+                action,
+                result,
+                refresh,
+            });
+            let _ = reply.send(answer);
+        });
+    }
+
+    /// Runs a provider action off the loop; `then` is fed back in when it succeeds.
+    pub(super) fn act(
+        &self,
+        action: ProviderAction,
+        reply: ReplyTx,
+        then: Option<IntegrationEvent>,
+    ) {
+        let pr = action.pr().clone();
+        let Some(p) = self.provider(&pr.provider) else {
+            let _ = reply.send(Err(EngineError::not_found(format!(
+                "provider {}",
+                pr.provider
+            ))));
+            return;
+        };
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let ready = matches!(action, ProviderAction::MarkReady(_));
+            let r = p.act(action).await.map_err(remote);
+            if ready && r.is_ok() {
+                let _ = tx.send(Internal::MarkedReady(pr.clone()));
+            }
+            if ready && let Err(e) = &r {
+                let error = e.message.clone();
+                let _ = tx.send(Internal::MarkReadyFailed {
+                    pr: pr.clone(),
+                    error,
+                    notify: false,
+                });
+            }
+            match (&r, then) {
+                (Ok(ActOutcome::Queued), _) => {
+                    let _ = tx.send(Internal::MergeQueued(pr));
+                }
+                (Ok(_), Some(ev)) => {
+                    let _ = tx.send(Internal::Integration(vec![ev]));
+                }
+                _ => {}
+            }
+            let _ = reply.send(r.map(|_| Reply::Ok));
+        });
+    }
+
+    /// Live health, plus a line for each configured account that is not connected.
+    pub(super) fn integration_status(&self) -> Reply {
+        let mut list: Vec<IntegrationHealth> = self.state.health.values().cloned().collect();
+        for id in self.deps.config.current().integrations.ids() {
+            if list.iter().any(|h| h.id == id) {
+                continue;
+            }
+            let running = self.provider(&id).is_some();
+            let (state, message) = if running {
+                (HealthState::Unreachable, "Not checked yet")
+            } else {
+                (HealthState::AuthFailed, "Not connected: save a token")
+            };
+            let identity = self
+                .state
+                .identities
+                .iter()
+                .find(|i| i.provider == id)
+                .map(|i| i.login.clone());
+            list.push(IntegrationHealth {
+                id,
+                state,
+                identity,
+                last_poll: None,
+                rate: None,
+                message: Some(message.into()),
+            });
+        }
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        Reply::Integrations(list)
+    }
+
+    pub(super) fn config_applied(
+        &mut self,
+        r: Result<Arc<pabrica_config::Config>, pabrica_config::ConfigError>,
+    ) -> Result<Reply, EngineError> {
+        match r {
+            Ok(c) => {
+                self.state.apply_config(&c);
+                self.state.out.events.push(Event::ConfigChanged);
+                self.reconcile_providers();
+                Ok(Reply::Ok)
+            }
+            Err(e) => Err(EngineError::new(ErrorCode::InvalidParams, e.to_string())),
+        }
+    }
+
+    pub(super) fn active_theme(&self) -> String {
+        let cfg = self.deps.config.current();
+        cfg.app.theme.name_for(Appearance::Dark).to_owned()
+    }
+
+    pub(super) fn secrets<E: std::fmt::Display>(
+        &self,
+        f: impl FnOnce(&dyn SecretStore) -> Result<Reply, E>,
+    ) -> Result<Reply, EngineError> {
+        let s = self
+            .deps
+            .secrets
+            .as_ref()
+            .ok_or_else(|| EngineError::unsupported("secret"))?;
+        f(s.as_ref()).map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
+    }
+
+    pub(super) fn themes<E: std::fmt::Display>(
+        &self,
+        f: impl FnOnce(&dyn ThemeApi) -> Result<Reply, E>,
+    ) -> Result<Reply, EngineError> {
+        let t = self
+            .deps
+            .themes
+            .as_ref()
+            .ok_or_else(|| EngineError::unsupported("theme"))?;
+        f(t.as_ref()).map_err(|e| EngineError::new(ErrorCode::NotFound, e.to_string()))
+    }
+
+    pub(super) async fn attach(
+        &mut self,
+        todo: TodoId,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<Reply, EngineError> {
+        if !self.state.todos.iter().any(|t| t.id == todo) {
+            return Err(EngineError::not_found(format!("todo {todo}")));
+        }
+        // Keep only the file name, so a name can never climb out of the folder.
+        let file = std::path::Path::new(&name)
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .filter(|f| !f.is_empty())
+            .ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, "bad file name"))?;
+        let dir = self
+            .deps
+            .options
+            .data_dir
+            .join("attachments")
+            .join(todo.as_str());
+        let io = |e: std::io::Error| EngineError::new(ErrorCode::Internal, e.to_string());
+        tokio::fs::create_dir_all(&dir).await.map_err(io)?;
+        tokio::fs::write(dir.join(&file), bytes).await.map_err(io)?;
+        Ok(Reply::Attachment {
+            url: format!("attachment://{todo}/{file}"),
+        })
+    }
+}
