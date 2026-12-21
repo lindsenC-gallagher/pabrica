@@ -192,9 +192,51 @@ pub enum DevopsEvent {
         profile: String,
         dir: Option<String>,
     },
+    /// Show the pod pane in an app tab.
+    PodTab,
 }
 
 impl EventEmitter<DevopsEvent> for DevopsPage {}
+
+/// The DevOps page's pod pane in an app tab: drawn by the page, so the live log keeps running.
+pub struct PodTab {
+    page: Entity<DevopsPage>,
+    _sub: Subscription,
+}
+
+impl PodTab {
+    pub fn new(page: Entity<DevopsPage>, cx: &mut Context<Self>) -> Self {
+        let _sub = cx.observe(&page, |_, _, cx| cx.notify());
+        Self { page, _sub }
+    }
+
+    /// The tab's title: the open pod, if any.
+    pub fn title(&self, cx: &App) -> String {
+        match &self.page.read(cx).open_pod {
+            Some((_, ns, name)) => format!("Pod: {ns} / {name}"),
+            None => "Pod".into(),
+        }
+    }
+}
+
+impl Render for PodTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pane = self.page.update(cx, |p, cx| {
+            p.open_pod.is_some().then(|| p.render_pod_pane(cx))
+        });
+        let muted = cx.theme().muted_foreground;
+        div()
+            .size_full()
+            .bg(cx.theme().background)
+            .child(pane.unwrap_or_else(|| {
+                div()
+                    .p_4()
+                    .text_color(muted)
+                    .child("No pod open.")
+                    .into_any_element()
+            }))
+    }
+}
 
 enum PanelData {
     Loading,
@@ -230,6 +272,8 @@ pub struct DevopsPage {
     pod_filter: Entity<InputState>,
     table: Entity<TableState<KubeTable>>,
     open_pod: Option<PodKey>,
+    /// The pod pane shows in an app tab of its own, not beside the table.
+    pub(crate) pod_in_tab: bool,
     detail: Option<Result<PodDetail, String>>,
     /// The open pod's log, tailed while its pane shows.
     pod_logs: Vec<PodLogLine>,
@@ -373,6 +417,7 @@ impl DevopsPage {
             pod_filter,
             table,
             open_pod: None,
+            pod_in_tab: false,
             detail: None,
             pod_logs: Vec::new(),
             log_errors: Vec::new(),
@@ -1869,6 +1914,7 @@ impl DevopsPage {
             );
         let body = match &self.open_pod {
             None => list.into_any_element(),
+            Some(_) if self.pod_in_tab => list.into_any_element(),
             Some(_) if self.cfg.kube.detail_bottom => {
                 let height = self.cfg.kube.detail_height.unwrap_or(320.0).max(160.0);
                 let page = cx.weak_entity();
@@ -1949,18 +1995,36 @@ impl DevopsPage {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(sel("devops-pod-title", title)),
             )
-            .child(
-                Button::new("devops-pod-dock")
-                    .child(hint(DOCK_KEYS))
-                    .label(if self.cfg.kube.detail_bottom {
-                        "Dock right"
-                    } else {
-                        "Dock at bottom"
-                    })
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_pod_dock(cx))),
-            )
+            .when(!self.pod_in_tab, |h| {
+                h.child(
+                    Button::new("devops-pod-tab")
+                        .label("In a tab")
+                        .small()
+                        .ghost()
+                        .tooltip(
+                            "Open the pod in an app tab of its own; closing the tab docks it again",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pod_in_tab = true;
+                            cx.emit(DevopsEvent::PodTab);
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(!self.pod_in_tab, |h| {
+                h.child(
+                    Button::new("devops-pod-dock")
+                        .child(hint(DOCK_KEYS))
+                        .label(if self.cfg.kube.detail_bottom {
+                            "Dock right"
+                        } else {
+                            "Dock at bottom"
+                        })
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_pod_dock(cx))),
+                )
+            })
             .child(
                 Button::new("devops-pod-close")
                     .child(hint("escape"))

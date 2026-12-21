@@ -176,13 +176,15 @@ enum Tab {
         row: RowId,
         title: String,
     },
+    /// The DevOps pod pane, moved out of the page.
+    Pod(Entity<crate::devops::PodTab>),
 }
 
 impl Tab {
     fn web(&self) -> Option<&Entity<WebPane>> {
         match self {
             Tab::Web(p, _) => Some(p),
-            Tab::Files { .. } => None,
+            Tab::Files { .. } | Tab::Pod(_) => None,
         }
     }
 }
@@ -343,6 +345,7 @@ impl Workspace {
                     crate::devops::DevopsEvent::SignIn { profile, dir } => {
                         this.open_sign_in(profile, dir.clone(), window, cx)
                     }
+                    crate::devops::DevopsEvent::PodTab => this.open_pod_tab(cx),
                 },
             ),
             cx.subscribe_in(
@@ -763,10 +766,31 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The DevOps pod pane in an app tab; one at a time.
+    fn open_pod_tab(&mut self, cx: &mut Context<Self>) {
+        let i = match self.tabs.iter().position(|t| matches!(t, Tab::Pod(_))) {
+            Some(i) => i,
+            None => {
+                let page = self.devops.clone();
+                self.tabs.push(Tab::Pod(cx.new(|cx| crate::devops::PodTab::new(page, cx))));
+                self.tabs.len() - 1
+            }
+        };
+        self.switch_tab(Some(i), cx);
+    }
+
     fn close_tab(&mut self, i: usize, cx: &mut Context<Self>) {
-        if let Tab::Web(pane, _) = self.tabs.remove(i) {
-            let url = pane.read(cx).url().to_owned();
-            crate::telemetry::ui(cx, "web.tab_close", Some(url), serde_json::Value::Null);
+        match self.tabs.remove(i) {
+            Tab::Web(pane, _) => {
+                let url = pane.read(cx).url().to_owned();
+                crate::telemetry::ui(cx, "web.tab_close", Some(url), serde_json::Value::Null);
+            }
+            // Closing the tab docks the pod back beside the table.
+            Tab::Pod(_) => self.devops.update(cx, |d, cx| {
+                d.pod_in_tab = false;
+                cx.notify();
+            }),
+            Tab::Files { .. } => {}
         }
         self.active_tab = after_close(self.active_tab, i, self.tabs.len());
         cx.notify();
@@ -821,6 +845,12 @@ impl Workspace {
                 Tab::Files { title, .. } => (
                     format!("Files: {title}"),
                     Icon::new(gpui_kit_assets::IconName::Folder)
+                        .small()
+                        .into_any_element(),
+                ),
+                Tab::Pod(v) => (
+                    v.read(cx).title(cx),
+                    Icon::new(gpui_kit_assets::IconName::ShipWheel)
                         .small()
                         .into_any_element(),
                 ),
@@ -1386,7 +1416,7 @@ impl Workspace {
                         });
                         let view = ws.tabs.iter().rev().find_map(|t| match t {
                             Tab::Files { view, .. } => Some(view.clone()),
-                            Tab::Web(..) => None,
+                            _ => None,
                         });
                         if let Some(v) = view {
                             v.update(cx, |f, cx| f.open_rel(&rel, window, cx));
@@ -1998,8 +2028,9 @@ impl Render for Workspace {
             .active_tab
             .filter(|_| self.preview.is_none())
             .and_then(|i| self.tabs.get(i));
-        let files = shown_tab.and_then(|t| match t {
-            Tab::Files { view, .. } => Some(view.clone()),
+        let files: Option<gpui::AnyView> = shown_tab.and_then(|t| match t {
+            Tab::Files { view, .. } => Some(view.clone().into()),
+            Tab::Pod(view) => Some(view.clone().into()),
             Tab::Web(..) => None,
         });
         let web = shown_tab.and_then(Tab::web).cloned().or(pin);

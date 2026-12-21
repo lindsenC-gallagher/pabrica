@@ -343,6 +343,34 @@ fn esc_in_history_s_filter_keeps_the_text_and_esc_again_clears_it() {
 }
 
 #[test]
+fn the_pod_pane_moves_to_a_tab_and_docks_again_when_it_closes() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let devops = ws.read_with(cx, |w, _| w.devops.clone());
+        devops.update(cx, |d, cx| {
+            d.pod_in_tab = true;
+            cx.emit(crate::devops::DevopsEvent::PodTab);
+        });
+        cx.run_until_parked();
+        let pod_tab = |cx: &mut VisualTestContext| {
+            ws.read_with(cx, |w, _| {
+                w.tabs.iter().position(|t| matches!(t, super::Tab::Pod(_)))
+            })
+        };
+        let i = pod_tab(cx).expect("a pod tab");
+        assert_eq!(
+            ws.read_with(cx, |w, _| w.active_tab),
+            Some(i),
+            "and it shows"
+        );
+        ws.update(cx, |w, cx| w.close_tab(i, cx));
+        assert!(pod_tab(cx).is_none());
+        assert!(!devops.read_with(cx, |d, _| d.pod_in_tab), "docked again");
+    });
+}
+
+#[test]
 fn opening_an_item_from_search_gives_its_pane_the_keys() {
     big_stack(|| {
         let id = FakeState::sample().tasks[0].id.clone();
