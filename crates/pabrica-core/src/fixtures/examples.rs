@@ -326,7 +326,9 @@ pub fn examples() -> Vec<Command> {
         BackupNow,
         BackupRestore {
             name: "2026-12-21".into(),
+            config_only: false,
         },
+        BackupOffer,
         CacheClear,
         UsageSummary {
             range: crate::usage::UsageRange::Month,

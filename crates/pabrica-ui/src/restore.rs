@@ -1,0 +1,153 @@
+//! A bar under the top bar when the database or config was damaged at start, offering to put the
+//! newest good backup back.
+
+use gpui::{Context, IntoElement, ParentElement, Render, SharedString, Styled, Window, div};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::{ActiveTheme, Sizable, h_flex};
+use pabrica_core::{Command, EngineHandle, Reply, RestoreOffer};
+
+pub struct RestoreBanner {
+    engine: EngineHandle,
+    offer: Option<RestoreOffer>,
+    /// What the restore did, shown in place of the buttons.
+    note: Option<String>,
+    hidden: bool,
+}
+
+impl RestoreBanner {
+    pub fn new(engine: EngineHandle, cx: &mut Context<Self>) -> Self {
+        let e = engine.clone();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Reply::RestoreOffer(Some(offer))) = e.call(Command::BackupOffer).await {
+                let _ = this.update(cx, |s, cx| {
+                    s.offer = Some(offer);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        Self {
+            engine,
+            offer: None,
+            note: None,
+            hidden: false,
+        }
+    }
+
+    fn restore(&mut self, cx: &mut Context<Self>) {
+        let Some(offer) = self.offer.clone() else {
+            return;
+        };
+        let Some(name) = offer.backup.clone() else {
+            return;
+        };
+        self.note = Some("Working...".into());
+        cx.notify();
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let cmd = Command::BackupRestore {
+                name,
+                config_only: offer.config_only,
+            };
+            let r = engine.call(cmd).await.map(|_| ()).map_err(|e| e.message);
+            let _ = this.update(cx, |s, cx| {
+                s.note = Some(after_restore(&offer, r));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+fn restore_label(backup: &str) -> String {
+    format!("Restore {backup} copy")
+}
+
+/// What to tell me once the restore was asked for.
+fn after_restore(offer: &RestoreOffer, result: Result<(), String>) -> String {
+    let name = offer.backup.as_deref().unwrap_or_default();
+    match result {
+        Err(e) => e,
+        Ok(()) if offer.config_only => format!("Put back the config from {name}."),
+        Ok(()) => {
+            format!("{name} goes back when pabrica next starts. Restart pabrica to do it now.")
+        }
+    }
+}
+
+impl Render for RestoreBanner {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(offer) = self.offer.as_ref().filter(|_| !self.hidden) else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let keep = Button::new("restore-offer-keep")
+            .label(if self.note.is_some() {
+                "Close"
+            } else {
+                "Keep going"
+            })
+            .ghost()
+            .xsmall()
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.hidden = true;
+                cx.notify();
+            }));
+        let action = match (&self.note, &offer.backup) {
+            (Some(note), _) => div().child(SharedString::from(note.clone())),
+            (None, Some(b)) => div().child(
+                Button::new("restore-offer-restore")
+                    .label(restore_label(b))
+                    .danger()
+                    .xsmall()
+                    .on_click(cx.listener(|s, _, _, cx| s.restore(cx))),
+            ),
+            (None, None) => div().child("There is no good backup to put back."),
+        };
+        h_flex()
+            .w_full()
+            .px_3()
+            .py_0p5()
+            .gap_2()
+            .bg(theme.danger.opacity(0.15))
+            .border_b_1()
+            .border_color(theme.danger)
+            .text_sm()
+            .text_color(theme.foreground)
+            .child(
+                div()
+                    .flex_1()
+                    .child(SharedString::from(offer.problem.clone())),
+            )
+            .child(action)
+            .child(keep)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offer(config_only: bool) -> RestoreOffer {
+        RestoreOffer {
+            problem: "The database fails its integrity check: page 3".into(),
+            backup: Some("2026-12-20".into()),
+            config_only,
+        }
+    }
+
+    #[test]
+    fn the_button_names_the_copy_and_the_note_says_what_happens_next() {
+        assert_eq!(restore_label("2026-12-20"), "Restore 2026-12-20 copy");
+        assert_eq!(
+            after_restore(&offer(false), Ok(())),
+            "2026-12-20 goes back when pabrica next starts. Restart pabrica to do it now."
+        );
+        assert_eq!(
+            after_restore(&offer(true), Ok(())),
+            "Put back the config from 2026-12-20."
+        );
+        assert_eq!(after_restore(&offer(true), Err("gone".into())), "gone");
+    }
+}

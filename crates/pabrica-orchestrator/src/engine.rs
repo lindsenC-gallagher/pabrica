@@ -62,6 +62,8 @@ pub struct EngineOptions {
     pub config_dir: PathBuf,
     /// Added to every agent, chat and terminal process, e.g. `PABRICA_SOCKET` so `pabrica api` finds this app.
     pub agent_env: Vec<(String, String)>,
+    /// A damaged database or config found at start, for `backup.offer`.
+    pub restore_offer: Option<pabrica_core::RestoreOffer>,
 }
 
 impl Default for EngineOptions {
@@ -72,6 +74,7 @@ impl Default for EngineOptions {
             data_dir: PathBuf::from("."),
             config_dir: PathBuf::from("."),
             agent_env: Vec::new(),
+            restore_offer: None,
         }
     }
 }
@@ -2826,7 +2829,18 @@ impl Core {
                     .map(|_| Reply::Ok)
                     .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
             }
-            BackupRestore { name } => {
+            BackupOffer => Ok(Reply::RestoreOffer(self.deps.options.restore_offer.clone())),
+            BackupRestore {
+                name,
+                config_only: true,
+            } => {
+                let o = &self.deps.options;
+                let stamp = now.with_timezone(&chrono::Local).format("%Y%m%d-%H%M%S");
+                crate::backup::restore_config(&o.data_dir, &o.config_dir, &name, &stamp.to_string())
+                    .map(|_| Reply::Ok)
+                    .map_err(|e| EngineError::new(ErrorCode::InvalidParams, format!("{e:#}")))
+            }
+            BackupRestore { name, .. } => {
                 crate::backup::stage_restore(&self.deps.options.data_dir, &name)
                     .map(|_| Reply::Ok)
                     .map_err(|e| EngineError::new(ErrorCode::InvalidParams, format!("{e:#}")))

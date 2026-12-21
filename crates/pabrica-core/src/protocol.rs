@@ -345,9 +345,17 @@ pub enum Command {
     /// Backs up the database and config now, replacing today's copy.
     #[serde(rename = "backup.now")]
     BackupNow,
-    /// App window only: put backup `name` back when pabrica next starts.
+    /// App window only: put backup `name` back when pabrica next starts. With `config_only`,
+    /// put back just its `config.yaml`, now.
     #[serde(rename = "backup.restore")]
-    BackupRestore { name: String },
+    BackupRestore {
+        name: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        config_only: bool,
+    },
+    /// What was damaged at start, and the backup that would put it right.
+    #[serde(rename = "backup.offer")]
+    BackupOffer,
     #[serde(rename = "cache.clear")]
     CacheClear,
 
@@ -970,6 +978,11 @@ impl Command {
             "App window only: put a backup back when pabrica next starts",
             Access::WindowOnly,
         ),
+        m(
+            "backup.offer",
+            "What was damaged at start and the backup that would put it right",
+            Access::Read,
+        ),
         m("cache.clear", "Clear the HTTP cache", Access::Write),
         m(
             "usage.summary",
@@ -1257,6 +1270,7 @@ impl Command {
             BackupList => "backup.list",
             BackupNow => "backup.now",
             BackupRestore { .. } => "backup.restore",
+            BackupOffer => "backup.offer",
             CacheClear => "cache.clear",
             UsageSummary { .. } => "usage.summary",
             ActionsList(_) => "actions.list",
@@ -1478,6 +1492,8 @@ pub enum Reply {
     Diff(Box<PrDiffText>),
     Usage(Box<UsageSummary>),
     Backups(Vec<BackupInfo>),
+    /// For `backup.offer`: `None` when the database and config were sound at start.
+    RestoreOffer(Option<RestoreOffer>),
     Actions(Vec<ActionRecord>),
     Pods(Box<PodList>),
     Pod(Box<PodDetail>),
@@ -1550,6 +1566,19 @@ pub struct BackupInfo {
     pub has_config: bool,
     /// Staged to be put back at the next start.
     pub restore_pending: bool,
+}
+
+/// A damaged database or config found at start, and the newest backup that would put it right.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreOffer {
+    /// What is wrong, in a sentence.
+    pub problem: String,
+    /// The backup to put back, such as `2026-12-20`; `None` when there is no good one.
+    #[serde(default)]
+    pub backup: Option<String>,
+    /// Only the config is broken: put back just its `config.yaml`, keeping the database.
+    #[serde(default)]
+    pub config_only: bool,
 }
 
 /// A short-lived Claude run: what it is doing.

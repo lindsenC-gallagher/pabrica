@@ -50,7 +50,12 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
     let db = paths.data_dir.join("pabrica.db");
     let store = Store::open(&db).context("opening the database")?;
     install_panic_hook(db);
-    start_backups(&store, paths)?;
+    let restore_offer = check_at_start(&store, &config, paths);
+    start_backups(
+        &store,
+        paths,
+        restore_offer.as_ref().is_some_and(|o| !o.config_only),
+    )?;
     let secrets: Arc<dyn SecretStore> = Arc::new(system_secret_store());
     let cfg = config.current();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -120,6 +125,7 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
             data_dir: paths.data_dir.clone(),
             config_dir: paths.config_dir.clone(),
             agent_env: vec![("PABRICA_SOCKET".into(), paths.socket.clone())],
+            restore_offer,
         },
         demo: kit.clone(),
     };
@@ -257,7 +263,27 @@ mod crash_tests {
 }
 
 /// Today's backup now, then a check every hour, so an app left running still backs up daily.
-fn start_backups(store: &Store, paths: &Paths) -> anyhow::Result<()> {
+/// Checks the database and config; a damaged one gets an offer to put the newest good backup back.
+fn check_at_start(
+    store: &Store,
+    config: &ConfigStore,
+    paths: &Paths,
+) -> Option<pabrica_core::RestoreOffer> {
+    let db = store.integrity_problems().unwrap_or_else(|e| {
+        tracing::warn!("integrity check did not run: {e}");
+        Vec::new()
+    });
+    if !db.is_empty() {
+        tracing::error!("the database fails its integrity check: {}", db.join("; "));
+    }
+    let config_problem = config.is_broken().then(|| {
+        let p = config.problems();
+        p.first().map_or_else(String::new, |p| p.message.clone())
+    });
+    crate::backup::restore_offer(&paths.data_dir, &db, config_problem.as_deref())
+}
+
+fn start_backups(store: &Store, paths: &Paths, damaged: bool) -> anyhow::Result<()> {
     let (store, data, config) = (
         store.clone(),
         paths.data_dir.clone(),
@@ -267,18 +293,12 @@ fn start_backups(store: &Store, paths: &Paths) -> anyhow::Result<()> {
         .name("pabrica-backup".into())
         .spawn(move || {
             // A damaged database must not push the good copies out of the rotation.
-            match store.integrity_problems() {
-                Ok(p) if p.is_empty() => {}
-                Ok(p) => {
-                    tracing::error!(
-                        "the database fails its integrity check, so no backups this run; \
-                         good copies are in {}: {}",
-                        data.join("backups").display(),
-                        p.join("; ")
-                    );
-                    return;
-                }
-                Err(e) => tracing::warn!("integrity check did not run: {e}"),
+            if damaged {
+                tracing::error!(
+                    "no backups this run; good copies are in {}",
+                    data.join("backups").display()
+                );
+                return;
             }
             loop {
                 let today = chrono::Local::now().date_naive();

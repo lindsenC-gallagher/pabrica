@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use chrono::{Datelike, NaiveDate};
-use pabrica_core::BackupInfo;
+use pabrica_core::{BackupInfo, RestoreOffer};
 use pabrica_store::Store;
 
 const DAILY: usize = 7;
@@ -145,6 +145,61 @@ pub fn apply_pending_restore(
     Ok(Some(name))
 }
 
+/// At start: what is damaged and the newest dated backup that puts it right; `None` when all is well.
+pub fn restore_offer(
+    data_dir: &Path,
+    db_problems: &[String],
+    config_problem: Option<&str>,
+) -> Option<RestoreOffer> {
+    let root = data_dir.join("backups");
+    let mut dated = list(data_dir)
+        .into_iter()
+        .filter(|b| NaiveDate::parse_from_str(&b.name, "%Y-%m-%d").is_ok())
+        .map(|b| b.name);
+    if let Some(first) = db_problems.first() {
+        // Daily copies stop once the database is damaged, so the newest dated one is good.
+        return Some(RestoreOffer {
+            problem: format!("The database fails its integrity check: {first}"),
+            backup: dated.next(),
+            config_only: false,
+        });
+    }
+    let problem = config_problem?;
+    Some(RestoreOffer {
+        problem: format!("config.yaml does not load: {problem}"),
+        backup: dated.find(|n| config_loads(&root.join(n).join("config").join("config.yaml"))),
+        config_only: true,
+    })
+}
+
+fn config_loads(path: &Path) -> bool {
+    path.is_file() && pabrica_config::ConfigStore::open(path).is_ok_and(|c| !c.is_broken())
+}
+
+/// Puts back just `config.yaml` from backup `name`, now; the file it replaces goes to
+/// `backups/before-restore-<stamp>/config/`. The config watcher loads it.
+pub fn restore_config(
+    data_dir: &Path,
+    config_dir: &Path,
+    name: &str,
+    stamp: &str,
+) -> anyhow::Result<()> {
+    let root = data_dir.join("backups");
+    let from = root.join(name).join("config").join("config.yaml");
+    anyhow::ensure!(
+        NaiveDate::parse_from_str(name, "%Y-%m-%d").is_ok() && from.is_file(),
+        "there is no config in a backup called {name}"
+    );
+    let file = config_dir.join("config.yaml");
+    if file.exists() {
+        let keep = root.join(format!("before-restore-{stamp}")).join("config");
+        std::fs::create_dir_all(&keep)?;
+        std::fs::copy(&file, keep.join("config.yaml")).context("keeping the broken config")?;
+    }
+    std::fs::copy(&from, &file).context("putting the config back")?;
+    Ok(())
+}
+
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)?.flatten() {
@@ -261,6 +316,43 @@ mod tests {
             None,
             "once"
         );
+    }
+
+    #[test]
+    fn a_damaged_start_offers_the_newest_good_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, config) = (dir.path().join("data"), dir.path().join("config"));
+        std::fs::create_dir_all(&config).unwrap();
+        assert_eq!(restore_offer(&data, &[], None), None, "all well");
+        let store = Store::open(&data.join("pabrica.db")).unwrap();
+        std::fs::write(config.join("config.yaml"), "app: {}\n").unwrap();
+        now(&store, &data, &config, day(18)).unwrap();
+        std::fs::write(config.join("config.yaml"), "app: [\n").unwrap();
+        now(&store, &data, &config, day(19)).unwrap();
+
+        let db = restore_offer(&data, &["page 3 is never used".into()], None).unwrap();
+        assert_eq!(db.backup.as_deref(), Some("2026-12-20"), "the newest");
+        assert!(!db.config_only && db.problem.contains("page 3"));
+
+        let cfg = restore_offer(&data, &[], Some("line 1: bad")).unwrap();
+        assert_eq!(
+            cfg.backup.as_deref(),
+            Some("2026-12-19"),
+            "the newest whose config loads"
+        );
+        assert!(cfg.config_only);
+        restore_config(&data, &config, "2026-12-19", "t1").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(config.join("config.yaml")).unwrap(),
+            "app: {}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(data.join("backups/before-restore-t1/config/config.yaml"))
+                .unwrap(),
+            "app: [\n",
+            "the broken one is kept"
+        );
+        assert!(restore_config(&data, &config, "../x", "t2").is_err());
     }
 
     #[test]

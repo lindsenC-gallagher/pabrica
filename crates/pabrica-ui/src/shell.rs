@@ -224,6 +224,7 @@ pub struct Workspace {
     feed: Entity<Feed>,
     toasts: Entity<ToastStack>,
     limits: Entity<crate::limits::LimitsBanner>,
+    restore: Entity<crate::restore::RestoreBanner>,
     feed_open: bool,
     chat_open: bool,
     /// The open leader menu (vim style): its title and entries.
@@ -262,6 +263,7 @@ impl Workspace {
         let settings = cx.new(|cx| SettingsPage::new(engine.clone(), window, cx));
         let chat_panel = cx.new(|cx| ChatPanel::new(engine.clone(), window, cx));
         let limits = cx.new(|cx| crate::limits::LimitsBanner::new(engine.clone(), cx));
+        let restore = cx.new(|cx| crate::restore::RestoreBanner::new(engine.clone(), cx));
         let mut subs = vec![
             // The board opening or closing its detail pane changes how side panels fit.
             cx.observe(&board, |ws, board, cx| {
@@ -467,6 +469,7 @@ impl Workspace {
             feed,
             toasts,
             limits,
+            restore,
             feed_open: false,
             chat_open: false,
             leader: None,
@@ -2141,6 +2144,7 @@ impl Render for Workspace {
             // A web tab has its own toolbar in place of the top bar.
             .when(!in_tab, |p| p.child(self.top_bar(cx)))
             .when(!in_tab, |p| p.child(self.limits.clone()))
+            .child(self.restore.clone())
             .child(main);
         let hints = self.page == Page::Board && !in_tab;
         let lights = Sidebar::service_lights(&self.sidebar, cx);

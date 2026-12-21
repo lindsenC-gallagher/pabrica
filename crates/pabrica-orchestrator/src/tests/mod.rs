@@ -678,6 +678,7 @@ impl H {
                 data_dir: std::env::temp_dir(),
                 config_dir: std::env::temp_dir(),
                 agent_env: vec![("PABRICA_SOCKET".into(), "test-socket".into())],
+                restore_offer: None,
             },
             demo: kit.clone(),
         });

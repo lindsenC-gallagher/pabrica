@@ -324,7 +324,10 @@ impl SettingsPage {
             None => "Backed up.".to_owned(),
         };
         let cmd = match restore {
-            Some(name) => Command::BackupRestore { name },
+            Some(name) => Command::BackupRestore {
+                name,
+                config_only: false,
+            },
             None => Command::BackupNow,
         };
         self.errors.insert("backups".into(), "Working...".into());

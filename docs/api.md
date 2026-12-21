@@ -809,6 +809,14 @@ App window only: put a backup back when pabrica next starts. Changes state.
 pabrica api backup.restore '{"name":"2026-12-21"}'
 ```
 
+#### `backup.offer`
+
+What was damaged at start and the backup that would put it right. Read-only.
+
+```sh
+pabrica api backup.offer
+```
+
 ### cache
 
 #### `cache.clear`
