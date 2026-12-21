@@ -999,7 +999,10 @@ fn row_header(
         )
         .id(("hold", index))
         .cursor_pointer()
-        .on_click(cx.listener(move |this, _, _, cx| this.toggle_hold(Some(rid.clone()), cx))),
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.toggle_hold(Some(rid.clone()), cx)
+        })),
     );
     if view.row.kind.takes_yolo() {
         let rid = id.clone();
@@ -1014,7 +1017,10 @@ fn row_header(
                 .bg(fill)
                 .id(("yolo", index))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_yolo(rid.clone(), cx))),
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_yolo(rid.clone(), cx)
+                })),
         );
     }
 
