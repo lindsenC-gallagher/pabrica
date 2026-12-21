@@ -173,7 +173,7 @@ async fn serve_lines<R, W>(
 
 /// Puts a connection opening or closing in the action log; a failure never stops serving.
 async fn log_connection(engine: &EngineHandle, name: &str) {
-    let log = Command::ActionLog {
+    let log = Command::ActionsRecord {
         kind: pabrica_core::ActionKind::Connection,
         name: name.into(),
         target: None,

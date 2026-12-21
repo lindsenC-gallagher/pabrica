@@ -356,7 +356,7 @@ pub enum Command {
     ActionsList(ActionFilter),
     /// The window logs something that sends no other command, such as a shortcut.
     #[serde(rename = "actions.record")]
-    ActionLog {
+    ActionsRecord {
         kind: ActionKind,
         name: String,
         #[serde(default)]
@@ -366,7 +366,7 @@ pub enum Command {
     },
     /// The window's batched UI events: one call every 250 ms at most.
     #[serde(rename = "actions.record_many")]
-    ActionLogMany { items: Vec<ActionLogItem> },
+    ActionsRecordMany { items: Vec<ActionLogItem> },
 
     // ---- devops (read-only Kubernetes and CloudWatch reads) ----
     #[serde(rename = "devops.pods")]
@@ -383,7 +383,7 @@ pub enum Command {
         #[serde(default = "hundred")]
         tail: u32,
     },
-    #[serde(rename = "devops.logs.query")]
+    #[serde(rename = "devops.logs", alias = "devops.logs.query")]
     DevopsLogsQuery(LogQuery),
     /// Every line carrying trace `id`, over the query's sources and time range.
     #[serde(rename = "devops.trace")]
@@ -478,7 +478,10 @@ pub enum Command {
     #[serde(rename = "chat.create")]
     ChatCreate,
     #[serde(rename = "chat.get")]
-    ChatGet { id: ChatId },
+    ChatGet {
+        #[serde(rename = "chat", alias = "id")]
+        id: ChatId,
+    },
     #[serde(rename = "chat.send")]
     ChatSend {
         chat: ChatId,
@@ -495,7 +498,10 @@ pub enum Command {
     #[serde(rename = "chat.stop")]
     ChatStop { chat: ChatId },
     #[serde(rename = "chat.delete")]
-    ChatDelete { id: ChatId },
+    ChatDelete {
+        #[serde(rename = "chat", alias = "id")]
+        id: ChatId,
+    },
     #[serde(rename = "chat.set_allow_writes")]
     ChatSetAllowWrites { chat: ChatId, allow: bool },
     /// The chat about a PR or work item, made on first use.
@@ -537,7 +543,7 @@ pub enum Command {
     #[serde(rename = "app.screen")]
     AppScreen,
     /// The GUI reports what is on screen, so `app.screen` can answer.
-    #[serde(rename = "app.screen_set")]
+    #[serde(rename = "app.set_screen", alias = "app.screen_set")]
     AppScreenSet { context: ScreenContext },
     /// The board filter saved for the next start.
     #[serde(rename = "app.board_filter")]
@@ -969,7 +975,7 @@ impl Command {
             Access::Read,
         ),
         m(
-            "devops.logs.query",
+            "devops.logs",
             "Search environments' CloudWatch log groups (sources, groups) as one timeline by time",
             Access::Read,
         ),
@@ -1100,7 +1106,7 @@ impl Command {
         ),
         m("app.screen", "What is on screen now", Access::Read),
         m(
-            "app.screen_set",
+            "app.set_screen",
             "GUI only: report what is on screen",
             Access::Write,
         ),
@@ -1219,11 +1225,11 @@ impl Command {
             CacheClear => "cache.clear",
             UsageSummary { .. } => "usage.summary",
             ActionsList(_) => "actions.list",
-            ActionLog { .. } => "actions.record",
-            ActionLogMany { .. } => "actions.record_many",
+            ActionsRecord { .. } => "actions.record",
+            ActionsRecordMany { .. } => "actions.record_many",
             DevopsPods { .. } => "devops.pods",
             DevopsPod { .. } => "devops.pod",
-            DevopsLogsQuery(_) => "devops.logs.query",
+            DevopsLogsQuery(_) => "devops.logs",
             DevopsTrace { .. } => "devops.trace",
             DevopsAws { .. } => "devops.aws",
             DevopsResources { .. } => "devops.resources",
@@ -1258,7 +1264,7 @@ impl Command {
             AppNavigate { .. } => "app.navigate",
             AppAction { .. } => "app.action",
             AppScreen => "app.screen",
-            AppScreenSet { .. } => "app.screen_set",
+            AppScreenSet { .. } => "app.set_screen",
             AppBoardFilter => "app.board_filter",
             AppBoardFilterSet { .. } => "app.board_filter_set",
             AppRepoRanking => "app.repo_ranking",
@@ -1953,6 +1959,25 @@ impl EventBus {
 #[cfg(test)]
 mod access_tests {
     use super::*;
+
+    #[test]
+    fn old_method_and_param_names_still_parse() {
+        use serde_json::json;
+        let parse = |v: serde_json::Value| serde_json::from_value::<Command>(v).unwrap();
+        let old = parse(json!({"method": "devops.logs.query", "params": {}}));
+        assert_eq!(old.method(), "devops.logs");
+        let old =
+            parse(json!({"method": "app.screen_set", "params": {"context": {"page": "todo"}}}));
+        assert_eq!(old.method(), "app.set_screen");
+        let by_id = parse(json!({"method": "chat.get", "params": {"id": "chat_1"}}));
+        let by_chat = parse(json!({"method": "chat.get", "params": {"chat": "chat_1"}}));
+        assert_eq!(by_id, by_chat);
+        let add = |key: &str| {
+            parse(json!({"method": "artifact.add",
+                "params": {key: "row_1", "kind": "link", "title": "t", "content_md": "x"}}))
+        };
+        assert_eq!(add("row_id"), add("row"));
+    }
 
     #[test]
     fn every_method_states_who_may_call_it() {

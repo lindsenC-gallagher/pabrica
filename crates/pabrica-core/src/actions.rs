@@ -105,13 +105,12 @@ impl ActionKind {
     /// The kind of an API method.
     pub fn of_method(method: &str) -> ActionKind {
         match method {
-            "app.navigate" | "app.screen_set" | "history.record" | "app.focus" => {
-                ActionKind::Navigation
-            }
+            "app.navigate" | "app.set_screen" | "app.screen_set" | "history.record"
+            | "app.focus" => ActionKind::Navigation,
             "app.action" => ActionKind::UiAction,
             "task.move" | "row.move" | "task.assign" => ActionKind::TaskMove,
             m if m == "config.patch"
-                || m.starts_with("secret.")
+                || (m.starts_with("secret.") && m != "secret.status")
                 || m == "theme.set"
                 || m == "theme.save"
                 || m == "autostart.set" =>

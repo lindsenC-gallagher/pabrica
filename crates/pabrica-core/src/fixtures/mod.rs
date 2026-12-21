@@ -536,7 +536,7 @@ impl FakeState {
                     (None, None) => {
                         return Err(EngineError::new(
                             ErrorCode::InvalidParams,
-                            "artifact.add needs row_id or task_id",
+                            "artifact.add needs row or task_id",
                         ));
                     }
                 };

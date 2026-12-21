@@ -336,7 +336,7 @@ fn flush(cx: &mut App) {
         return;
     }
     cx.background_spawn(async move {
-        let _ = engine.call(Command::ActionLogMany { items }).await;
+        let _ = engine.call(Command::ActionsRecordMany { items }).await;
     })
     .detach();
 }

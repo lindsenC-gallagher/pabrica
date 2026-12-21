@@ -1100,7 +1100,7 @@ pub struct CommentVerdict {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NewArtifact {
     /// Required for `artifact.add` unless `task_id` is set.
-    #[serde(default)]
+    #[serde(default, rename = "row", alias = "row_id")]
     pub row_id: Option<RowId>,
     #[serde(default)]
     pub task_id: Option<TaskId>,

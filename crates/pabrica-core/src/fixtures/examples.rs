@@ -331,13 +331,13 @@ pub fn examples() -> Vec<Command> {
             limit: 50,
             ..Default::default()
         }),
-        ActionLog {
+        ActionsRecord {
             kind: crate::actions::ActionKind::UiAction,
             name: "pabrica::ShowBoard".into(),
             target: None,
             payload: serde_json::Value::Null,
         },
-        ActionLogMany {
+        ActionsRecordMany {
             items: vec![crate::actions::ActionLogItem {
                 at: None,
                 kind: crate::actions::ActionKind::UiEvent,

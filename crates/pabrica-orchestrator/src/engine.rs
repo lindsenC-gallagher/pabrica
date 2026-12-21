@@ -2294,7 +2294,7 @@ impl Core {
     /// Answers one request and logs it with who sent it. Logging never changes the answer.
     async fn command(&mut self, mut env: Envelope) {
         let actor = self.actor_of(&env);
-        if let Command::ActionLogMany { items } = &env.command {
+        if let Command::ActionsRecordMany { items } = &env.command {
             let now = self.now();
             for i in items {
                 self.log.record(crate::actions::item(i, actor.clone(), now));
@@ -2884,7 +2884,7 @@ impl Core {
                     .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
             }
             // `command` already logged these.
-            ActionLog { .. } | ActionLogMany { .. } => Ok(Reply::Ok),
+            ActionsRecord { .. } | ActionsRecordMany { .. } => Ok(Reply::Ok),
             RowUpdateBranch { id } => match self.state.row(&id) {
                 Ok(r) if r.pr.is_none() => {
                     Err(EngineError::new(ErrorCode::Rule, "The row has no PR."))

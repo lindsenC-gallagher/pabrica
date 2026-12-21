@@ -109,7 +109,7 @@ devops:
 |---|---|
 | `devops.pods {filter}` | Pods for an environment (`filter.env`), a context, a namespace and a label selector, or every environment |
 | `devops.pod {context, namespace, name, tail}` | One pod's detail; the context must belong to an environment |
-| `devops.logs.query {sources, groups, filter, minutes, end, mode, limit}` | Merged timeline plus trace groups. `sources` names environments, `groups` narrows their log groups |
+| `devops.logs {sources, groups, filter, minutes, end, mode, limit}` | Merged timeline plus trace groups. `sources` names environments, `groups` narrows their log groups |
 | `devops.trace {id, query}` | Every line for one trace id |
 | `devops.aws {env}` | The environment's sign-in state and each log group's last event |
 | `devops.resources {kind, filter}` | Deployments, services, ingresses, cronjobs or jobs, scoped like `devops.pods`, each with the selector that picks its pods |

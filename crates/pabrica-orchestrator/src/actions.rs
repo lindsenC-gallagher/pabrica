@@ -22,7 +22,7 @@ pub(crate) fn draft(command: &Command, actor: Actor, at: Timestamp) -> Option<Ac
     if SKIPPED.iter().any(|(m, _)| *m == method) {
         return None;
     }
-    if let Command::ActionLog {
+    if let Command::ActionsRecord {
         kind,
         name,
         target,
@@ -577,7 +577,7 @@ mod tests {
             let ex = ex.unwrap_or_else(|| panic!("{} has no example command", m.name));
             let a = draft(ex, Actor::Me, now());
             assert!(
-                a.is_some_and(|a| a.name == m.name || matches!(ex, Command::ActionLog { .. })),
+                a.is_some_and(|a| a.name == m.name || matches!(ex, Command::ActionsRecord { .. })),
                 "{} is not logged",
                 m.name
             );

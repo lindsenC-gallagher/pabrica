@@ -167,7 +167,7 @@ async fn an_answer_given_later_is_logged_when_it_comes() {
 #[tokio::test]
 async fn the_window_logs_its_own_shortcuts() {
     let h = H::new();
-    h.call(Command::ActionLog {
+    h.call(Command::ActionsRecord {
         kind: ActionKind::UiAction,
         name: "pabrica::ShowTodo".into(),
         target: None,
@@ -190,7 +190,7 @@ async fn a_batch_from_the_window_is_logged_line_by_line() {
         error: None,
         payload: serde_json::json!({"keys": 12}),
     };
-    h.call(Command::ActionLogMany {
+    h.call(Command::ActionsRecordMany {
         items: vec![item("typing"), item("scroll")],
     })
     .await;

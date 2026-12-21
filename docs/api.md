@@ -260,7 +260,7 @@ pabrica api task.reopen '{"id":"task_3","note":"Tests fail on Linux"}'
 Agents: report a task finished, with a summary and artifacts. A review comment task adds `verdict {ai_written, agree}` and the summary is its reply on the thread. Changes state.
 
 ```sh
-pabrica api task.complete '{"artifacts":[{"content_md":"1. Do it","kind":"plan","path":null,"row_id":null,"task_id":null,"title":"Plan"}],"id":"task_3","summary":"Added the editor"}'
+pabrica api task.complete '{"artifacts":[{"content_md":"1. Do it","kind":"plan","path":null,"row":null,"task_id":null,"title":"Plan"}],"id":"task_3","summary":"Added the editor"}'
 ```
 
 #### `task.block`
@@ -378,7 +378,7 @@ pabrica api session.permission '{"allow":true,"id":"ses_develop","request_id":"r
 Record an artifact on a row. Changes state.
 
 ```sh
-pabrica api artifact.add '{"content_md":"https://example.com/doc","kind":"link","row_id":"row_feature","title":"Design doc"}'
+pabrica api artifact.add '{"content_md":"https://example.com/doc","kind":"link","row":"row_feature","title":"Design doc"}'
 ```
 
 #### `artifact.list`
@@ -847,12 +847,12 @@ One pod: its containers, recent events and the last log lines. Read-only.
 pabrica api devops.pod '{"context":"dev","name":"doors-api-1","namespace":"doors"}'
 ```
 
-#### `devops.logs.query`
+#### `devops.logs`
 
 Search environments' CloudWatch log groups (sources, groups) as one timeline by time. Read-only.
 
 ```sh
-pabrica api devops.logs.query '{"filter":"ERROR"}'
+pabrica api devops.logs '{"filter":"ERROR"}'
 ```
 
 #### `devops.trace`
@@ -1018,7 +1018,7 @@ pabrica api chat.create
 A chat with its messages. Read-only.
 
 ```sh
-pabrica api chat.get '{"id":"chat_1"}'
+pabrica api chat.get '{"chat":"chat_1"}'
 ```
 
 #### `chat.send`
@@ -1050,7 +1050,7 @@ pabrica api chat.stop '{"chat":"chat_1"}'
 Delete a chat. Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
-pabrica api chat.delete '{"id":"chat_1"}'
+pabrica api chat.delete '{"chat":"chat_1"}'
 ```
 
 #### `chat.set_allow_writes`
@@ -1145,12 +1145,12 @@ What is on screen now. Read-only.
 pabrica api app.screen
 ```
 
-#### `app.screen_set`
+#### `app.set_screen`
 
 GUI only: report what is on screen. Changes state.
 
 ```sh
-pabrica api app.screen_set '{"context":{"page":"todo","summary":"Todo"}}'
+pabrica api app.set_screen '{"context":{"page":"todo","summary":"Todo"}}'
 ```
 
 #### `app.board_filter`

@@ -39,7 +39,7 @@ pagerduty:
 The Investigate task on an Incident row gets its own brief (`pabrica-agents/src/incident.rs`). It only reads:
 
 - `devops.pods` and `devops.pod` for pods that restart or are not ready.
-- `devops.logs.query` and `devops.trace` for CloudWatch lines.
+- `devops.logs` and `devops.trace` for CloudWatch lines.
 - `board.get`, `pr.get`, `gh pr list --state merged` and `git log` for recent deploys.
 
 It saves a `research` artifact "Incident findings" (timeline, evidence, likely cause, next steps) and completes with the cause in one line. It never acknowledges or resolves.

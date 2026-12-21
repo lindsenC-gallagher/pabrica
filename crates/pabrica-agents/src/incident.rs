@@ -9,7 +9,7 @@ Gather evidence, newest first:\n\
 1. **Pods.** `pabrica api devops.pods` lists pods across the configured environments \
 (pass `{\"filter\":{\"env\":\"staging\",\"namespace\":\"...\"}}` to narrow it). For a pod that is not ready or restarts, \
 `pabrica api devops.pod` with `{\"context\":..,\"namespace\":..,\"name\":..}` gives its events and last log lines.\n\
-2. **Logs.** `pabrica api devops.logs.query` with `{\"filter\":\"ERROR\",\"minutes\":60}` searches the \
+2. **Logs.** `pabrica api devops.logs` with `{\"filter\":\"ERROR\",\"minutes\":60}` searches the \
 configured environments' log groups as one timeline (`\"sources\":[\"staging\"]` picks one); follow a request with `pabrica api devops.trace` and \
 `{\"id\":\"<trace id>\"}`.\n\
 3. **Recent deploys.** What changed just before the alert: `pabrica api board.get` for rows whose PR \
@@ -31,7 +31,7 @@ mod tests {
             "do not change",
             "never acknowledge or resolve",
             "devops.pods",
-            "devops.logs.query",
+            "devops.logs",
             "devops.trace",
             "Incident findings",
         ] {
