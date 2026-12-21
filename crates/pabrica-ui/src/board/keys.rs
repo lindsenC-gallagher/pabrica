@@ -47,14 +47,12 @@ gpui::actions!(
         FilterClaudeAnswered,
         ClearFilters,
         OpenShell,
-        CancelForm,
         FocusFilter,
         LeaveFilter,
     ]
 );
 
 pub const CONTEXT: &str = "Board";
-pub const FORM_CONTEXT: &str = "BoardForm";
 /// The board's text filter box.
 pub const FILTER_CONTEXT: &str = "BoardFilter";
 
@@ -121,7 +119,6 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("7", FilterClaudeAnswered, b),
         KeyBinding::new("0", ClearFilters, b),
         KeyBinding::new("ctrl-t", OpenShell, b),
-        KeyBinding::new("escape", CancelForm, Some(FORM_CONTEXT)),
         KeyBinding::new("escape", LeaveFilter, Some(FILTER_CONTEXT)),
     ]);
 }

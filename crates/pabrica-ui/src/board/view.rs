@@ -18,7 +18,7 @@ use super::nav::{
     AVATARS_SHOWN, COL_MINS, COL_WEIGHTS, Chip, Column, Dir, Sel, agent_working, avatar_overflow,
     column_widths, initials, ready_to_merge,
 };
-use super::{BoardView, FormKind, SLIDE};
+use super::{BoardView, SLIDE};
 use crate::theme::{kind_color, status_color};
 
 /// Pipeline phases shown on the stepper; Proposed and Complete are its ends.
@@ -84,9 +84,6 @@ pub(super) fn render(
         .overflow_hidden()
         .h_full()
         .child(toolbar(this, search, cx));
-    if let Some(form) = &this.form {
-        board = board.child(form_bar(this, form.kind.clone(), form.input.clone(), cx));
-    }
     board = board.child(grid(this, cx));
     let mut root = h_flex().absolute().inset_0().child(board);
     let mut overlay = None;
@@ -198,55 +195,10 @@ fn toolbar(
                         .small()
                         .primary()
                         .child(crate::keymap::key_hint("N"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_form(FormKind::Row, window, cx)
-                        })),
+                        .on_click(cx.listener(|this, _, window, cx| this.open_new_row(window, cx))),
                 ),
         )
         .child(chips)
-}
-
-fn form_bar(
-    this: &BoardView,
-    kind: FormKind,
-    input: Entity<InputState>,
-    cx: &mut Context<BoardView>,
-) -> impl IntoElement {
-    let theme = cx.theme().clone();
-    let label = match &kind {
-        FormKind::Row => format!("New {} row", this.new_row_kind.label().to_lowercase()),
-        FormKind::Task(row) => format!(
-            "New task in {}",
-            this.row_view(row).map_or("row", |r| r.row.title.as_str())
-        ),
-    };
-    let bar = h_flex()
-        .key_context(keys::FORM_CONTEXT)
-        .on_action(cx.listener(|this, _: &CancelForm, window, cx| this.cancel_form(window, cx)))
-        .px_3()
-        .py_2()
-        .gap_2()
-        .border_b_1()
-        .border_color(theme.border)
-        .bg(theme.secondary)
-        .child(div().text_sm().child(label));
-    bar.child(div().flex_1().child(Input::new(&input).small()))
-        .child(
-            Button::new("form-add")
-                .label("Add")
-                .small()
-                .primary()
-                .child(crate::keymap::key_hint("Enter"))
-                .on_click(cx.listener(|this, _, window, cx| this.submit_form(window, cx))),
-        )
-        .child(
-            Button::new("form-cancel")
-                .label("Cancel")
-                .small()
-                .ghost()
-                .child(crate::keymap::key_hint("Esc"))
-                .on_click(cx.listener(|this, _, window, cx| this.cancel_form(window, cx))),
-        )
 }
 
 fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
@@ -348,7 +300,9 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                     .on_action(
                         cx.listener(|this, _: &SelectRight, _, cx| this.step(Dir::Right, cx)),
                     )
-                    .on_action(cx.listener(|this, _: &OpenSelected, _, cx| this.open_selected(cx)))
+                    .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
+                        this.open_selected_focused(window, cx)
+                    }))
                     .on_action(cx.listener(|this, _: &CloseDetail, _, cx| {
                         // With no pane open, Esc goes on to the workspace (e.g. to hide a floating sidebar).
                         if this.detail.is_some() {
@@ -357,12 +311,12 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                             cx.propagate()
                         }
                     }))
-                    .on_action(cx.listener(|this, _: &NewRow, window, cx| {
-                        this.open_form(FormKind::Row, window, cx)
-                    }))
+                    .on_action(
+                        cx.listener(|this, _: &NewRow, window, cx| this.open_new_row(window, cx)),
+                    )
                     .on_action(cx.listener(|this, _: &NewTask, window, cx| {
                         if let Some(row) = this.selected_row() {
-                            this.open_form(FormKind::Task(row), window, cx)
+                            this.open_new_task(row, window, cx)
                         }
                     }))
                     .on_action(
@@ -1020,6 +974,17 @@ fn row_header(
             cx.stop_propagation();
             this.toggle_hold(Some(rid.clone()), cx)
         })),
+    );
+    let rid = id.clone();
+    chips = chips.child(
+        chip("+ Task", theme.muted_foreground)
+            .id(("add-task", index))
+            .cursor_pointer()
+            .tooltip(|w, cx| Tooltip::new("Add a task to this row (t)").build(w, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_new_task(rid.clone(), window, cx)
+            })),
     );
     if view.row.kind.takes_yolo() {
         let rid = id.clone();

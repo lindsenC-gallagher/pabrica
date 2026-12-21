@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use pabrica_core::{
-    Activity, Agent, AgentId, BoardCounts, BoardFilter, BoardSnapshot, NewRow, NewTask, RepoId,
-    RowId, RowKind, RowView, SessionState, TaskId, TaskPatch, TaskStatus, TaskView,
+    Activity, Agent, AgentId, BoardCounts, BoardFilter, BoardSnapshot, RepoId, RowId, RowKind,
+    RowView, SessionState, TaskId, TaskPatch, TaskStatus, TaskView,
 };
 
 /// What the keyboard cursor is on: a row header or a card.
@@ -521,78 +521,6 @@ pub fn chip_counts(rows: &[RowView], base: &BoardFilter) -> [usize; 7] {
     })
 }
 
-/// Quick add for a row: `bug: Login fails`, `Write the KPI doc`, or a pasted PR / work item URL.
-pub fn parse_new_row(input: &str, default_kind: RowKind) -> Option<NewRow> {
-    let input = input.trim();
-    if input.is_empty() {
-        return None;
-    }
-    if let Some(id) = pabrica_core::bare_work_item_id(input) {
-        let mut row = NewRow::new(RowKind::WorkItem, format!("AB#{id}"));
-        row.url = Some(format!("AB#{id}"));
-        return Some(row);
-    }
-    if input.starts_with("http://") || input.starts_with("https://") {
-        let kind = if input.contains("dev.azure.com") || input.contains("_workitems") {
-            RowKind::WorkItem
-        } else {
-            RowKind::PrReview
-        };
-        let mut row = NewRow::new(kind, input);
-        row.url = Some(input.to_owned());
-        return Some(row);
-    }
-    let (kind, title) = match input.split_once(':') {
-        Some((k, rest)) => match kind_word(k) {
-            Some(kind) if !rest.trim().is_empty() => (kind, rest.trim()),
-            _ => (default_kind, input),
-        },
-        None => (default_kind, input),
-    };
-    Some(NewRow::new(kind, title))
-}
-
-fn kind_word(w: &str) -> Option<RowKind> {
-    match w.trim().to_lowercase().as_str() {
-        "feature" | "feat" | "f" => Some(RowKind::Feature),
-        "bug" | "b" => Some(RowKind::Bug),
-        "review" | "pr" => Some(RowKind::PrReview),
-        "workitem" | "work item" | "wi" | "ado" => Some(RowKind::WorkItem),
-        "personal" | "me" | "p" => Some(RowKind::Personal),
-        _ => None,
-    }
-}
-
-/// Quick add for a task: `@developer Draft release notes`, `@me Call Sam`, or a bare prompt
-/// that any free agent picks up. An unknown `@name` stays in the title.
-pub fn parse_new_task(input: &str, row: RowId, agents: &[Agent]) -> Option<NewTask> {
-    let input = input.trim();
-    let mut assignee: Option<AgentId> = None;
-    let mut title = input;
-    if let Some(rest) = input.strip_prefix('@') {
-        let (who, after) = rest.split_once(' ').unwrap_or((rest, ""));
-        // "@me" works before the roster has loaded.
-        let found = if who.eq_ignore_ascii_case(AgentId::me().as_str()) {
-            Some(AgentId::me())
-        } else {
-            agents
-                .iter()
-                .find(|a| a.id.0.eq_ignore_ascii_case(who) || a.name.eq_ignore_ascii_case(who))
-                .map(|a| a.id.clone())
-        };
-        if let Some(id) = found {
-            assignee = Some(id);
-            title = after.trim();
-        }
-    }
-    if title.is_empty() {
-        return None;
-    }
-    let mut t = NewTask::manual(row, title);
-    t.assignee = assignee;
-    Some(t)
-}
-
 /// The next agent in the roster after `current`, for reassign. Disabled agents are skipped.
 pub fn next_assignee(agents: &[Agent], current: Option<&AgentId>) -> Option<AgentId> {
     let enabled: Vec<&Agent> = agents.iter().filter(|a| a.enabled).collect();
@@ -949,50 +877,6 @@ mod tests {
     }
 
     #[test]
-    fn quick_add_row_reads_kind_prefix_and_urls() {
-        let r = parse_new_row("bug: Login fails", RowKind::Feature).unwrap();
-        assert_eq!((r.kind, r.title.as_str()), (RowKind::Bug, "Login fails"));
-        let r = parse_new_row("Ship it: now", RowKind::Personal).unwrap();
-        assert_eq!(
-            (r.kind, r.title.as_str()),
-            (RowKind::Personal, "Ship it: now")
-        );
-        let r = parse_new_row("https://github.com/o/r/pull/7", RowKind::Feature).unwrap();
-        assert_eq!(r.kind, RowKind::PrReview);
-        assert_eq!(r.url.as_deref(), Some("https://github.com/o/r/pull/7"));
-        let r = parse_new_row(
-            "https://dev.azure.com/org/p/_workitems/edit/12",
-            RowKind::Feature,
-        )
-        .unwrap();
-        assert_eq!(r.kind, RowKind::WorkItem);
-        assert!(parse_new_row("   ", RowKind::Feature).is_none());
-        let r = parse_new_row(" #4567 ", RowKind::Feature).unwrap();
-        assert_eq!(
-            (r.kind, r.url.as_deref()),
-            (RowKind::WorkItem, Some("AB#4567"))
-        );
-        assert_eq!(
-            parse_new_row("Fix 12", RowKind::Bug).unwrap().kind,
-            RowKind::Bug
-        );
-    }
-
-    #[test]
-    fn quick_add_task_reads_assignee() {
-        let agents = sample::agents();
-        let row = RowId::from("row_feature");
-        let t = parse_new_task("@developer Draft notes", row.clone(), &agents).unwrap();
-        assert_eq!(t.assignee, Some(AgentId::from("developer")));
-        assert_eq!(t.title, "Draft notes");
-        let t = parse_new_task("@Me call Sam", row.clone(), &agents).unwrap();
-        assert_eq!(t.assignee, Some(AgentId::me()));
-        let t = parse_new_task("@nobody hi", row.clone(), &agents).unwrap();
-        assert_eq!((t.assignee, t.title.as_str()), (None, "@nobody hi"));
-        assert!(parse_new_task("@developer", row, &agents).is_none());
-    }
-
-    #[test]
     fn only_a_task_that_changes_column_slides() {
         let before = task_columns(&board());
         let id = before
@@ -1100,17 +984,6 @@ mod tests {
             Grid::build(&b, &none).step(Some(&last), Dir::Down),
             Some(Sel::Row("row_done".into()))
         );
-    }
-
-    #[test]
-    fn quick_add_task_is_mine_with_at_me_and_an_agent_prompt_without() {
-        let row = RowId::from("row_feature");
-        // No roster yet: "@me" still means me.
-        let t = parse_new_task("@me Ask Sam about the API", row.clone(), &[]).unwrap();
-        assert_eq!(t.assignee, Some(AgentId::me()));
-        assert_eq!(t.title, "Ask Sam about the API");
-        let t = parse_new_task("Add a --verbose flag", row, &[]).unwrap();
-        assert_eq!((t.assignee, t.kind), (None, pabrica_core::TaskKind::Manual));
     }
 
     #[test]

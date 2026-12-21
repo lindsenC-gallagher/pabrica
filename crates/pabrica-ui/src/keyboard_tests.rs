@@ -920,6 +920,47 @@ fn braces_jump_between_the_detail_panes_sections() {
 }
 
 #[test]
+fn enter_on_a_row_moves_the_keys_into_its_pane() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let view = ws.read_with(cx, |w, _| w.board.clone());
+        let board = cx.update(|_, cx| view.focus_handle(cx));
+        cx.update(|window, cx| window.focus(&board, cx));
+        settle(cx);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        let pane = view
+            .read_with(cx, |b, _| b.detail_pane())
+            .expect("Enter opened the row");
+        let pane = cx.update(|_, cx| pane.focus_handle(cx));
+        assert_eq!(focused(cx), Some(pane), "the pane has the keys");
+    });
+}
+
+#[test]
+fn d_u_and_ctrl_f_b_page_the_detail_pane() {
+    big_stack(|| {
+        let state = FakeState::sample();
+        let id = state.rows[0].id.clone();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        open_detail(&ws, pabrica_core::EntityRef::Row(id), cx);
+        let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+        let y = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.cursor_y());
+        cx.simulate_keystrokes("d");
+        let half = y(cx);
+        assert!(half > 0.0, "d goes half a page down: {half}");
+        cx.simulate_keystrokes("u");
+        assert_eq!(y(cx), 0.0, "u comes back up");
+        cx.simulate_keystrokes("ctrl-f");
+        assert!(y(cx) > half, "Ctrl+F goes a whole page: {}", y(cx));
+        cx.simulate_keystrokes("ctrl-b");
+        assert_eq!(y(cx), 0.0, "Ctrl+B comes back up");
+    });
+}
+
+#[test]
 fn braces_jump_between_settings_groups() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();

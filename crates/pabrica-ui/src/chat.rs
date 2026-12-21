@@ -484,6 +484,7 @@ impl ChatPanel {
                 gpui::KeyBinding::new("e", NextEffort, Some("ChatPanel && !Input")),
             ]);
             cx.bind_keys(crate::reading_cursor::bindings("ChatPanel && !Input"));
+            cx.bind_keys(crate::reading_cursor::page_bindings("ChatPanel && !Input"));
         }
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Ask about the board or what is on screen")

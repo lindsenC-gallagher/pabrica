@@ -3,6 +3,7 @@
 mod keys;
 pub(crate) mod nav;
 mod new_row;
+mod new_task;
 mod view;
 
 pub(crate) use view::{status_bar, yolo_chip};
@@ -27,18 +28,6 @@ use pabrica_core::{
 use crate::detail::{DetailEvent, DetailPane, DetailTarget, ROW_TAB_WI};
 use nav::{Chip, Column, Dir, Grid, Sel, column_widths, scroll_to_show};
 
-/// What the quick-add bar is creating.
-#[derive(Clone, Debug, PartialEq)]
-enum FormKind {
-    Row,
-    Task(RowId),
-}
-
-struct Form {
-    kind: FormKind,
-    input: Entity<InputState>,
-}
-
 pub struct BoardView {
     engine: EngineHandle,
     filter: BoardFilter,
@@ -57,7 +46,6 @@ pub struct BoardView {
     hscroll: ScrollHandle,
     agents: Vec<Agent>,
     detail: Option<Entity<DetailPane>>,
-    form: Option<Form>,
     /// The kind a quick-added row gets without a `kind:` prefix.
     new_row_kind: RowKind,
     /// Repos from config, for the new-row form, and the one picked there.
@@ -69,8 +57,6 @@ pub struct BoardView {
     pipelines: pabrica_core::PipelineTemplates,
     /// Repos by use, most used first, to sort the new-row repo list.
     repo_ranking: Vec<RepoId>,
-    /// The new-row form's YOLO switch (U9); only feature and bug rows take it.
-    new_row_yolo: bool,
     search: Option<Entity<InputState>>,
     /// Saved filter text to put in the search box on the next render.
     restore_text: Option<String>,
@@ -170,14 +156,12 @@ impl BoardView {
             hscroll: ScrollHandle::new(),
             agents: Vec::new(),
             detail: None,
-            form: None,
             new_row_kind: RowKind::Feature,
             repos: Vec::new(),
             repo_remotes: Vec::new(),
             new_row_repo: None,
             pipelines: pabrica_core::default_pipelines(),
             repo_ranking: Vec::new(),
-            new_row_yolo: false,
             search: None,
             restore_text: None,
             save_filter: None,
@@ -579,6 +563,14 @@ impl BoardView {
         }
     }
 
+    /// Enter: opens the selection and moves the keys into its pane.
+    fn open_selected_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_selected(cx);
+        if let Some(d) = &self.detail {
+            window.focus(&d.focus_handle(cx), cx);
+        }
+    }
+
     pub(crate) fn open_detail(
         &mut self,
         target: DetailTarget,
@@ -731,58 +723,34 @@ impl BoardView {
         });
     }
 
-    fn open_form(&mut self, kind: FormKind, window: &mut Window, cx: &mut Context<Self>) {
-        if kind == FormKind::Row {
-            return self.open_new_row(window, cx);
-        }
-        let placeholder = match &kind {
-            FormKind::Row => "New row: title, \"bug: title\", or paste a PR / work item URL",
-            FormKind::Task(_) => {
-                "New task: a prompt for an agent, \"@me title\" for yourself, or \"@developer title\""
-            }
-        };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                this.submit_form(window, cx);
-            }
-        });
-        self._subs.push(sub);
-        input.update(cx, |s, cx| s.focus(window, cx));
-        self.form = Some(Form { kind, input });
-        cx.notify();
-    }
-
-    fn submit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = self.form.take() else { return };
-        let text = form.input.read(cx).value().to_string();
-        match form.kind.clone() {
-            FormKind::Row => match nav::parse_new_row(&text, self.new_row_kind) {
-                Some(row) => {
-                    let row = NewRow {
-                        repo: row.repo.or_else(|| self.new_row_repo.clone()),
-                        yolo: self.new_row_yolo && row.kind.takes_yolo(),
-                        ..row
-                    };
-                    self.create_row(row, cx)
+    /// The new-task dialog for `row`.
+    fn open_new_task(&mut self, row: RowId, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self
+            .row_view(&row)
+            .map_or(String::new(), |r| r.row.title.clone());
+        let agents = self.agents.clone();
+        let form = cx.new(|cx| new_task::NewTaskForm::new(row, title, &agents, window, cx));
+        let sub = cx.subscribe_in(
+            &form,
+            window,
+            |this, _, ev: &new_task::NewTaskEvent, window, cx| {
+                if let new_task::NewTaskEvent::Create(t) = ev {
+                    this.send(vec![Command::TaskCreate((**t).clone())], "Task added", cx);
                 }
-                None => self.form = Some(form),
+                window.close_dialog(cx);
+                window.focus(&this.focus, cx);
             },
-            FormKind::Task(row) => match nav::parse_new_task(&text, row, &self.agents) {
-                Some(task) => self.send(vec![Command::TaskCreate(task)], "Task added", cx),
-                None => self.form = Some(form),
-            },
-        }
-        if self.form.is_none() {
-            window.focus(&self.focus, cx);
-        }
-        cx.notify();
-    }
-
-    fn cancel_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.form = None;
-        window.focus(&self.focus, cx);
-        cx.notify();
+        );
+        self._subs.push(sub);
+        let board = self.focus.clone();
+        window.open_dialog(cx, move |d, _, _| {
+            let board = board.clone();
+            d.w(px(640.0))
+                .close_button(false)
+                .p_0()
+                .on_close(move |_, window, cx| window.focus(&board, cx))
+                .child(form.clone())
+        });
     }
 
     fn close_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {

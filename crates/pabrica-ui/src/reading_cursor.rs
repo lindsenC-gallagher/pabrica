@@ -14,12 +14,23 @@ gpui::actions!(
         Up,
         HalfPageDown,
         HalfPageUp,
+        PageDown,
+        PageUp,
         Top,
         Bottom,
         NextSection,
         PrevSection
     ]
 );
+
+/// Ctrl+F and Ctrl+B, for a pane that does not use them for anything else.
+pub fn page_bindings(context: &'static str) -> Vec<KeyBinding> {
+    let c = Some(context);
+    vec![
+        KeyBinding::new("ctrl-f", PageDown, c),
+        KeyBinding::new("ctrl-b", PageUp, c),
+    ]
+}
 
 /// The cursor keys for a pane with key context `context`; the task pane lists them in the keymap.
 pub fn bindings(context: &'static str) -> Vec<KeyBinding> {
@@ -31,6 +42,8 @@ pub fn bindings(context: &'static str) -> Vec<KeyBinding> {
         KeyBinding::new("up", Up, c),
         KeyBinding::new("ctrl-d", HalfPageDown, c),
         KeyBinding::new("ctrl-u", HalfPageUp, c),
+        KeyBinding::new("d", HalfPageDown, c),
+        KeyBinding::new("u", HalfPageUp, c),
         KeyBinding::new("g g", Top, c),
         KeyBinding::new("shift-g", Bottom, c),
     ]
@@ -48,6 +61,8 @@ pub fn on_moves<V: 'static, E: InteractiveElement>(
             cx.listener(move |v, _: &HalfPageDown, w, cx| go(v, Move::HalfPages(1.0), w, cx)),
         )
         .on_action(cx.listener(move |v, _: &HalfPageUp, w, cx| go(v, Move::HalfPages(-1.0), w, cx)))
+        .on_action(cx.listener(move |v, _: &PageDown, w, cx| go(v, Move::HalfPages(2.0), w, cx)))
+        .on_action(cx.listener(move |v, _: &PageUp, w, cx| go(v, Move::HalfPages(-2.0), w, cx)))
         .on_action(cx.listener(move |v, _: &Top, w, cx| go(v, Move::Top, w, cx)))
         .on_action(cx.listener(move |v, _: &Bottom, w, cx| go(v, Move::Bottom, w, cx)))
 }

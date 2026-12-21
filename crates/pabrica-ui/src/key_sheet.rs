@@ -13,7 +13,10 @@ use gpui_component::{ActiveTheme, WindowExt, h_flex, v_flex};
 use crate::keymap::{ActiveKeys, SHORTCUTS, VIM_SHORTCUTS, display_keys};
 use crate::leader;
 
-gpui::actions!(key_sheet, [Down, Up, HalfDown, HalfUp, Top, Bottom]);
+gpui::actions!(
+    key_sheet,
+    [Down, Up, HalfDown, HalfUp, PageDown, PageUp, Top, Bottom]
+);
 
 const CONTEXT: &str = "KeySheet";
 /// One `j` or `k`.
@@ -21,7 +24,7 @@ const LINE: f32 = 40.0;
 
 /// Each page's key contexts, as the sheet titles them.
 const PAGES: &[(&str, &[&str])] = &[
-    ("Board", &["Board", "BoardFilter", "BoardForm"]),
+    ("Board", &["Board", "BoardFilter"]),
     (
         "Todo",
         &["TodoList", "TodoEditor", "TodoChips", "TodoPrompt"],
@@ -124,6 +127,10 @@ pub fn open(window: &mut Window, cx: &mut App) -> gpui::Entity<KeySheet> {
             KeyBinding::new("up", Up, c),
             KeyBinding::new("ctrl-d", HalfDown, c),
             KeyBinding::new("ctrl-u", HalfUp, c),
+            KeyBinding::new("d", HalfDown, c),
+            KeyBinding::new("u", HalfUp, c),
+            KeyBinding::new("ctrl-f", PageDown, c),
+            KeyBinding::new("ctrl-b", PageUp, c),
             KeyBinding::new("g g", Top, c),
             KeyBinding::new("shift-g", Bottom, c),
         ]);
@@ -253,6 +260,8 @@ impl Render for KeySheet {
             .on_action(cx.listener(|s, _: &Up, _, cx| s.scroll_by(-LINE, cx)))
             .on_action(cx.listener(|s, _: &HalfDown, _, cx| s.scroll_by(s.half(), cx)))
             .on_action(cx.listener(|s, _: &HalfUp, _, cx| s.scroll_by(-s.half(), cx)))
+            .on_action(cx.listener(|s, _: &PageDown, _, cx| s.scroll_by(s.half() * 2., cx)))
+            .on_action(cx.listener(|s, _: &PageUp, _, cx| s.scroll_by(-s.half() * 2., cx)))
             .on_action(cx.listener(|s, _: &Top, _, cx| s.scroll_by(f32::MIN, cx)))
             .on_action(cx.listener(|s, _: &Bottom, _, cx| s.scroll_by(f32::MAX, cx)))
             .on_action(

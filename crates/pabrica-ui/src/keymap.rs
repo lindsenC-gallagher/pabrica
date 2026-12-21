@@ -1103,6 +1103,38 @@ pub static SHORTCUTS: &[Shortcut] = &[
         false,
     ),
     s(
+        "d",
+        Some(DETAIL),
+        || Box::new(crate::reading_cursor::HalfPageDown),
+        DETAIL_GROUP,
+        "Half a page down",
+        false,
+    ),
+    s(
+        "u",
+        Some(DETAIL),
+        || Box::new(crate::reading_cursor::HalfPageUp),
+        DETAIL_GROUP,
+        "Half a page up",
+        false,
+    ),
+    s(
+        "ctrl-f",
+        Some(DETAIL),
+        || Box::new(crate::reading_cursor::PageDown),
+        DETAIL_GROUP,
+        "A page down",
+        false,
+    ),
+    s(
+        "ctrl-b",
+        Some(DETAIL),
+        || Box::new(crate::reading_cursor::PageUp),
+        DETAIL_GROUP,
+        "A page up",
+        false,
+    ),
+    s(
         "g g",
         Some(DETAIL),
         || Box::new(crate::reading_cursor::Top),
@@ -1123,6 +1155,8 @@ pub static SHORTCUTS: &[Shortcut] = &[
 pub const VIM_GROUP: &str = "Vim";
 /// Vim keys stay out of text boxes and the terminal, which need the plain letters and Space.
 const NOT_TYPING: &str = "!Input && !Terminal";
+/// Back and forward, except in the text panes where Ctrl+F and Ctrl+B page the text.
+const NOT_PAGING: &str = "!Input && !Terminal && !Detail && !ChatPanel && !KeySheet";
 /// The search palette's own text box, the one text box a vim key may reach.
 const SEARCH_BOX: &str = "Palette > Input";
 
@@ -1187,7 +1221,7 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "ctrl-b",
-        Some(NOT_TYPING),
+        Some(NOT_PAGING),
         || Box::new(GoBack),
         VIM_GROUP,
         "Back (in a web tab, the page's back)",
@@ -1195,7 +1229,7 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "ctrl-f",
-        Some(NOT_TYPING),
+        Some(NOT_PAGING),
         || Box::new(GoForward),
         VIM_GROUP,
         "Forward (in a web tab, the page's forward)",
