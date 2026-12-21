@@ -48,11 +48,15 @@ gpui::actions!(
         ClearFilters,
         OpenShell,
         CancelForm,
+        FocusFilter,
+        LeaveFilter,
     ]
 );
 
 pub const CONTEXT: &str = "Board";
 pub const FORM_CONTEXT: &str = "BoardForm";
+/// The board's text filter box.
+pub const FILTER_CONTEXT: &str = "BoardFilter";
 
 struct Bound;
 impl Global for Bound {}
@@ -93,6 +97,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("g", ToggleGraveyard, b),
         KeyBinding::new("d d", CloseRow, b),
         KeyBinding::new("shift-k", ShowRowInfo, b),
+        // Vim style keeps Shift+K for pane movement, so row info has a key of its own too.
+        KeyBinding::new("shift-i", ShowRowInfo, b),
+        KeyBinding::new("/", FocusFilter, b),
         KeyBinding::new("o", OpenInBrowser, b),
         KeyBinding::new("shift-o", OpenHere, b),
         KeyBinding::new("r", RefreshPr, b),
@@ -113,5 +120,6 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("0", ClearFilters, b),
         KeyBinding::new("ctrl-t", OpenShell, b),
         KeyBinding::new("escape", CancelForm, Some(FORM_CONTEXT)),
+        KeyBinding::new("escape", LeaveFilter, Some(FILTER_CONTEXT)),
     ]);
 }

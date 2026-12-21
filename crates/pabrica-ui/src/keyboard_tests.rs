@@ -1,6 +1,7 @@
 //! The app driven by keys alone, in vim style: every place must be reachable and leavable.
 
 use gpui::{AppContext as _, Entity, Focusable as _, VisualTestContext};
+use gpui_component::WindowExt as _;
 use pabrica_core::fixtures::{FakeEngine, FakeState};
 
 use super::Workspace;
@@ -245,5 +246,46 @@ fn a_web_page_is_reached_by_i_and_left_by_ctrl_backslash_ctrl_n() {
         assert_eq!(focused(cx), before);
         let shown = ws.read_with(cx, |w, _| w.shown_web().is_none());
         assert!(shown, "no web tab took over");
+    });
+}
+
+#[test]
+fn shift_k_moves_panes_on_the_board_and_row_info_has_its_own_keys() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let board = cx.update(|_, cx| ws.read(cx).board.focus_handle(cx));
+        cx.update(|window, cx| window.focus(&board, cx));
+        cx.simulate_keystrokes("j");
+        let dialog = |cx: &mut VisualTestContext| cx.update(|w, cx| w.has_active_dialog(cx));
+        cx.simulate_keystrokes("shift-i");
+        assert!(dialog(cx), "Shift+I shows the row info");
+        cx.update(|w, cx| w.close_dialog(cx));
+        cx.update(|window, cx| window.focus(&board, cx));
+        cx.simulate_keystrokes("space w i");
+        assert!(dialog(cx), "Space w i shows the row info");
+        cx.update(|w, cx| w.close_dialog(cx));
+        cx.update(|window, cx| window.focus(&board, cx));
+        cx.simulate_keystrokes("shift-k");
+        assert!(!dialog(cx), "Shift+K is pane movement in vim style");
+        assert_ne!(focused(cx), Some(board), "Shift+K left the board");
+    });
+}
+
+#[test]
+fn slash_filters_the_board_and_esc_leaves_the_box_with_the_text_kept() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let view = ws.read_with(cx, |w, _| w.board.clone());
+        let board = cx.update(|_, cx| view.focus_handle(cx));
+        cx.update(|window, cx| window.focus(&board, cx));
+        cx.simulate_keystrokes("/");
+        assert_ne!(focused(cx), Some(board.clone()), "/ is in the filter box");
+        cx.simulate_keystrokes("z q x");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(focused(cx), Some(board), "Esc gives the keys back");
+        let text = view.read_with(cx, |b, _| b.filter().text.clone());
+        assert_eq!(text.as_deref(), Some("zqx"), "the text stays");
     });
 }

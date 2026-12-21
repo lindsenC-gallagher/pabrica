@@ -116,6 +116,8 @@ static RECENT: &[Entry] = &[
 static BOARD: &[Entry] = &[
     // Shift+H is pane left in vim style, so hold lives here.
     named("h", "Hold or release the row", "board::ToggleHold"),
+    named("i", "Row info: every header line", "board::ShowRowInfo"),
+    named("/", "Filter by text", "board::FocusFilter"),
     named("n", "New row", "board::NewRow"),
     named("s", "Split the row", "board::SplitRow"),
     named("x", "Show or hide closed tasks", "board::ToggleClosed"),

@@ -35,7 +35,7 @@ Vim style keeps every default key and adds these. None of them fire in a text bo
 | `Space` | Leader: a which-key menu in the bottom-right corner. Press a listed key to run it. `+` entries open a group. `Esc` or any other key closes it. |
 
 - **Leader menu**: `/` search, `a` Ask Claude, `c` new chat, `b` `t` `h` `s` pages, `n` notifications, `q` pause or resume the queue, `e` collapse the sidebar, `p` pin the detail pane, `?` all shortcuts, `r` +Recent (1 to 9), `w` +Board (hold, new row, split, closed tasks, graveyard), `z` +Zoom. It is built from the shortcut table (`leader::ROOT`), so labels match.
-- **Moved keys**: `Ctrl+B` is Back, so the sidebar collapses with `Space E`. `Shift+H` is pane left, so the board's hold toggle is `Space W H`.
+- **Moved keys**: `Ctrl+B` is Back, so the sidebar collapses with `Space E`. `Shift+H` is pane left, so the board's hold toggle is `Space W H`. `Shift+K` is the previous pane, so board row info is `Shift+I` or `Space W I`.
 - **Space on the Todo list** opens the leader. `x` still marks a todo done.
 
 **History page**

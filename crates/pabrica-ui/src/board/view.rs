@@ -171,7 +171,16 @@ fn toolbar(
             h_flex()
                 .gap_2()
                 .child(div().flex_1())
-                .child(div().w(px(200.0)).child(Input::new(&search).small()))
+                .child(
+                    div()
+                        .w(px(200.0))
+                        .key_context(keys::FILTER_CONTEXT)
+                        // Esc leaves the box for the board and keeps the text, as Todo and History do.
+                        .on_action(cx.listener(|this, _: &LeaveFilter, window, cx| {
+                            window.focus(&this.focus, cx)
+                        }))
+                        .child(Input::new(&search).small()),
+                )
                 .child(
                     Button::new("refresh-all")
                         .label("Refresh all")
@@ -387,6 +396,11 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                     )
                     .on_action(cx.listener(|this, _: &ShowRowInfo, window, cx| {
                         this.show_row_info(window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
+                        if let Some(s) = this.search.clone() {
+                            s.update(cx, |s, cx| s.focus(window, cx));
+                        }
                     }))
                     .on_action(
                         cx.listener(|this, _: &OpenInBrowser, _, cx| this.open_in_browser(cx)),

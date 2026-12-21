@@ -944,13 +944,22 @@ pub struct Moved {
     pub leader: &'static str,
 }
 
-/// Shift+H is pane left in vim style. Ctrl and Alt keys move by rule: see [`vim_leader`].
-pub static VIM_MOVED: &[Moved] = &[Moved {
-    keys: "shift-h",
-    context: Some("Board"),
-    action: "board::ToggleHold",
-    leader: "space w h",
-}];
+/// Shift+H and Shift+K move panes in vim style. Ctrl and Alt keys move by rule: see [`vim_leader`].
+pub static VIM_MOVED: &[Moved] = &[
+    Moved {
+        keys: "shift-h",
+        context: Some("Board"),
+        action: "board::ToggleHold",
+        leader: "space w h",
+    },
+    // Decision K4: pane movement is the same on every page; Shift+I also shows row info.
+    Moved {
+        keys: "shift-k",
+        context: Some("Board"),
+        action: "board::ShowRowInfo",
+        leader: "space w i",
+    },
+];
 
 /// Registers every shortcut in [`SHORTCUTS`] and the app-level actions.
 pub fn bind(cx: &mut App) {
