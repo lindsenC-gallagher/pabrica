@@ -2,6 +2,13 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Snooze asks how long (2026-12-21).** Snooze on a notification (button or key) puts it away for a fixed hour (`SNOOZE` in `toast.rs`). Make it open a small modal instead:
+  - **Common values:** 15 min, 1 hour, 3 hours, tomorrow 09:00 and next Monday 09:00, each with a number key.
+  - **Your own value:** a box that takes "45m", "2h", "3d" or a time like "16:30".
+  - **Keys:** Enter picks the choice under the cursor, and Esc cancels.
+  - **Remember the last choice** and put the cursor on it next time.
+  - **Same picker for todos:** use it for todo snooze (`s`, today fixed to tomorrow 09:00) too, so both work the same way.
+
 - **Agent notifications get icons that say what they want (2026-12-21).** `kind_icon` in `toast.rs` gives every Waiting on you item the hand icon. Give `AgentQuestion` ("An agent asks") a question-mark icon (Lucide `circle-question-mark`), and `AgentPermission` ("An agent wants to run …") a terminal icon (Lucide `square-terminal`), and `AgentFailed` ("ccws-1 failed on …") a blocked icon (Lucide `octagon-x` or `ban`, in the error colour). Add them to `gpui-kit-assets` if they're missing. This applies in the feed and in the toast.
 
 - **`[` and `]` move between the notification feed's tabs (2026-12-21).** The feed's filter row (All, Mentions, Waiting on you, Pull requests, Other) steps with `h`/`l` and the arrow keys, but not with `[` and `]`. `[` should select the tab to the left and `]` the one to the right, wrapping at the ends, while the feed has focus and the Filter box does not. Show the keys in the tabs' tooltips.
