@@ -24,8 +24,8 @@ use pabrica_core::{
 };
 
 use crate::keymap::{
-    DismissSelected, MarkAllRead, NextTab, OpenSelected, PrevTab, SelectNext, SelectPrev,
-    SnoozeSelected,
+    DismissSelected, Jump, LeaveFilter, MarkAllRead, NextTab, OpenSelected, PrevTab, SelectNext,
+    SelectPrev, SnoozeSelected,
 };
 
 /// The feed icon, so a mention, a PR, a work item change and the rest tell apart at a glance.
@@ -326,12 +326,13 @@ pub struct Feed {
     engine: EngineHandle,
     /// The sidebar icon it was opened from; `None` shows every notification.
     pub group: Option<NotifyGroup>,
-    items: Vec<Notification>,
-    cursor: usize,
+    pub(crate) items: Vec<Notification>,
+    pub(crate) cursor: usize,
     focus: FocusHandle,
     /// Words every shown notification's title or body holds; `/` focuses it.
     filter: Entity<InputState>,
     _filter_sub: gpui::Subscription,
+    pub(crate) scroll: gpui::ScrollHandle,
 }
 
 impl EventEmitter<FeedEvent> for Feed {}
@@ -362,6 +363,7 @@ impl Feed {
             focus: cx.focus_handle(),
             filter,
             _filter_sub: sub,
+            scroll: gpui::ScrollHandle::new(),
         }
     }
 
@@ -437,6 +439,30 @@ impl Feed {
         cx.notify();
     }
 
+    /// Moves the cursor to `ix` and scrolls the list to keep it in view.
+    fn go_to(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.cursor = ix.min(self.items.len().saturating_sub(1));
+        self.scroll.scroll_to_item(self.cursor);
+        cx.notify();
+    }
+
+    /// `1` to `9`: the selected notification's buttons, as its toast shows them.
+    fn press(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.items.get(self.cursor) else {
+            return;
+        };
+        match buttons(item).into_iter().nth(n) {
+            Some(ToastButton::Open) => self.open(self.cursor, cx),
+            Some(ToastButton::Run(_, command)) => {
+                mark_read(&self.engine, item.id.clone(), cx);
+                run(&self.engine, *command, cx);
+                self.dismiss(self.cursor, cx);
+            }
+            None => {}
+        }
+        window.focus(&self.focus, cx);
+    }
+
     fn mark_all_read(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<NotificationId> = self
             .items
@@ -482,6 +508,27 @@ impl Render for Feed {
             } else {
                 title
             };
+            // The selected one offers its toast's buttons, each with a number key.
+            let mut actions = h_flex().gap_1().flex_wrap();
+            if selected {
+                for (k, b) in buttons(n).into_iter().enumerate().take(9) {
+                    let label = match &b {
+                        ToastButton::Open => "Open".to_owned(),
+                        ToastButton::Run(l, _) => l.clone(),
+                    };
+                    actions = actions.child(
+                        Button::new(SharedString::from(format!("feed-act-{i}-{k}")))
+                            .label(label)
+                            .child(crate::keymap::key_hint(&(k + 1).to_string()))
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(move |f, _, window, cx| {
+                                cx.stop_propagation();
+                                f.press(k, window, cx);
+                            })),
+                    );
+                }
+            }
             list = list.child(
                 v_flex()
                     .id(("feed", i))
@@ -524,7 +571,8 @@ impl Render for Feed {
                                     .format("%a %H:%M"),
                                 n.body
                             )),
-                    ),
+                    )
+                    .child(actions),
             );
         }
         v_flex()
@@ -535,16 +583,23 @@ impl Render for Feed {
                 if k.key == "/" && !k.modifiers.modified() && f.focus.is_focused(window) {
                     f.filter.update(cx, |s, cx| s.focus(window, cx));
                     cx.stop_propagation();
+                } else if let Some(d) = k.key.parse::<usize>().ok().filter(|d| (1..=9).contains(d))
+                    && !k.modifiers.modified()
+                    && f.focus.is_focused(window)
+                {
+                    f.press(d - 1, window, cx);
+                    cx.stop_propagation();
                 }
             }))
-            .on_action(cx.listener(|f, _: &SelectPrev, _, cx| {
-                f.cursor = f.cursor.saturating_sub(1);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|f, _: &SelectNext, _, cx| {
-                f.cursor = (f.cursor + 1).min(f.items.len().saturating_sub(1));
-                cx.notify();
-            }))
+            .on_action(
+                cx.listener(|f, _: &SelectPrev, _, cx| f.go_to(f.cursor.saturating_sub(1), cx)),
+            )
+            .on_action(cx.listener(|f, _: &SelectNext, _, cx| f.go_to(f.cursor + 1, cx)))
+            .map(|d| {
+                crate::keymap::on_jumps(d, cx, |f, j: Jump, _, cx| {
+                    f.go_to(j.from(f.cursor, f.items.len()), cx)
+                })
+            })
             .on_action(cx.listener(|f, _: &OpenSelected, _, cx| f.open(f.cursor, cx)))
             .on_action(cx.listener(|f, _: &DismissSelected, _, cx| f.dismiss(f.cursor, cx)))
             .on_action(cx.listener(|f, _: &SnoozeSelected, _, cx| f.snooze(f.cursor, cx)))
@@ -588,7 +643,16 @@ impl Render for Feed {
                             ),
                     ),
             )
-            .child(div().px_3().child(Input::new(&self.filter).small()))
+            .child(
+                div()
+                    .px_3()
+                    .key_context("FeedFilter")
+                    // Esc leaves the box first, as chat and search do; Esc again closes the feed.
+                    .on_action(
+                        cx.listener(|f, _: &LeaveFilter, window, cx| window.focus(&f.focus, cx)),
+                    )
+                    .child(Input::new(&self.filter).small()),
+            )
             .child({
                 // Switch group without going back to the sidebar.
                 let mut tabs = h_flex().px_3().gap_1().flex_wrap();
@@ -609,9 +673,10 @@ impl Render for Feed {
                 div()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(crate::hover_scroll::HoverScroll::new(
+                    .child(crate::hover_scroll::hover_scroll_list(
                         "feed-list",
-                        div().px_2().child(list),
+                        &self.scroll,
+                        list.px_2(),
                     )),
             )
     }

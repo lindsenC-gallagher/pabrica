@@ -99,9 +99,74 @@ gpui::actions!(
         SnoozeSelected,
         NextTab,
         PrevTab,
-        MarkAllRead
+        MarkAllRead,
+        SelectFirst,
+        SelectLast,
+        HalfPageDown,
+        HalfPageUp,
+        NextKind,
+        PrevKind,
+        LeaveFilter
     ]
 );
+
+/// A list jump: `g g`, `G`, Ctrl+D and Ctrl+U.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Jump {
+    First,
+    Last,
+    HalfDown,
+    HalfUp,
+}
+
+/// Items a half-page jump moves in a list, whose rows are not measured.
+pub const HALF_PAGE: usize = 10;
+
+impl Jump {
+    /// The cursor after the jump, in a list of `len` items.
+    pub fn from(self, cursor: usize, len: usize) -> usize {
+        let last = len.saturating_sub(1);
+        match self {
+            Jump::First => 0,
+            Jump::Last => last,
+            Jump::HalfDown => (cursor + HALF_PAGE).min(last),
+            Jump::HalfUp => cursor.saturating_sub(HALF_PAGE),
+        }
+    }
+
+    /// The same jump as a signed step, for lists that only step (the palette).
+    pub fn delta(self) -> isize {
+        match self {
+            Jump::First => isize::MIN / 2,
+            Jump::Last => isize::MAX / 2,
+            Jump::HalfDown => HALF_PAGE as isize,
+            Jump::HalfUp => -(HALF_PAGE as isize),
+        }
+    }
+}
+
+/// The list-jump keys for key context `context`.
+pub fn jump_bindings(context: &'static str) -> Vec<KeyBinding> {
+    let c = Some(context);
+    vec![
+        KeyBinding::new("g g", SelectFirst, c),
+        KeyBinding::new("shift-g", SelectLast, c),
+        KeyBinding::new("ctrl-d", HalfPageDown, c),
+        KeyBinding::new("ctrl-u", HalfPageUp, c),
+    ]
+}
+
+/// Runs `go` for each list jump action on `el`.
+pub fn on_jumps<V: 'static, E: gpui::InteractiveElement>(
+    el: E,
+    cx: &mut gpui::Context<V>,
+    go: fn(&mut V, Jump, &mut gpui::Window, &mut gpui::Context<V>),
+) -> E {
+    el.on_action(cx.listener(move |v, _: &SelectFirst, w, cx| go(v, Jump::First, w, cx)))
+        .on_action(cx.listener(move |v, _: &SelectLast, w, cx| go(v, Jump::Last, w, cx)))
+        .on_action(cx.listener(move |v, _: &HalfPageDown, w, cx| go(v, Jump::HalfDown, w, cx)))
+        .on_action(cx.listener(move |v, _: &HalfPageUp, w, cx| go(v, Jump::HalfUp, w, cx)))
+}
 
 /// The detail pane's own keys, named apart from the board's so each can be remapped.
 pub mod detail {
@@ -664,6 +729,94 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(MarkAllRead),
         FEED_GROUP,
         "Mark all read",
+        false,
+    ),
+    s(
+        "escape",
+        Some("FeedFilter"),
+        || Box::new(LeaveFilter),
+        FEED_GROUP,
+        "Leave the filter box, keeping the text (Esc again closes)",
+        false,
+    ),
+    s(
+        "g g",
+        Some(FEED),
+        || Box::new(SelectFirst),
+        FEED_GROUP,
+        "First notification",
+        false,
+    ),
+    s(
+        "shift-g",
+        Some(FEED),
+        || Box::new(SelectLast),
+        FEED_GROUP,
+        "Last notification",
+        false,
+    ),
+    s(
+        "ctrl-d",
+        Some(FEED),
+        || Box::new(HalfPageDown),
+        FEED_GROUP,
+        "Ten down",
+        false,
+    ),
+    s(
+        "ctrl-u",
+        Some(FEED),
+        || Box::new(HalfPageUp),
+        FEED_GROUP,
+        "Ten up",
+        false,
+    ),
+    s(
+        "g g",
+        Some(SIDEBAR),
+        || Box::new(SelectFirst),
+        SIDEBAR_GROUP,
+        "First item",
+        false,
+    ),
+    s(
+        "shift-g",
+        Some(SIDEBAR),
+        || Box::new(SelectLast),
+        SIDEBAR_GROUP,
+        "Last item (the agents come last)",
+        false,
+    ),
+    s(
+        "ctrl-d",
+        Some(SIDEBAR),
+        || Box::new(HalfPageDown),
+        SIDEBAR_GROUP,
+        "Ten down",
+        false,
+    ),
+    s(
+        "ctrl-u",
+        Some(SIDEBAR),
+        || Box::new(HalfPageUp),
+        SIDEBAR_GROUP,
+        "Ten up",
+        false,
+    ),
+    s(
+        "l",
+        Some(SIDEBAR),
+        || Box::new(NextKind),
+        SIDEBAR_GROUP,
+        "On Board: show the next row kind",
+        false,
+    ),
+    s(
+        "h",
+        Some(SIDEBAR),
+        || Box::new(PrevKind),
+        SIDEBAR_GROUP,
+        "On Board: show the previous row kind",
         false,
     ),
     s(

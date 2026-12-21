@@ -9,7 +9,15 @@ use crate::keymap::{self, KeymapStyle};
 
 /// A whole window on the sample state, with the vim keymap in force.
 fn open(app: &mut gpui::TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
-    let engine = FakeEngine::start_with(FakeState::sample());
+    open_with(app, FakeState::sample())
+}
+
+/// [`open`] on `state`.
+fn open_with(
+    app: &mut gpui::TestAppContext,
+    state: FakeState,
+) -> (Entity<Workspace>, &mut VisualTestContext) {
+    let engine = FakeEngine::start_with(state);
     app.update(|cx| {
         gpui_component::init(cx);
         keymap::bind(cx);
@@ -334,5 +342,146 @@ fn ctrl_b_and_ctrl_f_go_back_and_forward_and_ctrl_q_stays_in_vim_style() {
                 .any(|k| k.contains("control: true") && k.contains("key: \"q\"")),
             "{quit:?}"
         );
+    });
+}
+
+/// The sample state with 30 more notifications; the oldest has a button that dismisses it.
+fn many_notifications() -> FakeState {
+    let mut state = FakeState::sample();
+    let first = state.notifications[0].clone();
+    for i in 0..30 {
+        let mut n = first.clone();
+        n.id = pabrica_core::NotificationId::from(format!("ntf_{i}"));
+        n.title = format!("note {i}");
+        n.created_at = first.created_at - chrono::Duration::minutes(i + 1);
+        n.dedupe_key = format!("k{i}");
+        if i == 29 {
+            n.actions = vec![pabrica_core::NotificationAction {
+                label: "Done".into(),
+                command: pabrica_core::Command::NotificationDismiss { id: n.id.clone() },
+            }];
+        }
+        state.notifications.push(n);
+    }
+    state
+}
+
+#[test]
+fn the_feed_scrolls_to_its_cursor_jumps_runs_buttons_by_number_and_esc_leaves_the_filter() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, many_notifications());
+        let feed = ws.read_with(cx, |w, _| w.feed.clone());
+        let list = cx.update(|_, cx| feed.focus_handle(cx));
+        cx.simulate_keystrokes("space n n");
+        settle(cx);
+        assert_eq!(feed.read_with(cx, |f, _| f.items.len()), 31);
+        cx.simulate_keystrokes("shift-g");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            feed.read_with(cx, |f, _| f.cursor),
+            30,
+            "G goes to the last"
+        );
+        let y = feed.read_with(cx, |f, _| f.scroll.offset().y);
+        assert!(y < gpui::px(0.), "the list follows the cursor: {y:?}");
+        cx.simulate_keystrokes("g g");
+        assert_eq!(
+            feed.read_with(cx, |f, _| f.cursor),
+            0,
+            "gg goes to the first"
+        );
+        cx.simulate_keystrokes("ctrl-d");
+        assert_eq!(
+            feed.read_with(cx, |f, _| f.cursor),
+            10,
+            "Ctrl+D goes ten down"
+        );
+        cx.simulate_keystrokes("ctrl-u");
+        assert_eq!(feed.read_with(cx, |f, _| f.cursor), 0, "Ctrl+U goes ten up");
+        // The last one's buttons: 1 is Open, 2 is its own Done.
+        cx.simulate_keystrokes("shift-g 2");
+        settle(cx);
+        assert_eq!(feed.read_with(cx, |f, _| f.items.len()), 30, "2 ran Done");
+        // Esc leaves the filter box first, then closes the feed.
+        cx.simulate_keystrokes("/ n o t e");
+        assert_ne!(focused(cx), Some(list.clone()), "/ is in the filter");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(focused(cx), Some(list), "Esc leaves the filter box");
+        assert!(ws.read_with(cx, |w, _| w.feed_open), "the feed stays open");
+        cx.simulate_keystrokes("escape");
+        assert!(!ws.read_with(cx, |w, _| w.feed_open), "Esc again closes it");
+    });
+}
+
+#[test]
+fn the_sidebar_jumps_steps_the_board_kind_and_reaches_the_agents() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+        let board = ws.read_with(cx, |w, _| w.board.clone());
+        cx.simulate_keystrokes("space 0");
+        settle(cx);
+        let cursor = |cx: &mut VisualTestContext| sidebar.read_with(cx, |s, _| s.cursor);
+        cx.simulate_keystrokes("shift-g");
+        let len = sidebar.read_with(cx, |s, _| s.len());
+        assert_eq!(cursor(cx), len - 1, "G goes to the last line");
+        let agents = sidebar.read_with(cx, |s, _| s.agent_tasks());
+        assert!(!agents.is_empty(), "the sample has a working agent");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        let picked = board.read_with(cx, |b, _| b.selected_task());
+        assert_eq!(
+            picked.as_ref(),
+            agents.last(),
+            "Enter on an agent line shows its task"
+        );
+        cx.simulate_keystrokes("space 0");
+        cx.simulate_keystrokes("g g");
+        assert_eq!(cursor(cx), 0, "gg goes to the first");
+        // The first line is Board: l shows the next row kind, h the one before.
+        assert_eq!(pabrica_core::Page::ALL[0], pabrica_core::Page::Board);
+        cx.simulate_keystrokes("l");
+        settle(cx);
+        let kind = board.read_with(cx, |b, _| b.kind());
+        assert!(kind.is_some(), "l picked a row kind");
+        cx.simulate_keystrokes("h");
+        settle(cx);
+        assert_eq!(
+            board.read_with(cx, |b, _| b.kind()),
+            None,
+            "h goes back to all"
+        );
+    });
+}
+
+#[test]
+fn todo_and_the_palette_jump_with_gg_g_and_half_pages() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let todo = ws.read_with(cx, |w, _| w.todo.clone());
+        cx.simulate_keystrokes("space t");
+        settle(cx);
+        let sel = |cx: &mut VisualTestContext| todo.read_with(cx, |t, _| t.sel.clone());
+        cx.simulate_keystrokes("j shift-g");
+        let last = sel(cx);
+        cx.simulate_keystrokes("g g");
+        let first = sel(cx);
+        assert!(first.is_some() && first != last, "gg and G reach both ends");
+        cx.simulate_keystrokes("ctrl-d");
+        assert_eq!(sel(cx), last, "Ctrl+D stops at the end of a short list");
+        let palette = ws.read_with(cx, |w, _| w.palette.clone());
+        cx.simulate_keystrokes("space / escape");
+        settle(cx);
+        let at = |cx: &mut VisualTestContext| {
+            palette.read_with(cx, |p, cx| p.state.read(cx).selected_index())
+        };
+        cx.simulate_keystrokes("shift-g");
+        let end = at(cx);
+        cx.simulate_keystrokes("g g");
+        let start = at(cx);
+        assert!(start.is_some() && start != end, "{start:?} {end:?}");
     });
 }

@@ -5,7 +5,7 @@
 
 use gpui::{
     Action, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, Render, Styled, Task, Window, div,
+    ParentElement, Render, Styled, Task, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::{
     ActiveTheme, IndexPath, Sizable,
@@ -39,6 +39,7 @@ fn bind(cx: &mut App) {
         gpui::KeyBinding::new("i", Insert, normal),
         gpui::KeyBinding::new("/", Insert, normal),
     ]);
+    cx.bind_keys(crate::keymap::jump_bindings("Palette && !Input"));
 }
 
 /// The entry `delta` steps from `current`, in display order, stopping at the ends.
@@ -578,7 +579,7 @@ pub enum PaletteEvent {
 
 pub struct Palette {
     engine: EngineHandle,
-    state: Entity<CommandState>,
+    pub(crate) state: Entity<CommandState>,
     query: Query,
     hits: Vec<SearchHit>,
     agents: Vec<Agent>,
@@ -779,6 +780,9 @@ impl Render for Palette {
             }))
             .on_action(cx.listener(|p, _: &Next, window, cx| p.step(1, window, cx)))
             .on_action(cx.listener(|p, _: &Prev, window, cx| p.step(-1, window, cx)))
+            .map(|d| {
+                crate::keymap::on_jumps(d, cx, |p, j, window, cx| p.step(j.delta(), window, cx))
+            })
             .on_action(cx.listener(|p, _: &Open, _, cx| {
                 if let Some(path) = p.state.read(cx).selected_index() {
                     p.confirm(path, cx);

@@ -105,6 +105,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-s", Save, Some(EDITOR)),
         KeyBinding::new("ctrl-e", ToggleView, Some(EDITOR)),
     ]);
+    cx.bind_keys(crate::keymap::jump_bindings(LIST));
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,7 +144,7 @@ struct Editor {
 pub struct TodoPage {
     engine: EngineHandle,
     todos: Vec<TodoView>,
-    sel: Option<TodoId>,
+    pub(crate) sel: Option<TodoId>,
     done_open: bool,
     filter: String,
     prompt: Option<Prompt>,
@@ -1217,6 +1218,9 @@ impl Render for TodoPage {
             self.refocus = false;
             window.focus(&self.focus, cx);
         }
+        // Built before the borrows below: gg, G, Ctrl+D and Ctrl+U on the list.
+        let list_pane =
+            crate::keymap::on_jumps(v_flex(), cx, |this, j, _, cx| this.step(j.delta(), cx));
         let theme = cx.theme().clone();
         let prompt = self.render_prompt(cx);
         let list = self.render_list(cx);
@@ -1280,7 +1284,7 @@ impl Render for TodoPage {
                     })),
             );
 
-        let list_pane = v_flex()
+        let list_pane = list_pane
             .id("todo-list-pane")
             .flex_1()
             .min_w_0()

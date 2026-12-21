@@ -25,8 +25,8 @@ use pabrica_core::{
 };
 
 use crate::keymap::{
-    self, ActiveKeys, AskClaude, OpenPalette, OpenSelected, SelectNext, SelectPrev, ShowBoard,
-    ShowDevops, ShowHistory, ShowSettings, ShowTodo, TogglePin,
+    self, ActiveKeys, AskClaude, Jump, NextKind, OpenPalette, OpenSelected, PrevKind, SelectNext,
+    SelectPrev, ShowBoard, ShowDevops, ShowHistory, ShowSettings, ShowTodo, TogglePin,
 };
 use crate::panel::{self, Side};
 use crate::theme::{remote_state_color, status_color};
@@ -180,7 +180,7 @@ pub struct Sidebar {
     containers_up: std::collections::HashSet<String>,
     _docker: Option<Task<()>>,
     pub page: Page,
-    cursor: usize,
+    pub(crate) cursor: usize,
     focus: FocusHandle,
     recent: Vec<RecentItem>,
     /// Pinned web pages, from `ui.pins`, above Recent.
@@ -638,8 +638,44 @@ impl Sidebar {
     }
 
     /// Pages, then pinned pages, then recent items.
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
+        self.agents_start() + self.agent_tasks().len()
+    }
+
+    /// The index of the first agent line, after the recent items.
+    fn agents_start(&self) -> usize {
         self.recent_start() + self.shown_recent().len()
+    }
+
+    /// The tasks of the agent lines that have one, in the order they show; the cursor reaches them last.
+    pub(crate) fn agent_tasks(&self) -> Vec<TaskId> {
+        agent_lines(&self.roster, &self.active)
+            .into_iter()
+            .filter_map(|(_, a)| a.map(|a| a.task_id.clone()))
+            .collect()
+    }
+
+    /// `l` or `h` on the Board row: the next or previous row kind, as a click in its submenu.
+    fn step_kind(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if Page::ALL.get(self.cursor) != Some(&Page::Board) {
+            return;
+        }
+        let kinds: Vec<_> = kind_entries().into_iter().map(|(k, _)| k).collect();
+        let at = kinds
+            .iter()
+            .position(|k| *k == self.board_kind)
+            .unwrap_or(0);
+        let kind = kinds[(at as isize + by).rem_euclid(kinds.len() as isize) as usize];
+        self.set_board_kind(kind, cx);
+        cx.emit(SidebarEvent::BoardKind(kind));
+        // Showing the board moves focus there; the keys stay here for the next h or l.
+        cx.defer_in(window, |s, window, cx| window.focus(&s.focus, cx));
+    }
+
+    fn go_to(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.cursor = ix.min(self.len().saturating_sub(1));
+        self.scroll_to_cursor(cx);
+        cx.notify();
     }
 
     /// The index of the first recent item.
@@ -649,6 +685,9 @@ impl Sidebar {
 
     /// Scrolls Pinned and Recent so the cursor row shows, with its section title when it is first.
     fn scroll_to_cursor(&self, cx: &App) {
+        if self.cursor >= self.agents_start() {
+            return;
+        }
         let Some(k) = self.cursor.checked_sub(Page::ALL.len()) else {
             return;
         };
@@ -682,6 +721,12 @@ impl Sidebar {
 
     fn open(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.cursor = ix;
+        if let Some(id) = ix
+            .checked_sub(self.agents_start())
+            .and_then(|a| self.agent_tasks().get(a).cloned())
+        {
+            return cx.emit(SidebarEvent::JumpToTask(id));
+        }
         if let Some(pin) = ix
             .checked_sub(Page::ALL.len())
             .and_then(|p| self.shown_pins().get(p))
@@ -1206,16 +1251,12 @@ impl Render for Sidebar {
             .relative()
             .track_focus(&self.focus)
             .key_context(keymap::SIDEBAR)
-            .on_action(cx.listener(|s, _: &SelectPrev, _, cx| {
-                s.cursor = s.cursor.saturating_sub(1);
-                s.scroll_to_cursor(cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|s, _: &SelectNext, _, cx| {
-                s.cursor = (s.cursor + 1).min(s.len().saturating_sub(1));
-                s.scroll_to_cursor(cx);
-                cx.notify();
-            }))
+            .on_action(
+                cx.listener(|s, _: &SelectPrev, _, cx| s.go_to(s.cursor.saturating_sub(1), cx)),
+            )
+            .on_action(cx.listener(|s, _: &SelectNext, _, cx| s.go_to(s.cursor + 1, cx)))
+            .on_action(cx.listener(|s, _: &NextKind, w, cx| s.step_kind(1, w, cx)))
+            .on_action(cx.listener(|s, _: &PrevKind, w, cx| s.step_kind(-1, w, cx)))
             .on_action(cx.listener(|s, _: &OpenSelected, _, cx| s.open(s.cursor, cx)))
             .on_action(cx.listener(|s, _: &TogglePin, _, cx| s.toggle_pin(cx)))
             .w(px(self.width(cx)))
@@ -1234,7 +1275,10 @@ impl Render for Sidebar {
                 &self.recent_scroll,
                 recent,
             ))
-            .child(self.footer(cx));
+            .child(self.footer(focused, cx));
+        let root = keymap::on_jumps(root, cx, |s, j: Jump, _, cx| {
+            s.go_to(j.from(s.cursor, s.len()), cx)
+        });
         // p_2 below the footer.
         let root = panel::on_resize_agents(root, 8.0);
         if collapsed {
@@ -1283,7 +1327,7 @@ impl Sidebar {
         row
     }
 
-    fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn footer(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let paused = self.queue.as_ref().is_some_and(|q| q.paused);
@@ -1374,6 +1418,8 @@ impl Sidebar {
             .as_ref()
             .map_or((0, 0), |q| (q.running_sessions, q.max_parallel_agents));
         let mut agents = v_flex().gap_0p5().pt(px(AGENTS_TOP_ROOM));
+        // Which agent line with a task this is, for the keyboard cursor.
+        let mut working = 0;
         for (i, (name, a)) in agent_lines(&self.roster, &self.active)
             .into_iter()
             .enumerate()
@@ -1394,9 +1440,18 @@ impl Sidebar {
                 continue;
             };
             let id = a.task_id.clone();
+            let here = focused && self.cursor == self.agents_start() + working;
+            working += 1;
+            let ring = cx.theme().ring;
             agents =
                 agents.child(
                     line.cursor_pointer()
+                        .border_1()
+                        .border_color(if here {
+                            ring
+                        } else {
+                            gpui::transparent_black()
+                        })
                         .hover(|s| s.bg(cx.theme().sidebar_accent))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(SidebarEvent::JumpToTask(id.clone()))

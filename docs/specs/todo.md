@@ -122,3 +122,4 @@ UI side built by S12 (`pabrica-ui/src/todo/`, `markdown.rs`). Wired into the she
 - **`l` uses a text prompt**, not the palette's pick mode. ADO work item URLs become plain URL links.
 - **Engine side**: `attachment.add`, and deleting attachments with the todo (S8).
 - **Dates in the editor, undo promote (2026-12-18):** the editor's "+ Due date" (or "Due …") and "+ Reminder" chips open the due and reminder prompts, since `d` and `r` type into its boxes. A reminder takes a time ("fri 9am", "2027-01-05 9am") or an offset ("1h before"). `u` (`Space w u`, "Todo: Undo") now also undoes the last promote: it closes the new row and drops the todo's link to it.
+- **List jumps (2026-12-21):** on the Todo list `g g` and `G` go to the first and last todo, `Ctrl+D`/`Ctrl+U` ten down or up (`keymap::Jump`). Test: `todo_and_the_palette_jump_with_gg_g_and_half_pages`.

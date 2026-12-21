@@ -497,7 +497,7 @@ impl BoardView {
         self.grid()?.row_of(self.sel.as_ref()?)
     }
 
-    fn selected_task(&self) -> Option<TaskId> {
+    pub(crate) fn selected_task(&self) -> Option<TaskId> {
         match &self.sel {
             Some(Sel::Task(id)) => Some(id.clone()),
             _ => None,
