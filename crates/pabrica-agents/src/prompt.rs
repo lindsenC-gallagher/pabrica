@@ -4,6 +4,8 @@ use std::fmt::Write;
 
 use pabrica_core::{Artifact, Decision, Row, RowId, RowKind, Task, TaskKind};
 
+use crate::skills::SKILL_PLUGIN;
+
 /// The rules every agent gets, appended to Claude Code's system prompt.
 pub fn system_rules(task: &Task) -> String {
     let id = &task.id;
@@ -203,6 +205,31 @@ pub fn with_skill(prompt: String, skill: &str) -> String {
     }
 }
 
+/// Turns a [`with_skill`] prompt into one for a session in someone else's code: the skill comes
+/// from the one-skill plugin, and the agent is told what it cannot do there and where the result
+/// goes. Leaves any other prompt (a reply on resume, say) alone.
+pub fn sandbox_skill(prompt: String, skill: &str) -> String {
+    let skill = skill.trim().trim_start_matches('/');
+    let named = format!("Run the `/{skill}` skill");
+    if skill.is_empty() || !prompt.contains(&named) {
+        return prompt;
+    }
+    let p = prompt.replacen(
+        &named,
+        &format!("Run the `/{SKILL_PLUGIN}:{skill}` skill"),
+        1,
+    );
+    format!(
+        "{p}\n## Running the skill here\n\n\
+         This is someone else's code, so the skill runs with limits. You can read files in your folder \
+         and run read-only `pabrica api` calls about this row (`pabrica api pr.diff` gives the PR's diff). \
+         You cannot run git, node or other commands, use GitHub tools or subagents, or publish an artifact.\n\n\
+         1. Where the skill offers formats, use the text one and do not ask.\n\
+         2. Skip any step that needs what you lack, such as rendering or publishing a page.\n\
+         3. Put the result itself, as markdown, in your `task.complete` summary.\n"
+    )
+}
+
 /// Names the folder an Evidence task saves its files in. It sits outside the repo, so nothing is committed.
 pub fn with_evidence_folder(prompt: String, dir: &std::path::Path) -> String {
     format!(
@@ -400,6 +427,20 @@ mod tests {
         assert!(p.contains("This is task T42 in row R7."));
         let plain = task_prompt(&row(), &task(), &[], &[]);
         assert_eq!(with_skill(plain.clone(), "  "), plain);
+    }
+
+    #[test]
+    fn a_sandboxed_skill_names_the_plugin_and_says_where_the_result_goes() {
+        let plain = task_prompt(&row(), &task(), &[], &[]);
+        let p = sandbox_skill(with_skill(plain.clone(), "pr-summarise"), "/pr-summarise");
+        assert!(p.contains("Run the `/pabrica:pr-summarise` skill"), "{p}");
+        assert!(p.contains("pabrica api pr.diff"), "{p}");
+        assert!(p.contains("in your `task.complete` summary"), "{p}");
+        assert_eq!(
+            sandbox_skill(plain.clone(), "pr-summarise"),
+            plain,
+            "no skill line"
+        );
     }
 
     #[test]

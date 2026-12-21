@@ -12,6 +12,7 @@ mod model;
 mod prompt;
 mod pty;
 mod session;
+mod skills;
 pub mod stream;
 mod verify;
 
@@ -21,4 +22,5 @@ pub use model::*;
 pub use prompt::*;
 pub use pty::*;
 pub use session::*;
+pub use skills::*;
 pub use verify::*;

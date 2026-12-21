@@ -66,6 +66,8 @@ pub struct SessionSpec {
     pub permission_mode: PermissionMode,
     /// Code from someone else (a PR I review): read-only tools, no repo settings, hooks or MCP.
     pub untrusted: bool,
+    /// An untrusted session's one-skill plugin (see `build_skill_plugin`), loaded with the Skill tool.
+    pub skill_plugin: Option<PathBuf>,
     /// Permission rules passed as `--allowedTools`; ignored for untrusted sessions.
     pub allowed_tools: Vec<String>,
     pub env: Vec<(String, String)>,
@@ -457,7 +459,27 @@ pub fn claude_args(spec: &SessionSpec) -> Vec<String> {
     }
     if spec.untrusted {
         // Never acceptEdits or bypass here, whatever the config says.
-        a.extend(UNTRUSTED_ARGS.map(String::from));
+        match &spec.skill_plugin {
+            // --safe-mode would hide the plugin; --restricted still keeps the repo's settings,
+            // CLAUDE.md, skills and hooks out.
+            Some(p) => {
+                let p = p.display().to_string();
+                a.extend(
+                    [
+                        "--restricted",
+                        "--strict-mcp-config",
+                        "--tools",
+                        "Read,Grep,Glob,Bash,Skill",
+                        "--plugin-dir",
+                        &p,
+                        "--add-dir",
+                        &p,
+                    ]
+                    .map(String::from),
+                );
+            }
+            None => a.extend(UNTRUSTED_ARGS.map(String::from)),
+        }
     } else {
         if let Some(mode) = spec.permission_mode.cli_value() {
             a.extend(["--permission-mode".into(), mode.into()]);
@@ -564,6 +586,7 @@ mod tests {
             system_append: "rules".into(),
             permission_mode: PermissionMode::AcceptEdits,
             untrusted: false,
+            skill_plugin: None,
             allowed_tools: Vec::new(),
             env: vec![],
             container: None,
@@ -602,6 +625,17 @@ mod tests {
         assert!(!a.contains("--permission-mode"));
         assert!(a.contains("--restricted --safe-mode --strict-mcp-config"));
         assert!(a.contains("--tools Read,Grep,Glob,Bash"));
+    }
+
+    #[test]
+    fn an_untrusted_session_with_a_skill_loads_only_that_plugin() {
+        let mut s = spec();
+        s.untrusted = true;
+        s.skill_plugin = Some(PathBuf::from("plug"));
+        let a = claude_args(&s).join(" ");
+        assert!(!a.contains("--safe-mode"));
+        assert!(a.contains("--restricted --strict-mcp-config"));
+        assert!(a.contains("--tools Read,Grep,Glob,Bash,Skill --plugin-dir plug --add-dir plug"));
     }
 
     #[test]

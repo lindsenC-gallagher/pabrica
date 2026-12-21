@@ -1643,6 +1643,21 @@ impl Core {
                 .effort
                 .get(&l.task.kind)
                 .map(|e| e.as_str().to_owned());
+            let sandboxed = untrusted || l.task.kind == TaskKind::TriageComment;
+            // Someone else's code: the task's skill comes alone, in a plugin built for this session.
+            let skill = cfg.agents.skills.get(&l.task.kind).filter(|_| sandboxed);
+            let skill_plugin = skill.and_then(|s| {
+                let out = std::env::temp_dir()
+                    .join("pabrica-skills")
+                    .join(l.session.id.as_str());
+                pabrica_agents::build_skill_plugin(&pabrica_agents::skills_root()?, s, &out)
+                    .ok()
+                    .flatten()
+            });
+            let prompt = match (skill, &skill_plugin) {
+                (Some(s), Some(_)) => pabrica_agents::sandbox_skill(l.prompt.clone(), s),
+                _ => l.prompt.clone(),
+            };
             let spec = SessionSpec {
                 container,
                 session: l.session.id.clone(),
@@ -1650,14 +1665,15 @@ impl Core {
                 cwd: workspace.path.clone(),
                 model: l.session.model.clone(),
                 effort: effort.clone(),
-                prompt: l.prompt.clone(),
+                prompt,
                 system_append: match &workspace.brief {
                     Some(b) => format!("{}\n\n{b}", pabrica_agents::system_rules(&l.task)),
                     None => pabrica_agents::system_rules(&l.task),
                 },
                 permission_mode: permission_mode(&cfg.agents.permission_mode),
                 // Triage only reads: the untrusted flags give it read tools and never acceptEdits.
-                untrusted: untrusted || l.task.kind == TaskKind::TriageComment,
+                untrusted: sandboxed,
+                skill_plugin,
                 allowed_tools: [
                     pabrica_agents::task_agent_tools(),
                     cfg.allowed_tools(l.row.repo.as_ref()),
@@ -3536,6 +3552,7 @@ impl Core {
                 system_append: crate::chat::system_prompt(),
                 permission_mode: PermissionMode::Default,
                 untrusted: false,
+                skill_plugin: None,
                 allowed_tools: Vec::new(),
                 env: vec![
                     ("PABRICA_CHAT_ID".into(), l.chat.0.clone()),

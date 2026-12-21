@@ -947,6 +947,14 @@ impl State {
         input: &serde_json::Value,
         task: Option<&Task>,
     ) -> bool {
+        // Only the one-skill plugin is loaded here, so its skills are the task's own.
+        let plugin = format!("{}:", pabrica_agents::SKILL_PLUGIN);
+        if tool == "Skill" {
+            return input
+                .get("skill")
+                .and_then(|s| s.as_str())
+                .is_some_and(|s| s.trim_start_matches('/').starts_with(&plugin));
+        }
         let command = input.get("command").and_then(|c| c.as_str()).unwrap_or("");
         let Some(task) = task else { return false };
         let Ok(row) = self.row(&task.row_id) else {
@@ -1241,6 +1249,19 @@ mod tests {
             assert!(!trusted_read("Bash", &input), "read: {c}");
             assert!(!task_agent_may_run("Bash", &input, &task), "task: {c}");
             assert!(!rs.untrusted_may_run("Bash", &input, Some(&rt)), "untrusted: {c}");
+        }
+    }
+
+    #[test]
+    fn a_review_may_run_only_the_skills_of_its_own_plugin() {
+        let (s, t) = review_state();
+        let skill = |name: &str| serde_json::json!({ "skill": name });
+        assert!(s.untrusted_may_run("Skill", &skill("pabrica:pr-summarise"), Some(&t)));
+        for other in ["pr-summarise", "evil:pabrica:x", ""] {
+            assert!(
+                !s.untrusted_may_run("Skill", &skill(other), Some(&t)),
+                "{other}"
+            );
         }
     }
 
