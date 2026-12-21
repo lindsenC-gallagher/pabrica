@@ -852,10 +852,8 @@ fn running_container_folders() -> Vec<String> {
     let mut cmd = std::process::Command::new("docker");
     cmd.args([
         "ps",
-        "--filter",
-        "label=devcontainer.local_folder",
         "--format",
-        "{{.Label \"devcontainer.local_folder\"}}",
+        "{{.Label \"devcontainer.local_folder\"}}|{{.Label \"com.docker.compose.project.working_dir\"}}",
     ]);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
@@ -863,10 +861,22 @@ fn running_container_folders() -> Vec<String> {
         .map(|o| {
             String::from_utf8_lossy(&o.stdout)
                 .lines()
-                .map(str::to_owned)
+                .filter_map(container_folder)
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The clone folder from one `local_folder|compose working_dir` line. A container started with
+/// `docker compose` instead of `devcontainer up` has no `local_folder`, only `<clone>\.devcontainer`.
+pub fn container_folder(line: &str) -> Option<String> {
+    let (local, compose) = line.split_once('|')?;
+    if !local.trim().is_empty() {
+        return Some(local.trim().to_owned());
+    }
+    let compose = compose.trim().trim_end_matches(['\\', '/']);
+    let clone = compose.strip_suffix(".devcontainer")?;
+    Some(clone.trim_end_matches(['\\', '/']).to_owned()).filter(|c| !c.is_empty())
 }
 
 /// An agent's icon. A dev container agent's is green while its container runs, grey when it is
@@ -1494,6 +1504,21 @@ mod tests {
         assert_eq!(look(Some(SessionState::Idle)), Look::Asleep);
         assert_eq!(look(Some(SessionState::Running)), Look::Busy);
         assert_eq!(look(Some(SessionState::WaitingHuman)), Look::Blocked);
+    }
+
+    #[test]
+    fn a_container_started_by_compose_still_names_its_clone() {
+        let f = |l: &str| super::container_folder(l);
+        assert_eq!(
+            f(r"c:\Dev\ws\1|c:\Dev\ws\1\.devcontainer").as_deref(),
+            Some(r"c:\Dev\ws\1")
+        );
+        assert_eq!(
+            f(r"|C:\Dev\ws\2\.devcontainer").as_deref(),
+            Some(r"C:\Dev\ws\2")
+        );
+        assert_eq!(f(r"|C:\Dev\other"), None, "not a dev container");
+        assert_eq!(f("|"), None);
     }
 
     #[test]
