@@ -10,6 +10,7 @@ mod model;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::reading_cursor::Move;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     HighlightStyle, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
@@ -101,6 +102,7 @@ fn bind(cx: &mut App) {
     }
     cx.set_global(Bound);
     let c = Some(CONTEXT);
+    cx.bind_keys(crate::reading_cursor::bindings("DevopsPage && !Input"));
     cx.bind_keys([
         K::new(SIGN_IN_KEYS, SignIn, c),
         K::new("ctrl-1", ShowDashboards, c),
@@ -207,6 +209,8 @@ pub struct DevopsPage {
     log_busy: bool,
     last_log_poll: Option<Instant>,
     log_scroll: ScrollHandle,
+    /// The vim reading cursor in the pod log, with its line height; none until `j` or `k`.
+    log_cursor: Option<(crate::reading_cursor::ReadingCursor, gpui::Pixels)>,
     /// Keep the log scrolled to its end; scrolling up pauses it.
     follow: bool,
     /// The user scrolled down, so reaching the end resumes following.
@@ -334,6 +338,7 @@ impl DevopsPage {
             log_busy: false,
             last_log_poll: None,
             log_scroll: ScrollHandle::new(),
+            log_cursor: None,
             follow: true,
             check_bottom: false,
             log_filter,
@@ -996,6 +1001,23 @@ impl DevopsPage {
         } else {
             cx.propagate();
         }
+    }
+
+    /// Moves the pod log's reading cursor; up stops following, `G` follows again.
+    fn move_log_cursor(&mut self, m: Move, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pod_logs.is_empty() {
+            return;
+        }
+        let line = self
+            .log_scroll
+            .bounds_for_item(self.log_errors.len())
+            .map_or_else(|| window.line_height(), |b| b.size.height);
+        let (mut c, _) = self.log_cursor.unwrap_or_default();
+        c.go(m, line, &self.log_scroll);
+        self.log_cursor = Some((c, line));
+        self.follow = m == Move::Bottom;
+        self.check_bottom = false;
+        cx.notify();
     }
 
     fn follow_log(&mut self, cx: &mut Context<Self>) {
@@ -1926,6 +1948,7 @@ impl DevopsPage {
         let family = log_font(cx);
         let mut log = div()
             .id("devops-pod-log")
+            .relative()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -1952,6 +1975,9 @@ impl DevopsPage {
         }
         for l in &self.pod_logs {
             log = log.child(pod_log_line(l, multi, &theme));
+        }
+        if let Some((c, line)) = self.log_cursor.filter(|_| !self.pod_logs.is_empty()) {
+            log = log.child(c.band(line, cx));
         }
         v_flex()
             .size_full()
@@ -2586,7 +2612,7 @@ impl Render for DevopsPage {
                         })),
                 )
         });
-        v_flex()
+        crate::reading_cursor::on_moves(v_flex(), cx, Self::move_log_cursor)
             .size_full()
             .track_focus(&self.focus)
             .on_mouse_down(

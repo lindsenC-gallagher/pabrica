@@ -1,8 +1,44 @@
 //! A vim-style reading cursor for scrolled text panes: a highlighted line that `j` / `k` move,
 //! with the view following it, so you always see where you are.
 
-use gpui::{IntoElement, ParentElement, Pixels, ScrollHandle, Styled, div, point, px};
+use gpui::{
+    Context, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, ScrollHandle,
+    Styled, Window, div, point, px,
+};
 use gpui_component::ActiveTheme;
+
+gpui::actions!(cursor, [Down, Up, HalfPageDown, HalfPageUp, Top, Bottom]);
+
+/// The cursor keys for a pane with key context `context`; the task pane lists them in the keymap.
+pub fn bindings(context: &'static str) -> Vec<KeyBinding> {
+    let c = Some(context);
+    vec![
+        KeyBinding::new("j", Down, c),
+        KeyBinding::new("down", Down, c),
+        KeyBinding::new("k", Up, c),
+        KeyBinding::new("up", Up, c),
+        KeyBinding::new("ctrl-d", HalfPageDown, c),
+        KeyBinding::new("ctrl-u", HalfPageUp, c),
+        KeyBinding::new("g g", Top, c),
+        KeyBinding::new("shift-g", Bottom, c),
+    ]
+}
+
+/// `el` with the cursor actions sent to `go`.
+pub fn on_moves<V: 'static, E: InteractiveElement>(
+    el: E,
+    cx: &mut Context<V>,
+    go: fn(&mut V, Move, &mut Window, &mut Context<V>),
+) -> E {
+    el.on_action(cx.listener(move |v, _: &Down, w, cx| go(v, Move::Lines(1.0), w, cx)))
+        .on_action(cx.listener(move |v, _: &Up, w, cx| go(v, Move::Lines(-1.0), w, cx)))
+        .on_action(
+            cx.listener(move |v, _: &HalfPageDown, w, cx| go(v, Move::HalfPages(1.0), w, cx)),
+        )
+        .on_action(cx.listener(move |v, _: &HalfPageUp, w, cx| go(v, Move::HalfPages(-1.0), w, cx)))
+        .on_action(cx.listener(move |v, _: &Top, w, cx| go(v, Move::Top, w, cx)))
+        .on_action(cx.listener(move |v, _: &Bottom, w, cx| go(v, Move::Bottom, w, cx)))
+}
 
 /// Where the cursor goes.
 #[derive(Clone, Copy, Debug, PartialEq)]

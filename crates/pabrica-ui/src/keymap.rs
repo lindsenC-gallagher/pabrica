@@ -119,13 +119,7 @@ pub mod detail {
             StartTask,
             TryAgain,
             StartOver,
-            Close,
-            CursorDown,
-            CursorUp,
-            HalfPageDown,
-            HalfPageUp,
-            CursorTop,
-            CursorBottom
+            Close
         ]
     );
 }
@@ -757,7 +751,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     s(
         "j",
         Some(DETAIL),
-        || Box::new(detail::CursorDown),
+        || Box::new(crate::reading_cursor::Down),
         DETAIL_GROUP,
         "Cursor down a line",
         false,
@@ -765,7 +759,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     s(
         "down",
         Some(DETAIL),
-        || Box::new(detail::CursorDown),
+        || Box::new(crate::reading_cursor::Down),
         DETAIL_GROUP,
         "Cursor down a line",
         false,
@@ -773,7 +767,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     s(
         "k",
         Some(DETAIL),
-        || Box::new(detail::CursorUp),
+        || Box::new(crate::reading_cursor::Up),
         DETAIL_GROUP,
         "Cursor up a line",
         false,
@@ -781,7 +775,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     s(
         "up",
         Some(DETAIL),
-        || Box::new(detail::CursorUp),
+        || Box::new(crate::reading_cursor::Up),
         DETAIL_GROUP,
         "Cursor up a line",
         false,
@@ -789,7 +783,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     s(
         "ctrl-d",
         Some(DETAIL),
-        || Box::new(detail::HalfPageDown),
+        || Box::new(crate::reading_cursor::HalfPageDown),
         DETAIL_GROUP,
         "Half a page down",
         false,
@@ -797,7 +791,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     s(
         "ctrl-u",
         Some(DETAIL),
-        || Box::new(detail::HalfPageUp),
+        || Box::new(crate::reading_cursor::HalfPageUp),
         DETAIL_GROUP,
         "Half a page up",
         false,
@@ -805,7 +799,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     s(
         "g g",
         Some(DETAIL),
-        || Box::new(detail::CursorTop),
+        || Box::new(crate::reading_cursor::Top),
         DETAIL_GROUP,
         "To the top",
         false,
@@ -813,7 +807,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     s(
         "shift-g",
         Some(DETAIL),
-        || Box::new(detail::CursorBottom),
+        || Box::new(crate::reading_cursor::Bottom),
         DETAIL_GROUP,
         "To the bottom",
         false,

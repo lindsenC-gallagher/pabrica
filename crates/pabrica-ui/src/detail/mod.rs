@@ -1096,8 +1096,9 @@ impl Render for DetailPane {
         };
         let layout = panel::panels(cx);
         let w = layout.width(Side::Detail, f32::from(window.viewport_size().width));
-        let pane = v_flex()
-            .id("detail-pane")
+        let pane =
+            crate::reading_cursor::on_moves(v_flex().id("detail-pane"), cx, Self::move_cursor);
+        let pane = pane
             .relative()
             .track_focus(&self.focus)
             // A click in the pane gives it the keys, so j and k move its cursor.
@@ -1123,26 +1124,6 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::StartTask, _, cx| this.start_task(cx)))
             .on_action(cx.listener(|this, _: &k::TryAgain, _, cx| this.retry(false, cx)))
             .on_action(cx.listener(|this, _: &k::StartOver, _, cx| this.retry(true, cx)))
-            .on_action(cx.listener(|this, _: &k::CursorDown, w, cx| {
-                this.move_cursor(Move::Lines(1.0), w, cx)
-            }))
-            .on_action(cx.listener(|this, _: &k::CursorUp, w, cx| {
-                this.move_cursor(Move::Lines(-1.0), w, cx)
-            }))
-            .on_action(cx.listener(|this, _: &k::HalfPageDown, w, cx| {
-                this.move_cursor(Move::HalfPages(1.0), w, cx)
-            }))
-            .on_action(cx.listener(|this, _: &k::HalfPageUp, w, cx| {
-                this.move_cursor(Move::HalfPages(-1.0), w, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &k::CursorTop, w, cx| this.move_cursor(Move::Top, w, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &k::CursorBottom, w, cx| {
-                    this.move_cursor(Move::Bottom, w, cx)
-                }),
-            )
             .on_action(cx.listener(|_, _: &k::Close, window, cx| {
                 // In the big view, Esc goes back to the side first.
                 if panel::panels(cx).detail.modal {

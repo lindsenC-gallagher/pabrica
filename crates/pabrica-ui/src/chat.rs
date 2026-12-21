@@ -412,6 +412,8 @@ pub struct ChatPanel {
     include_context: bool,
     input: Entity<InputState>,
     scroll: ScrollHandle,
+    /// The vim reading cursor in the transcript.
+    cursor: crate::reading_cursor::ReadingCursor,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _events: Task<()>,
@@ -468,6 +470,7 @@ impl ChatPanel {
                 // The box binds Enter itself, so this one only fires when the panel, not the box, has focus.
                 gpui::KeyBinding::new("enter", StartTyping, Some("ChatPanel")),
             ]);
+            cx.bind_keys(crate::reading_cursor::bindings("ChatPanel && !Input"));
         }
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Ask about the board or what is on screen")
@@ -517,6 +520,7 @@ impl ChatPanel {
             include_context: true,
             input,
             scroll: ScrollHandle::new(),
+            cursor: Default::default(),
             focus: cx.focus_handle(),
             _subs: subs,
             _events: watch,
@@ -1386,6 +1390,7 @@ impl Render for ChatPanel {
         let theme = cx.theme().clone();
         let mut list = v_flex()
             .id("chat-messages")
+            .relative()
             .track_scroll(&self.scroll)
             .flex_1()
             .w_full()
@@ -1418,32 +1423,38 @@ impl Render for ChatPanel {
         if let Some(e) = &self.convo.error {
             list = list.child(div().text_sm().text_color(theme.danger).child(e.clone()));
         }
-        v_flex()
-            .key_context("ChatPanel")
-            .on_action(cx.listener(|p, _: &StopAnswer, _, cx| {
-                if p.convo.busy {
-                    p.stop(cx)
-                }
-            }))
-            .on_action(cx.listener(|p, _: &Escape, window, cx| p.escape(window, cx)))
-            .on_action(cx.listener(|p, _: &StartTyping, window, cx| p.start_typing(window, cx)))
-            .on_key_down(cx.listener(|p, ev: &gpui::KeyDownEvent, window, cx| {
-                let k = &ev.keystroke;
-                let vim = crate::keymap::ActiveKeys::get(cx).vim();
-                if vim && k.key == "i" && !k.modifiers.modified() && p.focus.is_focused(window) {
-                    p.start_typing(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .track_focus(&self.focus)
-            .size_full()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .p_3()
-            .gap_3()
-            .child(self.header(cx))
-            .child(list)
-            .child(self.composer(cx))
+        if self.focus.is_focused(window) {
+            list = list.child(self.cursor.band(window.line_height(), cx));
+        }
+        crate::reading_cursor::on_moves(v_flex(), cx, |p: &mut Self, m, w, cx| {
+            p.cursor.go(m, w.line_height(), &p.scroll);
+            cx.notify();
+        })
+        .key_context("ChatPanel")
+        .on_action(cx.listener(|p, _: &StopAnswer, _, cx| {
+            if p.convo.busy {
+                p.stop(cx)
+            }
+        }))
+        .on_action(cx.listener(|p, _: &Escape, window, cx| p.escape(window, cx)))
+        .on_action(cx.listener(|p, _: &StartTyping, window, cx| p.start_typing(window, cx)))
+        .on_key_down(cx.listener(|p, ev: &gpui::KeyDownEvent, window, cx| {
+            let k = &ev.keystroke;
+            let vim = crate::keymap::ActiveKeys::get(cx).vim();
+            if vim && k.key == "i" && !k.modifiers.modified() && p.focus.is_focused(window) {
+                p.start_typing(window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .track_focus(&self.focus)
+        .size_full()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .p_3()
+        .gap_3()
+        .child(self.header(cx))
+        .child(list)
+        .child(self.composer(cx))
     }
 }
 
