@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Divider lines between notifications (2026-12-21).** In the feed, items run together with no line between them. Draw a thin 1 px line in the border colour between items, but not above the first or below the last. This makes it easier to see where one ends and the next starts, especially when one wraps to two lines.
+
 - **Snooze asks how long (2026-12-21).** Snooze on a notification (button or key) puts it away for a fixed hour (`SNOOZE` in `toast.rs`). Make it open a small modal instead:
   - **Common values:** 15 min, 1 hour, 3 hours, tomorrow 09:00 and next Monday 09:00, each with a number key.
   - **Your own value:** a box that takes "45m", "2h", "3d" or a time like "16:30".
