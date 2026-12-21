@@ -411,6 +411,46 @@ pub fn link(id: impl Into<gpui::ElementId>, url: String, cx: &App) -> impl gpui:
 
 #[cfg(test)]
 mod tests {
+    /// gpui's default link handler opens any scheme through the shell, so every markdown view
+    /// in the app must set its own (security review 2026-12-21, finding 1).
+    #[test]
+    fn every_markdown_view_routes_its_links_through_the_policy() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src")
+                .as_path(),
+            &mut files,
+        );
+        let views = ["TextView::markdown(", "TextView::new(", "TextView::html("];
+        for f in files {
+            let src = std::fs::read_to_string(&f).unwrap();
+            for (i, _) in src.match_indices("TextView::") {
+                let rest = &src[i..];
+                if !views.iter().any(|v| rest.starts_with(v)) || src[..i].ends_with("\"") {
+                    continue;
+                }
+                // The handler sits on the same builder, within the statement or the match.
+                let window = &rest[..rest.len().min(600)];
+                assert!(
+                    window.contains("on_link_click"),
+                    "{}: a TextView without on_link_click",
+                    f.display()
+                );
+            }
+        }
+    }
+
     use super::*;
     use serde_json::json;
 

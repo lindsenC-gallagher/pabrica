@@ -111,6 +111,8 @@ pub(super) fn markdown_with(
         Some(state) => TextView::new(&state).selectable(true),
         None => TextView::markdown(id, text.to_owned()).selectable(true),
     };
+    // Without a handler gpui opens any scheme with ShellExecute (file://, ms-*): route through the policy.
+    let view = view.on_link_click(|url, _, _, cx| crate::webview::open(url, cx));
     match images {
         Some(i) => view.image_source(i.resolver()).into_any_element(),
         None => view.into_any_element(),

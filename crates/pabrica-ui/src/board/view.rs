@@ -491,10 +491,11 @@ pub(crate) fn status_bar(
 /// Status bar text you can select and copy, drawn as escaped markdown so it shows as typed.
 fn selectable(id: &'static str, text: &str, color: Hsla) -> Div {
     let escaped = markdown_escape(text);
-    div()
-        .min_w_0()
-        .text_color(color)
-        .child(gpui_component::text::TextView::markdown(id, escaped).selectable(true))
+    div().min_w_0().text_color(color).child(
+        gpui_component::text::TextView::markdown(id, escaped)
+            .selectable(true)
+            .on_link_click(|url, _, _, cx| crate::webview::open(url, cx)),
+    )
 }
 
 /// `text` with markdown's special characters escaped, so it renders literally.
