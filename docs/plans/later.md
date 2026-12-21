@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Ask Claude context chip shows the row's title (2026-12-21).** The chip above the box reads "Row row_01a2969149327708bb9f1455cf3de190", the raw id. It should read "Row R28 · <title>" (short ref and title, cut short to fit), as the spec's examples do ("PR #482 fix-login"). Check tasks, todos and other entities for the same raw-id fallback.
+
 - **Ask Claude panel: the keyboard cursor moves line by line (2026-12-21).** With the panel focused (not its box), the cursor steps through the transcript one line at a time. It should step through the panel's parts instead: first the buttons, then the text box, then the elements inside the chat (each message, tool line, confirm card and link). `Enter`, or `i` in vim style, on the text box focuses it so you can type.
 
 - **Show whether a session runs in the dev container (2026-12-21).** The Session and Terminal tabs (and the take-over) should say "In dev container" or "On host", and why when it is the host: an untrusted row (C10), no `devcontainer` on the repo, or the container failed to start. Seen on T97: the take-over ran on the host and nothing on screen said so. The sidebar's agent icon already knows `container_up`; this is about the session itself.
