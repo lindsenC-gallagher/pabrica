@@ -1294,6 +1294,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         "Open a file by name (Ctrl+F in the file finds text)",
         false,
     ),
+    s(
+        "ctrl-shift-f",
+        Some("FilesView"),
+        || Box::new(crate::detail::files::FindInFiles),
+        FILES_GROUP,
+        "Find text in every file",
+        false,
+    ),
 ];
 
 /// The Files tab; the editor's own Ctrl+F search panel is not in this table.

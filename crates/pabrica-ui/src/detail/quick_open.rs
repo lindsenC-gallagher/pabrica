@@ -1,12 +1,18 @@
-//! Quick open (`Ctrl+P`) for the Files tab: every file under the row's folder, ranked by a fuzzy
-//! match on its path.
+//! Quick open (`Ctrl+P`) and find in files (`Ctrl+Shift+F`) for the Files tab: every file under
+//! the row's folder that git does not ignore, ranked by a fuzzy match on its path or searched
+//! for text.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 /// Quick open lists no more files than this.
 const MAX_FILES: usize = 50_000;
 /// How many matches the list shows.
 pub const SHOWN: usize = 50;
+/// Find in files stops at this many matching lines.
+pub const MAX_FOUND: usize = 500;
+/// Find in files skips files bigger than this: generated bundles and data, not code.
+const MAX_SEARCHED: u64 = 2 * 1024 * 1024;
 
 /// One match: a path under the folder (with `/`) and the byte offsets of its matched characters.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,28 +21,121 @@ pub struct Hit {
     pub at: Vec<usize>,
 }
 
-/// Every file under `root` as a `/` path, leaving out the folders the tree leaves out.
+/// A walk of `dir` that honours `.gitignore` (and `.ignore`), shows dotfiles, and skips `skip`.
+fn walker(dir: &Path, skip: &[&str]) -> ignore::WalkBuilder {
+    let skip: Vec<String> = skip.iter().map(|s| s.to_string()).collect();
+    let mut w = ignore::WalkBuilder::new(dir);
+    // require_git(false): a folder with a .gitignore but no .git (a fresh clone copy) still counts.
+    w.hidden(false).require_git(false).filter_entry(move |e| {
+        !(e.file_type().is_some_and(|t| t.is_dir())
+            && skip.iter().any(|s| e.file_name() == s.as_str()))
+    });
+    w
+}
+
+/// Every file under `root` as a `/` path, leaving out `skip` folders and what git ignores.
 pub fn list_files(root: &Path, skip: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
-    let mut dirs = vec![(root.to_path_buf(), String::new())];
-    while let Some((dir, prefix)) = dirs.pop() {
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let rel = format!("{prefix}{name}");
-            match e.file_type() {
-                Ok(t) if t.is_dir() && !skip.contains(&name.as_str()) => {
-                    dirs.push((e.path(), format!("{rel}/")))
-                }
-                Ok(t) if t.is_file() => out.push(rel),
-                _ => {}
-            }
-            if out.len() >= MAX_FILES {
-                return out;
-            }
+    for e in walker(root, skip).build().flatten() {
+        if !e.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(rel) = e.path().strip_prefix(root) else {
+            continue;
+        };
+        out.push(rel.to_string_lossy().replace('\\', "/"));
+        if out.len() >= MAX_FILES {
+            break;
         }
     }
     out.sort();
     out
+}
+
+/// The entries directly in `dir` that git does not ignore, for dimming the rest in the tree.
+pub fn kept_in(dir: &Path) -> HashSet<PathBuf> {
+    let mut w = walker(dir, &[]);
+    w.max_depth(Some(1));
+    w.build()
+        .flatten()
+        .filter(|e| e.depth() == 1)
+        .map(|e| e.into_path())
+        .collect()
+}
+
+/// One line that has the text: where it is, the line (trimmed), and where the text sits in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub rel: String,
+    /// Line and column from 0, in characters.
+    pub line: u32,
+    pub col: u32,
+    pub text: String,
+    /// Byte range of the match in `text`.
+    pub at: std::ops::Range<usize>,
+}
+
+/// Lines in `files` (under `root`) that contain `query`: any case unless it has a capital, as in
+/// VS Code's smart case. Skips big and binary files; stops at `limit` lines.
+pub fn find_in_files(root: &Path, files: &[String], query: &str, limit: usize) -> Vec<Found> {
+    let mut out = Vec::new();
+    if query.is_empty() {
+        return out;
+    }
+    let exact = query.chars().any(char::is_uppercase);
+    let needle = if exact {
+        query.to_owned()
+    } else {
+        query.to_lowercase()
+    };
+    for rel in files {
+        let path = rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s));
+        if std::fs::metadata(&path).map_or(true, |m| m.len() > MAX_SEARCHED) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if text.contains('\0') {
+            continue;
+        }
+        for (n, line) in text.lines().enumerate() {
+            let hay = if exact {
+                line.to_owned()
+            } else {
+                line.to_lowercase()
+            };
+            let Some(b) = hay.find(&needle) else {
+                continue;
+            };
+            out.push(found(rel, n, line, b..b + needle.len()));
+            if out.len() >= limit {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// A `Found` for `line`, with `at` moved past the indent the shown text drops.
+fn found(rel: &str, n: usize, line: &str, at: std::ops::Range<usize>) -> Found {
+    let text = line.trim();
+    let lead = line.len() - line.trim_start().len();
+    let start = at.start.saturating_sub(lead).min(text.len());
+    let end = at.end.saturating_sub(lead).min(text.len());
+    // Lower-casing can change byte lengths, so an offset may miss a character edge.
+    let at = if text.is_char_boundary(start) && text.is_char_boundary(end) {
+        start..end
+    } else {
+        0..0
+    };
+    Found {
+        rel: rel.to_owned(),
+        line: n as u32,
+        col: line.get(..at.start + lead).map_or(0, |s| s.chars().count()) as u32,
+        text: text.to_owned(),
+        at,
+    }
 }
 
 fn is_sep(c: char) -> bool {
@@ -217,6 +316,64 @@ mod tests {
             list_files(&root, &["target"]),
             ["README.md", "src/deep/a.rs"]
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("pabrica-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (f, text) in files {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn what_git_ignores_is_left_out_and_dotfiles_stay() {
+        let root = folder(
+            "ignore",
+            &[
+                (".gitignore", "dist/\n*.log\n"),
+                (".github/ci.yml", "x"),
+                ("dist/app.js", "x"),
+                ("run.log", "x"),
+                ("src/a.rs", "x"),
+            ],
+        );
+        assert_eq!(
+            list_files(&root, &[]),
+            [".github/ci.yml", ".gitignore", "src/a.rs"]
+        );
+        let kept = kept_in(&root);
+        assert!(kept.contains(&root.join("src")) && kept.contains(&root.join(".gitignore")));
+        assert!(!kept.contains(&root.join("dist")) && !kept.contains(&root.join("run.log")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_in_files_uses_smart_case_and_skips_binary_files() {
+        let root = folder(
+            "find",
+            &[
+                ("a.rs", "fn main() {\n    let Board = 1;\n}\n"),
+                ("b.bin", "board\0"),
+                ("c.md", "the board\nnothing\nBOARD again"),
+            ],
+        );
+        let files = list_files(&root, &[]);
+        let hits = find_in_files(&root, &files, "board", MAX_FOUND);
+        let at: Vec<_> = hits
+            .iter()
+            .map(|f| (f.rel.as_str(), f.line, f.col))
+            .collect();
+        assert_eq!(at, [("a.rs", 1, 8), ("c.md", 0, 4), ("c.md", 2, 0)]);
+        assert_eq!(hits[0].text, "let Board = 1;", "the indent is dropped");
+        assert_eq!(&hits[0].text[hits[0].at.clone()], "Board");
+        let exact = find_in_files(&root, &files, "BOARD", MAX_FOUND);
+        assert_eq!(exact.len(), 1, "a capital makes the search match case");
+        assert_eq!(find_in_files(&root, &files, "board", 2).len(), 2, "capped");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -43,6 +43,7 @@ gpui::actions!(
         TreeClose,
         TreeLeave,
         QuickOpen,
+        FindInFiles,
         QuickNext,
         QuickPrev,
         QuickPick,
@@ -86,11 +87,24 @@ pub struct TreeRow {
     pub depth: usize,
     pub path: PathBuf,
     pub dir: bool,
+    /// Git ignores it (or a folder it is in), so the tree dims it.
+    pub ignored: bool,
 }
 
 /// The tree under `root`, opening only the folders in `open`: folders first, then by name.
 pub fn tree_rows(root: &Path, open: &BTreeSet<PathBuf>) -> Vec<TreeRow> {
-    fn walk(dir: &Path, depth: usize, open: &BTreeSet<PathBuf>, out: &mut Vec<TreeRow>) {
+    fn walk(
+        dir: &Path,
+        depth: usize,
+        in_ignored: bool,
+        open: &BTreeSet<PathBuf>,
+        out: &mut Vec<TreeRow>,
+    ) {
+        let kept = if in_ignored {
+            Default::default()
+        } else {
+            quick_open::kept_in(dir)
+        };
         let mut entries: Vec<(bool, String, PathBuf)> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -107,18 +121,20 @@ pub fn tree_rows(root: &Path, open: &BTreeSet<PathBuf>) -> Vec<TreeRow> {
                 return;
             }
             let expand = is_dir && open.contains(&path);
+            let ignored = in_ignored || !kept.contains(&path);
             out.push(TreeRow {
                 depth,
                 path: path.clone(),
                 dir: is_dir,
+                ignored,
             });
             if expand {
-                walk(&path, depth + 1, open, out);
+                walk(&path, depth + 1, ignored, open, out);
             }
         }
     }
     let mut out = Vec::new();
-    walk(root, 0, open, &mut out);
+    walk(root, 0, false, open, &mut out);
     out
 }
 
@@ -230,12 +246,18 @@ impl HoverProvider for ServerHooks {
     }
 }
 
-/// The quick open box (Ctrl+P): its text box, the folder's files once listed, and the matches.
+/// The quick open box (Ctrl+P), or find in files (Ctrl+Shift+F): its text box, the folder's
+/// files once listed, and the matches.
 struct Quick {
+    /// Find in files: the box searches file text, not names.
+    text: bool,
     input: Entity<InputState>,
     /// `None` while the files are being listed.
     files: Option<Arc<Vec<String>>>,
     hits: Vec<quick_open::Hit>,
+    found: Vec<quick_open::Found>,
+    /// A text search is running.
+    searching: bool,
     cursor: usize,
     /// Where the keys go back to on Esc.
     back: Option<gpui::FocusHandle>,
@@ -956,15 +978,35 @@ impl FilesView {
 
     /// Ctrl+P: opens the quick open box and lists the folder's files off the UI thread.
     fn quick_open(&mut self, _: &QuickOpen, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_quick(false, window, cx);
+    }
+
+    /// Ctrl+Shift+F: the same box, searching the files' text.
+    fn find_in_files(&mut self, _: &FindInFiles, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_quick(true, window, cx);
+    }
+
+    fn open_quick(&mut self, text: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
         };
-        if let Some(q) = &self.quick {
-            return q.input.update(cx, |i, cx| i.focus(window, cx));
+        match &self.quick {
+            Some(q) if q.text == text => return q.input.update(cx, |i, cx| i.focus(window, cx)),
+            // The other mode: start again, but keep where Esc goes back to.
+            Some(_) => {
+                let back = self.quick.take().and_then(|q| q.back);
+                window.focus(back.as_ref().unwrap_or(&self.tree_focus), cx);
+            }
+            None => {}
         }
-        crate::telemetry::ui(cx, "files.quick_open", None, Value::Null);
+        let (event, hint) = if text {
+            ("files.find_in_files", "Find in files")
+        } else {
+            ("files.quick_open", "Go to a file by name")
+        };
+        crate::telemetry::ui(cx, event, None, Value::Null);
         let back = window.focused(cx);
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Go to a file by name"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
         input.update(cx, |i, cx| i.focus(window, cx));
         let sub = cx.subscribe(&input, |v, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -983,9 +1025,12 @@ impl FilesView {
             });
         });
         self.quick = Some(Quick {
+            text,
             input,
             files: None,
             hits: Vec::new(),
+            found: Vec::new(),
+            searching: false,
             cursor: 0,
             back,
             scroll: ScrollHandle::new(),
@@ -1005,6 +1050,35 @@ impl FilesView {
             return;
         };
         let query = q.input.read(cx).value().to_string();
+        if q.text {
+            let Some(root) = self.root.clone() else {
+                return;
+            };
+            // One letter matches nearly every line: wait for a second.
+            q.searching = query.chars().count() >= 2;
+            if !q.searching {
+                q.found.clear();
+                q._rank = None;
+                return cx.notify();
+            }
+            q._rank = Some(cx.spawn(async move |this, cx| {
+                let found = cx
+                    .background_spawn(async move {
+                        quick_open::find_in_files(&root, &files, &query, quick_open::MAX_FOUND)
+                    })
+                    .await;
+                let _ = this.update(cx, |v, cx| {
+                    if let Some(q) = &mut v.quick {
+                        q.found = found;
+                        q.searching = false;
+                        q.cursor = 0;
+                        q.scroll.scroll_to_item(0);
+                    }
+                    cx.notify();
+                });
+            }));
+            return cx.notify();
+        }
         q._rank = Some(cx.spawn(async move |this, cx| {
             let hits = cx
                 .background_spawn(
@@ -1024,7 +1098,8 @@ impl FilesView {
 
     fn quick_step(&mut self, by: isize, cx: &mut Context<Self>) {
         if let Some(q) = &mut self.quick {
-            let last = q.hits.len().saturating_sub(1);
+            let shown = if q.text { q.found.len() } else { q.hits.len() };
+            let last = shown.saturating_sub(1);
             q.cursor = q.cursor.saturating_add_signed(by).min(last);
             q.scroll.scroll_to_item(q.cursor);
             cx.notify();
@@ -1036,10 +1111,19 @@ impl FilesView {
         let (Some(q), Some(root)) = (&self.quick, self.root.clone()) else {
             return;
         };
-        let Some(hit) = q.hits.get(i.unwrap_or(q.cursor)) else {
-            return;
+        let i = i.unwrap_or(q.cursor);
+        let (rel, at) = if q.text {
+            let Some(f) = q.found.get(i) else {
+                return;
+            };
+            (&f.rel, Some(lt::Position::new(f.line, f.col)))
+        } else {
+            let Some(hit) = q.hits.get(i) else {
+                return;
+            };
+            (&hit.rel, None)
         };
-        let path = hit.rel.split('/').fold(root, |p, s| p.join(s));
+        let path = rel.split('/').fold(root, |p, s| p.join(s));
         self.quick = None;
         match &self.editor {
             Some(e) if self.selected.as_ref() == Some(&path) => {
@@ -1047,7 +1131,7 @@ impl FilesView {
             }
             _ => self.focus_editor = true,
         }
-        self.open_at(path, None, window, cx);
+        self.open_at(path, at, window, cx);
     }
 
     fn quick_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1069,30 +1153,64 @@ impl FilesView {
             .max_h(px(360.0))
             .overflow_y_scroll()
             .track_scroll(&q.scroll);
-        for (i, hit) in q.hits.iter().enumerate() {
-            let runs = hit.at.iter().map(|&b| {
-                let len = hit.rel[b..].chars().next().map_or(1, char::len_utf8);
-                (b..b + len, strong)
-            });
-            let text = gpui::StyledText::new(hit.rel.clone()).with_highlights(runs);
-            list = list.child(
-                div()
-                    .id(("quick", i))
-                    .flex_none()
-                    .px_3()
-                    .py_0p5()
-                    .text_sm()
-                    .truncate()
-                    .cursor_pointer()
-                    .when(i == q.cursor, |d| d.bg(theme.accent))
-                    .hover(|s| s.bg(theme.secondary_hover))
-                    .child(text)
-                    .on_click(cx.listener(move |v, _, w, cx| v.quick_pick(Some(i), w, cx))),
-            );
+        let line = |i: usize| {
+            div()
+                .id(("quick", i))
+                .flex_none()
+                .px_3()
+                .py_0p5()
+                .text_sm()
+                .truncate()
+                .cursor_pointer()
+                .when(i == q.cursor, |d| d.bg(theme.accent))
+                .hover(|s| s.bg(theme.secondary_hover))
+        };
+        if q.text {
+            for (i, f) in q.found.iter().enumerate() {
+                let text = gpui::StyledText::new(f.text.clone()).with_highlights(
+                    [(f.at.clone(), strong)]
+                        .into_iter()
+                        .filter(|(r, _)| !r.is_empty()),
+                );
+                list = list.child(
+                    line(i)
+                        .flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{}:{}", f.rel, f.line + 1)),
+                        )
+                        .child(div().min_w_0().truncate().child(text))
+                        .on_click(cx.listener(move |v, _, w, cx| v.quick_pick(Some(i), w, cx))),
+                );
+            }
+        } else {
+            for (i, hit) in q.hits.iter().enumerate() {
+                let runs = hit.at.iter().map(|&b| {
+                    let len = hit.rel[b..].chars().next().map_or(1, char::len_utf8);
+                    (b..b + len, strong)
+                });
+                let text = gpui::StyledText::new(hit.rel.clone()).with_highlights(runs);
+                list = list.child(
+                    line(i)
+                        .child(text)
+                        .on_click(cx.listener(move |v, _, w, cx| v.quick_pick(Some(i), w, cx))),
+                );
+            }
         }
-        let empty = match (&q.files, q.hits.is_empty()) {
-            (None, _) => Some("Listing files…"),
-            (Some(_), true) => Some("No file matches."),
+        let typed = q.input.read(cx).value().chars().count();
+        let empty = match (&q.files, q.text) {
+            (None, _) => Some("Listing files…".to_owned()),
+            (Some(_), false) if q.hits.is_empty() => Some("No file matches.".to_owned()),
+            (Some(_), true) if typed < 2 => Some("Type two or more letters.".to_owned()),
+            (Some(_), true) if q.searching => Some("Searching…".to_owned()),
+            (Some(_), true) if q.found.is_empty() => Some("No file has that text.".to_owned()),
+            (Some(_), true) if q.found.len() >= quick_open::MAX_FOUND => Some(format!(
+                "The first {} lines. Type more to narrow it down.",
+                quick_open::MAX_FOUND
+            )),
             _ => None,
         };
         let panel = v_flex()
@@ -1133,7 +1251,7 @@ impl FilesView {
             LspState::Off(why) | LspState::Failed(why) => why.clone(),
             LspState::Starting => "Starting the TypeScript server…".into(),
             LspState::Ready(_) => {
-                "F12 or Ctrl+click: go to definition. Shift+F12: find references. Ctrl+P: open a file. Ctrl+F: find in file.".into()
+                "F12 or Ctrl+click: go to definition. Shift+F12: find references. Ctrl+P: open a file. Ctrl+F: find in file. Ctrl+Shift+F: find in all files.".into()
             }
         })
     }
@@ -1350,6 +1468,7 @@ impl Render for FilesView {
                         chevron.map(|c| Icon::new(c).xsmall().text_color(theme.muted_foreground)),
                     ))
                     .child(Icon::new(icon).small().text_color(tint))
+                    .when(row.ignored, |d| d.text_color(theme.muted_foreground))
                     .child(div().min_w_0().truncate().child(SharedString::from(name)))
                     .on_click(cx.listener(move |v, _, window, cx| v.click(&r, window, cx))),
             );
@@ -1367,7 +1486,7 @@ impl Render for FilesView {
                 .into_any_element(),
             (None, Some(n)) => muted(n.clone()).into_any_element(),
             (None, None) => {
-                muted("Pick a file on the left, or press Ctrl+P to open one by name.".into())
+                muted("Pick a file on the left, press Ctrl+P to open one by name, or Ctrl+Shift+F to find text in every file.".into())
                     .into_any_element()
             }
         };
@@ -1410,6 +1529,7 @@ impl Render for FilesView {
             .on_action(cx.listener(Self::find_references))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::quick_open))
+            .on_action(cx.listener(Self::find_in_files))
             .on_action(cx.listener(|v, _: &QuickNext, _, cx| v.quick_step(1, cx)))
             .on_action(cx.listener(|v, _: &QuickPrev, _, cx| v.quick_step(-1, cx)))
             .on_action(cx.listener(|v, _: &QuickPick, w, cx| v.quick_pick(None, w, cx)))
@@ -1491,6 +1611,18 @@ mod tests {
         std::fs::write(root.join("bin.dat"), [0u8, 1, 2]).unwrap();
         assert!(read_text(&root.join("bin.dat")).is_err());
         assert_eq!(read_text(&root.join("b.txt")).unwrap(), "x");
+
+        std::fs::write(root.join(".gitignore"), "src/\n*.dat\n").unwrap();
+        let ignored: Vec<String> = tree_rows(&root, &open)
+            .into_iter()
+            .filter(|r| r.ignored)
+            .map(|r| r.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            ignored,
+            ["src", "main.rs", "bin.dat"],
+            "dimmed, with what is inside"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1684,6 +1816,46 @@ mod files_key_tests {
                     cx.update(|w, cx| files.read(cx).tree_focus.is_focused(w)),
                     "and gives the keys back"
                 );
+            })
+            .unwrap();
+        run.join().unwrap();
+    }
+
+    #[test]
+    fn ctrl_shift_f_finds_text_and_opens_the_file_at_its_line() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let state = pabrica_core::fixtures::FakeState::sample();
+                let id = state.rows[0].id.clone();
+                let engine = pabrica_core::fixtures::FakeEngine::start_with(state);
+                let mut app = gpui::TestAppContext::single();
+                app.update(|cx| {
+                    gpui_component::init(cx);
+                    crate::keymap::bind(cx);
+                });
+                let (files, cx) = app.add_window_view(|_, cx| FilesView::new(engine, id, cx));
+                let back = cx.update(|_, cx| cx.focus_handle());
+                settle(cx);
+                cx.update(|w, cx| files.update(cx, |f, cx| f.focus_tree(back, w, cx)));
+                cx.simulate_keystrokes("ctrl-shift-f");
+                settle(cx);
+                let text_mode = files.read_with(cx, |f, _| f.quick.as_ref().map(|q| q.text));
+                assert_eq!(text_mode, Some(true), "Ctrl+Shift+F opens find in files");
+                // Built here, so this file does not match it too. The fake row's folder is this crate.
+                let wanted = ["MAX_", "FOUND: usize = 500"].concat();
+                cx.simulate_input(&wanted);
+                settle(cx);
+                let found = files.read_with(cx, |f, _| f.quick.as_ref().unwrap().found.clone());
+                assert_eq!(found.len(), 1, "{found:?}");
+                assert_eq!(found[0].rel, "src/detail/quick_open.rs");
+                cx.simulate_keystrokes("enter");
+                settle(cx);
+                let open = files.read_with(cx, |f, _| f.selected.clone()).unwrap();
+                assert!(open.ends_with("src/detail/quick_open.rs"));
+                let editor = files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+                let at = editor.read_with(cx, |e, _| e.cursor_position());
+                assert_eq!((at.line, at.character), (found[0].line, found[0].col));
             })
             .unwrap();
         run.join().unwrap();

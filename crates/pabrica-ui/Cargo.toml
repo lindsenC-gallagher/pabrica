@@ -28,6 +28,8 @@ wry = "0.58.2"
 # Files tab LSP client (E2 in DECISIONS): the same lsp-types as gpui-component, and rust-analyzer's framing.
 lsp-types = "0.97"
 lsp-server = "0.10"
+# Files tab: .gitignore-aware walks for quick open, find in files and the tree (already built, through globwalk).
+ignore = "0.4.35"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }

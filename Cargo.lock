@@ -6280,6 +6280,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui_platform",
  "gtk",
+ "ignore",
  "lsp-server",
  "lsp-types",
  "mermaid-rs-renderer",
