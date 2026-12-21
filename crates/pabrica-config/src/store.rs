@@ -15,7 +15,7 @@ use crate::watch::{DirWatcher, write_atomic};
 pub const DEFAULT_CONFIG_YAML: &str = include_str!("../assets/default-config.yaml");
 
 /// Top-level keys in the order the file lists them.
-const SECTIONS: [&str; 14] = [
+const SECTIONS: [&str; 15] = [
     "app",
     "orchestrator",
     "agents",
@@ -30,6 +30,7 @@ const SECTIONS: [&str; 14] = [
     "devops",
     "pagerduty",
     "verification",
+    "features",
 ];
 
 /// `config.yaml` on disk, kept in memory as the last good config. Cheap to clone.
@@ -708,6 +709,7 @@ fn render(config: &Config, raw: &Value) -> String {
                 "devops" => to_yaml(&config.devops),
                 "pagerduty" => to_yaml(&config.pagerduty),
                 "verification" => to_yaml(&config.verification),
+                "features" => to_yaml(&config.features),
                 _ => to_yaml(&config.data),
             },
         };
@@ -788,9 +790,11 @@ mod tests {
             "app": { "theme": { "light": "pabrica-light", "dark": "pabrica-dark" } },
             "repos": [{ "id": "pabrica", "path": repo, "isolation": "in_place" }],
             "agents": { "models": { "develop": "opus" } },
+            "features": { "devops": false },
         })))
         .unwrap();
         assert_eq!(patched.orchestrator.max_parallel_agents, 1);
+        assert!(!patched.features.devops, "a feature switch survives the file");
         let text = std::fs::read_to_string(s.path()).unwrap();
         assert!(text.contains("# The work queue."), "{text}");
         let reopened = ConfigStore::open(s.path()).unwrap();
