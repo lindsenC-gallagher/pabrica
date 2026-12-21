@@ -28,7 +28,7 @@ pub enum TerminalEvent {
     Exited { code: Option<i32> },
     /// The engine would not open the terminal.
     Failed(String),
-    /// The user pressed Ctrl+Shift+Esc: move focus somewhere else.
+    /// The user pressed Ctrl+\ Ctrl+N (or Ctrl+Shift+Esc): move focus somewhere else.
     ReleaseFocus,
 }
 
@@ -52,6 +52,8 @@ pub struct TerminalView {
     pretype: Option<String>,
     cell: gpui::Size<Pixels>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Ctrl+\ came last, so Ctrl+N now releases focus.
+    release_prefix: bool,
     _intercept: Subscription,
     _watch: Task<()>,
 }
@@ -154,6 +156,7 @@ impl TerminalView {
             pretype: None,
             cell: size_of_cell(px(8.), px(16.)),
             bounds: Rc::new(Cell::new(Bounds::default())),
+            release_prefix: false,
             _intercept: intercept,
             _watch: watch,
         }
@@ -224,6 +227,18 @@ impl TerminalView {
 
     fn on_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mode = self.screen.mode();
+        if std::mem::take(&mut self.release_prefix) {
+            let m = &k.modifiers;
+            if k.key == "n" && m.control && !m.shift && !m.alt {
+                window.blur(cx);
+                cx.emit(TerminalEvent::ReleaseFocus);
+                return true;
+            }
+            // Not a release after all: the program gets its Ctrl+\ late.
+            if self.exited.is_none() {
+                self.send(vec![0x1c]);
+            }
+        }
         match key_action(k, mode.contains(TermMode::APP_CURSOR)) {
             KeyAction::Send(bytes) => {
                 if self.exited.is_some() {
@@ -250,6 +265,7 @@ impl TerminalView {
                     cx.notify();
                 }
             }
+            KeyAction::ReleasePrefix => self.release_prefix = true,
             KeyAction::Release => {
                 window.blur(cx);
                 cx.emit(TerminalEvent::ReleaseFocus);
@@ -507,5 +523,38 @@ impl Render for TerminalView {
                     .bg(banner_bg)
                     .child(b)
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ctrl+\ Ctrl+N gives the keys back (Windows keeps Ctrl+Shift+Esc); Ctrl+\ then any other
+    /// key does not.
+    #[test]
+    fn ctrl_backslash_ctrl_n_releases_focus() {
+        let engine = pabrica_core::fixtures::FakeEngine::start();
+        let mut app = gpui::TestAppContext::single();
+        app.update(gpui_component::init);
+        let target = TerminalTarget::Local { cwd: None };
+        let (view, cx) = app.add_window_view(|_, cx| TerminalView::open(engine, target, cx));
+        let released = Rc::new(Cell::new(0));
+        let seen = released.clone();
+        cx.update(|window, cx| {
+            cx.subscribe(&view, move |_, ev: &TerminalEvent, _| {
+                if *ev == TerminalEvent::ReleaseFocus {
+                    seen.set(seen.get() + 1);
+                }
+            })
+            .detach();
+            window.focus(&view.focus_handle(cx), cx);
+        });
+        cx.simulate_keystrokes("ctrl-\\ a");
+        assert_eq!(released.get(), 0, "Ctrl+\\ then a is not a release");
+        cx.simulate_keystrokes("ctrl-\\ ctrl-n");
+        assert_eq!(released.get(), 1);
+        let still = cx.update(|window, cx| view.focus_handle(cx).is_focused(window));
+        assert!(!still, "the terminal let go of the keys");
     }
 }

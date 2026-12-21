@@ -8,7 +8,7 @@ The task detail pane can show the task's Claude Code session in a real terminal.
 
 - **Session tab (default)** shows the transcript of the headless session: assistant text, tool calls, a reply box, and Allow / Deny on permission requests.
 - **"Take over in terminal"** opens the Terminal tab. pabrica pauses the headless driver and runs `claude --resume <id>` in a pseudo-terminal (PTY) in the row's workspace.
-- **The terminal behaves like a normal one**: colours, cursor, scrollback, resize, copy with `Ctrl+Shift+C`, paste with `Ctrl+Shift+V`. All other keys go to Claude while the terminal has focus. `Ctrl+Shift+Esc` returns focus to the app.
+- **The terminal behaves like a normal one**: colours, cursor, scrollback, resize, copy with `Ctrl+Shift+C`, paste with `Ctrl+Shift+V`. All other keys go to Claude while the terminal has focus. `Ctrl+\` `Ctrl+N` returns focus to the app (Neovim's terminal keys; decision K1). `Ctrl+Shift+Esc` does too where the OS lets it through, which Windows does not.
 - **"Hand back to agent"**, or closing the tab, ends the PTY. The session goes back to the orchestrator, which resumes it headless when a slot is free.
 - **While you hold a session** its task shows In progress with your avatar next to the agent's, and it counts against the work-in-progress limit.
 - **A plain shell** can be opened in the row's workspace from the row detail (`Ctrl+T`), for a quick `git status`. On Windows it is PowerShell 7 (`pwsh.exe` on PATH), else `COMSPEC`; elsewhere `SHELL`.
@@ -83,6 +83,8 @@ impl TerminalView {
 7. Scrollback keeps at least 5,000 lines.
 
 ## Status
+
+- **Release key that works on Windows (2026-12-21):** `Ctrl+\` `Ctrl+N` gives the keys back. Ctrl+\ then any other key sends the Ctrl+\ late, so a program still gets it. The `?` sheet lists it. Test: `ctrl_backslash_ctrl_n_releases_focus`.
 
 Done (S7):
 

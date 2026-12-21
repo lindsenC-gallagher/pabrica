@@ -217,7 +217,13 @@ const SCRIPT: &str = r#"(() => {
     }
   };
   let pending = '';
+  let release = false;
   window.addEventListener('keydown', e => {
+    // Ctrl+\ Ctrl+N gives the keys back to pabrica, as in its terminal; on any site, keys on or off.
+    const ctrlOnly = e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
+    if (release && ctrlOnly && e.key.toLowerCase() === 'n') { release = false; stop(e); return post({ kind: 'release' }); }
+    if (!['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) release = ctrlOnly && e.code === 'Backslash';
+    if (release) return stop(e);
     if (hints) return onHintKey(e);
     if (e.ctrlKey || e.altKey || e.metaKey || e.isComposing) { pending = ''; return; }
     if (e.key === 'Escape' || typing(deepActive()) || typing(e.composedPath()[0])) { pending = ''; return; }

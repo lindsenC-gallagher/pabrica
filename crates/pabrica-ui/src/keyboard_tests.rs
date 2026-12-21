@@ -218,3 +218,32 @@ fn settle(cx: &mut VisualTestContext) {
     }
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
+
+#[test]
+fn a_web_page_is_reached_by_i_and_left_by_ctrl_backslash_ctrl_n() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let keys = cx.update(|window, _| {
+            window
+                .bindings_for_action(&keymap::FocusWebPage)
+                .iter()
+                .map(|b| format!("{:?}", b.keystrokes()))
+                .collect::<Vec<_>>()
+        });
+        assert!(keys.iter().any(|k| k.contains("\"i\"")), "{keys:?}");
+        // The page's own script reads the release keys and says so over ipc.
+        let script = crate::webview::keys::script(&Default::default());
+        assert!(script.contains("Backslash") && script.contains("kind: 'release'"));
+        assert_eq!(
+            crate::webview::PageMessage::parse(r#"{"kind":"release"}"#),
+            Some(crate::webview::PageMessage::Release)
+        );
+        // `i` off a web tab is not taken: the board keeps the keys.
+        let before = focused(cx);
+        cx.simulate_keystrokes("i");
+        assert_eq!(focused(cx), before);
+        let shown = ws.read_with(cx, |w, _| w.shown_web().is_none());
+        assert!(shown, "no web tab took over");
+    });
+}

@@ -955,6 +955,14 @@ impl Workspace {
             if let Some(p) = self.shown_web() {
                 p.read(cx).reload();
             }
+        } else if is(&keymap::FocusWebPage) {
+            match self.shown_web() {
+                Some(p) => p.read(cx).focus_page(),
+                // `i` means nothing here; let the page have it.
+                None => cx.propagate(),
+            }
+        } else if is(&keymap::ReleaseKeys) {
+            self.focus_page(window, cx);
         } else if is(&keymap::OpenPageInBrowser) {
             if let Some(url) = self.shown_web().map(|p| p.read(cx).url().to_owned()) {
                 crate::webview::open_external(&url, cx);

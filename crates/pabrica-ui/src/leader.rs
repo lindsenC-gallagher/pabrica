@@ -84,6 +84,7 @@ pub static ROOT: &[Entry] = &[
     run("]", "pabrica::GoForward"),
     run("0", "pabrica::FocusSidebar"),
     run("Q", "pabrica::Quit"),
+    run("i", "pabrica::FocusWebPage"),
     named("N", "New row", "board::NewRow"),
     group("r", "Recent", RECENT),
     group("w", "Board", BOARD),

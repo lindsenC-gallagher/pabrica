@@ -192,6 +192,7 @@ impl WebPane {
                 let p = serde_json::json!({ "key": k });
                 crate::telemetry::ui(cx, "web.key", Some(self.url.clone()), p);
             }
+            super::PageMessage::Release => self.with_view(|v| v.focus_parent()),
             super::PageMessage::Close => {
                 crate::telemetry::ui(
                     cx,
@@ -262,6 +263,11 @@ impl WebPane {
         }
     }
 
+    /// Gives the page the keys, as a click in it does.
+    pub fn focus_page(&self) {
+        self.with_view(|v| v.focus());
+    }
+
     /// Shows or hides the native view.
     pub fn set_shown(&self, on: bool) {
         if self.shown.replace(on) != on {
@@ -281,7 +287,7 @@ impl WebPane {
         }
         let on = super::keys::site_on(&self.keys, &host);
         let tip = if on {
-            "Vim keys work on this site (f, j, k, gg, G, H, L, /, yy, x). Click to turn them off here."
+            "Vim keys work on this site (f, j, k, gg, G, H, L, /, yy, x; Ctrl+\\ Ctrl+N back to pabrica). Click to turn them off here."
         } else {
             "Vim keys are off on this site. Click to turn them on."
         };

@@ -62,6 +62,8 @@ gpui::actions!(
         CloseAppTab,
         ReloadPage,
         OpenPageInBrowser,
+        FocusWebPage,
+        ReleaseKeys,
     ]
 );
 
@@ -388,6 +390,23 @@ pub static SHORTCUTS: &[Shortcut] = &[
         NAV,
         "Open the web tab in your browser",
         true,
+    ),
+    s(
+        "alt-i",
+        Some("!Terminal"),
+        || Box::new(FocusWebPage),
+        NAV,
+        "Web tab: put the keys in the page",
+        true,
+    ),
+    s(
+        "ctrl-\\ ctrl-n",
+        // Only shown: the terminal and the web page read it themselves, before any binding.
+        Some("Terminal"),
+        || Box::new(ReleaseKeys),
+        NAV,
+        "Terminal or web page: give the keys back to the app (Windows keeps Ctrl+Shift+Esc)",
+        false,
     ),
     s(
         "ctrl-w",
@@ -881,6 +900,14 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
         false,
     ),
     s(
+        "i",
+        Some(NOT_TYPING),
+        || Box::new(FocusWebPage),
+        VIM_GROUP,
+        "Web tab: put the keys in the page (Ctrl+\\ Ctrl+N gives them back)",
+        false,
+    ),
+    s(
         "space",
         Some(NOT_TYPING),
         || Box::new(Leader),
@@ -1155,7 +1182,9 @@ mod tests {
     #[test]
     fn every_shortcut_parses() {
         for s in SHORTCUTS {
-            Keystroke::parse(s.keys).unwrap_or_else(|_| panic!("bad keys {}", s.keys));
+            for k in s.keys.split(' ') {
+                Keystroke::parse(k).unwrap_or_else(|_| panic!("bad keys {}", s.keys));
+            }
             if let Some(c) = s.context {
                 KeyBindingContextPredicate::parse(c).unwrap_or_else(|_| panic!("bad context {c}"));
             }

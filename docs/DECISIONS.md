@@ -131,3 +131,11 @@ Each line is a call made without asking, so work could continue. "How to flip" s
 | T8 | Which element was clicked | Clicks and drags carry position, page and focused key context, not the element. What the click did is logged by the command, action or navigation it caused. | Same: no public hit-test in gpui 0.3. | Add `telemetry::ui` to the click handlers that matter. |
 | T9 | Scheduler waits | A ready task's wait reason (`paused`, `max_parallel_agents`, `max_active_rows`, `row_busy`, `in_place_repo_busy`, `no_idle_agent`) is logged when it changes, not on every pass. | The scheduler runs after every message. | `Core::log_plan`. |
 | T10 | Table name | Kept as `actions`, though it now holds events too. | A rename needs a migration and touches every reader for no gain. | A migration that renames it. |
+
+## Keyboard-only use (2026-12-21, vim audit fixes)
+
+| # | Question | Choice | Why | How to flip |
+|---|---|---|---|---|
+| K1 | Which key gives the keys back from the terminal and a web page? | **`Ctrl+\` `Ctrl+N`**, Neovim's terminal keys. `Ctrl+Shift+Esc` still works in the terminal where the OS lets it through. Ctrl+\ then any other key sends the Ctrl+\ (0x1c) late, so the shell still gets it. A web page reads the same keys in its injected script and posts `release`. | Windows takes Ctrl+Shift+Esc for Task Manager, so it never reached the app. Ctrl+\ alone is SIGQUIT, which no shell here needs at once, and the pair is what vim users already know. | `KeyAction::ReleasePrefix` in `terminal/keys.rs`; the `release` check at the top of the script in `webview/keys.rs`. |
+| K2 | How do you get into a web page by key? | **`i`** in vim style (also `Space i`; `Alt+I` in the default style) when a web tab shows. Off a web tab `i` passes on. | `i` is vim's "insert": the page then takes every key, as the terminal does. | `FocusWebPage` in `keymap.rs` and `Workspace::run_action`. |
+| K3 | Esc in a detail pane text box | **Leaves for the pane.** A reply or an answer keeps its draft; the task description saves, as Todo's editor does on Esc; a title edit is dropped, as on blur. | One key out of every box, with no typed text lost. | `DetailPane::leave_input`. |

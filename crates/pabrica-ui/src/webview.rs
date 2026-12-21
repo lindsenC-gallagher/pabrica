@@ -163,6 +163,8 @@ pub enum PageMessage {
     Close,
     /// A web key command ran, such as `j` or `gg`, for the action log.
     Key(String),
+    /// Ctrl+\ Ctrl+N: give the keys back to the app, as in the terminal.
+    Release,
 }
 
 impl PageMessage {
@@ -179,6 +181,7 @@ impl PageMessage {
             )),
             "copy" => Some(PageMessage::Copy(v.get("text")?.as_str()?.to_owned())),
             "close" => Some(PageMessage::Close),
+            "release" => Some(PageMessage::Release),
             "key" => {
                 let k = v.get("key")?.as_str()?;
                 WEB_KEYS
@@ -200,7 +203,10 @@ pub fn may_navigate(url: &str) -> bool {
 
 /// Whether page `from` may send `message`. Copy and icon fetches only from code hosts (S11).
 pub fn page_may_send(policy: &LinkPolicy, from: &str, message: &PageMessage) -> bool {
-    matches!(message, PageMessage::Close | PageMessage::Key(_)) || policy.is_code_link(from)
+    matches!(
+        message,
+        PageMessage::Close | PageMessage::Key(_) | PageMessage::Release
+    ) || policy.is_code_link(from)
 }
 
 /// Reports the page's favicon links once the page has its head.
@@ -507,6 +513,10 @@ mod tests {
         assert_eq!(
             PageMessage::parse(r#"{"kind":"close"}"#),
             Some(PageMessage::Close)
+        );
+        assert_eq!(
+            PageMessage::parse(r#"{"kind":"release"}"#),
+            Some(PageMessage::Release)
         );
         assert_eq!(
             PageMessage::parse(r#"{"kind":"key","key":"gg"}"#),

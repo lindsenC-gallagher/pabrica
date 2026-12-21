@@ -11,6 +11,8 @@ pub enum KeyAction {
     Paste,
     /// Give focus back to the app.
     Release,
+    /// Ctrl+\: the first half of Ctrl+\ Ctrl+N, which gives focus back (Neovim's terminal keys).
+    ReleasePrefix,
     ScrollPageUp,
     ScrollPageDown,
     /// Not for the terminal; let the app handle it.
@@ -28,6 +30,9 @@ pub fn key_action(k: &Keystroke, app_cursor: bool) -> KeyAction {
             "escape" => return KeyAction::Release,
             _ => {}
         }
+    }
+    if m.control && !m.shift && !m.alt && key == "\\" {
+        return KeyAction::ReleasePrefix;
     }
     if m.shift && !m.control && !m.alt {
         match key {
@@ -266,6 +271,10 @@ mod tests {
         assert_eq!(
             key_action(&ks("ctrl-shift-escape", None), false),
             KeyAction::Release
+        );
+        assert_eq!(
+            key_action(&ks("ctrl-\\", None), false),
+            KeyAction::ReleasePrefix
         );
         assert_eq!(
             key_action(&ks("shift-pageup", None), false),
