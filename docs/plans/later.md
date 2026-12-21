@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Unassigning an In progress task strands it (2026-12-21).** Seen on T97: a drag from Closed onto In progress made it mine and started it with no session, then "let the orchestrator pick" (`task.assign` with no agent) cleared the assignee but left it In progress. The scheduler only takes Waiting tasks, so nobody picks it up. Fix in `State::assign_task`: clearing the assignee on an In progress task with no live session requeues it to Waiting. Add a test.
+
 - **Global search finds Pinned pages (2026-12-21).** The command palette should also match the web pages in the sidebar's Pinned section, by title and URL, and open the chosen one in the web view. Today it finds rows, tasks, todos, agents, PRs, work items and commands, but not pins (see `docs/specs/store-and-search.md`).
 
 - **Redo a finished task (2026-12-21).** Let the user run a finished task again, such as a PR review, a PR summary or a piece of research, without setting it up from scratch. Useful when the PR has new commits or the first run went wrong.
