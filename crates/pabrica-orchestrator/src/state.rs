@@ -1069,7 +1069,16 @@ impl State {
         }
         let (mut pr, mut work_item) = (new.pr, new.work_item);
         if let Some(url) = &new.url {
-            match crate::events::parse_url(url, &self.integrations) {
+            let by_id = pabrica_core::bare_work_item_id(url).and_then(|id| {
+                // A bare id names a work item on the first Azure DevOps account set up.
+                let (provider, _, project) = self.integrations.ado.first()?;
+                Some(EntityRef::WorkItem(WorkItemRef {
+                    provider: provider.clone(),
+                    project: project.clone(),
+                    id,
+                }))
+            });
+            match by_id.or_else(|| crate::events::parse_url(url, &self.integrations)) {
                 Some(EntityRef::Pr(p)) => pr = pr.or(Some(p)),
                 Some(EntityRef::WorkItem(w)) => work_item = work_item.or(Some(w)),
                 _ => {}

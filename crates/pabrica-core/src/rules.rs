@@ -1000,9 +1000,26 @@ pub fn repo_ranking<'a>(rows: impl IntoIterator<Item = &'a Row>, now: Timestamp)
 
 /// The title a row made from a link should take: its PR's, else its work item's.
 /// Only a blank or URL title is replaced, plus a work item's title once the PR's arrives.
+/// A work item typed by its id alone: `1234`, `#1234` or `AB#1234`.
+pub fn bare_work_item_id(text: &str) -> Option<u64> {
+    let t = text.trim();
+    let t = t
+        .strip_prefix("AB")
+        .or_else(|| t.strip_prefix("ab"))
+        .unwrap_or(t);
+    let digits = t.strip_prefix('#').unwrap_or(t);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
 pub fn inferred_title(title: &str, pr: Option<&str>, wi: Option<&str>) -> Option<String> {
     let t = title.trim();
-    let placeholder = t.is_empty() || t.starts_with("http://") || t.starts_with("https://");
+    let placeholder = t.is_empty()
+        || t.starts_with("http://")
+        || t.starts_with("https://")
+        || bare_work_item_id(t).is_some();
     let pick = if placeholder {
         pr.or(wi)
     } else {
@@ -1017,6 +1034,20 @@ mod tests {
     use super::*;
     use crate::refs::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn a_work_item_id_alone_reads_in_its_three_forms() {
+        for t in ["1234", " #1234 ", "AB#1234", "ab#1234"] {
+            assert_eq!(bare_work_item_id(t), Some(1234), "{t}");
+        }
+        for t in ["", "#", "AB#", "12a", "AB#12 fix", "Fix 12"] {
+            assert_eq!(bare_work_item_id(t), None, "{t}");
+        }
+        assert_eq!(
+            inferred_title("AB#12", None, Some("Login bug")).as_deref(),
+            Some("Login bug")
+        );
+    }
 
     #[test]
     fn a_row_from_a_link_takes_the_pr_title_then_the_work_item_title() {

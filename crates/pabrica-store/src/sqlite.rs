@@ -283,7 +283,10 @@ fn backup_before_migration(conn: &Connection, path: &Path) -> Result<(), StoreEr
     std::fs::create_dir_all(&dir)
         .map_err(|e| StoreError::Other(format!("create {}: {e}", dir.display())))?;
     conn.execute("VACUUM INTO ?1", [dest.to_string_lossy().into_owned()])?;
-    tracing::info!("backed up the database to {} before migrating", dest.display());
+    tracing::info!(
+        "backed up the database to {} before migrating",
+        dest.display()
+    );
     Ok(())
 }
 

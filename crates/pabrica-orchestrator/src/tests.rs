@@ -5367,3 +5367,28 @@ async fn a_local_terminal_is_opened_and_typed_into_by_the_window_only() {
         "the window may type"
     );
 }
+
+#[tokio::test]
+async fn a_bare_work_item_id_links_the_row_to_the_first_ado_account() {
+    let mut cfg = config();
+    cfg.integrations.ado.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "ado:work", "base_url": "https://tfs.example.com/tfs/DefaultCollection", "project": "Doors"
+        }))
+        .unwrap(),
+    );
+    let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
+    let mut new = NewRow::new(RowKind::WorkItem, "AB#4567");
+    new.url = Some("AB#4567".into());
+    let Reply::Created { id } = h.call(Command::RowCreate(new)).await else {
+        panic!("no row")
+    };
+    let Reply::Row(detail) = h.call(Command::RowGet { id: RowId(id) }).await else {
+        panic!("row.get")
+    };
+    let wi = detail.view.row.work_item.expect("linked");
+    assert_eq!(
+        (wi.provider.0.as_str(), wi.project.as_str(), wi.id),
+        ("ado:work", "Doors", 4567)
+    );
+}

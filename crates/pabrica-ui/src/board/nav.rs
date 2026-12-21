@@ -527,6 +527,11 @@ pub fn parse_new_row(input: &str, default_kind: RowKind) -> Option<NewRow> {
     if input.is_empty() {
         return None;
     }
+    if let Some(id) = pabrica_core::bare_work_item_id(input) {
+        let mut row = NewRow::new(RowKind::WorkItem, format!("AB#{id}"));
+        row.url = Some(format!("AB#{id}"));
+        return Some(row);
+    }
     if input.starts_with("http://") || input.starts_with("https://") {
         let kind = if input.contains("dev.azure.com") || input.contains("_workitems") {
             RowKind::WorkItem
@@ -947,6 +952,15 @@ mod tests {
         .unwrap();
         assert_eq!(r.kind, RowKind::WorkItem);
         assert!(parse_new_row("   ", RowKind::Feature).is_none());
+        let r = parse_new_row(" #4567 ", RowKind::Feature).unwrap();
+        assert_eq!(
+            (r.kind, r.url.as_deref()),
+            (RowKind::WorkItem, Some("AB#4567"))
+        );
+        assert_eq!(
+            parse_new_row("Fix 12", RowKind::Bug).unwrap().kind,
+            RowKind::Bug
+        );
     }
 
     #[test]
