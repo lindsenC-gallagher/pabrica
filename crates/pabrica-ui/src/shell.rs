@@ -865,6 +865,7 @@ impl Workspace {
             (_, Page::Todo) => window.focus(&self.todo.focus_handle(cx), cx),
             (_, Page::History) => window.focus(&self.history.focus_handle(cx), cx),
             (_, Page::Devops) => window.focus(&self.devops.focus_handle(cx), cx),
+            (_, Page::Settings) => window.focus(&self.settings.focus_handle(cx), cx),
             (_, Page::Board) if self.active_tab.is_none() => {
                 window.focus(&self.board.focus_handle(cx), cx)
             }
@@ -924,7 +925,7 @@ impl Workspace {
             Page::Todo => window.focus(&self.todo.focus_handle(cx), cx),
             Page::History => window.focus(&self.history.focus_handle(cx), cx),
             Page::Devops => window.focus(&self.devops.focus_handle(cx), cx),
-            _ => window.focus(&self.focus, cx),
+            Page::Settings => window.focus(&self.settings.focus_handle(cx), cx),
         }
     }
 
@@ -1021,6 +1022,8 @@ impl Workspace {
             self.detail = None;
             if had_panel {
                 self.focus_page(window, cx);
+            } else if self.page == Page::Settings {
+                self.settings.update(cx, |s, cx| s.leave(window, cx));
             }
             cx.notify();
         } else if let Some(j) = keymap::recent_index(a) {
@@ -2280,3 +2283,7 @@ mod tests {
         assert_eq!(screen_context(Page::Todo, None).summary, "Todo");
     }
 }
+
+#[cfg(test)]
+#[path = "keyboard_tests.rs"]
+mod keyboard_tests;

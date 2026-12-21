@@ -95,6 +95,13 @@ pub struct SettingsPage {
     /// Why there is no summary: loading, or an engine without usage.
     usage_note: Option<String>,
     focus: FocusHandle,
+    /// The section body, so Tab, j and k stay among its controls.
+    body: FocusHandle,
+    scroll: gpui::ScrollHandle,
+    /// Focus containers around rows, by config path, so a row reached by key scrolls into view.
+    stops: std::cell::RefCell<HashMap<String, FocusHandle>>,
+    /// Set by a key move; the row holding focus scrolls into view on the next paint.
+    reveal: std::rc::Rc<std::cell::Cell<bool>>,
     _subs: Vec<Subscription>,
     _events: Task<()>,
 }
@@ -155,6 +162,10 @@ impl SettingsPage {
             usage_range: UsageRange::default(),
             usage_note: None,
             focus: cx.focus_handle(),
+            body: cx.focus_handle(),
+            scroll: gpui::ScrollHandle::new(),
+            stops: Default::default(),
+            reveal: Default::default(),
             _subs: subs,
             _events: watch,
         };
@@ -810,18 +821,115 @@ impl SettingsPage {
         cx.notify();
     }
 
+    /// Esc: ends a theme preview, else leaves a text box or control for the section list.
+    /// False when there was nothing to leave.
+    pub fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.preview.is_some() {
+            self.preview_theme(None, cx);
+            return true;
+        }
+        if self.focus.is_focused(window) || !self.focus.contains_focused(window, cx) {
+            return false;
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+        true
+    }
+
+    /// The next or previous control in the section body, wrapping inside it.
+    fn step_control(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        for _ in 0..500 {
+            if forward {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+            if self.body.contains_focused(window, cx) && !self.body.is_focused(window) {
+                self.reveal.set(true);
+                cx.notify();
+                return;
+            }
+        }
+        // A section with no controls, such as About.
+        window.focus(&self.focus, cx);
+    }
+
+    /// A focus handle kept per `key`; a tab stop when `tab`.
+    pub(super) fn stop(&self, key: &str, tab: bool, cx: &gpui::App) -> FocusHandle {
+        self.stops
+            .borrow_mut()
+            .entry(key.to_owned())
+            .or_insert_with(|| cx.focus_handle().tab_stop(tab))
+            .clone()
+    }
+
+    /// `el` scrolled into view when a key moves focus into it.
+    pub(super) fn revealing(&self, key: &str, el: gpui::Div, cx: &gpui::App) -> gpui::Div {
+        let (handle, reveal, scroll) = (
+            self.stop(key, false, cx),
+            self.reveal.clone(),
+            self.scroll.clone(),
+        );
+        el.relative().track_focus(&handle).child(
+            gpui::canvas(
+                move |b, window, cx| {
+                    if reveal.get() && handle.contains_focused(window, cx) {
+                        reveal.set(false);
+                        let view = scroll.bounds();
+                        let mut dy = gpui::px(0.);
+                        if b.bottom() > view.bottom() {
+                            dy = view.bottom() - b.bottom();
+                        }
+                        if b.top() + dy < view.top() {
+                            dy = view.top() - b.top();
+                        }
+                        let mut off = scroll.offset();
+                        off.y += dy;
+                        scroll.set_offset(off);
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let typing =
             self.editing.is_some() || self.filter.read(cx).focus_handle(cx).is_focused(window);
         let k = &ev.keystroke;
-        if typing || k.modifiers.control || k.modifiers.alt {
-            return;
+        let in_body = self.body.contains_focused(window, cx);
+        let plain = !k.modifiers.control && !k.modifiers.alt;
+        let half = self.scroll.bounds().size.height / 2.;
+        match k.key.as_str() {
+            "tab" if plain && (in_body || !typing) => {
+                self.step_control(!k.modifiers.shift, window, cx)
+            }
+            "d" | "u" if k.modifiers.control && !typing => {
+                let mut off = self.scroll.offset();
+                off.y += if k.key == "d" { -half } else { half };
+                self.scroll.set_offset(off);
+            }
+            _ if typing || !plain => return,
+            "j" | "down" if in_body => self.step_control(true, window, cx),
+            "k" | "up" if in_body => self.step_control(false, window, cx),
+            "h" | "left" if in_body => window.focus(&self.focus, cx),
+            "l" | "right" | "enter" if !in_body => self.step_control(true, window, cx),
+            _ => return self.on_list_key(ev, window, cx),
         }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Keys on the section list.
+    fn on_list_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
         let shown = Section::matching(&self.filter.read(cx).value());
         let at = shown.iter().position(|s| *s == self.section).unwrap_or(0);
         match k.key.as_str() {
             "/" => self.filter.update(cx, |s, cx| s.focus(window, cx)),
-            "escape" if self.preview.is_some() => self.preview_theme(None, cx),
             "s" if self.section == Section::Repositories => {
                 self.scan_repos(pabrica_config::default_scan_root(), cx)
             }
@@ -875,6 +983,12 @@ impl SettingsPage {
             .border_color(theme.border)
             .child(Input::new(&self.filter).small().cleanable(true))
             .child(list)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("J K sections · L or Tab to the form · Enter clicks · Esc back"),
+            )
     }
 }
 
@@ -977,7 +1091,14 @@ impl Render for SettingsPage {
                     .flex_1()
                     .h_full()
                     .min_w(px(0.0))
-                    .child(crate::hover_scroll::HoverScroll::new("settings-body", body)),
+                    .flex()
+                    .flex_col()
+                    .track_focus(&self.body)
+                    .child(crate::hover_scroll::hover_scroll(
+                        "settings-body",
+                        &self.scroll,
+                        body,
+                    )),
             )
     }
 }
@@ -1029,5 +1150,20 @@ mod tests {
         let gh = screen_context(Section::Github, &v).detail.unwrap();
         assert_eq!(gh["integrations.github"][0]["host"], "github.com");
         assert!(!gh.to_string().contains("token"));
+    }
+
+    impl SettingsPage {
+        pub fn section_slug(&self) -> &'static str {
+            self.section.slug()
+        }
+
+        pub fn scroll_y(&self) -> f32 {
+            f32::from(self.scroll.offset().y)
+        }
+
+        /// The config paths an edit was sent for and came back with an error.
+        pub fn error_paths(&self) -> Vec<String> {
+            self.errors.keys().cloned().collect()
+        }
     }
 }

@@ -8,6 +8,19 @@ The Settings page is a form over `config.yaml` and the keystore. You connect ser
 
 The page has a section list on the left and a form on the right. `Alt+S` opens it. `/` filters settings by name.
 
+The whole page works without a mouse. Opening Settings (`Alt+S`, or `Space s` in vim style) puts the keys on the section list:
+
+| Key | Does |
+|---|---|
+| `j` / `k` | Next or previous section (on the list), or next or previous control (in the form). |
+| `l`, `Enter` or `Tab` | From the list, go to the first control in the form. |
+| `Tab` / `Shift+Tab` | Next or previous control, wrapping inside the form. Works from a text box too. |
+| `Enter` | Clicks the control: flips a switch, opens a picker, presses a button, opens a repo. |
+| `Esc` or `h` | Back to the section list. Esc also leaves the filter or a text box, which saves it. |
+| `Ctrl+D` / `Ctrl+U` | Scroll the form half a page. |
+
+A control reached by key scrolls into view.
+
 | Section | What you set |
 |---|---|
 | **General** | Launch at login. Start the queue on launch (`auto_start`). Default page. |
@@ -141,6 +154,7 @@ pub trait Autostart: Send + Sync {
 ## Status
 
 - **Keys for section buttons (2026-12-21):** `s` scans for repos on Repositories, `t` tests every account on GitHub, Azure DevOps and GitLab (and the key on PagerDuty), Esc ends a theme preview. Each button shows its key.
+- **Keyboard only (2026-12-21):** Space s focuses the page, Esc leaves the filter and text boxes (it went to the shell before), and the form's controls are reached with l, j, k and Tab. Keystroke test: `settings_controls_are_reached_worked_and_left_by_key`.
 **Built (S13):** `SettingsPage::new(engine, window, cx)` in `pabrica-ui/src/settings/`. The shell mounts it.
 
 - **Sections**: General, Agents (limits, context, permission mode, chat model, claude path), Repositories, GitHub, Azure DevOps, GitLab, Appearance (theme list, preview, follow system, open themes folder), Keyboard (override per action), Data (folders with Open, retention, Clear cache). `/` filters, Up/Down or J/K move between sections.

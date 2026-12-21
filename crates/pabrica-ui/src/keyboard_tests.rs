@@ -1,0 +1,120 @@
+//! The app driven by keys alone, in vim style: every place must be reachable and leavable.
+
+use gpui::{AppContext as _, Entity, Focusable as _, VisualTestContext};
+use pabrica_core::fixtures::{FakeEngine, FakeState};
+
+use super::Workspace;
+use crate::keymap::{self, KeymapStyle};
+
+/// A whole window on the sample state, with the vim keymap in force.
+fn open(app: &mut gpui::TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    let engine = FakeEngine::start_with(FakeState::sample());
+    app.update(|cx| {
+        gpui_component::init(cx);
+        keymap::bind(cx);
+    });
+    let mut ws = None;
+    let (_, cx) = app.add_window_view(|window, cx| {
+        let w = cx.new(|cx| Workspace::new(engine, window, cx));
+        ws = Some(w.clone());
+        gpui_component::Root::new(w, window, cx)
+    });
+    cx.update(|_, cx| {
+        keymap::apply(&Default::default(), KeymapStyle::Vim, cx);
+    });
+    cx.run_until_parked();
+    (ws.unwrap(), cx)
+}
+
+/// Runs `f` on a thread with a big stack: a whole window overflows the default in debug.
+fn big_stack(f: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn space_s_puts_keys_on_the_settings_page() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        cx.simulate_keystrokes("space s");
+        let focused = cx.update(|window, cx| {
+            ws.read(cx)
+                .settings
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+        });
+        assert!(focused, "Settings has no focus after space s");
+    });
+}
+
+/// What has focus, by its handle's id.
+fn focused(cx: &mut VisualTestContext) -> Option<gpui::FocusHandle> {
+    cx.update(|window, cx| window.focused(cx))
+}
+
+#[test]
+fn settings_controls_are_reached_worked_and_left_by_key() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let settings = ws.read_with(cx, |w, _| w.settings.clone());
+        let page = cx.update(|_, cx| settings.focus_handle(cx));
+        cx.simulate_keystrokes("space s / k e y b");
+        assert_ne!(focused(cx), Some(page.clone()), "/ focuses the filter");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(focused(cx), Some(page.clone()), "Esc leaves the filter");
+        assert_eq!(settings.read_with(cx, |s, _| s.section_slug()), "keyboard");
+        // l enters the body: the style picker, then j to the vim-editor switch.
+        cx.simulate_keystrokes("l");
+        let first = focused(cx);
+        assert_ne!(
+            first.clone(),
+            Some(page.clone()),
+            "l reaches the first control"
+        );
+        cx.simulate_keystrokes("j");
+        assert_ne!(focused(cx), first.clone(), "j moves to the next control");
+        press(cx, "enter");
+        let sent = settings.read_with(cx, |s, _| s.error_paths());
+        assert!(
+            sent.contains(&"ui.editor.vim".to_owned()),
+            "Enter flips the switch: {sent:?}"
+        );
+        cx.simulate_keystrokes("k");
+        assert_eq!(focused(cx), first.clone(), "k moves back");
+        cx.simulate_keystrokes("tab tab");
+        assert_ne!(focused(cx), first, "Tab moves on too");
+        // Far down the shortcut list, the body has scrolled to keep the control in view.
+        for _ in 0..40 {
+            cx.simulate_keystrokes("j");
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let y = settings.read_with(cx, |s, _| s.scroll_y());
+        assert!(y < 0., "the body follows focus: {y}");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            focused(cx),
+            Some(page.clone()),
+            "Esc goes back to the section list"
+        );
+        assert_eq!(settings.read_with(cx, |s, _| s.section_slug()), "keyboard");
+    });
+}
+
+/// A key down and up: buttons and switches click on the release, as on a real keyboard.
+fn press(cx: &mut VisualTestContext, key: &'static str) {
+    let keystroke = gpui::Keystroke::parse(key).ok().unwrap();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+}

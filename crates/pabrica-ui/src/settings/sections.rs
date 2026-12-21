@@ -1,5 +1,6 @@
 //! What each settings section draws. Every control reads the config and writes one key.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
@@ -109,7 +110,7 @@ impl SettingsPage {
         if let Some(e) = self.errors.get(path) {
             col = col.child(div().text_xs().text_color(theme.danger).child(e.clone()));
         }
-        col
+        self.revealing(path, col, cx)
     }
 
     pub(super) fn text(
@@ -184,7 +185,7 @@ impl SettingsPage {
         if let Some(e) = self.errors.get(path) {
             col = col.child(div().text_xs().text_color(theme.danger).child(e.clone()));
         }
-        col
+        self.revealing(path, col, cx)
     }
 
     fn switch(&self, path: &str, cx: &mut Context<Self>) -> Switch {
@@ -386,8 +387,24 @@ impl SettingsPage {
             );
             let what = r.id.to_string();
             let open = self.open_repo == Some(i);
+            let key = format!("repo-head-{i}");
+            let handle = self.stop(&format!("{key}-stop"), true, cx);
             let head = h_flex()
-                .id(SharedString::from(format!("repo-head-{i}")))
+                .id(SharedString::from(key.clone()))
+                .track_focus(&handle)
+                .when(handle.is_focused(window), |d| d.bg(theme.list_hover))
+                // Enter opens it, as a click does.
+                .on_key_down(cx.listener(move |p, ev: &gpui::KeyDownEvent, _, cx| {
+                    if matches!(ev.keystroke.key.as_str(), "enter") {
+                        p.open_repo = if p.open_repo == Some(i) {
+                            None
+                        } else {
+                            Some(i)
+                        };
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
                 .gap_2()
                 .px_3()
                 .py_2()
@@ -411,7 +428,7 @@ impl SettingsPage {
                     };
                     cx.notify();
                 }));
-            list = list.child(head);
+            list = list.child(self.revealing(&key, div().child(head), cx));
             if !open {
                 continue;
             }
@@ -1130,7 +1147,7 @@ impl SettingsPage {
             if let Some(e) = self.errors.get(&path) {
                 row = row.child(div().text_xs().text_color(theme.danger).child(e.clone()));
             }
-            col = col.child(row);
+            col = col.child(self.revealing(&path, row, cx));
         }
         col
     }
