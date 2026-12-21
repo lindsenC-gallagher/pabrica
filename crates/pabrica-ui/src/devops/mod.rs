@@ -211,6 +211,9 @@ pub struct DevopsPage {
     log_scroll: ScrollHandle,
     /// The vim reading cursor in the pod log, with its line height; none until `j` or `k`.
     log_cursor: Option<(crate::reading_cursor::ReadingCursor, gpui::Pixels)>,
+    /// The Logs search results (or a trace's lines), and their reading cursor.
+    lines_scroll: ScrollHandle,
+    lines_cursor: Option<(crate::reading_cursor::ReadingCursor, gpui::Pixels)>,
     /// Keep the log scrolled to its end; scrolling up pauses it.
     follow: bool,
     /// The user scrolled down, so reaching the end resumes following.
@@ -339,6 +342,8 @@ impl DevopsPage {
             last_log_poll: None,
             log_scroll: ScrollHandle::new(),
             log_cursor: None,
+            lines_scroll: ScrollHandle::new(),
+            lines_cursor: None,
             follow: true,
             check_bottom: false,
             log_filter,
@@ -997,14 +1002,30 @@ impl DevopsPage {
             self.close_pod(cx);
         } else if self.view == DevopsView::Logs && self.trace.is_some() {
             self.trace = None;
+            self.lines_cursor = None;
             cx.notify();
         } else {
             cx.propagate();
         }
     }
 
-    /// Moves the pod log's reading cursor; up stops following, `G` follows again.
+    /// Moves the reading cursor: in the Logs results on the Logs tab, else in the pod log, where
+    /// up stops following and `G` follows again.
     fn move_log_cursor(&mut self, m: Move, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view == DevopsView::Logs {
+            let first = match self.trace.as_ref().map(|(_, r)| r).or(self.logs.as_ref()) {
+                Some(Ok(r)) if !r.lines.is_empty() => r.errors.len(),
+                _ => return,
+            };
+            let line = self
+                .lines_scroll
+                .bounds_for_item(first)
+                .map_or_else(|| window.line_height(), |b| b.size.height);
+            let (mut c, _) = self.lines_cursor.unwrap_or_default();
+            c.go(m, line, &self.lines_scroll);
+            self.lines_cursor = Some((c, line));
+            return cx.notify();
+        }
         if self.pod_logs.is_empty() {
             return;
         }
@@ -1175,6 +1196,7 @@ impl DevopsPage {
             let _ = this.update(cx, |this, cx| {
                 this.logs_busy = false;
                 this.logs = Some(logs_of(got));
+                this.lines_cursor = None;
                 cx.notify();
             });
         })
@@ -1199,6 +1221,7 @@ impl DevopsPage {
             let _ = this.update(cx, |this, cx| {
                 this.logs_busy = false;
                 this.trace = Some((id, logs_of(got)));
+                this.lines_cursor = None;
                 cx.notify();
             });
         })
@@ -2097,6 +2120,7 @@ impl DevopsPage {
                 .ghost()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.trace = None;
+                    this.lines_cursor = None;
                     cx.notify();
                 }));
             body = body.child(
@@ -2182,9 +2206,11 @@ impl DevopsPage {
         let theme = cx.theme().clone();
         let mut list = v_flex()
             .id(id)
+            .relative()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.lines_scroll)
             .px_3()
             .pb_3();
         match result {
@@ -2207,6 +2233,9 @@ impl DevopsPage {
                         ),
                         &theme,
                     ));
+                }
+                if let Some((c, line)) = self.lines_cursor.filter(|_| !r.lines.is_empty()) {
+                    list = list.child(c.band(line, cx));
                 }
             }
         }
