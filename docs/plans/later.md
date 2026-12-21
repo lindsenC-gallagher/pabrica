@@ -27,9 +27,9 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Notifications look different when read and unread (2026-12-21).** In the feed, a read notification looks the same as an unread one. Give unread ones a clear mark, such as a dot or accent bar, bold title and normal text. Show read ones with grayer text (the muted text colour, title included) and no dot. The engine already tracks read state (`notification.read`), so this is a UI change only. **Done (2026-12-22).**
 
-- **Ask Claude header buttons get tooltips (2026-12-21).** The four icon buttons at the top of the panel (chat list, new chat, expand, close) show nothing on hover. Each should show what it does and its shortcut, such as "New chat (Ctrl+Shift+J)" and "Close (Esc)".
+- **Ask Claude header buttons get tooltips (2026-12-21).** The four icon buttons at the top of the panel (chat list, new chat, expand, close) show nothing on hover. Each should show what it does and its shortcut, such as "New chat (Ctrl+Shift+J)" and "Close (Esc)". **Done (2026-12-22).**
 
-- **Ask Claude context chip shows the row's title (2026-12-21).** The chip above the box reads "Row row_01a2969149327708bb9f1455cf3de190", the raw id. It should read "Row R28 · <title>" (short ref and title, cut short to fit), as the spec's examples do ("PR #482 fix-login"). Check tasks, todos and other entities for the same raw-id fallback.
+- **Ask Claude context chip shows the row's title (2026-12-21).** The chip above the box reads "Row row_01a2969149327708bb9f1455cf3de190", the raw id. It should read "Row R28 · <title>" (short ref and title, cut short to fit), as the spec's examples do ("PR #482 fix-login"). Check tasks, todos and other entities for the same raw-id fallback. **Done (2026-12-22).**
 
 - **Ask Claude panel: the keyboard cursor moves line by line (2026-12-21).** With the panel focused (not its box), the cursor steps through the transcript one line at a time. It should step through the panel's parts instead: first the buttons, then the text box, then the elements inside the chat (each message, tool line, confirm card and link). `Enter`, or `i` in vim style, on the text box focuses it so you can type.
 

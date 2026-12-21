@@ -67,6 +67,9 @@ pub struct ScreenContext {
     /// The focused item's snapshot: row and tasks, PR detail, todo...
     #[serde(default)]
     pub detail: Option<serde_json::Value>,
+    /// The focused item as people say it, e.g. "R28 · Fix login"; the chip shows it.
+    #[serde(default)]
+    pub focus_label: Option<String>,
 }
 
 impl ScreenContext {
@@ -80,6 +83,7 @@ impl ScreenContext {
             board_filter: None,
             summary: page.label().into(),
             detail: None,
+            focus_label: None,
         }
     }
 }

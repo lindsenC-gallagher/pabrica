@@ -470,6 +470,19 @@ impl BoardView {
             .find_map(|r| r.tasks.iter().find(|t| &t.task.id == id).map(|t| (r, t)))
     }
 
+    /// A row or task as people say it: "R28 · Fix login".
+    pub fn label_of(&self, e: &pabrica_core::EntityRef) -> Option<String> {
+        match e {
+            pabrica_core::EntityRef::Row(id) => self
+                .row_view(id)
+                .map(|r| format!("{} · {}", r.row.short_ref(), r.row.title)),
+            pabrica_core::EntityRef::Task(id) => self
+                .task_view(id)
+                .map(|(_, t)| format!("{} · {}", t.task.short_ref(), t.task.title)),
+            _ => None,
+        }
+    }
+
     /// For Ask Claude: the open detail pane's subject, else the selected card or row.
     pub fn context_entities(&self, cx: &gpui::App) -> Vec<pabrica_core::EntityRef> {
         if let Some(d) = &self.detail {

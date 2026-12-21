@@ -159,6 +159,18 @@ fn scrub(v: &mut Value) {
 /// The chip above the input: "Board, 3 filters", "PR #482 o/r", "Todo: Send KPIs".
 pub fn context_label(ctx: &ScreenContext) -> String {
     if let Some(focus) = &ctx.focus {
+        // A name beats a raw id: "Row R28 · Fix login".
+        if let Some(name) = &ctx.focus_label {
+            let kind = match focus {
+                EntityRef::Row(_) => "Row",
+                EntityRef::Task(_) => "Task",
+                EntityRef::Todo(_) => "Todo",
+                _ => "",
+            };
+            if !kind.is_empty() {
+                return short(&format!("{kind} {name}"), 48);
+            }
+        }
         return match focus {
             EntityRef::Pr(pr) => format!("PR #{} {}", pr.number, pr.repo),
             EntityRef::WorkItem(wi) => format!("Work item {}", wi.id),
@@ -936,6 +948,9 @@ impl ChatPanel {
         let this = cx.entity().downgrade();
         let chats = self.chats.clone();
         let current = self.convo.id().cloned();
+        let new_keys = crate::keymap::ActiveKeys::get(cx)
+            .label(&crate::keymap::NewChat)
+            .unwrap_or_default();
         h_flex()
             .justify_between()
             .child(div().text_lg().child("Ask Claude"))
@@ -945,6 +960,7 @@ impl ChatPanel {
                     .child(
                         Button::new("chat-history")
                             .icon(IconName::Inbox)
+                            .tooltip("Your chats: pick one to open it")
                             .ghost()
                             .xsmall()
                             .disabled(chats.is_empty())
@@ -967,6 +983,7 @@ impl ChatPanel {
                     .child(
                         Button::new("chat-new")
                             .icon(IconName::Plus)
+                            .tooltip(format!("New chat  {new_keys}"))
                             .ghost()
                             .xsmall()
                             .on_click(cx.listener(|p, _, _, cx| p.new_chat(cx))),
@@ -975,6 +992,7 @@ impl ChatPanel {
                     .child(
                         Button::new("chat-close")
                             .icon(IconName::Close)
+                            .tooltip("Close  Esc")
                             .ghost()
                             .xsmall()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatPanelEvent::Close))),
@@ -1587,7 +1605,9 @@ mod tests {
         assert_eq!(context_label(&todo), "Todo: Send KPIs");
         let mut row = ScreenContext::page_only(Page::Board);
         row.focus = Some(EntityRef::Row(RowId::from("r1")));
-        assert_eq!(context_label(&row), "Row r1");
+        assert_eq!(context_label(&row), "Row r1", "no name known: the id");
+        row.focus_label = Some("R28 · Fix login".into());
+        assert_eq!(context_label(&row), "Row R28 · Fix login");
     }
 
     /// Acceptance criterion 7: links in answers open the right item.

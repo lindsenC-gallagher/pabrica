@@ -213,6 +213,14 @@ impl Focusable for TodoPage {
 }
 
 impl TodoPage {
+    /// A todo's title, for the Ask Claude chip.
+    pub fn title_of(&self, id: &TodoId) -> Option<String> {
+        self.todos
+            .iter()
+            .find(|t| &t.todo.id == id)
+            .map(|t| t.todo.title.clone())
+    }
+
     pub fn new(engine: EngineHandle, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         bind(cx);
         let events = engine.subscribe(Topics::of(&[Topic::Todo]));

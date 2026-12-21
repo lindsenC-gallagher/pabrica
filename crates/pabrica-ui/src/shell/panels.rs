@@ -170,6 +170,11 @@ impl Workspace {
             Vec::new()
         };
         add_focus(&mut ctx, entities);
+        ctx.focus_label = match &ctx.focus {
+            Some(pabrica_core::EntityRef::Todo(id)) => self.todo.read(cx).title_of(id),
+            Some(e) => self.board.read(cx).label_of(e),
+            None => None,
+        };
         if self.page == Page::Board {
             ctx.board_filter = Some(self.board.read(cx).filter().clone());
         }
