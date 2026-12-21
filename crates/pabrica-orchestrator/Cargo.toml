@@ -24,6 +24,8 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+# Already in the lock through another crate: finds programs working in a pool clone.
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 
 [dev-dependencies]
 pabrica-core = { workspace = true, features = ["fixtures"] }

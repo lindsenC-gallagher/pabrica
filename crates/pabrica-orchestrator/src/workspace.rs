@@ -165,6 +165,13 @@ pub struct GitWorkspaces {
     pool: Mutex<Option<PoolMap>>,
     /// Clones last seen with uncommitted changes, and when: not offered as free for [`DIRTY_FOR`].
     dirty: Mutex<HashMap<PathBuf, std::time::Instant>>,
+    /// The running programs, read at most every [`PROCS_FOR`]: a clone one of mine works in is not free.
+    procs: Mutex<
+        Option<(
+            std::time::Instant,
+            std::sync::Arc<Vec<crate::outside::Proc>>,
+        )>,
+    >,
     /// For the Claude path the clone set-up prompt runs with; none in tests.
     config: Option<std::sync::Arc<dyn pabrica_config::ConfigApi>>,
 }
@@ -173,6 +180,8 @@ pub struct GitWorkspaces {
 const DIRTY_FOR: std::time::Duration = std::time::Duration::from_secs(120);
 /// The longest a clone set-up prompt may run.
 const SET_UP_FOR: std::time::Duration = std::time::Duration::from_secs(300);
+/// How long one read of the running programs is reused.
+const PROCS_FOR: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl GitWorkspaces {
     pub fn new(data_dir: &Path) -> Self {
@@ -180,8 +189,25 @@ impl GitWorkspaces {
             root: data_dir.to_path_buf(),
             pool: Mutex::new(None),
             dirty: Mutex::default(),
+            procs: Mutex::default(),
             config: None,
         }
+    }
+
+    /// The clones among `clones` that a program not started by pabrica is working in, and which program.
+    fn used_outside(&self, clones: &[PathBuf]) -> HashMap<PathBuf, String> {
+        let procs = {
+            let mut g = self.procs.lock().unwrap_or_else(PoisonError::into_inner);
+            match &*g {
+                Some((at, p)) if at.elapsed() < PROCS_FOR => p.clone(),
+                _ => {
+                    let p = std::sync::Arc::new(crate::outside::running());
+                    *g = Some((std::time::Instant::now(), p.clone()));
+                    p
+                }
+            }
+        };
+        crate::outside::clones_in_use(&procs, std::process::id(), clones)
     }
 
     /// Reads the Claude path from `config`, for repos with a clone set-up prompt.
@@ -289,6 +315,7 @@ impl GitWorkspaces {
             return Ok(ws(p));
         }
         let taken: Vec<PathBuf> = self.with_pool(|m| m.values().cloned().collect());
+        let outside = self.used_outside(&repo.pool);
         let mut skipped = Vec::new();
         let mut picked = None;
         for p in repo
@@ -298,6 +325,13 @@ impl GitWorkspaces {
             .filter(|p| want.is_none_or(|w| w == p.as_path()))
             .filter(|p| p.is_dir() && !taken.contains(p))
         {
+            // I am working in it myself: never take it, nor tidy it with the set-up prompt.
+            if let Some(prog) = outside.get(p) {
+                let why = format!("in use outside pabrica by {prog}");
+                tracing::info!("pool clone {} skipped: {why}", p.display());
+                skipped.push(format!("{}: {why}", p.display()));
+                continue;
+            }
             // Someone's half-done work: never switch it away.
             let why = match git(p, &["status", "--porcelain"]).await {
                 Ok(s) if s.is_empty() => {
@@ -1176,7 +1210,10 @@ impl Workspaces for GitWorkspaces {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let is_dirty = |p: &PathBuf| dirty.get(p).is_some_and(|at| at.elapsed() < DIRTY_FOR);
+        let outside = self.used_outside(&repo.pool);
+        let is_dirty = |p: &PathBuf| {
+            dirty.get(p).is_some_and(|at| at.elapsed() < DIRTY_FOR) || outside.contains_key(p)
+        };
         Some(self.with_pool(|m| {
             // A row closed by hand never asks for removal.
             m.retain(|row, _| open.contains(row));

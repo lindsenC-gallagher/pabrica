@@ -16,6 +16,7 @@ mod engine;
 mod events;
 mod notifications;
 mod notifier;
+mod outside;
 mod pagerduty;
 mod persist;
 mod pipeline;
