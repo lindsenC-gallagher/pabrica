@@ -96,7 +96,7 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Incident key on rows (2026-12-20, architecture review A13).** The link from a PagerDuty incident to its row lives in one kv blob (`pagerduty.incidents`). Add a `rows.incident_key` column with an index, so finding a row by incident is a lookup and survives the blob being lost.
 
-- **Split the biggest files (2026-12-20, architecture review A14).** `engine.rs` (about 3,000 lines), `state.rs` (2,700), `sidebar.rs` (1,900), `shell.rs` (1,900) and the orchestrator `tests.rs` (4,800) are hard to read and clash when several agents edit them. Split each by area (for example engine commands by group, tests by feature), with no behaviour change.
+- **Split the biggest files (2026-12-20, architecture review A14).** `engine.rs` (about 3,000 lines), `state.rs` (2,700), `sidebar.rs` (1,900), `shell.rs` (1,900) and the orchestrator `tests.rs` (4,800) are hard to read and clash when several agents edit them. Split each by area (for example engine commands by group, tests by feature), with no behaviour change. **Part done (2026-12-21):** the orchestrator tests are now `src/tests/`: `mod.rs` (fakes and harness), `flows.rs`, `chat.rs`, `models.rs`, `review3.rs`, plus the five `*_tests.rs` files moved in beside them; same 268 tests. Left: `engine.rs`, `state.rs`, `sidebar.rs`, `shell.rs`.
 
 - **Keep test fakes and cloud clients out of builds that do not need them (2026-12-20, architecture review A15).** The `fixtures` feature is on in normal dependencies, so the release app ships `FakeEngine`. Kubernetes and AWS clients are always compiled. Move `fixtures` to dev-dependencies (and the demo profile), and put `kube` and the AWS SDK behind a `devops` feature that is on by default.
 
