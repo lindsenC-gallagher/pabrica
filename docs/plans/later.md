@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Notifications look different when read and unread (2026-12-21).** In the feed, a read notification looks the same as an unread one. Give unread ones a clear mark, such as a dot or accent bar, bold title and normal text. Show read ones muted, with no dot. The engine already tracks read state (`notification.read`), so this is a UI change only.
+
 - **Ask Claude header buttons get tooltips (2026-12-21).** The four icon buttons at the top of the panel (chat list, new chat, expand, close) show nothing on hover. Each should show what it does and its shortcut, such as "New chat (Ctrl+Shift+J)" and "Close (Esc)".
 
 - **Ask Claude context chip shows the row's title (2026-12-21).** The chip above the box reads "Row row_01a2969149327708bb9f1455cf3de190", the raw id. It should read "Row R28 · <title>" (short ref and title, cut short to fit), as the spec's examples do ("PR #482 fix-login"). Check tasks, todos and other entities for the same raw-id fallback.
