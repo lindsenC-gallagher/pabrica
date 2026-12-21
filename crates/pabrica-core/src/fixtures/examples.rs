@@ -467,6 +467,9 @@ pub fn examples() -> Vec<Command> {
             name: "pabrica::ShowTodo".into(),
         },
         AppScreen,
+        AppSetActions {
+            names: vec!["pabrica::ShowTodo".into()],
+        },
         AppScreenSet {
             context: ScreenContext::page_only(Page::Todo),
         },

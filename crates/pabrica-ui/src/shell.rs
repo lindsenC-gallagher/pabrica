@@ -1593,6 +1593,14 @@ impl Workspace {
                 ws.sidebar.update(cx, |s, cx| s.refresh(cx));
                 cx.notify();
                 let page = start_page(&config);
+                if starting {
+                    let names = cx
+                        .all_action_names()
+                        .iter()
+                        .map(|n| n.to_string())
+                        .collect();
+                    ws.call(Command::AppSetActions { names }, cx);
+                }
                 if starting && start_minimised(&config, std::env::args()) {
                     window.minimize_window();
                 }

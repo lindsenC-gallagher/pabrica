@@ -39,7 +39,7 @@ pabrica api docs                # the whole API reference
 
 - **Data:** rows, tasks, todos, notifications. For example `pabrica api row.close '{"id":"R3"}'`.
 - **Show something:** `pabrica api app.navigate '{"route":{"target":{"kind":"row","ref":"R1"},"type":"entity"}}'`.
-- **Run a UI action, as its key would:** `pabrica api app.action '{"name":"pabrica::ShowTodo"}'`. Page actions such as `board::CloseRow` or `todo::Undo` switch to their page first. Names are the ones in the leader menu and the search list (`crates/pabrica-ui/src/leader.rs`, `keymap.rs`). An unknown name replies `ok` and does nothing, so check the result.
+- **Run a UI action, as its key would:** `pabrica api app.action '{"name":"pabrica::ShowTodo"}'`. Page actions such as `board::CloseRow` or `todo::Undo` switch to their page first. Names are the ones in the leader menu and the search list (`crates/pabrica-ui/src/leader.rs`, `keymap.rs`). An unknown name is refused with an error once the window has started.
 - **Bring the window forward:** `pabrica api app.focus`.
 
 ## 4. Change config

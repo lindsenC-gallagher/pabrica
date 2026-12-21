@@ -551,6 +551,9 @@ pub enum Command {
     /// What is on screen now.
     #[serde(rename = "app.screen")]
     AppScreen,
+    /// The window's UI action names, so `app.action` can refuse one it does not know.
+    #[serde(rename = "app.set_actions")]
+    AppSetActions { names: Vec<String> },
     /// The GUI reports what is on screen, so `app.screen` can answer.
     #[serde(rename = "app.set_screen", alias = "app.screen_set")]
     AppScreenSet { context: ScreenContext },
@@ -1130,6 +1133,11 @@ impl Command {
         ),
         m("app.screen", "What is on screen now", Access::Read),
         m(
+            "app.set_actions",
+            "App window only: the UI action names app.action accepts",
+            Access::WindowOnly,
+        ),
+        m(
             "app.set_screen",
             "GUI only: report what is on screen",
             Access::Write,
@@ -1291,6 +1299,7 @@ impl Command {
             AppNavigate { .. } => "app.navigate",
             AppAction { .. } => "app.action",
             AppScreen => "app.screen",
+            AppSetActions { .. } => "app.set_actions",
             AppScreenSet { .. } => "app.set_screen",
             AppBoardFilter => "app.board_filter",
             AppBoardFilterSet { .. } => "app.board_filter_set",

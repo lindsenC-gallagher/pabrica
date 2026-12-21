@@ -103,6 +103,8 @@ pub struct State {
     pub identities: Vec<Identity>,
     pub health: HashMap<ProviderId, IntegrationHealth>,
     pub screen: Option<ScreenContext>,
+    /// The window's action names; until it reports them, `app.action` takes any name.
+    pub action_names: Option<std::collections::HashSet<String>>,
     /// The board filter the window restores at start (review 2, finding 10).
     pub board_filter: BoardFilter,
     /// Sessions with a live process the engine can talk to.
@@ -231,6 +233,7 @@ impl State {
             identities: Vec::new(),
             health: HashMap::new(),
             screen: None,
+            action_names: None,
             // The old `ui.board.filters` config key is read until the first save.
             board_filter: loaded
                 .kv
@@ -1958,6 +1961,21 @@ impl State {
             }
             AppNavigate { route } => {
                 self.out.events.push(Event::Navigate { route });
+                Reply::Ok
+            }
+            AppAction { name }
+                if self
+                    .action_names
+                    .as_ref()
+                    .is_some_and(|n| !n.contains(&name)) =>
+            {
+                return Err(EngineError::new(
+                    ErrorCode::InvalidParams,
+                    format!("no UI action named {name}; see the leader menu or the search list"),
+                ));
+            }
+            AppSetActions { names } => {
+                self.action_names = Some(names.into_iter().collect());
                 Reply::Ok
             }
             AppAction { name } => {

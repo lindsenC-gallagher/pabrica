@@ -1171,6 +1171,14 @@ What is on screen now. Read-only.
 pabrica api app.screen
 ```
 
+#### `app.set_actions`
+
+App window only: the UI action names app.action accepts. Changes state.
+
+```sh
+pabrica api app.set_actions '{"names":["pabrica::ShowTodo"]}'
+```
+
 #### `app.set_screen`
 
 GUI only: report what is on screen. Changes state.

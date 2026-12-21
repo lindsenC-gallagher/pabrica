@@ -62,6 +62,7 @@ pub(crate) fn draft(command: &Command, actor: Actor, at: Timestamp) -> Option<Ac
             json!({ "page": context.page, "focus": context.focus }),
         ),
         Command::AppAction { name } => (Some(name.clone()), Value::Null),
+        Command::AppSetActions { names } => (None, json!({ "count": names.len() })),
         // Never the bytes: they are what I typed.
         Command::TerminalInput { id, .. } | Command::TerminalResize { id, .. } => {
             (Some(id.0.to_string()), Value::Null)

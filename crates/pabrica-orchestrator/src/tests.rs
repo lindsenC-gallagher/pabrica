@@ -2594,6 +2594,22 @@ async fn a_new_network_proxy_rebuilds_every_provider_with_it() {
 }
 
 #[tokio::test]
+async fn app_action_refuses_a_name_the_window_does_not_have() {
+    let h = H::new();
+    let act = |name: &str| Command::AppAction { name: name.into() };
+    // Before the window reports its names, any name goes through.
+    assert!(h.engine.call(act("pabrica::Nope")).await.is_ok());
+    h.call(Command::AppSetActions {
+        names: vec!["pabrica::ShowTodo".into()],
+    })
+    .await;
+    assert!(h.engine.call(act("pabrica::ShowTodo")).await.is_ok());
+    let err = h.engine.call(act("pabrica::Nope")).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidParams);
+    assert!(err.message.contains("pabrica::Nope"), "{}", err.message);
+}
+
+#[tokio::test]
 async fn cache_clear_is_supported() {
     let h = H::new();
     assert_eq!(h.call(Command::CacheClear).await, Reply::Ok);

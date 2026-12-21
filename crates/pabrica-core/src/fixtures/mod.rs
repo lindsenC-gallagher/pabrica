@@ -862,6 +862,7 @@ impl FakeState {
                 )),
                 vec![],
             ),
+            AppSetActions { .. } => (Reply::Ok, vec![]),
             AppScreenSet { context } => {
                 self.screen = Some(context);
                 (Reply::Ok, vec![])
