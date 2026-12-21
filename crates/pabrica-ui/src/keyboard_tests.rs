@@ -942,6 +942,42 @@ fn enter_on_a_row_moves_the_keys_into_its_pane() {
 }
 
 #[test]
+fn the_character_cursor_moves_over_the_text_and_v_y_copy_it() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let id = pabrica_core::RowId::from("row_feature");
+        open_detail(&ws, pabrica_core::EntityRef::Row(id), cx);
+        let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+        let caret = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.caret());
+        let (start, _) = caret(cx).expect("the cursor sits on the description");
+        assert_eq!((start.doc.as_ref(), start.at), ("row-body", 0));
+        cx.simulate_keystrokes("l l");
+        assert_eq!(caret(cx).unwrap().0.at, 2, "l moves a character");
+        cx.simulate_keystrokes("h");
+        assert_eq!(caret(cx).unwrap().0.at, 1, "h moves back");
+        cx.simulate_keystrokes("0 w");
+        settle(cx);
+        assert_eq!(caret(cx).unwrap().0.at, 4, "w goes to the next word");
+        cx.simulate_keystrokes("v w h h");
+        assert!(caret(cx).unwrap().1, "v selects");
+        cx.simulate_keystrokes("y");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied.as_deref(), Some("operators"));
+        assert!(!caret(cx).unwrap().1, "y ends the selection");
+        cx.simulate_keystrokes("shift-v y");
+        let line = cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .unwrap_or_default();
+        assert!(
+            line.starts_with("Let operators edit"),
+            "V copies the line: {line}"
+        );
+    });
+}
+
+#[test]
 fn d_u_and_ctrl_f_b_page_the_detail_pane() {
     big_stack(|| {
         let state = FakeState::sample();

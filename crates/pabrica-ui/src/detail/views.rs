@@ -82,15 +82,17 @@ pub(super) fn section(title: &'static str, cx: &Context<DetailPane>) -> Div {
 }
 
 pub(super) fn markdown(
+    pane: &DetailPane,
     id: impl Into<SharedString>,
     text: &str,
     cx: &Context<DetailPane>,
 ) -> AnyElement {
-    markdown_with(id, text, None, cx)
+    markdown_with(pane, id, text, None, cx)
 }
 
 /// Markdown whose web images load through `images` (a PR, issue or work item body).
 pub(super) fn markdown_with(
+    pane: &DetailPane,
     id: impl Into<SharedString>,
     text: &str,
     images: Option<&crate::markdown::RemoteImages>,
@@ -103,7 +105,12 @@ pub(super) fn markdown_with(
             .child("Nothing written yet.")
             .into_any_element();
     }
-    let view = TextView::markdown(id.into(), text.to_owned()).selectable(true);
+    let id: SharedString = id.into();
+    // A block with a state of its own: the character cursor reads where its text painted.
+    let view = match pane.docs.borrow_mut().view_for(id.clone(), text) {
+        Some(state) => TextView::new(&state).selectable(true),
+        None => TextView::markdown(id, text.to_owned()).selectable(true),
+    };
     match images {
         Some(i) => view.image_source(i.resolver()).into_any_element(),
         None => view.into_any_element(),
@@ -512,7 +519,7 @@ fn task_overview(
             .child(super::signoff::signoff_view(pane, cx))
     } else if mention {
         body.child(section("Mention", cx))
-            .child(markdown("task-body", &task.body_md, cx))
+            .child(markdown(pane, "task-body", &task.body_md, cx))
     } else {
         body.child(description(pane, &task.body_md, cx))
     };
@@ -536,7 +543,7 @@ fn task_overview(
                 .child(if a.body.is_empty() {
                     div().text_sm().child(a.excerpt.clone()).into_any_element()
                 } else {
-                    markdown("task-answer", &a.body, cx).into_any_element()
+                    markdown(pane, "task-answer", &a.body, cx).into_any_element()
                 })
                 .child(crate::webview::link("task-answer-url", url.clone(), cx)),
         );
@@ -555,7 +562,7 @@ fn task_overview(
         for (i, a) in t.artifacts.iter().enumerate() {
             body = body
                 .child(div().text_sm().child(format!("{:?}: {}", a.kind, a.title)))
-                .child(markdown(format!("task-art-{i}"), &a.content_md, cx));
+                .child(markdown(pane, format!("task-art-{i}"), &a.content_md, cx));
         }
     }
     let lines = activity_lines(
@@ -628,7 +635,7 @@ fn description(pane: &DetailPane, body_md: &str, cx: &mut Context<DetailPane>) -
         let text = if body_md.trim().is_empty() {
             muted("No description. Add context the agent should know.", cx).into_any_element()
         } else {
-            markdown("task-body", body_md, cx).into_any_element()
+            markdown(pane, "task-body", body_md, cx).into_any_element()
         };
         let hover = cx.theme().muted.opacity(0.5);
         let body = div()
@@ -1042,7 +1049,7 @@ fn task_session(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoEle
             LineKind::Error => ("Error", theme.danger),
         };
         let text: AnyElement = if line.kind == LineKind::Claude {
-            markdown(format!("tx-{i}"), &line.text, cx)
+            markdown(pane, format!("tx-{i}"), &line.text, cx)
         } else {
             div()
                 .text_sm()
@@ -1143,7 +1150,7 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
                 .child(meta)
                 .children(super::incident::actions(row, cx))
                 .child(section("Description", cx))
-                .child(markdown("row-body", &row.body_md, cx));
+                .child(markdown(pane, "row-body", &row.body_md, cx));
             if !row.depends_on.is_empty() {
                 body = body.child(section("Depends on", cx)).child(
                     div().text_sm().child(
@@ -1214,7 +1221,7 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
                             .child(chip(format!("{:?}", a.kind), theme.muted_foreground))
                             .child(div().text_sm().child(a.title.clone())),
                     )
-                    .child(markdown(format!("row-art-{i}"), &a.content_md, cx));
+                    .child(markdown(pane, format!("row-art-{i}"), &a.content_md, cx));
             }
             list.into_any_element()
         }

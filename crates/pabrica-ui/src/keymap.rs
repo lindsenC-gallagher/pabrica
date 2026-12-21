@@ -213,6 +213,8 @@ pub const SIDEBAR: &str = "Sidebar";
 pub const FEED: &str = "Feed";
 /// The detail pane with focus on the pane itself, not a text box, terminal or the Files viewer.
 pub const DETAIL: &str = "Detail && !Input && !Terminal && !FilesView";
+/// The detail pane while `v` or `V` selects.
+const DETAIL_VISUAL: &str = "Detail && Visual && !Input";
 
 /// One default shortcut.
 pub struct Shortcut {
@@ -1148,6 +1150,95 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(crate::reading_cursor::Bottom),
         DETAIL_GROUP,
         "To the bottom",
+        false,
+    ),
+    s(
+        "h",
+        Some(DETAIL),
+        || Box::new(crate::detail::caret::Left),
+        DETAIL_GROUP,
+        "Cursor left a character",
+        false,
+    ),
+    s(
+        "left",
+        Some(DETAIL),
+        || Box::new(crate::detail::caret::Left),
+        DETAIL_GROUP,
+        "Cursor left a character",
+        false,
+    ),
+    s(
+        "l",
+        Some(DETAIL),
+        || Box::new(crate::detail::caret::Right),
+        DETAIL_GROUP,
+        "Cursor right a character",
+        false,
+    ),
+    s(
+        "right",
+        Some(DETAIL),
+        || Box::new(crate::detail::caret::Right),
+        DETAIL_GROUP,
+        "Cursor right a character",
+        false,
+    ),
+    s(
+        "w",
+        Some(DETAIL),
+        || Box::new(crate::detail::caret::WordNext),
+        DETAIL_GROUP,
+        "Cursor to the next word",
+        false,
+    ),
+    s(
+        "0",
+        Some(DETAIL),
+        || Box::new(crate::detail::caret::LineStart),
+        DETAIL_GROUP,
+        "Cursor to the start of the line",
+        false,
+    ),
+    s(
+        "$",
+        Some(DETAIL),
+        || Box::new(crate::detail::caret::LineEnd),
+        DETAIL_GROUP,
+        "Cursor to the end of the line",
+        false,
+    ),
+    s(
+        "v",
+        Some(DETAIL),
+        || Box::new(crate::detail::caret::VisualChar),
+        DETAIL_GROUP,
+        "Select by character from the cursor; v again stops",
+        false,
+    ),
+    s(
+        "shift-v",
+        Some(DETAIL),
+        || Box::new(crate::detail::caret::VisualLine),
+        DETAIL_GROUP,
+        "Select whole lines from the cursor; V again stops",
+        false,
+    ),
+    // After Detail's own y and Esc, so while selecting they copy and stop selecting.
+    s(
+        "y",
+        Some(DETAIL_VISUAL),
+        || Box::new(crate::detail::caret::Yank),
+        DETAIL_GROUP,
+        "Copy the selection",
+        false,
+    ),
+    s(
+        "escape",
+        Some(DETAIL_VISUAL),
+        || Box::new(crate::detail::caret::LeaveVisual),
+        DETAIL_GROUP,
+        "Stop selecting",
         false,
     ),
 ];

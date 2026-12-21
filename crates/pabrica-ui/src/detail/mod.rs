@@ -1,5 +1,6 @@
 //! Row and task detail panes, with native PR and work item panes. Owned by stream S11.
 
+pub(crate) mod caret;
 mod checks;
 pub(crate) mod files;
 mod incident;
@@ -15,6 +16,7 @@ pub(crate) use views::assign_choices;
 
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, px,
@@ -116,6 +118,14 @@ pub struct DetailPane {
     /// The body's scroll, and the vim reading cursor in it.
     body_scroll: gpui::ScrollHandle,
     cursor: crate::reading_cursor::ReadingCursor,
+    /// The markdown blocks drawn, which the character cursor moves over.
+    docs: caret::DocsCell,
+    /// The character cursor; `None` until there is text to put it on.
+    caret: Option<caret::Caret>,
+    /// `v` or `V` with where it started.
+    visual: Option<(caret::Visual, caret::Caret)>,
+    /// The column `j` and `k` keep.
+    want_x: Option<gpui::Pixels>,
     /// The section headings of the last paint, by window y, for `}` and `{`.
     pub(super) heads: Vec<gpui::Pixels>,
     /// The first ADO integration (id, project), so a PR's `AB#` names a work item.
@@ -187,6 +197,10 @@ impl DetailPane {
             show_resolved_threads: false,
             body_scroll: gpui::ScrollHandle::new(),
             cursor: Default::default(),
+            docs: Default::default(),
+            caret: None,
+            visual: None,
+            want_x: None,
             heads: Vec::new(),
             ado: None,
             wi: None,
@@ -218,6 +232,8 @@ impl DetailPane {
     pub fn open(&mut self, target: DetailTarget, cx: &mut Context<Self>) {
         if self.target != target || self.task.is_none() && self.row.is_none() {
             self.cursor = Default::default();
+            self.docs.borrow_mut().clear();
+            self.reset_caret();
             self.task = None;
             self.row = None;
             self.transcript.clear();
@@ -259,13 +275,108 @@ impl DetailPane {
 
     /// Moves the reading cursor and scrolls the body to keep it in view.
     fn move_cursor(&mut self, m: Move, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Move::Lines(n), Some(_)) = (m, &self.caret) {
+            let motion = if n > 0. {
+                caret::Motion::Down
+            } else {
+                caret::Motion::Up
+            };
+            if self.move_caret(motion, cx) {
+                return;
+            }
+        }
         self.cursor.go(m, window.line_height(), &self.body_scroll);
+        self.snap_caret_after_paint(window, cx);
+        cx.notify();
+    }
+
+    fn reset_caret(&mut self) {
+        self.caret = None;
+        self.visual = None;
+        self.want_x = None;
+    }
+
+    /// Moves the character cursor; false when it cannot go that way.
+    fn move_caret(&mut self, m: caret::Motion, cx: &mut Context<Self>) -> bool {
+        let Some(c) = self.caret.clone() else {
+            return false;
+        };
+        let keep_x = matches!(m, caret::Motion::Up | caret::Motion::Down);
+        let want = self.want_x.filter(|_| keep_x);
+        let Some((to, x)) = self.docs.borrow_mut().step(&c, m, want, cx) else {
+            return false;
+        };
+        self.caret = Some(to);
+        self.want_x = x;
+        self.show_caret(cx);
+        cx.notify();
+        true
+    }
+
+    /// Scrolls the body so the character cursor shows, and puts the line cursor's height on it.
+    fn show_caret(&mut self, cx: &mut Context<Self>) {
+        let Some(c) = self.caret.clone() else { return };
+        let Some(b) = self.docs.borrow_mut().bounds(&c, cx) else {
+            return;
+        };
+        let view = self.body_scroll.bounds();
+        let mut off = self.body_scroll.offset();
+        self.cursor.y = f32::from(b.top() - view.top() - off.y);
+        let pad = b.size.height;
+        if b.top() < view.top() + pad {
+            off.y += view.top() + pad - b.top();
+        } else if b.bottom() > view.bottom() - pad {
+            off.y -= b.bottom() - view.bottom() + pad;
+        }
+        off.y = off.y.clamp(-self.body_scroll.max_offset().y, gpui::px(0.));
+        self.body_scroll.set_offset(off);
+    }
+
+    /// After a page or section move, the character cursor goes to the text at the line cursor
+    /// once the new view has painted.
+    fn snap_caret_after_paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.caret.is_none() {
+            return;
+        }
+        cx.on_next_frame(window, |this, _, cx| {
+            let view = this.body_scroll.bounds();
+            let y = view.top() + this.body_scroll.offset().y + gpui::px(this.cursor.y + 2.);
+            let at = this.docs.borrow().at_height(y, cx);
+            if let Some(c) = at {
+                this.caret = Some(c);
+                this.want_x = None;
+                cx.notify();
+            }
+        });
+    }
+
+    /// `v` or `V`: starts a selection at the cursor, or ends it when the same key is pressed again.
+    fn toggle_visual(&mut self, mode: caret::Visual, cx: &mut Context<Self>) {
+        self.visual = match (&self.visual, &self.caret) {
+            (Some((m, _)), _) if *m == mode => None,
+            (Some((_, anchor)), _) => Some((mode, anchor.clone())),
+            (None, Some(c)) => Some((mode, c.clone())),
+            (None, None) => None,
+        };
+        cx.notify();
+    }
+
+    /// `y`: copies the selection and leaves visual mode.
+    fn yank(&mut self, cx: &mut Context<Self>) {
+        let (Some((mode, anchor)), Some(c)) = (self.visual.clone(), self.caret.clone()) else {
+            return;
+        };
+        let text = self.docs.borrow_mut().selected_text(mode, &anchor, &c, cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        self.visual = None;
+        self.status = Some("Copied".into());
         cx.notify();
     }
 
     pub fn set_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
         self.tab = tab.min(self.target.tabs().len() - 1);
         self.cursor = Default::default();
+        self.reset_caret();
         self.load_remote_for_tab(cx);
         cx.notify();
     }
@@ -1193,6 +1304,7 @@ fn describe(r: Result<Reply, EngineError>) -> String {
 impl Render for DetailPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.heads.clear();
+        self.docs.borrow_mut().begin();
         let theme = cx.theme().clone();
         let reply = match self.target {
             DetailTarget::Task(_) => {
@@ -1225,6 +1337,22 @@ impl Render for DetailPane {
         let terminal_tab =
             matches!(self.target, DetailTarget::Task(_)) && self.tab == TASK_TAB_TERMINAL;
         // A terminal sizes itself to its slot, so it must not sit in a scroll view.
+        // The markdown drawn: make new blocks, then paint the character cursor over them.
+        let caret_mode = {
+            let mut docs = self.docs.borrow_mut();
+            if docs.flush(cx) {
+                cx.notify();
+            }
+            if self.caret.as_ref().is_none_or(|c| !docs.has(&c.doc)) {
+                self.caret = docs.first();
+                self.visual = None;
+            }
+            let (_, edge) = crate::theme::cursor_colors(self.focus.is_focused(window), cx);
+            let colors = (edge.opacity(0.5), cx.theme().selection);
+            let visual = self.visual.as_ref().map(|(m, a)| (*m, a));
+            docs.paint(self.caret.as_ref(), visual, colors, cx);
+            !docs.is_empty()
+        };
         let body = if terminal_tab && self.terminal.is_some() {
             div()
                 .id("detail-body")
@@ -1240,11 +1368,13 @@ impl Render for DetailPane {
                 .child(crate::hover_scroll::hover_scroll(
                     "detail-body",
                     &self.body_scroll,
-                    div().relative().p_3().child(body).child(self.cursor.band(
-                        window.line_height(),
-                        self.focus.is_focused(window),
-                        cx,
-                    )),
+                    div().relative().p_3().child(body).when(!caret_mode, |d| {
+                        d.child(self.cursor.band(
+                            window.line_height(),
+                            self.focus.is_focused(window),
+                            cx,
+                        ))
+                    }),
                 ))
                 .into_any_element()
         };
@@ -1266,7 +1396,37 @@ impl Render for DetailPane {
                     }
                 }),
             )
-            .key_context("Detail")
+            .key_context(if self.visual.is_some() {
+                "Detail Visual"
+            } else {
+                "Detail"
+            })
+            .on_action(cx.listener(|this, _: &caret::Left, _, cx| {
+                this.move_caret(caret::Motion::Left, cx);
+            }))
+            .on_action(cx.listener(|this, _: &caret::Right, _, cx| {
+                this.move_caret(caret::Motion::Right, cx);
+            }))
+            .on_action(cx.listener(|this, _: &caret::WordNext, _, cx| {
+                this.move_caret(caret::Motion::WordNext, cx);
+            }))
+            .on_action(cx.listener(|this, _: &caret::LineStart, _, cx| {
+                this.move_caret(caret::Motion::LineStart, cx);
+            }))
+            .on_action(cx.listener(|this, _: &caret::LineEnd, _, cx| {
+                this.move_caret(caret::Motion::LineEnd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &caret::VisualChar, _, cx| {
+                this.toggle_visual(caret::Visual::Char, cx)
+            }))
+            .on_action(cx.listener(|this, _: &caret::VisualLine, _, cx| {
+                this.toggle_visual(caret::Visual::Line, cx)
+            }))
+            .on_action(cx.listener(|this, _: &caret::Yank, _, cx| this.yank(cx)))
+            .on_action(cx.listener(|this, _: &caret::LeaveVisual, _, cx| {
+                this.visual = None;
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &k::OpenInBrowser, _, cx| this.open_in_browser(cx)))
             .on_action(cx.listener(|this, _: &k::OpenHere, _, cx| this.open_here(cx)))
             .on_action(cx.listener(|this, _: &k::Refresh, _, cx| this.refresh_remote(cx)))
@@ -1402,6 +1562,10 @@ pub(crate) fn confirm_close_row(
 impl DetailPane {
     pub(crate) fn cursor_y(&self) -> f32 {
         self.cursor.y
+    }
+
+    pub(crate) fn caret(&self) -> Option<(caret::Caret, bool)> {
+        self.caret.clone().map(|c| (c, self.visual.is_some()))
     }
 }
 

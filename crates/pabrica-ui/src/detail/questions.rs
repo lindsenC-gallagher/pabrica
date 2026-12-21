@@ -120,6 +120,7 @@ pub(super) fn form(
                         .child(format!("Question {} of {}", n + 1, items.len())),
                 )
                 .child(super::views::markdown(
+                    pane,
                     format!("question-{n}"),
                     &q.question,
                     cx,

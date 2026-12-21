@@ -240,7 +240,13 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
     body = body
         .child(labels)
         .child(section("Description", cx))
-        .child(markdown_with("pr-body", &d.body_md, Some(&images), cx))
+        .child(markdown_with(
+            pane,
+            "pr-body",
+            &d.body_md,
+            Some(&images),
+            cx,
+        ))
         .child(section("Checks", cx));
     if d.checks.is_empty() {
         body = body.child(muted("No checks.", cx));
@@ -454,7 +460,13 @@ fn comment(
             .into_any_element();
     }
     card.child(head)
-        .child(markdown_with(id, &emojify(&c.body_md), Some(images), cx))
+        .child(markdown_with(
+            pane,
+            id,
+            &emojify(&c.body_md),
+            Some(images),
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -577,9 +589,13 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
     for (title, id, text) in texts {
         if !text.trim().is_empty() {
             any_text = true;
-            main = main
-                .child(section(title, cx))
-                .child(markdown_with(id, text, Some(&images), cx));
+            main = main.child(section(title, cx)).child(markdown_with(
+                pane,
+                id,
+                text,
+                Some(&images),
+                cx,
+            ));
         }
     }
     if !any_text {
