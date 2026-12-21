@@ -495,18 +495,23 @@ impl Render for Feed {
                         f.open(i, cx);
                     }))
                     .child(
-                        h_flex().items_start().gap_2().child(icon).child(title).child(
-                            Button::new(("feed-snooze", i))
-                                .flex_none()
-                                .label("Snooze 1h")
-                                .child(crate::keymap::key_hint("s"))
-                                .xsmall()
-                                .ghost()
-                                .on_click(cx.listener(move |f, _, _, cx| {
-                                    cx.stop_propagation();
-                                    f.snooze(i, cx);
-                                })),
-                        ),
+                        h_flex()
+                            .items_start()
+                            .gap_2()
+                            .child(icon)
+                            .child(title)
+                            .child(
+                                Button::new(("feed-snooze", i))
+                                    .flex_none()
+                                    .label("Snooze 1h")
+                                    .child(crate::keymap::key_hint("s"))
+                                    .xsmall()
+                                    .ghost()
+                                    .on_click(cx.listener(move |f, _, _, cx| {
+                                        cx.stop_propagation();
+                                        f.snooze(i, cx);
+                                    })),
+                            ),
                     )
                     .child(
                         div()

@@ -51,7 +51,7 @@ The board is the main page. It shows every open row as a lane and every task as 
 - **Assignee** (U14): the task Overview's "Assignee" button opens a menu: Let pabrica pick, each enabled agent by name only (model and effort are per task, not per agent, so no skill list), and Me (no agent picks it up). Human review, Signoff and Merge offer only Me. It sends `task.assign`.
 - **Waits on** (U20): the chip counts the open tasks this one depends on. Hover lists each with its status; click opens a menu to open one.
 - **Triage comment** (U23): a blocked one shows **Fix it** (an agent applies the verdict; the reply box text goes along as a note) and **Dismiss** (closes it, nothing posted on the PR).
-- **Task detail** tabs: Overview, Session (transcript, reply box, Allow / Deny, "Take over in terminal"), Terminal.
+- **Task detail** tabs: Overview, Session (transcript, Allow / Deny, then a reply box and "Take over in terminal" fixed under the scrolling transcript so they never scroll away, `views::session_footer`), Terminal.
 - **PR tab** is native: title, body as markdown, checks, review state, comment threads, and "Open in browser" (`o`). The work item tab is the same idea for ADO.
 - **Human review task**: "Approve and mark ready" closes it and marks the PR ready for review. "Send back" reopens Develop with your note.
 - **Signoff task** (a YOLO row's Human review, U9): the Overview lists each decision made on my behalf, high significance first, with choice, alternatives, reason, how to reverse and who made it. Each has **Accept** and **Reject with note**; a reject sends the deciding task back with the note. **Approve all** accepts the rest, closes the Signoff and marks the PR ready.

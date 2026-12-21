@@ -282,7 +282,7 @@ pub(super) fn task_body(
     };
     match pane.tab {
         0 => task_overview(pane, reply, cx).into_any_element(),
-        1 => task_session(pane, reply, cx).into_any_element(),
+        1 => task_session(pane, cx).into_any_element(),
         _ => task_terminal(pane, cx),
     }
 }
@@ -893,11 +893,7 @@ fn reply_box(reply: Entity<TextareaState>, cx: &mut Context<DetailPane>) -> impl
         )
 }
 
-fn task_session(
-    pane: &DetailPane,
-    reply: Option<Entity<TextareaState>>,
-    cx: &mut Context<DetailPane>,
-) -> impl IntoElement {
+fn task_session(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoElement {
     let theme = cx.theme().clone();
     let Some(t) = &pane.task else { return v_flex() };
     let mut body = v_flex().gap_2();
@@ -1041,18 +1037,32 @@ fn task_session(
                 .child(div().flex_1().min_w_0().child(text)),
         );
     }
-    body = body.child(log);
+    body.child(log)
+}
 
+/// The Session tab's Reply box and Take over, fixed under the transcript so they never scroll away.
+pub(super) fn session_footer(
+    pane: &DetailPane,
+    reply: Option<Entity<TextareaState>>,
+    cx: &mut Context<DetailPane>,
+) -> Div {
+    let has_session = pane.task.as_ref().is_some_and(|t| t.session.is_some());
+    let mut f = v_flex()
+        .px_3()
+        .pt_2()
+        .gap_2()
+        .border_t_1()
+        .border_color(cx.theme().border);
     if let Some(reply) = reply {
-        body = body.child(section("Reply", cx)).child(reply_box(reply, cx));
+        f = f.child(reply_box(reply, cx));
     }
-    body.child(
-        h_flex().pt_2().child(
+    f.child(
+        h_flex().child(
             Button::new("take-over")
                 .label("Take over in terminal")
                 .small()
                 .ghost()
-                .disabled(t.session.is_none())
+                .disabled(!has_session)
                 .on_click(cx.listener(|this, _, window, cx| this.take_over(window, cx))),
         ),
     )

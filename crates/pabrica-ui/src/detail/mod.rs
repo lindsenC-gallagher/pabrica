@@ -1046,6 +1046,9 @@ impl Render for DetailPane {
             }
             _ => None,
         };
+        let session_footer = (matches!(self.target, DetailTarget::Task(_))
+            && self.tab == TASK_TAB_SESSION)
+            .then(|| views::session_footer(self, reply.clone(), cx));
         let body = match &self.target {
             DetailTarget::Task(_) => views::task_body(self, reply, cx).into_any_element(),
             DetailTarget::Row(_) => views::row_body(self, cx).into_any_element(),
@@ -1138,6 +1141,7 @@ impl Render for DetailPane {
             .child(views::header(self, cx))
             .child(views::tab_bar(self, cx))
             .child(body)
+            .children(session_footer)
             .child(footer.pb_2());
         if self.fill {
             return pane.size_full();
