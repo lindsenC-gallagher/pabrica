@@ -78,6 +78,7 @@ pub enum Group {
     /// Actions on a pasted link.
     Link,
     Recent,
+    Pinned,
     Board,
     Todos,
     Agents,
@@ -92,6 +93,7 @@ impl Group {
         match self {
             Group::Link => "Link",
             Group::Recent => "Recent",
+            Group::Pinned => "Pinned pages",
             Group::Board => "Board",
             Group::Todos => "Todos",
             Group::Agents => "Agents and sessions",
@@ -379,6 +381,55 @@ fn link_entries(link: &Link, item: Option<&str>) -> Vec<Entry> {
         .collect()
 }
 
+/// `ui.pins` as (title, URL) pairs, in sidebar order.
+pub fn pins_of(pins: &serde_json::Value) -> Vec<(String, String)> {
+    let field = |p: &serde_json::Value, k: &str| {
+        p.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    pins.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let url = field(p, "url")?;
+            Some((
+                field(p, "title").unwrap_or_else(|| fallback_title(&url)),
+                url,
+            ))
+        })
+        .collect()
+}
+
+/// `entries` with the pinned pages whose title or URL matches the query, under Pinned pages.
+pub fn with_pins(mut entries: Vec<Entry>, q: &Query, pins: &[(String, String)]) -> Vec<Entry> {
+    if q.scope != Scope::All || q.text.trim().is_empty() {
+        return entries;
+    }
+    let mut found: Vec<Entry> = pins
+        .iter()
+        .filter_map(|(title, url)| {
+            let score = [fuzzy(title, &q.text), fuzzy(url, &q.text)]
+                .into_iter()
+                .flatten()
+                .reduce(f32::max)?;
+            Some(Entry {
+                group: Group::Pinned,
+                title: title.clone(),
+                subtitle: url.clone(),
+                target: Target::Web(url.clone()),
+                score,
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| b.score.total_cmp(&a.score));
+    found.truncate(PER_GROUP);
+    entries.extend(found);
+    // Stable: each group keeps its own order.
+    entries.sort_by_key(|e| e.group);
+    entries
+}
+
 /// A pin's title when the page gives none: its host, without `www.`.
 pub fn fallback_title(url: &str) -> String {
     let host = crate::webview::host_of(url).unwrap_or_else(|| url.to_owned());
@@ -585,6 +636,8 @@ pub struct Palette {
     agents: Vec<Agent>,
     commands: Vec<PaletteCommand>,
     recent: Vec<RecentItem>,
+    /// The sidebar's pinned pages: title and URL.
+    pins: Vec<(String, String)>,
     entries: Vec<Entry>,
     _search: Option<Task<()>>,
     /// Focused in "normal mode": out of the text box, so j and k move the selection.
@@ -605,6 +658,7 @@ impl Palette {
             agents: Vec::new(),
             commands: commands(&[], &ActiveKeys::get(cx)),
             recent: Vec::new(),
+            pins: Vec::new(),
             entries: Vec::new(),
             _search: None,
             focus: cx.focus_handle(),
@@ -638,6 +692,7 @@ impl Palette {
             let agents = engine.call(Command::AgentList).await;
             let themes = engine.call(Command::ThemeList).await;
             let recent = engine.call(Command::HistoryRecent { limit: 15 }).await;
+            let config = engine.call(Command::ConfigGet).await;
             let _ = this.update(cx, |p, cx| {
                 if let Ok(Reply::Agents(a)) = agents {
                     p.agents = a;
@@ -652,6 +707,9 @@ impl Palette {
                     _ => vec!["pabrica-dark".into(), "pabrica-light".into()],
                 };
                 p.commands = commands(&names, &ActiveKeys::get(cx));
+                if let Ok(Reply::Config(c)) = &config {
+                    p.pins = pins_of(c.pointer("/ui/pins").unwrap_or(&serde_json::Value::Null));
+                }
                 if let Ok(Reply::Recent(r)) = recent {
                     p.recent = r;
                 }
@@ -686,13 +744,14 @@ impl Palette {
     }
 
     fn rerank(&mut self) {
-        self.entries = rank(
+        let entries = rank(
             &self.query,
             &self.hits,
             &self.agents,
             &self.commands,
             &self.recent,
         );
+        self.entries = with_pins(entries, &self.query, &self.pins);
     }
 
     fn confirm(&mut self, path: IndexPath, cx: &mut Context<Self>) {
@@ -921,6 +980,29 @@ mod tests {
         let titles: Vec<&str> = out.iter().map(|e| e.title.as_str()).collect();
         assert_eq!(titles, ["login api", "login page", "login todo"]);
         assert_eq!(out[0].group, Group::Board);
+    }
+
+    #[test]
+    fn pinned_pages_match_by_title_or_url_and_open_in_the_web_view() {
+        let pins = pins_of(&serde_json::json!([
+            { "title": "Mentoring", "url": "https://wiki.example/mentor" },
+            { "url": "https://grafana.example/d/doors" }
+        ]));
+        assert_eq!(pins[1].0, "grafana.example", "no title: the host");
+        let find = |q: &str| with_pins(Vec::new(), &parse_query(q), &pins);
+        let by_title = find("mentor");
+        assert_eq!(by_title.len(), 1);
+        assert_eq!(by_title[0].group, Group::Pinned);
+        assert_eq!(
+            by_title[0].target,
+            Target::Web("https://wiki.example/mentor".into())
+        );
+        assert_eq!(find("doors")[0].title, "grafana.example", "by URL");
+        assert!(
+            find("").is_empty(),
+            "an empty query shows recent items instead"
+        );
+        assert!(find(">mentor").is_empty(), "not in the command scope");
     }
 
     #[test]
