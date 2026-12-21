@@ -866,7 +866,8 @@ impl Workspace {
             (_, Page::History) => window.focus(&self.history.focus_handle(cx), cx),
             (_, Page::Devops) => window.focus(&self.devops.focus_handle(cx), cx),
             (_, Page::Settings) => window.focus(&self.settings.focus_handle(cx), cx),
-            (_, Page::Board) if self.active_tab.is_none() => {
+            // An opened item's pane keeps the keys it was given above.
+            (_, Page::Board) if self.active_tab.is_none() && self.detail.is_none() => {
                 window.focus(&self.board.focus_handle(cx), cx)
             }
             _ => {}

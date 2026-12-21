@@ -139,20 +139,27 @@ fn esc_from_the_new_row_dialog_gives_the_keys_back_to_the_board() {
     });
 }
 
-/// Opens `e` in the shell's detail pane, as search or history does, and returns the pane's handle.
+/// Opens `e` in the shell's detail pane, as search does, and returns the pane's handle.
 fn open_detail(
     ws: &Entity<Workspace>,
     e: pabrica_core::EntityRef,
     cx: &mut VisualTestContext,
 ) -> gpui::FocusHandle {
-    ws.update_in(cx, |w, window, cx| {
-        w.go(pabrica_core::Route::Entity(e), window, cx)
+    let palette = ws.read_with(cx, |w, _| w.palette.clone());
+    palette.update(cx, |_, cx| {
+        cx.emit(crate::palette::PaletteEvent::Go(
+            pabrica_core::Route::Entity(e),
+        ))
     });
     settle(cx);
-    // Opening leaves the keys on the board; Shift+L moves them to the pane.
-    cx.simulate_keystrokes("shift-l");
     let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
-    cx.update(|_, cx| pane.focus_handle(cx))
+    let pane = cx.update(|_, cx| pane.focus_handle(cx));
+    assert_eq!(
+        focused(cx),
+        Some(pane.clone()),
+        "the opened pane has the keys"
+    );
+    pane
 }
 
 #[test]
@@ -287,5 +294,18 @@ fn slash_filters_the_board_and_esc_leaves_the_box_with_the_text_kept() {
         assert_eq!(focused(cx), Some(board), "Esc gives the keys back");
         let text = view.read_with(cx, |b, _| b.filter().text.clone());
         assert_eq!(text.as_deref(), Some("zqx"), "the text stays");
+    });
+}
+
+#[test]
+fn opening_an_item_from_search_gives_its_pane_the_keys() {
+    big_stack(|| {
+        let id = FakeState::sample().tasks[0].id.clone();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        // `open_detail` asserts the pane has the keys without a Shift+L.
+        let pane = open_detail(&ws, pabrica_core::EntityRef::Task(id), cx);
+        cx.simulate_keystrokes("j");
+        assert_eq!(focused(cx), Some(pane), "j moves in the pane");
     });
 }
