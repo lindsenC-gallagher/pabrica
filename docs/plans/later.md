@@ -2,6 +2,12 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Notifications show at most 3 lines until selected (2026-12-21).** Long notifications, such as a triage comment or a command an agent wants to run, take up lots of room in the feed.
+  - **Not selected:** cut the text to 3 lines and end it with "…".
+  - **Selected:** show the whole text, whether you got there by keyboard cursor or click.
+  - **Moving away:** the item shrinks back to 3 lines.
+  - **Header:** the time and row ref stay visible either way.
+
 - **Divider lines between notifications (2026-12-21).** In the feed, items run together with no line between them. Draw a thin 1 px line in the border colour between items, but not above the first or below the last. This makes it easier to see where one ends and the next starts, especially when one wraps to two lines.
 
 - **Snooze asks how long (2026-12-21).** Snooze on a notification (button or key) puts it away for a fixed hour (`SNOOZE` in `toast.rs`). Make it open a small modal instead:
