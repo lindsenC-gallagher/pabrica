@@ -531,6 +531,34 @@ async fn task_assign_is_kept_by_the_orchestrator_and_checked() {
 }
 
 #[tokio::test]
+async fn unassigning_an_in_progress_task_with_no_session_requeues_it() {
+    let h = H::new();
+    h.feature("Strand me").await;
+    h.sessions(1).await;
+    let tasks = h.tasks().await;
+    let develop = tasks
+        .iter()
+        .find(|t| t.kind == TaskKind::Develop)
+        .unwrap()
+        .id
+        .clone();
+    // Dragged onto In progress: mine, started, no session.
+    h.call(Command::TaskMove {
+        id: develop.clone(),
+        to: TaskStatus::InProgress,
+    })
+    .await;
+    // "Let the orchestrator pick" clears the assignee; nobody would take it from In progress.
+    h.call(Command::TaskAssign {
+        id: develop.clone(),
+        agent: None,
+    })
+    .await;
+    let d = h.task(&develop).await;
+    assert_eq!((d.status, d.assignee), (TaskStatus::Waiting, None));
+}
+
+#[tokio::test]
 async fn task_move_drags_a_task_to_a_column_as_me() {
     let h = H::new();
     let row = h.feature("Drag me").await;

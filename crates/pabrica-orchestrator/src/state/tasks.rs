@@ -289,24 +289,31 @@ impl State {
         &mut self,
         id: &TaskId,
         agent: Option<AgentId>,
+        now: Timestamp,
     ) -> Result<(), EngineError> {
         let task = self.task(id)?.clone();
         pabrica_core::check_assign(&task, agent.as_ref(), &self.agents)?;
+        let live = task
+            .session
+            .as_ref()
+            .and_then(|s| self.session(s))
+            .filter(|s| s.state.is_live());
         let running = task.status == TaskStatus::InProgress
-            && task
-                .session
-                .as_ref()
-                .and_then(|s| self.session(s))
-                .is_some_and(|s| s.state.is_live() && Some(&s.agent_id) != agent.as_ref());
+            && live.is_some_and(|s| Some(&s.agent_id) != agent.as_ref());
         if running {
             return Err(EngineError::new(
                 ErrorCode::Conflict,
                 "the task is running; reassign it once it stops",
             ));
         }
+        let stranded = agent.is_none() && task.status == TaskStatus::InProgress && live.is_none();
         let i = self.task_index(id)?;
         self.tasks[i].assignee = agent;
         self.save_task(i);
+        // In progress with nobody on it: the scheduler takes only Waiting tasks, so requeue it.
+        if stranded {
+            self.move_task(id, TaskStatus::Waiting, TransitionCause::Requeue, now)?;
+        }
         self.board_changed(EntityRef::Row(task.row_id));
         Ok(())
     }

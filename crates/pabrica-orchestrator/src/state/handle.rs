@@ -268,7 +268,7 @@ impl State {
                 Reply::Ok
             }
             TaskAssign { id, agent } => {
-                self.assign_task(&id, agent)?;
+                self.assign_task(&id, agent, now)?;
                 self.settle_all(now);
                 Reply::Ok
             }

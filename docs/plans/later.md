@@ -37,7 +37,7 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Can't scroll up in a taken-over Claude session (2026-12-21).** Seen on T97 after "Take over in terminal". Claude Code runs on the alternate screen, where `TerminalView::on_scroll` turns the wheel into Up/Down arrows (prompt history to Claude) and Shift+PageUp scrolls pabrica's empty scrollback. Fix: when the program turns on mouse reporting, forward the wheel as mouse events (SGR when asked) instead of arrows. Add a test in the terminal view.
 
-- **Unassigning an In progress task strands it (2026-12-21).** Seen on T97: a drag from Closed onto In progress made it mine and started it with no session, then "let the orchestrator pick" (`task.assign` with no agent) cleared the assignee but left it In progress. The scheduler only takes Waiting tasks, so nobody picks it up. Fix in `State::assign_task`: clearing the assignee on an In progress task with no live session requeues it to Waiting. Add a test.
+- **Unassigning an In progress task strands it (2026-12-21).** Seen on T97: a drag from Closed onto In progress made it mine and started it with no session, then "let the orchestrator pick" (`task.assign` with no agent) cleared the assignee but left it In progress. The scheduler only takes Waiting tasks, so nobody picks it up. Fix in `State::assign_task`: clearing the assignee on an In progress task with no live session requeues it to Waiting. Add a test. **Done (2026-12-22).**
 
 - **Global search finds Pinned pages (2026-12-21).** The command palette should also match the web pages in the sidebar's Pinned section, by title and URL, and open the chosen one in the web view. Today it finds rows, tasks, todos, agents, PRs, work items and commands, but not pins (see `docs/specs/store-and-search.md`).
 
