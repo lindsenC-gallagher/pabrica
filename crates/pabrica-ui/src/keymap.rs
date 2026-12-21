@@ -1259,8 +1259,18 @@ pub static SHORTCUTS: &[Shortcut] = &[
         "Stop selecting",
         false,
     ),
+    s(
+        "ctrl-p",
+        Some("FilesView"),
+        || Box::new(crate::detail::files::QuickOpen),
+        FILES_GROUP,
+        "Open a file by name (Ctrl+F in the file finds text)",
+        false,
+    ),
 ];
 
+/// The Files tab; the editor's own Ctrl+F search panel is not in this table.
+pub const FILES_GROUP: &str = "Files";
 pub const VIM_GROUP: &str = "Vim";
 /// Vim keys stay out of text boxes and the terminal, which need the plain letters and Space.
 const NOT_TYPING: &str = "!Input && !Terminal";

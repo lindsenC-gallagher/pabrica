@@ -4,6 +4,8 @@
 
 #[path = "lsp.rs"]
 mod lsp;
+#[path = "quick_open.rs"]
+mod quick_open;
 #[path = "vim.rs"]
 mod vim;
 
@@ -21,8 +23,8 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{
-    DefinitionProvider, Editor, EditorState, GoToDefinition, HoverProvider, InputEvent, Rope,
-    RopeExt,
+    DefinitionProvider, Editor, EditorState, GoToDefinition, HoverProvider, Input, InputEvent,
+    InputState, Rope, RopeExt,
 };
 use gpui_component::{ActiveTheme, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use lsp::LspClient;
@@ -39,9 +41,16 @@ gpui::actions!(
         TreeUp,
         TreeOpen,
         TreeClose,
-        TreeLeave
+        TreeLeave,
+        QuickOpen,
+        QuickNext,
+        QuickPrev,
+        QuickPick,
+        QuickClose
     ]
 );
+/// The quick open box; its keys run ahead of the text box's own.
+const QUICK: &str = "QuickOpen > Input";
 /// The file tree with the keys.
 const TREE: &str = "FilesTree";
 
@@ -221,6 +230,21 @@ impl HoverProvider for ServerHooks {
     }
 }
 
+/// The quick open box (Ctrl+P): its text box, the folder's files once listed, and the matches.
+struct Quick {
+    input: Entity<InputState>,
+    /// `None` while the files are being listed.
+    files: Option<Arc<Vec<String>>>,
+    hits: Vec<quick_open::Hit>,
+    cursor: usize,
+    /// Where the keys go back to on Esc.
+    back: Option<gpui::FocusHandle>,
+    scroll: ScrollHandle,
+    _sub: Subscription,
+    _list: Task<()>,
+    _rank: Option<Task<()>>,
+}
+
 /// One place a symbol is used, for the references list.
 #[derive(Clone, Debug)]
 struct RefHit {
@@ -277,6 +301,9 @@ pub struct FilesView {
     /// Vim keys, when `ui.editor.vim` is on.
     vim: Option<vim::Vim>,
     _vim_keys: Option<Subscription>,
+    quick: Option<Quick>,
+    /// The next file shown takes the keys (after quick open).
+    focus_editor: bool,
 }
 
 impl FilesView {
@@ -296,6 +323,10 @@ impl FilesView {
                 KeyBinding::new("enter", TreeOpen, Some(TREE)),
                 KeyBinding::new("h", TreeClose, Some(TREE)),
                 KeyBinding::new("escape", TreeLeave, Some(TREE)),
+                KeyBinding::new("down", QuickNext, Some(QUICK)),
+                KeyBinding::new("up", QuickPrev, Some(QUICK)),
+                KeyBinding::new("enter", QuickPick, Some(QUICK)),
+                KeyBinding::new("escape", QuickClose, Some(QUICK)),
             ]);
         }
         cx.spawn(async move |this, cx| {
@@ -372,6 +403,8 @@ impl FilesView {
             _release: release,
             vim: None,
             _vim_keys: None,
+            quick: None,
+            focus_editor: false,
         }
     }
 
@@ -549,6 +582,9 @@ impl FilesView {
         }));
         if let Some(at) = at {
             editor.update(cx, |e, cx| e.set_cursor_position(at, window, cx));
+        }
+        if std::mem::take(&mut self.focus_editor) {
+            editor.update(cx, |e, cx| e.focus(window, cx));
         }
         self.editor = Some(editor);
         self.note = self
@@ -912,6 +948,177 @@ impl FilesView {
         cx.notify();
     }
 
+    /// Ctrl+P: opens the quick open box and lists the folder's files off the UI thread.
+    fn quick_open(&mut self, _: &QuickOpen, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if let Some(q) = &self.quick {
+            return q.input.update(cx, |i, cx| i.focus(window, cx));
+        }
+        crate::telemetry::ui(cx, "files.quick_open", None, Value::Null);
+        let back = window.focused(cx);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Go to a file by name"));
+        input.update(cx, |i, cx| i.focus(window, cx));
+        let sub = cx.subscribe(&input, |v, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                v.quick_rank(cx);
+            }
+        });
+        let list = cx.spawn(async move |this, cx| {
+            let files = cx
+                .background_spawn(async move { quick_open::list_files(&root, &SKIP) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(q) = &mut v.quick {
+                    q.files = Some(Arc::new(files));
+                }
+                v.quick_rank(cx);
+            });
+        });
+        self.quick = Some(Quick {
+            input,
+            files: None,
+            hits: Vec::new(),
+            cursor: 0,
+            back,
+            scroll: ScrollHandle::new(),
+            _sub: sub,
+            _list: list,
+            _rank: None,
+        });
+        cx.notify();
+    }
+
+    /// Ranks the files against the box's text off the UI thread; a newer query drops an older one.
+    fn quick_rank(&mut self, cx: &mut Context<Self>) {
+        let Some(q) = &mut self.quick else {
+            return;
+        };
+        let Some(files) = q.files.clone() else {
+            return;
+        };
+        let query = q.input.read(cx).value().to_string();
+        q._rank = Some(cx.spawn(async move |this, cx| {
+            let hits = cx
+                .background_spawn(
+                    async move { quick_open::rank(&files, &query, quick_open::SHOWN) },
+                )
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(q) = &mut v.quick {
+                    q.hits = hits;
+                    q.cursor = 0;
+                    q.scroll.scroll_to_item(0);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn quick_step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(q) = &mut self.quick {
+            let last = q.hits.len().saturating_sub(1);
+            q.cursor = q.cursor.saturating_add_signed(by).min(last);
+            q.scroll.scroll_to_item(q.cursor);
+            cx.notify();
+        }
+    }
+
+    /// Opens match `i` (the highlighted one when `None`) in the editor and gives it the keys.
+    fn quick_pick(&mut self, i: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(q), Some(root)) = (&self.quick, self.root.clone()) else {
+            return;
+        };
+        let Some(hit) = q.hits.get(i.unwrap_or(q.cursor)) else {
+            return;
+        };
+        let path = hit.rel.split('/').fold(root, |p, s| p.join(s));
+        self.quick = None;
+        match &self.editor {
+            Some(e) if self.selected.as_ref() == Some(&path) => {
+                e.update(cx, |e, cx| e.focus(window, cx))
+            }
+            _ => self.focus_editor = true,
+        }
+        self.open_at(path, None, window, cx);
+    }
+
+    fn quick_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let back = self.quick.take().and_then(|q| q.back);
+        window.focus(back.as_ref().unwrap_or(&self.tree_focus), cx);
+        cx.notify();
+    }
+
+    fn render_quick(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let q = self.quick.as_ref()?;
+        let theme = cx.theme().clone();
+        let strong = gpui::HighlightStyle {
+            font_weight: Some(gpui::FontWeight::BOLD),
+            color: Some(theme.link),
+            ..Default::default()
+        };
+        let mut list = v_flex()
+            .id("files-quick-list")
+            .max_h(px(360.0))
+            .overflow_y_scroll()
+            .track_scroll(&q.scroll);
+        for (i, hit) in q.hits.iter().enumerate() {
+            let runs = hit.at.iter().map(|&b| {
+                let len = hit.rel[b..].chars().next().map_or(1, char::len_utf8);
+                (b..b + len, strong)
+            });
+            let text = gpui::StyledText::new(hit.rel.clone()).with_highlights(runs);
+            list = list.child(
+                div()
+                    .id(("quick", i))
+                    .flex_none()
+                    .px_3()
+                    .py_0p5()
+                    .text_sm()
+                    .truncate()
+                    .cursor_pointer()
+                    .when(i == q.cursor, |d| d.bg(theme.accent))
+                    .hover(|s| s.bg(theme.secondary_hover))
+                    .child(text)
+                    .on_click(cx.listener(move |v, _, w, cx| v.quick_pick(Some(i), w, cx))),
+            );
+        }
+        let empty = match (&q.files, q.hits.is_empty()) {
+            (None, _) => Some("Listing files…"),
+            (Some(_), true) => Some("No file matches."),
+            _ => None,
+        };
+        let panel = v_flex()
+            .key_context("QuickOpen")
+            .occlude()
+            .w(px(560.0))
+            .max_w_full()
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.radius)
+            .shadow_lg()
+            .child(div().p_2().child(Input::new(&q.input).small()))
+            .children(empty.map(|t| {
+                div()
+                    .px_3()
+                    .pb_2()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(t)
+            }))
+            .child(list.pb_1());
+        let overlay = h_flex()
+            .absolute()
+            .top_2()
+            .left_0()
+            .right_0()
+            .justify_center()
+            .child(panel);
+        Some(overlay.into_any_element())
+    }
+
     fn lsp_status(&self) -> Option<String> {
         let path = self.selected.as_ref()?;
         lsp::ts_language_id(path)?;
@@ -920,7 +1127,7 @@ impl FilesView {
             LspState::Off(why) | LspState::Failed(why) => why.clone(),
             LspState::Starting => "Starting the TypeScript server…".into(),
             LspState::Ready(_) => {
-                "F12 or Ctrl+click: go to definition. Shift+F12: find references.".into()
+                "F12 or Ctrl+click: go to definition. Shift+F12: find references. Ctrl+P: open a file. Ctrl+F: find in file.".into()
             }
         })
     }
@@ -1153,7 +1360,10 @@ impl Render for FilesView {
                 )
                 .into_any_element(),
             (None, Some(n)) => muted(n.clone()).into_any_element(),
-            (None, None) => muted("Pick a file on the left.".into()).into_any_element(),
+            (None, None) => {
+                muted("Pick a file on the left, or press Ctrl+P to open one by name.".into())
+                    .into_any_element()
+            }
         };
         let status = self
             .selected
@@ -1186,12 +1396,18 @@ impl Render for FilesView {
                     .children(msg.map(|m| div().text_color(theme.muted_foreground).child(m)))
             });
         let refs = self.render_refs(cx);
+        let quick = self.render_quick(cx);
         h_flex()
             .size_full()
             .items_start()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::find_references))
             .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::quick_open))
+            .on_action(cx.listener(|v, _: &QuickNext, _, cx| v.quick_step(1, cx)))
+            .on_action(cx.listener(|v, _: &QuickPrev, _, cx| v.quick_step(-1, cx)))
+            .on_action(cx.listener(|v, _: &QuickPick, w, cx| v.quick_pick(None, w, cx)))
+            .on_action(cx.listener(|v, _: &QuickClose, w, cx| v.quick_close(w, cx)))
             .on_action(cx.listener(|v, _: &TreeDown, _, cx| v.tree_step(1, cx)))
             .on_action(cx.listener(|v, _: &TreeUp, _, cx| v.tree_step(-1, cx)))
             .on_action(cx.listener(|v, _: &TreeOpen, w, cx| v.tree_open(w, cx)))
@@ -1221,9 +1437,11 @@ impl Render for FilesView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .relative()
                     .children(status)
                     .child(body)
-                    .children(refs),
+                    .children(refs)
+                    .children(quick),
             )
             .into_any_element()
     }
@@ -1389,6 +1607,76 @@ mod files_key_tests {
                 assert!(
                     cx.update(|w, _| back.is_focused(w)),
                     "Esc hands the keys back"
+                );
+            })
+            .unwrap();
+        run.join().unwrap();
+    }
+
+    /// Ctrl+P opens quick open, typing ranks the files, Enter opens the best one with the keys,
+    /// and Ctrl+F there opens the editor's own find panel.
+    #[test]
+    fn ctrl_p_opens_a_file_by_name_and_ctrl_f_finds_in_it() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let state = pabrica_core::fixtures::FakeState::sample();
+                let id = state.rows[0].id.clone();
+                let engine = pabrica_core::fixtures::FakeEngine::start_with(state);
+                let mut app = gpui::TestAppContext::single();
+                app.update(|cx| {
+                    gpui_component::init(cx);
+                    crate::keymap::bind(cx);
+                });
+                let (files, cx) = app.add_window_view(|_, cx| FilesView::new(engine, id, cx));
+                let back = cx.update(|_, cx| cx.focus_handle());
+                settle(cx);
+                cx.update(|w, cx| files.update(cx, |f, cx| f.focus_tree(back, w, cx)));
+                cx.simulate_keystrokes("ctrl-p");
+                settle(cx);
+                let typing = cx.update(|w, cx| {
+                    let f = files.read(cx);
+                    f.quick
+                        .as_ref()
+                        .map(|q| q.input.focus_handle(cx).is_focused(w))
+                });
+                assert_eq!(typing, Some(true), "Ctrl+P opens the box with the keys");
+                // The fake row's folder is this crate.
+                cx.simulate_input("detail/files.rs");
+                settle(cx);
+                let top = files.read_with(cx, |f, _| f.quick.as_ref().unwrap().hits[0].rel.clone());
+                assert_eq!(top, "src/detail/files.rs");
+                cx.simulate_keystrokes("down up enter");
+                settle(cx);
+                let (open, gone) =
+                    files.read_with(cx, |f, _| (f.selected.clone(), f.quick.is_none()));
+                assert!(gone, "Enter closes the box");
+                assert!(open.unwrap().ends_with("src/detail/files.rs"));
+                let editor = files
+                    .read_with(cx, |f, _| f.editor.clone())
+                    .expect("the file shows");
+                assert!(
+                    cx.update(|w, cx| editor.focus_handle(cx).is_focused(w)),
+                    "the editor has the keys"
+                );
+                cx.simulate_keystrokes("ctrl-f");
+                settle(cx);
+                assert!(
+                    editor.read_with(cx, |e, _| e.search_session().open),
+                    "Ctrl+F finds in the file"
+                );
+                cx.simulate_keystrokes("escape");
+                cx.update(|w, cx| files.update(cx, |f, cx| f.tree_focus.focus(w, cx)));
+                cx.simulate_keystrokes("ctrl-p");
+                settle(cx);
+                cx.simulate_keystrokes("escape");
+                assert!(
+                    files.read_with(cx, |f, _| f.quick.is_none()),
+                    "Esc closes the box"
+                );
+                assert!(
+                    cx.update(|w, cx| files.read(cx).tree_focus.is_focused(w)),
+                    "and gives the keys back"
                 );
             })
             .unwrap();
