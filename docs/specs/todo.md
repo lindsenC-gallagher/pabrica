@@ -109,7 +109,7 @@ UI side built by S12 (`pabrica-ui/src/todo/`, `markdown.rs`). Wired into the she
 **Done**
 
 - **List**: Overdue, Today, Upcoming, No date and Done (collapsed) sections, filter, due-soon colouring (within 2 hours), reminder count, link chips that open their target.
-- **Keys**: `n` quick add with a removable parsed-date chip, `e`/`Enter` edit, `x` done, `d` due, `r` reminder, `s` snooze (to tomorrow 09:00), `l` link, `o` open first link, `p` promote, `Delete` with `u`/`Ctrl+Z` undo, `Alt+↑↓` reorder, `/` filter, `Shift+D` show Done.
+- **Keys**: `n` quick add with a removable parsed-date chip, `e`/`Enter` edit, `x` done, `d` due, `r` reminder, `s` snooze (asks how long, see notifications spec), `l` link, `o` open first link, `p` promote, `Delete` with `u`/`Ctrl+Z` undo, `Alt+↑↓` reorder, `/` filter, `Shift+D` show Done.
 - **Editor**: title, markdown source and preview, `Ctrl+E` view mode, `Ctrl+S` and `Esc` save. Reminders and links show as removable chips. Pasting or dropping an image calls `attachment.add` and inserts the link.
 - **Markdown pane** (`MarkdownPane`): gpui-component markdown, `attachment://` images, mermaid blocks behind `MermaidRenderer`.
 - **Opening a todo records a history visit.**

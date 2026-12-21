@@ -1,6 +1,6 @@
 //! Pure rules behind the Todo page: grouping, filtering, labels and input parsing.
 
-use chrono::{Datelike, Duration, FixedOffset, NaiveTime, TimeZone, Utc};
+use chrono::{Datelike, Duration, FixedOffset};
 use pabrica_core::{
     EntityRef, PrRef, Reminder, ReminderWhen, RowId, TaskId, Timestamp, Todo, TodoId, TodoSection,
     TodoView, parse_quick_add, reminder_due_at, todo_section,
@@ -173,15 +173,6 @@ pub fn reminder_label(t: &Todo, r: &Reminder, now: Timestamp, tz: FixedOffset) -
     format!("{base}{state}")
 }
 
-/// Tomorrow at 09:00 local: where `s` (snooze) moves a todo's due date.
-pub fn snooze_target(now: Timestamp, tz: FixedOffset) -> Timestamp {
-    let day = now.with_timezone(&tz).date_naive() + Duration::days(1);
-    let nine = NaiveTime::from_hms_opt(9, 0, 0).unwrap_or(NaiveTime::MIN);
-    tz.from_local_datetime(&day.and_time(nine))
-        .single()
-        .map_or(now + Duration::days(1), |d| d.with_timezone(&Utc))
-}
-
 /// Reads what the user typed or pasted as a link: an id (`row_…`, `task_…`, `todo_…`),
 /// a GitHub pull request or GitLab merge request URL, or any other http(s) URL.
 pub fn parse_link(text: &str) -> Option<EntityRef> {
@@ -272,6 +263,7 @@ pub fn reorder(items: &[&TodoView], id: &TodoId, up: bool) -> Option<[(TodoId, i
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{TimeZone, Utc};
 
     fn utc() -> FixedOffset {
         FixedOffset::east_opt(0).unwrap()
@@ -450,14 +442,6 @@ mod tests {
             reminder_label(&undated, &r, now(), utc()),
             "2h before · needs a due date"
         );
-    }
-
-    #[test]
-    fn snooze_is_tomorrow_nine_local() {
-        assert_eq!(snooze_target(now(), utc()), at(17, 9, 0));
-        let nz = FixedOffset::east_opt(13 * 3600).unwrap();
-        // 23:00 Wednesday in NZ, so tomorrow is Thursday 09:00 NZ = Wednesday 20:00 UTC.
-        assert_eq!(snooze_target(now(), nz), at(16, 20, 0));
     }
 
     #[test]

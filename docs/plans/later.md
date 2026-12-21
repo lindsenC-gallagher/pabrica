@@ -4,28 +4,28 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **The leader menu's `w` section follows focus, not the page (2026-12-21).** With the notifications feed focused over the board, Space opens the leader menu with "Board: press w, then" and the board's keys (hold row, split, close…). Those don't apply to what you're in. `leader_menu` in `shell/actions.rs` picks the section from `self.page` (`leader::page_menu`). It should pick it from the focused panel first: the feed shows "Notifications: press w, then" with its keys (mark read, snooze, open, mark all read, next/previous tab, filter). The detail pane and Ask Claude should do the same. Only fall back to the page when no panel has focus.
 
-- **Unread counts on the feed's tabs (2026-12-21).** The tabs (All, Mentions, Waiting on you, Pull requests, Other) don't say where the unread items are. Show each tab's unread count beside its name, such as "Mentions 3", as a small badge. Hide the badge at 0. All counts every unread item. The counts update live as items arrive, are read or are snoozed.
+- **Unread counts on the feed's tabs (2026-12-21).** The tabs (All, Mentions, Waiting on you, Pull requests, Other) don't say where the unread items are. Show each tab's unread count beside its name, such as "Mentions 3", as a small badge. Hide the badge at 0. All counts every unread item. The counts update live as items arrive, are read or are snoozed. **Done (2026-12-22).**
 
-- **Notifications show at most 3 lines until selected (2026-12-21).** Long notifications, such as a triage comment or a command an agent wants to run, take up lots of room in the feed.
+- **Notifications show at most 3 lines until selected (2026-12-21).** Long notifications, such as a triage comment or a command an agent wants to run, take up lots of room in the feed. **Done (2026-12-22).**
   - **Not selected:** cut the text to 3 lines and end it with "…".
   - **Selected:** show the whole text, whether you got there by keyboard cursor or click.
   - **Moving away:** the item shrinks back to 3 lines.
   - **Header:** the time and row ref stay visible either way.
 
-- **Divider lines between notifications (2026-12-21).** In the feed, items run together with no line between them. Draw a thin 1 px line in the border colour between items, but not above the first or below the last. This makes it easier to see where one ends and the next starts, especially when one wraps to two lines.
+- **Divider lines between notifications (2026-12-21).** In the feed, items run together with no line between them. Draw a thin 1 px line in the border colour between items, but not above the first or below the last. This makes it easier to see where one ends and the next starts, especially when one wraps to two lines. **Done (2026-12-22).**
 
-- **Snooze asks how long (2026-12-21).** Snooze on a notification (button or key) puts it away for a fixed hour (`SNOOZE` in `toast.rs`). Make it open a small modal instead:
+- **Snooze asks how long (2026-12-21).** Snooze on a notification (button or key) puts it away for a fixed hour (`SNOOZE` in `toast.rs`). Make it open a small modal instead: **Done (2026-12-22).**
   - **Common values:** 15 min, 1 hour, 3 hours, tomorrow 09:00 and next Monday 09:00, each with a number key.
   - **Your own value:** a box that takes "45m", "2h", "3d" or a time like "16:30".
   - **Keys:** Enter picks the choice under the cursor, and Esc cancels.
   - **Remember the last choice** and put the cursor on it next time.
   - **Same picker for todos:** use it for todo snooze (`s`, today fixed to tomorrow 09:00) too, so both work the same way.
 
-- **Agent notifications get icons that say what they want (2026-12-21).** `kind_icon` in `toast.rs` gives every Waiting on you item the hand icon. Give `AgentQuestion` ("An agent asks") a question-mark icon (Lucide `circle-question-mark`), and `AgentPermission` ("An agent wants to run …") a terminal icon (Lucide `square-terminal`), and `AgentFailed` ("ccws-1 failed on …") a blocked icon (Lucide `octagon-x` or `ban`, in the error colour). Add them to `gpui-kit-assets` if they're missing. This applies in the feed and in the toast.
+- **Agent notifications get icons that say what they want (2026-12-21).** `kind_icon` in `toast.rs` gives every Waiting on you item the hand icon. Give `AgentQuestion` ("An agent asks") a question-mark icon (Lucide `circle-question-mark`), and `AgentPermission` ("An agent wants to run …") a terminal icon (Lucide `square-terminal`), and `AgentFailed` ("ccws-1 failed on …") a blocked icon (Lucide `octagon-x` or `ban`, in the error colour). Add them to `gpui-kit-assets` if they're missing. This applies in the feed and in the toast. **Done (2026-12-22).**
 
-- **`[` and `]` move between the notification feed's tabs (2026-12-21).** The feed's filter row (All, Mentions, Waiting on you, Pull requests, Other) steps with `h`/`l` and the arrow keys, but not with `[` and `]`. `[` should select the tab to the left and `]` the one to the right, wrapping at the ends, while the feed has focus and the Filter box does not. Show the keys in the tabs' tooltips.
+- **`[` and `]` move between the notification feed's tabs (2026-12-21).** The feed's filter row (All, Mentions, Waiting on you, Pull requests, Other) steps with `h`/`l` and the arrow keys, but not with `[` and `]`. `[` should select the tab to the left and `]` the one to the right, wrapping at the ends, while the feed has focus and the Filter box does not. Show the keys in the tabs' tooltips. **Done (2026-12-22).**
 
-- **Notifications look different when read and unread (2026-12-21).** In the feed, a read notification looks the same as an unread one. Give unread ones a clear mark, such as a dot or accent bar, bold title and normal text. Show read ones with grayer text (the muted text colour, title included) and no dot. The engine already tracks read state (`notification.read`), so this is a UI change only.
+- **Notifications look different when read and unread (2026-12-21).** In the feed, a read notification looks the same as an unread one. Give unread ones a clear mark, such as a dot or accent bar, bold title and normal text. Show read ones with grayer text (the muted text colour, title included) and no dot. The engine already tracks read state (`notification.read`), so this is a UI change only. **Done (2026-12-22).**
 
 - **Ask Claude header buttons get tooltips (2026-12-21).** The four icon buttons at the top of the panel (chat list, new chat, expand, close) show nothing on hover. Each should show what it does and its shortcut, such as "New chat (Ctrl+Shift+J)" and "Close (Esc)".
 

@@ -731,6 +731,22 @@ pub static SHORTCUTS: &[Shortcut] = &[
         false,
     ),
     s(
+        "]",
+        Some("Feed && !Input"),
+        || Box::new(NextTab),
+        FEED_GROUP,
+        "Next tab",
+        false,
+    ),
+    s(
+        "[",
+        Some("Feed && !Input"),
+        || Box::new(PrevTab),
+        FEED_GROUP,
+        "Previous tab",
+        false,
+    ),
+    s(
         "right",
         Some(FEED),
         || Box::new(NextTab),

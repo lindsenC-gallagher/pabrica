@@ -34,7 +34,9 @@ gpui_kit_assets::icon_assets!(
         FileCog,
         FileImage,
         FileLock,
-        FileTerminal
+        FileTerminal,
+        CircleQuestionMark,
+        OctagonX
     ]
 );
 

@@ -455,25 +455,30 @@ impl TodoPage {
         .detach();
     }
 
-    fn snooze(&mut self, cx: &mut Context<Self>) {
+    /// `s`: asks how long, then moves the due date there.
+    fn snooze(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.selected() else {
             return;
         };
-        let until = logic::snooze_target(Utc::now(), local_tz());
-        let patch = TodoPatch {
-            due_at: Some(Some(until)),
-            ..Default::default()
-        };
-        let label = format!(
-            "Snoozed to {}",
-            logic::due_label(until, Utc::now(), local_tz())
-        );
-        self.send(
-            vec![Command::TodoUpdate {
-                id: t.todo.id.clone(),
-                patch,
-            }],
-            label,
+        let (id, this) = (t.todo.id.clone(), cx.entity().downgrade());
+        crate::snooze_picker::open(
+            "Snooze todo",
+            move |until, _, cx| {
+                let patch = TodoPatch {
+                    due_at: Some(Some(until)),
+                    ..Default::default()
+                };
+                let label = format!(
+                    "Snoozed to {}",
+                    logic::due_label(until, Utc::now(), local_tz())
+                );
+                let cmd = Command::TodoUpdate {
+                    id: id.clone(),
+                    patch,
+                };
+                let _ = this.update(cx, |t, cx| t.send(vec![cmd], label, cx));
+            },
+            window,
             cx,
         );
     }
@@ -1509,7 +1514,7 @@ impl Render for TodoPage {
                     this.open_link(link, window, cx)
                 }
             }))
-            .on_action(cx.listener(|this, _: &Snooze, _, cx| this.snooze(cx)))
+            .on_action(cx.listener(|this, _: &Snooze, w, cx| this.snooze(w, cx)))
             .on_action(cx.listener(|this, _: &Delete, _, cx| this.delete(cx)))
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo_delete(cx)))
             .on_action(cx.listener(|this, _: &Filter, window, cx| {

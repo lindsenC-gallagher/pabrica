@@ -480,6 +480,43 @@ fn the_feed_scrolls_to_its_cursor_jumps_runs_buttons_by_number_and_esc_leaves_th
 }
 
 #[test]
+fn brackets_step_the_feed_tabs_and_s_asks_how_long_to_snooze() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, many_notifications());
+        let feed = ws.read_with(cx, |w, _| w.feed.clone());
+        cx.simulate_keystrokes("space n n");
+        settle(cx);
+        let group = |cx: &mut VisualTestContext| feed.read_with(cx, |f, _| f.group);
+        assert_eq!(group(cx), None);
+        cx.simulate_keystrokes("]");
+        assert_eq!(group(cx), Some(pabrica_core::NotifyGroup::ALL[0]));
+        cx.simulate_keystrokes("[ [");
+        assert_eq!(
+            group(cx),
+            pabrica_core::NotifyGroup::ALL.last().copied(),
+            "wraps"
+        );
+        cx.simulate_keystrokes("]");
+        settle(cx);
+        let before = feed.read_with(cx, |f, _| f.items.len());
+        cx.simulate_keystrokes("s");
+        assert!(
+            cx.update(|w, cx| w.has_active_dialog(cx)),
+            "s opens the picker"
+        );
+        assert_eq!(feed.read_with(cx, |f, _| f.items.len()), before, "not yet");
+        cx.simulate_keystrokes("2");
+        settle(cx);
+        assert!(
+            !cx.update(|w, cx| w.has_active_dialog(cx)),
+            "2 picks 1 hour"
+        );
+        assert_eq!(feed.read_with(cx, |f, _| f.items.len()), before - 1);
+    });
+}
+
+#[test]
 fn the_sidebar_jumps_steps_the_board_kind_and_reaches_the_agents() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();

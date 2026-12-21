@@ -33,11 +33,34 @@ pub fn kind_icon(kind: NotificationKind) -> gpui_component::Icon {
     use gpui_kit_assets::IconName as K;
     match (kind, kind.group()) {
         (NotificationKind::WorkItemChanged, _) => K::SquareKanban.into(),
+        (NotificationKind::AgentQuestion, _) => K::CircleQuestionMark.into(),
+        (NotificationKind::AgentPermission, _) => K::SquareTerminal.into(),
+        (NotificationKind::AgentFailed, _) => K::OctagonX.into(),
         (_, NotifyGroup::Mentions) => K::AtSign.into(),
         (_, NotifyGroup::WaitingOnMe) => K::Hand.into(),
         (_, NotifyGroup::Prs) => K::GitPullRequest.into(),
         (_, NotifyGroup::Other) => gpui_component::IconName::Bell.into(),
     }
+}
+
+/// The icon's colour: a failed agent in the error colour, the rest muted.
+fn kind_icon_color(kind: NotificationKind, cx: &App) -> gpui::Hsla {
+    match kind {
+        NotificationKind::AgentFailed => cx.theme().danger,
+        _ => cx.theme().muted_foreground,
+    }
+}
+
+/// Unread notifications in each feed tab, All first, in the tabs' order.
+fn unread_counts(all: &[Notification]) -> Vec<usize> {
+    std::iter::once(None)
+        .chain(NotifyGroup::ALL.map(Some))
+        .map(|g| {
+            all.iter()
+                .filter(|n| n.read_at.is_none() && g.is_none_or(|g| n.kind.group() == g))
+                .count()
+        })
+        .collect()
 }
 
 /// Whether every word of `q` is in the title or body, case ignored.
@@ -48,12 +71,31 @@ fn feed_matches(n: &Notification, q: &str) -> bool {
         .all(|w| text.contains(w))
 }
 
-/// How long Snooze puts a notification away; it comes back unread with a new toast.
-const SNOOZE: chrono::Duration = chrono::Duration::hours(1);
-
-fn snooze(engine: &EngineHandle, id: NotificationId, cx: &mut App) {
-    let until = chrono::Utc::now() + SNOOZE;
-    run(engine, Command::NotificationSnooze { id, until }, cx);
+/// Asks how long, then puts the notification away; it comes back unread with a new toast.
+fn ask_snooze(
+    engine: &EngineHandle,
+    id: NotificationId,
+    then: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let engine = engine.clone();
+    crate::snooze_picker::open(
+        "Snooze notification",
+        move |until, window, cx| {
+            run(
+                &engine,
+                Command::NotificationSnooze {
+                    id: id.clone(),
+                    until,
+                },
+                cx,
+            );
+            then(window, cx);
+        },
+        window,
+        cx,
+    );
 }
 
 /// Opens an entity in the app; the shell supplies it.
@@ -217,13 +259,21 @@ impl ToastStack {
         let (engine, snooze_id) = (self.engine.clone(), n.id.clone());
         row = row.child(
             Button::new(SharedString::from(format!("toast-snooze-{}", n.id.0)))
-                .label("Snooze 1h")
+                .label("Snooze…")
                 .small()
                 .ghost()
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_click(cx.listener(move |_, _, window, cx| {
                     cx.stop_propagation();
-                    snooze(&engine, snooze_id.clone(), cx);
-                    s.dismiss(&snooze_id, cx);
+                    let (stack, id) = (cx.entity().downgrade(), snooze_id.clone());
+                    ask_snooze(
+                        &engine,
+                        snooze_id.clone(),
+                        move |_, cx| {
+                            let _ = stack.update(cx, |s, cx| s.dismiss(&id, cx));
+                        },
+                        window,
+                        cx,
+                    );
                 })),
         );
         let close_id = n.id.clone();
@@ -260,6 +310,13 @@ impl ToastStack {
                 cx.notify();
             }))
             .when(hovered && !self.on_button, |c| c.opacity(0.25))
+            .child(
+                kind_icon(n.kind)
+                    .small()
+                    .flex_none()
+                    .mt(px(2.0))
+                    .text_color(kind_icon_color(n.kind, cx)),
+            )
             .child(body.child(keep_opaque(format!("toast-row-{}", n.id.0), row, cx)))
             .child(keep_opaque(
                 format!("toast-x-{}", n.id.0),
@@ -326,6 +383,8 @@ pub struct Feed {
     engine: EngineHandle,
     /// The sidebar icon it was opened from; `None` shows every notification.
     pub group: Option<NotifyGroup>,
+    /// Every unresolved notification, newest first; `items` is the shown part.
+    all: Vec<Notification>,
     pub(crate) items: Vec<Notification>,
     pub(crate) cursor: usize,
     focus: FocusHandle,
@@ -350,7 +409,7 @@ impl Feed {
             &filter,
             window,
             |f: &mut Self, _, ev: &InputEvent, window, cx| match ev {
-                InputEvent::Change => f.refresh(cx),
+                InputEvent::Change => f.apply(cx),
                 InputEvent::PressEnter { .. } => window.focus(&f.focus, cx),
                 _ => {}
             },
@@ -358,6 +417,7 @@ impl Feed {
         Self {
             engine,
             group: None,
+            all: Vec::new(),
             items: Vec::new(),
             cursor: 0,
             focus: cx.focus_handle(),
@@ -371,6 +431,7 @@ impl Feed {
     pub fn show_group(&mut self, group: Option<NotifyGroup>, cx: &mut Context<Self>) {
         self.group = group;
         self.cursor = 0;
+        self.apply(cx);
         self.refresh(cx);
     }
 
@@ -384,25 +445,49 @@ impl Feed {
                 })
                 .await;
             let _ = this.update(cx, |f, cx| {
-                let q = f.filter.read(cx).value().to_string();
                 if let Ok(Reply::Notifications(mut n)) = r {
-                    n.retain(|n| {
-                        n.resolved_at.is_none()
-                            && f.group.is_none_or(|g| n.kind.group() == g)
-                            && feed_matches(n, &q)
-                    });
+                    n.retain(|n| n.resolved_at.is_none());
                     n.sort_by_key(|n| std::cmp::Reverse(n.created_at));
-                    f.items = n;
-                    f.cursor = f.cursor.min(f.items.len().saturating_sub(1));
-                    cx.notify();
+                    f.all = n;
+                    f.apply(cx);
                 }
             });
         })
         .detach();
     }
 
+    /// Rebuilds the shown list from `all` with the tab and the filter.
+    fn apply(&mut self, cx: &mut Context<Self>) {
+        let q = self.filter.read(cx).value().to_string();
+        self.items = self
+            .all
+            .iter()
+            .filter(|n| self.group.is_none_or(|g| n.kind.group() == g) && feed_matches(n, &q))
+            .cloned()
+            .collect();
+        self.cursor = self.cursor.min(self.items.len().saturating_sub(1));
+        cx.notify();
+    }
+
+    /// Marks these read here, before the engine's change comes back.
+    fn set_read(&mut self, ids: &[NotificationId], cx: &mut Context<Self>) {
+        let now = chrono::Utc::now();
+        for n in &mut self.all {
+            if ids.contains(&n.id) {
+                n.read_at.get_or_insert(now);
+            }
+        }
+        self.apply(cx);
+    }
+
+    /// Takes one out of the feed here, before the engine's change comes back.
+    fn remove(&mut self, id: &NotificationId, cx: &mut Context<Self>) {
+        self.all.retain(|n| &n.id != id);
+        self.apply(cx);
+    }
+
     fn open(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(n) = self.items.get_mut(ix) else {
+        let Some(n) = self.items.get(ix).cloned() else {
             return;
         };
         crate::telemetry::ui(
@@ -412,31 +497,38 @@ impl Feed {
             serde_json::Value::Null,
         );
         mark_read(&self.engine, n.id.clone(), cx);
-        n.read_at = Some(chrono::Utc::now());
-        if let Some(t) = n.target.clone() {
+        self.set_read(std::slice::from_ref(&n.id), cx);
+        if let Some(t) = n.target {
             cx.emit(FeedEvent::Open(t));
         }
-        cx.notify();
     }
 
     fn dismiss(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if ix >= self.items.len() {
+        let Some(id) = self.items.get(ix).map(|n| n.id.clone()) else {
             return;
-        }
-        let n = self.items.remove(ix);
-        run(&self.engine, Command::NotificationDismiss { id: n.id }, cx);
-        self.cursor = self.cursor.min(self.items.len().saturating_sub(1));
-        cx.notify();
+        };
+        run(
+            &self.engine,
+            Command::NotificationDismiss { id: id.clone() },
+            cx,
+        );
+        self.remove(&id, cx);
     }
 
-    fn snooze(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if ix >= self.items.len() {
+    fn ask_snooze(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.items.get(ix).map(|n| n.id.clone()) else {
             return;
-        }
-        let n = self.items.remove(ix);
-        snooze(&self.engine, n.id, cx);
-        self.cursor = self.cursor.min(self.items.len().saturating_sub(1));
-        cx.notify();
+        };
+        let (feed, gone) = (cx.entity().downgrade(), id.clone());
+        ask_snooze(
+            &self.engine,
+            id,
+            move |_, cx| {
+                let _ = feed.update(cx, |f, cx| f.remove(&gone, cx));
+            },
+            window,
+            cx,
+        );
     }
 
     /// Moves the cursor to `ix` and scrolls the list to keep it in view.
@@ -473,12 +565,12 @@ impl Feed {
         if ids.is_empty() {
             return;
         }
-        run(&self.engine, Command::NotificationRead { ids }, cx);
-        let now = chrono::Utc::now();
-        for n in &mut self.items {
-            n.read_at.get_or_insert(now);
-        }
-        cx.notify();
+        run(
+            &self.engine,
+            Command::NotificationRead { ids: ids.clone() },
+            cx,
+        );
+        self.set_read(&ids, cx);
     }
 }
 
@@ -486,7 +578,8 @@ impl Render for Feed {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let keyed = self.focus.contains_focused(window, cx);
         let theme = cx.theme();
-        let mut list = v_flex().gap_1();
+        let badge_bg = theme.primary.opacity(0.2);
+        let mut list = v_flex();
         if self.items.is_empty() {
             list = list.child(
                 div()
@@ -498,17 +591,30 @@ impl Render for Feed {
         }
         for (i, n) in self.items.iter().enumerate() {
             let selected = i == self.cursor;
+            let unread = n.read_at.is_none();
+            // Read ones go gray, title included; unread ones get a dot and a bold title.
+            let text = if unread {
+                theme.foreground
+            } else {
+                theme.muted_foreground
+            };
             let icon = kind_icon(n.kind)
                 .small()
                 .flex_none()
                 .mt(px(2.0))
-                .text_color(theme.muted_foreground);
-            let title = div().flex_1().min_w_0().child(n.title.clone());
-            let title = if n.read_at.is_none() {
-                title.font_weight(gpui::FontWeight::BOLD)
-            } else {
-                title
-            };
+                .text_color(kind_icon_color(n.kind, cx));
+            let title = div()
+                .flex_1()
+                .min_w_0()
+                .text_color(text)
+                .when(unread, |t| t.font_weight(gpui::FontWeight::BOLD))
+                .child(n.title.clone());
+            let dot = div()
+                .flex_none()
+                .mt(px(7.0))
+                .size(px(6.0))
+                .rounded_full()
+                .when(unread, |d| d.bg(theme.primary));
             // The selected one offers its toast's buttons, each with a number key.
             let mut actions = h_flex().gap_1().flex_wrap();
             if selected {
@@ -530,50 +636,68 @@ impl Render for Feed {
                     );
                 }
             }
+            // One child per item, its divider inside, so `scroll_to_item` keeps the index.
+            let divider = (i > 0).then(|| div().mx_3().my_0p5().h(px(1.0)).bg(theme.border));
             list = list.child(
-                v_flex()
-                    .id(("feed", i))
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .map(|d| crate::theme::keyboard_cursor(d, selected, keyed, cx))
-                    .hover(|s| s.bg(theme.list_hover))
-                    .on_click(cx.listener(move |f, _, _, cx| {
-                        f.cursor = i;
-                        f.open(i, cx);
-                    }))
-                    .child(
-                        h_flex()
-                            .items_start()
-                            .gap_2()
-                            .child(icon)
-                            .child(title)
-                            .child(
-                                Button::new(("feed-snooze", i))
-                                    .flex_none()
-                                    .label("Snooze 1h")
-                                    .child(crate::keymap::key_hint("s"))
-                                    .xsmall()
-                                    .ghost()
-                                    .on_click(cx.listener(move |f, _, _, cx| {
-                                        cx.stop_propagation();
-                                        f.snooze(i, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "{}  {}",
-                                n.created_at
-                                    .with_timezone(&chrono::Local)
-                                    .format("%a %H:%M"),
-                                n.body
-                            )),
-                    )
-                    .child(actions),
+                v_flex().children(divider).child(
+                    v_flex()
+                        .id(("feed", i))
+                        .px_3()
+                        .py_2()
+                        .gap_0p5()
+                        .rounded_md()
+                        .map(|d| crate::theme::keyboard_cursor(d, selected, keyed, cx))
+                        .hover(|s| s.bg(theme.list_hover))
+                        .on_click(cx.listener(move |f, _, _, cx| {
+                            f.cursor = i;
+                            f.open(i, cx);
+                        }))
+                        .child(
+                            h_flex()
+                                .items_start()
+                                .gap_2()
+                                .child(dot)
+                                .child(icon)
+                                .child(title)
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .mt(px(2.0))
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(
+                                            n.created_at
+                                                .with_timezone(&chrono::Local)
+                                                .format("%a %H:%M")
+                                                .to_string(),
+                                        ),
+                                )
+                                .child(
+                                    Button::new(("feed-snooze", i))
+                                        .flex_none()
+                                        .label("Snooze…")
+                                        .child(crate::keymap::key_hint("s"))
+                                        .xsmall()
+                                        .ghost()
+                                        .on_click(cx.listener(move |f, _, window, cx| {
+                                            cx.stop_propagation();
+                                            f.ask_snooze(i, window, cx);
+                                        })),
+                                ),
+                        )
+                        .when(!n.body.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .pl(px(36.0))
+                                    .text_xs()
+                                    .text_color(text)
+                                    // Long ones show 3 lines until selected.
+                                    .when(!selected, |b| b.line_clamp(3).text_ellipsis())
+                                    .child(n.body.clone()),
+                            )
+                        })
+                        .child(actions),
+                ),
             );
         }
         v_flex()
@@ -603,7 +727,7 @@ impl Render for Feed {
             })
             .on_action(cx.listener(|f, _: &OpenSelected, _, cx| f.open(f.cursor, cx)))
             .on_action(cx.listener(|f, _: &DismissSelected, _, cx| f.dismiss(f.cursor, cx)))
-            .on_action(cx.listener(|f, _: &SnoozeSelected, _, cx| f.snooze(f.cursor, cx)))
+            .on_action(cx.listener(|f, _: &SnoozeSelected, w, cx| f.ask_snooze(f.cursor, w, cx)))
             .on_action(cx.listener(|f, _: &MarkAllRead, _, cx| f.mark_all_read(cx)))
             .on_action(
                 cx.listener(|f, _: &NextTab, _, cx| f.show_group(step_group(f.group, 1), cx)),
@@ -658,10 +782,29 @@ impl Render for Feed {
             .child({
                 // Switch group without going back to the sidebar.
                 let mut tabs = h_flex().px_3().gap_1().flex_wrap();
-                for g in std::iter::once(None).chain(NotifyGroup::ALL.map(Some)) {
+                let counts = unread_counts(&self.all);
+                for (ix, g) in std::iter::once(None)
+                    .chain(NotifyGroup::ALL.map(Some))
+                    .enumerate()
+                {
+                    let unread = counts.get(ix).copied().unwrap_or(0);
+                    let label = g.map_or("All", NotifyGroup::label);
                     let b = Button::new(SharedString::from(format!("feed-tab-{g:?}")))
-                        .label(g.map_or("All", NotifyGroup::label))
+                        .label(label)
+                        .when(unread > 0, |b| {
+                            b.child(
+                                div()
+                                    .px_1()
+                                    .min_w(px(16.0))
+                                    .rounded_full()
+                                    .text_xs()
+                                    .text_center()
+                                    .bg(badge_bg)
+                                    .child(unread.to_string()),
+                            )
+                        })
                         .xsmall()
+                        .tooltip(format!("{label} ([ previous tab, ] next tab)"))
                         .on_click(cx.listener(move |f, _, _, cx| f.show_group(g, cx)));
                     tabs = tabs.child(if self.group == g {
                         b.primary()
@@ -779,5 +922,34 @@ mod tab_tests {
         assert_eq!(step_group(None, 1), Some(NotifyGroup::ALL[0]));
         assert_eq!(step_group(None, -1), Some(last));
         assert_eq!(step_group(Some(last), 1), None);
+    }
+
+    #[test]
+    fn tab_badges_count_unread_only_and_all_counts_every_one() {
+        let n = |kind: NotificationKind, read: bool| Notification {
+            id: NotificationId::from("n"),
+            kind,
+            level: kind.default_level(),
+            title: String::new(),
+            body: String::new(),
+            target: None,
+            actions: vec![],
+            dedupe_key: String::new(),
+            created_at: chrono::Utc::now(),
+            read_at: read.then(chrono::Utc::now),
+            resolved_at: None,
+        };
+        let all = [
+            n(NotificationKind::Mention, false),
+            n(NotificationKind::Mention, true),
+            n(NotificationKind::AgentQuestion, false),
+        ];
+        let counts = unread_counts(&all);
+        let at =
+            |g: NotifyGroup| counts[1 + NotifyGroup::ALL.iter().position(|x| *x == g).unwrap()];
+        assert_eq!(counts[0], 2);
+        assert_eq!(at(NotifyGroup::Mentions), 1);
+        assert_eq!(at(NotifyGroup::WaitingOnMe), 1);
+        assert_eq!(at(NotifyGroup::Prs), 0);
     }
 }

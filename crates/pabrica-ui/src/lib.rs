@@ -25,6 +25,7 @@ mod restore;
 mod settings;
 mod shell;
 mod sidebar;
+mod snooze_picker;
 mod telemetry;
 mod terminal;
 mod theme;
