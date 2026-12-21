@@ -24,7 +24,7 @@ use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_component::table::{DataTable, TableEvent, TableState};
-use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Selectable, Sizable, WindowExt as _, h_flex, v_flex};
 use pabrica_config::{DevopsConfig, Panel};
 use pabrica_core::{
     AwsStatus, Command, DevopsView, EngineHandle, EntityRef, Incident, IncidentStatus, KubeKind,
@@ -274,6 +274,8 @@ pub struct DevopsPage {
     open_pod: Option<PodKey>,
     /// The pod pane shows in an app tab of its own, not beside the table.
     pub(crate) pod_in_tab: bool,
+    /// The open star-pattern dialog's Enter handler.
+    _dialog_sub: Option<Subscription>,
     detail: Option<Result<PodDetail, String>>,
     /// The open pod's log, tailed while its pane shows.
     pod_logs: Vec<PodLogLine>,
@@ -418,6 +420,7 @@ impl DevopsPage {
             table,
             open_pod: None,
             pod_in_tab: false,
+            _dialog_sub: None,
             detail: None,
             pod_logs: Vec::new(),
             log_errors: Vec::new(),
@@ -979,6 +982,49 @@ impl DevopsPage {
     pub(crate) fn toggle_favourite(&mut self, namespace: &str, name: &str, cx: &mut Context<Self>) {
         self.cfg.kube.toggle_favourite(namespace, name);
         self.save_kube(cx);
+    }
+
+    /// A dialog to change what a star covers, as a name or a `*` wildcard; Enter saves.
+    pub(crate) fn edit_star(
+        &mut self,
+        namespace: &str,
+        old: &str,
+        shown: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(shown.to_owned()));
+        input.update(cx, |s, cx| s.focus(window, cx));
+        let (ns, old) = (namespace.to_owned(), old.to_owned());
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            move |this, input, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    let pattern = input.read(cx).value().to_string();
+                    this.cfg.kube.set_favourite_pattern(&ns, &old, &pattern);
+                    this.save_kube(cx);
+                    window.close_dialog(cx);
+                }
+            },
+        );
+        self._dialog_sub = Some(sub);
+        let help = format!(
+            "A name, or a wildcard where * stands for any run of characters (doors-api-*). Namespace: {}. Enter saves, Esc cancels.",
+            if namespace.is_empty() {
+                "any"
+            } else {
+                namespace
+            }
+        );
+        window.open_dialog(cx, move |d, _, _| {
+            d.w(px(480.0)).title("Star pattern").child(
+                v_flex()
+                    .gap_2()
+                    .child(Input::new(&input))
+                    .child(div().text_xs().child(help.clone())),
+            )
+        });
     }
 
     /// Adds `column:value` to the filter box, from a row's menu.

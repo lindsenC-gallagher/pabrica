@@ -411,6 +411,21 @@ impl KubeView {
     }
 
     /// Stars it, or unstars it when it was starred.
+    /// Changes the star `namespace`/`old` to cover `pattern` (a name or a `*` wildcard).
+    pub fn set_favourite_pattern(&mut self, namespace: &str, old: &str, pattern: &str) {
+        let pattern = pattern.trim();
+        if pattern.is_empty() {
+            return;
+        }
+        if let Some(f) = self
+            .favourites
+            .iter_mut()
+            .find(|f| f.name == old && f.namespace == namespace)
+        {
+            f.name = pattern.to_owned();
+        }
+    }
+
     pub fn toggle_favourite(&mut self, namespace: &str, name: &str) {
         let before = self.favourites.len();
         self.favourites
@@ -710,6 +725,19 @@ cloudwatch:
         assert_eq!(c.kube.columns["pods"].widths["name"], 320.0);
         let back: DevopsConfig = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
         assert_eq!(back, c);
+        c.kube
+            .set_favourite_pattern("doors", "doors-api", "  doors-*  ");
+        assert!(
+            c.kube.is_favourite("doors", "doors-worker-7d9c5-abcde"),
+            "the pattern now covers it"
+        );
+        c.kube.set_favourite_pattern("doors", "doors-*", " ");
+        assert_eq!(
+            c.kube.favourites[0].name, "doors-*",
+            "a blank pattern is ignored"
+        );
+        c.kube
+            .set_favourite_pattern("doors", "doors-*", "doors-api");
         c.kube.toggle_favourite("doors", "doors-api");
         assert!(c.kube.favourites.is_empty());
         // An emptied list is still written, so a merge patch clears it.

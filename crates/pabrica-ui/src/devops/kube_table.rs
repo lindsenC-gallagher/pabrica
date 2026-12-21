@@ -263,6 +263,16 @@ impl TableDelegate for KubeTable {
         let page = self.page.clone();
         let (ns, name) = toggle_key(&self.view, r);
         let starred = is_favourite(&self.view, r);
+        let mut menu = menu;
+        if starred && let Some(f) = star_of(&self.view, r) {
+            let shown = star_pattern(f, r.kind);
+            let (page, ns, old) = (page.clone(), ns.clone(), name.clone());
+            menu = menu.item(PopupMenuItem::new("Edit star pattern…").on_click(
+                move |_, window, cx| {
+                    let _ = page.update(cx, |p, cx| p.edit_star(&ns, &old, &shown, window, cx));
+                },
+            ));
+        }
         let mut menu = menu.item(
             PopupMenuItem::new(if starred {
                 format!("Unstar {name}")
