@@ -2,7 +2,9 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
-- **`[` and `]` move between the notification feed's tabs (2026-12-21).** The feed's filter row (All, Mentions, Waiting on you, Pull requests, Other) has no key to step between tabs. `[` should select the tab to the left and `]` the one to the right, wrapping at the ends, while the feed has focus and the Filter box does not. Show the keys in the tabs' tooltips.
+- **Agent notifications get icons that say what they want (2026-12-21).** `kind_icon` in `toast.rs` gives every Waiting on you item the hand icon. Give `AgentQuestion` ("An agent asks") a question-mark icon (Lucide `circle-question-mark`), and `AgentPermission` ("An agent wants to run …") a terminal icon (Lucide `square-terminal`). Add them to `gpui-kit-assets` if they're missing. This applies in the feed and in the toast.
+
+- **`[` and `]` move between the notification feed's tabs (2026-12-21).** The feed's filter row (All, Mentions, Waiting on you, Pull requests, Other) steps with `h`/`l` and the arrow keys, but not with `[` and `]`. `[` should select the tab to the left and `]` the one to the right, wrapping at the ends, while the feed has focus and the Filter box does not. Show the keys in the tabs' tooltips.
 
 - **Notifications look different when read and unread (2026-12-21).** In the feed, a read notification looks the same as an unread one. Give unread ones a clear mark, such as a dot or accent bar, bold title and normal text. Show read ones with grayer text (the muted text colour, title included) and no dot. The engine already tracks read state (`notification.read`), so this is a UI change only.
 
