@@ -386,7 +386,8 @@ impl State {
     }
 
     /// Whether `task.complete` should wait for me instead of closing: a feature or bug plan
-    /// (outside YOLO), or a Fill in TFS that drafted changes.
+    /// (outside YOLO), a Fill in TFS that drafted changes, or the last of a PR review row's
+    /// summary and code review to finish, so I know both are ready to read.
     pub(crate) fn review_before_close(&self, task: &Task) -> Option<BlockReason> {
         let row = self.row(&task.row_id).ok()?;
         match task.kind {
@@ -394,6 +395,15 @@ impl State {
                 Some(BlockReason::PlanReview)
             }
             TaskKind::FillTfs => self.draft_of(&task.id).map(|_| BlockReason::WorkItemDraft),
+            TaskKind::PrSummary | TaskKind::CodeReview if row.kind == RowKind::PrReview => {
+                let other_open = self.tasks.iter().any(|t| {
+                    t.row_id == task.row_id
+                        && t.id != task.id
+                        && matches!(t.kind, TaskKind::PrSummary | TaskKind::CodeReview)
+                        && t.is_open()
+                });
+                (!other_open).then_some(BlockReason::HumanReview)
+            }
             _ => None,
         }
     }
@@ -428,6 +438,9 @@ impl State {
             .unwrap_or_default();
         let what = match self.tasks[i].kind {
             TaskKind::Plan => "Plan ready for your review",
+            TaskKind::PrSummary | TaskKind::CodeReview => {
+                "PR summary and code review ready to read"
+            }
             _ => "Work item changes ready for your review",
         };
         let target = EntityRef::Task(id.clone());

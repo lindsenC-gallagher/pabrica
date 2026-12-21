@@ -1016,6 +1016,33 @@ fn a_task_kind_set_to_a_skill_tells_its_agent_to_run_it() {
 }
 
 #[test]
+fn the_last_of_a_pr_reviews_summary_and_code_review_waits_for_me_to_read() {
+    let mut s =
+        crate::state::State::new(Default::default(), &Config::default(), chrono::Utc::now());
+    let id = s.create_row(
+        NewRow::new(RowKind::PrReview, "Review it"),
+        chrono::Utc::now(),
+    );
+    let task_of = |s: &crate::state::State, k: TaskKind| {
+        s.tasks
+            .iter()
+            .find(|t| t.row_id == id && t.kind == k)
+            .unwrap()
+            .clone()
+    };
+    let review = task_of(&s, TaskKind::CodeReview);
+    // The summary still runs, so the code review just closes.
+    assert_eq!(s.review_before_close(&review), None);
+    let i = s.tasks.iter().position(|t| t.id == review.id).unwrap();
+    s.tasks[i].status = TaskStatus::Closed;
+    let summary = task_of(&s, TaskKind::PrSummary);
+    assert_eq!(
+        s.review_before_close(&summary),
+        Some(BlockReason::HumanReview)
+    );
+}
+
+#[test]
 fn a_task_kinds_instructions_are_added_to_its_prompt() {
     let mut cfg = Config::default();
     cfg.agents

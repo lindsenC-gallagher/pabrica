@@ -110,6 +110,7 @@ The board is the main page. It shows every open row as a lane and every task as 
 - The sidebar logo puffs smoke while any agent is working.
 - The task pane's **Activity** lists each run (agent, model, effort, cost) and each status change with its time, who made it, and how long the task sat in the status it left.
 - A PR review row whose PR is already approved closes its not-started PR summary and Code review as superseded. One you move back out of Closed yourself runs anyway.
+- **The PR review waits for me to read it (2026-12-21):** on a PR review row, whichever of PR summary and Code review finishes last does not close. It goes to Blocked ("Ready for your review"), assigned to me, with a "PR summary and code review ready to read" notification. The one that finished first closes as before. Close the held task once you have read both. `State::review_before_close`. Test: `the_last_of_a_pr_reviews_summary_and_code_review_waits_for_me_to_read`.
 - "Review again" (my approval reset) closes as superseded once anyone approves, or straight away if the PR is still approved by others.
 - The status bar's left end has Azure DevOps, GitHub and Claude icons: green when up, red on a sign-in failure, rate limit or refused usage window, grey when down or not set up. Hover for details.
 - **Temp:** rows at the bottom of Agents list short-lived Claude runs (an Ask Claude turn, a clone's set-up prompt) while they run.

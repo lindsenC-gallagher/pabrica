@@ -661,7 +661,8 @@ impl Sidebar {
         };
         // The first row of a section brings its title along.
         let first = k == 0 || k == pins;
-        self.recent_scroll.scroll_to_item(child.saturating_sub(usize::from(first)));
+        self.recent_scroll
+            .scroll_to_item(child.saturating_sub(usize::from(first)));
     }
 
     /// Where recent item `j` (0-based) goes, for `Alt+1` to `Alt+9`.
