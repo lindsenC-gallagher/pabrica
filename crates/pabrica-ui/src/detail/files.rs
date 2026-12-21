@@ -938,7 +938,13 @@ impl FilesView {
                 let at = e.text().offset_to_position(c);
                 e.set_cursor_position(at, window, cx);
             }
+            if let Some((range, reversed)) = out.select {
+                e.set_selected_range_with_direction(range, reversed, cx);
+            }
         });
+        if let Some(copy) = out.copy {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy));
+        }
         if edits {
             self.changed(cx);
         }
