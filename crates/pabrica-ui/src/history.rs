@@ -108,6 +108,7 @@ gpui::actions!(
         Open,
         OpenInBrowser,
         FocusFilter,
+        LeaveFilter,
         ClearFilters,
         Kind1,
         Kind2,
@@ -149,7 +150,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("m", LoadOlder, c),
         KeyBinding::new("x o", ClearOld, c),
         KeyBinding::new("x x", ClearAll, c),
-        KeyBinding::new("escape", ClearFilters, Some(FILTER_CONTEXT)),
+        KeyBinding::new("escape", LeaveFilter, Some(FILTER_CONTEXT)),
     ]);
 }
 
@@ -157,7 +158,7 @@ pub struct HistoryPage {
     engine: EngineHandle,
     entries: Vec<HistoryEntry>,
     kinds: Vec<EntityKind>,
-    filter: Entity<InputState>,
+    pub(crate) filter: Entity<InputState>,
     sel: Option<HistoryId>,
     /// The last page came back full, so older entries may exist.
     more: bool,
@@ -406,8 +407,9 @@ impl HistoryPage {
                 div()
                     .w(gpui::px(240.0))
                     .key_context(FILTER_CONTEXT)
-                    .on_action(cx.listener(|this, _: &ClearFilters, window, cx| {
-                        this.clear_filters(window, cx)
+                    // Esc leaves the box with the text kept; Esc again, on the list, clears.
+                    .on_action(cx.listener(|this, _: &LeaveFilter, window, cx| {
+                        window.focus(&this.focus, cx)
                     }))
                     .child(Input::new(&self.filter).small()),
             )

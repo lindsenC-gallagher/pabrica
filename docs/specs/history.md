@@ -137,7 +137,7 @@ History page built by S12 (`pabrica-ui/src/history.rs`). The sidebar, `NavStack`
 **Done**
 
 - **List** grouped by local day (Today, Yesterday, then dates), newest first, with time, kind and subtitle.
-- **Filter** by kind chips (keys `1` to `5`) and by text (`/`). `Esc` clears both.
+- **Filter** by kind chips (keys `1` to `5`) and by text (`/`). `Esc` in the text box leaves it with the text kept (as on the board); `Esc` on the list clears both (2026-12-21).
 - **Keys**: `↑↓`/`jk` move, `Enter` opens (emits `OpenEntity`), `o` opens PRs, work items and links in the browser.
 - **Paging**: 100 entries per page. More load when the selection reaches the end or on "Load older".
 - **Clear history** and "Clear older than 30 days". The engine keeps pinned items.

@@ -324,6 +324,25 @@ fn slash_filters_the_board_and_esc_leaves_the_box_with_the_text_kept() {
 }
 
 #[test]
+fn esc_in_history_s_filter_keeps_the_text_and_esc_again_clears_it() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        cx.dispatch_action(crate::keymap::ShowHistory);
+        let view = ws.read_with(cx, |w, _| w.history.clone());
+        let list = cx.update(|_, cx| view.focus_handle(cx));
+        cx.update(|window, cx| window.focus(&list, cx));
+        cx.simulate_keystrokes("/ z q escape");
+        assert_eq!(focused(cx), Some(list), "Esc gives the keys back");
+        let text =
+            |cx: &mut VisualTestContext| view.read_with(cx, |h, cx| h.filter.read(cx).value());
+        assert_eq!(text(cx).as_ref(), "zq", "the text stays");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(text(cx).as_ref(), "", "Esc on the list clears it");
+    });
+}
+
+#[test]
 fn opening_an_item_from_search_gives_its_pane_the_keys() {
     big_stack(|| {
         let id = FakeState::sample().tasks[0].id.clone();
