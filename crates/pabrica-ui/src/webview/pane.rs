@@ -8,12 +8,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
-    Styled, Window, canvas, div, px,
+    Bounds, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Window, canvas, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use wry::dpi::{LogicalPosition, LogicalSize};
+use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 /// What the web view reports back to the pane.
@@ -42,8 +43,11 @@ pub struct WebPane {
     view: Rc<RefCell<Option<WebView>>>,
     /// Whether the native view is showing; tracked so each frame does not call the platform.
     shown: Cell<bool>,
+    /// The web view could not start; the page went to the browser instead.
+    failed: bool,
     /// Kept alive as long as the web view; it names the profile folder.
-    _context: WebContext,
+    _context: Option<WebContext>,
+    _build: gpui::Task<()>,
     _pump: gpui::Task<()>,
     /// The key settings the page last got, so only a change is sent.
     keys: pabrica_config::WebKeysConfig,
@@ -61,26 +65,22 @@ fn data_dir() -> PathBuf {
 }
 
 impl WebPane {
-    /// Creates the web view as a child of `window`. Check [`WebPane::started`] afterwards.
+    /// Creates the web view as a child of `window`, once the current update is over.
     pub fn new(url: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = flume::unbounded::<Report>();
-        let mut context = WebContext::new(Some(data_dir()));
-        let view = match build(&url, window, &mut context, tx, cx) {
-            Ok(v) => Some(v),
-            Err(e) => {
-                eprintln!("pabrica: web view: {e}");
-                let p = serde_json::json!({ "error": e.to_string() });
-                crate::telemetry::track(
-                    cx,
-                    pabrica_core::ActionKind::Notice,
-                    "web.error",
-                    Some(url.clone()),
-                    p,
-                );
-                None
-            }
-        };
-        let view = Rc::new(RefCell::new(view));
+        // gpui's own `Window::window_handle` shadows the trait method.
+        let parent = HasWindowHandle::window_handle(window).map(|h| Parent(h.as_raw()));
+        let (policy, home) = (super::policy(cx), url.clone());
+        // WebView2 runs its own message loop while it starts. Inside an update, a window
+        // message in that loop found the app borrowed and crashed it (the Mentoring pin).
+        let build_task = cx.spawn(async move |this, cx| {
+            let mut context = WebContext::new(Some(data_dir()));
+            let built = parent
+                .map_err(|e| anyhow::anyhow!("no window handle: {e}"))
+                .and_then(|p| build(&home, &p, &mut context, tx, &policy));
+            let _ = this.update(cx, |this, cx| this.started_with(built, context, cx));
+        });
+        let view = Rc::new(RefCell::new(None));
         let pump = cx.spawn(async move |this, cx| {
             while let Ok(report) = rx.recv_async().await {
                 let done = this.update(cx, |this, cx| match report {
@@ -130,11 +130,41 @@ impl WebPane {
             url,
             view,
             shown: Cell::new(true),
-            _context: context,
+            failed: false,
+            _context: None,
+            _build: build_task,
             _pump: pump,
             keys: super::policy(cx).keys,
             _keys: keys,
         }
+    }
+
+    /// Keeps the new web view, or sends the page to the browser when it did not start.
+    fn started_with(
+        &mut self,
+        built: anyhow::Result<WebView>,
+        context: WebContext,
+        cx: &mut Context<Self>,
+    ) {
+        match built {
+            Ok(v) => {
+                if !self.shown.get() {
+                    let _ = v.set_visible(false);
+                }
+                *self.view.borrow_mut() = Some(v);
+                self._context = Some(context);
+            }
+            Err(e) => {
+                eprintln!("pabrica: web view: {e}");
+                let p = serde_json::json!({ "error": e.to_string() });
+                let url = Some(self.home.clone());
+                crate::telemetry::track(cx, pabrica_core::ActionKind::Notice, "web.error", url, p);
+                self.failed = true;
+                super::open_external(&self.home, cx);
+                cx.emit(CloseTab);
+            }
+        }
+        cx.notify();
     }
 
     /// The page title, for the tab.
@@ -206,9 +236,9 @@ impl WebPane {
         &self.home
     }
 
-    /// Whether the platform web view started; if not, the caller opens the browser instead.
+    /// False once the platform web view failed to start; it then opened the browser itself.
     pub fn started(&self) -> bool {
-        self.view.borrow().is_some()
+        !self.failed
     }
 
     /// The page's back, forward and reload, for the app's keys while a web tab shows.
@@ -351,6 +381,14 @@ impl Render for WebPane {
             .size_full()
             .bg(cx.theme().background)
             .child(self.toolbar(cx))
+            .when(self.failed, |d| {
+                d.child(
+                    div()
+                        .p_4()
+                        .text_sm()
+                        .child("The web view did not start, so this page opened in your browser."),
+                )
+            })
             .child(div().flex_1().min_h_0().child(body))
     }
 }
@@ -362,21 +400,31 @@ fn rect(b: Bounds<gpui::Pixels>) -> Rect {
     }
 }
 
-/// Creates the platform web view as a child of `window`; the first paint sizes it.
+/// The main window's native handle, kept so the web view can be built outside an update.
+struct Parent(RawWindowHandle);
+
+impl HasWindowHandle for Parent {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        // SAFETY: the main window outlives every web pane in it.
+        Ok(unsafe { WindowHandle::borrow_raw(self.0) })
+    }
+}
+
+/// Creates the platform web view as a child of `parent`; the first paint sizes it.
 fn build(
     url: &str,
-    window: &mut Window,
+    parent: &Parent,
     context: &mut WebContext,
     tx: flume::Sender<Report>,
-    cx: &App,
+    policy: &super::LinkPolicy,
 ) -> anyhow::Result<WebView> {
     platform::init()?;
     let (title, nav, open, page) = (tx.clone(), tx.clone(), tx.clone(), tx);
-    let code = super::policy(cx);
+    let code = policy.clone();
     let builder = WebViewBuilder::new_with_web_context(context)
         .with_url(url)
         .with_initialization_script(super::ICON_SCRIPT)
-        .with_initialization_script(super::keys::script(&super::policy(cx).keys))
+        .with_initialization_script(super::keys::script(&policy.keys))
         .with_ipc_handler(move |req| {
             if let Some(m) = super::PageMessage::parse(req.body())
                 .filter(|m| super::page_may_send(&code, &req.uri().to_string(), m))
@@ -398,8 +446,8 @@ fn build(
             let _ = open.send(Report::Open(url));
             NewWindowResponse::Deny
         });
-    let builder = platform::configure(builder, &super::policy(cx).ado_hosts);
-    Ok(platform::build_child(builder, window)?)
+    let builder = platform::configure(builder, &policy.ado_hosts);
+    Ok(platform::build_child(builder, parent)?)
 }
 
 #[cfg(target_os = "windows")]
@@ -426,9 +474,9 @@ mod platform {
 
     pub fn build_child(
         builder: WebViewBuilder<'_>,
-        window: &gpui::Window,
+        parent: &super::Parent,
     ) -> wry::Result<wry::WebView> {
-        builder.build_as_child(window)
+        builder.build_as_child(parent)
     }
 
     pub fn start_pump<T: 'static>(_: &mut gpui::Context<T>) {}
@@ -448,9 +496,9 @@ mod platform {
 
     pub fn build_child(
         builder: WebViewBuilder<'_>,
-        window: &gpui::Window,
+        parent: &super::Parent,
     ) -> wry::Result<wry::WebView> {
-        builder.build_as_child(window)
+        builder.build_as_child(parent)
     }
 
     pub fn start_pump<T: 'static>(_: &mut gpui::Context<T>) {}
@@ -485,12 +533,9 @@ mod platform {
 
     pub fn build_child(
         builder: WebViewBuilder<'_>,
-        window: &gpui::Window,
+        parent: &super::Parent,
     ) -> wry::Result<wry::WebView> {
-        // gpui's own `Window::window_handle` shadows the trait method.
-        let handle = HasWindowHandle::window_handle(window)
-            .map_err(|_| wry::Error::UnsupportedWindowHandle)?;
-        let raw = match handle.as_raw() {
+        let raw = match parent.0 {
             RawWindowHandle::Xcb(h) => {
                 RawWindowHandle::Xlib(XlibWindowHandle::new(h.window.get().into()))
             }
