@@ -16,6 +16,11 @@ pub fn hover_scroll(
     handle: &ScrollHandle,
     content: impl IntoElement,
 ) -> gpui::Div {
+    hover_scroll_list(id, handle, div().child(content))
+}
+
+/// [`hover_scroll`] that scrolls `list` itself, so `handle.scroll_to_item(i)` finds its child `i`.
+pub fn hover_scroll_list(id: &'static str, handle: &ScrollHandle, list: gpui::Div) -> gpui::Div {
     let group = SharedString::from(id);
     div()
         .relative()
@@ -25,13 +30,11 @@ pub fn hover_scroll(
         .min_h(px(0.0))
         .group(group.clone())
         .child(
-            div()
-                .id(id)
+            list.id(id)
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(handle)
-                .pr(px(GUTTER))
-                .child(content),
+                .pr(px(GUTTER)),
         )
         .child(
             div()

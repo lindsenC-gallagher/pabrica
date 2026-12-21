@@ -647,6 +647,23 @@ impl Sidebar {
         Page::ALL.len() + self.shown_pins().len()
     }
 
+    /// Scrolls Pinned and Recent so the cursor row shows, with its section title when it is first.
+    fn scroll_to_cursor(&self, cx: &App) {
+        let Some(k) = self.cursor.checked_sub(Page::ALL.len()) else {
+            return;
+        };
+        let pins = self.shown_pins().len();
+        let pin_head = usize::from(!self.pins.is_empty() && !self.is_collapsed(cx));
+        let child = if k < pins {
+            pin_head + k
+        } else {
+            pin_head + pins + 1 + (k - pins)
+        };
+        // The first row of a section brings its title along.
+        let first = k == 0 || k == pins;
+        self.recent_scroll.scroll_to_item(child.saturating_sub(usize::from(first)));
+    }
+
     /// Where recent item `j` (0-based) goes, for `Alt+1` to `Alt+9`.
     pub fn recent_route(&self, j: usize) -> Option<Route> {
         self.recent.get(j).map(|r| Route::Entity(r.target.clone()))
@@ -1180,10 +1197,12 @@ impl Render for Sidebar {
             .key_context(keymap::SIDEBAR)
             .on_action(cx.listener(|s, _: &SelectPrev, _, cx| {
                 s.cursor = s.cursor.saturating_sub(1);
+                s.scroll_to_cursor(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|s, _: &SelectNext, _, cx| {
                 s.cursor = (s.cursor + 1).min(s.len().saturating_sub(1));
+                s.scroll_to_cursor(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|s, _: &OpenSelected, _, cx| s.open(s.cursor, cx)))
@@ -1199,7 +1218,7 @@ impl Render for Sidebar {
             .border_color(theme.sidebar_border)
             .child(title)
             .child(nav)
-            .child(crate::hover_scroll::hover_scroll(
+            .child(crate::hover_scroll::hover_scroll_list(
                 "sidebar-recent",
                 &self.recent_scroll,
                 recent,
@@ -1230,6 +1249,7 @@ impl Sidebar {
             .gap_2()
             .px_2()
             .h(gpui::rems(1.875))
+            .flex_none()
             .rounded_md()
             .border_1()
             .border_color(theme.transparent)
