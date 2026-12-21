@@ -79,6 +79,8 @@ pub fn step(y: f32, m: Move, line: f32, view_top: f32, view_h: f32, content_h: f
 pub struct ReadingCursor {
     /// Top of the cursor line, in content pixels.
     pub y: f32,
+    /// Hidden until a key moves it, so a freshly focused pane shows no stray band.
+    pub moved: bool,
 }
 
 impl ReadingCursor {
@@ -89,6 +91,7 @@ impl ReadingCursor {
         let content_h = view_h + f32::from(handle.max_offset().y);
         let (y, top) = step(self.y, m, f32::from(line), view_top, view_h, content_h);
         self.y = y;
+        self.moved = true;
         let x = handle.offset().x;
         handle.set_offset(point(x, px(-top)));
     }
@@ -96,6 +99,9 @@ impl ReadingCursor {
     /// The highlighted line, drawn over the content of a `relative` container.
     pub fn band(&self, line: Pixels, cx: &gpui::App) -> impl IntoElement {
         let theme = cx.theme();
+        if !self.moved {
+            return div();
+        }
         div()
             .absolute()
             .left_0()
@@ -114,6 +120,14 @@ mod tests {
     use super::*;
 
     const L: f32 = 20.0;
+
+    #[test]
+    fn the_band_hides_until_a_key_moves_the_cursor() {
+        let mut c = ReadingCursor::default();
+        assert!(!c.moved);
+        c.go(Move::Lines(1.0), px(L), &ScrollHandle::new());
+        assert!(c.moved);
+    }
 
     #[test]
     fn j_moves_a_line_and_the_view_follows_at_the_bottom_edge() {
