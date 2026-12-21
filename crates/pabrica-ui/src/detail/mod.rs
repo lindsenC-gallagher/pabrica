@@ -33,7 +33,6 @@ use crate::keymap::detail as k;
 use crate::panel::{self, Side};
 use crate::reading_cursor::Move;
 use crate::terminal::{TerminalEvent, TerminalView};
-use gpui::prelude::FluentBuilder as _;
 
 /// What the pane shows. PR and work item targets are for history and the palette to open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +113,8 @@ pub struct DetailPane {
     /// The body's scroll, and the vim reading cursor in it.
     body_scroll: gpui::ScrollHandle,
     cursor: crate::reading_cursor::ReadingCursor,
+    /// The section headings of the last paint, by window y, for `}` and `{`.
+    pub(super) heads: Vec<gpui::Pixels>,
     /// The first ADO integration (id, project), so a PR's `AB#` names a work item.
     ado: Option<(String, String)>,
     pub(crate) wi: Option<WorkItemDetail>,
@@ -184,6 +185,7 @@ impl DetailPane {
             show_resolved_threads: false,
             body_scroll: gpui::ScrollHandle::new(),
             cursor: Default::default(),
+            heads: Vec::new(),
             ado: None,
             wi: None,
             wi_snap: None,
@@ -249,6 +251,17 @@ impl DetailPane {
     pub fn demo_open_file(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(f) = &self.files {
             f.update(cx, |f, cx| f.open_rel(rel, window, cx));
+        }
+    }
+
+    /// `}` and `{`: the cursor to the next section heading, or back to this section.s.
+    fn jump_section(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let origin = self.body_scroll.bounds().origin.y + self.body_scroll.offset().y;
+        let ys: Vec<f32> = self.heads.iter().map(|y| f32::from(*y - origin)).collect();
+        // A pixel of slack, so a cursor on a heading is not before it.
+        let at = self.cursor.y + if forward { 1.0 } else { -1.0 };
+        if let Some(y) = crate::reading_cursor::section_jump(&ys, at, forward) {
+            self.move_cursor(Move::To(y), window, cx);
         }
     }
 
@@ -1195,6 +1208,7 @@ fn describe(r: Result<Reply, EngineError>) -> String {
 
 impl Render for DetailPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.heads.clear();
         let theme = cx.theme().clone();
         let reply = match self.target {
             DetailTarget::Task(_) => {
@@ -1244,13 +1258,11 @@ impl Render for DetailPane {
                 .child(crate::hover_scroll::hover_scroll(
                     "detail-body",
                     &self.body_scroll,
-                    div()
-                        .relative()
-                        .p_3()
-                        .child(body)
-                        .when(self.focus.is_focused(window), |d| {
-                            d.child(self.cursor.band(window.line_height(), cx))
-                        }),
+                    div().relative().p_3().child(body).child(self.cursor.band(
+                        window.line_height(),
+                        self.focus.is_focused(window),
+                        cx,
+                    )),
                 ))
                 .into_any_element()
         };
@@ -1258,6 +1270,8 @@ impl Render for DetailPane {
         let w = layout.width(Side::Detail, f32::from(window.viewport_size().width));
         let pane =
             crate::reading_cursor::on_moves(v_flex().id("detail-pane"), cx, Self::move_cursor);
+        let pane = crate::reading_cursor::on_sections(pane, cx, Self::jump_section);
+        let keyed = self.focus.contains_focused(window, cx);
         let pane = pane
             .relative()
             .track_focus(&self.focus)
@@ -1309,7 +1323,8 @@ impl Render for DetailPane {
             .child(views::tab_bar(self, cx))
             .child(body)
             .children(session_footer)
-            .child(footer.pb_2());
+            .child(footer.pb_2())
+            .child(crate::theme::focus_ring(keyed, cx));
         if self.fill {
             return pane.size_full();
         }
@@ -1399,6 +1414,13 @@ pub(crate) fn confirm_close_row(
             .description(description.clone())
             .footer(buttons)
     });
+}
+
+#[cfg(test)]
+impl DetailPane {
+    pub(crate) fn cursor_y(&self) -> f32 {
+        self.cursor.y
+    }
 }
 
 #[cfg(test)]

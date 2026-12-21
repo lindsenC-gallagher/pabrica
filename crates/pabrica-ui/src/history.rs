@@ -293,6 +293,22 @@ impl HistoryPage {
         cx.notify();
     }
 
+    /// `}` and `{`: the first visit of the next day, or back to the start of this one.
+    fn jump_day(&mut self, forward: bool, _: &mut Window, cx: &mut Context<Self>) {
+        let starts: Vec<usize> = day_groups(&self.entries, chrono::Utc::now(), local_tz())
+            .iter()
+            .scan(0, |n, (_, items)| {
+                let start = *n;
+                *n += items.len();
+                Some(start)
+            })
+            .collect();
+        let at = self.sel_index().unwrap_or(0);
+        if let Some(to) = crate::reading_cursor::section_jump(&starts, at, forward) {
+            self.step(to as isize - at as isize, cx);
+        }
+    }
+
     fn selected(&self) -> Option<&HistoryEntry> {
         self.entries.get(self.sel_index()?)
     }
@@ -427,6 +443,7 @@ impl Render for HistoryPage {
         let now = chrono::Utc::now();
         let tz = local_tz();
         let toolbar = self.render_toolbar(cx);
+        let keyed = self.focus.is_focused(window);
         let theme = cx.theme().clone();
 
         let mut list = v_flex()
@@ -469,7 +486,7 @@ impl Render for HistoryPage {
                         .px_2()
                         .py_1()
                         .rounded_md()
-                        .map(|d| crate::theme::keyboard_cursor(d, selected, cx))
+                        .map(|d| crate::theme::keyboard_cursor(d, selected, keyed, cx))
                         .hover(|d| d.bg(theme.secondary))
                         .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                             this.sel = Some(id.clone());
@@ -544,6 +561,7 @@ impl Render for HistoryPage {
                     .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.step(-1, cx)))
                     .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
                     .on_action(cx.listener(|this, _: &Open, _, cx| this.open(cx)))
+                    .map(|d| crate::reading_cursor::on_sections(d, cx, Self::jump_day))
                     .on_action(
                         cx.listener(|this, _: &OpenInBrowser, _, cx| this.open_in_browser(cx)),
                     )
@@ -570,7 +588,9 @@ impl Render for HistoryPage {
                     .on_action(
                         cx.listener(|this, _: &ClearAll, _, cx| this.clear_history(None, cx)),
                     )
-                    .child(list),
+                    .relative()
+                    .child(list)
+                    .child(crate::theme::focus_ring(keyed, cx)),
             )
             .children(footer)
     }

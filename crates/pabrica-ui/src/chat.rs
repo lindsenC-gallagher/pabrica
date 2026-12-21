@@ -1436,9 +1436,12 @@ impl Render for ChatPanel {
         if let Some(e) = &self.convo.error {
             list = list.child(div().text_sm().text_color(theme.danger).child(e.clone()));
         }
-        if self.focus.is_focused(window) {
-            list = list.child(self.cursor.band(window.line_height(), cx));
-        }
+        list = list.child(self.cursor.band(
+            window.line_height(),
+            self.focus.is_focused(window),
+            cx,
+        ));
+        let keyed = self.focus.contains_focused(window, cx);
         crate::reading_cursor::on_moves(v_flex(), cx, |p: &mut Self, m, w, cx| {
             p.cursor.go(m, w.line_height(), &p.scroll);
             cx.notify();
@@ -1507,9 +1510,11 @@ impl Render for ChatPanel {
         .overflow_hidden()
         .p_3()
         .gap_3()
+        .relative()
         .child(self.header(cx))
         .child(list)
         .child(self.composer(cx))
+        .child(crate::theme::focus_ring(keyed, cx))
     }
 }
 

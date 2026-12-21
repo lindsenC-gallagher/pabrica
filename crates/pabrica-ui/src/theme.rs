@@ -71,15 +71,37 @@ pub enum StatusSlot {
     Success,
 }
 
-/// The row the keyboard is on: the list's active colour and a primary outline. Other rows get a
-/// clear outline of the same width, so moving the cursor never shifts the text.
-pub fn keyboard_cursor<E: Styled>(el: E, selected: bool, cx: &App) -> E {
+/// How much of the cursor colour shows in a pane without the keys: enough to see where you were.
+pub const CURSOR_DIM: f32 = 0.45;
+
+/// The keyboard cursor's fill and edge: the theme's selection colour and its accent, dimmed in a
+/// pane that does not have the keys. Every list, card and reading line uses these.
+pub fn cursor_colors(focused: bool, cx: &App) -> (Hsla, Hsla) {
     let t = cx.theme();
+    let a = if focused { 1.0 } else { CURSOR_DIM };
+    (t.list_active.opacity(a), t.primary.opacity(a))
+}
+
+/// The row the keyboard is on, with an accent outline. Other rows get a clear outline of the same
+/// width, so moving the cursor never shifts the text.
+pub fn keyboard_cursor<E: Styled>(el: E, selected: bool, focused: bool, cx: &App) -> E {
     let el = el.border_1();
     if selected {
-        el.bg(t.list_active).border_color(t.primary)
+        let (fill, edge) = cursor_colors(focused, cx);
+        el.bg(fill).border_color(edge)
     } else {
         el.border_color(gpui::transparent_black())
+    }
+}
+
+/// An accent frame drawn over a `relative` pane while it has the keys; it takes no layout space.
+pub fn focus_ring(focused: bool, cx: &App) -> gpui::Div {
+    let ring = gpui::div().absolute().inset_0();
+    if focused {
+        ring.border_2()
+            .border_color(cx.theme().primary.opacity(0.7))
+    } else {
+        ring
     }
 }
 

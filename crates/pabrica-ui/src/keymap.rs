@@ -1160,6 +1160,23 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
         "Focus the previous pane",
         false,
     ),
+    // Decision K8: `]` and `[` already step a pane's tabs, so sections take vim's paragraph keys.
+    s(
+        "}",
+        Some(NOT_TYPING),
+        || Box::new(crate::reading_cursor::NextSection),
+        VIM_GROUP,
+        "Next section in the pane (detail, Settings, Todo, History, this sheet)",
+        false,
+    ),
+    s(
+        "{",
+        Some(NOT_TYPING),
+        || Box::new(crate::reading_cursor::PrevSection),
+        VIM_GROUP,
+        "Back to the start of the section, or the one before",
+        false,
+    ),
     s(
         "i",
         Some(NOT_TYPING),

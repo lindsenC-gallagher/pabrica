@@ -483,7 +483,8 @@ impl Feed {
 }
 
 impl Render for Feed {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let keyed = self.focus.contains_focused(window, cx);
         let theme = cx.theme();
         let mut list = v_flex().gap_1();
         if self.items.is_empty() {
@@ -535,7 +536,7 @@ impl Render for Feed {
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .map(|d| crate::theme::keyboard_cursor(d, selected, cx))
+                    .map(|d| crate::theme::keyboard_cursor(d, selected, keyed, cx))
                     .hover(|s| s.bg(theme.list_hover))
                     .on_click(cx.listener(move |f, _, _, cx| {
                         f.cursor = i;
@@ -610,6 +611,7 @@ impl Render for Feed {
             .on_action(
                 cx.listener(|f, _: &PrevTab, _, cx| f.show_group(step_group(f.group, -1), cx)),
             )
+            .relative()
             .size_full()
             .gap_2()
             .child(
@@ -679,6 +681,7 @@ impl Render for Feed {
                         list.px_2(),
                     )),
             )
+            .child(crate::theme::focus_ring(keyed, cx))
     }
 }
 

@@ -341,6 +341,21 @@ impl TodoPage {
         cx.notify();
     }
 
+    /// `}` and `{`: the first todo of the next group, or back to the start of this one.
+    fn jump_group(&mut self, forward: bool, _: &mut Window, cx: &mut Context<Self>) {
+        let groups = logic::group(&self.todos, &self.filter, Utc::now(), local_tz());
+        let order = logic::nav_order(&groups, self.done_open);
+        let at_of = |id: &TodoId| order.iter().position(|o| o == id);
+        let starts: Vec<usize> = groups
+            .iter()
+            .filter_map(|g| at_of(&g.items.first()?.todo.id))
+            .collect();
+        let at = self.sel.as_ref().and_then(at_of).unwrap_or(0);
+        if let Some(to) = crate::reading_cursor::section_jump(&starts, at, forward) {
+            self.step(to as isize - at as isize, cx);
+        }
+    }
+
     /// Index of a todo's line among the list's children, counting section headers.
     fn child_index(&self, id: &TodoId) -> Option<usize> {
         let groups = logic::group(&self.todos, &self.filter, Utc::now(), local_tz());
@@ -1048,7 +1063,7 @@ impl TodoPage {
         )
     }
 
-    fn render_line(&self, t: &TodoView, cx: &Context<Self>) -> impl IntoElement {
+    fn render_line(&self, t: &TodoView, keyed: bool, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let (now, tz) = (Utc::now(), local_tz());
         let id = t.todo.id.clone();
@@ -1088,7 +1103,7 @@ impl TodoPage {
             .px_2()
             .py_1()
             .rounded_md()
-            .map(|d| crate::theme::keyboard_cursor(d, selected, cx))
+            .map(|d| crate::theme::keyboard_cursor(d, selected, keyed, cx))
             .when(section == TodoSection::Overdue, |d| {
                 d.border_l_2().border_color(theme.danger)
             })
@@ -1130,7 +1145,7 @@ impl TodoPage {
             .children(due)
     }
 
-    fn render_list(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_list(&self, keyed: bool, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let todos = self.todos.clone();
         let groups = logic::group(&todos, &self.filter, Utc::now(), local_tz());
@@ -1187,7 +1202,7 @@ impl TodoPage {
             );
             if open {
                 for t in &g.items {
-                    list = list.child(self.render_line(t, cx));
+                    list = list.child(self.render_line(t, keyed, cx));
                 }
             }
         }
@@ -1209,19 +1224,19 @@ impl TodoPage {
                 |d| format!("Due {}", logic::due_label(d, now, tz)),
             );
             meta = meta.child(
-                crate::theme::keyboard_cursor(chip("ed-due".into(), due, cx), on(0), cx).on_click(
-                    cx.listener({
+                crate::theme::keyboard_cursor(chip("ed-due".into(), due, cx), on(0), true, cx)
+                    .on_click(cx.listener({
                         let id = id.clone();
                         move |this, _, window, cx| {
                             this.open_prompt(PromptKind::Due(id.clone()), window, cx)
                         }
-                    }),
-                ),
+                    })),
             );
             meta = meta.child(
                 crate::theme::keyboard_cursor(
                     chip("ed-remind".into(), "+ Reminder".into(), cx),
                     on(1),
+                    true,
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1235,15 +1250,17 @@ impl TodoPage {
                     format!("◷ {} ×", logic::reminder_label(&t.todo, r, now, tz)),
                     cx,
                 );
-                meta = meta.child(crate::theme::keyboard_cursor(c, on(2 + k), cx).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.send(
-                            vec![Command::ReminderDelete { id: rid.clone() }],
-                            "Reminder removed",
-                            cx,
-                        )
-                    }),
-                ));
+                meta = meta.child(
+                    crate::theme::keyboard_cursor(c, on(2 + k), true, cx).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.send(
+                                vec![Command::ReminderDelete { id: rid.clone() }],
+                                "Reminder removed",
+                                cx,
+                            )
+                        },
+                    )),
+                );
             }
             for (i, link) in t.todo.links.iter().enumerate() {
                 let (open, remove, tid) = (link.clone(), link.clone(), t.todo.id.clone());
@@ -1252,6 +1269,7 @@ impl TodoPage {
                         crate::theme::keyboard_cursor(
                             chip(format!("ed-link-{i}").into(), logic::link_label(link), cx),
                             on(2 + t.reminders.len() + i),
+                            true,
                             cx,
                         )
                         .on_click(cx.listener(
@@ -1381,9 +1399,11 @@ impl Render for TodoPage {
         // Built before the borrows below: gg, G, Ctrl+D and Ctrl+U on the list.
         let list_pane =
             crate::keymap::on_jumps(v_flex(), cx, |this, j, _, cx| this.step(j.delta(), cx));
+        let list_pane = crate::reading_cursor::on_sections(list_pane, cx, Self::jump_group);
         let theme = cx.theme().clone();
         let prompt = self.render_prompt(cx);
-        let list = self.render_list(cx);
+        let keyed = self.focus.is_focused(window);
+        let list = self.render_list(keyed, cx);
         let editor = self
             .editor
             .as_ref()
@@ -1514,7 +1534,9 @@ impl Render for TodoPage {
                     cx.notify();
                 }
             }))
-            .child(list);
+            .relative()
+            .child(list)
+            .child(crate::theme::focus_ring(keyed, cx));
 
         v_flex()
             .size_full()

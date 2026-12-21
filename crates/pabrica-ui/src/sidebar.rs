@@ -1277,7 +1277,8 @@ impl Render for Sidebar {
                 &self.recent_scroll,
                 recent,
             ))
-            .child(self.footer(focused, cx));
+            .child(self.footer(focused, cx))
+            .child(crate::theme::focus_ring(focused, cx));
         let root = keymap::on_jumps(root, cx, |s, j: Jump, _, cx| {
             s.go_to(j.from(s.cursor, s.len()), cx)
         });
@@ -1323,8 +1324,9 @@ impl Sidebar {
                 .child(div().flex_1().truncate().child(label))
                 .child(right);
         }
-        if focused && i == self.cursor {
-            row = row.border_color(theme.ring);
+        if i == self.cursor {
+            let (fill, edge) = crate::theme::cursor_colors(focused, cx);
+            row = row.bg(fill).border_color(edge);
         }
         row
     }
@@ -1442,18 +1444,19 @@ impl Sidebar {
                 continue;
             };
             let id = a.task_id.clone();
-            let here = focused && self.cursor == self.agents_start() + working;
+            let here = self.cursor == self.agents_start() + working;
             working += 1;
-            let ring = cx.theme().ring;
+            let (fill, edge) = crate::theme::cursor_colors(focused, cx);
             agents =
                 agents.child(
                     line.cursor_pointer()
                         .border_1()
                         .border_color(if here {
-                            ring
+                            edge
                         } else {
                             gpui::transparent_black()
                         })
+                        .when(here, |d| d.bg(fill))
                         .hover(|s| s.bg(cx.theme().sidebar_accent))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(SidebarEvent::JumpToTask(id.clone()))

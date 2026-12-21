@@ -145,7 +145,7 @@ impl Render for LinkPicker {
                     .rounded_sm()
                     .text_sm()
                     .truncate()
-                    .map(|d| crate::theme::keyboard_cursor(d, here, cx))
+                    .map(|d| crate::theme::keyboard_cursor(d, here, true, cx))
                     .on_click(cx.listener(move |p, _, w, cx| p.run(i, w, cx)))
                     .child(SharedString::from(format!("{num}{}", item.label))),
             );

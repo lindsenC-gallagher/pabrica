@@ -155,6 +155,7 @@ pub trait Autostart: Send + Sync {
 
 - **Keys for section buttons (2026-12-21):** `s` scans for repos on Repositories, `t` tests every account on GitHub, Azure DevOps and GitLab (and the key on PagerDuty), Esc ends a theme preview. Each button shows its key.
 - **Keyboard only (2026-12-21):** Space s focuses the page, Esc leaves the filter and text boxes (it went to the shell before), and the form's controls are reached with l, j, k and Tab. Keystroke test: `settings_controls_are_reached_worked_and_left_by_key`.
+- **Groups by key (2026-12-21, K8):** `}` moves focus to the first control of the next headed group (Sessions, Retention, Backups and the rest), `{` back to the first control of this group, then the group before. From the section list `}` enters the first group. The control row with focus and the section under the cursor use the shared cursor colours. Test: `braces_jump_between_settings_groups`.
 **Built (S13):** `SettingsPage::new(engine, window, cx)` in `pabrica-ui/src/settings/`. The shell mounts it.
 
 - **Sections**: General, Agents (limits, context, permission mode, chat model, claude path), Repositories, GitHub, Azure DevOps, GitLab, Appearance (theme list, preview, follow system, open themes folder), Keyboard (override per action), Data (folders with Open, retention, Clear cache). `/` filters, Up/Down or J/K move between sections.

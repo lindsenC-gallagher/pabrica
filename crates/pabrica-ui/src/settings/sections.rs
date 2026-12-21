@@ -243,7 +243,9 @@ impl SettingsPage {
             .text_sm()
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(cx.theme().muted_foreground)
+            .relative()
             .child(text.to_owned())
+            .child(self.heading_mark())
     }
 
     fn general(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -392,7 +394,7 @@ impl SettingsPage {
             let head = h_flex()
                 .id(SharedString::from(key.clone()))
                 .track_focus(&handle)
-                .when(handle.is_focused(window), |d| d.bg(theme.list_hover))
+                .map(|d| crate::theme::keyboard_cursor(d, handle.is_focused(window), true, cx))
                 // Enter opens it, as a click does.
                 .on_key_down(cx.listener(move |p, ev: &gpui::KeyDownEvent, _, cx| {
                     if matches!(ev.keystroke.key.as_str(), "enter") {

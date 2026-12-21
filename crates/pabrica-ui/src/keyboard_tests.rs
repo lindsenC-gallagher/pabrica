@@ -863,7 +863,86 @@ fn the_key_sheet_lists_every_page_and_scrolls_by_key() {
         assert!(down < 0.0, "j and Ctrl+D scroll it: {down}");
         cx.simulate_keystrokes("g g");
         assert_eq!(y(cx), 0.0, "gg goes back to the top");
+        cx.simulate_keystrokes("}");
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        assert!(y(cx) < 0.0, "}} brings the next row of columns up");
+        cx.simulate_keystrokes("{");
+        assert_eq!(y(cx), 0.0, "{{ goes back");
         cx.simulate_keystrokes("escape");
         assert!(!cx.update(|w, cx| w.has_active_dialog(cx)), "Esc closes it");
+    });
+}
+
+#[test]
+fn the_cursor_shows_full_in_the_pane_with_the_keys_and_dimmed_in_the_one_left() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let view = ws.read_with(cx, |w, _| w.board.clone());
+        let board = cx.update(|_, cx| view.focus_handle(cx));
+        cx.update(|window, cx| window.focus(&board, cx));
+        settle(cx);
+        assert!(view.read_with(cx, |b, _| b.keyed), "full on the board");
+        cx.simulate_keystrokes("shift-h");
+        settle(cx);
+        assert_ne!(focused(cx), Some(board), "Shift+H went to the sidebar");
+        assert!(!view.read_with(cx, |b, _| b.keyed), "dimmed once it left");
+        let (full, dim) = cx.update(|_, cx| {
+            (
+                crate::theme::cursor_colors(true, cx),
+                crate::theme::cursor_colors(false, cx),
+            )
+        });
+        assert!(dim.0.a < full.0.a && dim.1.a < full.1.a, "{full:?} {dim:?}");
+    });
+}
+
+#[test]
+fn braces_jump_between_the_detail_panes_sections() {
+    big_stack(|| {
+        let state = FakeState::sample();
+        let id = state.rows[0].id.clone();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        open_detail(&ws, pabrica_core::EntityRef::Row(id), cx);
+        let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+        let y = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.cursor_y());
+        assert_eq!(y(cx), 0.0, "the cursor shows on the first line at once");
+        cx.simulate_keystrokes("}");
+        settle(cx);
+        let first = y(cx);
+        assert!(first > 0.0, "}} goes to the first heading: {first}");
+        cx.simulate_keystrokes("j j {");
+        assert_eq!(y(cx), first, "{{ goes back to this section's heading");
+        cx.simulate_keystrokes("{");
+        assert_eq!(y(cx), first, "nothing before the first heading");
+    });
+}
+
+#[test]
+fn braces_jump_between_settings_groups() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let settings = ws.read_with(cx, |w, _| w.settings.clone());
+        cx.simulate_keystrokes("space s");
+        settings.update(cx, |s, cx| s.show_section(Some("agents"), cx));
+        settle(cx);
+        cx.simulate_keystrokes("l");
+        let first = focused(cx);
+        cx.simulate_keystrokes("}");
+        settle(cx);
+        let sessions = focused(cx);
+        assert_ne!(sessions, first, "}} goes to the Sessions group");
+        cx.simulate_keystrokes("j");
+        assert_ne!(focused(cx), sessions, "j moves on inside it");
+        cx.simulate_keystrokes("{");
+        assert_eq!(
+            focused(cx),
+            sessions,
+            "{{ goes back to the group's first control"
+        );
+        cx.simulate_keystrokes("{");
+        assert_eq!(focused(cx), first, "{{ again goes to the group before");
     });
 }

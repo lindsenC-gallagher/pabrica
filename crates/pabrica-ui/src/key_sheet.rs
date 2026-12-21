@@ -1,5 +1,6 @@
 //! The `?` sheet: every key, the app's own and each page's, read from the bindings in force.
-//! `j`/`k` and Ctrl+D/U scroll it, `g g` and `G` go to the ends, Esc closes it.
+//! `j`/`k` and Ctrl+D/U scroll it, `g g` and `G` go to the ends, `}` and `{` jump a row of
+//! columns, Esc closes it.
 
 use gpui::{
     App, AppContext, Context, FocusHandle, Global, InteractiveElement, IntoElement, KeyBinding,
@@ -107,6 +108,8 @@ impl Global for Bound {}
 pub struct KeySheet {
     focus: FocusHandle,
     pub(crate) scroll: ScrollHandle,
+    /// Each column.s top at the last paint, by window y, for `}` and `{`.
+    tops: std::rc::Rc<std::cell::RefCell<Vec<gpui::Pixels>>>,
 }
 
 /// Opens the sheet over the window, with the keys in it.
@@ -128,13 +131,14 @@ pub fn open(window: &mut Window, cx: &mut App) -> gpui::Entity<KeySheet> {
     let view: gpui::Entity<KeySheet> = cx.new(|cx| KeySheet {
         focus: cx.focus_handle(),
         scroll: ScrollHandle::new(),
+        tops: Default::default(),
     });
     let focus = view.read(cx).focus.clone();
     let shown = view.clone();
     window.open_dialog(cx, move |dialog, window, _| {
         let view = shown.clone();
         dialog
-            .title("Keyboard shortcuts  (j k or Ctrl+D Ctrl+U scroll · Esc closes)")
+            .title("Keyboard shortcuts  (j k or Ctrl+D Ctrl+U scroll · } { jump · Esc closes)")
             .w(px(900.0))
             .child(
                 div()
@@ -154,20 +158,43 @@ impl KeySheet {
         cx.notify();
     }
 
+    /// `}` and `{`: the next row of columns to the top, or back to this one.s.
+    fn jump(&mut self, forward: bool, _: &mut Window, cx: &mut Context<Self>) {
+        let view_top = -f32::from(self.scroll.offset().y);
+        let origin = self.scroll.bounds().origin.y + self.scroll.offset().y;
+        let ys: Vec<f32> = (self.tops.borrow().iter())
+            .map(|y| f32::from(*y - origin))
+            .collect();
+        let at = view_top + if forward { 1.0 } else { -1.0 };
+        if let Some(y) = crate::reading_cursor::section_jump(&ys, at, forward) {
+            self.scroll_by(y - view_top, cx);
+        }
+    }
+
     fn half(&self) -> f32 {
         f32::from(self.scroll.bounds().size.height) / 2.0
     }
 }
 
-fn column(title: &str, lines: Vec<(String, String)>, cx: &App) -> gpui::Div {
+fn column(title: &str, lines: Vec<(String, String)>, sheet: &KeySheet, cx: &App) -> gpui::Div {
     let muted = cx.theme().muted_foreground;
-    let mut col = v_flex().gap_1().w(px(260.0)).child(
-        div()
-            .pb_1()
-            .text_sm()
-            .text_color(muted)
-            .child(title.to_owned()),
+    let tops = sheet.tops.clone();
+    let mark = gpui::canvas(
+        move |b, _, _| tops.borrow_mut().push(b.top()),
+        |_, _, _, _| {},
     );
+    let mut col = v_flex()
+        .gap_1()
+        .w(px(260.0))
+        .relative()
+        .child(mark.absolute().size_full())
+        .child(
+            div()
+                .pb_1()
+                .text_sm()
+                .text_color(muted)
+                .child(title.to_owned()),
+        );
     for (help, keys) in lines {
         col = col.child(
             h_flex()
@@ -184,6 +211,7 @@ fn column(title: &str, lines: Vec<(String, String)>, cx: &App) -> gpui::Div {
 impl Render for KeySheet {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let keys = ActiveKeys::get(cx);
+        self.tops.borrow_mut().clear();
         let vim = if keys.vim() { VIM_SHORTCUTS } else { &[] };
         let all: Vec<_> = SHORTCUTS.iter().chain(vim).collect();
         let mut groups: Vec<&str> = all.iter().map(|s| s.group).collect();
@@ -193,7 +221,7 @@ impl Render for KeySheet {
             let lines = (all.iter().filter(|s| s.group == g))
                 .map(|s| (s.help.to_owned(), display_keys(&keys.keys(s))))
                 .collect();
-            cols = cols.child(column(g, lines, cx));
+            cols = cols.child(column(g, lines, self, cx));
         }
         if keys.vim() {
             let lines = leader::ROOT
@@ -207,13 +235,13 @@ impl Render for KeySheet {
                     (label, display_keys(&format!("space {}", e.key)))
                 })
                 .collect();
-            cols = cols.child(column("Leader", lines, cx));
+            cols = cols.child(column("Leader", lines, self, cx));
         }
         for (title, contexts) in PAGES {
-            cols = cols.child(column(title, page_lines(contexts, cx), cx));
+            cols = cols.child(column(title, page_lines(contexts, cx), self, cx));
         }
         let web = WEB.iter().map(|(k, h)| ((*h).to_owned(), (*k).to_owned()));
-        cols = cols.child(column("Web page (vim keys on)", web.collect(), cx));
+        cols = cols.child(column("Web page (vim keys on)", web.collect(), self, cx));
         div()
             .id("key-sheet")
             .key_context(CONTEXT)
@@ -227,6 +255,14 @@ impl Render for KeySheet {
             .on_action(cx.listener(|s, _: &HalfUp, _, cx| s.scroll_by(-s.half(), cx)))
             .on_action(cx.listener(|s, _: &Top, _, cx| s.scroll_by(f32::MIN, cx)))
             .on_action(cx.listener(|s, _: &Bottom, _, cx| s.scroll_by(f32::MAX, cx)))
+            .on_action(
+                cx.listener(|s, _: &crate::reading_cursor::NextSection, w, cx| s.jump(true, w, cx)),
+            )
+            .on_action(
+                cx.listener(|s, _: &crate::reading_cursor::PrevSection, w, cx| {
+                    s.jump(false, w, cx)
+                }),
+            )
             .child(cols)
     }
 }

@@ -227,11 +227,14 @@ pub struct DevopsPage {
     log_busy: bool,
     last_log_poll: Option<Instant>,
     log_scroll: ScrollHandle,
-    /// The vim reading cursor in the pod log, with its line height; none until `j` or `k`.
+    /// The vim reading cursor in the pod log, with its line height; none until `j` or `k` (then
+    /// it shows on the first line).
     log_cursor: Option<(crate::reading_cursor::ReadingCursor, gpui::Pixels)>,
     /// The Logs search results (or a trace's lines), and their reading cursor.
     lines_scroll: ScrollHandle,
     lines_cursor: Option<(crate::reading_cursor::ReadingCursor, gpui::Pixels)>,
+    /// The page has the keys, as of the last paint: its cursors show full, not dimmed.
+    keyed: bool,
     /// Keep the log scrolled to its end; scrolling up pauses it.
     follow: bool,
     /// The user scrolled down, so reaching the end resumes following.
@@ -369,6 +372,7 @@ impl DevopsPage {
             log_cursor: None,
             lines_scroll: ScrollHandle::new(),
             lines_cursor: None,
+            keyed: false,
             follow: true,
             check_bottom: false,
             log_filter,
@@ -1653,7 +1657,7 @@ impl DevopsPage {
             );
         let id = inc.id.clone();
         let selected = i == self.pd_cursor;
-        row = crate::theme::keyboard_cursor(row, selected, cx);
+        row = crate::theme::keyboard_cursor(row, selected, self.keyed, cx);
         if incident_step_allowed(status, IncidentStatus::Acknowledged) {
             let id = id.clone();
             row = row.child(
@@ -2089,8 +2093,13 @@ impl DevopsPage {
         for l in &self.pod_logs {
             log = log.child(pod_log_line(l, multi, &theme));
         }
-        if let Some((c, line)) = self.log_cursor.filter(|_| !self.pod_logs.is_empty()) {
-            log = log.child(c.band(line, cx));
+        let first = self.log_scroll.bounds_for_item(self.log_errors.len());
+        if let Some((c, line)) = self
+            .log_cursor
+            .or(first.map(|b| (Default::default(), b.size.height)))
+            && !self.pod_logs.is_empty()
+        {
+            log = log.child(c.band(line, self.keyed, cx));
         }
         v_flex()
             .size_full()
@@ -2324,8 +2333,13 @@ impl DevopsPage {
                         &theme,
                     ));
                 }
-                if let Some((c, line)) = self.lines_cursor.filter(|_| !r.lines.is_empty()) {
-                    list = list.child(c.band(line, cx));
+                let first = self.lines_scroll.bounds_for_item(r.errors.len());
+                if let Some((c, line)) = self
+                    .lines_cursor
+                    .or(first.map(|b| (Default::default(), b.size.height)))
+                    .filter(|_| !r.lines.is_empty())
+                {
+                    list = list.child(c.band(line, self.keyed, cx));
                 }
             }
         }
@@ -2681,6 +2695,7 @@ impl Render for DevopsPage {
             t.elapsed() > Duration::from_secs(u64::from(self.cfg.refresh_secs).max(30) + 2)
         });
         self.last_shown = Some(Instant::now());
+        self.keyed = self.focus.contains_focused(window, cx);
         if stale {
             // Back on the page after a while: reread the environments, then fetch the view.
             self.load_config(true, cx);
@@ -2825,6 +2840,8 @@ impl Render for DevopsPage {
             .children(sso)
             .child(div().flex_1().min_h_0().child(body))
             .children(footer)
+            .relative()
+            .child(crate::theme::focus_ring(self.keyed, cx))
     }
 }
 

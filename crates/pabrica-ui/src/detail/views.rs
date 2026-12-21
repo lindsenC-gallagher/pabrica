@@ -62,13 +62,23 @@ pub(super) fn waits_on(deps: &[Task]) -> Vec<(pabrica_core::TaskId, String)> {
         .collect()
 }
 
+/// A section heading; it marks its place so `}` and `{` can jump to it.
 pub(super) fn section(title: &'static str, cx: &Context<DetailPane>) -> Div {
+    let pane = cx.entity().downgrade();
+    let mark = gpui::canvas(
+        move |b, _, cx| {
+            let _ = pane.update(cx, |p, _| p.heads.push(b.top()));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full();
     div()
         .pt_3()
         .pb_1()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .child(title)
+        .child(div().relative().child(title).child(mark))
 }
 
 pub(super) fn markdown(

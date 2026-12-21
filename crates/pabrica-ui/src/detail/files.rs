@@ -1058,6 +1058,7 @@ impl Render for FilesView {
             };
             return div().size_full().child(muted(text)).into_any_element();
         }
+        let tree_keyed = self.tree_focus.is_focused(window);
         let mut list = v_flex().py_1();
         for (i, row) in self.tree.iter().cloned().enumerate() {
             let name = row
@@ -1071,7 +1072,7 @@ impl Render for FilesView {
                 _ => "  ",
             };
             let picked = self.selected.as_ref() == Some(&row.path);
-            let keyed = self.tree_cursor == i && self.tree_focus.is_focused(window);
+            let here = self.tree_cursor == i;
             let r = row.clone();
             list = list.child(
                 div()
@@ -1083,7 +1084,7 @@ impl Render for FilesView {
                     .truncate()
                     .cursor_pointer()
                     .when(picked, |d| d.bg(theme.accent))
-                    .map(|d| crate::theme::keyboard_cursor(d, keyed, cx))
+                    .map(|d| crate::theme::keyboard_cursor(d, here, tree_keyed, cx))
                     .hover(|s| s.bg(theme.secondary_hover))
                     .child(SharedString::from(format!("{mark}{name}")))
                     .on_click(cx.listener(move |v, _, window, cx| v.click(&r, window, cx))),

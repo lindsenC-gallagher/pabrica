@@ -78,6 +78,8 @@ pub struct BoardView {
     focus: FocusHandle,
     /// Take keyboard focus on the next render.
     refocus: bool,
+    /// The board had the keys at the last render: its cursor shows full, not dimmed.
+    pub(crate) keyed: bool,
     /// Background work the engine reports, and whether a `board.get` is in flight.
     activities: Vec<Activity>,
     fetching: bool,
@@ -158,6 +160,7 @@ impl BoardView {
             sel: None,
             expanded: HashSet::new(),
             dragging_row: false,
+            keyed: false,
             reveal_row: None,
             graveyard_at: None,
             columns: HashMap::new(),
@@ -1261,6 +1264,7 @@ impl Render for BoardView {
         if std::mem::take(&mut self.refocus) {
             window.focus(&self.focus, cx);
         }
+        self.keyed = self.focus.is_focused(window);
         let search = self.search_input(window, cx);
         if let Some(text) = self.restore_text.take() {
             search.update(cx, |s, cx| s.set_value(text, window, cx));

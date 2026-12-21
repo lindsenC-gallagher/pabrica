@@ -480,7 +480,8 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                         .id("board-hscroll")
                         .mode(ScrollbarMode::Always),
                 ),
-            ),
+            )
+            .child(crate::theme::focus_ring(this.keyed, cx)),
     )
 }
 
@@ -1052,10 +1053,8 @@ fn row_header(
         .border_color(kind)
         // A ring and a tint, so the keyboard cursor is easy to find (U24).
         .when(selected, |s| {
-            s.border_2()
-                .border_l_4()
-                .border_color(theme.blue)
-                .bg(theme.blue.opacity(0.14))
+            let (fill, edge) = crate::theme::cursor_colors(this.keyed, cx);
+            s.border_2().border_l_4().border_color(edge).bg(fill)
         })
         .cursor_pointer()
         .on_drag(DragRow(id.clone(), title.clone()), {
@@ -1218,10 +1217,11 @@ fn card(
             theme.secondary
         })
         .when(selected, |s| {
+            let (fill, edge) = crate::theme::cursor_colors(this.keyed, cx);
             s.border_2()
                 .border_l_4()
-                .border_color(theme.blue)
-                .bg(theme.blue.opacity(0.16))
+                .border_color(edge)
+                .bg(fill)
                 .shadow_lg()
         })
         .cursor_pointer()

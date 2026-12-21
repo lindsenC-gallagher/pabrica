@@ -62,6 +62,9 @@ enum TestResult {
     Failed(String),
 }
 
+/// Positions a paint records for the next key.
+type Marks<T> = std::rc::Rc<std::cell::RefCell<Vec<T>>>;
+
 pub struct SettingsPage {
     engine: EngineHandle,
     section: Section,
@@ -102,6 +105,9 @@ pub struct SettingsPage {
     stops: std::cell::RefCell<HashMap<String, FocusHandle>>,
     /// Set by a key move; the row holding focus scrolls into view on the next paint.
     reveal: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Last paint.s group headings and rows, by window y, for `}` and `{`.
+    heads: Marks<gpui::Pixels>,
+    rows: Marks<(gpui::Pixels, FocusHandle)>,
     _subs: Vec<Subscription>,
     _events: Task<()>,
 }
@@ -166,6 +172,8 @@ impl SettingsPage {
             scroll: gpui::ScrollHandle::new(),
             stops: Default::default(),
             reveal: Default::default(),
+            heads: Default::default(),
+            rows: Default::default(),
             _subs: subs,
             _events: watch,
         };
@@ -865,14 +873,16 @@ impl SettingsPage {
 
     /// `el` scrolled into view when a key moves focus into it.
     pub(super) fn revealing(&self, key: &str, el: gpui::Div, cx: &gpui::App) -> gpui::Div {
-        let (handle, reveal, scroll) = (
+        let (handle, reveal, scroll, rows) = (
             self.stop(key, false, cx),
             self.reveal.clone(),
             self.scroll.clone(),
+            self.rows.clone(),
         );
         el.relative().track_focus(&handle).child(
             gpui::canvas(
                 move |b, window, cx| {
+                    rows.borrow_mut().push((b.top(), handle.clone()));
                     if reveal.get() && handle.contains_focused(window, cx) {
                         reveal.set(false);
                         let view = scroll.bounds();
@@ -896,6 +906,50 @@ impl SettingsPage {
         )
     }
 
+    /// A mark at a group heading, so `}` and `{` know where groups start.
+    pub(super) fn heading_mark(&self) -> impl IntoElement + use<> {
+        let heads = self.heads.clone();
+        gpui::canvas(
+            move |b, _, _| heads.borrow_mut().push(b.top()),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
+    /// `}` and `{`: the first control of the next group, or back to the start of this one.
+    fn jump_group(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let heads = self.heads.borrow().clone();
+        let mut rows = self.rows.borrow().clone();
+        rows.sort_by(|a, b| f32::from(a.0).total_cmp(&f32::from(b.0)));
+        let group = |y: gpui::Pixels| heads.iter().filter(|h| **h <= y).count();
+        let starts: Vec<usize> = (0..rows.len())
+            .filter(|&i| i == 0 || group(rows[i].0) != group(rows[i - 1].0))
+            .collect();
+        let at = rows
+            .iter()
+            .position(|(_, h)| h.contains_focused(window, cx));
+        let to = match at {
+            Some(at) => crate::reading_cursor::section_jump(&starts, at, forward),
+            None => starts.first().copied().filter(|_| forward),
+        };
+        let Some(to) = to else { return };
+        let target = rows[to].1.clone();
+        let ahead = at.is_none_or(|at| to > at);
+        for _ in 0..500 {
+            if target.contains_focused(window, cx) && !target.is_focused(window) {
+                break;
+            }
+            if ahead {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+        }
+        self.reveal.set(true);
+        cx.notify();
+    }
+
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let typing =
             self.editing.is_some() || self.filter.read(cx).focus_handle(cx).is_focused(window);
@@ -916,6 +970,10 @@ impl SettingsPage {
             "j" | "down" if in_body => self.step_control(true, window, cx),
             "k" | "up" if in_body => self.step_control(false, window, cx),
             "h" | "left" if in_body => window.focus(&self.focus, cx),
+            // A text box takes these as text, so the `}` binding never fires there.
+            _ if matches!(k.key_char.as_deref(), Some("}" | "{")) => {
+                self.jump_group(k.key_char.as_deref() == Some("}"), window, cx)
+            }
             "l" | "right" | "enter" if !in_body => self.step_control(true, window, cx),
             _ => return self.on_list_key(ev, window, cx),
         }
@@ -949,7 +1007,7 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn section_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn section_list(&self, keyed: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let q = self.filter.read(cx).value().to_string();
         let mut list = v_flex().gap_0p5();
@@ -963,7 +1021,7 @@ impl SettingsPage {
                     .rounded_md()
                     .text_sm()
                     .cursor_pointer()
-                    .map(|d| crate::theme::keyboard_cursor(d, selected, cx))
+                    .map(|d| crate::theme::keyboard_cursor(d, selected, keyed, cx))
                     .when(selected, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                     .hover(|d| d.bg(theme.secondary_hover))
                     .child(s.title())
@@ -1056,6 +1114,8 @@ fn health_of<'a>(health: &'a [IntegrationHealth], id: &str) -> Option<&'a Integr
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        self.heads.borrow_mut().clear();
+        self.rows.borrow_mut().clear();
         let mut body = v_flex().gap_4().p_6().max_w(px(860.0));
         if let Some(n) = &self.notice {
             body = body.child(sections::banner(n.clone(), theme.warning));
@@ -1080,12 +1140,19 @@ impl Render for SettingsPage {
                 .child(self.section.title()),
         );
         body = body.child(self.render_section(window, cx));
+        let (list_keyed, keyed) = (
+            self.focus.is_focused(window),
+            self.focus.contains_focused(window, cx),
+        );
+        let list = self.section_list(list_keyed, cx);
         h_flex()
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .map(|d| crate::reading_cursor::on_sections(d, cx, Self::jump_group))
+            .relative()
             .bg(theme.background)
-            .child(self.section_list(cx))
+            .child(list)
             .child(
                 div()
                     .flex_1()
@@ -1100,6 +1167,7 @@ impl Render for SettingsPage {
                         body,
                     )),
             )
+            .child(crate::theme::focus_ring(keyed, cx))
     }
 }
 
