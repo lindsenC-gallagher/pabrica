@@ -87,6 +87,10 @@ A control reached by key scrolls into view.
 - Off: the registration is removed.
 - The switch reads the real OS state, so it stays right if you change it elsewhere.
 
+**Keyboard focus (2026-12-21)**
+
+- A control reached with Tab (a switch, a box, a menu button) gets the keyboard cursor's frame round its row, painted over the row so nothing moves. A mouse click shows no frame (`Window::last_input_was_keyboard`). Checked by eye; no test can see paint.
+
 **Feature switches (2026-12-21)**
 
 - `features:` in config.yaml turns whole features off; each is on unless set to `false`. Today there is one: `features.devops`, the **DevOps page** switch in General.

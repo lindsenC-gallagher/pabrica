@@ -882,6 +882,8 @@ impl SettingsPage {
             self.scroll.clone(),
             self.rows.clone(),
         );
+        let (_, edge) = crate::theme::cursor_colors(true, cx);
+        let ring = handle.clone();
         el.relative().track_focus(&handle).child(
             gpui::canvas(
                 move |b, window, cx| {
@@ -902,7 +904,12 @@ impl SettingsPage {
                         window.refresh();
                     }
                 },
-                |_, _, _, _| {},
+                // A control in the row reached by Tab gets the keyboard cursor's frame; a click does not.
+                move |b, _, window, cx| {
+                    if window.last_input_was_keyboard() && ring.contains_focused(window, cx) {
+                        window.paint_quad(gpui::outline(b, edge, gpui::BorderStyle::Solid));
+                    }
+                },
             )
             .absolute()
             .size_full(),
