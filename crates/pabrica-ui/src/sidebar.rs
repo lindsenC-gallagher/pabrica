@@ -98,6 +98,17 @@ pub fn token_ticks(
     out
 }
 
+/// The submenu entry after one `down` or up step from `at` in a submenu of `len`; `None` is
+/// the line itself (stepping up off the first entry) or past the end (stepping down off the last).
+pub fn sub_step(at: Option<usize>, len: usize, down: bool) -> Option<usize> {
+    match (at, down) {
+        (None, true) => (len > 0).then_some(0),
+        (Some(n), true) => (n + 1 < len).then_some(n + 1),
+        (Some(n), false) => n.checked_sub(1),
+        (None, false) => None,
+    }
+}
+
 /// The Board submenu: `None` is All, then each row kind by its plural name.
 pub fn kind_entries() -> Vec<(Option<RowKind>, String)> {
     let mut out = vec![(None, "All".to_owned())];
@@ -181,6 +192,8 @@ pub struct Sidebar {
     _docker: Option<Task<()>>,
     pub page: Page,
     pub(crate) cursor: usize,
+    /// The cursor's entry in the open submenu under the cursor's page (Board kinds, DevOps views).
+    sub: Option<usize>,
     focus: FocusHandle,
     recent: Vec<RecentItem>,
     /// Pinned web pages, from `ui.pins`, above Recent.
@@ -247,6 +260,7 @@ impl Sidebar {
             engine,
             page: Page::Board,
             cursor: 0,
+            sub: None,
             focus: cx.focus_handle(),
             recent: Vec::new(),
             pins: Vec::new(),
@@ -499,7 +513,7 @@ impl Sidebar {
     }
 
     /// Board's submenu: All, then one entry per row kind.
-    fn kind_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn kind_menu(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, hover, accent, accent_fg) = (
             theme.muted_foreground,
@@ -525,6 +539,10 @@ impl Sidebar {
                             .text_color(accent_fg)
                             .font_weight(FontWeight::SEMIBOLD)
                     })
+                    .when(self.sub == Some(i), |d| {
+                        let (fill, edge) = crate::theme::cursor_colors(focused, cx);
+                        d.bg(fill).border_1().border_color(edge)
+                    })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.set_board_kind(kind, cx);
                         cx.emit(SidebarEvent::BoardKind(kind));
@@ -544,7 +562,7 @@ impl Sidebar {
     }
 
     /// DevOps's submenu: one entry per view, styled like Board's.
-    fn devops_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn devops_menu(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, hover, accent, accent_fg) = (
             theme.muted_foreground,
@@ -569,6 +587,10 @@ impl Sidebar {
                         d.bg(accent)
                             .text_color(accent_fg)
                             .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(self.sub == Some(i), |d| {
+                        let (fill, edge) = crate::theme::cursor_colors(focused, cx);
+                        d.bg(fill).border_1().border_color(edge)
                     })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.set_devops_view(view, cx);
@@ -672,7 +694,60 @@ impl Sidebar {
         cx.defer_in(window, |s, window, cx| window.focus(&s.focus, cx));
     }
 
+    /// How many submenu entries show under line `i`: Board's kinds or DevOps's views on their page.
+    fn sub_len(&self, i: usize, cx: &App) -> usize {
+        if self.is_collapsed(cx) {
+            return 0;
+        }
+        match Page::ALL.get(i) {
+            Some(&p) if p == self.page && p == Page::Board => kind_entries().len(),
+            Some(&p) if p == self.page && p == Page::Devops => DevopsView::ALL.len(),
+            _ => 0,
+        }
+    }
+
+    /// `j`: into the submenu under the cursor, through it, then on to the next line.
+    fn step_down(&mut self, cx: &mut Context<Self>) {
+        match sub_step(self.sub, self.sub_len(self.cursor, cx), true) {
+            Some(n) => {
+                self.sub = Some(n);
+                cx.notify();
+            }
+            None => self.go_to(self.cursor + 1, cx),
+        }
+    }
+
+    /// `k`: back through the submenu, or onto the last entry of the one above.
+    fn step_up(&mut self, cx: &mut Context<Self>) {
+        if self.sub.is_some() {
+            self.sub = sub_step(self.sub, self.sub_len(self.cursor, cx), false);
+            return cx.notify();
+        }
+        self.go_to(self.cursor.saturating_sub(1), cx);
+        self.sub = self.sub_len(self.cursor, cx).checked_sub(1);
+    }
+
+    /// Enter: picks the submenu entry under the cursor, else opens the line.
+    fn open_cursor(&mut self, cx: &mut Context<Self>) {
+        match (self.sub, Page::ALL.get(self.cursor)) {
+            (Some(n), Some(Page::Board)) => {
+                if let Some((kind, _)) = kind_entries().get(n) {
+                    self.set_board_kind(*kind, cx);
+                    cx.emit(SidebarEvent::BoardKind(*kind));
+                }
+            }
+            (Some(n), Some(Page::Devops)) => {
+                if let Some(view) = DevopsView::ALL.get(n) {
+                    self.set_devops_view(*view, cx);
+                    cx.emit(SidebarEvent::DevopsView(*view));
+                }
+            }
+            _ => self.open(self.cursor, cx),
+        }
+    }
+
     fn go_to(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.sub = None;
         self.cursor = ix.min(self.len().saturating_sub(1));
         self.scroll_to_cursor(cx);
         cx.notify();
@@ -1123,10 +1198,10 @@ impl Render for Sidebar {
             }
             nav = nav.child(row);
             if page == Page::Board && self.page == Page::Board && !collapsed {
-                nav = nav.child(self.kind_menu(cx));
+                nav = nav.child(self.kind_menu(focused, cx));
             }
             if page == Page::Devops && self.page == Page::Devops && !collapsed {
-                nav = nav.child(self.devops_menu(cx));
+                nav = nav.child(self.devops_menu(focused, cx));
             }
         }
 
@@ -1251,15 +1326,13 @@ impl Render for Sidebar {
             .relative()
             .track_focus(&self.focus)
             .key_context(keymap::SIDEBAR)
-            .on_action(
-                cx.listener(|s, _: &SelectPrev, _, cx| s.go_to(s.cursor.saturating_sub(1), cx)),
-            )
-            .on_action(cx.listener(|s, _: &SelectNext, _, cx| s.go_to(s.cursor + 1, cx)))
+            .on_action(cx.listener(|s, _: &SelectPrev, _, cx| s.step_up(cx)))
+            .on_action(cx.listener(|s, _: &SelectNext, _, cx| s.step_down(cx)))
             .on_action(cx.listener(|s, _: &NextKind, w, cx| s.step_kind(1, w, cx)))
             .on_action(cx.listener(|s, _: &keymap::MoveUp, _, cx| s.move_pin_by(-1, cx)))
             .on_action(cx.listener(|s, _: &keymap::MoveDown, _, cx| s.move_pin_by(1, cx)))
             .on_action(cx.listener(|s, _: &PrevKind, w, cx| s.step_kind(-1, w, cx)))
-            .on_action(cx.listener(|s, _: &OpenSelected, _, cx| s.open(s.cursor, cx)))
+            .on_action(cx.listener(|s, _: &OpenSelected, _, cx| s.open_cursor(cx)))
             .on_action(cx.listener(|s, _: &TogglePin, _, cx| s.toggle_pin(cx)))
             .w(px(self.width(cx)))
             .flex_none()
@@ -1324,7 +1397,7 @@ impl Sidebar {
                 .child(div().flex_1().truncate().child(label))
                 .child(right);
         }
-        if i == self.cursor {
+        if i == self.cursor && self.sub.is_none() {
             let (fill, edge) = crate::theme::cursor_colors(focused, cx);
             row = row.bg(fill).border_color(edge);
         }
@@ -1689,6 +1762,19 @@ mod tests {
         assert!(ticks[0].2);
         let off: Vec<_> = ticks.iter().filter(|t| !t.2).map(|t| t.0).collect();
         assert_eq!(off, [Some(TaskKind::FixCi)]);
+    }
+
+    #[test]
+    fn j_and_k_walk_into_a_submenu_and_back_out() {
+        assert_eq!(sub_step(None, 3, true), Some(0), "j enters the submenu");
+        assert_eq!(sub_step(Some(1), 3, true), Some(2));
+        assert_eq!(sub_step(Some(2), 3, true), None, "j off the end leaves it");
+        assert_eq!(
+            sub_step(Some(0), 3, false),
+            None,
+            "k off the top is the line"
+        );
+        assert_eq!(sub_step(None, 0, true), None, "no submenu: the next line");
     }
 
     #[test]

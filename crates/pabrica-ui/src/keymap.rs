@@ -979,7 +979,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         Some(DETAIL),
         || Box::new(detail::Files),
         DETAIL_GROUP,
-        "Files tab, keys in the tree: j k move, l or Enter opens, h shuts, Esc back",
+        "The row's files in an app tab: j k move, l or Enter opens, h shuts",
         false,
     ),
     s(
@@ -1163,7 +1163,7 @@ const SEARCH_BOX: &str = "Palette > Input";
 /// The keys vim style adds on top of [`SHORTCUTS`].
 pub static VIM_SHORTCUTS: &[Shortcut] = &[
     s(
-        "shift-h",
+        "ctrl-h",
         Some(NOT_TYPING),
         || Box::new(FocusPaneLeft),
         VIM_GROUP,
@@ -1171,7 +1171,7 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
         false,
     ),
     s(
-        "shift-l",
+        "ctrl-l",
         Some(NOT_TYPING),
         || Box::new(FocusPaneRight),
         VIM_GROUP,
@@ -1179,7 +1179,7 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
         false,
     ),
     s(
-        "shift-j",
+        "ctrl-j",
         Some(NOT_TYPING),
         || Box::new(FocusPaneNext),
         VIM_GROUP,
@@ -1187,11 +1187,27 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
         false,
     ),
     s(
-        "shift-k",
+        "ctrl-k",
         Some(NOT_TYPING),
         || Box::new(FocusPanePrev),
         VIM_GROUP,
         "Focus the previous pane",
+        false,
+    ),
+    s(
+        "shift-h",
+        Some(NOT_TYPING),
+        || Box::new(PrevAppTab),
+        VIM_GROUP,
+        "Previous tab",
+        false,
+    ),
+    s(
+        "shift-l",
+        Some(NOT_TYPING),
+        || Box::new(NextAppTab),
+        VIM_GROUP,
+        "Next tab",
         false,
     ),
     // Decision K8: `]` and `[` already step a pane's tabs, so sections take vim's paragraph keys.
@@ -1263,22 +1279,13 @@ pub struct Moved {
     pub leader: &'static str,
 }
 
-/// Shift+H and Shift+K move panes in vim style. Ctrl and Alt keys move by rule: see [`vim_leader`].
-pub static VIM_MOVED: &[Moved] = &[
-    Moved {
-        keys: "shift-h",
-        context: Some("Board"),
-        action: "board::ToggleHold",
-        leader: "space w h",
-    },
-    // Decision K4: pane movement is the same on every page; Shift+I also shows row info.
-    Moved {
-        keys: "shift-k",
-        context: Some("Board"),
-        action: "board::ShowRowInfo",
-        leader: "space w i",
-    },
-];
+/// Shift+H steps tabs in vim style. Ctrl and Alt keys move by rule: see [`vim_leader`].
+pub static VIM_MOVED: &[Moved] = &[Moved {
+    keys: "shift-h",
+    context: Some("Board"),
+    action: "board::ToggleHold",
+    leader: "space w h",
+}];
 
 /// Registers every shortcut in [`SHORTCUTS`] and the app-level actions.
 pub fn bind(cx: &mut App) {

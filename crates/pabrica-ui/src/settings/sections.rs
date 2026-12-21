@@ -1094,8 +1094,8 @@ impl SettingsPage {
             .child(self.row(
                 "app.keymap_style",
                 "Keyboard style",
-                "Vim adds Shift+H/J/K/L to move between panes, Ctrl+F and Ctrl+B for forward \
-                 and back, and Space for a menu of commands. Ctrl+B no longer collapses the \
+                "Vim adds Ctrl+H/J/K/L to move between panes, Shift+H and Shift+L to switch tabs, \
+                 Ctrl+F and Ctrl+B for forward and back (in a text pane they page it), and Space for a menu of commands. Ctrl+B no longer collapses the \
                  sidebar (Space E does) and Shift+H no longer holds a row (Space W H does).",
                 style,
                 cx,

@@ -97,7 +97,6 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("g", ToggleGraveyard, b),
         KeyBinding::new("d d", CloseRow, b),
         KeyBinding::new("shift-k", ShowRowInfo, b),
-        // Vim style keeps Shift+K for pane movement, so row info has a key of its own too.
         KeyBinding::new("shift-i", ShowRowInfo, b),
         KeyBinding::new("/", FocusFilter, b),
         KeyBinding::new("o", OpenInBrowser, b),

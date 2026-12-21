@@ -1,7 +1,7 @@
 //! Row and task detail panes, with native PR and work item panes. Owned by stream S11.
 
 mod checks;
-mod files;
+pub(crate) mod files;
 mod incident;
 mod questions;
 mod remote;
@@ -63,7 +63,7 @@ impl DetailTarget {
     }
 }
 
-pub const ROW_TABS: [&str; 9] = [
+pub const ROW_TABS: [&str; 8] = [
     "Overview",
     "Tasks",
     "Artifacts",
@@ -72,14 +72,12 @@ pub const ROW_TABS: [&str; 9] = [
     "Work item",
     "Timeline",
     "Terminal",
-    "Files",
 ];
 pub const TASK_TABS: [&str; 3] = ["Overview", "Session", "Terminal"];
 pub const ROW_TAB_PR: usize = 4;
 pub const ROW_TAB_WI: usize = 5;
 pub const ROW_TAB_TIMELINE: usize = 6;
 pub const ROW_TAB_TERMINAL: usize = 7;
-pub const ROW_TAB_FILES: usize = 8;
 pub const TASK_TAB_SESSION: usize = 1;
 pub const TASK_TAB_TERMINAL: usize = 2;
 /// Smallest width of the pane; its width is `panel::Side::Detail`'s.
@@ -91,6 +89,11 @@ pub enum DetailEvent {
     Close,
     /// Give keyboard focus back to the board.
     FocusBoard,
+    /// Open the row's files in an app tab, named `title`.
+    OpenFiles {
+        row: RowId,
+        title: String,
+    },
 }
 
 pub struct DetailPane {
@@ -132,7 +135,6 @@ pub struct DetailPane {
     /// The taken-over session; dropping it hands the session back.
     terminal: Option<(Entity<TerminalView>, Subscription)>,
     /// The row's Files tab, made when first shown.
-    files: Option<Entity<files::FilesView>>,
     /// The terminal is a plain shell (Ctrl+T), not a taken-over session.
     shell: bool,
     /// The Signoff view of a YOLO row (U9).
@@ -197,7 +199,6 @@ impl DetailPane {
             desc_edit: None,
             title_edit: None,
             terminal: None,
-            files: None,
             shell: false,
             signoff: Default::default(),
             fill: false,
@@ -229,7 +230,6 @@ impl DetailPane {
             self.status = None;
             self.tab = 0;
             self.terminal = None;
-            self.files = None;
             self.desc_edit = None;
             self.title_edit = None;
         }
@@ -244,14 +244,6 @@ impl DetailPane {
         .detach();
         self.load(cx);
         cx.notify();
-    }
-
-    /// Demo steps only: opens `rel` (under the row's folder) in the Files tab.
-    #[cfg(debug_assertions)]
-    pub fn demo_open_file(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(f) = &self.files {
-            f.update(cx, |f, cx| f.open_rel(rel, window, cx));
-        }
     }
 
     /// `}` and `{`: the cursor to the next section heading, or back to this section.s.
@@ -274,13 +266,6 @@ impl DetailPane {
     pub fn set_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
         self.tab = tab.min(self.target.tabs().len() - 1);
         self.cursor = Default::default();
-        if let DetailTarget::Row(row) = &self.target
-            && self.tab == ROW_TAB_FILES
-            && self.files.is_none()
-        {
-            let (engine, row) = (self.engine.clone(), row.clone());
-            self.files = Some(cx.new(|cx| files::FilesView::new(engine, row, cx)));
-        }
         self.load_remote_for_tab(cx);
         cx.notify();
     }
@@ -836,15 +821,14 @@ impl DetailPane {
         });
     }
 
-    /// `f`: the Files tab, with the keys in its tree.
-    fn focus_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.target, DetailTarget::Row(_)) {
-            return;
-        }
-        self.set_tab(ROW_TAB_FILES, cx);
-        if let Some(f) = self.files.clone() {
-            let back = self.focus.clone();
-            f.update(cx, |f, cx| f.focus_tree(back, window, cx));
+    /// `f` or the Files button: the row's files in an app tab, with the whole window.
+    pub(crate) fn open_files(&mut self, cx: &mut Context<Self>) {
+        if let DetailTarget::Row(row) = &self.target {
+            let title = self.heading().1.unwrap_or_else(|| row.0.clone());
+            cx.emit(DetailEvent::OpenFiles {
+                row: row.clone(),
+                title,
+            });
         }
     }
 
@@ -1240,10 +1224,8 @@ impl Render for DetailPane {
         }
         let terminal_tab =
             matches!(self.target, DetailTarget::Task(_)) && self.tab == TASK_TAB_TERMINAL;
-        // The Files tab scrolls its tree and editor itself.
-        let files_tab = matches!(self.target, DetailTarget::Row(_)) && self.tab == ROW_TAB_FILES;
         // A terminal sizes itself to its slot, so it must not sit in a scroll view.
-        let body = if (terminal_tab && self.terminal.is_some()) || files_tab {
+        let body = if terminal_tab && self.terminal.is_some() {
             div()
                 .id("detail-body")
                 .flex_1()
@@ -1300,7 +1282,7 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::StartOver, _, cx| this.retry(true, cx)))
             .on_action(cx.listener(|this, _: &k::LeaveInput, w, cx| this.leave_input(w, cx)))
             .on_action(cx.listener(|this, _: &k::Edit, w, cx| this.edit(w, cx)))
-            .on_action(cx.listener(|this, _: &k::Files, w, cx| this.focus_files(w, cx)))
+            .on_action(cx.listener(|this, _: &k::Files, _, cx| this.open_files(cx)))
             .on_action(cx.listener(|this, _: &k::Links, w, cx| this.pick_link(w, cx)))
             .on_action(cx.listener(|this, _: &k::Approve, w, cx| this.decide(true, w, cx)))
             .on_action(cx.listener(|this, _: &k::SendBack, w, cx| this.decide(false, w, cx)))
@@ -1498,72 +1480,6 @@ mod tests {
                         );
                     }
                 }
-            })
-            .unwrap();
-        run.join().unwrap();
-    }
-}
-
-#[cfg(test)]
-mod files_key_tests {
-    use super::*;
-
-    fn settle(cx: &mut gpui::VisualTestContext) {
-        for _ in 0..30 {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-        }
-    }
-
-    /// `f` puts the keys in the Files tree; j, l and h walk it and Esc hands the keys back.
-    #[test]
-    fn the_files_tree_is_walked_by_key() {
-        let run = std::thread::Builder::new()
-            .stack_size(8 * 1024 * 1024)
-            .spawn(|| {
-                let state = pabrica_core::fixtures::FakeState::sample();
-                let id = state.rows[0].id.clone();
-                let engine = pabrica_core::fixtures::FakeEngine::start_with(state);
-                let mut app = gpui::TestAppContext::single();
-                app.update(|cx| {
-                    gpui_component::init(cx);
-                    crate::keymap::bind(cx);
-                });
-                let (pane, cx) =
-                    app.add_window_view(|_, cx| DetailPane::new(engine, DetailTarget::Row(id), cx));
-                let focus = pane.read_with(cx, |p, _| p.focus.clone());
-                cx.update(|window, cx| window.focus(&focus, cx));
-                settle(cx);
-                cx.simulate_keystrokes("f");
-                settle(cx);
-                let files = pane
-                    .read_with(cx, |p, _| p.files.clone())
-                    .expect("Files tab");
-                let in_tree = cx.update(|w, cx| files.read(cx).tree_focus.is_focused(w));
-                assert!(in_tree, "f puts the keys in the tree");
-                let len =
-                    |cx: &mut gpui::VisualTestContext| files.read_with(cx, |f, _| f.tree.len());
-                let first = len(cx);
-                assert!(first > 0, "the row's folder is listed");
-                // The folders come first, so the cursor starts on one: l opens it, h shuts it.
-                cx.simulate_keystrokes("l");
-                settle(cx);
-                assert!(len(cx) > first, "l opens the folder");
-                cx.simulate_keystrokes("j");
-                assert_eq!(files.read_with(cx, |f, _| f.tree_cursor), 1, "j moves down");
-                cx.simulate_keystrokes("h");
-                assert_eq!(
-                    files.read_with(cx, |f, _| f.tree_cursor),
-                    0,
-                    "h goes to the parent"
-                );
-                cx.simulate_keystrokes("h");
-                settle(cx);
-                assert_eq!(len(cx), first, "h shuts the folder");
-                cx.simulate_keystrokes("escape");
-                let back = cx.update(|w, _| focus.is_focused(w));
-                assert!(back, "Esc hands the keys back to the pane");
             })
             .unwrap();
         run.join().unwrap();

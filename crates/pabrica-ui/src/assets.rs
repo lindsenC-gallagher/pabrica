@@ -22,7 +22,17 @@ gpui_kit_assets::icon_assets!(
         Cloud,
         ShipWheel,
         Maximize2,
-        Minimize2
+        Minimize2,
+        Folder,
+        FolderOpen,
+        File,
+        FileText,
+        FileCode,
+        FileBraces,
+        FileCog,
+        FileImage,
+        FileLock,
+        FileTerminal
     ]
 );
 

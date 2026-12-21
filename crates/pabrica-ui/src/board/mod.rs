@@ -103,6 +103,14 @@ pub struct DetailOpened;
 
 impl gpui::EventEmitter<DetailOpened> for BoardView {}
 
+/// The open pane asked for its row's files, which open in an app tab.
+pub struct OpenFiles {
+    pub row: RowId,
+    pub title: String,
+}
+
+impl gpui::EventEmitter<OpenFiles> for BoardView {}
+
 impl Focusable for BoardView {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
         self.focus.clone()
@@ -593,6 +601,10 @@ impl BoardView {
                         this.close_detail(cx)
                     }
                     DetailEvent::FocusBoard => this.refocus = true,
+                    DetailEvent::OpenFiles { row, title } => cx.emit(OpenFiles {
+                        row: row.clone(),
+                        title: title.clone(),
+                    }),
                 });
                 self._subs.push(sub);
                 self.detail = Some(pane);

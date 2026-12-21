@@ -21,11 +21,13 @@ use gpui_component::{
     v_flex,
 };
 use pabrica_core::{
-    Appearance, Command, EngineHandle, EntityRef, Event, Page, Route, ScreenContext, Topic, Topics,
+    Appearance, Command, EngineHandle, EntityRef, Event, Page, Route, RowId, ScreenContext, Topic,
+    Topics,
 };
 
 use crate::board::BoardView;
 use crate::chat::{ChatPanel, ChatPanelEvent};
+use crate::detail::files::FilesView;
 use crate::detail::{DETAIL_MIN_W, DetailEvent, DetailPane, DetailTarget};
 use crate::devops::DevopsPage;
 use crate::history::{HistoryPage, OpenEntity};
@@ -165,6 +167,26 @@ pub fn pr_from_url(url: &str) -> Option<pabrica_core::PrRef> {
 }
 
 /// A temporary tab (U10): a detail pane opened from a notification.
+/// A tab in the strip after the app: a web page, or a row's files.
+enum Tab {
+    // The subscription is held only to keep it alive.
+    Web(Entity<WebPane>, #[allow(dead_code)] Subscription),
+    Files {
+        view: Entity<FilesView>,
+        row: RowId,
+        title: String,
+    },
+}
+
+impl Tab {
+    fn web(&self) -> Option<&Entity<WebPane>> {
+        match self {
+            Tab::Web(p, _) => Some(p),
+            Tab::Files { .. } => None,
+        }
+    }
+}
+
 struct Preview {
     pane: Entity<DetailPane>,
     _sub: Subscription,
@@ -184,7 +206,7 @@ pub struct Workspace {
     /// Detail of the entity opened from search, history or a toast.
     detail: Option<(Entity<DetailPane>, Subscription)>,
     /// Web view tabs, like a browser's; hidden ones stay loaded.
-    tabs: Vec<(Entity<WebPane>, Subscription)>,
+    tabs: Vec<Tab>,
     /// The temporary terminal tab, such as the AWS sign-in. Like the preview it is a temp tab: one at
     /// a time, at the right end, closed as soon as you move to another tab or page.
     term: Option<(Entity<crate::terminal::TerminalView>, Subscription, String)>,
@@ -257,6 +279,13 @@ impl Workspace {
                 // The top bar shows the view name and the environment switcher.
                 cx.notify();
             }),
+            cx.subscribe_in(
+                &board,
+                window,
+                |this, _, ev: &crate::board::OpenFiles, window, cx| {
+                    this.open_files(ev.row.clone(), ev.title.clone(), window, cx)
+                },
+            ),
             cx.subscribe(&board, |this, _, _: &crate::board::DetailOpened, cx| {
                 // The board's pane replaces one opened from search, history or a toast.
                 this.detail = None;
@@ -498,7 +527,9 @@ impl Workspace {
         if !crate::webview::web_scheme(&url) {
             return crate::webview::open_external(&url, cx);
         }
-        if let Some(i) = self.tabs.iter().position(|(p, _)| p.read(cx).url() == url) {
+        if let Some(i) =
+            (self.tabs.iter()).position(|t| t.web().is_some_and(|p| p.read(cx).url() == url))
+        {
             return self.switch_tab(Some(i), cx);
         }
         let pane = cx.new(|cx| WebPane::new(url.clone(), window, cx));
@@ -509,7 +540,7 @@ impl Workspace {
             ws.open_page_tab(ev.0.clone(), window, cx)
         });
         let close = cx.subscribe(&pane, |ws, pane, _: &CloseTab, cx| {
-            if let Some(i) = ws.tabs.iter().position(|(p, _)| *p == pane) {
+            if let Some(i) = ws.tabs.iter().position(|t| t.web() == Some(&pane)) {
                 ws.close_tab(i, cx);
             }
         });
@@ -519,14 +550,43 @@ impl Workspace {
             Some(url.clone()),
             serde_json::Value::Null,
         );
-        self.tabs.push((pane, Subscription::join(sub, close)));
+        self.tabs
+            .push(Tab::Web(pane, Subscription::join(sub, close)));
         self.switch_tab(Some(self.tabs.len() - 1), cx);
+    }
+
+    /// The row's files in an app tab, reusing the row's tab when one is open, with the keys in its tree.
+    fn open_files(
+        &mut self,
+        row: RowId,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t, Tab::Files { row: r, .. } if *r == row));
+        let i = match at {
+            Some(i) => i,
+            None => {
+                let engine = self.engine.clone();
+                let view = cx.new(|cx| FilesView::new(engine, row.clone(), cx));
+                self.tabs.push(Tab::Files { view, row, title });
+                self.tabs.len() - 1
+            }
+        };
+        self.switch_tab(Some(i), cx);
+        if let Some(Tab::Files { view, .. }) = self.tabs.get(i) {
+            let back = self.focus.clone();
+            view.update(cx, |f, cx| f.focus_tree(back, window, cx));
+        }
     }
 
     /// A tab a page asked for with `window.open`; capped so a page cannot flood the window.
     fn open_page_tab(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         const MAX_TABS: usize = 20;
-        if self.tabs.len() >= MAX_TABS {
+        if self.tabs.iter().filter(|t| t.web().is_some()).count() >= MAX_TABS {
             crate::telemetry::error(cx, "web.too_many_tabs", &url);
             return eprintln!("pabrica: not opening {url}: {MAX_TABS} web tabs are open");
         }
@@ -580,6 +640,9 @@ impl Workspace {
             p
         });
         let sub = cx.subscribe_in(&pane, window, |ws, _, ev: &DetailEvent, window, cx| {
+            if let DetailEvent::OpenFiles { row, title } = ev {
+                return ws.open_files(row.clone(), title.clone(), window, cx);
+            }
             if *ev == DetailEvent::Close {
                 ws.close_preview(cx);
             }
@@ -595,9 +658,15 @@ impl Workspace {
         if self.preview.is_some() || self.term_active {
             return None;
         }
-        let tab = self.active_tab.and_then(|i| self.tabs.get(i));
-        let pin = self.active_pin.and_then(|i| self.pinned.get(i));
-        tab.or(pin).map(|(p, _)| p.clone())
+        let tab = self
+            .active_tab
+            .and_then(|i| self.tabs.get(i))
+            .and_then(Tab::web);
+        let pin = self
+            .active_pin
+            .and_then(|i| self.pinned.get(i))
+            .map(|(p, _)| p);
+        tab.or(pin).cloned()
     }
 
     /// Ctrl+Tab: the next of the app and its web tabs, wrapping round.
@@ -685,10 +754,10 @@ impl Workspace {
     }
 
     fn close_tab(&mut self, i: usize, cx: &mut Context<Self>) {
-        let (pane, sub) = self.tabs.remove(i);
-        let url = pane.read(cx).url().to_owned();
-        drop((pane, sub));
-        crate::telemetry::ui(cx, "web.tab_close", Some(url), serde_json::Value::Null);
+        if let Tab::Web(pane, _) = self.tabs.remove(i) {
+            let url = pane.read(cx).url().to_owned();
+            crate::telemetry::ui(cx, "web.tab_close", Some(url), serde_json::Value::Null);
+        }
         self.active_tab = after_close(self.active_tab, i, self.tabs.len());
         cx.notify();
     }
@@ -730,11 +799,21 @@ impl Workspace {
                 .tooltip(|window, cx| Tooltip::new("pabrica").build(window, cx))
                 .on_click(cx.listener(|ws, _, _, cx| ws.switch_tab(None, cx))),
             );
-        for (i, (pane, _)) in self.tabs.iter().enumerate() {
-            let title = pane.read(cx).title().to_owned();
-            let icon = match pane.read(cx).icon() {
-                Some(image) => gpui::img(image).size(px(16.0)).into_any_element(),
-                None => Icon::new(IconName::Globe).small().into_any_element(),
+        for (i, t) in self.tabs.iter().enumerate() {
+            let (title, icon) = match t {
+                Tab::Web(pane, _) => (
+                    pane.read(cx).title().to_owned(),
+                    match pane.read(cx).icon() {
+                        Some(image) => gpui::img(image).size(px(16.0)).into_any_element(),
+                        None => Icon::new(IconName::Globe).small().into_any_element(),
+                    },
+                ),
+                Tab::Files { title, .. } => (
+                    format!("Files: {title}"),
+                    Icon::new(gpui_kit_assets::IconName::Folder)
+                        .small()
+                        .into_any_element(),
+                ),
             };
             strip = strip.child(
                 tab(
@@ -839,6 +918,9 @@ impl Workspace {
         self.detail = detail_target(self.open.as_ref()).map(|target| {
             let pane = cx.new(|cx| DetailPane::new(self.engine.clone(), target, cx));
             let sub = cx.subscribe_in(&pane, window, |this, _, ev: &DetailEvent, window, cx| {
+                if let DetailEvent::OpenFiles { row, title } = ev {
+                    return this.open_files(row.clone(), title.clone(), window, cx);
+                }
                 // FocusBoard only moves focus, so a released terminal keeps its pane.
                 if *ev == DetailEvent::Close {
                     this.detail = None;
@@ -1280,7 +1362,7 @@ impl Workspace {
                         panel::update(cx, |p| p.agents_height = h.parse().ok());
                         window.refresh();
                     }
-                    // `tab:8` then `file:src/main.rs`: the open row detail's tab, then a file in Files.
+                    // `tab:2`: the open row detail's tab. `file:src/main.rs`: the row's files tab on that file.
                     Some(("tab", n)) => {
                         let n = n.parse().unwrap_or(0);
                         ws.board.update(cx, |b, cx| {
@@ -1290,8 +1372,15 @@ impl Workspace {
                     Some(("file", rel)) => {
                         let rel = rel.to_owned();
                         ws.board.update(cx, |b, cx| {
-                            b.demo_detail(window, cx, |d, w, cx| d.demo_open_file(&rel, w, cx))
+                            b.demo_detail(window, cx, |d, _, cx| d.open_files(cx))
                         });
+                        let view = ws.tabs.iter().rev().find_map(|t| match t {
+                            Tab::Files { view, .. } => Some(view.clone()),
+                            Tab::Web(..) => None,
+                        });
+                        if let Some(v) = view {
+                            v.update(cx, |f, cx| f.open_rel(&rel, window, cx));
+                        }
                     }
                     Some(("preview", id)) => {
                         let wi = pabrica_core::fixtures::sample::work_item(id.parse().unwrap_or(0));
@@ -1463,7 +1552,8 @@ impl Workspace {
             .active_tab
             .filter(|_| self.preview.is_none())
             .and_then(|i| self.tabs.get(i))
-            .map(|(p, _)| p.read(cx).url().to_owned());
+            .and_then(Tab::web)
+            .map(|p| p.read(cx).url().to_owned());
         let entities = if let Some(p) = &self.preview {
             p.pane.read(cx).context_entities()
         } else if let Some(url) = &web {
@@ -1730,7 +1820,7 @@ fn leader_label(e: &leader::Entry, menu: &str) -> String {
     }
 }
 
-/// The panes Shift+HJKL moves between (vim style), left to right.
+/// The panes Ctrl+HJKL moves between (vim style), left to right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
     Sidebar,
@@ -1894,19 +1984,22 @@ impl Render for Workspace {
             .filter(|_| self.preview.is_none())
             .and_then(|i| self.pinned.get(i))
             .map(|(p, _)| p.clone());
-        let web = self
+        let shown_tab = self
             .active_tab
             .filter(|_| self.preview.is_none())
-            .and_then(|i| self.tabs.get(i))
-            .map(|(p, _)| p.clone())
-            .or(pin);
+            .and_then(|i| self.tabs.get(i));
+        let files = shown_tab.and_then(|t| match t {
+            Tab::Files { view, .. } => Some(view.clone()),
+            Tab::Web(..) => None,
+        });
+        let web = shown_tab.and_then(Tab::web).cloned().or(pin);
         let term = self
             .term
             .as_ref()
             .filter(|_| self.term_active && self.preview.is_none())
             .map(|(v, _, _)| v.clone());
         // A tab, web, terminal or temporary, shows in place of the page and its top bar.
-        let in_tab = web.is_some() || self.preview.is_some() || term.is_some();
+        let in_tab = web.is_some() || files.is_some() || self.preview.is_some() || term.is_some();
         let devops_shown = !in_tab && self.page == Page::Devops;
         if self.devops.read(cx).shown != devops_shown {
             self.devops.update(cx, |d, _| d.shown = devops_shown);
@@ -1919,7 +2012,10 @@ impl Render for Workspace {
                         (Some(p), _, _) => p.pane.clone().into_any_element(),
                         (None, _, Some(t)) => t.clone().into_any_element(),
                         (None, Some(pane), None) => pane.clone().into_any_element(),
-                        (None, None, None) => self.page_view(),
+                        (None, None, None) => match &files {
+                            Some(f) => f.clone().into_any_element(),
+                            None => self.page_view(),
+                        },
                     },
                 ));
         let mut overlay = h_flex().absolute().top_0().bottom_0().right_0();
@@ -1980,7 +2076,12 @@ impl Render for Workspace {
             covered = true;
             panel::modal_frame(h_flex().size_full().children(in_modal), cx)
         });
-        for (i, (pane, _)) in self.tabs.iter().enumerate() {
+        for (i, pane) in self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| Some((i, t.web()?)))
+        {
             pane.read(cx)
                 .set_shown(self.preview.is_none() && self.active_tab == Some(i) && !covered);
         }

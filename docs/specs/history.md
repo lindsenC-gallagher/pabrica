@@ -29,8 +29,9 @@ Vim style keeps every default key and adds these. None of them fire in a text bo
 
 | Key | Does |
 |---|---|
-| `Shift+H` / `Shift+L` | Focus the pane to the left / right. Panes run sidebar, page, then the open right-side panel (detail, chat or notifications). Stops at the ends. |
-| `Shift+J` / `Shift+K` | Focus the next / previous pane, wrapping round. |
+| `Shift+H` / `Shift+L` | Previous / next app tab (the browser-style tab strip). `[` and `]` still switch the tabs inside a pane. |
+| `Ctrl+H` / `Ctrl+L` | Focus the pane to the left / right. Panes run sidebar, page, then the open right-side panel (detail, chat or notifications). Stops at the ends. |
+| `Ctrl+J` / `Ctrl+K` | Focus the next / previous pane, wrapping round. |
 | `}` / `{` | Next section in the pane with the keys, or back to the start of this one (K8): detail pane headings, Settings groups, Todo groups, History days and the `?` sheet. Panes without sections ignore them; text boxes and the terminal keep them. `]` / `[` stay on tabs. |
 | `Ctrl+F` / `Ctrl+B` | Forward / back, like `Alt+Right` and `Alt+Left` (which vim style unbinds). In a web tab, the page's forward and back; the web toolbar's tooltips name these keys. The terminal and text boxes keep both; the DevOps page keeps `Ctrl+F` for its filter. |
 | `Ctrl+Q` | Quit, as in the default style (also `Space Q`). |

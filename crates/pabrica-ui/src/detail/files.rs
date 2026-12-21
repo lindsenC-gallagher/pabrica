@@ -24,7 +24,7 @@ use gpui_component::input::{
     DefinitionProvider, Editor, EditorState, GoToDefinition, HoverProvider, InputEvent, Rope,
     RopeExt,
 };
-use gpui_component::{ActiveTheme, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use lsp::LspClient;
 use lsp_types as lt;
 use pabrica_core::{ActionKind, Command, EngineHandle, ErrorCode, Reply, RowId};
@@ -1041,6 +1041,43 @@ impl Drop for FilesView {
     }
 }
 
+/// How a file's icon is tinted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tint {
+    Code,
+    Data,
+    Doc,
+    Plain,
+}
+
+/// The tree icon for a file or folder named `name`, by its extension.
+pub fn file_icon(name: &str, dir: bool, open: bool) -> (gpui_kit_assets::IconName, Tint) {
+    use gpui_kit_assets::IconName as I;
+    if dir {
+        return (if open { I::FolderOpen } else { I::Folder }, Tint::Plain);
+    }
+    let lower = name.to_ascii_lowercase();
+    let ext = lower.rsplit_once('.').map_or("", |(_, e)| e);
+    match ext {
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "rs" | "cs" | "py" | "go" | "java" | "rb"
+        | "c" | "cpp" | "h" | "css" | "scss" | "html" | "vue" | "svelte" | "sql" => {
+            (I::FileCode, Tint::Code)
+        }
+        "json" | "jsonc" | "json5" => (I::FileBraces, Tint::Data),
+        "yml" | "yaml" | "toml" | "ini" | "xml" | "config" | "props" | "csproj" | "sln" => {
+            (I::FileCog, Tint::Data)
+        }
+        "md" | "mdx" | "txt" | "rst" => (I::FileText, Tint::Doc),
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" | "webp" => (I::FileImage, Tint::Doc),
+        "lock" => (I::FileLock, Tint::Plain),
+        "sh" | "ps1" | "bat" | "cmd" => (I::FileTerminal, Tint::Code),
+        _ if lower.starts_with(".env") || lower.starts_with(".git") || lower.ends_with("rc") => {
+            (I::FileCog, Tint::Plain)
+        }
+        _ => (I::File, Tint::Plain),
+    }
+}
+
 impl Render for FilesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -1066,27 +1103,41 @@ impl Render for FilesView {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let mark = match (row.dir, self.open.contains(&row.path)) {
-                (true, true) => "▾ ",
-                (true, false) => "▸ ",
-                _ => "  ",
+            let open = self.open.contains(&row.path);
+            let chevron = match (row.dir, open) {
+                (true, true) => Some(gpui_kit_assets::IconName::ChevronDown),
+                (true, false) => Some(gpui_kit_assets::IconName::ChevronRight),
+                _ => None,
+            };
+            let (icon, tint) = file_icon(&name, row.dir, open);
+            let tint = match tint {
+                Tint::Code => theme.info,
+                Tint::Data => theme.warning,
+                Tint::Doc => theme.success,
+                Tint::Plain => theme.muted_foreground,
             };
             let picked = self.selected.as_ref() == Some(&row.path);
             let here = self.tree_cursor == i;
             let r = row.clone();
             list = list.child(
-                div()
+                h_flex()
                     .id(("file", i))
-                    .pl(px(8.0 + 14.0 * row.depth as f32))
+                    // A fixed height, so a short pane scrolls the tree rather than squashing it.
+                    .flex_none()
+                    .h(gpui::rems(1.5))
+                    .gap_1()
+                    .pl(px(4.0 + 14.0 * row.depth as f32))
                     .pr_2()
-                    .py_0p5()
                     .text_sm()
-                    .truncate()
                     .cursor_pointer()
                     .when(picked, |d| d.bg(theme.accent))
                     .map(|d| crate::theme::keyboard_cursor(d, here, tree_keyed, cx))
                     .hover(|s| s.bg(theme.secondary_hover))
-                    .child(SharedString::from(format!("{mark}{name}")))
+                    .child(div().flex_none().w(px(14.0)).children(
+                        chevron.map(|c| Icon::new(c).xsmall().text_color(theme.muted_foreground)),
+                    ))
+                    .child(Icon::new(icon).small().text_color(tint))
+                    .child(div().min_w_0().truncate().child(SharedString::from(name)))
                     .on_click(cx.listener(move |v, _, window, cx| v.click(&r, window, cx))),
             );
         }
@@ -1278,5 +1329,90 @@ mod tests {
         }
         let other = PathBuf::from("/elsewhere/lib.d.ts");
         assert_eq!(under_root(Path::new("/r"), other.clone()), other);
+    }
+}
+
+#[cfg(test)]
+mod files_key_tests {
+    use super::*;
+
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    }
+
+    /// The tree takes the keys: j, l and h walk it and Esc hands the keys back.
+    #[test]
+    fn the_files_tree_is_walked_by_key() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let state = pabrica_core::fixtures::FakeState::sample();
+                let id = state.rows[0].id.clone();
+                let engine = pabrica_core::fixtures::FakeEngine::start_with(state);
+                let mut app = gpui::TestAppContext::single();
+                app.update(|cx| {
+                    gpui_component::init(cx);
+                    crate::keymap::bind(cx);
+                });
+                let (files, cx) = app.add_window_view(|_, cx| FilesView::new(engine, id, cx));
+                let back = cx.update(|_, cx| cx.focus_handle());
+                settle(cx);
+                let b = back.clone();
+                cx.update(|w, cx| files.update(cx, |f, cx| f.focus_tree(b, w, cx)));
+                settle(cx);
+                let in_tree = cx.update(|w, cx| files.read(cx).tree_focus.is_focused(w));
+                assert!(in_tree, "the tree has the keys");
+                let len =
+                    |cx: &mut gpui::VisualTestContext| files.read_with(cx, |f, _| f.tree.len());
+                let first = len(cx);
+                assert!(first > 0, "the row's folder is listed");
+                // The folders come first, so the cursor starts on one: l opens it, h shuts it.
+                cx.simulate_keystrokes("l");
+                settle(cx);
+                assert!(len(cx) > first, "l opens the folder");
+                cx.simulate_keystrokes("j");
+                assert_eq!(files.read_with(cx, |f, _| f.tree_cursor), 1, "j moves down");
+                cx.simulate_keystrokes("h");
+                assert_eq!(
+                    files.read_with(cx, |f, _| f.tree_cursor),
+                    0,
+                    "h goes to the parent"
+                );
+                cx.simulate_keystrokes("h");
+                settle(cx);
+                assert_eq!(len(cx), first, "h shuts the folder");
+                cx.simulate_keystrokes("escape");
+                assert!(
+                    cx.update(|w, _| back.is_focused(w)),
+                    "Esc hands the keys back"
+                );
+            })
+            .unwrap();
+        run.join().unwrap();
+    }
+
+    #[test]
+    fn known_file_types_get_their_own_icon() {
+        use gpui_kit_assets::IconName as I;
+        assert_eq!(
+            file_icon("app.tsx", false, false),
+            (I::FileCode, Tint::Code)
+        );
+        assert_eq!(
+            file_icon("package.json", false, false),
+            (I::FileBraces, Tint::Data)
+        );
+        assert_eq!(
+            file_icon("README.md", false, false),
+            (I::FileText, Tint::Doc)
+        );
+        assert_eq!(file_icon("pnpm-lock.yaml", false, false).0, I::FileCog);
+        assert_eq!(file_icon(".gitignore", false, false).0, I::FileCog);
+        assert_eq!(file_icon("docs", true, true).0, I::FolderOpen);
+        assert_eq!(file_icon("LICENSE", false, false).0, I::File);
     }
 }

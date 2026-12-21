@@ -147,7 +147,7 @@ static RECENT: &[Entry] = &[
 
 /// Board actions go to the focused board, so they work while the board grid has focus.
 static BOARD: &[Entry] = &[
-    // Shift+H is pane left in vim style, so hold lives here.
+    // Shift+H switches tabs in vim style, so hold lives here.
     named("h", "Hold or release the row", "board::ToggleHold"),
     named("i", "Row info: every header line", "board::ShowRowInfo"),
     named("/", "Filter by text", "board::FocusFilter"),

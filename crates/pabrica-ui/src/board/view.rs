@@ -470,10 +470,10 @@ pub(crate) fn status_bar(
         );
     }
     if let (Some(e), Some(_)) = (&this.error, &this.snapshot) {
-        footer = footer.child(div().text_color(theme.danger).child(e.clone()));
+        footer = footer.child(selectable("status-error", e, theme.danger));
     }
     if let Some(s) = &this.status {
-        footer = footer.child(div().text_color(theme.muted_foreground).child(s.clone()));
+        footer = footer.child(selectable("status-text", s, theme.muted_foreground));
     }
     footer = footer.child(div().flex_1());
     if hints {
@@ -486,6 +486,27 @@ pub(crate) fn status_bar(
         footer = footer.child(div().text_color(theme.muted_foreground).child(text));
     }
     footer
+}
+
+/// Status bar text you can select and copy, drawn as escaped markdown so it shows as typed.
+fn selectable(id: &'static str, text: &str, color: Hsla) -> Div {
+    let escaped = markdown_escape(text);
+    div()
+        .min_w_0()
+        .text_color(color)
+        .child(gpui_component::text::TextView::markdown(id, escaped).selectable(true))
+}
+
+/// `text` with markdown's special characters escaped, so it renders literally.
+pub(crate) fn markdown_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if "\\`*_{}[]<>()#+-.!|~".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Sizes grid column `i` alike in the header and every lane, as `nav::column_widths` computes.
@@ -1306,4 +1327,15 @@ fn short_ref(text: String, cx: &Context<BoardView>) -> Div {
         .text_xs()
         .text_color(cx.theme().muted_foreground)
         .child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn status_text_is_escaped_so_it_shows_as_typed() {
+        assert_eq!(
+            super::markdown_escape("poll_pr failed: *404* [gh]"),
+            "poll\\_pr failed: \\*404\\* \\[gh\\]"
+        );
+    }
 }

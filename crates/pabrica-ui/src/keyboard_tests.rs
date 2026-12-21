@@ -265,7 +265,7 @@ fn a_web_page_is_reached_by_i_and_left_by_ctrl_backslash_ctrl_n() {
 }
 
 #[test]
-fn shift_k_moves_panes_on_the_board_and_row_info_has_its_own_keys() {
+fn ctrl_k_moves_panes_on_the_board_and_row_info_has_its_own_keys() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();
         let (ws, cx) = open(&mut app);
@@ -282,8 +282,11 @@ fn shift_k_moves_panes_on_the_board_and_row_info_has_its_own_keys() {
         cx.update(|w, cx| w.close_dialog(cx));
         cx.update(|window, cx| window.focus(&board, cx));
         cx.simulate_keystrokes("shift-k");
-        assert!(!dialog(cx), "Shift+K is pane movement in vim style");
-        assert_ne!(focused(cx), Some(board), "Shift+K left the board");
+        assert!(dialog(cx), "Shift+K shows the row info in vim style too");
+        cx.update(|w, cx| w.close_dialog(cx));
+        cx.update(|window, cx| window.focus(&board, cx));
+        cx.simulate_keystrokes("ctrl-k");
+        assert_ne!(focused(cx), Some(board), "Ctrl+K left the board");
     });
 }
 
@@ -883,9 +886,9 @@ fn the_cursor_shows_full_in_the_pane_with_the_keys_and_dimmed_in_the_one_left() 
         cx.update(|window, cx| window.focus(&board, cx));
         settle(cx);
         assert!(view.read_with(cx, |b, _| b.keyed), "full on the board");
-        cx.simulate_keystrokes("shift-h");
+        cx.simulate_keystrokes("ctrl-h");
         settle(cx);
-        assert_ne!(focused(cx), Some(board), "Shift+H went to the sidebar");
+        assert_ne!(focused(cx), Some(board), "Ctrl+H went to the sidebar");
         assert!(!view.read_with(cx, |b, _| b.keyed), "dimmed once it left");
         let (full, dim) = cx.update(|_, cx| {
             (
