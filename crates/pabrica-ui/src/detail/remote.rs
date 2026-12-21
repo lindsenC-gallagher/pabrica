@@ -242,7 +242,16 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.list_hover))
                     .on_click(cx.listener(move |p, _, w, cx| p.jump_to_thread(i, w, cx)))
-                    .child(div().flex_shrink_0().text_color(theme.link).child(place))
+                    .w_full()
+                    // A long path gives way first, cut short, so the line stays in the pane.
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .max_w(gpui::relative(0.6))
+                            .truncate()
+                            .text_color(theme.link)
+                            .child(place),
+                    )
                     .child(
                         div()
                             .flex_1()

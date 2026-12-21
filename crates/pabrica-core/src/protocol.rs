@@ -688,6 +688,7 @@ const fn m(name: &'static str, help: &'static str, access: Access) -> MethodInfo
 /// UI actions `app.action` refuses from a socket client: they end in a window-only method, a
 /// terminal, a confirm card, or a task or row write that would wait for my OK (security review
 /// 2026-12-21). Every `ui::` action (dialog Confirm and Cancel) is refused too.
+/// Quit is left out on purpose: scripts/watch.ps1 and the rebuild flow quit the app through the API.
 pub const WINDOW_ONLY_ACTIONS: &[&str] = &[
     "board::Allow",
     "board::Deny",
@@ -720,7 +721,6 @@ pub const WINDOW_ONLY_ACTIONS: &[&str] = &[
     "devops::ResolveIncident",
     "devops::DeleteDashboard",
     "pabrica::CloseAppTab",
-    "pabrica::Quit",
     "palette::Open",
     "demo::OpenDemoControls",
 ];
