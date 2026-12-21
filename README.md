@@ -58,7 +58,7 @@ On its first start the demo profile gets a sample board and a config with the **
   | **Orchestrator** | Tick, pause or resume the queue, change max parallel agents, and watch which agent works on which task. |
   | **Time and notifications** | Fire due reminders and snoozes now, and turn do-not-disturb on or off. |
   | **Scenarios** | **@claude round trip**: your mention, then the bot's answer two seconds later. |
-- **Overrides still win:** if you set `PABRICA_CONFIG_DIR`, `PABRICA_DATA_DIR` or `PABRICA_SOCKET`, the demo uses them too. Leave them unset for a clean split.
+- **Overrides:** with `PABRICA_CONFIG_DIR` or `PABRICA_DATA_DIR` set, the demo uses a sibling folder with `-demo` on the name (`...\pabrica` becomes `...\pabrica-demo`), so it never opens your real data. `PABRICA_SOCKET` is still shared: leave it unset to run both at once.
 
 ## Set it up
 

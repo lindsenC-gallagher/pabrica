@@ -20,14 +20,14 @@ impl Paths {
     }
 
     /// `profile`'s folders: `<config>/<name>`, `<data>/<name>` and a socket of its own.
-    /// The `PABRICA_*` overrides still win.
+    /// The `PABRICA_*` folder overrides still win; another profile gets its own folder inside them.
     pub fn resolve_for(env: &dyn Env, profile: Profile) -> Paths {
         let name = profile.name();
         let var = |k: &str| env.var(k).filter(|v| !v.is_empty());
         // No home folder is rare (a stripped service account); the working folder is the least bad.
         let home = env.home_dir().unwrap_or_else(|| PathBuf::from("."));
         let config_dir = var("PABRICA_CONFIG_DIR")
-            .map(PathBuf::from)
+            .map(|d| inside(PathBuf::from(d), profile))
             .unwrap_or_else(|| {
                 var("XDG_CONFIG_HOME")
                     .map(PathBuf::from)
@@ -35,7 +35,7 @@ impl Paths {
                     .join(name)
             });
         let data_dir = var("PABRICA_DATA_DIR")
-            .map(PathBuf::from)
+            .map(|d| inside(PathBuf::from(d), profile))
             .unwrap_or_else(|| {
                 var("XDG_DATA_HOME")
                     .map(PathBuf::from)
@@ -86,6 +86,17 @@ impl Paths {
 
     pub fn themes_dir(&self) -> PathBuf {
         self.config_dir.join("themes")
+    }
+}
+
+/// An override folder as is for the normal profile; a sibling with `-demo` on its name for the demo.
+fn inside(dir: PathBuf, profile: Profile) -> PathBuf {
+    match profile {
+        Profile::Normal => dir,
+        Profile::Demo => match dir.file_name() {
+            Some(n) => dir.with_file_name(format!("{}-demo", n.to_string_lossy())),
+            None => dir.join(Profile::Demo.name()),
+        },
     }
 }
 
@@ -201,14 +212,19 @@ mod tests {
                 .with("XDG_CONFIG_HOME", "/cfg")
                 .with("XDG_DATA_HOME", "/data")
                 .with("XDG_RUNTIME_DIR", "/run/user/1"),
+            MapEnv::new("/home/me")
+                .with("PABRICA_CONFIG_DIR", "/c")
+                .with("PABRICA_DATA_DIR", "/d"),
         ];
         for env in &envs {
             let normal = Paths::resolve_for(env, Profile::Normal);
             let demo = Paths::resolve_for(env, Profile::Demo);
             assert_eq!(normal, Paths::resolve(env));
-            assert_eq!(demo.config_dir.file_name().unwrap(), "pabrica-demo");
+            assert!(
+                demo.config_dir.ends_with("pabrica-demo") || demo.config_dir.ends_with("c-demo")
+            );
             assert_eq!(demo.config_dir.parent(), normal.config_dir.parent());
-            assert_eq!(demo.data_dir.file_name().unwrap(), "pabrica-demo");
+            assert!(demo.data_dir.ends_with("pabrica-demo") || demo.data_dir.ends_with("d-demo"));
             assert!(!demo.config_dir.starts_with(&normal.config_dir));
             assert!(!demo.data_dir.starts_with(&normal.data_dir));
             assert!(!normal.data_dir.starts_with(&demo.data_dir));
