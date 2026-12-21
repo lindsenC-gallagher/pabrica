@@ -245,7 +245,9 @@ impl State {
         now: Timestamp,
     ) -> Result<(), EngineError> {
         let task = self.task(id)?.clone();
-        if matches!(task.kind, TaskKind::Plan | TaskKind::FillTfs) {
+        if matches!(task.kind, TaskKind::Plan | TaskKind::FillTfs)
+            || task.block == Some(BlockReason::ReplyDraft)
+        {
             return self.decide_review(id, fix, note, now);
         }
         if task.kind != TaskKind::TriageComment || task.status != TaskStatus::Blocked {

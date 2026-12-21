@@ -864,6 +864,9 @@ impl State {
 impl State {
     /// A bot thread's task is done: reply with the summary and resolve, after the push if one runs.
     pub(crate) fn resolve_thread_later(&mut self, task: &Task, summary: &str, pushes: bool) {
+        if self.reply_waits(task) {
+            return;
+        }
         let Some(action) = self.thread_reply(task, summary) else {
             return;
         };
@@ -885,7 +888,17 @@ impl State {
         }
     }
 
-    fn thread_reply(&self, task: &Task, summary: &str) -> Option<ProviderAction> {
+    /// A fix for a person's comment: its reply waits for me as a draft (2026-12-21).
+    /// Only a bot account's thread is answered without me; the triage verdict does not count.
+    pub(crate) fn reply_waits(&self, task: &Task) -> bool {
+        matches!(
+            task.kind,
+            TaskKind::AddressComment | TaskKind::TriageComment
+        ) && !task.body_md.trim_end().ends_with("(bot account)")
+            && self.thread_reply(task, "").is_some()
+    }
+
+    pub(crate) fn thread_reply(&self, task: &Task, summary: &str) -> Option<ProviderAction> {
         // A triage only gets here with an AI-written comment it disagrees with: reply and resolve.
         if !matches!(
             task.kind,

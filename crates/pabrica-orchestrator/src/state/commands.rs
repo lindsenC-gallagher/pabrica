@@ -317,6 +317,12 @@ impl State {
         now: Timestamp,
     ) -> Result<(), EngineError> {
         let task = self.task(id)?.clone();
+        if task.block == Some(BlockReason::ReplyDraft) {
+            return Err(EngineError::new(
+                ErrorCode::Rule,
+                "choose Post reply or Discard; the reply box text replaces the draft",
+            ));
+        }
         // Its agent has finished, so a reply would reach no one.
         if task.kind == TaskKind::TriageComment && task.status == TaskStatus::Blocked {
             return Err(EngineError::new(

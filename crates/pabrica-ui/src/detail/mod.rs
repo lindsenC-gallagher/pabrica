@@ -1039,6 +1039,7 @@ impl DetailPane {
                 }
             }
             TaskKind::Plan if task.block == Some(BlockReason::PlanReview) => self.triage(yes, cx),
+            _ if task.block == Some(BlockReason::ReplyDraft) => self.triage(yes, cx),
             TaskKind::TriageComment if task.status == TaskStatus::Blocked => self.triage(yes, cx),
             _ => {}
         }
@@ -1265,7 +1266,10 @@ impl DetailPane {
             note,
         };
         let plan = t.view.task.kind == pabrica_core::TaskKind::Plan;
+        let draft = t.view.task.block == Some(pabrica_core::BlockReason::ReplyDraft);
         let msg = match (plan, fix) {
+            _ if draft && fix => "Reply posted",
+            _ if draft => "Draft discarded",
             (true, true) => "Plan approved",
             (true, false) => "Sent back to the agent",
             (false, true) => "Sent to an agent to fix",

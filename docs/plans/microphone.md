@@ -31,11 +31,11 @@ The Windows recogniser is the fallback if the build step or the download proves 
 
 **Pick `tts` 0.26** (MIT). It wraps Windows' own voices (WinRT) and speech-dispatcher on Linux. Turn off its default features on Windows, so it does not pull in the Linux library. Reading aloud is off by default, with a switch in Settings.
 
-## Open questions for the user
+## Decided (2026-12-21)
 
-1. Is a 75 to 140 MB model download acceptable, or must it be the Windows recogniser with no download?
-2. Should a spoken answer read the whole reply, or only its first sentence?
-3. Push-to-talk only, or also a wake word later? A wake word needs a mic always open, so this write-up assumes push-to-talk.
+1. **Model download is fine:** `whisper-rs`, not the Windows recogniser.
+2. **Speak the first sentence only.** The full reply shows as text.
+3. **Push-to-talk only.** No wake word, so the mic is never left open.
 
 ## Not checked yet
 

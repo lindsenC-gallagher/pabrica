@@ -695,6 +695,7 @@ fn task_actions(
         (TaskKind::Plan, true) if task.block == Some(BlockReason::PlanReview) => {
             plan_actions(row, cx)
         }
+        (_, true) if task.block == Some(BlockReason::ReplyDraft) => reply_draft_actions(row, cx),
         // A person's comment, judged by an agent: I decide (U23).
         (TaskKind::TriageComment, true) if task.status == TaskStatus::Blocked => {
             triage_actions(row, cx)
@@ -803,6 +804,26 @@ fn plan_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
             .tooltip(
                 "The agent reworks the plan in the same session, with the note in the reply box",
             )
+            .on_click(cx.listener(|this, _, _, cx| this.triage(false, cx))),
+    )
+}
+
+fn reply_draft_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
+    row.child(
+        Button::new("reply-post")
+            .label("Post reply")
+            .small()
+            .primary()
+            .child(crate::keymap::key_hint("A"))
+            .tooltip("Posts the agent's summary on the thread and resolves it; text in the reply box is posted instead")
+            .on_click(cx.listener(|this, _, _, cx| this.triage(true, cx))),
+    )
+    .child(
+        Button::new("reply-discard")
+            .label("Discard")
+            .small()
+            .child(crate::keymap::key_hint("B"))
+            .tooltip("Closes the task and posts nothing; the thread stays open")
             .on_click(cx.listener(|this, _, _, cx| this.triage(false, cx))),
     )
 }

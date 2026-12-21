@@ -395,6 +395,9 @@ impl State {
                 Some(BlockReason::PlanReview)
             }
             TaskKind::FillTfs => self.draft_of(&task.id).map(|_| BlockReason::WorkItemDraft),
+            TaskKind::AddressComment | TaskKind::TriageComment if self.reply_waits(task) => {
+                Some(BlockReason::ReplyDraft)
+            }
             TaskKind::PrSummary | TaskKind::CodeReview if row.kind == RowKind::PrReview => {
                 let other_open = self.tasks.iter().any(|t| {
                     t.row_id == task.row_id
@@ -406,6 +409,15 @@ impl State {
             }
             _ => None,
         }
+    }
+
+    /// The agent's draft reply: the task's latest Summary.
+    fn reply_draft_of(&self, task: &TaskId) -> Option<String> {
+        self.artifacts
+            .iter()
+            .filter(|a| a.task_id.as_ref() == Some(task) && a.kind == ArtifactKind::Summary)
+            .max_by_key(|a| a.created_at)
+            .map(|a| a.content_md.clone())
     }
 
     /// The task's latest work item draft.
@@ -441,6 +453,9 @@ impl State {
             TaskKind::PrSummary | TaskKind::CodeReview => {
                 "PR summary and code review ready to read"
             }
+            TaskKind::AddressComment | TaskKind::TriageComment => {
+                "Reply to a comment ready for you to post"
+            }
             _ => "Work item changes ready for your review",
         };
         let target = EntityRef::Task(id.clone());
@@ -473,6 +488,7 @@ impl State {
             Some(
                 BlockReason::PlanReview
                     | BlockReason::WorkItemDraft
+                    | BlockReason::ReplyDraft
                     | BlockReason::AgentFailed { .. }
             )
         );
@@ -520,6 +536,24 @@ impl State {
                     draft,
                 });
                 Ok(())
+            }
+            // The reply box text, if any, replaces the agent's draft.
+            (TaskKind::AddressComment | TaskKind::TriageComment, true, note) => {
+                let body = note.or_else(|| self.reply_draft_of(id)).unwrap_or_default();
+                if let Some(action) = self.thread_reply(&task, &body) {
+                    self.out.effects.push(Effect::Provider(action));
+                }
+                let done = TransitionCause::Close {
+                    resolution: Resolution::Done,
+                };
+                self.move_task_as(id, TaskStatus::Closed, done, me(), now)
+            }
+            // Discard: the fix stays, the thread is left open on the PR.
+            (TaskKind::AddressComment | TaskKind::TriageComment, false, _) => {
+                let done = TransitionCause::Close {
+                    resolution: Resolution::Done,
+                };
+                self.move_task_as(id, TaskStatus::Closed, done, me(), now)
             }
             (TaskKind::FillTfs, false, None) => {
                 let gone = TransitionCause::Close {

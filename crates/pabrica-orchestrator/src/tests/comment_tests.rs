@@ -306,9 +306,22 @@ async fn judged(h: &H, ai_written: bool, agree: bool, summary: &str) -> (usize, 
 }
 
 #[tokio::test]
-async fn an_ai_written_comment_it_disagrees_with_is_answered_and_resolved_without_me() {
+async fn a_persons_comment_judged_ai_written_gets_a_draft_reply_not_a_posted_one() {
     let h = H::new();
     let (_, id) = judged(&h, true, false, "The redirect is needed for SSO.").await;
+    let t = h.task(&id).await;
+    assert_eq!(t.block, Some(BlockReason::ReplyDraft), "{:?}", t.status);
+    assert!(t.is_assigned_to_me());
+    assert!(
+        h.resolves().is_empty(),
+        "a person's account never gets an unread reply"
+    );
+    h.call(Command::TaskTriage {
+        id: id.clone(),
+        fix: true,
+        note: None,
+    })
+    .await;
     h.until(|| async { h.resolves().len() == 1 }).await;
     let ProviderAction::ResolveThread { body, .. } = h.resolves()[0].clone() else {
         unreachable!()
@@ -317,9 +330,85 @@ async fn an_ai_written_comment_it_disagrees_with_is_answered_and_resolved_withou
         body.starts_with("The redirect is needed for SSO."),
         "{body}"
     );
-    let t = h.task(&id).await;
-    assert_eq!(t.status, TaskStatus::Closed);
-    assert!(!t.is_assigned_to_me());
+    assert_eq!(h.task(&id).await.status, TaskStatus::Closed);
+}
+
+/// Fix it on a person's comment, then the fixer reports `summary`.
+async fn fixed(h: &H, summary: &str) -> TaskId {
+    let (n, id) = triaged(h, "2. Agree? Yes.").await;
+    h.call(Command::TaskTriage {
+        id: id.clone(),
+        fix: true,
+        note: None,
+    })
+    .await;
+    for other in h.tasks().await.into_iter().filter(|o| o.id != id) {
+        let _ = h
+            .engine
+            .call(Command::TaskClose {
+                id: other.id,
+                resolution: Resolution::Done,
+                note: None,
+            })
+            .await;
+    }
+    let next = || (n + 1..h.driver.count()).find(|m| h.driver.task_of(*m) == id);
+    h.until(|| async { next().is_some() }).await;
+    h.call(Command::TaskComplete {
+        id: id.clone(),
+        summary: summary.into(),
+        artifacts: vec![],
+        verdict: None,
+    })
+    .await;
+    h.until(|| async { h.task(&id).await.status == TaskStatus::Blocked })
+        .await;
+    id
+}
+
+#[tokio::test]
+async fn the_fix_for_a_persons_comment_waits_as_a_draft_and_my_edit_is_what_posts() {
+    let h = H::new();
+    let id = fixed(&h, "Dropped the second redirect.").await;
+    assert_eq!(h.task(&id).await.block, Some(BlockReason::ReplyDraft));
+    assert!(h.resolves().is_empty(), "nothing posted before I say so");
+    let r = h
+        .engine
+        .call(Command::TaskReply {
+            id: id.clone(),
+            text: "hi".into(),
+        })
+        .await;
+    assert!(
+        matches!(r, Err(e) if e.code == ErrorCode::Rule),
+        "points at the buttons"
+    );
+    h.call(Command::TaskTriage {
+        id: id.clone(),
+        fix: true,
+        note: Some("Done, thanks Sam.".into()),
+    })
+    .await;
+    h.until(|| async { h.resolves().len() == 1 }).await;
+    let ProviderAction::ResolveThread { body, .. } = h.resolves()[0].clone() else {
+        unreachable!()
+    };
+    assert!(body.starts_with("Done, thanks Sam."), "{body}");
+    assert_eq!(h.task(&id).await.status, TaskStatus::Closed);
+}
+
+#[tokio::test]
+async fn discarding_a_draft_reply_closes_the_task_and_leaves_the_thread_open() {
+    let h = H::new();
+    let id = fixed(&h, "Dropped the second redirect.").await;
+    h.call(Command::TaskTriage {
+        id: id.clone(),
+        fix: false,
+        note: None,
+    })
+    .await;
+    assert_eq!(h.task(&id).await.status, TaskStatus::Closed);
+    assert!(h.resolves().is_empty());
 }
 
 #[tokio::test]

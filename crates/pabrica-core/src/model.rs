@@ -390,6 +390,8 @@ pub enum BlockReason {
     PlanReview,
     /// Drafted work item changes wait for me to apply or discard them.
     WorkItemDraft,
+    /// An agent's reply to a person's review comment waits for me to post it.
+    ReplyDraft,
 }
 
 impl BlockReason {
@@ -408,6 +410,7 @@ impl BlockReason {
             BlockReason::Manual => "Blocked".into(),
             BlockReason::PlanReview => "Plan ready for your review".into(),
             BlockReason::WorkItemDraft => "Work item changes ready for your review".into(),
+            BlockReason::ReplyDraft => "Reply ready for you to post".into(),
         }
     }
 }
