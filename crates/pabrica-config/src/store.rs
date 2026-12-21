@@ -794,7 +794,10 @@ mod tests {
         })))
         .unwrap();
         assert_eq!(patched.orchestrator.max_parallel_agents, 1);
-        assert!(!patched.features.devops, "a feature switch survives the file");
+        assert!(
+            !patched.features.devops,
+            "a feature switch survives the file"
+        );
         let text = std::fs::read_to_string(s.path()).unwrap();
         assert!(text.contains("# The work queue."), "{text}");
         let reopened = ConfigStore::open(s.path()).unwrap();
