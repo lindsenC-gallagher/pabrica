@@ -360,6 +360,16 @@ impl TerminalView {
             return;
         }
         let mode = self.screen.mode();
+        // A program that asked for the mouse (Claude Code, vim with mouse=a) gets the wheel itself.
+        if mode.intersects(TermMode::MOUSE_MODE) {
+            let (row, col) = self.cell_at(ev.position);
+            if self.exited.is_none()
+                && let Some(bytes) = wheel_report(mode, rows > 0, row, col)
+            {
+                self.send(bytes.repeat(rows.unsigned_abs() as usize));
+            }
+            return;
+        }
         // Full-screen programs (vim, less) have no scrollback; the wheel moves their cursor.
         if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
             if self.exited.is_none() {
@@ -374,6 +384,24 @@ impl TerminalView {
         }
         self.scroll_by(rows, cx);
     }
+}
+
+/// One wheel notch as a mouse report at visible cell (`row`, `col`): SGR when the program asked
+/// for it, else the X10 form (which cannot name a cell past 222).
+fn wheel_report(mode: TermMode, up: bool, row: u16, col: u16) -> Option<Vec<u8>> {
+    let button: u16 = if up { 64 } else { 65 };
+    if mode.contains(TermMode::SGR_MOUSE) {
+        return Some(format!("\x1b[<{button};{};{}M", col + 1, row + 1).into_bytes());
+    }
+    let byte = |v: u16| u8::try_from(32 + v).ok();
+    Some(vec![
+        0x1b,
+        b'[',
+        b'M',
+        byte(button)?,
+        byte(col + 1)?,
+        byte(row + 1)?,
+    ])
 }
 
 fn size_of_cell(width: Pixels, height: Pixels) -> gpui::Size<Pixels> {
@@ -558,6 +586,30 @@ impl Render for TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A taken-over Claude session on the alternate screen asks for the mouse: the wheel goes to
+    /// it as mouse reports, not as arrow keys (prompt history) or pabrica's empty scrollback.
+    #[test]
+    fn the_wheel_goes_to_a_program_that_asked_for_the_mouse() {
+        let mut screen = Emulator::new(PtySize { rows: 24, cols: 80 });
+        screen.process(b"\x1b[?1049h\x1b[?1000h");
+        let mode = screen.mode();
+        assert!(mode.intersects(TermMode::MOUSE_MODE));
+        assert_eq!(
+            wheel_report(mode, true, 4, 9),
+            Some(b"\x1b[M`*%".to_vec()),
+            "X10: button 64, column 10, row 5"
+        );
+        screen.process(b"\x1b[?1006h");
+        let sgr = |up| wheel_report(screen.mode(), up, 4, 9);
+        assert_eq!(sgr(true), Some(b"\x1b[<64;10;5M".to_vec()));
+        assert_eq!(sgr(false), Some(b"\x1b[<65;10;5M".to_vec()));
+        assert_eq!(
+            wheel_report(TermMode::MOUSE_REPORT_CLICK, true, 0, 230),
+            None,
+            "X10 cannot name column 231"
+        );
+    }
 
     #[test]
     fn a_program_s_clipboard_write_is_named_with_its_start() {
