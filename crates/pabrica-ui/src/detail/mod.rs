@@ -128,6 +128,8 @@ pub struct DetailPane {
     want_x: Option<gpui::Pixels>,
     /// The section headings of the last paint, by window y, for `}` and `{`.
     pub(super) heads: Vec<gpui::Pixels>,
+    /// Each open review thread drawn last paint, as (thread index, window y), for `n` and `p`.
+    pub(super) thread_marks: Vec<(usize, gpui::Pixels)>,
     /// The first ADO integration (id, project), so a PR's `AB#` names a work item.
     ado: Option<(String, String)>,
     pub(crate) wi: Option<WorkItemDetail>,
@@ -202,6 +204,7 @@ impl DetailPane {
             visual: None,
             want_x: None,
             heads: Vec::new(),
+            thread_marks: Vec::new(),
             ado: None,
             wi: None,
             wi_snap: None,
@@ -267,6 +270,29 @@ impl DetailPane {
         let origin = self.body_scroll.bounds().origin.y + self.body_scroll.offset().y;
         let ys: Vec<f32> = self.heads.iter().map(|y| f32::from(*y - origin)).collect();
         // A pixel of slack, so a cursor on a heading is not before it.
+        let at = self.cursor.y + if forward { 1.0 } else { -1.0 };
+        if let Some(y) = crate::reading_cursor::section_jump(&ys, at, forward) {
+            self.move_cursor(Move::To(y), window, cx);
+        }
+    }
+
+    /// The open review threads drawn, as (thread index, content y).
+    fn thread_ys(&self) -> Vec<(usize, f32)> {
+        let origin = self.body_scroll.bounds().origin.y + self.body_scroll.offset().y;
+        let ys = self.thread_marks.iter();
+        ys.map(|(i, y)| (*i, f32::from(*y - origin))).collect()
+    }
+
+    /// A line in the PR tab's jump list: the cursor and view to that thread.
+    pub(super) fn jump_to_thread(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, y)) = self.thread_ys().into_iter().find(|(t, _)| *t == i) {
+            self.move_cursor(Move::To(y), window, cx);
+        }
+    }
+
+    /// `n` and `p`: the cursor to the next or previous open review thread.
+    fn step_thread(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ys: Vec<f32> = self.thread_ys().into_iter().map(|(_, y)| y).collect();
         let at = self.cursor.y + if forward { 1.0 } else { -1.0 };
         if let Some(y) = crate::reading_cursor::section_jump(&ys, at, forward) {
             self.move_cursor(Move::To(y), window, cx);
@@ -1304,6 +1330,7 @@ fn describe(r: Result<Reply, EngineError>) -> String {
 impl Render for DetailPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.heads.clear();
+        self.thread_marks.clear();
         self.docs.borrow_mut().begin();
         let theme = cx.theme().clone();
         let reply = match self.target {
@@ -1450,6 +1477,8 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::Reopen, _, cx| this.reopen(cx)))
             .on_action(cx.listener(|this, _: &k::OpenFolds, _, cx| this.fold_bots(true, cx)))
             .on_action(cx.listener(|this, _: &k::CloseFolds, _, cx| this.fold_bots(false, cx)))
+            .on_action(cx.listener(|this, _: &k::NextThread, w, cx| this.step_thread(true, w, cx)))
+            .on_action(cx.listener(|this, _: &k::PrevThread, w, cx| this.step_thread(false, w, cx)))
             .on_action(cx.listener(|_, _: &k::Close, window, cx| {
                 // In the big view, Esc goes back to the side first.
                 if panel::panels(cx).detail.modal {
@@ -1566,6 +1595,20 @@ impl DetailPane {
 
     pub(crate) fn caret(&self) -> Option<(caret::Caret, bool)> {
         self.caret.clone().map(|c| (c, self.visual.is_some()))
+    }
+
+    /// Shows `d` as if the engine had served it; the fake engine has no PRs to give.
+    #[cfg(test)]
+    pub(crate) fn show_pr(&mut self, d: PrDetail, cx: &mut Context<Self>) {
+        self.pr_snap = Some(d.snapshot.clone());
+        self.pr = Some(d);
+        cx.notify();
+    }
+
+    /// The open review threads drawn, as (thread index, content y).
+    #[cfg(test)]
+    pub(crate) fn open_thread_ys(&self) -> Vec<(usize, f32)> {
+        self.thread_ys()
     }
 }
 

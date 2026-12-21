@@ -938,6 +938,63 @@ fn braces_jump_between_the_detail_panes_sections() {
 }
 
 #[test]
+fn n_and_p_step_between_open_review_threads() {
+    big_stack(|| {
+        let state = FakeState::sample();
+        let snapshot = state.prs[0].clone();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        open_detail(&ws, pabrica_core::EntityRef::Pr(snapshot.pr.clone()), cx);
+        let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+        let comment = |body: &str| pabrica_core::Comment {
+            id: String::new(),
+            author: "sam".into(),
+            is_bot: false,
+            body_md: body.into(),
+            created_at: chrono::Utc::now(),
+            url: None,
+        };
+        let thread = |line: u32, resolved: bool| pabrica_core::ReviewThreadView {
+            id: format!("t{line}"),
+            path: Some("src/door.rs".into()),
+            line: Some(line),
+            resolved,
+            comments: vec![comment(&"A long review note. ".repeat(30))],
+        };
+        let detail = pabrica_core::PrDetail {
+            snapshot,
+            author: "sam".into(),
+            body_md: "The change.".into(),
+            checks: vec![],
+            threads: vec![thread(30, false), thread(5, true), thread(10, false)],
+            comments: vec![],
+            labels: vec![],
+            from_cache: false,
+            fetched_at: None,
+            size: None,
+            team_reviewers: None,
+        };
+        pane.update(cx, |p, cx| p.show_pr(detail, cx));
+        settle(cx);
+        let marks = pane.read_with(cx, |p, _| p.open_thread_ys());
+        let ids: Vec<usize> = marks.iter().map(|(i, _)| *i).collect();
+        assert_eq!(ids, vec![2, 0], "open threads only, in line order");
+        let y = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.cursor_y());
+        cx.simulate_keystrokes("n");
+        settle(cx);
+        let first = y(cx);
+        assert!(first > 0.0, "n goes to the first open thread: {first}");
+        cx.simulate_keystrokes("n");
+        settle(cx);
+        let second = y(cx);
+        assert!(second > first, "n again goes to the next: {second}");
+        cx.simulate_keystrokes("p");
+        settle(cx);
+        assert_eq!(y(cx), first, "p goes back to the one before");
+    });
+}
+
+#[test]
 fn enter_on_a_row_moves_the_keys_into_its_pane() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();

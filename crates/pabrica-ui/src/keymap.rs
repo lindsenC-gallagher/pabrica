@@ -200,7 +200,9 @@ pub mod detail {
             Approve,
             SendBack,
             Merge,
-            Reopen
+            Reopen,
+            NextThread,
+            PrevThread
         ]
     );
 }
@@ -1014,6 +1016,22 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(detail::CloseFolds),
         DETAIL_GROUP,
         "Fold the bot comments again",
+        false,
+    ),
+    s(
+        "n",
+        Some(DETAIL),
+        || Box::new(detail::NextThread),
+        DETAIL_GROUP,
+        "PR tab: to the next open review thread",
+        false,
+    ),
+    s(
+        "p",
+        Some(DETAIL),
+        || Box::new(detail::PrevThread),
+        DETAIL_GROUP,
+        "PR tab: back to this open review thread, or the one before",
         false,
     ),
     s(

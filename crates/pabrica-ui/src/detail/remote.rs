@@ -228,6 +228,33 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
     };
     let images = RemoteImages::new(pane.engine.clone(), d.snapshot.pr.provider.clone());
     body = body.child(check_bar(pane, d, &pr, cx));
+    let jumps = open_thread_lines(&d.threads);
+    if !jumps.is_empty() {
+        let mut list = v_flex().child(muted("Open threads (n next, p previous)", cx));
+        for (i, (place, words)) in jumps {
+            list = list.child(
+                h_flex()
+                    .id(("pr-jump", i))
+                    .gap_2()
+                    .px_1()
+                    .rounded_sm()
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.list_hover))
+                    .on_click(cx.listener(move |p, _, w, cx| p.jump_to_thread(i, w, cx)))
+                    .child(div().flex_shrink_0().text_color(theme.link).child(place))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .child(words),
+                    ),
+            );
+        }
+        body = body.child(list);
+    }
     let mut labels = h_flex().gap_1().flex_wrap().child(
         div()
             .text_xs()
@@ -351,6 +378,30 @@ pub fn thread_groups(
     groups
 }
 
+/// Where a thread sits: `path:line`, the path alone, or "General".
+fn thread_place(t: &pabrica_core::ReviewThreadView) -> String {
+    match (&t.path, t.line) {
+        (Some(p), Some(l)) => format!("{p}:{l}"),
+        (Some(p), None) => p.clone(),
+        _ => "General".into(),
+    }
+}
+
+/// The jump list: each open thread in drawn order, as (index, place, first words of its first comment).
+pub fn open_thread_lines(
+    threads: &[pabrica_core::ReviewThreadView],
+) -> Vec<(usize, (String, String))> {
+    thread_groups(threads, false)
+        .into_iter()
+        .flat_map(|(_, members)| members)
+        .map(|i| {
+            let t = &threads[i];
+            let words = t.comments.first().map(|c| bot_summary(&c.body_md));
+            (i, (thread_place(t), words.unwrap_or_default()))
+        })
+        .collect()
+}
+
 fn review_thread(
     i: usize,
     t: &pabrica_core::ReviewThreadView,
@@ -360,11 +411,7 @@ fn review_thread(
     cx: &Context<DetailPane>,
 ) -> AnyElement {
     let theme = cx.theme();
-    let place = match (&t.path, t.line) {
-        (Some(p), Some(l)) => format!("{p}:{l}"),
-        (Some(p), None) => p.clone(),
-        _ => "General".into(),
-    };
+    let place = thread_place(t);
     let line = t
         .line
         .map_or_else(|| "File".to_owned(), |l| format!("Line {l}"));
@@ -401,6 +448,19 @@ fn review_thread(
             );
     for (j, c) in t.comments.iter().enumerate() {
         thread = thread.child(comment(c, format!("pr-th-{i}-{j}"), pane, images, cx));
+    }
+    // An open thread marks its place, as section headings do, for n, p and the jump list.
+    if !t.resolved {
+        let view = cx.entity().downgrade();
+        let mark = gpui::canvas(
+            move |b, _, cx| {
+                let _ = view.update(cx, |p, _| p.thread_marks.push((i, b.top())));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        thread = thread.relative().child(mark);
     }
     thread.into_any_element()
 }
@@ -825,6 +885,47 @@ mod tests {
         assert_eq!(
             thread_groups(&threads, true)[1],
             ("src/b.rs".to_owned(), vec![3, 0])
+        );
+    }
+
+    #[test]
+    fn the_jump_list_has_each_open_thread_in_drawn_order_with_its_first_words() {
+        let at = chrono::Utc::now();
+        let t = |path: Option<&str>, line: Option<u32>, resolved: bool, body: &str| {
+            pabrica_core::ReviewThreadView {
+                id: String::new(),
+                path: path.map(str::to_owned),
+                line,
+                resolved,
+                comments: vec![Comment {
+                    id: String::new(),
+                    author: "sam".into(),
+                    is_bot: false,
+                    body_md: body.into(),
+                    created_at: at,
+                    url: None,
+                }],
+            }
+        };
+        let threads = [
+            t(
+                Some("src/b.rs"),
+                Some(9),
+                false,
+                "Why **clone** here?\nMore.",
+            ),
+            t(Some("src/a.rs"), Some(4), true, "Done"),
+            t(None, None, false, ":bug: general note"),
+            t(Some("src/a.rs"), None, false, "Rename this file"),
+        ];
+        let line = |p: &str, w: &str| (p.to_owned(), w.to_owned());
+        assert_eq!(
+            open_thread_lines(&threads),
+            vec![
+                (3, line("src/a.rs", "Rename this file")),
+                (0, line("src/b.rs:9", "Why **clone** here?")),
+                (2, line("General", "🐛 general note")),
+            ]
         );
     }
 
