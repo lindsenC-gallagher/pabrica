@@ -264,13 +264,105 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
     if d.threads.is_empty() {
         body = body.child(muted("No review threads.", cx));
     }
-    for (i, t) in d.threads.iter().enumerate() {
-        let place = match (&t.path, t.line) {
-            (Some(p), Some(l)) => format!("{p}:{l}"),
-            (Some(p), None) => p.clone(),
-            _ => "General".into(),
+    let resolved = d.threads.iter().filter(|t| t.resolved).count();
+    let open = d.threads.len() - resolved;
+    if !d.threads.is_empty() {
+        body = body.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("{open} open, {resolved} resolved")),
+        );
+    }
+    for (file, members) in thread_groups(&d.threads, pane.show_resolved_threads) {
+        body = body.child(
+            div()
+                .pt_1()
+                .text_sm()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(file),
+        );
+        for i in members {
+            body = body.child(review_thread(i, &d.threads[i], pane, &pr, &images, cx));
+        }
+    }
+    if resolved > 0 {
+        let label = if pane.show_resolved_threads {
+            "Hide resolved threads".to_owned()
+        } else {
+            format!(
+                "Show {resolved} resolved thread{}",
+                if resolved == 1 { "" } else { "s" }
+            )
         };
-        let mut thread = v_flex()
+        body = body.child(
+            h_flex().child(
+                Button::new("pr-th-resolved")
+                    .ghost()
+                    .xsmall()
+                    .label(label)
+                    .on_click(cx.listener(|p, _, _, cx| {
+                        p.show_resolved_threads = !p.show_resolved_threads;
+                        cx.notify();
+                    })),
+            ),
+        );
+    }
+    body = body.child(section("Comments", cx));
+    if d.comments.is_empty() {
+        body = body.child(muted("No comments.", cx));
+    }
+    for (i, c) in d.comments.iter().enumerate() {
+        body = body.child(comment(c, format!("pr-c-{i}"), pane, &images, cx));
+    }
+    body
+}
+
+/// Review threads grouped by file, files in path order and threads in line order; threads on
+/// no file come last under "General". Resolved threads are left out unless `with_resolved`.
+pub fn thread_groups(
+    threads: &[pabrica_core::ReviewThreadView],
+    with_resolved: bool,
+) -> Vec<(String, Vec<usize>)> {
+    let mut order: Vec<usize> = (0..threads.len())
+        .filter(|&i| with_resolved || !threads[i].resolved)
+        .collect();
+    order.sort_by_key(|&i| {
+        (
+            threads[i].path.is_none(),
+            threads[i].path.clone(),
+            threads[i].line,
+        )
+    });
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for i in order {
+        let file = threads[i].path.clone().unwrap_or_else(|| "General".into());
+        match groups.last_mut() {
+            Some((f, members)) if *f == file => members.push(i),
+            _ => groups.push((file, vec![i])),
+        }
+    }
+    groups
+}
+
+fn review_thread(
+    i: usize,
+    t: &pabrica_core::ReviewThreadView,
+    pane: &DetailPane,
+    pr: &EntityRef,
+    images: &RemoteImages,
+    cx: &Context<DetailPane>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let place = match (&t.path, t.line) {
+        (Some(p), Some(l)) => format!("{p}:{l}"),
+        (Some(p), None) => p.clone(),
+        _ => "General".into(),
+    };
+    let line = t
+        .line
+        .map_or_else(|| "File".to_owned(), |l| format!("Line {l}"));
+    let mut thread = v_flex()
             .p_2()
             .gap_1()
             .rounded_md()
@@ -288,7 +380,7 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(format!(
-                                "{place}{}",
+                                "{line}{}",
                                 if t.resolved { " · resolved" } else { "" }
                             )),
                     )
@@ -301,19 +393,10 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
                             .xsmall()
                     })),
             );
-        for (j, c) in t.comments.iter().enumerate() {
-            thread = thread.child(comment(c, format!("pr-th-{i}-{j}"), pane, &images, cx));
-        }
-        body = body.child(thread);
+    for (j, c) in t.comments.iter().enumerate() {
+        thread = thread.child(comment(c, format!("pr-th-{i}-{j}"), pane, images, cx));
     }
-    body = body.child(section("Comments", cx));
-    if d.comments.is_empty() {
-        body = body.child(muted("No comments.", cx));
-    }
-    for (i, c) in d.comments.iter().enumerate() {
-        body = body.child(comment(c, format!("pr-c-{i}"), pane, &images, cx));
-    }
-    body
+    thread.into_any_element()
 }
 
 fn comment(
@@ -696,6 +779,38 @@ pub fn bot_summary(body: &str) -> String {
 mod tests {
     use super::*;
     use pabrica_core::fixtures::sample;
+
+    #[test]
+    fn threads_group_by_file_in_line_order_and_resolved_ones_fold() {
+        let t = |path: Option<&str>, line: Option<u32>, resolved: bool| {
+            pabrica_core::ReviewThreadView {
+                id: String::new(),
+                path: path.map(str::to_owned),
+                line,
+                resolved,
+                comments: vec![],
+            }
+        };
+        let threads = [
+            t(Some("src/b.rs"), Some(9), false),
+            t(None, None, false),
+            t(Some("src/a.rs"), Some(30), false),
+            t(Some("src/b.rs"), Some(2), true),
+            t(Some("src/a.rs"), Some(4), false),
+        ];
+        assert_eq!(
+            thread_groups(&threads, false),
+            vec![
+                ("src/a.rs".to_owned(), vec![4, 2]),
+                ("src/b.rs".to_owned(), vec![0]),
+                ("General".to_owned(), vec![1]),
+            ]
+        );
+        assert_eq!(
+            thread_groups(&threads, true)[1],
+            ("src/b.rs".to_owned(), vec![3, 0])
+        );
+    }
 
     #[test]
     fn shortcodes_become_emoji_and_other_colons_stay() {

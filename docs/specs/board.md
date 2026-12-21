@@ -177,6 +177,7 @@ The view subscribes to `Topics::BOARD`. On `Event::Changed` it refetches `BoardG
 - **New row from a work item id (2026-12-21):** the new-row box takes a bare TFS id (`1234`, `#1234` or `AB#1234`) as well as a link. It makes a Work item row linked to that id on the first Azure DevOps account in config, and the row takes the work item's title once it loads. With no Azure DevOps account, the row has no link. Tests: `a_work_item_id_alone_reads_in_its_three_forms`, `quick_add_row_reads_kind_prefix_and_urls`, `a_bare_work_item_id_links_the_row_to_the_first_ado_account`.
 
 - **PR tab comments (2026-12-21):** each comment is a bordered card with the author in bold, a `bot` tag and the time. A bot comment folds to one line (its first plain words, `bot_summary`); a click opens it for the rest of the session. GitHub emoji shortcodes such as `:white_check_mark:` show as emoji (`emojify`, the common ones only). Work item comments get the same cards. Tests: `shortcodes_become_emoji_and_other_colons_stay`, `a_bot_comment_folds_to_its_first_words`.
+- **PR tab review threads (2026-12-21):** a count line ("3 open, 5 resolved"), then open threads grouped under their file in path and line order, with threads on no file last under "General" (`thread_groups`). Each card heads with its line. Resolved threads fold behind a "Show N resolved threads" button. Test: `threads_group_by_file_in_line_order_and_resolved_ones_fold`.
 S11, 2026-12-16. Built in `pabrica-ui/src/board/**` and `pabrica-ui/src/detail/**`, verified against `FakeEngine` with screenshots.
 
 **Done**

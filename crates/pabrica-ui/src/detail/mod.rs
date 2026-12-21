@@ -107,6 +107,8 @@ pub struct DetailPane {
     other_prs: Vec<checks::OtherPr>,
     /// Bot comments opened from their one-line fold, by comment id.
     pub(crate) open_bot_comments: std::collections::HashSet<String>,
+    /// The PR tab shows resolved review threads, not just a line counting them.
+    pub(crate) show_resolved_threads: bool,
     /// The first ADO integration (id, project), so a PR's `AB#` names a work item.
     ado: Option<(String, String)>,
     wi: Option<WorkItemDetail>,
@@ -174,6 +176,7 @@ impl DetailPane {
             pr_snap: None,
             other_prs: Vec::new(),
             open_bot_comments: Default::default(),
+            show_resolved_threads: false,
             ado: None,
             wi: None,
             wi_snap: None,
