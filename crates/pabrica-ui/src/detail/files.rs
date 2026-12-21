@@ -30,7 +30,20 @@ use lsp_types as lt;
 use pabrica_core::{ActionKind, Command, EngineHandle, ErrorCode, Reply, RowId};
 use serde_json::{Value, json};
 
-gpui::actions!(files, [FindReferences, SaveFile]);
+gpui::actions!(
+    files,
+    [
+        FindReferences,
+        SaveFile,
+        TreeDown,
+        TreeUp,
+        TreeOpen,
+        TreeClose,
+        TreeLeave
+    ]
+);
+/// The file tree with the keys.
+const TREE: &str = "FilesTree";
 
 const CONTEXT: &str = "FilesView";
 // gpui 0.3 cannot parse "secondary-s".
@@ -237,7 +250,7 @@ pub struct FilesView {
     error: Option<String>,
     open: BTreeSet<PathBuf>,
     /// The tree as last read, built off the UI thread by `rebuild_tree`.
-    tree: Vec<TreeRow>,
+    pub(super) tree: Vec<TreeRow>,
     _tree_task: Option<Task<()>>,
     /// The file being read; replacing it drops an older read.
     _load_task: Option<Task<()>>,
@@ -245,6 +258,10 @@ pub struct FilesView {
     editor: Option<Entity<EditorState>>,
     note: Option<String>,
     tree_scroll: ScrollHandle,
+    /// The tree when it has the keys, its cursor row, and where Esc hands them back.
+    pub(super) tree_focus: gpui::FocusHandle,
+    pub(super) tree_cursor: usize,
+    leave_to: Option<gpui::FocusHandle>,
     lsp: LspState,
     /// The file open on the server.
     doc: Option<lt::Uri>,
@@ -271,6 +288,14 @@ impl FilesView {
                 KeyBinding::new("f12", GoToDefinition, Some(CONTEXT)),
                 KeyBinding::new("shift-f12", FindReferences, Some(CONTEXT)),
                 KeyBinding::new(SAVE_KEYS, SaveFile, Some(CONTEXT)),
+                KeyBinding::new("j", TreeDown, Some(TREE)),
+                KeyBinding::new("down", TreeDown, Some(TREE)),
+                KeyBinding::new("k", TreeUp, Some(TREE)),
+                KeyBinding::new("up", TreeUp, Some(TREE)),
+                KeyBinding::new("l", TreeOpen, Some(TREE)),
+                KeyBinding::new("enter", TreeOpen, Some(TREE)),
+                KeyBinding::new("h", TreeClose, Some(TREE)),
+                KeyBinding::new("escape", TreeLeave, Some(TREE)),
             ]);
         }
         cx.spawn(async move |this, cx| {
@@ -333,6 +358,9 @@ impl FilesView {
             editor: None,
             note: None,
             tree_scroll: ScrollHandle::new(),
+            tree_focus: cx.focus_handle(),
+            tree_cursor: 0,
+            leave_to: None,
             lsp: LspState::NotStarted,
             doc: None,
             refs: None,
@@ -366,6 +394,45 @@ impl FilesView {
         } else {
             self.open_at(row.path.clone(), None, window, cx);
         }
+    }
+
+    /// Gives the tree the keys; Esc there hands them to `back`.
+    pub fn focus_tree(&mut self, back: gpui::FocusHandle, window: &mut Window, cx: &mut App) {
+        self.leave_to = Some(back);
+        window.focus(&self.tree_focus, cx);
+    }
+
+    fn tree_step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let last = self.tree.len().saturating_sub(1);
+        self.tree_cursor = self.tree_cursor.saturating_add_signed(by).min(last);
+        self.tree_scroll.scroll_to_item(self.tree_cursor);
+        cx.notify();
+    }
+
+    /// `l` or Enter: opens the folder or file under the cursor, as a click does; an open folder
+    /// stays open.
+    fn tree_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.tree.get(self.tree_cursor).cloned() else {
+            return;
+        };
+        if !(row.dir && self.open.contains(&row.path)) {
+            self.click(&row, window, cx);
+        }
+    }
+
+    /// `h`: shuts the folder under the cursor, else moves to its parent folder.
+    fn tree_close(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.tree.get(self.tree_cursor).cloned() else {
+            return;
+        };
+        if row.dir && self.open.remove(&row.path) {
+            self.rebuild_tree(cx);
+        } else if let Some(i) =
+            (self.tree.iter()).position(|r| Some(r.path.as_path()) == row.path.parent())
+        {
+            self.tree_cursor = i;
+        }
+        cx.notify();
     }
 
     /// Opens `path` (showing it in the tree when under the folder), with the cursor at `at`.
@@ -975,7 +1042,7 @@ impl Drop for FilesView {
 }
 
 impl Render for FilesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let muted = |t: String| {
             div()
@@ -1004,6 +1071,7 @@ impl Render for FilesView {
                 _ => "  ",
             };
             let picked = self.selected.as_ref() == Some(&row.path);
+            let keyed = self.tree_cursor == i && self.tree_focus.is_focused(window);
             let r = row.clone();
             list = list.child(
                 div()
@@ -1015,6 +1083,7 @@ impl Render for FilesView {
                     .truncate()
                     .cursor_pointer()
                     .when(picked, |d| d.bg(theme.accent))
+                    .map(|d| crate::theme::keyboard_cursor(d, keyed, cx))
                     .hover(|s| s.bg(theme.secondary_hover))
                     .child(SharedString::from(format!("{mark}{name}")))
                     .on_click(cx.listener(move |v, _, window, cx| v.click(&r, window, cx))),
@@ -1071,14 +1140,25 @@ impl Render for FilesView {
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::find_references))
             .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(|v, _: &TreeDown, _, cx| v.tree_step(1, cx)))
+            .on_action(cx.listener(|v, _: &TreeUp, _, cx| v.tree_step(-1, cx)))
+            .on_action(cx.listener(|v, _: &TreeOpen, w, cx| v.tree_open(w, cx)))
+            .on_action(cx.listener(|v, _: &TreeClose, _, cx| v.tree_close(cx)))
+            .on_action(cx.listener(|v, _: &TreeLeave, w, cx| {
+                if let Some(back) = v.leave_to.clone() {
+                    w.focus(&back, cx);
+                }
+            }))
             .child(
                 v_flex()
+                    .track_focus(&self.tree_focus)
+                    .key_context(TREE)
                     .w(px(260.0))
                     .h_full()
                     .flex_none()
                     .border_r_1()
                     .border_color(theme.border)
-                    .child(crate::hover_scroll::hover_scroll(
+                    .child(crate::hover_scroll::hover_scroll_list(
                         "files-tree",
                         &self.tree_scroll,
                         list,

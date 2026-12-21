@@ -123,7 +123,8 @@ pub mod detail {
             StartOver,
             Close,
             LeaveInput,
-            Edit
+            Edit,
+            Files
         ]
     );
 }
@@ -775,6 +776,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(detail::Close),
         DETAIL_GROUP,
         "Close the pane",
+        false,
+    ),
+    s(
+        "f",
+        Some(DETAIL),
+        || Box::new(detail::Files),
+        DETAIL_GROUP,
+        "Files tab, keys in the tree: j k move, l or Enter opens, h shuts, Esc back",
         false,
     ),
     s(

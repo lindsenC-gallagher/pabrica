@@ -823,6 +823,18 @@ impl DetailPane {
         });
     }
 
+    /// `f`: the Files tab, with the keys in its tree.
+    fn focus_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.target, DetailTarget::Row(_)) {
+            return;
+        }
+        self.set_tab(ROW_TAB_FILES, cx);
+        if let Some(f) = self.files.clone() {
+            let back = self.focus.clone();
+            f.update(cx, |f, cx| f.focus_tree(back, window, cx));
+        }
+    }
+
     /// `e`: the row title or the task description, as a click on it does.
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.target {
@@ -1154,6 +1166,7 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::StartOver, _, cx| this.retry(true, cx)))
             .on_action(cx.listener(|this, _: &k::LeaveInput, w, cx| this.leave_input(w, cx)))
             .on_action(cx.listener(|this, _: &k::Edit, w, cx| this.edit(w, cx)))
+            .on_action(cx.listener(|this, _: &k::Files, w, cx| this.focus_files(w, cx)))
             .on_action(cx.listener(|_, _: &k::Close, window, cx| {
                 // In the big view, Esc goes back to the side first.
                 if panel::panels(cx).detail.modal {
@@ -1336,6 +1349,72 @@ mod tests {
                         );
                     }
                 }
+            })
+            .unwrap();
+        run.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod files_key_tests {
+    use super::*;
+
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    }
+
+    /// `f` puts the keys in the Files tree; j, l and h walk it and Esc hands the keys back.
+    #[test]
+    fn the_files_tree_is_walked_by_key() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let state = pabrica_core::fixtures::FakeState::sample();
+                let id = state.rows[0].id.clone();
+                let engine = pabrica_core::fixtures::FakeEngine::start_with(state);
+                let mut app = gpui::TestAppContext::single();
+                app.update(|cx| {
+                    gpui_component::init(cx);
+                    crate::keymap::bind(cx);
+                });
+                let (pane, cx) =
+                    app.add_window_view(|_, cx| DetailPane::new(engine, DetailTarget::Row(id), cx));
+                let focus = pane.read_with(cx, |p, _| p.focus.clone());
+                cx.update(|window, cx| window.focus(&focus, cx));
+                settle(cx);
+                cx.simulate_keystrokes("f");
+                settle(cx);
+                let files = pane
+                    .read_with(cx, |p, _| p.files.clone())
+                    .expect("Files tab");
+                let in_tree = cx.update(|w, cx| files.read(cx).tree_focus.is_focused(w));
+                assert!(in_tree, "f puts the keys in the tree");
+                let len =
+                    |cx: &mut gpui::VisualTestContext| files.read_with(cx, |f, _| f.tree.len());
+                let first = len(cx);
+                assert!(first > 0, "the row's folder is listed");
+                // The folders come first, so the cursor starts on one: l opens it, h shuts it.
+                cx.simulate_keystrokes("l");
+                settle(cx);
+                assert!(len(cx) > first, "l opens the folder");
+                cx.simulate_keystrokes("j");
+                assert_eq!(files.read_with(cx, |f, _| f.tree_cursor), 1, "j moves down");
+                cx.simulate_keystrokes("h");
+                assert_eq!(
+                    files.read_with(cx, |f, _| f.tree_cursor),
+                    0,
+                    "h goes to the parent"
+                );
+                cx.simulate_keystrokes("h");
+                settle(cx);
+                assert_eq!(len(cx), first, "h shuts the folder");
+                cx.simulate_keystrokes("escape");
+                let back = cx.update(|w, _| focus.is_focused(w));
+                assert!(back, "Esc hands the keys back to the pane");
             })
             .unwrap();
         run.join().unwrap();
