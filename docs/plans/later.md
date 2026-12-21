@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Bug: pinned is not working (2026-12-21).** Reported by the user with no more detail. Two pins could be meant: the pin toggle on the side panels (detail pane, chat, notifications) and pinning a recent item in the sidebar (`p`). Find out which one first, then reproduce it and fix it.
+
 - **R22's review comments did not start agents: the queue was paused (2026-12-21).** Not a bug in comment pick-up: the poll made three Triage comment tasks for HansChen-GGL's comments, and the scheduler logged `scheduler.wait` with reason `paused` for each. Make that visible: a waiting card held only by the paused queue should say "Queue paused" (with Resume), so it does not look stuck. **Done (2026-12-21):** such a card says "Queue paused" with a Resume button.
 - **Bug: "Mark PR ready for review" stays Waiting on a PR that is already ready (2026-12-21).** The user added a feature row whose PR was already open and ready for review, and the row still shows the "Mark PR ready for review" task as Waiting. The task should see the PR's real state on import (or on the next poll) and close itself, or never be created, when the PR is not a draft. **Done (2026-12-21):** fresh PR detail that shows the PR open and out of draft closes the row's open Mark ready step.
 - **Paused queue (2026-12-20), in this order.** DevOps keys, polling only while on screen, and sonnet/haiku in chat are done (`47a62ce`, `43da888`).
