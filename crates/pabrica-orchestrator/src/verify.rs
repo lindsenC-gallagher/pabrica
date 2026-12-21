@@ -20,6 +20,7 @@ impl State {
         }
         let reason = BlockReason::Question {
             text: NO_ENVIRONMENTS.into(),
+            questions: Vec::new(),
         };
         let why = TransitionCause::Block { reason };
         self.move_task_as(
@@ -117,7 +118,7 @@ mod tests {
         let t = s.task(&t.id).unwrap();
         assert_eq!(t.status, TaskStatus::Blocked);
         assert!(
-            matches!(&t.block, Some(BlockReason::Question { text }) if text.contains("Settings → Verification"))
+            matches!(&t.block, Some(BlockReason::Question { text, .. }) if text.contains("Settings → Verification"))
         );
         assert_eq!(s.task_status.last().unwrap().by, "pabrica");
     }

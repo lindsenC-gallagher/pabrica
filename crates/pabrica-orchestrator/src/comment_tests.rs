@@ -137,6 +137,7 @@ async fn a_comment_the_agent_cannot_resolve_is_blocked_and_mine() {
     h.call(Command::TaskBlock {
         id: id.clone(),
         question: "Copilot is wrong: exitCode is set on the global, not the import.".into(),
+        questions: Vec::new(),
     })
     .await;
     let t = h.task(&id).await;
@@ -194,6 +195,7 @@ async fn a_persons_comment_is_triaged_read_only_then_blocked_on_me_with_the_verd
     h.call(Command::TaskBlock {
         id: id.clone(),
         question: verdict.into(),
+        questions: Vec::new(),
     })
     .await;
     let t = h.task(&id).await;
@@ -222,6 +224,7 @@ async fn triaged(h: &H, verdict: &str) -> (usize, TaskId) {
     h.call(Command::TaskBlock {
         id: id.clone(),
         question: verdict.into(),
+        questions: Vec::new(),
     })
     .await;
     (n, id)

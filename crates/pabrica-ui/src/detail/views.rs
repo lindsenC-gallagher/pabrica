@@ -684,6 +684,9 @@ fn task_actions(
                 .child(Textarea::new(&reply).h(px(72.0))),
         );
     }
+    if !pane.answers.boxes.is_empty() {
+        return super::questions::form(pane, row, cx);
+    }
     // A question or a human review note is answered from the overview too.
     if matches!(
         task.block,

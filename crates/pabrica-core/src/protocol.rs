@@ -93,7 +93,15 @@ pub enum Command {
     },
     /// An agent asks the human a question and stops.
     #[serde(rename = "task.block")]
-    TaskBlock { id: TaskId, question: String },
+    TaskBlock {
+        id: TaskId,
+        /// The question, or with `questions` a line that introduces them.
+        #[serde(default)]
+        question: String,
+        /// Several questions at once, each answered in its own box.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        questions: Vec<QuestionItem>,
+    },
     /// A Validate agent found the bug still there: its task closes with `findings`, and the
     /// row's Fix task runs again with them, followed by the phases after it.
     #[serde(rename = "task.fail")]
@@ -719,7 +727,7 @@ impl Command {
         ),
         m(
             "task.block",
-            "Agents: ask the human a question and stop",
+            "Agents: ask the human a question, or several at once as `questions [{question, recommended}]`, and stop",
             Access::Write,
         ),
         m(

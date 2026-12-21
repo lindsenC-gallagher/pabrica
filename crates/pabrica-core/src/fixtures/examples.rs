@@ -89,7 +89,17 @@ pub fn examples() -> Vec<Command> {
         },
         TaskBlock {
             id: task(),
-            question: "Which auth library?".into(),
+            question: "Two choices before I plan".into(),
+            questions: vec![
+                QuestionItem {
+                    question: "Which auth library? A. the existing one, B. a new one".into(),
+                    recommended: Some("A".into()),
+                },
+                QuestionItem {
+                    question: "Keep the old login page?".into(),
+                    recommended: None,
+                },
+            ],
         },
         TaskFail {
             id: task(),

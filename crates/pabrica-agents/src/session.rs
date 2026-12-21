@@ -101,7 +101,10 @@ pub fn needs_human(ev: &AgentEvent, reported: bool) -> Option<BlockReason> {
             tool: tool.clone(),
             detail: tool_summary(tool, input),
         }),
-        AgentEvent::Question { text, .. } => Some(BlockReason::Question { text: text.clone() }),
+        AgentEvent::Question { text, .. } => Some(BlockReason::Question {
+            text: text.clone(),
+            questions: Vec::new(),
+        }),
         AgentEvent::TurnEnded { .. } if reported => None,
         AgentEvent::TurnEnded {
             is_error: true,
@@ -115,6 +118,7 @@ pub fn needs_human(ev: &AgentEvent, reported: bool) -> Option<BlockReason> {
             } else {
                 last_text.clone()
             },
+            questions: Vec::new(),
         }),
         _ => None,
     }
@@ -386,7 +390,8 @@ mod tests {
         assert_eq!(
             needs_human(&end(false, "Which branch?"), false),
             Some(BlockReason::Question {
-                text: "Which branch?".into()
+                text: "Which branch?".into(),
+                questions: Vec::new(),
             })
         );
         assert!(matches!(

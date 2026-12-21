@@ -142,6 +142,7 @@ async fn a_yolo_row_runs_unattended_and_ends_in_a_signoff_sorted_by_significance
         .call(Command::TaskBlock {
             id: develop.clone(),
             question: "Stream or buffer?".into(),
+            questions: Vec::new(),
         })
         .await
         .unwrap();

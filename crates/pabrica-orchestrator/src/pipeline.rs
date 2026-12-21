@@ -336,6 +336,7 @@ impl State {
             let reason = BlockReason::Question {
                 text: "Left the merge queue without merging. Check the PR, then merge again."
                     .into(),
+                questions: Vec::new(),
             };
             back |= self
                 .move_task(
@@ -595,7 +596,10 @@ impl State {
         let Some(fix) = fix.filter(|_| fails + 1 < MAX_VALIDATE_FAILS) else {
             // No fix to send back to, or it keeps failing: the human decides.
             let text = format!("Validation failed again; the fix is not working.\n\n{findings}");
-            let reason = BlockReason::Question { text };
+            let reason = BlockReason::Question {
+                text,
+                questions: Vec::new(),
+            };
             return self.move_task(
                 id,
                 TaskStatus::Blocked,

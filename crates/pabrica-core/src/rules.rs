@@ -1542,7 +1542,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(t.session, s);
-        let q = BlockReason::Question { text: "?".into() };
+        let q = BlockReason::Question {
+            text: "?".into(),
+            questions: Vec::new(),
+        };
         let t = transition(
             &t,
             TaskStatus::Blocked,

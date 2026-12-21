@@ -553,6 +553,7 @@ impl State {
             TransitionCause::Block {
                 reason: BlockReason::Question {
                     text: question.to_owned(),
+                    questions: Vec::new(),
                 },
             },
             now,

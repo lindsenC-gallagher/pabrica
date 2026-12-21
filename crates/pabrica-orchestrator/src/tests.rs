@@ -989,6 +989,46 @@ async fn focus_and_wip_hold_across_rows() {
 }
 
 #[tokio::test]
+async fn several_questions_at_once_keep_their_items_and_notify_in_full() {
+    let h = H::new();
+    h.feature("q").await;
+    h.sessions(1).await;
+    let id = h.driver.task_of(0);
+    let items = vec![
+        QuestionItem {
+            question: "Which DB? A. Postgres, B. SQLite".into(),
+            recommended: Some("A".into()),
+        },
+        QuestionItem {
+            question: "Keep the old API?".into(),
+            recommended: None,
+        },
+    ];
+    h.call(Command::TaskBlock {
+        id: id.clone(),
+        question: String::new(),
+        questions: items.clone(),
+    })
+    .await;
+    let t = h.task(&id).await;
+    assert_eq!(
+        t.block,
+        Some(BlockReason::Question {
+            text: "2 questions for you".into(),
+            questions: items,
+        })
+    );
+    let n = h.notifications().await;
+    let q = n.iter().find(|n| n.kind == NotificationKind::AgentQuestion);
+    let body = &q.expect("question notification").body;
+    assert!(
+        body.contains("**Question 2 of 2.** Keep the old API?"),
+        "{body}"
+    );
+    assert!(body.contains("**Recommended:** A"), "{body}");
+}
+
+#[tokio::test]
 async fn a_silent_turn_blocks_on_me_and_my_reply_resumes_it() {
     let h = H::new();
     h.feature("q").await;
@@ -1012,7 +1052,8 @@ async fn a_silent_turn_blocks_on_me_and_my_reply_resumes_it() {
     assert_eq!(
         t.block,
         Some(BlockReason::Question {
-            text: "Which auth library?".into()
+            text: "Which auth library?".into(),
+            questions: Vec::new(),
         })
     );
     assert!(
@@ -1973,6 +2014,7 @@ async fn my_reset_approval_and_my_comments_on_someone_elses_pr_become_tasks() {
     h.call(Command::TaskBlock {
         id: waiting.id.clone(),
         question: verdict.into(),
+        questions: Vec::new(),
     })
     .await;
     let t = h.task(&waiting.id).await;

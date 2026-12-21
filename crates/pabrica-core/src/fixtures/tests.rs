@@ -219,6 +219,7 @@ fn block_and_reply_round_trip() {
     h.call_blocking(Command::TaskBlock {
         id: id.clone(),
         question: "Which DB?".into(),
+        questions: Vec::new(),
     })
     .expect("block");
     let Ok(Reply::Task(d)) = h.call_blocking(Command::TaskGet { id: id.clone() }) else {

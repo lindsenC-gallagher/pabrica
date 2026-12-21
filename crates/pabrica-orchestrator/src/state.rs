@@ -868,7 +868,7 @@ impl State {
         match task.kind {
             // A person's comment, or one it is unsure of: mine to decide.
             TaskKind::TriageComment if !ai => {
-                self.block_on_question(&task.id, summary.to_owned(), now)?;
+                self.block_on_question(&task.id, summary.to_owned(), Vec::new(), now)?;
                 Ok(true)
             }
             // AI-written and right: an agent with write tools fixes it, then replies and resolves.
@@ -889,7 +889,7 @@ impl State {
             }
             // A person's comment the agent will not fix goes back to me.
             TaskKind::AddressComment if !agree && !ai => {
-                self.block_on_question(&task.id, summary.to_owned(), now)?;
+                self.block_on_question(&task.id, summary.to_owned(), Vec::new(), now)?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -926,7 +926,7 @@ impl State {
             );
         }
         let verdict = match &task.block {
-            Some(BlockReason::Question { text }) => text.clone(),
+            Some(BlockReason::Question { text, .. }) => text.clone(),
             _ => String::new(),
         };
         let mut prompt = format!(
@@ -1639,8 +1639,12 @@ impl State {
                 }
                 Reply::Ok
             }
-            TaskBlock { id, question } => {
-                self.block_on_question(&id, question, now)?;
+            TaskBlock {
+                id,
+                question,
+                questions,
+            } => {
+                self.block_on_question(&id, question, questions, now)?;
                 Reply::Ok
             }
             TaskFail { id, findings } => {
@@ -2189,8 +2193,23 @@ impl State {
         &mut self,
         id: &TaskId,
         question: String,
+        questions: Vec<QuestionItem>,
         now: Timestamp,
     ) -> Result<(), EngineError> {
+        // The full text goes to notifications, YOLO and comments; the card shows the intro.
+        let full = QuestionItem::as_markdown(&question, &questions);
+        if full.is_empty() {
+            return Err(EngineError::new(
+                ErrorCode::InvalidParams,
+                "question or questions must not be blank",
+            ));
+        }
+        let intro = if questions.is_empty() || !question.trim().is_empty() {
+            question
+        } else {
+            format!("{} questions for you", questions.len())
+        };
+        let question = full;
         // A triage verdict is always mine to decide, even in YOLO.
         let triage = matches!(
             self.task(id)?.kind,
@@ -2205,7 +2224,8 @@ impl State {
             TaskStatus::Blocked,
             TransitionCause::Block {
                 reason: BlockReason::Question {
-                    text: question.clone(),
+                    text: intro,
+                    questions,
                 },
             },
             now,

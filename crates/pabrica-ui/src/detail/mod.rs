@@ -3,6 +3,7 @@
 mod checks;
 mod files;
 mod incident;
+mod questions;
 mod remote;
 mod session;
 mod signoff;
@@ -114,6 +115,8 @@ pub struct DetailPane {
     error: Option<String>,
     status: Option<String>,
     reply: Option<Entity<TextareaState>>,
+    /// One box per question when an agent asks several at once.
+    answers: questions::Answers,
     /// The task description being edited; agents get it as context.
     desc_edit: Option<Entity<TextareaState>>,
     /// The row title being edited: Enter saves, leaving the box cancels.
@@ -178,6 +181,7 @@ impl DetailPane {
             error: None,
             status: None,
             reply: None,
+            answers: Default::default(),
             desc_edit: None,
             title_edit: None,
             terminal: None,
@@ -1018,7 +1022,10 @@ impl Render for DetailPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let reply = match self.target {
-            DetailTarget::Task(_) => Some(self.reply_input(window, cx)),
+            DetailTarget::Task(_) => {
+                self.answer_boxes(window, cx);
+                Some(self.reply_input(window, cx))
+            }
             _ => None,
         };
         let body = match &self.target {

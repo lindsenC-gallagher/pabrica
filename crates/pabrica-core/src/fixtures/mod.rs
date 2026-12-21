@@ -469,12 +469,19 @@ impl FakeState {
                 }
                 (Reply::Ok, board(vec![EntityRef::Task(id)]))
             }
-            TaskBlock { id, question } => {
+            TaskBlock {
+                id,
+                question,
+                questions,
+            } => {
                 self.move_task(
                     &id,
                     TaskStatus::Blocked,
                     TransitionCause::Block {
-                        reason: BlockReason::Question { text: question },
+                        reason: BlockReason::Question {
+                            text: question,
+                            questions,
+                        },
                     },
                 )?;
                 (Reply::Ok, board(vec![EntityRef::Task(id)]))

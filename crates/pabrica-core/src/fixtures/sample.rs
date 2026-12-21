@@ -313,6 +313,7 @@ pub fn state(now: Timestamp) -> FakeState {
         t.url = Some("https://github.com/example/doors/pull/42#discussion_r1".into());
         t.block = Some(BlockReason::Question {
             text: "Sam asks whether GET /schedules/{id} should return 404 or an empty list. Which do you want?".into(),
+            questions: Vec::new(),
         });
         t.session = Some(SessionId::from("ses_comment"));
     }

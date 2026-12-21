@@ -13,6 +13,7 @@ pub fn system_rules(task: &Task) -> String {
          1. When the task is done, run `pabrica api task.complete '{{\"id\":\"{id}\",\"summary\":\"...\",\"artifacts\":[{{\"kind\":\"summary\",\"title\":\"...\",\"content_md\":\"...\"}}]}}'`. \
          Artifact kinds: research, plan, summary, review_report, file, link, work_item_draft, evidence, verdict.\n\
          2. If you need the human, run `pabrica api task.block '{{\"id\":\"{id}\",\"question\":\"...\"}}'` and stop. \
+         To ask several things at once, send `\"questions\":[{{\"question\":\"...\",\"recommended\":\"...\"}}]` too, one per question. \
          Ending your turn without either call also asks the human, with your last message.\n\
          3. Record choices that could have gone another way with `pabrica api decision.add '{{\"row_id\":\"{row}\",\"question\":\"...\",\"choice\":\"...\",\"why\":\"...\"}}'`. \
          Run `pabrica api docs` to learn the rest of the API.\n\
@@ -30,11 +31,13 @@ pub fn kind_brief(kind: TaskKind) -> Option<&'static str> {
     Some(match kind {
         TaskKind::Research => {
             "This is the research phase only. Read the code, the work item and any linked PRs first, \
-             so you only ask what you cannot find out yourself. Then question the human about every \
-             open decision, one question at a time: call `task.block` with the question, your \
-             recommended answer and the options, and stop. Their reply resumes this session; ask the \
-             next question until nothing important is left open. Do not change, create or commit \
-             any files. Report your findings and every answer as a `research` artifact. \
+             so you only ask what you cannot find out yourself. Then ask the human about every open \
+             decision at once: call `task.block` one time with `questions`, one entry per decision, \
+             each with its context and options in `question` and your pick in `recommended`, and stop. \
+             Their reply answers each question by number. A blank answer means your recommendation. \
+             An answer that is itself a question asks you to clarify: call `task.block` again with your \
+             answer to it in `question` and only the still-open questions in `questions`. Repeat until \
+             nothing important is left open. Do not change, create or commit any files. Report your findings and every answer as a `research` artifact. \
              The plan is written next, in this same session."
         }
         TaskKind::Plan => {
@@ -575,13 +578,17 @@ mod tests {
     }
 
     #[test]
-    fn research_questions_the_human_one_at_a_time_and_plan_follows_in_its_session() {
+    fn research_asks_every_question_at_once_and_plan_follows_in_its_session() {
         let r = kind_brief(TaskKind::Research).unwrap();
         assert!(
-            r.contains("one question at a time") && r.contains("`task.block`"),
+            r.contains("at once") && r.contains("`task.block` one time with `questions`"),
             "{r}"
         );
-        assert!(r.contains("recommended answer"), "{r}");
+        assert!(
+            r.contains("`recommended`") && r.contains("blank answer"),
+            "{r}"
+        );
+        assert!(r.contains("clarify"), "{r}");
         let p = kind_brief(TaskKind::Plan).unwrap();
         assert!(p.contains("answers") && p.contains("send it back"), "{p}");
     }

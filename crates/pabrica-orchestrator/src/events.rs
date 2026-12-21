@@ -839,6 +839,7 @@ impl State {
             Command::TaskBlock {
                 id: t.id.clone(),
                 question: text,
+                questions: Vec::new(),
             },
             now,
         )

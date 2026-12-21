@@ -331,6 +331,36 @@ impl TaskKind {
     }
 }
 
+/// One of several questions an agent asks at once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionItem {
+    /// Markdown: the question, its context and the options.
+    pub question: String,
+    /// What a blank answer stands for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<String>,
+}
+
+impl QuestionItem {
+    /// All the questions as one markdown text, for notifications and YOLO decisions.
+    pub fn as_markdown(intro: &str, items: &[QuestionItem]) -> String {
+        let mut out = intro.trim().to_owned();
+        for (n, q) in items.iter().enumerate() {
+            let rec = q
+                .recommended
+                .as_deref()
+                .map_or(String::new(), |r| format!("\n\n**Recommended:** {r}"));
+            out.push_str(&format!(
+                "\n\n**Question {} of {}.** {}{rec}",
+                n + 1,
+                items.len(),
+                q.question.trim()
+            ));
+        }
+        out.trim().to_owned()
+    }
+}
+
 /// Why a task needs the human.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -341,6 +371,9 @@ pub enum BlockReason {
     },
     Question {
         text: String,
+        /// Several questions asked at once, each answered in its own box (T76).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        questions: Vec<QuestionItem>,
     },
     HumanReview,
     /// A YOLO row's decisions wait for my Signoff.
@@ -366,7 +399,7 @@ impl BlockReason {
             BlockReason::PermissionRequest { tool, detail } => {
                 format!("Wants to run {tool}: {detail}")
             }
-            BlockReason::Question { text } => text.clone(),
+            BlockReason::Question { text, .. } => text.clone(),
             BlockReason::HumanReview => "Ready for your review".into(),
             BlockReason::Signoff => "Ready for your signoff".into(),
             BlockReason::MergeDecision => "Ready to merge".into(),
@@ -1229,6 +1262,7 @@ mod tests {
     fn block_reason_is_tagged() {
         let b = BlockReason::Question {
             text: "Which DB?".into(),
+            questions: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&b).unwrap(),

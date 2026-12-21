@@ -80,7 +80,7 @@ A bad line gets an error response with the same `id` (or 0 if it has none), and 
 
 ### For agents that pabrica runs
 
-When your task is finished, run `pabrica api task.complete` with a summary and any artifacts. When you need the human, run `pabrica api task.block` with your question and stop. A turn that ends with neither counts as a question for the human.
+When your task is finished, run `pabrica api task.complete` with a summary and any artifacts. When you need the human, run `pabrica api task.block` with your question, or several at once in `questions`, and stop. A turn that ends with neither counts as a question for the human.
 
 ## Customise pabrica with an LLM
 
@@ -265,10 +265,10 @@ pabrica api task.complete '{"artifacts":[{"content_md":"1. Do it","kind":"plan",
 
 #### `task.block`
 
-Agents: ask the human a question and stop. Changes state.
+Agents: ask the human a question, or several at once as `questions [{question, recommended}]`, and stop. Changes state.
 
 ```sh
-pabrica api task.block '{"id":"task_3","question":"Which auth library?"}'
+pabrica api task.block '{"id":"task_3","question":"Two choices before I plan","questions":[{"question":"Which auth library? A. the existing one, B. a new one","recommended":"A"},{"question":"Keep the old login page?"}]}'
 ```
 
 #### `task.fail`
