@@ -23,6 +23,8 @@ impl OsAutostart {
         AutoLaunchBuilder::new()
             .set_app_name("pabrica")
             .set_app_path(&exe.to_string_lossy())
+            // The window starts minimised from this when `app.start_minimised` is on.
+            .set_args(&["--at-login"])
             .build()
             .map(Self)
             .map_err(|e| AutostartError(e.to_string()))

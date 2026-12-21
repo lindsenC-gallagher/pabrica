@@ -107,6 +107,15 @@ pub fn start_page(config: &serde_json::Value) -> Page {
         .unwrap_or(Page::Board)
 }
 
+/// Launched by the login entry (`--at-login`) with `app.start_minimised` on.
+pub fn start_minimised(config: &serde_json::Value, mut args: impl Iterator<Item = String>) -> bool {
+    config.pointer("/app/start_minimised") == Some(&serde_json::Value::Bool(true))
+        && args.any(|a| a == AT_LOGIN)
+}
+
+/// The argument the login entry starts pabrica with.
+pub const AT_LOGIN: &str = "--at-login";
+
 /// What Ask Claude sees: the page and the open item.
 pub fn screen_context(page: Page, open: Option<&EntityRef>) -> ScreenContext {
     let mut ctx = ScreenContext::page_only(page);
@@ -1582,6 +1591,9 @@ impl Workspace {
                 ws.sidebar.update(cx, |s, cx| s.refresh(cx));
                 cx.notify();
                 let page = start_page(&config);
+                if starting && start_minimised(&config, std::env::args()) {
+                    window.minimize_window();
+                }
                 if starting && ws.nav == NavStack::start() && page != ws.page {
                     let route = sidebar::page_route(page);
                     ws.nav = NavStack::start();
@@ -2183,6 +2195,21 @@ mod tests {
         assert_eq!(pane_move(Right, PaneStep::Next, true), Sidebar);
         assert_eq!(pane_move(Sidebar, PaneStep::Prev, false), Page);
         assert_eq!(pane_move(Sidebar, PaneStep::Next, false), Page);
+    }
+
+    #[test]
+    fn starts_minimised_only_from_the_login_entry_with_the_switch_on() {
+        let on = serde_json::json!({ "app": { "start_minimised": true } });
+        let args = |a: &[&str]| {
+            a.iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+                .into_iter()
+        };
+        assert!(start_minimised(&on, args(&["pabrica", AT_LOGIN])));
+        assert!(!start_minimised(&on, args(&["pabrica"])));
+        let off = serde_json::json!({ "app": { "start_minimised": false } });
+        assert!(!start_minimised(&off, args(&["pabrica", AT_LOGIN])));
     }
 
     #[test]

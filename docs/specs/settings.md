@@ -70,7 +70,7 @@ The page has a section list on the left and a form on the right. `Alt+S` opens i
 
 **Launch at login**
 
-- On: pabrica registers itself to start when you sign in (Run key on Windows, a login item on macOS, an XDG autostart file on Linux). It starts minimised to the tray if `app.start_minimised` is on.
+- On: pabrica registers itself to start when you sign in (Run key on Windows, a login item on macOS, an XDG autostart file on Linux). The entry passes `--at-login`; with `app.start_minimised` on, such a start minimises the window once config loads (there is no tray icon). An entry made before 2026-12-21 has no `--at-login`: turn the switch off and on to rewrite it.
 - Off: the registration is removed.
 - The switch reads the real OS state, so it stays right if you change it elsewhere.
 

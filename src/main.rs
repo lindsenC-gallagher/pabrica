@@ -16,6 +16,9 @@ struct Cli {
     /// With `--demo`: delete the demo profile first, then start fresh.
     #[arg(long, requires = "demo")]
     reset: bool,
+    /// Set by the login entry; with `app.start_minimised` the window starts minimised.
+    #[arg(long, hide = true)]
+    at_login: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
