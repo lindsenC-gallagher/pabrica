@@ -754,6 +754,36 @@ fn g_x_in_the_chat_transcript_lists_its_links() {
     });
 }
 
+#[test]
+fn the_chat_cursor_steps_buttons_box_then_messages_and_enter_types_in_the_box() {
+    big_stack(|| {
+        use crate::chat::Stop;
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let chat = ws.read_with(cx, |w, _| w.chat_panel.clone());
+        cx.simulate_keystrokes("space a");
+        settle(cx);
+        chat.update(cx, |c, _| {
+            let id = pabrica_core::ChatId::from("chat_1");
+            c.convo.push_user(&id, "see https://example.com/a", None);
+            c.convo.busy = false;
+        });
+        cx.simulate_keystrokes("escape");
+        let at = |cx: &mut VisualTestContext| chat.read_with(cx, |c, _| c.at());
+        cx.simulate_keystrokes("g g");
+        assert_eq!(at(cx), Some(Stop::Chats), "the header buttons come first");
+        cx.simulate_keystrokes("j j j j");
+        assert_eq!(at(cx), Some(Stop::Input));
+        cx.simulate_keystrokes("j");
+        assert_eq!(at(cx), Some(Stop::Message(0)), "then each message");
+        cx.simulate_keystrokes("j");
+        assert_eq!(at(cx), Some(Stop::Link(0, "https://example.com/a".into())));
+        cx.simulate_keystrokes("k k enter");
+        let input = chat.read_with(cx, |c, cx| c.input.read(cx).focus_handle(cx));
+        assert_eq!(focused(cx), Some(input), "Enter on the box types in it");
+    });
+}
+
 /// The task's status as the engine has it.
 fn task_status(
     ws: &Entity<Workspace>,

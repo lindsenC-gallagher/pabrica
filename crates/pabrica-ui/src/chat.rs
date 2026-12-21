@@ -3,6 +3,7 @@
 //! The shell opens [`ChatPanel`] in its side slot and calls [`ChatPanel::set_context`] whenever
 //! the screen changes. Each message carries the screen as it is when you press Send.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
@@ -156,6 +157,34 @@ fn scrub(v: &mut Value) {
     }
 }
 
+/// A place the panel's keyboard cursor stops, in order: the header buttons, the text box, then
+/// each message with its tool lines and links.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stop {
+    Chats,
+    New,
+    Big,
+    Close,
+    Input,
+    Message(usize),
+    Tool(usize, usize),
+    Link(usize, String),
+}
+
+/// Every stop for `messages`, top to bottom.
+pub fn stops(messages: &[ChatMessage]) -> Vec<Stop> {
+    let mut out = vec![Stop::Chats, Stop::New, Stop::Big, Stop::Close, Stop::Input];
+    for (i, m) in messages.iter().enumerate() {
+        out.push(Stop::Message(i));
+        out.extend((0..m.tool_calls.len()).map(|j| Stop::Tool(i, j)));
+        out.extend(
+            crate::link_picker::links_in(&m.text_md)
+                .into_iter()
+                .map(|(_, url)| Stop::Link(i, url)),
+        );
+    }
+    out
+}
 /// The chip above the input: "Board, 3 filters", "PR #482 o/r", "Todo: Send KPIs".
 pub fn context_label(ctx: &ScreenContext) -> String {
     if let Some(focus) = &ctx.focus {
@@ -432,10 +461,12 @@ pub struct ChatPanel {
     chats: Vec<Chat>,
     context: Option<ScreenContext>,
     include_context: bool,
-    input: Entity<InputState>,
+    pub(crate) input: Entity<InputState>,
     scroll: ScrollHandle,
-    /// The vim reading cursor in the transcript.
-    cursor: crate::reading_cursor::ReadingCursor,
+    /// The keyboard cursor: an index into `stops`, the panel's parts top to bottom.
+    stop: usize,
+    /// The panel itself has the keys, so the cursor shows.
+    keyed: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _events: Task<()>,
@@ -472,6 +503,74 @@ impl ChatPanel {
 
     fn start_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// The stop under the keyboard cursor.
+    pub(crate) fn at(&self) -> Option<Stop> {
+        let all = stops(&self.convo.messages);
+        all.get(self.stop.min(all.len().saturating_sub(1))).cloned()
+    }
+
+    /// Whether the cursor shows on `stop`.
+    fn here(&self, stop: &Stop) -> bool {
+        self.keyed && self.at().as_ref() == Some(stop)
+    }
+
+    /// `el` in the keyboard cursor's frame while the cursor is on `stop`.
+    fn framed(&self, stop: Stop, el: impl IntoElement, cx: &gpui::App) -> gpui::Div {
+        div()
+            .rounded_md()
+            .map(|d| crate::theme::keyboard_cursor(d, self.here(&stop), true, cx))
+            .child(el)
+    }
+    /// `j`/`k` and the jumps: step through the stops, and keep a message's stop in view.
+    fn step(&mut self, m: crate::reading_cursor::Move, _: &mut Context<Self>) {
+        use crate::reading_cursor::Move;
+        let last = stops(&self.convo.messages).len().saturating_sub(1);
+        let by = |n: f32, s: usize| (s as isize + n.signum() as isize).clamp(0, last as isize);
+        self.stop = match m {
+            Move::Lines(n) => by(n, self.stop) as usize,
+            Move::HalfPages(n) => {
+                (self.stop as isize + 5 * n.signum() as isize).clamp(0, last as isize) as usize
+            }
+            Move::Top => 0,
+            Move::Bottom | Move::To(_) => last,
+        };
+        if let Some(Stop::Message(i) | Stop::Tool(i, _) | Stop::Link(i, _)) = self.at() {
+            self.scroll.scroll_to_item(i);
+        }
+    }
+
+    /// Enter on the stop: press the button, type in the box, or open the link.
+    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.at() {
+            Some(Stop::Chats) => {
+                let this = cx.entity().downgrade();
+                let items = self
+                    .chats
+                    .iter()
+                    .map(|c| {
+                        let (this, id) = (this.clone(), c.id.clone());
+                        crate::link_picker::Item {
+                            label: c.title.clone(),
+                            does: std::rc::Rc::new(move |_, cx| {
+                                let _ = this.update(cx, |p, cx| p.open_chat(id.clone(), cx));
+                            }),
+                        }
+                    })
+                    .collect();
+                crate::link_picker::open(items, window, cx);
+            }
+            Some(Stop::New) => self.new_chat(cx),
+            Some(Stop::Big) => crate::panel::toggle_modal(window, cx),
+            Some(Stop::Close) => cx.emit(ChatPanelEvent::Close),
+            Some(Stop::Link(_, url)) => {
+                let _ = self.links.send(url);
+            }
+            // A message or a tool line has nothing to press; Allow stays a click.
+            Some(Stop::Message(_) | Stop::Tool(..)) => {}
+            Some(Stop::Input) | None => self.start_typing(window, cx),
+        }
     }
 
     pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -546,7 +645,8 @@ impl ChatPanel {
             include_context: true,
             input,
             scroll: ScrollHandle::new(),
-            cursor: Default::default(),
+            stop: 0,
+            keyed: false,
             focus: cx.focus_handle(),
             _subs: subs,
             _events: watch,
@@ -951,52 +1051,49 @@ impl ChatPanel {
         let new_keys = crate::keymap::ActiveKeys::get(cx)
             .label(&crate::keymap::NewChat)
             .unwrap_or_default();
+        let history = Button::new("chat-history")
+            .icon(IconName::Inbox)
+            .tooltip("Your chats: pick one to open it")
+            .ghost()
+            .xsmall()
+            .disabled(chats.is_empty())
+            .dropdown_menu(move |mut menu, _, _| {
+                for c in &chats {
+                    let (this, id) = (this.clone(), c.id.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(c.title.clone())
+                            .checked(current.as_ref() == Some(&c.id))
+                            .on_click(move |_, _, cx| {
+                                let id = id.clone();
+                                let _ = this.update(cx, |p, cx| p.open_chat(id, cx));
+                            }),
+                    );
+                }
+                menu
+            });
+        let new = Button::new("chat-new")
+            .icon(IconName::Plus)
+            .tooltip(format!("New chat  {new_keys}"))
+            .ghost()
+            .xsmall()
+            .on_click(cx.listener(|p, _, _, cx| p.new_chat(cx)));
+        let big = crate::panel::modal_button("chat-modal", cx).xsmall();
+        let close = Button::new("chat-close")
+            .icon(IconName::Close)
+            .tooltip("Close  Esc")
+            .ghost()
+            .xsmall()
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatPanelEvent::Close)));
         h_flex()
             .justify_between()
             .child(div().text_lg().child("Ask Claude"))
             .child(
                 h_flex()
                     .gap_1()
-                    .child(
-                        Button::new("chat-history")
-                            .icon(IconName::Inbox)
-                            .tooltip("Your chats: pick one to open it")
-                            .ghost()
-                            .xsmall()
-                            .disabled(chats.is_empty())
-                            .dropdown_menu(move |mut menu, _, _| {
-                                for c in &chats {
-                                    let (this, id) = (this.clone(), c.id.clone());
-                                    menu = menu.item(
-                                        PopupMenuItem::new(c.title.clone())
-                                            .checked(current.as_ref() == Some(&c.id))
-                                            .on_click(move |_, _, cx| {
-                                                let id = id.clone();
-                                                let _ =
-                                                    this.update(cx, |p, cx| p.open_chat(id, cx));
-                                            }),
-                                    );
-                                }
-                                menu
-                            }),
-                    )
-                    .child(
-                        Button::new("chat-new")
-                            .icon(IconName::Plus)
-                            .tooltip(format!("New chat  {new_keys}"))
-                            .ghost()
-                            .xsmall()
-                            .on_click(cx.listener(|p, _, _, cx| p.new_chat(cx))),
-                    )
-                    .child(crate::panel::modal_button("chat-modal", cx).xsmall())
-                    .child(
-                        Button::new("chat-close")
-                            .icon(IconName::Close)
-                            .tooltip("Close  Esc")
-                            .ghost()
-                            .xsmall()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatPanelEvent::Close))),
-                    ),
+                    .child(self.framed(Stop::Chats, history, cx))
+                    .child(self.framed(Stop::New, new, cx))
+                    .child(self.framed(Stop::Big, big, cx))
+                    .child(self.framed(Stop::Close, close, cx)),
             )
     }
 
@@ -1039,7 +1136,8 @@ impl ChatPanel {
                 .into_any_element();
         }
         for (j, call) in m.tool_calls.iter().enumerate() {
-            col = col.child(self.tool_call(ix, j, call, cx));
+            let line = self.tool_call(ix, j, call, cx);
+            col = col.child(self.framed(Stop::Tool(ix, j), line, cx));
         }
         if !m.text_md.is_empty() {
             let links = self.links.clone();
@@ -1054,6 +1152,21 @@ impl ChatPanel {
                     .on_link_click(move |url, _, _, _| {
                         let _ = links.send(url.to_string());
                     }),
+                ),
+            );
+        }
+        // The cursor on one of this answer's links: name it, since the markdown cannot frame it.
+        if let Some(Stop::Link(i, url)) = self.at().filter(|_| self.keyed)
+            && i == ix
+        {
+            col = col.child(
+                self.framed(
+                    Stop::Link(i, url.clone()),
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .child(format!("Link: {url}  (Enter opens)")),
+                    cx,
                 ),
             );
         }
@@ -1383,6 +1496,9 @@ impl ChatPanel {
                     .rounded_xl()
                     .border_1()
                     .border_color(theme.border)
+                    .when(self.here(&Stop::Input), |d| {
+                        d.border_2().border_color(theme.primary)
+                    })
                     .bg(theme.background)
                     .px_2()
                     .py_1p5()
@@ -1418,6 +1534,7 @@ fn describe(reply: Result<Reply, EngineError>) -> String {
 
 impl Render for ChatPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keyed = self.focus.is_focused(window);
         self.sync_drafts(window, cx);
         let theme = cx.theme().clone();
         let mut list = v_flex()
@@ -1436,7 +1553,8 @@ impl Render for ChatPanel {
         }
         let messages = self.convo.messages.clone();
         for (i, m) in messages.iter().enumerate() {
-            list = list.child(self.message(i, m, cx));
+            let el = self.message(i, m, cx);
+            list = list.child(self.framed(Stop::Message(i), el, cx));
         }
         if self.convo.busy {
             list = list.child(
@@ -1455,14 +1573,9 @@ impl Render for ChatPanel {
         if let Some(e) = &self.convo.error {
             list = list.child(div().text_sm().text_color(theme.danger).child(e.clone()));
         }
-        list = list.child(self.cursor.band(
-            window.line_height(),
-            self.focus.is_focused(window),
-            cx,
-        ));
         let keyed = self.focus.contains_focused(window, cx);
-        crate::reading_cursor::on_moves(v_flex(), cx, |p: &mut Self, m, w, cx| {
-            p.cursor.go(m, w.line_height(), &p.scroll);
+        crate::reading_cursor::on_moves(v_flex(), cx, |p: &mut Self, m, _, cx| {
+            p.step(m, cx);
             cx.notify();
         })
         .key_context("ChatPanel")
@@ -1472,7 +1585,7 @@ impl Render for ChatPanel {
             }
         }))
         .on_action(cx.listener(|p, _: &Escape, window, cx| p.escape(window, cx)))
-        .on_action(cx.listener(|p, _: &StartTyping, window, cx| p.start_typing(window, cx)))
+        .on_action(cx.listener(|p, _: &StartTyping, window, cx| p.enter(window, cx)))
         .on_action(cx.listener(|p, _: &NextModel, _, cx| {
             let all = crate::settings::OPERATION_MODELS;
             let at = all
