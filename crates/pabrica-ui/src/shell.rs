@@ -904,7 +904,10 @@ impl Workspace {
         if let Some(page) = home.filter(|p| *p != self.page) {
             self.go(sidebar::page_route(page), window, cx);
         }
-        self.focus_page(window, cx);
+        // A pane's own action (detail::CursorDown) keeps the focus it has.
+        if home.is_some() {
+            self.focus_page(window, cx);
+        }
         if let Ok(a) = cx.build_action(name, None) {
             crate::telemetry::action(cx, a.as_ref(), "dispatch");
             window.dispatch_action(a, cx);
@@ -1172,8 +1175,17 @@ impl Workspace {
             Some(self.feed.focus_handle(cx))
         } else if self.chat_open {
             Some(self.chat_panel.focus_handle(cx))
+        } else if let Some((p, _)) = &self.detail {
+            Some(p.focus_handle(cx))
         } else {
-            self.detail.as_ref().map(|(p, _)| p.focus_handle(cx))
+            // The task or row pane the board opens beside it.
+            let board = matches!(self.page, Page::Board)
+                && self.preview.is_none()
+                && self.active_tab.is_none();
+            board
+                .then(|| self.board.read(cx).detail_pane())
+                .flatten()
+                .map(|p| p.focus_handle(cx))
         }
     }
 

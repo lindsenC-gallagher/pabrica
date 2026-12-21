@@ -18,6 +18,7 @@ mod limits;
 mod markdown;
 mod palette;
 mod panel;
+mod reading_cursor;
 mod settings;
 mod shell;
 mod sidebar;

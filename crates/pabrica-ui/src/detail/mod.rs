@@ -31,7 +31,9 @@ pub use session::{PendingPermission, pending_permission};
 
 use crate::keymap::detail as k;
 use crate::panel::{self, Side};
+use crate::reading_cursor::Move;
 use crate::terminal::{TerminalEvent, TerminalView};
+use gpui::prelude::FluentBuilder as _;
 
 /// What the pane shows. PR and work item targets are for history and the palette to open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +111,9 @@ pub struct DetailPane {
     pub(crate) open_bot_comments: std::collections::HashSet<String>,
     /// The PR tab shows resolved review threads, not just a line counting them.
     pub(crate) show_resolved_threads: bool,
+    /// The body's scroll, and the vim reading cursor in it.
+    body_scroll: gpui::ScrollHandle,
+    cursor: crate::reading_cursor::ReadingCursor,
     /// The first ADO integration (id, project), so a PR's `AB#` names a work item.
     ado: Option<(String, String)>,
     wi: Option<WorkItemDetail>,
@@ -177,6 +182,8 @@ impl DetailPane {
             other_prs: Vec::new(),
             open_bot_comments: Default::default(),
             show_resolved_threads: false,
+            body_scroll: gpui::ScrollHandle::new(),
+            cursor: Default::default(),
             ado: None,
             wi: None,
             wi_snap: None,
@@ -207,6 +214,7 @@ impl DetailPane {
     /// Shows something else in the same pane and records the visit.
     pub fn open(&mut self, target: DetailTarget, cx: &mut Context<Self>) {
         if self.target != target || self.task.is_none() && self.row.is_none() {
+            self.cursor = Default::default();
             self.task = None;
             self.row = None;
             self.transcript.clear();
@@ -244,8 +252,15 @@ impl DetailPane {
         }
     }
 
+    /// Moves the reading cursor and scrolls the body to keep it in view.
+    fn move_cursor(&mut self, m: Move, window: &mut Window, cx: &mut Context<Self>) {
+        self.cursor.go(m, window.line_height(), &self.body_scroll);
+        cx.notify();
+    }
+
     pub fn set_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
         self.tab = tab.min(self.target.tabs().len() - 1);
+        self.cursor = Default::default();
         if let DetailTarget::Row(row) = &self.target
             && self.tab == ROW_TAB_FILES
             && self.files.is_none()
@@ -1066,9 +1081,16 @@ impl Render for DetailPane {
             div()
                 .flex_1()
                 .min_h_0()
-                .child(crate::hover_scroll::HoverScroll::new(
+                .child(crate::hover_scroll::hover_scroll(
                     "detail-body",
-                    div().p_3().child(body),
+                    &self.body_scroll,
+                    div()
+                        .relative()
+                        .p_3()
+                        .child(body)
+                        .when(self.focus.is_focused(window), |d| {
+                            d.child(self.cursor.band(window.line_height(), cx))
+                        }),
                 ))
                 .into_any_element()
         };
@@ -1078,6 +1100,15 @@ impl Render for DetailPane {
             .id("detail-pane")
             .relative()
             .track_focus(&self.focus)
+            // A click in the pane gives it the keys, so j and k move its cursor.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.focus.contains_focused(window, cx) {
+                        window.focus(&this.focus, cx);
+                    }
+                }),
+            )
             .key_context("Detail")
             .on_action(cx.listener(|this, _: &k::OpenInBrowser, _, cx| this.open_in_browser(cx)))
             .on_action(cx.listener(|this, _: &k::OpenHere, _, cx| this.open_here(cx)))
@@ -1092,6 +1123,26 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::StartTask, _, cx| this.start_task(cx)))
             .on_action(cx.listener(|this, _: &k::TryAgain, _, cx| this.retry(false, cx)))
             .on_action(cx.listener(|this, _: &k::StartOver, _, cx| this.retry(true, cx)))
+            .on_action(cx.listener(|this, _: &k::CursorDown, w, cx| {
+                this.move_cursor(Move::Lines(1.0), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &k::CursorUp, w, cx| {
+                this.move_cursor(Move::Lines(-1.0), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &k::HalfPageDown, w, cx| {
+                this.move_cursor(Move::HalfPages(1.0), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &k::HalfPageUp, w, cx| {
+                this.move_cursor(Move::HalfPages(-1.0), w, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &k::CursorTop, w, cx| this.move_cursor(Move::Top, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &k::CursorBottom, w, cx| {
+                    this.move_cursor(Move::Bottom, w, cx)
+                }),
+            )
             .on_action(cx.listener(|_, _: &k::Close, window, cx| {
                 // In the big view, Esc goes back to the side first.
                 if panel::panels(cx).detail.modal {
