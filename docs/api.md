@@ -35,7 +35,9 @@ Inside an agent session the CLI sends `PABRICA_SESSION_ID` and `PABRICA_SESSION_
 
 ### Calls the window must allow
 
-A call with no session token can read anything. A few writes wait until you answer a card in the pabrica window: `config.patch`, `secret.set`, `secret.delete`, `terminal.*`, and any write to a task or row an agent is working on. The card offers **Allow once**, **Allow this connection for 10 minutes** and **Deny**. With no answer in about two minutes the call fails with `denied`.
+A call with no session token can read anything. A few writes wait until you answer a card in the pabrica window: `config.patch`, `secret.set`, `secret.delete`, `terminal.*`, and any write to a task or row an agent is working on. The card offers **Allow once**, **Allow this connection for 10 minutes** and **Deny**. With no answer in about two minutes the call fails with `denied`. A `config.patch` card lists every key the patch changes.
+
+`app.action` refuses, with `forbidden`, the UI actions that would do what a direct call may not: approve, merge, allow or deny an agent, close, reopen, start, move or reassign a task or row, open a shell, update a branch, change an incident, and answer a dialog (`ui::` actions). Call the method itself instead, such as `row.close`. Moving around, showing pages, zoom and filters work as before.
 
 ## Watch the board
 
@@ -46,7 +48,8 @@ pabrica api subscribe board,sessions
 pabrica api events.subscribe '{"topics":["todo"]}'   # the same thing, long form
 ```
 
-- **Topics**: `board`, `sessions`, `todo`, `history`, `notifications`, `config`, `theme`, `chat`, `integrations`, `orchestrator`, `app`, `usage`. Terminal output is only sent for `{"terminal": <id>}`.
+- **Topics**: `board`, `sessions`, `todo`, `history`, `notifications`, `config`, `theme`, `chat`, `integrations`, `orchestrator`, `app`, `usage`. Terminal output is only sent for `{"terminal": <id>}`, and only to the window or to the agent session that terminal belongs to.
+- **Who**: the same rules as any call. Inside an agent session it needs the session token, and a review of someone else's code may not subscribe.
 - **Events** have a `type`: `changed` (with `topic` and `refs`), `session_progress`, `notified`, `notifications_changed`, `theme_changed`, `config_changed`, `chat_delta`, `terminal_output`, `terminal_exited`, `navigate`, `focus`, `confirm_request`, `orchestrator_changed`, `activity` (topic `board`: every piece of background work in flight now, such as a provider poll, as `{key, label}`; empty when idle).
 - **On `changed`**, refetch what you care about, for example `board.get` or `row.get` with an id from `refs`.
 - **A slow reader** misses events rather than slowing the app down. Refetch after a gap.
@@ -58,7 +61,7 @@ You only need this if you are not using the CLI.
 - **Where**: the named pipe `pabrica-<username>` on Windows. Elsewhere `$XDG_RUNTIME_DIR/pabrica.sock`, else `pabrica.sock` in the data folder (`$PABRICA_DATA_DIR`, `$XDG_DATA_HOME/pabrica` or `~/.local/share/pabrica`). `PABRICA_SOCKET` overrides it on every OS.
 - **Who**: only your own OS user can connect. You need no token, though some writes wait for the window (see "Calls the window must allow").
 - **Bytes**: `image.get` returns `{"content_type": "...", "bytes": "<base64>"}`.
-- **Framing**: one JSON object per line each way. Requests on one connection are answered in order.
+- **Framing**: one JSON object per line each way. Requests on one connection are answered in order. A line may be at most 4 MiB; a longer one closes the connection. At most 64 connections are served at once.
 
 ```json
 {"id": 1, "method": "task.close", "params": {"id": "task_3", "resolution": "done"}}

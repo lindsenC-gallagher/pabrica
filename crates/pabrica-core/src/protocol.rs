@@ -685,6 +685,51 @@ const fn m(name: &'static str, help: &'static str, access: Access) -> MethodInfo
     }
 }
 
+/// UI actions `app.action` refuses from a socket client: they end in a window-only method, a
+/// terminal, a confirm card, or a task or row write that would wait for my OK (security review
+/// 2026-12-21). Every `ui::` action (dialog Confirm and Cancel) is refused too.
+pub const WINDOW_ONLY_ACTIONS: &[&str] = &[
+    "board::Allow",
+    "board::Deny",
+    "board::OpenShell",
+    "board::CloseTask",
+    "board::ReopenTask",
+    "board::StartTask",
+    "board::Reassign",
+    "board::ToggleHold",
+    "board::SplitRow",
+    "board::MoveRowUp",
+    "board::MoveRowDown",
+    "board::MoveTaskUp",
+    "board::MoveTaskDown",
+    "board::CloseRow",
+    "board::UpdateBranch",
+    "detail::Allow",
+    "detail::Deny",
+    "detail::OpenShell",
+    "detail::CloseTask",
+    "detail::StartTask",
+    "detail::TryAgain",
+    "detail::StartOver",
+    "detail::Approve",
+    "detail::SendBack",
+    "detail::Merge",
+    "detail::Reopen",
+    "devops::SignIn",
+    "devops::AckIncident",
+    "devops::ResolveIncident",
+    "devops::DeleteDashboard",
+    "pabrica::CloseAppTab",
+    "pabrica::Quit",
+    "palette::Open",
+    "demo::OpenDemoControls",
+];
+
+/// Whether `app.action` from a socket client may not run `name` (see [`WINDOW_ONLY_ACTIONS`]).
+pub fn window_only_action(name: &str) -> bool {
+    name.starts_with("ui::") || WINDOW_ONLY_ACTIONS.contains(&name)
+}
+
 impl Command {
     /// Every method, with help, in the order `--list` prints them.
     pub const METHODS: &'static [MethodInfo] = &[

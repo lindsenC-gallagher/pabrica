@@ -229,3 +229,34 @@ async fn keystore_reads_and_the_scheduler_are_logged_without_values() {
     let text = serde_json::to_string(&all).unwrap();
     assert!(!text.contains("ghp_very_secret_value"));
 }
+
+#[tokio::test]
+async fn a_call_with_a_bad_token_is_not_logged() {
+    let h = H::new();
+    let bad = h.engine.for_socket().with_token(Some("bogus".into()));
+    let todo = |title: &str| {
+        Command::TodoCreate(serde_json::from_value(serde_json::json!({ "title": title })).unwrap())
+    };
+    let err = bad.call(todo("by a stranger")).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+    let stamp = ActionKind::Connection;
+    let refused = bad
+        .call(Command::ActionsRecord {
+            kind: stamp,
+            name: "api.connect".into(),
+            target: None,
+            payload: serde_json::Value::Null,
+        })
+        .await;
+    assert!(refused.is_err());
+    h.engine.for_socket().call(todo("by me")).await.unwrap();
+    let mine = h.logged("todo.create").await;
+    assert!(matches!(mine.actor, Actor::Api { .. }));
+    let all = h.actions(serde_json::json!({})).await;
+    assert_eq!(
+        all.iter().filter(|a| a.name == "todo.create").count(),
+        1,
+        "{all:?}"
+    );
+    assert!(all.iter().all(|a| a.name != "api.connect"), "{all:?}");
+}

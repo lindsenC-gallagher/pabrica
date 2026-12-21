@@ -144,6 +144,13 @@ impl Core {
                 command.method()
             ));
         }
+        if let Command::AppAction { name } = command
+            && pabrica_core::window_only_action(name)
+        {
+            return Some(format!(
+                "app.action {name} only works from the pabrica window; call the API method it uses instead"
+            ));
+        }
         // Typing into a local shell runs anything: the window only (the user's ask, 2026-12-20).
         if let Command::TerminalInput { id, .. }
         | Command::TerminalResize { id, .. }
@@ -176,6 +183,23 @@ impl Core {
                 command.method(),
                 task.kind.label()
             )
+        })
+    }
+
+    /// Terminal bytes go to the window and to the session the terminal belongs to, never to a
+    /// plain client or another session (security review 2026-12-21).
+    fn foreign_terminal(&self, session: Option<&SessionId>, topics: &Topics) -> Option<String> {
+        topics.0.iter().find_map(|t| match t {
+            Topic::Terminal(id)
+                if session.is_none()
+                    || self.terminals.get(id).and_then(|t| t.session.as_ref()) != session =>
+            {
+                Some(format!(
+                    "terminal {} output only goes to the pabrica window",
+                    id.0
+                ))
+            }
+            _ => None,
         })
     }
 
@@ -245,6 +269,14 @@ impl Core {
 
     /// Answers one request and logs it with who sent it. Logging never changes the answer.
     pub(super) async fn command(&mut self, mut env: Envelope) {
+        // A bad token is refused below; it must not grow the log (security review 2026-12-21).
+        if self
+            .state
+            .claimed_session(env.session.as_ref(), env.token.as_deref())
+            .is_err()
+        {
+            return self.command_checked(env).await;
+        }
         let actor = self.actor_of(&env);
         if let Command::ActionsRecordMany { items } = &env.command {
             let now = self.now();
@@ -368,6 +400,11 @@ impl Core {
             })
             .or_else(|| match &command {
                 Command::TaskCreate(t) if session.is_some() => session_may_not_create(t),
+                Command::EventsSubscribe { topics }
+                    if origin == Origin::Socket && !socket_acts_as_window() =>
+                {
+                    self.foreign_terminal(session.as_ref(), topics)
+                }
                 _ => None,
             });
         if let Some(why) = refused {
@@ -423,6 +460,14 @@ impl Core {
         let s = |k: &str| params.get(k).and_then(serde_json::Value::as_str);
         if method.starts_with("secret.") && command.writes() {
             return Some(format!("{method} {}", s("key").unwrap_or("")));
+        }
+        // Every key, so a harmful one cannot hide past a cut (security review 2026-12-21).
+        if let Command::ConfigPatch { patch } = command {
+            let keys = pabrica_core::actions::changed_keys(patch)
+                .iter()
+                .map(|k| format!("\n• {k}"))
+                .collect::<String>();
+            return Some(format!("config.patch, changing:{keys}"));
         }
         if command.access() == Access::Confirm {
             let mut p = params.to_string();

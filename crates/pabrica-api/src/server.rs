@@ -1,13 +1,15 @@
 //! Accepts socket connections and forwards each request to the engine. Owned by stream S9.
 
 use std::io;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use interprocess::local_socket::tokio::{Listener, Stream, prelude::*};
 use interprocess::local_socket::{ListenerNonblockingMode, ListenerOptions};
 use pabrica_core::{AgentProcesses, Command, EngineHandle, ErrorCode, Event, Topics};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::Semaphore;
 
 use crate::{
     ApiClient, ApiError, Caller, Response, Standing, check_standing, parse_request, peer_pid,
@@ -52,10 +54,16 @@ impl ApiServer {
 
     /// Accepts connections until the runtime shuts down.
     pub async fn run(self, engine: EngineHandle) {
+        let open = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         loop {
             match self.listener.accept().await {
                 Ok(conn) => {
-                    tokio::spawn(handle_conn(conn, engine.for_socket()));
+                    let Some(slot) = slot(&open) else { continue };
+                    let engine = engine.for_socket();
+                    tokio::spawn(async move {
+                        handle_conn(conn, engine).await;
+                        drop(slot);
+                    });
                 }
                 Err(e) => {
                     tracing::warn!("api accept failed: {e}");
@@ -87,6 +95,61 @@ pub fn spawn_server(
         .spawn(move || rt.block_on(server.run(engine)))?)
 }
 
+/// The longest request line, in bytes. A longer one closes the connection (security review
+/// 2026-12-21). The largest real request is an agent's artifact text, far below this.
+pub const MAX_LINE: usize = 4 << 20;
+
+/// Connections each transport serves at once. Past this a new one is closed at accept.
+pub const MAX_CONNECTIONS: usize = 64;
+
+/// A connection slot, or `None` (and a warning) when every slot is taken.
+fn slot(open: &Arc<Semaphore>) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    let got = open.clone().try_acquire_owned().ok();
+    if got.is_none() {
+        tracing::warn!("api: {MAX_CONNECTIONS} connections are open; closing a new one");
+    }
+    got
+}
+
+/// Request lines of at most [`MAX_LINE`] bytes, without their line end.
+struct Lines<R> {
+    r: R,
+    buf: Vec<u8>,
+}
+
+impl<R: AsyncBufRead + Unpin> Lines<R> {
+    fn new(r: R) -> Self {
+        Lines { r, buf: Vec::new() }
+    }
+
+    /// The next line, `None` at the end, or `InvalidData` for a line over the cap or not UTF-8.
+    async fn next_line(&mut self) -> io::Result<Option<String>> {
+        self.buf.clear();
+        let cap = MAX_LINE as u64 + 1;
+        let n = (&mut self.r)
+            .take(cap)
+            .read_until(b'\n', &mut self.buf)
+            .await?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if self.buf.last() == Some(&b'\n') {
+            self.buf.pop();
+            if self.buf.last() == Some(&b'\r') {
+                self.buf.pop();
+            }
+        } else if n > MAX_LINE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("a request line is over {} MiB", MAX_LINE >> 20),
+            ));
+        }
+        String::from_utf8(std::mem::take(&mut self.buf))
+            .map(Some)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+}
+
 /// Numbers connections, so I can allow one for a while (DECISIONS C7).
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
 
@@ -106,7 +169,7 @@ async fn handle_conn(conn: Stream, engine: EngineHandle) {
             Standing::of(caller.as_ref(), &agents)
         }
     };
-    serve_lines(BufReader::new(&conn).lines(), &conn, standing, engine).await;
+    serve_lines(Lines::new(BufReader::new(&conn)), &conn, standing, engine).await;
 }
 
 /// Binds a loopback TCP port for agents in dev containers, which cannot open this user's pipe.
@@ -129,19 +192,17 @@ pub fn spawn_container_server(engine: EngineHandle) -> Result<u16, ApiError> {
                 let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
                     return;
                 };
+                let open = Arc::new(Semaphore::new(MAX_CONNECTIONS));
                 loop {
                     match listener.accept().await {
                         Ok((conn, _)) => {
+                            let Some(slot) = slot(&open) else { continue };
                             let engine = engine.for_socket();
                             tokio::spawn(async move {
                                 let (r, w) = conn.into_split();
-                                serve_lines(
-                                    BufReader::new(r).lines(),
-                                    w,
-                                    Standing::Unknown,
-                                    engine,
-                                )
-                                .await;
+                                let lines = Lines::new(BufReader::new(r));
+                                serve_lines(lines, w, Standing::Unknown, engine).await;
+                                drop(slot);
                             });
                         }
                         Err(e) => {
@@ -157,18 +218,25 @@ pub fn spawn_container_server(engine: EngineHandle) -> Result<u16, ApiError> {
 }
 
 async fn serve_lines<R, W>(
-    mut lines: tokio::io::Lines<R>,
+    mut lines: Lines<R>,
     mut out: W,
     standing: Standing,
     engine: EngineHandle,
 ) where
-    R: tokio::io::AsyncBufRead + Unpin,
+    R: AsyncBufRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
     let engine = engine.with_connection(NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed));
-    log_connection(&engine, "api.connect").await;
-    serve_requests(&mut lines, &mut out, standing, &engine).await;
-    log_connection(&engine, "api.disconnect").await;
+    // Anyone on the TCP port could grow the log, so a client that may be an agent is logged
+    // once a request gets past the token check (security review 2026-12-21).
+    let mut logged = standing == Standing::Plain;
+    if logged {
+        log_connection(&engine, "api.connect").await;
+    }
+    serve_requests(&mut lines, &mut out, standing, &engine, &mut logged).await;
+    if logged {
+        log_connection(&engine, "api.disconnect").await;
+    }
 }
 
 /// Puts a connection opening or closing in the action log; a failure never stops serving.
@@ -183,15 +251,27 @@ async fn log_connection(engine: &EngineHandle, name: &str) {
 }
 
 async fn serve_requests<R, W>(
-    lines: &mut tokio::io::Lines<R>,
+    lines: &mut Lines<R>,
     out: &mut W,
     standing: Standing,
     engine: &EngineHandle,
+    logged: &mut bool,
 ) where
-    R: tokio::io::AsyncBufRead + Unpin,
+    R: AsyncBufRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        let line = match lines.next_line().await {
+            Ok(Some(line)) => line,
+            Ok(None) => return,
+            Err(e) => {
+                if e.kind() == io::ErrorKind::InvalidData {
+                    let why = format!("{e}; closing the connection");
+                    let _ = write_json(out, &Response::err(0, ErrorCode::InvalidParams, why)).await;
+                }
+                return;
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -200,31 +280,59 @@ async fn serve_requests<R, W>(
             request_session(&line),
             request_token(&line).as_deref(),
         );
-        let response = match (session, parse_request(&line)) {
-            (_, Err(bad)) => bad,
-            (Err(why), Ok((id, _))) => Response::err(id, ErrorCode::Forbidden, why),
-            (Ok(_), Ok((id, Command::EventsSubscribe { topics }))) => {
-                // Subscribe before the ack so no event slips between them.
-                let rx = engine.subscribe(topics_or_all(topics));
-                if write_json(out, &Response::ok(id, serde_json::Value::Null))
-                    .await
-                    .is_err()
-                {
+        let (session, id, cmd) = match (session, parse_request(&line)) {
+            (_, Err(bad)) => {
+                if write_json(out, &bad).await.is_err() {
                     return;
                 }
-                stream_events(lines, out, rx).await;
+                continue;
+            }
+            (Err(why), Ok((id, _))) => {
+                let refused = Response::err(id, ErrorCode::Forbidden, why);
+                if write_json(out, &refused).await.is_err() {
+                    return;
+                }
+                continue;
+            }
+            (Ok(session), Ok((id, cmd))) => (session, id, cmd),
+        };
+        let caller = engine.as_session(session).with_token(request_token(&line));
+        // The engine checks the token and the method's access level before anything streams.
+        let (cmd, topics) = match cmd {
+            Command::EventsSubscribe { topics } => {
+                let topics = topics_or_all(topics);
+                let cmd = Command::EventsSubscribe {
+                    topics: topics.clone(),
+                };
+                (cmd, Some(topics))
+            }
+            cmd => (cmd, None),
+        };
+        let answer = caller.call(cmd).await;
+        let past_token = answer
+            .as_ref()
+            .err()
+            .is_none_or(|e| e.code != ErrorCode::Forbidden);
+        if past_token && !*logged {
+            *logged = true;
+            log_connection(engine, "api.connect").await;
+        }
+        let response = match answer {
+            Ok(reply) => Response::ok(id, reply.to_result_value()),
+            Err(e) => Response::from_engine(id, e),
+        };
+        if let (Some(topics), true) = (topics, response.ok) {
+            // Subscribe before the ack so no event slips between them.
+            let rx = engine.subscribe(topics);
+            if write_json(out, &Response::ok(id, serde_json::Value::Null))
+                .await
+                .is_err()
+            {
                 return;
             }
-            (Ok(session), Ok((id, cmd))) => match engine
-                .as_session(session)
-                .with_token(request_token(&line))
-                .call(cmd)
-                .await
-            {
-                Ok(reply) => Response::ok(id, reply.to_result_value()),
-                Err(e) => Response::from_engine(id, e),
-            },
-        };
+            stream_events(lines, out, rx).await;
+            return;
+        }
         if write_json(out, &response).await.is_err() {
             return;
         }
@@ -257,12 +365,9 @@ fn topics_or_all(topics: Topics) -> Topics {
 }
 
 /// Forwards events until the client hangs up. The bus drops events for a slow client.
-async fn stream_events<R, W>(
-    lines: &mut tokio::io::Lines<R>,
-    out: &mut W,
-    rx: flume::Receiver<Event>,
-) where
-    R: tokio::io::AsyncBufRead + Unpin,
+async fn stream_events<R, W>(lines: &mut Lines<R>, out: &mut W, rx: flume::Receiver<Event>)
+where
+    R: AsyncBufRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
     loop {
@@ -338,4 +443,72 @@ fn secure(opts: ListenerOptions<'_>) -> Result<ListenerOptions<'_>, ApiError> {
 #[cfg(not(windows))]
 fn secure(opts: ListenerOptions<'_>) -> Result<ListenerOptions<'_>, ApiError> {
     Ok(opts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pabrica_core::{EngineError, Reply};
+
+    #[tokio::test]
+    async fn a_line_over_the_cap_is_refused() {
+        let ok = format!("{}\n", "a".repeat(MAX_LINE));
+        let got = Lines::new(ok.as_bytes()).next_line().await.unwrap();
+        assert_eq!(got.map(|l| l.len()), Some(MAX_LINE));
+        let long = format!("{}\n{{}}\n", "a".repeat(MAX_LINE + 1));
+        let err = Lines::new(long.as_bytes()).next_line().await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    /// An engine that refuses every token and counts what it was asked to log.
+    fn refusing_engine() -> (EngineHandle, Arc<AtomicU64>) {
+        let (handle, inbox) = EngineHandle::channel();
+        let logged = Arc::new(AtomicU64::new(0));
+        let count = logged.clone();
+        std::thread::spawn(move || {
+            while let Ok(env) = inbox.requests.recv() {
+                if matches!(env.command, Command::ActionsRecord { .. }) {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let _ = env.reply.send(Ok(Reply::Ok));
+                    continue;
+                }
+                let no =
+                    EngineError::new(ErrorCode::Forbidden, "PABRICA_SESSION_TOKEN is not valid");
+                let _ = env.reply.send(Err(no));
+            }
+        });
+        (handle, logged)
+    }
+
+    #[tokio::test]
+    async fn a_refused_subscribe_streams_nothing_and_logs_nothing() {
+        let (engine, logged) = refusing_engine();
+        let input = concat!(
+            r#"{"id":1,"method":"events.subscribe","token":"x","params":{"topics":[]}}"#,
+            "\n",
+            r#"{"id":2,"method":"version","token":"x"}"#,
+            "\n",
+        );
+        let mut out = Vec::new();
+        serve_lines(
+            Lines::new(input.as_bytes()),
+            &mut out,
+            Standing::Unknown,
+            engine.for_socket(),
+        )
+        .await;
+        let replies: Vec<Response> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2, "{replies:?}");
+        assert!(replies.iter().all(|r| !r.ok), "{replies:?}");
+        assert_eq!(replies[1].id, 2, "the connection did not switch to events");
+        assert_eq!(
+            logged.load(Ordering::SeqCst),
+            0,
+            "a bad token wrote to the log"
+        );
+    }
 }

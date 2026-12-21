@@ -264,6 +264,32 @@ fn secret_value(s: &str) -> bool {
         || ["Bearer ", "bearer ", "Basic ", "basic ", "token "]
             .iter()
             .any(|p| found(p, 16))
+        || s.split(|c: char| !(c.is_ascii_alphanumeric() || "-_.".contains(c)))
+            .any(bare_secret)
+}
+
+/// A secret with no telling prefix: an Azure DevOps PAT, an AWS access key id or a JWT.
+fn bare_secret(word: &str) -> bool {
+    let word = word.trim_matches('.');
+    let upper = |w: &str| {
+        w.chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    };
+    // ADO PATs are 52 characters of lowercase base32; a hash is hex, so it has 0, 1, 8 or 9.
+    let ado = word.len() == 52
+        && word
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || ('2'..='7').contains(&c))
+        && word.chars().any(|c| c.is_ascii_digit());
+    let aws = word.len() == 20
+        && (word.starts_with("AKIA") || word.starts_with("ASIA"))
+        && upper(&word[4..]);
+    let parts: Vec<&str> = word.split('.').collect();
+    let jwt = word.starts_with("eyJ")
+        && parts.len() == 3
+        && parts[0].len() >= 10
+        && parts.iter().all(|p| !p.is_empty());
+    ado || aws || jwt
 }
 
 /// `params` safe to keep: secret-looking fields hidden, long text cut to its length.
@@ -349,6 +375,11 @@ mod tests {
             "git push https://x:ghp_0123456789abcdefghij@github.com/o/r",
             "export KEY=sk-ant-api03-abcdefgh",
             "-----BEGIN OPENSSH PRIVATE KEY-----",
+            // Azure DevOps PAT, AWS key id, JWT (security review 2026-12-21).
+            "git clone https://u:abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrst@dev.azure.com/o",
+            "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE",
+            "key ASIAY34FZKBOKMUTVV7A here",
+            "Authorization: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl.",
         ] {
             assert_eq!(scrub_payload(&json!(secret)), json!("(hidden)"), "{secret}");
         }
@@ -356,6 +387,10 @@ mod tests {
             "task-123 is done",
             "Basic setup of the desk-top",
             "ask-me later",
+            // A 64-char hex hash, a short AKIA word, an eyJ word with no dots.
+            "sha 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "AKIA is a prefix",
+            "eyJhbGciOiJIUzI1NiJ9",
         ] {
             assert_eq!(scrub_payload(&json!(fine)), json!(fine), "{fine}");
         }

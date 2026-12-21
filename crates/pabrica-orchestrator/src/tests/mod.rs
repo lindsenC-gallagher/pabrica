@@ -848,6 +848,7 @@ impl H {
 }
 
 mod actions_tests;
+mod api_security;
 mod chat;
 mod chat_tests;
 mod comment_tests;

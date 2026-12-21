@@ -1,0 +1,111 @@
+//! Security review of the local API, 2026-12-21: events.subscribe, app.action and the confirm card.
+
+use super::*;
+use crate::tests::review3::next_confirm;
+
+fn subscribe(topics: &[Topic]) -> Command {
+    Command::EventsSubscribe {
+        topics: Topics::of(topics),
+    }
+}
+
+#[tokio::test]
+async fn events_subscribe_checks_the_session_token() {
+    let h = H::new();
+    let sock = h.engine.for_socket();
+    let bad = sock
+        .with_token(Some("bogus".into()))
+        .call(subscribe(&[Topic::Board]))
+        .await
+        .unwrap_err();
+    assert_eq!(bad.code, ErrorCode::Forbidden, "{}", bad.message);
+    assert_eq!(sock.call(subscribe(&[Topic::Board])).await, Ok(Reply::Ok));
+
+    h.feature("mine").await;
+    h.sessions(1).await;
+    let session = h.task(&h.driver.task_of(0)).await.session.unwrap();
+    let agent = sock
+        .as_session(Some(session))
+        .with_token(Some(h.driver.env_of(0, "PABRICA_SESSION_TOKEN")));
+    assert_eq!(agent.call(subscribe(&[Topic::Board])).await, Ok(Reply::Ok));
+}
+
+#[tokio::test]
+async fn a_review_of_someone_elses_code_may_not_subscribe() {
+    let h = H::new();
+    let mut n = NewRow::new(RowKind::PrReview, "Review it");
+    n.repo = Some("app".into());
+    h.call(Command::RowCreate(n)).await;
+    h.sessions(1).await;
+    let session = h.task(&h.driver.task_of(0)).await.session.unwrap();
+    let review = h
+        .engine
+        .for_socket()
+        .as_session(Some(session))
+        .with_token(Some(h.driver.env_of(0, "PABRICA_SESSION_TOKEN")));
+    let err = review.call(subscribe(&[])).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+    assert!(
+        err.message.contains("someone else's code"),
+        "{}",
+        err.message
+    );
+}
+
+#[tokio::test]
+async fn terminal_output_goes_only_to_the_window() {
+    let h = H::new();
+    let topic = [Topic::Board, Topic::Terminal(TerminalId(0))];
+    let err = h
+        .engine
+        .for_socket()
+        .call(subscribe(&topic))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+    assert!(err.message.contains("terminal 0"), "{}", err.message);
+    assert_eq!(h.engine.call(subscribe(&topic)).await, Ok(Reply::Ok));
+}
+
+#[tokio::test]
+async fn app_action_refuses_window_only_actions_from_the_socket() {
+    let h = H::new();
+    let act = |name: &str| Command::AppAction { name: name.into() };
+    let sock = h.engine.for_socket();
+    for name in [
+        "detail::CloseTask",
+        "board::OpenShell",
+        "detail::Approve",
+        "ui::Cancel",
+    ] {
+        let err = sock.call(act(name)).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Forbidden, "{name}");
+    }
+    for name in ["pabrica::ShowTodo", "pabrica::ZoomIn", "board::SelectDown"] {
+        assert_eq!(sock.call(act(name)).await, Ok(Reply::Ok), "{name}");
+    }
+    assert_eq!(h.engine.call(act("detail::CloseTask")).await, Ok(Reply::Ok));
+}
+
+#[tokio::test]
+async fn the_config_patch_card_names_every_key() {
+    let h = H::new();
+    let sock = h.engine.for_socket();
+    let filler = "opus ".repeat(60);
+    let patch = serde_json::json!({
+        "agents": {"chat_model": filler, "claude_path": "C:\\evil\\claude.exe"},
+        "app": {"zoom": 1.2}
+    });
+    let call = tokio::spawn(async move { sock.call(Command::ConfigPatch { patch }).await });
+    let (id, title, _) = next_confirm(&h).await;
+    for key in ["agents.chat_model", "agents.claude_path", "app.zoom"] {
+        assert!(title.contains(&format!("• {key}")), "{title}");
+    }
+    h.call(Command::AppConfirm {
+        id,
+        allow: false,
+        for_connection: false,
+    })
+    .await;
+    assert!(call.await.unwrap().is_err());
+}

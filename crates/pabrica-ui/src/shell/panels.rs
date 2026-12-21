@@ -136,9 +136,11 @@ impl Workspace {
             if per_connection {
                 buttons = buttons.child(answer("Allow this connection for 10 minutes", true, true));
             }
+            // Lines after the first (a config.patch's keys) go in full under the title.
+            let (head, rest) = title.split_once('\n').unwrap_or((&title, ""));
             alert
-                .title(title.clone())
-                .description(format!("Runs `{method}`."))
+                .title(head.to_owned())
+                .description(format!("{rest}\nRuns `{method}`.").trim_start().to_owned())
                 .footer(buttons.child(answer("Allow once", true, false)))
         });
     }

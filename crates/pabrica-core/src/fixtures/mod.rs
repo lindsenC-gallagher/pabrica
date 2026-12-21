@@ -863,6 +863,8 @@ impl FakeState {
                 vec![],
             ),
             AppSetActions { .. } => (Reply::Ok, vec![]),
+            // The server asks before it streams; the fake has no tokens to check.
+            EventsSubscribe { .. } => (Reply::Ok, vec![]),
             AppScreenSet { context } => {
                 self.screen = Some(context);
                 (Reply::Ok, vec![])

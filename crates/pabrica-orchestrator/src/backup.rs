@@ -83,6 +83,10 @@ pub fn list(data_dir: &Path) -> Vec<BackupInfo> {
 
 /// The database file of backup `name`, if it is one.
 fn database_in(root: &Path, name: &str) -> Option<PathBuf> {
+    // One plain folder or file name under `backups`, never a path out of it (security review 2026-12-21).
+    if name.contains(['/', '\\', ':']) || name.contains("..") {
+        return None;
+    }
     let dated = NaiveDate::parse_from_str(name, "%Y-%m-%d").is_ok();
     let path = if dated || name.starts_with("before-restore-") {
         root.join(name).join("pabrica.db")
@@ -269,6 +273,27 @@ mod tests {
             "the last 7 days"
         );
         assert!(!kept.contains(&day(0)), "older than the weekly ones");
+    }
+
+    #[test]
+    fn a_backup_name_cannot_reach_outside_the_backups_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("backups");
+        let evil = dir.path().join("evil");
+        std::fs::create_dir_all(&evil).unwrap();
+        std::fs::create_dir_all(root.join("before-restore-x")).unwrap();
+        std::fs::write(evil.join("pabrica.db"), "").unwrap();
+        std::fs::write(root.join("before-restore-x").join("pabrica.db"), "").unwrap();
+        assert!(database_in(&root, "before-restore-x").is_some());
+        for name in [
+            "before-restore-/../../evil",
+            "before-restore-\\..\\..\\evil",
+            "before-restore-..",
+            "before-migration-v1/../../evil.db",
+        ] {
+            assert_eq!(database_in(&root, name), None, "{name}");
+            assert!(stage_restore(dir.path(), name).is_err(), "{name}");
+        }
     }
 
     #[test]

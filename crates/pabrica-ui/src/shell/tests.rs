@@ -158,3 +158,19 @@ fn screen_context_names_the_open_item() {
     assert_eq!(ctx.summary, "Board, Row r1");
     assert_eq!(screen_context(Page::Todo, None).summary, "Todo");
 }
+
+/// Every action `app.action` refuses from the socket exists, so a rename cannot drop it silently.
+#[test]
+fn every_window_only_action_is_registered() {
+    let app = gpui::TestAppContext::single();
+    app.update(|cx| {
+        let names = cx.all_action_names();
+        for name in pabrica_core::WINDOW_ONLY_ACTIONS {
+            assert!(names.contains(name), "{name} is not an action");
+        }
+        assert!(
+            names.contains(&"ui::Cancel"),
+            "dialogs answer to ui:: actions"
+        );
+    });
+}

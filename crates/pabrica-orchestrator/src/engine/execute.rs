@@ -379,7 +379,8 @@ impl Core {
                 });
                 return;
             }
-            EventsSubscribe { .. } => Err(EngineError::unsupported(command.method())),
+            // The server streams; it asks here first so the token and access checks apply.
+            EventsSubscribe { .. } => Ok(Reply::Ok),
             UsageSummary { range } => {
                 crate::usage::summary(&self.deps.store, &self.state, range, now).await
             }
