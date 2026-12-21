@@ -4,7 +4,7 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **`[` and `]` move between the notification feed's tabs (2026-12-21).** The feed's filter row (All, Mentions, Waiting on you, Pull requests, Other) has no key to step between tabs. `[` should select the tab to the left and `]` the one to the right, wrapping at the ends, while the feed has focus and the Filter box does not. Show the keys in the tabs' tooltips.
 
-- **Notifications look different when read and unread (2026-12-21).** In the feed, a read notification looks the same as an unread one. Give unread ones a clear mark, such as a dot or accent bar, bold title and normal text. Show read ones muted, with no dot. The engine already tracks read state (`notification.read`), so this is a UI change only.
+- **Notifications look different when read and unread (2026-12-21).** In the feed, a read notification looks the same as an unread one. Give unread ones a clear mark, such as a dot or accent bar, bold title and normal text. Show read ones with grayer text (the muted text colour, title included) and no dot. The engine already tracks read state (`notification.read`), so this is a UI change only.
 
 - **Ask Claude header buttons get tooltips (2026-12-21).** The four icon buttons at the top of the panel (chat list, new chat, expand, close) show nothing on hover. Each should show what it does and its shortcut, such as "New chat (Ctrl+Shift+J)" and "Close (Esc)".
 
