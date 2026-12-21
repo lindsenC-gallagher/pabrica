@@ -73,7 +73,12 @@ impl DetailPane {
         );
     }
 
-    fn start_reject(&mut self, id: DecisionId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_reject(
+        &mut self,
+        id: DecisionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let note = self
             .signoff
             .note

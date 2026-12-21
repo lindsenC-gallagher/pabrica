@@ -23,8 +23,8 @@ use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{ActiveTheme, v_flex};
 use pabrica_core::{
     AgentEventRecord, Command, EngineError, EngineHandle, EntityRef, PrDetail, PrRef, PrSnapshot,
-    Reply, Resolution, RowDetail, RowId, Session, TaskDetail, TaskId, TaskKind, TerminalTarget,
-    Topic, Topics, WorkItemDetail, WorkItemRef, WorkItemSnapshot,
+    Reply, Resolution, RowDetail, RowId, Session, TaskDetail, TaskId, TaskKind, TaskStatus,
+    TerminalTarget, Topic, Topics, WorkItemDetail, WorkItemRef, WorkItemSnapshot,
 };
 
 pub use session::{PendingPermission, pending_permission};
@@ -882,6 +882,66 @@ impl DetailPane {
         crate::link_picker::open(items, window, cx);
     }
 
+    /// `a` and `b`: the task's main and send-back buttons, by its kind. On a Signoff, `b`
+    /// rejects the first decision still waiting, with a note.
+    fn decide(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use pabrica_core::BlockReason;
+        let Some(t) = &self.task else { return };
+        let task = &t.view.task;
+        if task.status == TaskStatus::Closed {
+            return;
+        }
+        match task.kind {
+            TaskKind::HumanReview if yes => self.approve(cx),
+            TaskKind::HumanReview => self.send_back(cx),
+            TaskKind::Signoff if yes => self.approve(cx),
+            TaskKind::Signoff => {
+                let waiting = signoff::ordered(&self.signoff.decisions)
+                    .into_iter()
+                    .find(|d| d.awaits_signoff())
+                    .map(|d| d.id.clone());
+                if let Some(id) = waiting {
+                    self.start_reject(id, window, cx);
+                }
+            }
+            TaskKind::Plan if task.block == Some(BlockReason::PlanReview) => self.triage(yes, cx),
+            TaskKind::TriageComment if task.status == TaskStatus::Blocked => self.triage(yes, cx),
+            _ => {}
+        }
+    }
+
+    /// Shift+M: merges a Merge task's PR once you confirm.
+    fn confirm_merge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_component::WindowExt as _;
+        let Some(t) = &self.task else { return };
+        if t.view.task.kind != TaskKind::Merge || t.view.task.status == TaskStatus::Closed {
+            return;
+        }
+        let me = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let me = me.clone();
+            alert
+                .confirm()
+                .title("Merge this PR?")
+                .description("It is squash-merged into its base branch. Enter merges, Esc cancels.")
+                .ok_text("Merge")
+                .on_ok(move |_, _, cx| {
+                    let _ = me.update(cx, |p, cx| p.merge(cx));
+                    true
+                })
+        });
+    }
+
+    /// Shift+C: reopens a closed task, as its Reopen button does.
+    fn reopen(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = &self.task else { return };
+        if t.view.task.status != TaskStatus::Closed {
+            return;
+        }
+        let id = t.view.task.id.clone();
+        self.run(vec![Command::TaskReopen { id, note: None }], "Reopened", cx);
+    }
+
     /// `z o` / `z c`: unfolds or folds every bot comment, as a click on each does.
     fn fold_bots(&mut self, open: bool, cx: &mut Context<Self>) {
         if !open {
@@ -1228,6 +1288,10 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::Edit, w, cx| this.edit(w, cx)))
             .on_action(cx.listener(|this, _: &k::Files, w, cx| this.focus_files(w, cx)))
             .on_action(cx.listener(|this, _: &k::Links, w, cx| this.pick_link(w, cx)))
+            .on_action(cx.listener(|this, _: &k::Approve, w, cx| this.decide(true, w, cx)))
+            .on_action(cx.listener(|this, _: &k::SendBack, w, cx| this.decide(false, w, cx)))
+            .on_action(cx.listener(|this, _: &k::Merge, w, cx| this.confirm_merge(w, cx)))
+            .on_action(cx.listener(|this, _: &k::Reopen, _, cx| this.reopen(cx)))
             .on_action(cx.listener(|this, _: &k::OpenFolds, _, cx| this.fold_bots(true, cx)))
             .on_action(cx.listener(|this, _: &k::CloseFolds, _, cx| this.fold_bots(false, cx)))
             .on_action(cx.listener(|_, _: &k::Close, window, cx| {

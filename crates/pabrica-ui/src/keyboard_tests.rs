@@ -631,3 +631,112 @@ fn g_x_in_the_chat_transcript_lists_its_links() {
         );
     });
 }
+
+/// The task's status as the engine has it.
+fn task_status(
+    ws: &Entity<Workspace>,
+    id: &pabrica_core::TaskId,
+    cx: &mut VisualTestContext,
+) -> pabrica_core::TaskStatus {
+    let engine = ws.read_with(cx, |w, _| w.engine.clone());
+    let Ok(pabrica_core::Reply::Task(t)) =
+        engine.call_blocking(pabrica_core::Command::TaskGet { id: id.clone() })
+    else {
+        panic!("no task");
+    };
+    t.view.task.status
+}
+
+#[test]
+fn a_approves_a_review_shift_c_reopens_and_shift_m_merges_after_a_confirm() {
+    big_stack(|| {
+        use pabrica_core::{TaskKind, TaskStatus};
+        let mut state = FakeState::sample();
+        let find = |s: &FakeState, k: TaskKind, st: TaskStatus| {
+            s.tasks
+                .iter()
+                .find(|t| t.kind == k && t.status == st)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let review = find(&state, TaskKind::HumanReview, TaskStatus::Waiting);
+        let closed = find(&state, TaskKind::Research, TaskStatus::Closed);
+        let merge = find(&state, TaskKind::HumanReview, TaskStatus::Waiting);
+        let merge = state
+            .tasks
+            .iter_mut()
+            .filter(|t| t.kind == TaskKind::HumanReview)
+            .nth(1)
+            .map_or(merge, |t| {
+                t.kind = TaskKind::Merge;
+                t.id.clone()
+            });
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, state);
+        open_detail(&ws, pabrica_core::EntityRef::Task(review.clone()), cx);
+        cx.simulate_keystrokes("a");
+        settle(cx);
+        assert_eq!(
+            task_status(&ws, &review, cx),
+            TaskStatus::Closed,
+            "a approved it"
+        );
+        open_detail(&ws, pabrica_core::EntityRef::Task(closed.clone()), cx);
+        cx.simulate_keystrokes("shift-c");
+        settle(cx);
+        assert_ne!(
+            task_status(&ws, &closed, cx),
+            TaskStatus::Closed,
+            "Shift+C reopened it"
+        );
+        open_detail(&ws, pabrica_core::EntityRef::Task(merge), cx);
+        let dialog = |cx: &mut VisualTestContext| cx.update(|w, cx| w.has_active_dialog(cx));
+        cx.simulate_keystrokes("shift-m");
+        assert!(dialog(cx), "Shift+M asks first");
+        cx.simulate_keystrokes("escape");
+        assert!(!dialog(cx), "Esc cancels");
+        cx.simulate_keystrokes("shift-m enter");
+        assert!(!dialog(cx), "Enter merges and closes the question");
+    });
+}
+
+#[test]
+fn m_and_e_pick_the_chat_model_and_effort() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let chat = ws.read_with(cx, |w, _| w.chat_panel.clone());
+        cx.simulate_keystrokes("space a");
+        settle(cx);
+        cx.simulate_keystrokes("escape");
+        let before = chat.read_with(cx, |c, _| (c.model.clone(), c.effort.clone()));
+        cx.simulate_keystrokes("m e");
+        let after = chat.read_with(cx, |c, _| (c.model.clone(), c.effort.clone()));
+        assert_ne!(before.0, after.0, "m picked the next model");
+        assert_ne!(before.1, after.1, "e picked the next effort");
+    });
+}
+
+#[test]
+fn on_a_signoff_b_starts_rejecting_the_first_waiting_decision() {
+    big_stack(|| {
+        use pabrica_core::TaskKind;
+        let mut state = FakeState::sample();
+        state.decisions[0].yolo.on_behalf_of_user = true;
+        let row = state.decisions[0].row_id.clone();
+        let t = state
+            .tasks
+            .iter_mut()
+            .find(|t| t.row_id == row && t.kind == TaskKind::HumanReview)
+            .unwrap();
+        t.kind = TaskKind::Signoff;
+        let id = t.id.clone();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, state);
+        let pane = open_detail(&ws, pabrica_core::EntityRef::Task(id), cx);
+        settle(cx);
+        cx.simulate_keystrokes("b");
+        assert_ne!(focused(cx), Some(pane), "b opened the reject note");
+    });
+}

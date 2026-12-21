@@ -208,3 +208,4 @@ Tests: `my_claude_ask_on_a_work_item_is_drafted_and_waits_for_my_post`, `on_a_yo
 
 Tests: `detail::checks` tests (ids, prompts, warnings), `chat::plain_words_tests`.
 - **Links by key (2026-12-21):** with the panel (not its box) focused, `g x` lists the transcript's links; `Enter` or a number opens one through the same path a click takes. Test: `g_x_in_the_chat_transcript_lists_its_links`.
+- **Model and effort by key (2026-12-21):** with the panel (not its box) focused, `m` picks the next model and `e` the next effort, as the pickers under the box do; their tooltips say so. Test: `m_and_e_pick_the_chat_model_and_effort`.

@@ -192,7 +192,11 @@ pub mod detail {
             Files,
             Links,
             OpenFolds,
-            CloseFolds
+            CloseFolds,
+            Approve,
+            SendBack,
+            Merge,
+            Reopen
         ]
     );
 }
@@ -972,6 +976,38 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(detail::CloseFolds),
         DETAIL_GROUP,
         "Fold the bot comments again",
+        false,
+    ),
+    s(
+        "a",
+        Some(DETAIL),
+        || Box::new(detail::Approve),
+        DETAIL_GROUP,
+        "Approve: review, plan, triage fix or sign-off (every decision)",
+        false,
+    ),
+    s(
+        "b",
+        Some(DETAIL),
+        || Box::new(detail::SendBack),
+        DETAIL_GROUP,
+        "Send back or dismiss; on a Signoff, reject the first waiting decision with a note",
+        false,
+    ),
+    s(
+        "shift-m",
+        Some(DETAIL),
+        || Box::new(detail::Merge),
+        DETAIL_GROUP,
+        "Merge the PR, after you confirm",
+        false,
+    ),
+    s(
+        "shift-c",
+        Some(DETAIL),
+        || Box::new(detail::Reopen),
+        DETAIL_GROUP,
+        "Reopen a closed task",
         false,
     ),
     s(

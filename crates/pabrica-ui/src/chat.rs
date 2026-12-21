@@ -49,7 +49,17 @@ const CREATE_ROW_KEYS: &str = "ctrl-shift-enter";
 /// Stops Claude's answer. Esc is the input's, so it cannot be Esc.
 const STOP_KEYS: &str = "ctrl-.";
 
-gpui::actions!(chat, [StopAnswer, Escape, StartTyping, PickLink]);
+gpui::actions!(
+    chat,
+    [
+        StopAnswer,
+        Escape,
+        StartTyping,
+        PickLink,
+        NextModel,
+        NextEffort
+    ]
+);
 
 struct CreateRowBound;
 impl gpui::Global for CreateRowBound {}
@@ -421,8 +431,8 @@ pub struct ChatPanel {
     links: flume::Sender<String>,
     _links: Task<()>,
     /// Ask Claude's model and effort, from `agents.chat_model` and `agents.chat_effort`.
-    model: String,
-    effort: Option<String>,
+    pub(crate) model: String,
+    pub(crate) effort: Option<String>,
     /// The edit box of each card waiting on me, by `message/card`.
     drafts: std::collections::HashMap<String, Entity<TextareaState>>,
 }
@@ -470,6 +480,8 @@ impl ChatPanel {
                 // The box binds Enter itself, so this one only fires when the panel, not the box, has focus.
                 gpui::KeyBinding::new("enter", StartTyping, Some("ChatPanel")),
                 gpui::KeyBinding::new("g x", PickLink, Some("ChatPanel && !Input")),
+                gpui::KeyBinding::new("m", NextModel, Some("ChatPanel && !Input")),
+                gpui::KeyBinding::new("e", NextEffort, Some("ChatPanel && !Input")),
             ]);
             cx.bind_keys(crate::reading_cursor::bindings("ChatPanel && !Input"));
         }
@@ -1259,7 +1271,7 @@ impl ChatPanel {
                 .label(self.model.clone())
                 .ghost()
                 .xsmall()
-                .tooltip("Model for Ask Claude")
+                .tooltip("Model for Ask Claude  (m, with the panel focused, picks the next)")
                 .dropdown_menu(move |mut menu, _, _| {
                     for m in crate::settings::OPERATION_MODELS {
                         let this = this.clone();
@@ -1285,7 +1297,7 @@ impl ChatPanel {
                 .label(label)
                 .ghost()
                 .xsmall()
-                .tooltip("Effort for Ask Claude")
+                .tooltip("Effort for Ask Claude  (e, with the panel focused, picks the next)")
                 .dropdown_menu(move |mut menu, _, _| {
                     let picks = std::iter::once(None).chain(
                         pabrica_config::Effort::ALL
@@ -1439,6 +1451,28 @@ impl Render for ChatPanel {
         }))
         .on_action(cx.listener(|p, _: &Escape, window, cx| p.escape(window, cx)))
         .on_action(cx.listener(|p, _: &StartTyping, window, cx| p.start_typing(window, cx)))
+        .on_action(cx.listener(|p, _: &NextModel, _, cx| {
+            let all = crate::settings::OPERATION_MODELS;
+            let at = all
+                .iter()
+                .position(|m| *m == p.model)
+                .map_or(0, |i| (i + 1) % all.len());
+            p.set_model(Some(all[at].to_owned()), None, cx);
+        }))
+        .on_action(cx.listener(|p, _: &NextEffort, _, cx| {
+            let picks: Vec<Option<String>> = std::iter::once(None)
+                .chain(
+                    pabrica_config::Effort::ALL
+                        .iter()
+                        .map(|e| Some(e.as_str().to_owned())),
+                )
+                .collect();
+            let at = picks
+                .iter()
+                .position(|e| *e == p.effort)
+                .map_or(0, |i| (i + 1) % picks.len());
+            p.set_model(None, Some(picks[at].clone()), cx);
+        }))
         .on_action(cx.listener(|p, _: &PickLink, window, cx| {
             // Through the same channel a click uses, so pabrica links open in the app.
             let links = p

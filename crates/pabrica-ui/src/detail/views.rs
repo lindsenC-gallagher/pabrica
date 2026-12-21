@@ -718,12 +718,14 @@ fn review_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
             .label("Approve and mark ready")
             .small()
             .primary()
+            .child(crate::keymap::key_hint("A"))
             .on_click(cx.listener(|this, _, _, cx| this.approve(cx))),
     )
     .child(
         Button::new("send-back")
             .label("Send back")
             .small()
+            .child(crate::keymap::key_hint("B"))
             .tooltip("Reopens Develop with the note in the reply box")
             .on_click(cx.listener(|this, _, _, cx| this.send_back(cx))),
     )
@@ -762,6 +764,7 @@ fn plan_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
             .label("Approve plan")
             .small()
             .primary()
+            .child(crate::keymap::key_hint("A"))
             .tooltip("Locks the plan in and starts Develop; the reply box adds a note for it")
             .on_click(cx.listener(|this, _, _, cx| this.triage(true, cx))),
     )
@@ -769,6 +772,7 @@ fn plan_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
         Button::new("plan-send-back")
             .label("Send back")
             .small()
+            .child(crate::keymap::key_hint("B"))
             .tooltip(
                 "The agent reworks the plan in the same session, with the note in the reply box",
             )
@@ -782,6 +786,7 @@ fn triage_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
             .label("Fix it")
             .small()
             .primary()
+            .child(crate::keymap::key_hint("A"))
             .tooltip("An agent applies the verdict's fix, replies and resolves the thread; the reply box adds a note")
             .on_click(cx.listener(|this, _, _, cx| this.triage(true, cx))),
     )
@@ -789,6 +794,7 @@ fn triage_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
         Button::new("triage-dismiss")
             .label("Dismiss")
             .small()
+            .child(crate::keymap::key_hint("B"))
             .tooltip("Closes the task and leaves the thread on the PR as it is")
             .on_click(cx.listener(|this, _, _, cx| this.triage(false, cx))),
     )
@@ -800,6 +806,7 @@ fn signoff_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
             .label("Approve all")
             .small()
             .primary()
+            .child(crate::keymap::key_hint("A"))
             .tooltip(
                 "Accepts every decision still waiting, closes the Signoff and marks the PR ready",
             )
@@ -814,6 +821,7 @@ fn merge_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
             .label("Merge")
             .small()
             .primary()
+            .child(crate::keymap::key_hint("Shift+M"))
             .on_click(cx.listener(|this, _, _, cx| this.merge(cx))),
     )
     .child(
