@@ -207,8 +207,10 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
                         .hover(|s| s.bg(theme.muted))
                         .rounded_sm()
                         .tooltip(|w, cx| {
-                            gpui_component::tooltip::Tooltip::new("Click to edit the title")
-                                .build(w, cx)
+                            gpui_component::tooltip::Tooltip::new(
+                                "Click or press E to edit the title",
+                            )
+                            .build(w, cx)
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)))
                         .child(title.unwrap_or_default())
@@ -618,7 +620,7 @@ fn description(pane: &DetailPane, body_md: &str, cx: &mut Context<DetailPane>) -
             .hover(move |s| s.bg(hover))
             .tooltip(|window, cx| {
                 gpui_component::tooltip::Tooltip::new(
-                    "Click to edit: extra context the agent gets when it starts this task",
+                    "Click or press E to edit: extra context the agent gets when it starts this task",
                 )
                 .build(window, cx)
             })

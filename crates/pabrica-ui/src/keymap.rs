@@ -119,7 +119,9 @@ pub mod detail {
             StartTask,
             TryAgain,
             StartOver,
-            Close
+            Close,
+            LeaveInput,
+            Edit
         ]
     );
 }
@@ -754,6 +756,22 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(detail::Close),
         DETAIL_GROUP,
         "Close the pane",
+        false,
+    ),
+    s(
+        "e",
+        Some(DETAIL),
+        || Box::new(detail::Edit),
+        DETAIL_GROUP,
+        "Edit the row title or the task description",
+        false,
+    ),
+    s(
+        "escape",
+        Some("Detail > Input"),
+        || Box::new(detail::LeaveInput),
+        DETAIL_GROUP,
+        "Leave the text box: a reply or answer keeps its draft, a description saves",
         false,
     ),
     s(

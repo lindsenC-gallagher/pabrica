@@ -823,6 +823,31 @@ impl DetailPane {
         });
     }
 
+    /// `e`: the row title or the task description, as a click on it does.
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.target {
+            DetailTarget::Row(_) => self.edit_title(window, cx),
+            DetailTarget::Task(_) => {
+                self.tab = 0;
+                self.edit_description(window, cx)
+            }
+            _ => {}
+        }
+    }
+
+    /// Esc in a text box: back to the pane so its keys work. A description saves, as Todo's editor
+    /// does; a reply or answer keeps its draft; a title edit is dropped, as on blur.
+    fn leave_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.contains_focused(window, cx) {
+            return cx.propagate();
+        }
+        if (self.desc_edit.as_ref()).is_some_and(|i| i.focus_handle(cx).is_focused(window)) {
+            return self.save_description(window, cx);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     fn cancel_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.desc_edit = None;
         window.focus(&self.focus, cx);
@@ -1127,6 +1152,8 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::StartTask, _, cx| this.start_task(cx)))
             .on_action(cx.listener(|this, _: &k::TryAgain, _, cx| this.retry(false, cx)))
             .on_action(cx.listener(|this, _: &k::StartOver, _, cx| this.retry(true, cx)))
+            .on_action(cx.listener(|this, _: &k::LeaveInput, w, cx| this.leave_input(w, cx)))
+            .on_action(cx.listener(|this, _: &k::Edit, w, cx| this.edit(w, cx)))
             .on_action(cx.listener(|_, _: &k::Close, window, cx| {
                 // In the big view, Esc goes back to the side first.
                 if panel::panels(cx).detail.modal {

@@ -22,7 +22,7 @@ fn open(app: &mut gpui::TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
     cx.update(|_, cx| {
         keymap::apply(&Default::default(), KeymapStyle::Vim, cx);
     });
-    cx.run_until_parked();
+    settle(cx);
     (ws.unwrap(), cx)
 }
 
@@ -116,7 +116,7 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
         prefer_character_input: false,
     });
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
-    cx.run_until_parked();
+    settle(cx);
 }
 
 #[test]
@@ -136,4 +136,85 @@ fn esc_from_the_new_row_dialog_gives_the_keys_back_to_the_board() {
             "Esc hands the keys back to the board"
         );
     });
+}
+
+/// Opens `e` in the shell's detail pane, as search or history does, and returns the pane's handle.
+fn open_detail(
+    ws: &Entity<Workspace>,
+    e: pabrica_core::EntityRef,
+    cx: &mut VisualTestContext,
+) -> gpui::FocusHandle {
+    ws.update_in(cx, |w, window, cx| {
+        w.go(pabrica_core::Route::Entity(e), window, cx)
+    });
+    settle(cx);
+    // Opening leaves the keys on the board; Shift+L moves them to the pane.
+    cx.simulate_keystrokes("shift-l");
+    let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+    cx.update(|_, cx| pane.focus_handle(cx))
+}
+
+#[test]
+fn esc_leaves_the_reply_box_and_the_description_editor_for_the_pane() {
+    big_stack(|| {
+        let state = FakeState::sample();
+        let id = state.tasks[0].id.clone();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let engine = ws.read_with(cx, |w, _| w.engine.clone());
+        let pane = open_detail(&ws, pabrica_core::EntityRef::Task(id.clone()), cx);
+        assert_eq!(focused(cx), Some(pane.clone()));
+        cx.simulate_keystrokes("shift-r h i");
+        assert_ne!(
+            focused(cx),
+            Some(pane.clone()),
+            "Shift+R is in the reply box"
+        );
+        cx.simulate_keystrokes("escape");
+        assert_eq!(focused(cx), Some(pane.clone()), "Esc leaves the reply box");
+        // e edits the description; Esc saves it, as Todo's editor does.
+        cx.simulate_keystrokes("e");
+        assert_ne!(focused(cx), Some(pane.clone()), "e is in the description");
+        cx.simulate_keystrokes("q z q escape");
+        assert_eq!(
+            focused(cx),
+            Some(pane.clone()),
+            "Esc leaves the description"
+        );
+        settle(cx);
+        let Ok(pabrica_core::Reply::Task(t)) =
+            engine.call_blocking(pabrica_core::Command::TaskGet { id })
+        else {
+            panic!("no task");
+        };
+        assert!(
+            t.view.task.body_md.contains("qzq"),
+            "{}",
+            t.view.task.body_md
+        );
+    });
+}
+
+#[test]
+fn e_edits_the_row_title_and_esc_drops_the_edit() {
+    big_stack(|| {
+        let state = FakeState::sample();
+        let id = state.rows[0].id.clone();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let pane = open_detail(&ws, pabrica_core::EntityRef::Row(id), cx);
+        cx.simulate_keystrokes("e");
+        assert_ne!(focused(cx), Some(pane.clone()), "e is in the title box");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(focused(cx), Some(pane), "Esc goes back to the pane");
+    });
+}
+
+/// Lets the fake engine's thread answer: it replies off the test executor.
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+    cx.update(|window, cx| window.draw(cx).clear(cx));
 }
