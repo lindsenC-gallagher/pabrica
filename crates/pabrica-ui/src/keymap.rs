@@ -332,6 +332,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         true,
     ),
     s(
+        "shift-p",
+        Some(NOT_TYPING),
+        || Box::new(ToggleModalDetail),
+        NAV,
+        "Big view or back, without the leader",
+        false,
+    ),
+    s(
         "ctrl-k",
         None,
         || Box::new(OpenPalette),
