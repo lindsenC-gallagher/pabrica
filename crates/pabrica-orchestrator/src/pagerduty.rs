@@ -232,7 +232,7 @@ impl Poller {
         send: impl FnOnce(Polled) + Send + 'static,
     ) {
         let pd = &deps.config.pagerduty;
-        if !pd.enabled || self.next.is_some_and(|t| now < t) {
+        if !pd.enabled || !deps.config.features.devops || self.next.is_some_and(|t| now < t) {
             return;
         }
         let Ok(mut session) = self.session.clone().try_lock_owned() else {

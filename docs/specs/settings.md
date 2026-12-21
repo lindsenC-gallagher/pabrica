@@ -87,6 +87,12 @@ A control reached by key scrolls into view.
 - Off: the registration is removed.
 - The switch reads the real OS state, so it stays right if you change it elsewhere.
 
+**Feature switches (2026-12-21)**
+
+- `features:` in config.yaml turns whole features off; each is on unless set to `false`. Today there is one: `features.devops`, the **DevOps page** switch in General.
+- Off hides the page from the sidebar (j and k skip it), refuses to open it from keys, the leader menu, the palette or `app.navigate` (a notice says it is switched off), hides the Kubernetes and AWS status lights, and stops PagerDuty polling. The page only fetches while it shows, so nothing else runs.
+- It applies live, as config reloads. Tests: `features_default_on_and_one_can_be_turned_off`, `a_switched_off_feature_hides_its_page_and_lights`, `a_switched_off_page_does_not_open`.
+
 ## Key types
 
 ```rust

@@ -605,6 +605,7 @@ pub fn leaf_paths(v: &Value) -> Vec<String> {
 pub const CONTROLLED: &[&str] = &[
     "app.launch_at_login",
     "app.start_minimised",
+    "features.devops",
     "app.theme",
     "app.theme.light",
     "app.theme.dark",

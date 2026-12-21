@@ -280,6 +280,12 @@ impl SettingsPage {
                 "Agents pick up ready work on their own.",
                 cx,
             ))
+            .child(self.switch_row(
+                "features.devops",
+                "DevOps page",
+                "Kubernetes, logs, dashboards and PagerDuty. Off hides the page, its menu, keys and status lights.",
+                cx,
+            ))
             .child(self.row(
                 "app.default_page",
                 "Default page",

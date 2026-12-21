@@ -291,6 +291,21 @@ fn ctrl_k_moves_panes_on_the_board_and_row_info_has_its_own_keys() {
 }
 
 #[test]
+fn a_switched_off_page_does_not_open() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+        sidebar.update(cx, |s, _| s.off = vec![pabrica_core::Page::Devops]);
+        cx.dispatch_action(crate::keymap::ShowDevops);
+        assert_eq!(ws.read_with(cx, |w, _| w.page), pabrica_core::Page::Board);
+        sidebar.update(cx, |s, _| s.off.clear());
+        cx.dispatch_action(crate::keymap::ShowDevops);
+        assert_eq!(ws.read_with(cx, |w, _| w.page), pabrica_core::Page::Devops);
+    });
+}
+
+#[test]
 fn slash_filters_the_board_and_esc_leaves_the_box_with_the_text_kept() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();

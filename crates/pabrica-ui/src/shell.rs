@@ -514,6 +514,13 @@ impl Workspace {
             }
             r => r,
         };
+        if self.sidebar.read(cx).off.contains(&page_of(&route)) {
+            window.push_notification(
+                format!("{} is switched off in Settings → General.", page_of(&route).label()),
+                cx,
+            );
+            return;
+        }
         if let Route::Entity(e) = &route {
             self.call(Command::HistoryRecord { target: e.clone() }, cx);
         }

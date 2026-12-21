@@ -216,6 +216,8 @@ pub struct Sidebar {
     manual_kinds: BTreeSet<TaskKind>,
     /// Connectors set up in config, by light slug: only these show a status bar light.
     connectors: BTreeSet<&'static str>,
+    /// Pages switched off in Settings (`features.*`): not listed and not opened.
+    pub(crate) off: Vec<Page>,
     queue: Option<OrchestratorState>,
     /// Each integration's health, for the status bar lights.
     health: Vec<pabrica_core::IntegrationHealth>,
@@ -273,6 +275,7 @@ impl Sidebar {
             unread_titles: BTreeMap::new(),
             manual_kinds: BTreeSet::new(),
             connectors: BTreeSet::new(),
+            off: Vec::new(),
             folded: BTreeSet::new(),
             board_kind: None,
             devops_view: DevopsView::default(),
@@ -349,6 +352,7 @@ impl Sidebar {
                     }
                     s.folded = folded_sections(&c);
                     s.connectors = connectors_on(&c);
+                    s.off = pages_off(&c);
                     s.manual_kinds = c
                         .pointer("/orchestrator/manual_kinds")
                         .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -713,8 +717,16 @@ impl Sidebar {
                 self.sub = Some(n);
                 cx.notify();
             }
-            None => self.go_to(self.cursor + 1, cx),
+            None => self.go_to(self.shown_from(self.cursor + 1, true), cx),
         }
+    }
+
+    /// The first line from `ix` (going down or up) whose page is not switched off.
+    fn shown_from(&self, mut ix: usize, down: bool) -> usize {
+        while Page::ALL.get(ix).is_some_and(|p| self.off.contains(p)) {
+            ix = if down { ix + 1 } else { ix.saturating_sub(1) };
+        }
+        ix
     }
 
     /// `k`: back through the submenu, or onto the last entry of the one above.
@@ -723,7 +735,7 @@ impl Sidebar {
             self.sub = sub_step(self.sub, self.sub_len(self.cursor, cx), false);
             return cx.notify();
         }
-        self.go_to(self.cursor.saturating_sub(1), cx);
+        self.go_to(self.shown_from(self.cursor.saturating_sub(1), false), cx);
         self.sub = self.sub_len(self.cursor, cx).checked_sub(1);
     }
 
@@ -1167,6 +1179,9 @@ impl Render for Sidebar {
 
         let mut nav = v_flex().gap_0p5();
         for (i, page) in Page::ALL.into_iter().enumerate() {
+            if self.off.contains(&page) {
+                continue;
+            }
             let count = match page {
                 Page::Board => (self.blocked, blocked_red, danger_fg),
                 Page::Todo => (self.todo_due, warning, warning_fg),
@@ -2079,6 +2094,17 @@ pub fn provider_light(health: &[pabrica_core::IntegrationHealth], prefix: &str) 
     (worst, why)
 }
 
+/// Pages whose feature is switched off in a `config.get` reply (`features.devops: false`).
+pub fn pages_off(config: &serde_json::Value) -> Vec<Page> {
+    let off = |k: &str| {
+        config.pointer(&format!("/features/{k}")) == Some(&serde_json::Value::Bool(false))
+    };
+    [("devops", Page::Devops)]
+        .into_iter()
+        .filter_map(|(k, p)| off(k).then_some(p))
+        .collect()
+}
+
 /// The connectors with something set up in a `config.get` reply: an Azure DevOps or GitHub
 /// account, or a DevOps environment with a cluster (`k8s`) or with AWS details or log groups (`aws`).
 pub fn connectors_on(config: &serde_json::Value) -> BTreeSet<&'static str> {
@@ -2087,11 +2113,15 @@ pub fn connectors_on(config: &serde_json::Value) -> BTreeSet<&'static str> {
         Some(serde_json::Value::Array(a)) => !a.is_empty(),
         _ => false,
     };
-    let envs = config
-        .pointer("/devops/environments")
-        .and_then(|v| v.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let envs = if pages_off(config).contains(&Page::Devops) {
+        &[]
+    } else {
+        config
+            .pointer("/devops/environments")
+            .and_then(|v| v.as_array())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    };
     let in_region = |e: &serde_json::Value, k: &str| {
         e.get("regions")
             .and_then(|r| r.as_array())
@@ -2314,6 +2344,24 @@ mod light_tests {
             ] } })),
             ["aws"]
         );
+    }
+
+    #[test]
+    fn a_switched_off_feature_hides_its_page_and_lights() {
+        let cfg = |on: bool| {
+            serde_json::json!({
+                "features": { "devops": on },
+                "devops": { "environments": [{ "name": "int", "kube": { "context": "int" } }] },
+            })
+        };
+        assert!(pages_off(&cfg(true)).is_empty());
+        assert!(
+            pages_off(&serde_json::json!({})).is_empty(),
+            "on unless said"
+        );
+        assert_eq!(pages_off(&cfg(false)), [Page::Devops]);
+        assert!(connectors_on(&cfg(false)).is_empty());
+        assert!(connectors_on(&cfg(true)).contains("k8s"));
     }
 
     #[test]

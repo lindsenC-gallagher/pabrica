@@ -37,6 +37,23 @@ pub struct Config {
     pub pagerduty: crate::pagerduty::PagerDutyConfig,
     /// Test environments and screen sizes a Verify matrix task checks a change on.
     pub verification: crate::verification::VerificationConfig,
+    /// Whole features turned on or off, so a half-built one can stay hidden.
+    pub features: FeaturesConfig,
+}
+
+/// Feature switches. Off hides the feature's page, menu, keys and status lights, and stops
+/// what it polls.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FeaturesConfig {
+    /// The DevOps page: Kubernetes, CloudWatch logs, dashboards and PagerDuty.
+    pub devops: bool,
+}
+
+impl Default for FeaturesConfig {
+    fn default() -> Self {
+        Self { devops: true }
+    }
 }
 
 fn pipelines_empty(p: &PipelineTemplates) -> bool {
@@ -711,6 +728,13 @@ pub trait ConfigApi: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn features_default_on_and_one_can_be_turned_off() {
+        assert!(Config::default().features.devops);
+        let c: Config = serde_saphyr::from_str("features:\n  devops: false\n").unwrap();
+        assert!(!c.features.devops);
+    }
 
     #[test]
     fn pipelines_take_bare_kinds_or_full_steps_and_save_only_when_set() {
