@@ -208,6 +208,7 @@ impl FakeState {
                 let detail = RowDetail {
                     view: self.source().row_view(row),
                     roster: self.agents.clone(),
+                    runs_in: None,
                     artifacts: self
                         .artifacts
                         .iter()
@@ -329,6 +330,7 @@ impl FakeState {
                     artifacts,
                     deps,
                     roster: self.agents.clone(),
+                    runs_in: None,
                     history: Vec::new(),
                     runs: self
                         .sessions

@@ -149,6 +149,8 @@ pub struct State {
     pub foreign_prs: HashSet<PrRef>,
     /// Repos checked out in place, from config.
     pub in_place: HashSet<RepoId>,
+    /// Repos whose agents and shells run in their dev container, from config.
+    pub devcontainer_repos: HashSet<RepoId>,
     /// Each pooled repo's free clones and the clone each row holds; the engine sets it before each plan.
     pub pools: HashMap<RepoId, crate::scheduler::PoolSlots>,
     /// The clone each clone agent works in, from config.
@@ -268,6 +270,7 @@ impl State {
             compacting: HashSet::new(),
             marked_ready: Default::default(),
             in_place: HashSet::new(),
+            devcontainer_repos: HashSet::new(),
             pools: HashMap::new(),
             agent_clones: HashMap::new(),
             manual_kinds: Default::default(),
@@ -330,6 +333,12 @@ impl State {
             .repos
             .iter()
             .filter(|r| r.isolation == pabrica_config::Isolation::InPlace)
+            .map(|r| r.id.clone())
+            .collect();
+        self.devcontainer_repos = c
+            .repos
+            .iter()
+            .filter(|r| r.devcontainer)
             .map(|r| r.id.clone())
             .collect();
         self.manual_kinds = c.orchestrator.manual_kinds.clone();

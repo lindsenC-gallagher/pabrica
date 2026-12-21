@@ -6,6 +6,7 @@ impl State {
         Ok(RowDetail {
             view: self.source().row_view(row),
             roster: self.agents.clone(),
+            runs_in: Some(self.runs_in(row)),
             artifacts: self
                 .artifacts
                 .iter()

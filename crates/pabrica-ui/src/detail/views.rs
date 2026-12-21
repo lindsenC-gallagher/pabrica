@@ -325,6 +325,7 @@ fn row_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement {
         .text_sm()
         .text_color(cx.theme().muted_foreground)
         .child("Ctrl+T opens a shell in this row's worktree.")
+        .children(runs_in(pane))
         .child(
             h_flex().child(
                 Button::new("open-shell")
@@ -335,6 +336,13 @@ fn row_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement {
             ),
         )
         .into_any_element()
+}
+
+/// "In dev container" or "On host: why", for the Session and Terminal tabs.
+fn runs_in(pane: &DetailPane) -> Option<&'static str> {
+    let task = pane.task.as_ref().and_then(|t| t.runs_in);
+    task.or_else(|| pane.row.as_ref().and_then(|r| r.runs_in))
+        .map(pabrica_core::RunsIn::label)
 }
 
 fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement {
@@ -349,6 +357,7 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
             } else {
                 "This task has no session yet, so there is nothing to take over."
             })
+            .children(runs_in(pane))
             .child(
                 h_flex().child(
                     Button::new("take-over-tab")
@@ -371,10 +380,16 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
                 .justify_between()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(if pane.shell() {
-                    "A shell in this row's worktree. Close ends it."
-                } else {
-                    "You have this session. Hand back to let the agent carry on."
+                .child({
+                    let what = if pane.shell() {
+                        "A shell in this row's worktree. Close ends it."
+                    } else {
+                        "You have this session. Hand back to let the agent carry on."
+                    };
+                    match runs_in(pane) {
+                        Some(w) => format!("{what}  {w}."),
+                        None => what.to_owned(),
+                    }
                 })
                 .child(
                     Button::new("hand-back")
@@ -973,6 +988,7 @@ fn task_session(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoEle
                         .flex_wrap()
                         .child(chip(format!("{:?}", s.state), session_color(s.state, cx)))
                         .child(chip(s.model.clone(), theme.muted_foreground))
+                        .children(runs_in(pane).map(|w| chip(w.to_owned(), theme.muted_foreground)))
                         .child(chip(
                             format!(
                                 "{}k / {}k context",

@@ -108,7 +108,9 @@ impl State {
                     .filter(|t| task.depends_on.contains(&t.id))
                     .cloned()
                     .collect();
+                let runs_in = Some(self.runs_in(&row));
                 Reply::Task(Box::new(TaskDetail {
+                    runs_in,
                     view: self.source().task_view(task),
                     row,
                     session,

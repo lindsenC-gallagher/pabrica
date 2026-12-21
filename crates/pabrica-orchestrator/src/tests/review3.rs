@@ -1331,3 +1331,30 @@ async fn a_bare_work_item_id_links_the_row_to_the_first_ado_account() {
         ("ado:work", "Doors", 4567)
     );
 }
+
+#[tokio::test]
+async fn row_and_task_detail_say_where_the_row_runs() {
+    use pabrica_core::{HostReason, RunsIn};
+    let h = H::new();
+    let row = h.feature("Where am I").await;
+    let Reply::Row(detail) = h.call(Command::RowGet { id: row }).await else {
+        panic!()
+    };
+    let no_container = Some(RunsIn::Host(HostReason::NoDevcontainer));
+    assert_eq!(detail.runs_in, no_container, "app has devcontainer: false");
+    let task = h.tasks().await[0].id.clone();
+    let Reply::Task(t) = h.call(Command::TaskGet { id: task }).await else {
+        panic!()
+    };
+    assert_eq!(t.runs_in, no_container);
+    let Reply::Created { id } = h
+        .call(Command::RowCreate(NewRow::new(RowKind::Feature, "No repo")))
+        .await
+    else {
+        panic!()
+    };
+    let Reply::Row(bare) = h.call(Command::RowGet { id: RowId(id) }).await else {
+        panic!()
+    };
+    assert_eq!(bare.runs_in, Some(RunsIn::Host(HostReason::NoRepo)));
+}

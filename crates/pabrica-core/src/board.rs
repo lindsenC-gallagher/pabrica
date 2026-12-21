@@ -168,6 +168,9 @@ pub struct RowDetail {
     /// Agents the row can be given to.
     #[serde(default)]
     pub roster: Vec<Agent>,
+    /// Where the row's shell runs: the dev container or the host, and why.
+    #[serde(default)]
+    pub runs_in: Option<RunsIn>,
 }
 
 /// One task status change, kept for the row Timeline.
@@ -202,8 +205,46 @@ pub struct TaskDetail {
     /// Every session that ran it, oldest first, with model and effort.
     #[serde(default)]
     pub runs: Vec<Session>,
+    /// Where its agent, take-over and shell run: the dev container or the host, and why.
+    #[serde(default)]
+    pub runs_in: Option<RunsIn>,
 }
 
+/// Where a row's agents, take-overs and shells run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "where", content = "why")]
+pub enum RunsIn {
+    DevContainer,
+    Host(HostReason),
+}
+
+/// Why a row runs on the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostReason {
+    /// Someone else's code: `devcontainer up` would run its `initializeCommand` on the host (C10).
+    Untrusted,
+    /// The repo has no `devcontainer: true` in config.
+    NoDevcontainer,
+    /// The row has no repo.
+    NoRepo,
+}
+
+impl RunsIn {
+    /// "In dev container", or "On host" with the reason.
+    pub fn label(self) -> &'static str {
+        match self {
+            RunsIn::DevContainer => "In dev container",
+            RunsIn::Host(HostReason::Untrusted) => {
+                "On host: untrusted code never starts a dev container (C10)"
+            }
+            RunsIn::Host(HostReason::NoDevcontainer) => {
+                "On host: the repo has no dev container in config"
+            }
+            RunsIn::Host(HostReason::NoRepo) => "On host: the row has no repo",
+        }
+    }
+}
 /// Everything needed to draw one row.
 pub struct BoardSource<'a> {
     pub rows: &'a [Row],

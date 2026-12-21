@@ -215,6 +215,16 @@ impl State {
                 .is_some_and(|p| self.foreign_prs.contains(p))
     }
 
+    /// Where the row's agents, take-overs and shells run; the same rule the engine launches by.
+    pub fn runs_in(&self, row: &Row) -> pabrica_core::RunsIn {
+        use pabrica_core::{HostReason, RunsIn};
+        match &row.repo {
+            None => RunsIn::Host(HostReason::NoRepo),
+            Some(_) if self.untrusted(row) => RunsIn::Host(HostReason::Untrusted),
+            Some(r) if self.devcontainer_repos.contains(r) => RunsIn::DevContainer,
+            Some(_) => RunsIn::Host(HostReason::NoDevcontainer),
+        }
+    }
     pub(crate) fn kv(&mut self, key: &str, v: serde_json::Value) {
         self.out.changes.push(Change::Kv(key.into(), v));
     }
