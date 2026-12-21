@@ -92,8 +92,13 @@ pabrica-ui.workspace = true
 pabrica-orchestrator.workspace = true
 
 # Debug builds for iterating: libraries optimised once, pabrica's own crates recompile fast.
+# Line tables keep backtraces readable at a fraction of full debuginfo's size.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [profile.release]
 lto = "thin"
