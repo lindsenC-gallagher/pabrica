@@ -471,6 +471,39 @@ fn file_url(path: &Path) -> String {
     }
 }
 
+/// Picker lines for `source`: each link, then each diagram, which opens in the lightbox.
+pub fn picks(
+    source: &str,
+    renderer: Arc<dyn MermaidRenderer>,
+    cx: &App,
+) -> Vec<crate::link_picker::Item> {
+    let dark = cx.theme().is_dark();
+    let mut items = Vec::new();
+    let mut diagrams = 0;
+    for block in split_blocks(source) {
+        match block {
+            Block::Markdown(md) => {
+                let links = crate::link_picker::links_in(&md).into_iter();
+                items.extend(
+                    links.map(|(l, u)| crate::link_picker::Item::url(format!("{l}  {u}"), u)),
+                );
+            }
+            Block::Mermaid(src) => {
+                diagrams += 1;
+                let renderer = renderer.clone();
+                items.push(crate::link_picker::Item {
+                    label: format!("Diagram {diagrams}"),
+                    does: std::rc::Rc::new(move |window, cx| {
+                        if let Ok((image, svg)) = rendered(&src, dark, renderer.as_ref()) {
+                            crate::lightbox::open(image, &svg, window, cx);
+                        }
+                    }),
+                });
+            }
+        }
+    }
+    items
+}
 #[cfg(test)]
 mod tests {
     use super::*;

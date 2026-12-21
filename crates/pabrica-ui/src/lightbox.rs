@@ -11,7 +11,13 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, WindowExt, h_flex};
 
-gpui::actions!(lightbox, [ZoomIn, ZoomOut, Fit]);
+gpui::actions!(
+    lightbox,
+    [ZoomIn, ZoomOut, Fit, PanLeft, PanRight, PanUp, PanDown]
+);
+
+/// How far one pan key moves the diagram.
+const PAN_STEP: f32 = 60.0;
 
 const CONTEXT: &str = "Lightbox";
 
@@ -76,6 +82,14 @@ impl Lightbox {
                 KeyBinding::new("-", ZoomOut, c),
                 KeyBinding::new("0", Fit, c),
                 KeyBinding::new("f", Fit, c),
+                KeyBinding::new("h", PanLeft, c),
+                KeyBinding::new("left", PanLeft, c),
+                KeyBinding::new("l", PanRight, c),
+                KeyBinding::new("right", PanRight, c),
+                KeyBinding::new("k", PanUp, c),
+                KeyBinding::new("up", PanUp, c),
+                KeyBinding::new("j", PanDown, c),
+                KeyBinding::new("down", PanDown, c),
             ]);
         }
         Self {
@@ -116,6 +130,11 @@ impl Lightbox {
         self.zoom = to;
     }
 
+    fn pan(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
+        self.offset += point(px(dx), px(dy));
+        cx.notify();
+    }
+
     fn step(&mut self, factor: f32, cx: &mut Context<Self>) {
         let centre = self.bounds.center();
         self.zoom_at(self.zoom * factor, centre);
@@ -149,6 +168,11 @@ impl Render for Lightbox {
             .track_focus(&self.focus)
             .on_action(cx.listener(|lb, _: &ZoomIn, _, cx| lb.step(1.25, cx)))
             .on_action(cx.listener(|lb, _: &ZoomOut, _, cx| lb.step(1.0 / 1.25, cx)))
+            // A pan key moves the view over the diagram, as dragging the other way does.
+            .on_action(cx.listener(|lb, _: &PanLeft, _, cx| lb.pan(PAN_STEP, 0.0, cx)))
+            .on_action(cx.listener(|lb, _: &PanRight, _, cx| lb.pan(-PAN_STEP, 0.0, cx)))
+            .on_action(cx.listener(|lb, _: &PanUp, _, cx| lb.pan(0.0, PAN_STEP, cx)))
+            .on_action(cx.listener(|lb, _: &PanDown, _, cx| lb.pan(0.0, -PAN_STEP, cx)))
             .on_action(cx.listener(|lb, _: &Fit, _, cx| {
                 lb.fit();
                 cx.notify();
@@ -222,7 +246,7 @@ impl Render for Lightbox {
                     .bg(theme.secondary)
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Wheel or + − zooms · drag pans · 0 fits · Esc closes")
+                    .child("Wheel or + − zooms · drag or hjkl pans · 0 fits · Esc closes")
                     .child(format!("{:.0}%", self.zoom * 100.0))
                     .child(
                         Button::new("lb-out")
@@ -271,6 +295,29 @@ pub fn demo(src: &str, window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// hjkl pan the diagram and - zooms out, so the lightbox works without a mouse.
+    #[gpui::test]
+    fn keys_pan_and_zoom(cx: &mut gpui::TestAppContext) {
+        let svg = r#"<svg width="100" height="100"></svg>"#;
+        cx.update(gpui_component::init);
+        let image = Arc::new(Image::from_bytes(
+            gpui::ImageFormat::Svg,
+            svg.as_bytes().to_vec(),
+        ));
+        let (lb, cx) = cx.add_window_view(|_, cx| Lightbox::new(image, svg, cx));
+        let focus = lb.read_with(cx, |l, _| l.focus.clone());
+        cx.update(|w, cx| w.focus(&focus, cx));
+        let at = |cx: &mut gpui::VisualTestContext| lb.read_with(cx, |l, _| (l.offset, l.zoom));
+        let (start, zoom) = at(cx);
+        cx.simulate_keystrokes("l j");
+        let (moved, _) = at(cx);
+        assert_eq!(moved - start, point(px(-PAN_STEP), px(-PAN_STEP)));
+        cx.simulate_keystrokes("h k -");
+        let (back, smaller) = at(cx);
+        assert!(smaller < zoom, "- zooms out");
+        assert_ne!(back, moved);
+    }
 
     #[test]
     fn svg_size_reads_width_height_or_view_box() {

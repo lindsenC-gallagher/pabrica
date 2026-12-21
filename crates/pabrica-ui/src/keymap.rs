@@ -189,7 +189,10 @@ pub mod detail {
             Close,
             LeaveInput,
             Edit,
-            Files
+            Files,
+            Links,
+            OpenFolds,
+            CloseFolds
         ]
     );
 }
@@ -945,6 +948,30 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(detail::Edit),
         DETAIL_GROUP,
         "Edit the row title or the task description",
+        false,
+    ),
+    s(
+        "g x",
+        Some(DETAIL),
+        || Box::new(detail::Links),
+        DETAIL_GROUP,
+        "Links in the pane: pick one by key and open it",
+        false,
+    ),
+    s(
+        "z o",
+        Some(DETAIL),
+        || Box::new(detail::OpenFolds),
+        DETAIL_GROUP,
+        "Unfold every bot comment",
+        false,
+    ),
+    s(
+        "z c",
+        Some(DETAIL),
+        || Box::new(detail::CloseFolds),
+        DETAIL_GROUP,
+        "Fold the bot comments again",
         false,
     ),
     s(

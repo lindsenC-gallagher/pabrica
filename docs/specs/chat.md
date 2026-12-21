@@ -207,3 +207,4 @@ Tests: `my_claude_ask_on_a_work_item_is_drafted_and_waits_for_my_post`, `on_a_yo
 **Plain words.** Every open card has a **Plain words** button. It rejects the card and asks Claude for the draft again, rewritten by the unslop rules gh-plus used, as a new card of the same kind.
 
 Tests: `detail::checks` tests (ids, prompts, warnings), `chat::plain_words_tests`.
+- **Links by key (2026-12-21):** with the panel (not its box) focused, `g x` lists the transcript's links; `Enter` or a number opens one through the same path a click takes. Test: `g_x_in_the_chat_transcript_lists_its_links`.

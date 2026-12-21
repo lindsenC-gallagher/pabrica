@@ -539,3 +539,95 @@ fn todo_chips_and_title_are_reached_by_key() {
         assert_eq!(focused(cx), Some(list), "Esc closes the editor");
     });
 }
+
+#[test]
+fn g_x_picks_a_work_item_link_and_z_o_unfolds_bot_comments() {
+    big_stack(|| {
+        use pabrica_core::fixtures::sample::work_item;
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let pane = open_detail(&ws, pabrica_core::EntityRef::WorkItem(work_item(1234)), cx);
+        let view = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+        settle(cx);
+        view.update(cx, |p, _| {
+            let wi = p.wi.as_mut().expect("the work item loaded");
+            let mut bot = wi.comments[0].clone();
+            bot.id = "bot-1".into();
+            bot.is_bot = true;
+            wi.comments.push(bot);
+        });
+        cx.simulate_keystrokes("z o");
+        assert!(
+            view.read_with(cx, |p, _| p.open_bot_comments.contains("bot-1")),
+            "z o unfolds"
+        );
+        cx.simulate_keystrokes("z c");
+        assert!(
+            view.read_with(cx, |p, _| p.open_bot_comments.is_empty()),
+            "z c folds"
+        );
+        let dialog = |cx: &mut VisualTestContext| cx.update(|w, cx| w.has_active_dialog(cx));
+        cx.simulate_keystrokes("g x");
+        assert!(dialog(cx), "g x lists the links");
+        assert_ne!(focused(cx), Some(pane), "the list has the keys");
+        // The first line is the Parent link: 1 opens it in this pane.
+        cx.simulate_keystrokes("1");
+        settle(cx);
+        assert!(!dialog(cx), "picking closes the list");
+        let target = view.read_with(cx, |p, _| p.target().clone());
+        assert_eq!(
+            target,
+            crate::detail::DetailTarget::WorkItem(work_item(1200))
+        );
+    });
+}
+
+#[test]
+fn g_x_on_a_todo_opens_its_diagram_in_the_lightbox_which_esc_closes() {
+    big_stack(|| {
+        let mut state = FakeState::sample();
+        let kpis = pabrica_core::TodoId::from("todo_kpis");
+        let t = state.todos.iter_mut().find(|t| t.id == kpis).unwrap();
+        t.body_md = "```mermaid\ngraph TD; A-->B\n```".into();
+        t.links = vec![];
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, state);
+        let todo = ws.read_with(cx, |w, _| w.todo.clone());
+        cx.simulate_keystrokes("space t");
+        settle(cx);
+        todo.update(cx, |t, _| t.sel = Some(kpis.clone()));
+        let list = cx.update(|_, cx| todo.focus_handle(cx));
+        let dialog = |cx: &mut VisualTestContext| cx.update(|w, cx| w.has_active_dialog(cx));
+        cx.simulate_keystrokes("g x");
+        assert!(dialog(cx), "g x lists the diagram");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert!(dialog(cx), "Enter opened the lightbox");
+        let lightbox = focused(cx);
+        assert_ne!(lightbox, Some(list.clone()), "the lightbox has the keys");
+        cx.simulate_keystrokes("l j - escape");
+        settle(cx);
+        assert!(!dialog(cx), "Esc closes the lightbox");
+    });
+}
+
+#[test]
+fn g_x_in_the_chat_transcript_lists_its_links() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let chat = ws.read_with(cx, |w, _| w.chat_panel.clone());
+        cx.simulate_keystrokes("space a");
+        settle(cx);
+        chat.update(cx, |c, _| {
+            let id = pabrica_core::ChatId::from("chat_1");
+            c.convo.push_user(&id, "see https://example.com/a", None);
+            c.convo.busy = false;
+        });
+        cx.simulate_keystrokes("escape g x");
+        assert!(
+            cx.update(|w, cx| w.has_active_dialog(cx)),
+            "g x lists the transcript's links"
+        );
+    });
+}

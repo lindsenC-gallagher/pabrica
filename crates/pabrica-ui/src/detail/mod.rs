@@ -116,7 +116,7 @@ pub struct DetailPane {
     cursor: crate::reading_cursor::ReadingCursor,
     /// The first ADO integration (id, project), so a PR's `AB#` names a work item.
     ado: Option<(String, String)>,
-    wi: Option<WorkItemDetail>,
+    pub(crate) wi: Option<WorkItemDetail>,
     wi_snap: Option<WorkItemSnapshot>,
     remote_note: Option<String>,
     error: Option<String>,
@@ -835,6 +835,66 @@ impl DetailPane {
         }
     }
 
+    /// `g x`: every link in what the pane has loaded, and a work item's links, to pick by key.
+    fn pick_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::link_picker::{Item, links_in};
+        let mut md: Vec<&str> = Vec::new();
+        if let Some(t) = &self.task {
+            md.push(&t.view.task.body_md);
+        }
+        if let Some(r) = &self.row {
+            md.push(&r.view.row.body_md);
+        }
+        if let Some(p) = &self.pr {
+            md.push(&p.body_md);
+            md.extend(p.comments.iter().map(|c| c.body_md.as_str()));
+            let threads = p.threads.iter().flat_map(|t| &t.comments);
+            md.extend(threads.map(|c| c.body_md.as_str()));
+        }
+        if let Some(w) = &self.wi {
+            md.extend([w.description_md.as_str(), w.acceptance_md.as_str()]);
+            md.extend(w.comments.iter().map(|c| c.body_md.as_str()));
+        }
+        let mut items: Vec<Item> = Vec::new();
+        if let Some(w) = &self.wi {
+            let me = cx.entity().downgrade();
+            for l in &w.links {
+                let label = format!("{}: {}", l.name, l.url);
+                items.push(match remote::link_target(l) {
+                    Some(t) => {
+                        let me = me.clone();
+                        Item {
+                            label,
+                            does: std::rc::Rc::new(move |_, cx| {
+                                let _ = me.update(cx, |p, cx| p.open(t.clone(), cx));
+                            }),
+                        }
+                    }
+                    None => Item::url(label, l.url.clone()),
+                });
+            }
+        }
+        for (label, url) in md.into_iter().flat_map(links_in) {
+            if !items.iter().any(|i| i.label.ends_with(&url)) {
+                items.push(Item::url(format!("{label}  {url}"), url));
+            }
+        }
+        crate::link_picker::open(items, window, cx);
+    }
+
+    /// `z o` / `z c`: unfolds or folds every bot comment, as a click on each does.
+    fn fold_bots(&mut self, open: bool, cx: &mut Context<Self>) {
+        if !open {
+            self.open_bot_comments.clear();
+        } else {
+            let pr = self.pr.iter().flat_map(|p| &p.comments);
+            let wi = self.wi.iter().flat_map(|w| &w.comments);
+            let bots = pr.chain(wi).filter(|c| c.is_bot).map(|c| c.id.clone());
+            self.open_bot_comments.extend(bots);
+        }
+        cx.notify();
+    }
+
     /// `e`: the row title or the task description, as a click on it does.
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.target {
@@ -1167,6 +1227,9 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::LeaveInput, w, cx| this.leave_input(w, cx)))
             .on_action(cx.listener(|this, _: &k::Edit, w, cx| this.edit(w, cx)))
             .on_action(cx.listener(|this, _: &k::Files, w, cx| this.focus_files(w, cx)))
+            .on_action(cx.listener(|this, _: &k::Links, w, cx| this.pick_link(w, cx)))
+            .on_action(cx.listener(|this, _: &k::OpenFolds, _, cx| this.fold_bots(true, cx)))
+            .on_action(cx.listener(|this, _: &k::CloseFolds, _, cx| this.fold_bots(false, cx)))
             .on_action(cx.listener(|_, _: &k::Close, window, cx| {
                 // In the big view, Esc goes back to the side first.
                 if panel::panels(cx).detail.modal {

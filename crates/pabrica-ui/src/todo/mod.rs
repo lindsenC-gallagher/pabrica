@@ -58,6 +58,7 @@ gpui::actions!(
         ChipOpen,
         ChipRemove,
         ChipLeave,
+        PickLink,
     ]
 );
 
@@ -134,6 +135,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-e", ToggleView, Some(EDITOR)),
         KeyBinding::new("ctrl-shift-t", FocusTitle, Some(EDITOR)),
         KeyBinding::new("c", Chips, l),
+        KeyBinding::new("g x", PickLink, l),
         KeyBinding::new("l", ChipNext, Some(CHIPS)),
         KeyBinding::new("right", ChipNext, Some(CHIPS)),
         KeyBinding::new("h", ChipPrev, Some(CHIPS)),
@@ -778,6 +780,25 @@ impl TodoPage {
         };
         let id = e.id.clone();
         self.send(vec![Command::TodoUpdate { id, patch }], "Saved", cx);
+    }
+
+    /// `g x`: the selected todo's links and diagrams, to pick by key.
+    fn pick_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.selected().cloned() else {
+            return;
+        };
+        let mut items = crate::markdown::picks(&t.todo.body_md, self.mermaid.clone(), cx);
+        let me = cx.entity().downgrade();
+        for l in t.todo.links {
+            let me = me.clone();
+            items.push(crate::link_picker::Item {
+                label: logic::link_label(&l),
+                does: std::rc::Rc::new(move |window, cx| {
+                    let _ = me.update(cx, |p, cx| p.open_link(l.clone(), window, cx));
+                }),
+            });
+        }
+        crate::link_picker::open(items, window, cx);
     }
 
     /// `c`: the chips under the editor title get the keys, opening the editor first.
@@ -1476,6 +1497,7 @@ impl Render for TodoPage {
             }))
             .on_action(cx.listener(|this, _: &Promote, _, cx| this.promote(cx)))
             .on_action(cx.listener(|this, _: &Chips, w, cx| this.focus_chips(w, cx)))
+            .on_action(cx.listener(|this, _: &PickLink, w, cx| this.pick_link(w, cx)))
             .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.reorder(true, cx)))
             .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.reorder(false, cx)))
             .on_action(cx.listener(|this, _: &ToggleDoneSection, _, cx| {

@@ -15,6 +15,7 @@ mod keymap;
 mod leader;
 mod lightbox;
 mod limits;
+mod link_picker;
 mod markdown;
 mod palette;
 mod panel;

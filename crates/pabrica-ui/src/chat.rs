@@ -49,7 +49,7 @@ const CREATE_ROW_KEYS: &str = "ctrl-shift-enter";
 /// Stops Claude's answer. Esc is the input's, so it cannot be Esc.
 const STOP_KEYS: &str = "ctrl-.";
 
-gpui::actions!(chat, [StopAnswer, Escape, StartTyping]);
+gpui::actions!(chat, [StopAnswer, Escape, StartTyping, PickLink]);
 
 struct CreateRowBound;
 impl gpui::Global for CreateRowBound {}
@@ -406,7 +406,7 @@ impl Conversation {
 /// The Ask Claude side panel.
 pub struct ChatPanel {
     engine: EngineHandle,
-    convo: Conversation,
+    pub(crate) convo: Conversation,
     chats: Vec<Chat>,
     context: Option<ScreenContext>,
     include_context: bool,
@@ -469,6 +469,7 @@ impl ChatPanel {
                 gpui::KeyBinding::new("escape", Escape, Some("ChatPanel")),
                 // The box binds Enter itself, so this one only fires when the panel, not the box, has focus.
                 gpui::KeyBinding::new("enter", StartTyping, Some("ChatPanel")),
+                gpui::KeyBinding::new("g x", PickLink, Some("ChatPanel && !Input")),
             ]);
             cx.bind_keys(crate::reading_cursor::bindings("ChatPanel && !Input"));
         }
@@ -1438,6 +1439,26 @@ impl Render for ChatPanel {
         }))
         .on_action(cx.listener(|p, _: &Escape, window, cx| p.escape(window, cx)))
         .on_action(cx.listener(|p, _: &StartTyping, window, cx| p.start_typing(window, cx)))
+        .on_action(cx.listener(|p, _: &PickLink, window, cx| {
+            // Through the same channel a click uses, so pabrica links open in the app.
+            let links = p
+                .convo
+                .messages
+                .iter()
+                .flat_map(|m| crate::link_picker::links_in(&m.text_md));
+            let items = links
+                .map(|(label, url)| {
+                    let tx = p.links.clone();
+                    crate::link_picker::Item {
+                        label: format!("{label}  {url}"),
+                        does: std::rc::Rc::new(move |_, _| {
+                            let _ = tx.send(url.clone());
+                        }),
+                    }
+                })
+                .collect();
+            crate::link_picker::open(items, window, cx);
+        }))
         .on_key_down(cx.listener(|p, ev: &gpui::KeyDownEvent, window, cx| {
             let k = &ev.keystroke;
             let vim = crate::keymap::ActiveKeys::get(cx).vim();

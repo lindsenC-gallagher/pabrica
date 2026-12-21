@@ -144,11 +144,8 @@ static TODO: &[Entry] = &[
     named("s", "Snooze", "todo::Snooze"),
     named("l", "Add a link", "todo::AddLink"),
     named("o", "Open the link", "todo::OpenLink"),
-    named(
-        "c",
-        "Due, reminders and links: h l move, Enter opens, x removes",
-        "todo::Chips",
-    ),
+    named("g", "Links and diagrams in the todo", "todo::PickLink"),
+    named("c", "Due date, reminders and links by key", "todo::Chips"),
     named("p", "Promote to a row", "todo::Promote"),
     named("u", "Undo", "todo::Undo"),
     named("/", "Filter", "todo::Filter"),
