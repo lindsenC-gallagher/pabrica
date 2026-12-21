@@ -33,6 +33,7 @@ Vim style keeps every default key and adds these. None of them fire in a text bo
 | `Shift+J` / `Shift+K` | Focus the next / previous pane, wrapping round. |
 | `Ctrl+F` / `Ctrl+B` | Forward / back, like `Alt+Right` and `Alt+Left` (which vim style unbinds). In a web tab, the page's forward and back; the web toolbar's tooltips name these keys. The terminal and text boxes keep both; the DevOps page keeps `Ctrl+F` for its filter. |
 | `Ctrl+Q` | Quit, as in the default style (also `Space Q`). |
+| `?` | Every key: the app's, vim's, the leader's, and each page's (Board, Todo, History, DevOps, Ask Claude, Terminal, Files, Search, the diagram lightbox and a web page). `j`/`k` and `Ctrl+D`/`Ctrl+U` scroll it, `g g` and `G` go to the ends, `Esc` closes it. The page lists are read from the bindings in force (`key_sheet::page_lines`), so they never drift from the code. Test: `the_key_sheet_lists_every_page_and_scrolls_by_key`. |
 | `Space` | Leader: a which-key menu in the bottom-right corner. Press a listed key to run it. `+` entries open a group. `Esc` or any other key closes it. |
 
 - **Leader menu**: `/` search, `a` Ask Claude, `c` new chat, `b` `t` `h` `s` pages, `n` notifications, `q` pause or resume the queue, `e` collapse the sidebar, `p` pin the detail pane, `?` all shortcuts, `r` +Recent (1 to 9), `w` +Board (hold, new row, split, closed tasks, graveyard), `z` +Zoom. It is built from the shortcut table (`leader::ROOT`), so labels match.

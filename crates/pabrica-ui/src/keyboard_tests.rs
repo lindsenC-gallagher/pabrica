@@ -832,3 +832,38 @@ fn alt_shift_j_moves_the_selected_task_down_its_row() {
         assert!(order(cx) > before, "Alt+Shift+J moved it down");
     });
 }
+
+#[test]
+fn the_key_sheet_lists_every_page_and_scrolls_by_key() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (_ws, cx) = open(&mut app);
+        let board = cx.update(|_, cx| crate::key_sheet::page_lines(&["Board"], cx));
+        assert!(
+            board
+                .iter()
+                .any(|(h, k)| h == "Move row up" && k.contains("Alt+K")),
+            "{board:?}"
+        );
+        let todo = cx.update(|_, cx| crate::key_sheet::page_lines(&["TodoList"], cx));
+        assert!(todo.iter().any(|(h, _)| h == "Pick link"), "{todo:?}");
+        cx.simulate_keystrokes("?");
+        assert!(
+            cx.update(|w, cx| w.has_active_dialog(cx)),
+            "? opens the sheet"
+        );
+        cx.simulate_keystrokes("escape");
+        let sheet = cx.update(crate::key_sheet::open);
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        let y =
+            |cx: &mut VisualTestContext| sheet.read_with(cx, |s, _| f32::from(s.scroll.offset().y));
+        cx.simulate_keystrokes("j j ctrl-d");
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        let down = y(cx);
+        assert!(down < 0.0, "j and Ctrl+D scroll it: {down}");
+        cx.simulate_keystrokes("g g");
+        assert_eq!(y(cx), 0.0, "gg goes back to the top");
+        cx.simulate_keystrokes("escape");
+        assert!(!cx.update(|w, cx| w.has_active_dialog(cx)), "Esc closes it");
+    });
+}

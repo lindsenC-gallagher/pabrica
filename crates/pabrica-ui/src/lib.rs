@@ -11,6 +11,7 @@ mod detail;
 mod devops;
 mod history;
 mod hover_scroll;
+mod key_sheet;
 mod keymap;
 mod leader;
 mod lightbox;

@@ -1375,53 +1375,7 @@ impl Workspace {
             window.close_dialog(cx);
             return;
         }
-        window.open_dialog(cx, |dialog, _, cx| {
-            let muted = cx.theme().muted_foreground;
-            let keys = ActiveKeys::get(cx);
-            let vim = if keys.vim() { VIM_SHORTCUTS } else { &[] };
-            let all: Vec<_> = SHORTCUTS.iter().chain(vim).collect();
-            let mut groups: Vec<&str> = all.iter().map(|s| s.group).collect();
-            groups.dedup();
-            let mut cols = h_flex().gap_8().items_start();
-            for g in groups {
-                let mut col = v_flex()
-                    .gap_1()
-                    .w(px(260.0))
-                    .child(div().pb_1().text_sm().text_color(muted).child(g));
-                for s in all.iter().filter(|s| s.group == g) {
-                    col = col.child(
-                        h_flex()
-                            .justify_between()
-                            .gap_4()
-                            .text_sm()
-                            .child(s.help)
-                            .child(Kbd::label(display_keys(&keys.keys(s)))),
-                    );
-                }
-                cols = cols.child(col);
-            }
-            if keys.vim() {
-                let mut col = v_flex()
-                    .gap_1()
-                    .w(px(260.0))
-                    .child(div().pb_1().text_sm().text_color(muted).child("Leader"));
-                for e in leader::ROOT {
-                    col = col.child(
-                        h_flex()
-                            .justify_between()
-                            .gap_4()
-                            .text_sm()
-                            .child(leader_label(e))
-                            .child(Kbd::label(display_keys(&format!("space {}", e.key)))),
-                    );
-                }
-                cols = cols.child(col);
-            }
-            dialog
-                .title("Keyboard shortcuts")
-                .w(px(880.0))
-                .child(cols.flex_wrap())
-        });
+        crate::key_sheet::open(window, cx);
     }
 
     fn on_event(&mut self, ev: Event, window: &mut Window, cx: &mut Context<Self>) {
