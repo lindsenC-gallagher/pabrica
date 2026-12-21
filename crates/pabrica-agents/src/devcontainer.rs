@@ -367,6 +367,11 @@ mod tests {
         }
         // The values reach docker through its own env, which `-e NAME` passes on.
         assert_eq!(pty.env, env);
+        assert_eq!(
+            pty.program,
+            crate::pty::DOCKER,
+            "never the extensionless script on Windows"
+        );
     }
 
     #[test]

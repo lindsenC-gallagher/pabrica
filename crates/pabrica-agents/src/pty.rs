@@ -53,7 +53,7 @@ impl PtySpec {
     /// The same command inside dev container `c`, where it is called `program` (`bash`, `claude`).
     pub fn in_container(self, c: &crate::devcontainer::Container, program: &str) -> Self {
         Self {
-            program: "docker".into(),
+            program: DOCKER.into(),
             args: c.exec_args(program, &self.args, &self.env, true),
             cwd: self.cwd,
             size: self.size,
@@ -61,6 +61,14 @@ impl PtySpec {
         }
     }
 }
+
+/// The pty looks the name up on PATH as given, and Docker Desktop puts an extensionless
+/// shell script `docker` beside `docker.exe`, which Windows cannot start (os error 193).
+pub const DOCKER: &str = if cfg!(windows) {
+    "docker.exe"
+} else {
+    "docker"
+};
 
 /// PowerShell 7 (`pwsh.exe` on PATH) on Windows, else `COMSPEC`; `SHELL` elsewhere.
 pub fn default_shell() -> String {

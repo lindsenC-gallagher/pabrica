@@ -384,7 +384,7 @@ impl ClaudeDriver {
         let (program, args, env) = match &spec.container {
             // The env goes into the container by name; `claude` there is the container's own.
             Some(c) => (
-                PathBuf::from("docker"),
+                PathBuf::from(crate::pty::DOCKER),
                 c.exec_args("claude", &claude_args(spec), &spec.env, false),
                 spec.env.clone(),
             ),
