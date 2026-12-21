@@ -28,6 +28,18 @@ use crate::keymap::{
     SnoozeSelected,
 };
 
+/// The feed icon, so a mention, a PR, a work item change and the rest tell apart at a glance.
+pub fn kind_icon(kind: NotificationKind) -> gpui_component::Icon {
+    use gpui_kit_assets::IconName as K;
+    match (kind, kind.group()) {
+        (NotificationKind::WorkItemChanged, _) => K::SquareKanban.into(),
+        (_, NotifyGroup::Mentions) => K::AtSign.into(),
+        (_, NotifyGroup::WaitingOnMe) => K::Hand.into(),
+        (_, NotifyGroup::Prs) => K::GitPullRequest.into(),
+        (_, NotifyGroup::Other) => gpui_component::IconName::Bell.into(),
+    }
+}
+
 /// Whether every word of `q` is in the title or body, case ignored.
 fn feed_matches(n: &Notification, q: &str) -> bool {
     let text = format!("{} {}", n.title, n.body).to_lowercase();
@@ -459,6 +471,11 @@ impl Render for Feed {
         }
         for (i, n) in self.items.iter().enumerate() {
             let selected = i == self.cursor;
+            let icon = kind_icon(n.kind)
+                .small()
+                .flex_none()
+                .mt(px(2.0))
+                .text_color(theme.muted_foreground);
             let title = div().flex_1().min_w_0().child(n.title.clone());
             let title = if n.read_at.is_none() {
                 title.font_weight(gpui::FontWeight::BOLD)
@@ -478,7 +495,7 @@ impl Render for Feed {
                         f.open(i, cx);
                     }))
                     .child(
-                        h_flex().items_start().gap_2().child(title).child(
+                        h_flex().items_start().gap_2().child(icon).child(title).child(
                             Button::new(("feed-snooze", i))
                                 .flex_none()
                                 .label("Snooze 1h")
