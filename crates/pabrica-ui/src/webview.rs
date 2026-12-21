@@ -1,7 +1,6 @@
-//! Links to GitHub, GitLab and Azure DevOps open in pabrica's own web view, a pane that takes
-//! the main window's page area (U7, U10); other links,
-//! and every link when `ui.webview` is off, open in the browser. Right-click a code link for
-//! Open here, Open in browser and Copy link.
+//! Every web link opens in pabrica's own web view, a pane that takes the main window's page
+//! area (U7, U10). Ctrl+click, Ctrl+O, `mailto:` links, and every link when `ui.webview` is off,
+//! go to the system browser. Right-click a link for Open here, Open in browser and Copy link.
 
 use gpui::{App, ClipboardItem, Global, InteractiveElement, ParentElement, Styled};
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
@@ -86,9 +85,9 @@ impl LinkPolicy {
             || KNOWN.iter().any(|k| host.ends_with(&format!(".{k}")))
     }
 
-    /// Whether `url` opens in the web view.
+    /// Whether `url` opens in the web view: any `http(s)` page while the web view is on.
     pub fn opens_here(&self, url: &str) -> bool {
-        self.enabled && self.is_code_link(url)
+        self.enabled && web_scheme(url)
     }
 }
 
@@ -310,13 +309,36 @@ pub fn toggle_site_key(host: &str, key: &str, cx: &mut App) {
     .detach();
 }
 
-/// Opens `url`: code links in the web view, the rest in the browser.
+/// Opens `url`: web pages in the web view, the rest in the browser.
 pub fn open(url: &str, cx: &mut App) {
-    if policy(cx).opens_here(url) {
+    open_with(url, false, cx);
+}
+
+/// The one place that decides where a link goes; `external` is Ctrl held, or Ctrl+O.
+pub fn open_with(url: &str, external: bool, cx: &mut App) {
+    if !external && policy(cx).opens_here(url) {
         open_here(url, cx);
     } else {
         open_external(url, cx);
     }
+}
+
+/// Opens `url` for a click: Ctrl+click sends it to the system browser.
+pub fn open_click(url: &str, event: &gpui::ClickEvent, cx: &mut App) {
+    open_with(url, external_click(event), cx);
+}
+
+/// Whether a click asks for the system browser: Ctrl held.
+pub fn external_click(event: &gpui::ClickEvent) -> bool {
+    event.modifiers().control
+}
+
+/// The line every link tooltip ends with.
+pub const CTRL_TIP: &str = "Ctrl+click: open in your browser";
+
+/// A link's tooltip: the URL, and how to send it to the browser.
+pub fn link_tip(url: &str) -> String {
+    format!("{url}\n{CTRL_TIP}")
 }
 
 /// Where "Open here" sends a URL: the main window's shell registers itself at start.
@@ -356,10 +378,10 @@ impl LinkAction {
         }
     }
 
-    /// The items a link's menu shows: all three for a code link, browser and copy otherwise.
-    pub fn for_link(policy: &LinkPolicy, url: &str) -> Vec<LinkAction> {
+    /// The items a link's menu shows: all three for a web page, browser and copy otherwise.
+    pub fn for_link(url: &str) -> Vec<LinkAction> {
         let mut out = Vec::new();
-        if policy.is_code_link(url) {
+        if web_scheme(url) {
             out.push(LinkAction::OpenHere);
         }
         out.extend([LinkAction::OpenInBrowser, LinkAction::CopyLink]);
@@ -376,8 +398,8 @@ impl LinkAction {
 }
 
 /// Fills a context menu with the actions for `url`.
-pub fn link_menu(mut menu: PopupMenu, url: &str, cx: &App) -> PopupMenu {
-    for action in LinkAction::for_link(&policy(cx), url) {
+pub fn link_menu(mut menu: PopupMenu, url: &str) -> PopupMenu {
+    for action in LinkAction::for_link(url) {
         let url = url.to_owned();
         menu = menu.item(
             PopupMenuItem::new(action.label()).on_click(move |_, _, cx| action.run(&url, cx)),
@@ -391,7 +413,7 @@ pub fn with_link_menu<E>(el: E, url: String) -> gpui_component::menu::ContextMen
 where
     E: InteractiveElement + ParentElement + Styled + 'static,
 {
-    el.context_menu(move |menu, _, cx| link_menu(menu, &url, cx))
+    el.context_menu(move |menu, _, _| link_menu(menu, &url))
 }
 
 /// A link to `url` showing the URL: click opens it, right-click shows the link menu.
@@ -399,13 +421,15 @@ pub fn link(id: impl Into<gpui::ElementId>, url: String, cx: &App) -> impl gpui:
     use gpui::StatefulInteractiveElement;
     use gpui_component::ActiveTheme;
     let open_url = url.clone();
+    let tip = link_tip(&url);
     let el = gpui::div()
         .id(id)
         .text_sm()
         .text_color(cx.theme().link)
         .cursor_pointer()
         .child(url.clone())
-        .on_click(move |_, _, cx| open(&open_url, cx));
+        .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+        .on_click(move |ev, _, cx| open_click(&open_url, ev, cx));
     with_link_menu(el, url)
 }
 
@@ -413,8 +437,8 @@ pub fn link(id: impl Into<gpui::ElementId>, url: String, cx: &App) -> impl gpui:
 mod tests {
     /// gpui's default link handler opens any scheme through the shell, so every markdown view
     /// in the app must set its own (security review 2026-12-21, finding 1).
-    #[test]
-    fn every_markdown_view_routes_its_links_through_the_policy() {
+    /// Every `.rs` file under the crate's `src`.
+    fn sources() -> Vec<std::path::PathBuf> {
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 let p = e.path();
@@ -426,14 +450,32 @@ mod tests {
             }
         }
         let mut files = Vec::new();
-        walk(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("src")
-                .as_path(),
-            &mut files,
-        );
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        walk(&src, &mut files);
+        files
+    }
+
+    /// One helper decides where a link goes, so no other file opens the browser itself.
+    #[test]
+    fn only_this_module_opens_the_system_browser() {
+        for f in sources() {
+            let name = f.file_name().unwrap().to_string_lossy();
+            let src = std::fs::read_to_string(&f).unwrap();
+            // markdown.rs opens a local attachment file, not a link.
+            let allowed = name == "webview.rs"
+                || (name == "markdown.rs" && src.matches("open_url(").count() == 1);
+            assert!(
+                allowed || !src.contains("open_url("),
+                "{}: calls open_url",
+                f.display()
+            );
+        }
+    }
+
+    #[test]
+    fn every_markdown_view_routes_its_links_through_the_policy() {
         let views = ["TextView::markdown(", "TextView::new(", "TextView::html("];
-        for f in files {
+        for f in sources() {
             let src = std::fs::read_to_string(&f).unwrap();
             for (i, _) in src.match_indices("TextView::") {
                 let rest = &src[i..];
@@ -491,12 +533,31 @@ mod tests {
             "https://gitlab.example.com/g/p/-/issues/9",
             "https://gist.github.com/x",
         ] {
-            assert!(p.opens_here(url), "{url}");
+            assert!(p.is_code_link(url), "{url}");
         }
         for url in [
             "https://wiki.example.com/doors",
             "https://notgithub.com/x",
             "pabrica://agent/1",
+        ] {
+            assert!(!p.is_code_link(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn every_web_page_opens_here_and_the_rest_in_the_system() {
+        let p = LinkPolicy::from_config(&config());
+        for url in [
+            "https://github.com/example/doors/pull/42",
+            "https://wiki.example.com/doors",
+            "http://localhost:3000/x",
+        ] {
+            assert!(p.opens_here(url), "{url}");
+        }
+        for url in [
+            "mailto:me@example.com",
+            "pabrica://agent/1",
+            "file:///C:/x.bat",
         ] {
             assert!(!p.opens_here(url), "{url}");
         }
@@ -508,9 +569,10 @@ mod tests {
         c["ui"] = json!({ "webview": false });
         let p = LinkPolicy::from_config(&c);
         assert!(!p.opens_here("https://github.com/a/b"));
+        assert!(!p.opens_here("https://wiki.example.com"));
         // The menu still offers Open here, so one page can still open inside pabrica.
         assert_eq!(
-            LinkAction::for_link(&p, "https://github.com/a/b"),
+            LinkAction::for_link("https://github.com/a/b"),
             [
                 LinkAction::OpenHere,
                 LinkAction::OpenInBrowser,
@@ -586,13 +648,12 @@ mod tests {
     }
 
     #[test]
-    fn other_links_get_browser_and_copy_only() {
-        let p = LinkPolicy::default();
+    fn mail_links_get_browser_and_copy_only() {
         assert_eq!(
-            LinkAction::for_link(&p, "https://wiki.example.com"),
+            LinkAction::for_link("mailto:me@example.com"),
             [LinkAction::OpenInBrowser, LinkAction::CopyLink]
         );
-        let labels: Vec<_> = LinkAction::for_link(&p, "https://github.com/a")
+        let labels: Vec<_> = LinkAction::for_link("https://wiki.example.com/a")
             .iter()
             .map(|a| a.label())
             .collect();

@@ -47,7 +47,7 @@ Vim style keeps every default key and adds these. None of them fire in a text bo
 - **A list grouped by day**: Today, Yesterday, then dates.
 - **Each line**: time, kind icon, title, and where it came from (repo, project).
 - **Filter** by kind with chips and by text with `/`.
-- **`Enter` opens** the item in pabrica. `o` opens PRs and work items in the browser.
+- **`Enter` opens** the item in pabrica. `o` opens PRs and work items in a pabrica web tab; `Ctrl+O` opens them in your browser.
 - **Clear history** removes everything, or everything older than a date. Pinned items are kept.
 
 **What counts as a visit**
@@ -138,7 +138,7 @@ History page built by S12 (`pabrica-ui/src/history.rs`). The sidebar, `NavStack`
 
 - **List** grouped by local day (Today, Yesterday, then dates), newest first, with time, kind and subtitle.
 - **Filter** by kind chips (keys `1` to `5`) and by text (`/`). `Esc` in the text box leaves it with the text kept (as on the board); `Esc` on the list clears both (2026-12-21).
-- **Keys**: `↑↓`/`jk` move, `Enter` opens (emits `OpenEntity`), `o` opens PRs, work items and links in the browser.
+- **Keys**: `↑↓`/`jk` move, `Enter` opens (emits `OpenEntity`), `o` opens PRs, work items and links in a web tab, `Ctrl+O` in your browser.
 - **Paging**: 100 entries per page. More load when the selection reaches the end or on "Load older".
 - **Clear history** and "Clear older than 30 days". The engine keeps pinned items.
 - **Unit tests**: day labels and grouping, filter building, chip toggling.

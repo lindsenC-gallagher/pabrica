@@ -112,7 +112,7 @@ pub(super) fn markdown_with(
         None => TextView::markdown(id, text.to_owned()).selectable(true),
     };
     // Without a handler gpui opens any scheme with ShellExecute (file://, ms-*): route through the policy.
-    let view = view.on_link_click(|url, _, _, cx| crate::webview::open(url, cx));
+    let view = view.on_link_click(|url, ev, _, cx| crate::webview::open_click(url, ev, cx));
     match images {
         Some(i) => view.image_source(i.resolver()).into_any_element(),
         None => view.into_any_element(),
@@ -479,8 +479,8 @@ fn task_overview(
             .label(format!("PR #{number} on GitHub"))
             .xsmall()
             .outline()
-            .tooltip(url.clone())
-            .on_click(move |_, _, cx| crate::webview::open(&open, cx));
+            .tooltip(crate::webview::link_tip(&url))
+            .on_click(move |ev, _, cx| crate::webview::open_click(&open, ev, cx));
         meta = meta.child(crate::webview::with_link_menu(div().child(link), url));
     }
     let open_deps = waits_on(&t.deps);
@@ -1409,7 +1409,7 @@ fn timeline_view(
                 let line = line
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.secondary))
-                    .on_click(move |_, _, cx| crate::webview::open(&open, cx));
+                    .on_click(move |ev, _, cx| crate::webview::open_click(&open, ev, cx));
                 list = list.child(crate::webview::with_link_menu(line, url));
             }
             None => list = list.child(line),
@@ -1418,8 +1418,8 @@ fn timeline_view(
     list
 }
 
-/// Opens the PR or work item: in the web view for a code host (U7), else in the browser.
-/// Right-click it for Open in browser and Copy link.
+/// Opens the PR or work item: in the web view (U7), Ctrl+click in your browser.
+/// Right-click it for Open here, Open in browser and Copy link.
 fn open_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> gpui::AnyElement {
     let url = pane.url();
     let here = url
@@ -1430,34 +1430,18 @@ fn open_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> gpui::AnyElem
         .small()
         .ghost()
         .tooltip(if here {
-            "Open  O"
+            "Open  O\nCtrl+click or Ctrl+O: open in your browser"
         } else {
             "Open in browser  O"
         })
         .disabled(url.is_none())
-        .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx)));
-    // A second button only when the first would leave the app.
-    let in_app = url.as_deref().is_some_and(|u| {
-        !here && crate::webview::policy(cx).enabled && crate::webview::web_scheme(u)
-    });
-    let here_button = in_app.then(|| {
-        Button::new("detail-open-here")
-            .icon(gpui_kit_assets::IconName::Globe)
-            .small()
-            .ghost()
-            .tooltip("Open in pabrica  Shift+O")
-            .on_click(cx.listener(|this, _, _, cx| this.open_here(cx)))
-    });
-    let button = match url {
+        .on_click(cx.listener(|this, ev, _, cx| {
+            this.open_in_browser(crate::webview::external_click(ev), cx)
+        }));
+    match url {
         Some(url) => crate::webview::with_link_menu(div().child(button), url).into_any_element(),
         None => button.into_any_element(),
-    };
-    div()
-        .flex()
-        .items_center()
-        .children(here_button)
-        .child(button)
-        .into_any_element()
+    }
 }
 
 #[cfg(test)]

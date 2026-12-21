@@ -186,7 +186,7 @@ static TODO: &[Entry] = &[
 ];
 
 static HISTORY: &[Entry] = &[
-    named("o", "Open in the browser", "history::OpenInBrowser"),
+    named("o", "Open", "history::OpenInBrowser"),
     named("/", "Filter", "history::FocusFilter"),
     named("c", "Clear the filters", "history::ClearFilters"),
 ];

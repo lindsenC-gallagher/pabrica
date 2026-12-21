@@ -766,9 +766,9 @@ fn link_line(i: usize, l: &WorkItemLink, cx: &mut Context<DetailPane>) -> impl I
                 .text_color(theme.link)
                 .child(shown),
         )
-        .on_click(cx.listener(move |this, _, _, cx| match &target {
+        .on_click(cx.listener(move |this, ev, _, cx| match &target {
             Some(t) => this.open(t.clone(), cx),
-            None => crate::webview::open(&url, cx),
+            None => crate::webview::open_click(&url, ev, cx),
         }));
     crate::webview::with_link_menu(line, menu_url)
 }

@@ -471,7 +471,7 @@ pub struct ChatPanel {
     _subs: Vec<Subscription>,
     _events: Task<()>,
     /// Link clicks arrive here; the markdown view's handler must be `Send`.
-    links: flume::Sender<String>,
+    links: flume::Sender<(String, bool)>,
     _links: Task<()>,
     /// Ask Claude's model and effort, from `agents.chat_model` and `agents.chat_effort`.
     pub(crate) model: String,
@@ -565,7 +565,7 @@ impl ChatPanel {
             Some(Stop::Big) => crate::panel::toggle_modal(window, cx),
             Some(Stop::Close) => cx.emit(ChatPanelEvent::Close),
             Some(Stop::Link(_, url)) => {
-                let _ = self.links.send(url);
+                let _ = self.links.send((url, false));
             }
             // A message or a tool line has nothing to press; Allow stays a click.
             Some(Stop::Message(_) | Stop::Tool(..)) => {}
@@ -625,12 +625,12 @@ impl ChatPanel {
                 }
             }
         });
-        let (links, clicked) = flume::unbounded::<String>();
+        let (links, clicked) = flume::unbounded::<(String, bool)>();
         let open_links = cx.spawn(async move |this, cx| {
-            while let Ok(url) = clicked.recv_async().await {
+            while let Ok((url, external)) = clicked.recv_async().await {
                 let done = this.update(cx, |_, cx| match parse_link(&url) {
                     Some(e) => cx.emit(ChatPanelEvent::Open(e)),
-                    None => crate::webview::open(&url, cx),
+                    None => crate::webview::open_with(&url, external, cx),
                 });
                 if done.is_err() {
                     break;
@@ -1149,8 +1149,8 @@ impl ChatPanel {
                         m.text_md.clone(),
                     )
                     .selectable(true)
-                    .on_link_click(move |url, _, _, _| {
-                        let _ = links.send(url.to_string());
+                    .on_link_click(move |url, ev, _, _| {
+                        let _ = links.send((url.to_string(), crate::webview::external_click(ev)));
                     }),
                 ),
             );
@@ -1621,7 +1621,7 @@ impl Render for ChatPanel {
                     crate::link_picker::Item {
                         label: format!("{label}  {url}"),
                         does: std::rc::Rc::new(move |_, _| {
-                            let _ = tx.send(url.clone());
+                            let _ = tx.send((url.clone(), false));
                         }),
                     }
                 })

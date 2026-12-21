@@ -685,9 +685,10 @@ impl DetailPane {
         }
     }
 
-    pub fn open_in_browser(&mut self, cx: &mut Context<Self>) {
+    /// `o`: opens the PR or work item, in the app unless `external` (Ctrl+O, Ctrl+click).
+    pub fn open_in_browser(&mut self, external: bool, cx: &mut Context<Self>) {
         match self.url() {
-            Some(url) => crate::webview::open(&url, cx),
+            Some(url) => crate::webview::open_with(&url, external, cx),
             None => self.status = Some("Nothing to open".into()),
         }
         cx.notify();
@@ -1458,7 +1459,14 @@ impl Render for DetailPane {
                 this.visual = None;
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &k::OpenInBrowser, _, cx| this.open_in_browser(cx)))
+            .on_action(
+                cx.listener(|this, _: &k::OpenInBrowser, _, cx| this.open_in_browser(false, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &k::OpenInSystemBrowser, _, cx| {
+                    this.open_in_browser(true, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &k::OpenHere, _, cx| this.open_here(cx)))
             .on_action(cx.listener(|this, _: &k::Refresh, _, cx| this.refresh_remote(cx)))
             .on_action(cx.listener(|this, _: &k::NextTab, _, cx| this.step_tab(true, cx)))

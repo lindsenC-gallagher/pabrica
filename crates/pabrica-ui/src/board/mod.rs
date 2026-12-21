@@ -1092,11 +1092,12 @@ impl BoardView {
         cx.notify();
     }
 
-    fn open_in_browser(&mut self, cx: &mut Context<Self>) {
+    /// `o`: the PR or work item in the app; `external` (Ctrl+O) in your browser.
+    fn open_in_browser(&mut self, external: bool, cx: &mut Context<Self>) {
         if let Some(d) = &self.detail {
-            d.update(cx, |d, cx| d.open_in_browser(cx));
+            d.update(cx, |d, cx| d.open_in_browser(external, cx));
         } else if let Some(url) = self.selected_url() {
-            crate::webview::open(&url, cx);
+            crate::webview::open_with(&url, external, cx);
         }
     }
 

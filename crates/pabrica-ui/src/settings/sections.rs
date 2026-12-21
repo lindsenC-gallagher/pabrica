@@ -1049,8 +1049,8 @@ impl SettingsPage {
             ))
             .child(self.switch_row(
                 "ui.webview",
-                "Open code links in pabrica",
-                "GitHub, GitLab and Azure DevOps links open in pabrica's web view. Right-click a link to open it in your browser.",
+                "Open links in pabrica",
+                "Web links open in pabrica's web view. Ctrl+click a link, or press Ctrl+O, to open it in your browser.",
                 cx,
             ))
             .child(self.section_title("Themes", cx))

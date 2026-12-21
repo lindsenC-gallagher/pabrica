@@ -105,7 +105,10 @@ In vim style the sidebar collapses with `Space E`, and the board's hold toggle i
 
 ## Links open inside pabrica
 
-GitHub, GitLab and Azure DevOps links (PRs, issues, work items, commits) open in a pabrica web view window beside the main one. Other links open in your browser.
+Every web link (PRs, work items, docs, anything `http(s)`) opens in a pabrica web tab. To use your own browser instead:
+
+- **Ctrl+click** the link, or
+- press **`Ctrl+O`** on the selected row or history entry, or in the detail pane.
 
 - **Right-click a link** for **Open here**, **Open in browser** and **Copy link**.
 - **Sign in once.** The web view keeps its own sign-in in pabrica's data folder; `--demo` has its own. pabrica never hands it your tokens.

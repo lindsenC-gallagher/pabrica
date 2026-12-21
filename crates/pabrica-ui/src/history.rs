@@ -107,6 +107,7 @@ gpui::actions!(
         SelectNext,
         Open,
         OpenInBrowser,
+        OpenInSystemBrowser,
         FocusFilter,
         LeaveFilter,
         ClearFilters,
@@ -140,6 +141,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("j", SelectNext, c),
         KeyBinding::new("enter", Open, c),
         KeyBinding::new("o", OpenInBrowser, c),
+        KeyBinding::new("ctrl-o", OpenInSystemBrowser, c),
         KeyBinding::new("/", FocusFilter, c),
         KeyBinding::new("escape", ClearFilters, c),
         KeyBinding::new("1", Kind1, c),
@@ -324,13 +326,13 @@ impl HistoryPage {
         }
     }
 
-    /// `o`: PRs, work items and links open in the browser.
-    fn open_in_browser(&mut self, cx: &mut Context<Self>) {
+    /// `o`: PRs, work items and links open in the app; `external` (Ctrl+O) in your browser.
+    fn open_in_browser(&mut self, external: bool, cx: &mut Context<Self>) {
         let Some(target) = self.selected().map(|e| e.target.clone()) else {
             return;
         };
         let cmd = match target {
-            EntityRef::Url(u) => return crate::webview::open(&u, cx),
+            EntityRef::Url(u) => return crate::webview::open_with(&u, external, cx),
             EntityRef::Pr(pr) => Command::PrGet { pr, fresh: false },
             EntityRef::WorkItem(wi) => Command::WorkItemGet { wi, fresh: false },
             _ => return,
@@ -345,7 +347,7 @@ impl HistoryPage {
             };
             let _ = this.update(cx, |this, cx| {
                 match url {
-                    Ok(u) => crate::webview::open(&u, cx),
+                    Ok(u) => crate::webview::open_with(&u, external, cx),
                     Err(e) => this.error = Some(e),
                 }
                 cx.notify();
@@ -565,8 +567,13 @@ impl Render for HistoryPage {
                     .on_action(cx.listener(|this, _: &Open, _, cx| this.open(cx)))
                     .map(|d| crate::reading_cursor::on_sections(d, cx, Self::jump_day))
                     .on_action(
-                        cx.listener(|this, _: &OpenInBrowser, _, cx| this.open_in_browser(cx)),
+                        cx.listener(|this, _: &OpenInBrowser, _, cx| {
+                            this.open_in_browser(false, cx)
+                        }),
                     )
+                    .on_action(cx.listener(|this, _: &OpenInSystemBrowser, _, cx| {
+                        this.open_in_browser(true, cx)
+                    }))
                     .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
                         this.filter.update(cx, |s, cx| s.focus(window, cx))
                     }))

@@ -180,6 +180,7 @@ pub mod detail {
         detail,
         [
             OpenInBrowser,
+            OpenInSystemBrowser,
             OpenHere,
             Refresh,
             NextTab,
@@ -890,6 +891,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(detail::OpenInBrowser),
         DETAIL_GROUP,
         "Open the PR or work item",
+        false,
+    ),
+    s(
+        "ctrl-o",
+        Some(DETAIL),
+        || Box::new(detail::OpenInSystemBrowser),
+        DETAIL_GROUP,
+        "Open the PR or work item in your browser",
         false,
     ),
     s(

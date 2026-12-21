@@ -20,6 +20,7 @@ use super::nav::{
 };
 use super::{BoardView, SLIDE};
 use crate::theme::{kind_color, status_color};
+use crate::webview::CTRL_TIP;
 
 /// Pipeline phases shown on the stepper; Proposed and Complete are its ends.
 const STEPS: [Phase; 6] = [
@@ -357,8 +358,13 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                         }
                     }))
                     .on_action(
-                        cx.listener(|this, _: &OpenInBrowser, _, cx| this.open_in_browser(cx)),
+                        cx.listener(|this, _: &OpenInBrowser, _, cx| {
+                            this.open_in_browser(false, cx)
+                        }),
                     )
+                    .on_action(cx.listener(|this, _: &OpenInSystemBrowser, _, cx| {
+                        this.open_in_browser(true, cx)
+                    }))
                     .on_action(cx.listener(|this, _: &OpenHere, _, cx| this.open_here(cx)))
                     .on_action(cx.listener(|this, _: &RefreshPr, _, cx| this.refresh_pr(cx)))
                     .on_action(cx.listener(|this, _: &RefreshAll, _, cx| this.refresh_all(cx)))
@@ -494,7 +500,7 @@ fn selectable(id: &'static str, text: &str, color: Hsla) -> Div {
     div().min_w_0().text_color(color).child(
         gpui_component::text::TextView::markdown(id, escaped)
             .selectable(true)
-            .on_link_click(|url, _, _, cx| crate::webview::open(url, cx)),
+            .on_link_click(|url, ev, _, cx| crate::webview::open_click(url, ev, cx)),
     )
 }
 
@@ -781,7 +787,10 @@ fn row_header(
             Some(w) => value(wi_text(w))
                 .id((id, index))
                 .tooltip({
-                    let full = wi_text(w);
+                    let full = match &url {
+                        Some(_) => format!("{}\n{CTRL_TIP}", wi_text(w)),
+                        None => wi_text(w),
+                    };
                     move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(full.clone()).build(window, cx)
                     }
@@ -790,10 +799,10 @@ fn row_header(
                 .cursor_pointer()
                 .hover(|s| s.underline())
                 // The work item itself in TFS; pabrica's own summary when its URL is not known yet.
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, ev, _, cx| {
                     cx.stop_propagation();
                     match &url {
-                        Some(u) => crate::webview::open(u, cx),
+                        Some(u) => crate::webview::open_click(u, ev, cx),
                         None => this.open_wi_tab(rid.clone(), cx),
                     }
                 }))
@@ -819,17 +828,18 @@ fn row_header(
     let ado_item = line().child(label(item_label)).child(match parent {
         Some(p) => {
             let full = format!("AB#{} {}", p.wi.id, p.title);
-            value(full.clone())
+            let tip = format!("{full}\n{CTRL_TIP}");
+            value(full)
                 .id(("wi-parent", index))
                 .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
                 .text_color(theme.info)
                 .cursor_pointer()
                 .hover(|s| s.underline())
-                .on_click(move |_, _, cx| {
+                .on_click(move |ev, _, cx| {
                     cx.stop_propagation();
-                    crate::webview::open(&p.url, cx);
+                    crate::webview::open_click(&p.url, ev, cx);
                 })
                 .into_any_element()
         }
@@ -899,19 +909,20 @@ fn row_header(
                 theme.muted_foreground
             };
             let full = format!("#{} {}", p.pr.number, p.title);
-            value(full.clone())
+            let tip = format!("{full}\n{CTRL_TIP}");
+            value(full)
                 .id(("pr-line", index))
                 .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
                 .text_color(color)
                 .cursor_pointer()
                 .hover(|s| s.underline())
                 .on_click({
                     let url = p.url.clone();
-                    move |_, _, cx| {
+                    move |ev, _, cx| {
                         cx.stop_propagation();
-                        crate::webview::open(&url, cx);
+                        crate::webview::open_click(&url, ev, cx);
                     }
                 })
                 .into_any_element()
@@ -957,9 +968,9 @@ fn row_header(
                             d.text_color(theme.info)
                                 .cursor_pointer()
                                 .hover(|s| s.underline())
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |ev, _, cx| {
                                     cx.stop_propagation();
-                                    crate::webview::open(&url, cx);
+                                    crate::webview::open_click(&url, ev, cx);
                                 })
                         })
                 }),
