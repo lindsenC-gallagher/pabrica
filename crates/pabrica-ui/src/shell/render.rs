@@ -1,0 +1,267 @@
+//! Drawing the shell.
+
+use gpui::prelude::FluentBuilder as _;
+
+use gpui::{
+    Action, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div,
+    px,
+};
+use gpui_component::{ActiveTheme, WindowExt, h_flex, v_flex};
+use pabrica_core::Page;
+
+use crate::detail::DETAIL_MIN_W;
+use crate::keymap::{
+    self, OpenMentions, OpenOtherFeed, OpenPrFeed, OpenWaiting, SHORTCUTS, VIM_SHORTCUTS,
+};
+use crate::panel::{self, Side};
+use crate::sidebar::Sidebar;
+
+use super::*;
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layout = panel::panels(cx);
+        let modal = layout.detail.modal;
+        let detail_pinned = layout.detail.pinned && !modal;
+        let board_detail =
+            detail_pinned && self.page == Page::Board && self.board.read(cx).has_detail();
+        let detail_min = if (self.detail.is_some() && detail_pinned) || board_detail {
+            DETAIL_MIN_W
+        } else {
+            0.0
+        };
+        // The page slot holds the board's own detail pane, so it needs room for both.
+        let page_min = PAGE_MIN_W + if board_detail { DETAIL_MIN_W } else { 0.0 };
+        let sidebar_w = self.sidebar.read(cx).width(cx);
+        let avail = f32::from(window.viewport_size().width) - sidebar_w;
+        // Chat and feed take the detail pane's width and pin mode: they share the right side (U8).
+        let right_w = layout.width(Side::Detail, f32::from(window.viewport_size().width));
+        let mut panels: Vec<(f32, gpui::AnyElement)> = Vec::new();
+        if self.feed_open {
+            panels.push((right_w, self.feed.clone().into_any_element()));
+        }
+        if self.chat_open {
+            panels.push((right_w, self.chat_panel.clone().into_any_element()));
+        }
+        let dock = docked(
+            avail,
+            detail_min,
+            &panels.iter().map(|p| p.0).collect::<Vec<_>>(),
+        )
+        .into_iter()
+        .map(|d| d && detail_pinned);
+        let pin = self
+            .active_pin
+            .filter(|_| self.preview.is_none())
+            .and_then(|i| self.pinned.get(i))
+            .map(|(p, _)| p.clone());
+        let shown_tab = self
+            .active_tab
+            .filter(|_| self.preview.is_none())
+            .and_then(|i| self.tabs.get(i));
+        let files: Option<gpui::AnyView> = shown_tab.and_then(|t| match t {
+            Tab::Files { view, .. } => Some(view.clone().into()),
+            Tab::Pod(view) => Some(view.clone().into()),
+            Tab::Web(..) => None,
+        });
+        let web = shown_tab.and_then(Tab::web).cloned().or(pin);
+        let term = self
+            .term
+            .as_ref()
+            .filter(|_| self.term_active && self.preview.is_none())
+            .map(|(v, _, _)| v.clone());
+        // A tab, web, terminal or temporary, shows in place of the page and its top bar.
+        let in_tab = web.is_some() || files.is_some() || self.preview.is_some() || term.is_some();
+        let devops_shown = !in_tab && self.page == Page::Devops;
+        if self.devops.read(cx).shown != devops_shown {
+            self.devops.update(cx, |d, _| d.shown = devops_shown);
+        }
+        let mut row =
+            h_flex()
+                .size_full()
+                .child(div().flex_1().h_full().min_w(px(page_min)).child(
+                    match (&self.preview, &web, &term) {
+                        (Some(p), _, _) => p.pane.clone().into_any_element(),
+                        (None, _, Some(t)) => t.clone().into_any_element(),
+                        (None, Some(pane), None) => pane.clone().into_any_element(),
+                        (None, None, None) => match &files {
+                            Some(f) => f.clone().into_any_element(),
+                            None => self.page_view(),
+                        },
+                    },
+                ));
+        let mut overlay = h_flex().absolute().top_0().bottom_0().right_0();
+        // The native web view draws over GPUI, so anything overlaying it hides it.
+        let mut covered = window.has_active_dialog(cx) || self.leader.is_some();
+        // Big view: the detail pane, chat and feed side by side in one modal over the window.
+        let mut in_modal: Vec<gpui::AnyElement> = Vec::new();
+        let board_pane = (modal && !in_tab && self.page == Page::Board)
+            .then(|| self.board.read(cx).detail_pane())
+            .flatten();
+        match self.detail.as_ref().filter(|_| !in_tab) {
+            Some((pane, _)) if modal => in_modal.push(pane.clone().into_any_element()),
+            None if board_pane.is_some() => {
+                in_modal.extend(board_pane.map(|p| p.into_any_element()));
+            }
+            Some((pane, _)) if detail_pinned => row = row.child(pane.clone()),
+            Some((pane, _)) => {
+                covered = true;
+                overlay = overlay.child(
+                    div()
+                        .h_full()
+                        .shadow_lg()
+                        // Else the page under it takes the click and steals focus (Ask Claude's box).
+                        .occlude()
+                        .on_mouse_down_out(cx.listener(|ws, _, window, cx| {
+                            ws.detail = None;
+                            ws.focus_page(window, cx);
+                            cx.notify();
+                        }))
+                        .child(pane.clone()),
+                )
+            }
+            None => {}
+        }
+        for ((w, el), docks) in panels.into_iter().zip(dock) {
+            if modal {
+                in_modal.push(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h_full()
+                        .border_l_1()
+                        .border_color(cx.theme().border)
+                        .child(el)
+                        .into_any_element(),
+                );
+                continue;
+            }
+            let panel = side_panel(w, cx).p_0().child(el);
+            if docks {
+                row = row.child(panel);
+            } else {
+                covered = true;
+                overlay = overlay.child(panel.shadow_lg().occlude());
+            }
+        }
+        let modal_el = (!in_modal.is_empty()).then(|| {
+            covered = true;
+            panel::modal_frame(h_flex().size_full().children(in_modal), cx)
+        });
+        for (i, pane) in self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| Some((i, t.web()?)))
+        {
+            pane.read(cx)
+                .set_shown(self.preview.is_none() && self.active_tab == Some(i) && !covered);
+        }
+        for (i, (pane, _)) in self.pinned.iter().enumerate() {
+            pane.read(cx).set_shown(
+                self.preview.is_none()
+                    && self.active_tab.is_none()
+                    && self.active_pin == Some(i)
+                    && !covered,
+            );
+        }
+        let main = div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .child(row)
+            .child(overlay);
+        let mut root = h_flex()
+            .relative()
+            .w_full()
+            .track_focus(&self.focus)
+            .key_context(keymap::WORKSPACE);
+        root = root.on_action(
+            cx.listener(|ws, a: &crate::chat::AskAbout, window, cx| ws.ask_about(a, window, cx)),
+        );
+        // Vim keys reuse Back and Forward, which SHORTCUTS already routes.
+        let vim = VIM_SHORTCUTS
+            .iter()
+            .filter(|s| keymap::shortcut_for((s.action)().as_ref()).is_none());
+        for s in SHORTCUTS.iter().chain(vim) {
+            let action = (s.action)();
+            if s.context
+                .is_none_or(|c| c != keymap::SIDEBAR && c != keymap::FEED)
+            {
+                root = root.on_boxed_action(
+                    action.as_ref(),
+                    cx.listener(|ws, a: &dyn Action, window, cx| ws.run_action(a, window, cx)),
+                );
+            }
+        }
+        let page = v_flex()
+            .flex_1()
+            .h_full()
+            .min_w(px(0.0))
+            .when(
+                !self.tabs.is_empty() || self.preview.is_some() || self.term.is_some(),
+                |p| p.child(self.tab_strip(cx)),
+            )
+            // A web tab has its own toolbar in place of the top bar.
+            .when(!in_tab, |p| p.child(self.top_bar(cx)))
+            .when(!in_tab, |p| p.child(self.limits.clone()))
+            .child(self.restore.clone())
+            .child(main);
+        let hints = self.page == Page::Board && !in_tab;
+        let lights = Sidebar::service_lights(&self.sidebar, cx);
+        let status = crate::board::status_bar(self.board.read(cx), hints, lights, cx);
+        crate::telemetry::panels(
+            cx,
+            &[
+                ("detail", self.detail.is_some() || board_detail),
+                ("chat", self.chat_open),
+                ("feed", self.feed_open),
+                ("sidebar", !layout.sidebar.collapsed),
+                ("tab", self.active_tab.is_some()),
+                ("preview", self.preview.is_some()),
+                ("leader", self.leader.is_some()),
+            ],
+        );
+        let theme = cx.theme();
+        let root = root.bg(theme.background).text_color(theme.foreground);
+        // The status bar spans the window under the sidebar and the side panels.
+        v_flex()
+            .relative()
+            .size_full()
+            .child(
+                root.flex_1()
+                    .min_h_0()
+                    .child(self.sidebar.clone())
+                    .child(page),
+            )
+            .child(status)
+            .children(modal_el)
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(36.0))
+                    .right_4()
+                    .child(self.toasts.clone()),
+            )
+            .children(
+                self.leader_menu(cx)
+                    .map(|m| div().absolute().bottom(px(36.0)).right_4().child(m)),
+            )
+            .child(crate::telemetry::mouse_layer())
+    }
+}
+
+/// The notification tab a sidebar-button action opens.
+pub(super) fn feed_group(action: &dyn gpui::Action) -> Option<pabrica_core::NotifyGroup> {
+    use pabrica_core::NotifyGroup::*;
+    let a = action.as_any();
+    [
+        (a.is::<OpenMentions>(), Mentions),
+        (a.is::<OpenWaiting>(), WaitingOnMe),
+        (a.is::<OpenPrFeed>(), Prs),
+        (a.is::<OpenOtherFeed>(), Other),
+    ]
+    .into_iter()
+    .find_map(|(hit, g)| hit.then_some(g))
+}

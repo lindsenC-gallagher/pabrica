@@ -1,0 +1,452 @@
+//! Running actions: pages, the leader menu and moving between panes.
+
+use gpui::prelude::FluentBuilder as _;
+
+use gpui::{
+    Action, AppContext, Context, FocusHandle, Focusable, IntoElement, ParentElement, Styled,
+    Window, div, px,
+};
+use gpui_component::{ActiveTheme, h_flex, kbd::Kbd, v_flex};
+use pabrica_core::{EntityRef, Page, Route};
+
+use crate::detail::{DetailEvent, DetailPane};
+use crate::keymap::{
+    self, AskClaude, Dismiss, FocusPaneLeft, FocusPaneNext, FocusPanePrev, FocusPaneRight,
+    FocusSidebar, GoBack, GoForward, Leader, NewChat, OpenFeed, OpenPalette, Quit, ShowBoard,
+    ShowDevops, ShowHistory, ShowSettings, ShowTodo, ToggleKeyHints, ToggleModalDetail,
+    TogglePinDetail, ToggleQueue, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset, display_keys,
+};
+use crate::leader::{self, Step};
+use crate::palette::PaletteEvent;
+use crate::panel::{self, Side};
+use crate::sidebar::{self};
+
+use super::*;
+
+impl Workspace {
+    pub(super) fn show(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        // Any page change shows the app; the tabs stay open.
+        self.active_tab = None;
+        self.active_pin = None;
+        self.preview = None;
+        self.leave_term(cx);
+        self.page = page_of(&route);
+        self.open = match &route {
+            Route::Entity(e) => Some(e.clone()),
+            _ => None,
+        };
+        if let Route::Settings(Some(slug)) = &route {
+            self.settings
+                .update(cx, |s, cx| s.show_section(Some(slug), cx));
+        }
+        if let Route::Devops(view) = route {
+            self.devops.update(cx, |d, cx| d.set_view(view, cx));
+        }
+        self.detail = detail_target(self.open.as_ref()).map(|target| {
+            let pane = cx.new(|cx| DetailPane::new(self.engine.clone(), target, cx));
+            let sub = cx.subscribe_in(&pane, window, |this, _, ev: &DetailEvent, window, cx| {
+                if let DetailEvent::OpenFiles { row, title } = ev {
+                    return this.open_files(row.clone(), title.clone(), window, cx);
+                }
+                // FocusBoard only moves focus, so a released terminal keeps its pane.
+                if *ev == DetailEvent::Close {
+                    this.detail = None;
+                }
+                this.focus_page(window, cx);
+                cx.notify();
+            });
+            window.focus(&pane.focus_handle(cx), cx);
+            (pane, sub)
+        });
+        if self.detail.is_some() {
+            // Only one detail pane: this one replaces the board's own.
+            self.board.update(cx, |b, cx| b.drop_detail(cx));
+            self.close_right_except(RightPanel::Detail, cx);
+        }
+        if let Some(e) = &self.open {
+            self.board.update(cx, |b, cx| b.select_entity(e, cx));
+        }
+        match (&route, self.page) {
+            (Route::Entity(EntityRef::Todo(id)), _) => {
+                let id = id.clone();
+                self.todo.update(cx, |t, cx| t.open_todo(id, window, cx));
+            }
+            (_, Page::Todo) => window.focus(&self.todo.focus_handle(cx), cx),
+            (_, Page::History) => window.focus(&self.history.focus_handle(cx), cx),
+            (_, Page::Devops) => window.focus(&self.devops.focus_handle(cx), cx),
+            (_, Page::Settings) => window.focus(&self.settings.focus_handle(cx), cx),
+            // An opened item's pane keeps the keys it was given above.
+            (_, Page::Board) if self.active_tab.is_none() && self.detail.is_none() => {
+                window.focus(&self.board.focus_handle(cx), cx)
+            }
+            _ => {}
+        }
+        let page = self.page;
+        self.sidebar.update(cx, |s, cx| s.set_page(page, cx));
+        self.report_screen(cx);
+        cx.notify();
+    }
+
+    /// Runs an action by name, as its key would: app actions here, page actions on their page.
+    pub(super) fn run_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match cx.build_action(name, None) {
+            Ok(a) if name.starts_with("pabrica::") => self.run_action(a.as_ref(), window, cx),
+            // The palette is a dialog over the page: its actions must not move focus to the page.
+            Ok(_) if name == "palette::Close" => self
+                .palette
+                .update(cx, |_, cx| cx.emit(PaletteEvent::Dismissed)),
+            Ok(a) if name.starts_with("palette::") => {
+                crate::telemetry::action(cx, a.as_ref(), "dispatch");
+                window.dispatch_action(a, cx)
+            }
+            Ok(_) => self.run_page_action(name, window, cx),
+            Err(_) => {
+                crate::telemetry::error(cx, "action.unknown", name);
+                eprintln!("pabrica: app.action: no action named {name}")
+            }
+        }
+    }
+
+    /// Runs a page's own action such as `board::NewRow` on its page, going there first.
+    pub(super) fn run_page_action(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let home = leader::page_menus()
+            .find(|(_, _, entries)| entries.iter().any(|e| e.action() == Some(name)))
+            .map(|(p, _, _)| p);
+        if let Some(page) = home.filter(|p| *p != self.page) {
+            self.go(sidebar::page_route(page), window, cx);
+        }
+        // A pane's own action (detail::CursorDown) keeps the focus it has.
+        if home.is_some() {
+            self.focus_page(window, cx);
+        }
+        if let Ok(a) = cx.build_action(name, None) {
+            crate::telemetry::action(cx, a.as_ref(), "dispatch");
+            window.dispatch_action(a, cx);
+        }
+    }
+
+    /// Hands focus back to the page on show, so its own keys (the board's hjkl, d d) work again.
+    pub(super) fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.page {
+            _ if self.active_tab.is_some() || self.preview.is_some() => {
+                window.focus(&self.focus, cx)
+            }
+            Page::Board => window.focus(&self.board.focus_handle(cx), cx),
+            Page::Todo => window.focus(&self.todo.focus_handle(cx), cx),
+            Page::History => window.focus(&self.history.focus_handle(cx), cx),
+            Page::Devops => window.focus(&self.devops.focus_handle(cx), cx),
+            Page::Settings => window.focus(&self.settings.focus_handle(cx), cx),
+        }
+    }
+
+    /// The one handler behind every shell shortcut and palette command.
+    pub fn run_action(&mut self, a: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
+        crate::telemetry::action(cx, a, "dispatch");
+        let is = |b: &dyn Action| a.partial_eq(b);
+        if is(&ShowBoard) {
+            self.go(Route::Board, window, cx);
+        } else if is(&ShowTodo) {
+            self.go(Route::Todo, window, cx);
+        } else if is(&ShowHistory) {
+            self.go(Route::History, window, cx);
+        } else if is(&ShowDevops) {
+            self.go(Route::Devops(None), window, cx);
+        } else if is(&ShowSettings) {
+            self.go(Route::Settings(None), window, cx);
+        } else if is(&GoBack)
+            && let Some(p) = self.shown_web()
+        {
+            p.read(cx).back();
+        } else if is(&GoForward)
+            && let Some(p) = self.shown_web()
+        {
+            p.read(cx).forward();
+        } else if is(&keymap::ReloadPage) {
+            if let Some(p) = self.shown_web() {
+                p.read(cx).reload();
+            }
+        } else if is(&keymap::FocusWebPage) {
+            match self.shown_web() {
+                Some(p) => p.read(cx).focus_page(),
+                // `i` means nothing here; let the page have it.
+                None => cx.propagate(),
+            }
+        } else if is(&keymap::ReleaseKeys) {
+            self.focus_page(window, cx);
+        } else if is(&keymap::OpenPageInBrowser) {
+            if let Some(url) = self.shown_web().map(|p| p.read(cx).url().to_owned()) {
+                crate::webview::open_external(&url, cx);
+            }
+        } else if is(&GoBack) {
+            if let Some(r) = self.nav.back().cloned() {
+                self.show(r, window, cx);
+            }
+        } else if is(&GoForward) {
+            if let Some(r) = self.nav.forward().cloned() {
+                self.show(r, window, cx);
+            }
+        } else if is(&FocusSidebar) {
+            self.focus_sidebar(window, cx);
+        } else if is(&ToggleSidebar) {
+            let collapsed = panel::panels(cx).sidebar.collapsed;
+            panel::set_sidebar_collapsed(!collapsed, window, cx);
+            // Opening it puts you in it; closing it hands focus back to the page.
+            if collapsed {
+                self.focus_sidebar(window, cx);
+            } else {
+                self.focus_page(window, cx);
+            }
+        } else if is(&ToggleModalDetail) {
+            panel::toggle_modal(window, cx);
+        } else if is(&TogglePinDetail) {
+            panel::toggle_pin(Side::Detail, window, cx);
+        } else if is(&keymap::WidenPanel) || is(&keymap::NarrowPanel) {
+            let side = if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
+                Side::Sidebar
+            } else {
+                Side::Detail
+            };
+            let by = if is(&keymap::WidenPanel) { 1.0 } else { -1.0 };
+            panel::resize_by(side, by * panel::RESIZE_STEP, window, cx);
+        } else if let Some(step) = [(&ZoomIn as &dyn Action, 1), (&ZoomOut, -1), (&ZoomReset, 0)]
+            .into_iter()
+            .find_map(|(z, s)| is(z).then_some(s))
+        {
+            crate::zoom::step(step, window, cx);
+        } else if is(&OpenPalette) {
+            self.open_palette(window, cx);
+        } else if is(&ToggleKeyHints) {
+            self.toggle_key_hints(window, cx);
+        } else if is(&AskClaude) {
+            if self.chat_open {
+                self.close_chat(window, cx);
+            } else {
+                self.open_chat(window, cx);
+            }
+        } else if is(&keymap::NextAppTab) {
+            self.step_tab(true, cx);
+        } else if is(&keymap::PrevAppTab) {
+            self.step_tab(false, cx);
+        } else if is(&keymap::CloseAppTab) {
+            self.close_shown_tab(cx);
+        } else if is(&NewChat) {
+            self.open_chat(window, cx);
+            self.chat_panel.update(cx, |c, cx| c.new_chat(cx));
+        } else if is(&OpenFeed) {
+            self.open_feed(None, window, cx);
+        } else if let Some(g) = feed_group(a) {
+            self.open_feed(Some(g), window, cx);
+        } else if is(&ToggleQueue) {
+            self.sidebar.update(cx, |s, cx| s.toggle_queue(cx));
+        } else if is(&Dismiss) {
+            let had_panel = self.feed_open
+                || self.chat_open
+                || self.detail.is_some()
+                || self.sidebar.focus_handle(cx).contains_focused(window, cx);
+            self.feed_open = false;
+            self.chat_open = false;
+            self.detail = None;
+            if had_panel {
+                self.focus_page(window, cx);
+            } else if self.page == Page::Settings {
+                self.settings.update(cx, |s, cx| s.leave(window, cx));
+            }
+            cx.notify();
+        } else if let Some(j) = keymap::recent_index(a) {
+            if let Some(r) = self.sidebar.read(cx).recent_route(j) {
+                self.go(r, window, cx);
+            }
+        } else if is(&Quit) {
+            cx.quit();
+        } else if is(&Leader) {
+            self.leader = Some(("Leader", leader::ROOT));
+            cx.notify();
+        } else if let Some(step) = [
+            (&FocusPaneLeft as &dyn Action, PaneStep::Left),
+            (&FocusPaneRight, PaneStep::Right),
+            (&FocusPaneNext, PaneStep::Next),
+            (&FocusPanePrev, PaneStep::Prev),
+        ]
+        .into_iter()
+        .find_map(|(p, s)| is(p).then_some(s))
+        {
+            let to = pane_move(
+                self.current_pane(window, cx),
+                step,
+                self.right_focus(cx).is_some(),
+            );
+            self.focus_pane(to, window, cx);
+        }
+    }
+
+    /// Handles a key while the leader menu is open; true if the menu took it.
+    pub(super) fn leader_key(
+        &mut self,
+        ks: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((_, menu)) = self.leader else {
+            return false;
+        };
+        let Some(key) = leader::typed(ks) else {
+            return false;
+        };
+        // `w` opens the menu of the page on show.
+        let page =
+            leader::page_menu(self.page).filter(|_| std::ptr::eq(menu, leader::ROOT) && key == "w");
+        let step = match page {
+            Some((title, entries)) => Step::Open(title, entries),
+            None => leader::step(menu, &key, self.page),
+        };
+        match step {
+            Step::Open(title, entries) => self.leader = Some((title, entries)),
+            Step::Close => self.leader = None,
+            Step::Run(name) => {
+                self.leader = None;
+                if let Ok(a) = cx.build_action(name, None) {
+                    if name.starts_with("pabrica::") {
+                        self.run_action(a.as_ref(), window, cx);
+                    } else {
+                        self.run_page_action(name, window, cx);
+                    }
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// The bottom-right which-key menu, while the leader is open.
+    pub(super) fn leader_menu(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        let (title, menu) = self.leader?;
+        let theme = cx.theme();
+        let page = leader::page_menu(self.page).filter(|_| std::ptr::eq(menu, leader::ROOT));
+        let mut items = h_flex().flex_wrap().gap_1().w(px(440.0));
+        // The root lists this page's keys too, under `w`.
+        let page_items = page.map(|(name, entries)| (name, entries.iter().map(move |e| (e, true))));
+        let rows = menu
+            .iter()
+            .filter(|e| !(page.is_some() && e.key == "w") && e.shows_on(self.page))
+            .map(|e| (e, false))
+            .chain(page_items.into_iter().flat_map(|(_, it)| it));
+        let mut in_page = false;
+        for (e, of_page) in rows {
+            if of_page && !in_page {
+                in_page = true;
+                let name = page.map_or("", |p| p.0);
+                items = items.child(
+                    div()
+                        .w_full()
+                        .pt_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{name}: press w, then")),
+                );
+            }
+            items = items.child(
+                h_flex()
+                    .w(px(216.0))
+                    .gap_2()
+                    .text_sm()
+                    .child(Kbd::label(display_keys(e.key)))
+                    .child(
+                        div()
+                            .truncate()
+                            .when(e.is_group(), |d| d.text_color(theme.primary))
+                            .child(leader_label(e, title)),
+                    ),
+            );
+        }
+        let head = h_flex()
+            .justify_between()
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(Kbd::label("Esc"))
+                    .child("close"),
+            );
+        Some(
+            v_flex()
+                .p_3()
+                .gap_2()
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .rounded_md()
+                .shadow_lg()
+                .child(head)
+                .child(items)
+                .into_any_element(),
+        )
+    }
+
+    /// The pane that has focus: the sidebar, an open right-side panel, else the page.
+    pub(super) fn current_pane(&self, window: &Window, cx: &gpui::App) -> Pane {
+        if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
+            Pane::Sidebar
+        } else if self
+            .right_focus(cx)
+            .is_some_and(|f| f.contains_focused(window, cx))
+        {
+            Pane::Right
+        } else {
+            Pane::Page
+        }
+    }
+
+    /// The open right-side panel's focus; one shows at a time (U8).
+    pub(super) fn right_focus(&self, cx: &gpui::App) -> Option<FocusHandle> {
+        if self.feed_open {
+            Some(self.feed.focus_handle(cx))
+        } else if self.chat_open {
+            Some(self.chat_panel.focus_handle(cx))
+        } else if let Some((p, _)) = &self.detail {
+            Some(p.focus_handle(cx))
+        } else {
+            // The task or row pane the board opens beside it.
+            let board = matches!(self.page, Page::Board)
+                && self.preview.is_none()
+                && self.active_tab.is_none();
+            board
+                .then(|| self.board.read(cx).detail_pane())
+                .flatten()
+                .map(|p| p.focus_handle(cx))
+        }
+    }
+
+    pub(super) fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = match pane {
+            Pane::Sidebar => return self.focus_sidebar(window, cx),
+            Pane::Right => self.right_focus(cx),
+            Pane::Page => Some(match (&self.preview, self.active_tab) {
+                (Some(p), _) => p.pane.focus_handle(cx),
+                (None, None) if self.term_active && self.term.is_some() => self
+                    .term
+                    .as_ref()
+                    .map(|(v, _, _)| v.focus_handle(cx))
+                    .unwrap_or_else(|| self.focus.clone()),
+                (None, Some(_)) => self.focus.clone(),
+                (None, None) => match self.page {
+                    Page::Board => self.board.focus_handle(cx),
+                    Page::Todo => self.todo.focus_handle(cx),
+                    Page::History => self.history.focus_handle(cx),
+                    Page::Devops => self.devops.focus_handle(cx),
+                    Page::Settings => self.settings.focus_handle(cx),
+                },
+            }),
+        };
+        if let Some(h) = handle {
+            window.focus(&h, cx);
+            cx.notify();
+        }
+    }
+}

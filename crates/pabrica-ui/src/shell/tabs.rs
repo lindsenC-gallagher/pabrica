@@ -1,0 +1,437 @@
+//! App tabs: web pages, Files, the pod pane, sign-in terminals and previews.
+
+use gpui::prelude::FluentBuilder as _;
+
+use gpui::{
+    AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+};
+use gpui_component::{
+    ActiveTheme, Icon, IconName, Sizable,
+    button::{Button, ButtonVariants},
+    h_flex,
+    tooltip::Tooltip,
+};
+use pabrica_core::{Command, EntityRef, Route, RowId};
+
+use crate::detail::files::FilesView;
+use crate::detail::{DetailEvent, DetailPane};
+use crate::webview::{CloseTab, NewTab, WebPane};
+
+use super::*;
+
+impl Workspace {
+    /// Shows `url` in a web view tab, switching to its tab if one has it open already.
+    /// Opens the browser instead if the web view cannot start.
+    pub(super) fn open_web(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::webview::web_scheme(&url) {
+            return crate::webview::open_external(&url, cx);
+        }
+        if let Some(i) =
+            (self.tabs.iter()).position(|t| t.web().is_some_and(|p| p.read(cx).url() == url))
+        {
+            return self.switch_tab(Some(i), cx);
+        }
+        let pane = cx.new(|cx| WebPane::new(url.clone(), window, cx));
+        if !pane.read(cx).started() {
+            return crate::webview::open_external(&url, cx);
+        }
+        let sub = cx.subscribe_in(&pane, window, |ws, _, ev: &NewTab, window, cx| {
+            ws.open_page_tab(ev.0.clone(), window, cx)
+        });
+        let close = cx.subscribe(&pane, |ws, pane, _: &CloseTab, cx| {
+            if let Some(i) = ws.tabs.iter().position(|t| t.web() == Some(&pane)) {
+                ws.close_tab(i, cx);
+            }
+        });
+        crate::telemetry::ui(
+            cx,
+            "web.tab_open",
+            Some(url.clone()),
+            serde_json::Value::Null,
+        );
+        self.tabs
+            .push(Tab::Web(pane, Subscription::join(sub, close)));
+        self.switch_tab(Some(self.tabs.len() - 1), cx);
+    }
+
+    /// The row's files in an app tab, reusing the row's tab when one is open, with the keys in its tree.
+    pub(super) fn open_files(
+        &mut self,
+        row: RowId,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t, Tab::Files { row: r, .. } if *r == row));
+        let i = match at {
+            Some(i) => i,
+            None => {
+                let engine = self.engine.clone();
+                let view = cx.new(|cx| FilesView::new(engine, row.clone(), cx));
+                self.tabs.push(Tab::Files { view, row, title });
+                self.tabs.len() - 1
+            }
+        };
+        self.switch_tab(Some(i), cx);
+        if let Some(Tab::Files { view, .. }) = self.tabs.get(i) {
+            let back = self.focus.clone();
+            view.update(cx, |f, cx| f.focus_tree(back, window, cx));
+        }
+    }
+
+    /// A tab a page asked for with `window.open`; capped so a page cannot flood the window.
+    pub(super) fn open_page_tab(
+        &mut self,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        const MAX_TABS: usize = 20;
+        if self.tabs.iter().filter(|t| t.web().is_some()).count() >= MAX_TABS {
+            crate::telemetry::error(cx, "web.too_many_tabs", &url);
+            return eprintln!("pabrica: not opening {url}: {MAX_TABS} web tabs are open");
+        }
+        self.open_web(url, window, cx);
+    }
+
+    /// Shows a pinned page in place of the page, with no tab. Its pane stays loaded when you leave.
+    pub(super) fn open_pin(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::webview::web_scheme(&url) {
+            return crate::webview::open_external(&url, cx);
+        }
+        let i = match self
+            .pinned
+            .iter()
+            .position(|(p, _)| p.read(cx).home() == url)
+        {
+            Some(i) => i,
+            None => {
+                let pane = cx.new(|cx| WebPane::new(url.clone(), window, cx));
+                if !pane.read(cx).started() {
+                    return crate::webview::open_external(&url, cx);
+                }
+                // Links it opens in a new window become ordinary web tabs.
+                let sub = cx.subscribe_in(&pane, window, |ws, _, ev: &NewTab, window, cx| {
+                    ws.open_page_tab(ev.0.clone(), window, cx)
+                });
+                self.pinned.push((pane, sub));
+                self.pinned.len() - 1
+            }
+        };
+        self.preview = None;
+        self.active_tab = None;
+        self.leave_term(cx);
+        self.active_pin = Some(i);
+        cx.notify();
+    }
+
+    /// Opens `e` in a temporary tab at the right end of the strip, as a notification's Open
+    /// does. It replaces any other temporary tab and closes once you switch away (U10).
+    /// Links and items with no detail pane (todos) open as usual.
+    pub(super) fn open_preview(
+        &mut self,
+        e: EntityRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = detail_target(Some(&e)) else {
+            return self.go(Route::Entity(e), window, cx);
+        };
+        self.call(Command::HistoryRecord { target: e.clone() }, cx);
+        // One temp tab at a time: the preview replaces a terminal tab.
+        self.leave_term(cx);
+        let pane = cx.new(|cx| {
+            let mut p = DetailPane::new(self.engine.clone(), target, cx);
+            p.fill = true;
+            p
+        });
+        let sub = cx.subscribe_in(&pane, window, |ws, _, ev: &DetailEvent, window, cx| {
+            if let DetailEvent::OpenFiles { row, title } = ev {
+                return ws.open_files(row.clone(), title.clone(), window, cx);
+            }
+            if *ev == DetailEvent::Close {
+                ws.close_preview(cx);
+            }
+            ws.focus_page(window, cx);
+        });
+        window.focus(&pane.focus_handle(cx), cx);
+        self.preview = Some(Preview { pane, _sub: sub });
+        cx.notify();
+    }
+
+    /// The web tab or pinned page on show, if any.
+    pub(super) fn shown_web(&self) -> Option<Entity<WebPane>> {
+        if self.preview.is_some() || self.term_active {
+            return None;
+        }
+        let tab = self
+            .active_tab
+            .and_then(|i| self.tabs.get(i))
+            .and_then(Tab::web);
+        let pin = self
+            .active_pin
+            .and_then(|i| self.pinned.get(i))
+            .map(|(p, _)| p);
+        tab.or(pin).cloned()
+    }
+
+    /// Ctrl+Tab: the next of the app and its web tabs, wrapping round.
+    pub(super) fn step_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let at = self.active_tab.map_or(0, |i| i + 1);
+        self.switch_tab(step_slot(at, self.tabs.len() + 1, forward), cx);
+    }
+
+    /// Ctrl+W: closes the tab on show; the app itself never closes.
+    pub(super) fn close_shown_tab(&mut self, cx: &mut Context<Self>) {
+        if self.preview.is_some() {
+            self.close_preview(cx);
+        } else if self.term_active {
+            self.close_term(cx);
+        } else if let Some(i) = self.active_tab {
+            self.close_tab(i, cx);
+        }
+    }
+
+    pub(super) fn close_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview = None;
+        cx.notify();
+    }
+
+    /// Shows tab `i`, or the app for `None`; a temporary tab closes as you leave it.
+    pub(super) fn switch_tab(&mut self, i: Option<usize>, cx: &mut Context<Self>) {
+        self.preview = None;
+        self.active_pin = None;
+        self.active_tab = i;
+        self.leave_term(cx);
+        cx.notify();
+    }
+
+    /// A terminal tab running PowerShell with `aws sso login --profile <profile>` typed, so Enter
+    /// signs in. Replaces any terminal tab already open.
+    pub(super) fn open_sign_in(
+        &mut self,
+        profile: &str,
+        dir: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::terminal::{TerminalEvent, TerminalView};
+        let engine = self.engine.clone();
+        let target = pabrica_core::TerminalTarget::Local { cwd: dir };
+        let command = format!("aws sso login --profile {profile}");
+        let view = cx.new(|cx| {
+            let mut v = TerminalView::open(engine, target, cx);
+            v.pretype(command);
+            v
+        });
+        let sub = cx.subscribe_in(&view, window, |ws, _, ev: &TerminalEvent, window, cx| {
+            if *ev == TerminalEvent::ReleaseFocus {
+                ws.switch_tab(None, cx);
+                ws.focus_page(window, cx);
+            }
+        });
+        crate::telemetry::ui(
+            cx,
+            "devops.sign_in",
+            Some(profile.to_owned()),
+            serde_json::Value::Null,
+        );
+        window.focus(&view.focus_handle(cx), cx);
+        self.term = Some((view, sub, format!("AWS sign-in: {profile}")));
+        self.preview = None;
+        self.active_pin = None;
+        self.active_tab = None;
+        self.term_active = true;
+        cx.notify();
+    }
+
+    /// Leaving the terminal tab closes it, as a temp tab does; the DevOps page then fetches again,
+    /// as a sign-in may have finished.
+    pub(super) fn leave_term(&mut self, cx: &mut Context<Self>) {
+        self.term_active = false;
+        if self.term.take().is_some() {
+            self.devops.update(cx, |d, cx| d.retry(cx));
+        }
+    }
+
+    pub(super) fn close_term(&mut self, cx: &mut Context<Self>) {
+        self.leave_term(cx);
+        cx.notify();
+    }
+
+    /// The DevOps pod pane in an app tab; one at a time.
+    pub(super) fn open_pod_tab(&mut self, cx: &mut Context<Self>) {
+        let i = match self.tabs.iter().position(|t| matches!(t, Tab::Pod(_))) {
+            Some(i) => i,
+            None => {
+                let page = self.devops.clone();
+                self.tabs
+                    .push(Tab::Pod(cx.new(|cx| crate::devops::PodTab::new(page, cx))));
+                self.tabs.len() - 1
+            }
+        };
+        self.switch_tab(Some(i), cx);
+    }
+
+    pub(super) fn close_tab(&mut self, i: usize, cx: &mut Context<Self>) {
+        match self.tabs.remove(i) {
+            Tab::Web(pane, _) => {
+                let url = pane.read(cx).url().to_owned();
+                crate::telemetry::ui(cx, "web.tab_close", Some(url), serde_json::Value::Null);
+            }
+            // Closing the tab docks the pod back beside the table.
+            Tab::Pod(_) => self.devops.update(cx, |d, cx| {
+                d.pod_in_tab = false;
+                cx.notify();
+            }),
+            Tab::Files { .. } => {}
+        }
+        self.active_tab = after_close(self.active_tab, i, self.tabs.len());
+        cx.notify();
+    }
+
+    /// The tab strip: the app first, then one tab per web page, then any temporary tab.
+    pub(super) fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let tab = |id: gpui::ElementId, label: gpui::AnyElement, active: bool| {
+            h_flex()
+                .id(id)
+                .h_full()
+                .max_w(px(220.0))
+                .min_w_0()
+                .px_3()
+                .gap_1()
+                .items_center()
+                .text_sm()
+                .cursor_pointer()
+                .border_r_1()
+                .border_color(theme.border)
+                .when(active, |t| t.bg(theme.background))
+                .when(!active, |t| t.text_color(theme.muted_foreground))
+                .child(label)
+        };
+        let mut strip = h_flex()
+            .id("web-tabs")
+            .h(px(34.0))
+            .flex_none()
+            .overflow_x_scroll()
+            .bg(theme.title_bar)
+            .border_b_1()
+            .border_color(theme.title_bar_border)
+            .child(
+                tab(
+                    "tab-app".into(),
+                    Icon::new(gpui_kit_assets::IconName::Factory).into_any_element(),
+                    self.preview.is_none() && self.active_tab.is_none() && !self.term_active,
+                )
+                .tooltip(|window, cx| Tooltip::new("pabrica").build(window, cx))
+                .on_click(cx.listener(|ws, _, _, cx| ws.switch_tab(None, cx))),
+            );
+        for (i, t) in self.tabs.iter().enumerate() {
+            let (title, icon) = match t {
+                Tab::Web(pane, _) => (
+                    pane.read(cx).title().to_owned(),
+                    match pane.read(cx).icon() {
+                        Some(image) => gpui::img(image).size(px(16.0)).into_any_element(),
+                        None => Icon::new(IconName::Globe).small().into_any_element(),
+                    },
+                ),
+                Tab::Files { title, .. } => (
+                    format!("Files: {title}"),
+                    Icon::new(gpui_kit_assets::IconName::Folder)
+                        .small()
+                        .into_any_element(),
+                ),
+                Tab::Pod(v) => (
+                    v.read(cx).title(cx),
+                    Icon::new(gpui_kit_assets::IconName::ShipWheel)
+                        .small()
+                        .into_any_element(),
+                ),
+            };
+            strip = strip.child(
+                tab(
+                    ("tab-web", i).into(),
+                    h_flex()
+                        .min_w_0()
+                        .gap_1p5()
+                        .child(div().flex_none().child(icon))
+                        .child(div().min_w_0().truncate().child(title))
+                        .into_any_element(),
+                    self.preview.is_none() && self.active_tab == Some(i),
+                )
+                .on_click(cx.listener(move |ws, _, _, cx| ws.switch_tab(Some(i), cx)))
+                .child(
+                    Button::new(("tab-close", i))
+                        .icon(IconName::Close)
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            cx.stop_propagation();
+                            ws.close_tab(i, cx)
+                        })),
+                ),
+            );
+        }
+        // Temp tabs sit at the right end of the strip.
+        if self.term.is_some() || self.preview.is_some() {
+            strip = strip.child(div().flex_1().min_w(px(16.0)).h_full());
+        }
+        if let Some((_, _, title)) = &self.term {
+            strip = strip.child(
+                tab(
+                    "tab-term".into(),
+                    h_flex()
+                        .min_w_0()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .flex_none()
+                                .child(Icon::new(IconName::SquareTerminal).small()),
+                        )
+                        .child(div().min_w_0().truncate().italic().child(title.clone()))
+                        .into_any_element(),
+                    self.term_active,
+                )
+                .child(
+                    Button::new("tab-term-close")
+                        .icon(IconName::Close)
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(|ws, _, _, cx| {
+                            cx.stop_propagation();
+                            ws.close_term(cx)
+                        })),
+                ),
+            );
+        }
+        if let Some(p) = &self.preview {
+            let (kind, title) = p.pane.read(cx).heading();
+            // Italic, like a preview tab in VS Code: it closes when you switch away.
+            strip = strip.child(
+                tab(
+                    "tab-preview".into(),
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .italic()
+                        .child(title.unwrap_or_else(|| kind.to_owned()))
+                        .into_any_element(),
+                    true,
+                )
+                .child(
+                    Button::new("tab-preview-close")
+                        .icon(IconName::Close)
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(|ws, _, _, cx| ws.close_preview(cx))),
+                ),
+            );
+        }
+        strip
+    }
+}

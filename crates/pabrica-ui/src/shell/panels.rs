@@ -1,0 +1,413 @@
+//! Side panels, the palette, engine events, screen reports, config and the top bar.
+
+use gpui::prelude::FluentBuilder as _;
+
+use gpui::{Context, Focusable, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
+use gpui_component::{
+    ActiveTheme, IconName, Sizable, WindowExt,
+    button::{Button, ButtonVariants},
+    h_flex,
+};
+use pabrica_core::{Appearance, Command, EntityRef, Event, Page, ScreenContext};
+
+use crate::devops::DevopsPage;
+use crate::keymap::{self, ActiveKeys, AskClaude, OpenPalette};
+use crate::palette::kind_label;
+use crate::panel::{self, Panels};
+use crate::sidebar::{self};
+use crate::theme::{apply_theme, builtin};
+
+use super::*;
+
+impl Workspace {
+    /// Opens the feed on `group` (`None` for all); the same group again closes it.
+    pub(super) fn open_feed(
+        &mut self,
+        group: Option<pabrica_core::NotifyGroup>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.feed_open = !(self.feed_open && self.feed.read(cx).group == group);
+        if self.feed_open {
+            self.close_right_except(RightPanel::Feed, cx);
+            self.feed.update(cx, |f, cx| f.show_group(group, cx));
+            window.focus(&self.feed.focus_handle(cx), cx);
+        } else {
+            self.focus_page(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Moves focus to the sidebar list, expanding it first.
+    pub(super) fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar.update(cx, |s, cx| s.focus_list(window, cx));
+    }
+
+    pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+            return;
+        }
+        let palette = self.palette.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .w(px(680.0))
+                .margin_top(px(90.0))
+                .close_button(false)
+                .p_0()
+                .child(palette.clone())
+        });
+        self.palette.update(cx, |p, cx| p.open(window, cx));
+    }
+
+    pub(super) fn toggle_key_hints(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+            return;
+        }
+        crate::key_sheet::open(window, cx);
+    }
+
+    pub(super) fn on_event(&mut self, ev: Event, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            Event::ThemeChanged { theme } => apply_theme(&theme, cx),
+            Event::ConfigChanged => self.load_config(false, window, cx),
+            Event::Notified {
+                notification,
+                delivery,
+            } => {
+                if delivery.in_app {
+                    self.toasts.update(cx, |t, cx| t.push(*notification, cx));
+                }
+                if self.feed_open {
+                    self.feed.update(cx, |f, cx| f.refresh(cx));
+                }
+            }
+            Event::NotificationsChanged if self.feed_open => {
+                self.feed.update(cx, |f, cx| f.refresh(cx));
+            }
+            Event::Navigate { route } => self.go(route, window, cx),
+            Event::Action { name } => self.run_named(&name, window, cx),
+            Event::Focus => window.activate_window(),
+            Event::ConfirmRequest {
+                id,
+                title,
+                command,
+                per_connection,
+            } => self.confirm(id, title, command.method(), per_connection, window, cx),
+            _ => {}
+        }
+    }
+
+    /// Asks you to allow a command an API client or agent wants to run, e.g. a merge. An API
+    /// client's call can also be allowed for its whole connection, for 10 minutes (DECISIONS C7).
+    /// Closing the dialog leaves it unanswered; the engine denies it after a while.
+    pub(super) fn confirm(
+        &mut self,
+        id: String,
+        title: String,
+        method: &'static str,
+        per_connection: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.engine.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let answer = |label: &'static str, allow: bool, for_connection: bool| {
+                let (engine, id) = (engine.clone(), id.clone());
+                Button::new(label)
+                    .label(label)
+                    .when(allow && !for_connection, |b| b.primary())
+                    .on_click(move |_, window, cx| {
+                        let id = id.clone();
+                        let cmd = Command::AppConfirm {
+                            id,
+                            allow,
+                            for_connection,
+                        };
+                        send(&engine, cmd, cx);
+                        window.close_dialog(cx);
+                    })
+            };
+            let mut buttons = h_flex()
+                .gap_2()
+                .justify_end()
+                .child(answer("Deny", false, false));
+            if per_connection {
+                buttons = buttons.child(answer("Allow this connection for 10 minutes", true, true));
+            }
+            alert
+                .title(title.clone())
+                .description(format!("Runs `{method}`."))
+                .footer(buttons.child(answer("Allow once", true, false)))
+        });
+    }
+
+    pub(super) fn screen(&self, cx: &gpui::App) -> ScreenContext {
+        if self.page == Page::Settings && self.open.is_none() {
+            return self.settings.read(cx).screen_context();
+        }
+        let mut ctx = screen_context(self.page, self.open.as_ref());
+        // What is in front wins: a temporary tab, a web tab, a detail pane, then the board.
+        let web = self
+            .active_tab
+            .filter(|_| self.preview.is_none())
+            .and_then(|i| self.tabs.get(i))
+            .and_then(Tab::web)
+            .map(|p| p.read(cx).url().to_owned());
+        let entities = if let Some(p) = &self.preview {
+            p.pane.read(cx).context_entities()
+        } else if let Some(url) = &web {
+            ctx.summary = format!("Web tab: {url}");
+            pr_from_url(url).map(EntityRef::Pr).into_iter().collect()
+        } else if let Some((pane, _)) = &self.detail {
+            pane.read(cx).context_entities()
+        } else if self.page == Page::Board {
+            self.board.read(cx).context_entities(cx)
+        } else {
+            Vec::new()
+        };
+        add_focus(&mut ctx, entities);
+        if self.page == Page::Board {
+            ctx.board_filter = Some(self.board.read(cx).filter().clone());
+        }
+        ctx
+    }
+
+    /// Tells the engine (for `app.screen`) and an open chat what is on screen.
+    pub(super) fn report_screen(&mut self, cx: &mut Context<Self>) {
+        let ctx = self.screen(cx);
+        if self.chat_open {
+            let c = ctx.clone();
+            self.chat_panel.update(cx, |p, cx| p.set_context(c, cx));
+        }
+        if self.reported.as_ref() != Some(&ctx) {
+            self.reported = Some(ctx.clone());
+            crate::telemetry::set_page(cx, &format!("{:?}", ctx.page).to_lowercase());
+            self.call(Command::AppScreenSet { context: ctx }, cx);
+        }
+    }
+
+    /// U8: the right side shows one panel at a time; opening `keep` closes the others.
+    pub(super) fn close_right_except(&mut self, keep: RightPanel, cx: &mut Context<Self>) {
+        for p in keep.others() {
+            match p {
+                RightPanel::Detail => {
+                    self.detail = None;
+                    self.board.update(cx, |b, cx| b.drop_detail(cx));
+                }
+                RightPanel::Chat => self.chat_open = false,
+                RightPanel::Feed => self.feed_open = false,
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Read the context first: opening the chat closes the detail pane it describes.
+        let ctx = self.screen(cx);
+        self.close_right_except(RightPanel::Chat, cx);
+        self.chat_open = true;
+        self.chat_panel.update(cx, |c, cx| {
+            c.set_context(ctx, cx);
+            c.focus_input(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Opens the chat about a PR or work item (Ask Claude, Draft reply and the checks on its pane).
+    pub(super) fn ask_about(
+        &mut self,
+        a: &crate::chat::AskAbout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_chat(window, cx);
+        let (target, prompt) = (a.target.clone(), a.prompt.clone());
+        self.chat_panel
+            .update(cx, |c, cx| c.open_subject(target, prompt, cx));
+    }
+
+    pub(super) fn close_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat_open = false;
+        self.focus_page(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn call(&self, cmd: Command, cx: &mut Context<Self>) {
+        send(&self.engine, cmd, cx);
+    }
+
+    /// Reads config and applies its key overrides; at start-up also opens `app.default_page` unless you have moved already.
+    pub(super) fn load_config(&self, starting: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(pabrica_core::Reply::Config(config)) = engine.call(Command::ConfigGet).await
+            else {
+                return;
+            };
+            let _ = this.update_in(cx, |ws, window, cx| {
+                let overrides = config
+                    .get("keymap")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                for problem in keymap::apply(&overrides, keymap::style_from_config(&config), cx) {
+                    crate::telemetry::error(cx, "keymap.problem", &problem.to_string());
+                    eprintln!("pabrica: {problem}");
+                }
+                crate::zoom::init(
+                    ws.engine.clone(),
+                    crate::zoom::from_config(&config),
+                    crate::zoom::family_from_config(&config),
+                    window,
+                    cx,
+                );
+                crate::webview::init(&config, ws.engine.clone(), cx);
+                if starting {
+                    panel::init(ws.engine.clone(), Panels::from_config(&config), cx);
+                    window.refresh();
+                }
+                ws.sidebar.update(cx, |s, cx| s.refresh(cx));
+                cx.notify();
+                let page = start_page(&config);
+                if starting {
+                    let names = cx
+                        .all_action_names()
+                        .iter()
+                        .map(|n| n.to_string())
+                        .collect();
+                    ws.call(Command::AppSetActions { names }, cx);
+                }
+                if starting && start_minimised(&config, std::env::args()) {
+                    window.minimize_window();
+                }
+                if starting && ws.nav == NavStack::start() && page != ws.page {
+                    let route = sidebar::page_route(page);
+                    ws.nav = NavStack::start();
+                    ws.nav.push(route.clone());
+                    ws.show(route, window, cx);
+                }
+                // Start on the page, so its keys work before the first click.
+                if starting && ws.focus.is_focused(window) {
+                    ws.focus_page(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Applies the engine's active theme; the built-in dark theme stays if it has none.
+    pub(super) fn load_theme(&self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |_, cx| {
+            if let Ok(pabrica_core::Reply::Theme(t)) =
+                engine.call(Command::ThemeGet { name: None }).await
+            {
+                cx.update(|cx| apply_theme(&t, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn set_theme(&self, name: String, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |_, cx| {
+            // The engine answers with Event::ThemeChanged; without a theme service, switch locally.
+            if engine
+                .call(Command::ThemeSet { name: name.clone() })
+                .await
+                .is_err()
+            {
+                let appearance = if name.contains("light") {
+                    Appearance::Light
+                } else {
+                    Appearance::Dark
+                };
+                cx.update(|cx| apply_theme(&builtin(appearance), cx));
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let title: SharedString = match &self.open {
+            Some(e) => {
+                let loaded = self
+                    .detail
+                    .as_ref()
+                    .and_then(|(p, _)| p.read(cx).heading().1);
+                let name = loaded.unwrap_or_else(|| format!("{} {}", kind_label(e), e.key()));
+                format!("{}  /  {name}", self.page.label()).into()
+            }
+            None if self.page == Page::Devops => {
+                format!("DevOps  /  {}", self.devops.read(cx).view().label()).into()
+            }
+            None => self.page.label().into(),
+        };
+        let switcher = (self.page == Page::Devops && self.open.is_none())
+            .then(|| DevopsPage::switcher(&self.devops, cx));
+        let keys = ActiveKeys::get(cx);
+        let search_keys = keys.label(&OpenPalette).unwrap_or_default();
+        let ask_keys = keys.label(&AskClaude).unwrap_or_default();
+        h_flex()
+            .h(px(44.0))
+            .flex_none()
+            .px_4()
+            .gap_3()
+            .justify_between()
+            .bg(theme.title_bar)
+            .border_b_1()
+            .border_color(theme.title_bar_border)
+            .child(
+                h_flex()
+                    .gap_4()
+                    .min_w_0()
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                    .children(switcher),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("top-search")
+                            .icon(IconName::Search)
+                            .label("Search")
+                            .child(crate::keymap::key_hint(&search_keys))
+                            .outline()
+                            .small()
+                            .on_click(cx.listener(|ws, _, window, cx| {
+                                ws.run_action(&OpenPalette, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("ask-claude")
+                            .icon(IconName::Bot)
+                            .label("Ask Claude")
+                            // Not `.loading`: that makes the button ignore clicks, so chat could not reopen.
+                            .children(
+                                self.chat_panel
+                                    .read(cx)
+                                    .busy()
+                                    .then(|| gpui_component::spinner::Spinner::new().xsmall()),
+                            )
+                            .child(crate::keymap::key_hint(&ask_keys))
+                            .primary()
+                            .small()
+                            .on_click(cx.listener(|ws, _, window, cx| {
+                                ws.run_action(&AskClaude, window, cx)
+                            })),
+                    ),
+            )
+    }
+
+    pub(super) fn page_view(&self) -> gpui::AnyElement {
+        match self.page {
+            Page::Board => self.board.clone().into_any_element(),
+            Page::Todo => self.todo.clone().into_any_element(),
+            Page::History => self.history.clone().into_any_element(),
+            Page::Devops => self.devops.clone().into_any_element(),
+            Page::Settings => self.settings.clone().into_any_element(),
+        }
+    }
+}
