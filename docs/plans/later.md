@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Unread counts on the feed's tabs (2026-12-21).** The tabs (All, Mentions, Waiting on you, Pull requests, Other) don't say where the unread items are. Show each tab's unread count beside its name, such as "Mentions 3", as a small badge. Hide the badge at 0. All counts every unread item. The counts update live as items arrive, are read or are snoozed.
+
 - **Notifications show at most 3 lines until selected (2026-12-21).** Long notifications, such as a triage comment or a command an agent wants to run, take up lots of room in the feed.
   - **Not selected:** cut the text to 3 lines and end it with "…".
   - **Selected:** show the whole text, whether you got there by keyboard cursor or click.
