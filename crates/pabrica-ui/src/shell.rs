@@ -1088,7 +1088,7 @@ impl Workspace {
             leader::page_menu(self.page).filter(|_| std::ptr::eq(menu, leader::ROOT) && key == "w");
         let step = match page {
             Some((title, entries)) => Step::Open(title, entries),
-            None => leader::step(menu, &key),
+            None => leader::step(menu, &key, self.page),
         };
         match step {
             Step::Open(title, entries) => self.leader = Some((title, entries)),
@@ -1118,7 +1118,7 @@ impl Workspace {
         let page_items = page.map(|(name, entries)| (name, entries.iter().map(move |e| (e, true))));
         let rows = menu
             .iter()
-            .filter(|e| !(page.is_some() && e.key == "w"))
+            .filter(|e| !(page.is_some() && e.key == "w") && e.shows_on(self.page))
             .map(|e| (e, false))
             .chain(page_items.into_iter().flat_map(|(_, it)| it));
         let mut in_page = false;
@@ -1145,7 +1145,7 @@ impl Workspace {
                         div()
                             .truncate()
                             .when(e.is_group(), |d| d.text_color(theme.primary))
-                            .child(leader_label(e)),
+                            .child(leader_label(e, title)),
                     ),
             );
         }
@@ -1722,11 +1722,11 @@ impl Workspace {
 }
 
 /// A leader entry as the menu shows it; groups start with `+`, as in which-key.
-fn leader_label(e: &leader::Entry) -> String {
+fn leader_label(e: &leader::Entry, menu: &str) -> String {
     if e.is_group() {
         format!("+{}", e.label())
     } else {
-        e.label().to_owned()
+        e.label_in(menu).to_owned()
     }
 }
 

@@ -4,6 +4,7 @@
 use gpui::Keystroke;
 
 use crate::keymap::SHORTCUTS;
+use pabrica_core::Page;
 
 /// What a leader key does.
 #[derive(PartialEq)]
@@ -20,6 +21,8 @@ pub struct Entry {
     /// Shown in the menu; `None` takes the help text from `SHORTCUTS`.
     label: Option<&'static str>,
     pub does: Do,
+    /// The one page this entry belongs to; `None` shows it everywhere.
+    only: Option<Page>,
 }
 
 impl Entry {
@@ -35,6 +38,25 @@ impl Entry {
         }
     }
 
+    /// Whether the menu shows and takes this entry on `page`. `w` stands for the page's own
+    /// menu, so a page without one hides it.
+    pub fn shows_on(&self, page: Page) -> bool {
+        if self.key == "w" && self.is_group() {
+            return page_menu(page).is_some();
+        }
+        self.only.is_none_or(|p| p == page)
+    }
+
+    /// The label inside the group `title`, without the group's name repeated.
+    pub fn label_in(&self, title: &str) -> &'static str {
+        let l = self.label();
+        match l.strip_prefix(title) {
+            Some("") => "All",
+            Some(rest) => rest.strip_prefix(": ").unwrap_or(l),
+            None => l,
+        }
+    }
+
     pub fn is_group(&self) -> bool {
         matches!(self.does, Do::Group(_))
     }
@@ -45,6 +67,7 @@ const fn run(key: &'static str, action: &'static str) -> Entry {
         key,
         label: None,
         does: Do::Run(action),
+        only: None,
     }
 }
 
@@ -53,6 +76,15 @@ const fn named(key: &'static str, label: &'static str, action: &'static str) -> 
         key,
         label: Some(label),
         does: Do::Run(action),
+        only: None,
+    }
+}
+
+/// `e`, shown only on `page`.
+const fn on(page: Page, e: Entry) -> Entry {
+    Entry {
+        only: Some(page),
+        ..e
     }
 }
 
@@ -61,6 +93,7 @@ const fn group(key: &'static str, label: &'static str, entries: &'static [Entry]
         key,
         label: Some(label),
         does: Do::Group(entries),
+        only: None,
     }
 }
 
@@ -85,7 +118,7 @@ pub static ROOT: &[Entry] = &[
     run("0", "pabrica::FocusSidebar"),
     run("Q", "pabrica::Quit"),
     run("i", "pabrica::FocusWebPage"),
-    named("N", "New row", "board::NewRow"),
+    on(Page::Board, named("N", "New row", "board::NewRow")),
     group("r", "Recent", RECENT),
     group("w", "Board", BOARD),
     group("z", "Zoom", ZOOM),
@@ -234,9 +267,9 @@ impl std::fmt::Debug for Entry {
     }
 }
 
-/// The step `key` takes in `menu`; a key not listed closes it.
-pub fn step(menu: &'static [Entry], key: &str) -> Step {
-    match menu.iter().find(|e| e.key == key) {
+/// The step `key` takes in `menu` on `page`; a key not listed there closes it.
+pub fn step(menu: &'static [Entry], key: &str, page: Page) -> Step {
+    match menu.iter().find(|e| e.key == key && e.shows_on(page)) {
         Some(
             e @ Entry {
                 does: Do::Group(g), ..
@@ -328,14 +361,45 @@ mod tests {
 
     #[test]
     fn a_key_runs_opens_or_closes() {
-        assert_eq!(step(ROOT, "b"), Step::Run("pabrica::ShowBoard"));
-        let Step::Open(title, zoom) = step(ROOT, "z") else {
+        assert_eq!(
+            step(ROOT, "b", Page::Board),
+            Step::Run("pabrica::ShowBoard")
+        );
+        let Step::Open(title, zoom) = step(ROOT, "z", Page::Board) else {
             panic!("z is a group");
         };
         assert_eq!(title, "Zoom");
-        assert_eq!(step(zoom, "0"), Step::Run("pabrica::ZoomReset"));
-        assert_eq!(step(ROOT, "%"), Step::Close);
-        assert_eq!(step(ROOT, ""), Step::Close);
+        assert_eq!(
+            step(zoom, "0", Page::Board),
+            Step::Run("pabrica::ZoomReset")
+        );
+        assert_eq!(step(ROOT, "%", Page::Board), Step::Close);
+        assert_eq!(step(ROOT, "", Page::Board), Step::Close);
+    }
+
+    #[test]
+    fn board_keys_show_and_work_only_on_the_board() {
+        assert_eq!(step(ROOT, "N", Page::Board), Step::Run("board::NewRow"));
+        assert_eq!(step(ROOT, "N", Page::Todo), Step::Close);
+        let w = ROOT.iter().find(|e| e.key == "w").unwrap();
+        assert!(w.shows_on(Page::Todo) && !w.shows_on(Page::Settings));
+    }
+
+    #[test]
+    fn a_group_s_entries_do_not_repeat_its_name() {
+        let label = |k: &str| {
+            FEED.iter()
+                .find(|e| e.key == k)
+                .unwrap()
+                .label_in("Notifications")
+        };
+        assert_eq!(label("n"), "All");
+        assert_eq!(label("m"), "mentions");
+        assert_eq!(
+            ZOOM[0].label_in("Zoom"),
+            ZOOM[0].label(),
+            "nothing to strip"
+        );
     }
 
     #[test]
@@ -344,7 +408,7 @@ mod tests {
             let mut menu = ROOT;
             let mut last = Step::Close;
             for k in m.leader.split(' ').skip(1) {
-                last = step(menu, k);
+                last = step(menu, k, Page::Board);
                 if let Step::Open(_, g) = last {
                     menu = g;
                 }
