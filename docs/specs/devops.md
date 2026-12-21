@@ -14,7 +14,7 @@ While the page is open, the sidebar shows a submenu under DevOps, styled like Bo
 
 **AWS sign-in.** `Ctrl+Shift+L` anywhere on the DevOps page (or `space w s`, or "DevOps: AWS sign-in" in the palette) signs in to the profile that failed, else the current environment's; the Sign in button shows the keys. When anything on the page failed because the SSO session is gone (an `aws sso login --profile X` hint, or an SSO token error from a cluster), a bar above the view says so with **Sign in**. It opens the temp tab with PowerShell 7 (`pwsh`) started in `devops.sign_in_dir` (your home folder when unset) and `aws sso login --profile X` typed but not run: press Enter. The profile is read from the hint (profile-name characters only), else the environment's. Leaving the tab closes it and fetches the page again. The terminal is a `terminal.open` with target `local`, which only the app window may open, type into, resize or close: the API, agents and chats are refused.
 
-**Keys.** Every DevOps key has a modifier, or is F5 or Esc, so typing in a filter is never taken. Buttons show their key.
+**Keys.** Every DevOps key has a modifier, or is F5 or Esc, or works only outside a text box (`/`, `t`, the reading cursor), so typing in a filter is never taken. Buttons show their key.
 
 | Keys | Does |
 |---|---|
@@ -24,7 +24,12 @@ While the page is open, the sidebar shows a submenu under DevOps, styled like Bo
 | `Alt+R` / `Alt+Shift+R` | Next / previous region |
 | `Ctrl+F` | Focus the view's text box: the Kubernetes filter, the log search, the dashboard name |
 | `F5` | Refresh the view (on Logs, run the search) |
-| `Esc` | Close the pod pane, or leave a trace; else the shell's Esc |
+| `Esc` | Leave a text box (it keeps its text), else close the pod pane, or leave a trace; else the shell's Esc |
+| `t` | Focus the pod table (Kubernetes); also `space w t` |
+| `j` / `k` (in the table) | Select the next / previous row; nothing opens |
+| `Enter` (in the table) | Open the pod, or open or shut the service, as a click does |
+| `l` / `h` (in the table) | Open / shut the selected row; `l` on a pod opens it |
+| `Esc` (in the table) | Back to the page |
 | `Alt+C` | Columns menu (Kubernetes) |
 | `Alt+A` | Favourites or All (Kubernetes) |
 | `Alt+F` | Follow the pod log again |
@@ -134,6 +139,7 @@ Canned pod, event and Insights JSON behind the `KubeApi` and `LogsApi` traits. N
 - **Pod pane dock (2026-12-21):** the pod pane docks right of the table or below it. **Dock at bottom** / **Dock right** on its header, or `Alt+D`, moves it. The choice is kept in `devops.kube.detail_bottom`, and the bottom height in `detail_height` beside `detail_width`. Not built: its own tab, and drag and drop of the header.
 
 - **`/` focuses the filter (2026-12-21):** on Kubernetes and Logs (and a dashboard's name), unless a box already has the keys. Ctrl+F still works.
+- **Keyboard only (2026-12-21):** Esc leaves the filter and the other text boxes (before, `/` was a trap), and `t` puts the keys on the pod table, where j, k, Enter, l, h and Esc work. Arrow keys in the table now only move the selection, as j and k do; a click still opens. Keystroke test: `the_filter_and_the_pod_table_work_by_key`.
 - **PagerDuty keys (2026-12-21):** Alt+↓/↑ selects an incident (highlighted), Ctrl+Shift+A acknowledges it, Ctrl+Shift+R resolves it; the selected row's buttons show the keys. Test: `keys_only_take_the_steps_the_buttons_offer`.
 Done: engine commands, page, dashboards, config, and Settings → DevOps (2026-12-20).
 

@@ -161,6 +161,11 @@ static DEVOPS: &[Entry] = &[
     named("k", "Kubernetes", "devops::ShowKubernetes"),
     named("p", "PagerDuty", "devops::ShowPagerduty"),
     named("s", "AWS sign-in", "devops::SignIn"),
+    named(
+        "t",
+        "Pod table: j k move, Enter opens, l h expand",
+        "devops::FocusTable",
+    ),
 ];
 
 /// Every page menu, for the palette: page, name and entries.
@@ -279,7 +284,13 @@ mod tests {
             .map(|v| v.label())
             .collect();
         assert_eq!(labels[..views.len()], views[..], "the views first");
-        assert_eq!(labels[views.len()..], ["AWS sign-in"]);
+        assert_eq!(
+            labels[views.len()..],
+            [
+                "AWS sign-in",
+                "Pod table: j k move, Enter opens, l h expand"
+            ]
+        );
     }
 
     #[test]

@@ -66,7 +66,14 @@ gpui::actions!(
         IncidentUp,
         AckIncident,
         ResolveIncident,
-        TogglePodDock
+        TogglePodDock,
+        FocusTable,
+        RowDown,
+        RowUp,
+        OpenRow,
+        ExpandRow,
+        CollapseRow,
+        LeaveTable
     ]
 );
 
@@ -91,6 +98,10 @@ const DELETE_DASH_KEYS: &str = "ctrl-shift-delete";
 const ACK_KEYS: &str = "ctrl-shift-a";
 const RESOLVE_KEYS: &str = "ctrl-shift-r";
 const DOCK_KEYS: &str = "alt-d";
+/// Focuses the pod table; plain, like j and k, so it stays out of the filters.
+const TABLE_KEYS: &str = "t";
+/// The pod table with the keys.
+const TABLE: &str = "DevopsPage > DataTable";
 
 struct Bound;
 impl gpui::Global for Bound {}
@@ -132,6 +143,13 @@ fn bind(cx: &mut App) {
         K::new(ACK_KEYS, AckIncident, c),
         K::new(RESOLVE_KEYS, ResolveIncident, c),
         K::new(DOCK_KEYS, TogglePodDock, c),
+        K::new(TABLE_KEYS, FocusTable, Some("DevopsPage && !Input")),
+        K::new("j", RowDown, Some(TABLE)),
+        K::new("k", RowUp, Some(TABLE)),
+        K::new("enter", OpenRow, Some(TABLE)),
+        K::new("l", ExpandRow, Some(TABLE)),
+        K::new("h", CollapseRow, Some(TABLE)),
+        K::new("escape", LeaveTable, Some(TABLE)),
     ]);
 }
 
@@ -282,11 +300,18 @@ impl DevopsPage {
                     this.sync_table(cx);
                 }
             }),
-            cx.subscribe(&table, |this, _, ev: &TableEvent, cx| match ev {
-                TableEvent::SelectRow(ix) => this.select_row(*ix, cx),
-                TableEvent::ColumnWidthsChanged(w) => this.save_widths(w, cx),
-                _ => {}
-            }),
+            cx.subscribe_in(
+                &table,
+                window,
+                |this, _, ev: &TableEvent, window, cx| match ev {
+                    // A key only moves the selection; Enter, l and h act on it.
+                    TableEvent::SelectRow(ix) if !window.last_input_was_keyboard() => {
+                        this.select_row(*ix, cx)
+                    }
+                    TableEvent::ColumnWidthsChanged(w) => this.save_widths(w, cx),
+                    _ => {}
+                },
+            ),
             cx.subscribe(&log_filter, |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     this.run_logs(cx);
@@ -843,6 +868,55 @@ impl DevopsPage {
         }
     }
 
+    /// `t`: the keys go to the pod table, its first row selected if none is.
+    fn focus_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view != DevopsView::Kubernetes {
+            return;
+        }
+        if self.table.read(cx).selected_row().is_none() {
+            self.step_row(1, cx);
+        }
+        window.focus(&self.table.focus_handle(cx), cx);
+    }
+
+    /// `j` and `k` in the pod table: the selection moves, nothing opens.
+    fn step_row(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = self.table.read(cx).delegate().lines.len();
+        if n == 0 {
+            return;
+        }
+        let next = match self.table.read(cx).selected_row() {
+            Some(i) => i.saturating_add_signed(by).min(n - 1),
+            None => 0,
+        };
+        self.table.update(cx, |t, cx| {
+            t.set_selected_row(next, cx);
+            t.scroll_to_row(next, cx);
+        });
+    }
+
+    /// Enter opens the selected pod or flips a service open or shut, as a click does; `l`
+    /// only opens (`open`), `h` only shuts.
+    fn act_on_row(&mut self, open: Option<bool>, cx: &mut Context<Self>) {
+        let Some(ix) = self.table.read(cx).selected_row() else {
+            return;
+        };
+        let expanded = {
+            let t = self.table.read(cx).delegate();
+            match t.row(ix) {
+                Some(kube_table::RowRef::Item(r)) if t.expandable(r) => {
+                    Some(t.expanded.contains(&row_key(r)))
+                }
+                _ => None,
+            }
+        };
+        match (open, expanded) {
+            (Some(want), Some(is)) if want == is => {}
+            (Some(false), None) => {}
+            _ => self.select_row(ix, cx),
+        }
+    }
+
     pub(crate) fn toggle_favourite(&mut self, namespace: &str, name: &str, cx: &mut Context<Self>) {
         self.cfg.kube.toggle_favourite(namespace, name);
         self.save_kube(cx);
@@ -957,18 +1031,22 @@ impl DevopsPage {
     /// `/` focuses the view's filter, as on Board, Todo, History and Settings, unless a box has the keys.
     fn slash_key(&mut self, ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        let typing = [
+        if k.key == "/" && !self.typing(window, cx) && !k.modifiers.modified() {
+            self.focus_filter(window, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// One of the page's text boxes has the keys.
+    fn typing(&self, window: &Window, cx: &App) -> bool {
+        [
             &self.pod_filter,
             &self.log_filter,
             &self.minutes,
             &self.dash_name,
         ]
         .iter()
-        .any(|i| i.read(cx).focus_handle(cx).is_focused(window));
-        if k.key == "/" && !typing && !k.modifiers.modified() {
-            self.focus_filter(window, cx);
-            cx.stop_propagation();
-        }
+        .any(|i| i.read(cx).focus_handle(cx).is_focused(window))
     }
 
     fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -996,9 +1074,13 @@ impl DevopsPage {
         }
     }
 
-    /// Esc closes the pod pane or the trace, else goes on to the shell.
-    fn back(&mut self, cx: &mut Context<Self>) {
-        if self.view == DevopsView::Kubernetes && self.open_pod.is_some() {
+    /// Esc leaves a text box (keeping its text), else closes the pod pane or the trace, else goes
+    /// on to the shell.
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.typing(window, cx) {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        } else if self.view == DevopsView::Kubernetes && self.open_pod.is_some() {
             self.close_pod(cx);
         } else if self.view == DevopsView::Logs && self.trace.is_some() {
             self.trace = None;
@@ -1690,6 +1772,14 @@ impl DevopsPage {
                     div()
                         .w(px(340.0))
                         .child(Input::new(&self.pod_filter).small()),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(hint(TABLE_KEYS))
+                        .child("table"),
                 )
                 .children(favs)
                 .child(columns_menu)
@@ -2683,7 +2773,14 @@ impl Render for DevopsPage {
             .on_action(cx.listener(|this, _: &ResolveIncident, _, cx| {
                 this.key_incident(IncidentStatus::Resolved, cx)
             }))
-            .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
+            .on_action(cx.listener(|this, _: &Back, w, cx| this.back(w, cx)))
+            .on_action(cx.listener(|this, _: &FocusTable, w, cx| this.focus_table(w, cx)))
+            .on_action(cx.listener(|this, _: &RowDown, _, cx| this.step_row(1, cx)))
+            .on_action(cx.listener(|this, _: &RowUp, _, cx| this.step_row(-1, cx)))
+            .on_action(cx.listener(|this, _: &OpenRow, _, cx| this.act_on_row(None, cx)))
+            .on_action(cx.listener(|this, _: &ExpandRow, _, cx| this.act_on_row(Some(true), cx)))
+            .on_action(cx.listener(|this, _: &CollapseRow, _, cx| this.act_on_row(Some(false), cx)))
+            .on_action(cx.listener(|this, _: &LeaveTable, w, cx| w.focus(&this.focus, cx)))
             .on_action(cx.listener(|this, _: &OpenColumns, w, cx| this.open_columns(w, cx)))
             .on_action(cx.listener(|this, _: &ToggleFavourites, _, cx| {
                 if this.view == DevopsView::Kubernetes && !this.cfg.kube.favourites.is_empty() {
@@ -2953,5 +3050,109 @@ mod incident_key_tests {
         assert!(!incident_step_allowed(Acknowledged, Acknowledged));
         assert!(incident_step_allowed(Acknowledged, Resolved));
         assert!(!incident_step_allowed(Resolved, Resolved));
+    }
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use pabrica_core::{KubeKind, KubeResource, Pod, PodList, ResourceList};
+
+    use super::*;
+
+    fn pod(name: &str) -> Pod {
+        Pod {
+            context: "dev".into(),
+            namespace: "doors".into(),
+            name: name.into(),
+            ready: "1/1".into(),
+            status: "Running".into(),
+            restarts: 0,
+            created: None,
+            node: None,
+            labels: [("app".to_owned(), "doors-api".to_owned())].into(),
+        }
+    }
+
+    /// `/` and Esc leave the filter; `t` takes the pod table, which j, k, l, h and Enter drive.
+    #[test]
+    fn the_filter_and_the_pod_table_work_by_key() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let engine = pabrica_core::fixtures::FakeEngine::start();
+                let mut app = gpui::TestAppContext::single();
+                app.update(gpui_component::init);
+                let (page, cx) =
+                    app.add_window_view(|window, cx| DevopsPage::new(engine, window, cx));
+                page.update(cx, |p, cx| {
+                    p.loaded = true;
+                    p.view = DevopsView::Kubernetes;
+                    p.cfg.kube.kind = Some(KubeKind::Services);
+                    p.pods = Some(PodList {
+                        pods: vec![pod("doors-api-a"), pod("doors-api-b")],
+                        errors: Vec::new(),
+                    });
+                    p.resources = Some(ResourceList {
+                        items: vec![KubeResource {
+                            kind: KubeKind::Services,
+                            context: "dev".into(),
+                            namespace: "doors".into(),
+                            name: "doors-api".into(),
+                            created: None,
+                            fields: Default::default(),
+                            selector: [("app".to_owned(), "doors-api".to_owned())].into(),
+                            unhealthy: false,
+                        }],
+                        errors: Vec::new(),
+                    });
+                    p.sync_table(cx);
+                });
+                let focus = page.read_with(cx, |p, _| p.focus.clone());
+                cx.update(|window, cx| window.focus(&focus, cx));
+                let draw = |cx: &mut gpui::VisualTestContext| {
+                    cx.update(|window, cx| window.draw(cx).clear(cx))
+                };
+                let focused = |cx: &mut gpui::VisualTestContext| cx.update(|w, cx| w.focused(cx));
+                let lines = |cx: &mut gpui::VisualTestContext| {
+                    page.read_with(cx, |p, cx| p.table.read(cx).delegate().lines.len())
+                };
+                draw(cx);
+
+                cx.simulate_keystrokes("/ d o");
+                assert_ne!(focused(cx), Some(focus.clone()), "/ is in the filter");
+                cx.simulate_keystrokes("escape");
+                assert_eq!(focused(cx), Some(focus.clone()), "Esc leaves the filter");
+                let text = page.read_with(cx, |p, cx| p.pod_filter.read(cx).value().to_string());
+                assert_eq!(text, "do", "the filter keeps its text");
+
+                draw(cx);
+                cx.simulate_keystrokes("t");
+                let table = page.read_with(cx, |p, cx| p.table.focus_handle(cx));
+                assert_eq!(focused(cx), Some(table), "t takes the table");
+                assert_eq!(lines(cx), 1, "the service starts shut");
+                draw(cx);
+                cx.simulate_keystrokes("l");
+                assert_eq!(lines(cx), 3, "l opens the service");
+                draw(cx);
+                cx.simulate_keystrokes("j j");
+                let open = page.read_with(cx, |p, _| p.open_pod.clone());
+                assert_eq!(open, None, "moving opens nothing");
+                draw(cx);
+                cx.simulate_keystrokes("enter");
+                let open = page.read_with(cx, |p, _| p.open_pod.clone().map(|k| k.2));
+                assert_eq!(open.as_deref(), Some("doors-api-b"), "Enter opens the pod");
+                draw(cx);
+                cx.simulate_keystrokes("k k h");
+                assert_eq!(lines(cx), 1, "h shuts the service");
+                draw(cx);
+                cx.simulate_keystrokes("escape");
+                assert_eq!(
+                    focused(cx),
+                    Some(focus),
+                    "Esc gives the keys back to the page"
+                );
+            })
+            .unwrap();
+        run.join().unwrap();
     }
 }
