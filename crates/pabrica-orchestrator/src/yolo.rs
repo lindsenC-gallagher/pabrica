@@ -42,7 +42,16 @@ pub fn hard_limit(
                 .or_else(|| field("notebook_path"))
                 .or_else(|| field("path"))
                 .unwrap_or(".");
-            (!inside(path, cwd)).then_some("it is outside the row's worktree")
+            if !inside(path, cwd) {
+                return Some("it is outside the row's worktree");
+            }
+            // `.git/config` can repoint origin or set a hook (security review 2026-12-21, finding 3).
+            let writes = !matches!(tool, "Read" | "Grep" | "Glob");
+            (writes
+                && path
+                    .split(['/', '\\'])
+                    .any(|c| c.eq_ignore_ascii_case(".git")))
+            .then_some("it changes git's own files")
         }
         "Bash" => bash_limit(field("command").unwrap_or(""), cwd),
         // Text the agent read could tell it to send the row's code to a page (security review S6).
@@ -89,42 +98,17 @@ fn bash_limit(command: &str, cwd: &Path) -> Option<&'static str> {
     for words in &segments {
         let low: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
         let has = |seq: &[&str]| low.windows(seq.len()).any(|w| w == seq);
-        let after = |seq: &[&str]| {
-            low.windows(seq.len())
-                .position(|w| w == seq)
-                .map_or(&[][..], |i| &low[i + seq.len()..])
-        };
-        if has(&["git", "push"])
-            && after(&["git", "push"]).iter().any(|a| {
-                a.starts_with("--force")
-                    || a.starts_with('+')
-                    || a.starts_with(':')
-                    || matches!(a.as_str(), "-f" | "-d" | "--delete" | "--mirror")
-                    || a == "main"
-                    || a == "master"
-                    || a.ends_with(":main")
-                    || a.ends_with(":master")
-            })
-        {
-            return Some("a force push, a branch delete or a push to the default branch");
+        if let Some(why) = git_limit(words) {
+            return Some(why);
         }
-        // Lowercased, so `-D` reads as `-d`.
-        if has(&["git", "branch"])
-            && after(&["git", "branch"])
-                .iter()
-                .any(|a| matches!(a.as_str(), "-d" | "--delete"))
-        {
-            return Some("it deletes a branch");
-        }
-        if has(&["git", "worktree", "remove"]) || has(&["git", "worktree", "prune"]) {
-            return Some("it removes a worktree");
-        }
-        if has(&["gh", "pr", "merge"])
-            || has(&["gh", "pr", "ready"])
-            || has(&["glab", "mr", "merge"])
-            || has(&["az", "repos", "pr"])
-        {
+        if has(&["glab", "mr", "merge"]) || has(&["az", "repos", "pr"]) {
             return Some("only you merge or mark a PR ready");
+        }
+        if let Some(why) = gh_limit(&low) {
+            return Some(why);
+        }
+        if runs_inline_code(&low) {
+            return Some("it runs code given on the command line");
         }
         if low
             .first()
@@ -168,17 +152,211 @@ fn is_network_install(low: &[String]) -> bool {
         "npx",
         "invoke-webrequest",
         "iwr",
+        "invoke-restmethod",
+        "irm",
+        "start-bitstransfer",
+        "bitsadmin",
+        "certutil",
+        "ssh",
+        "scp",
+        "sftp",
+        "rsync",
+        "ftp",
+        "nc",
+        "ncat",
+        "telnet",
     ];
     low.iter().enumerate().any(|(i, w)| {
-        ANY.contains(&w.as_str())
+        ANY.contains(&program(w))
             || PAIRS.iter().any(|(cmd, subs)| {
                 w == cmd && low.get(i + 1).is_some_and(|s| subs.contains(&s.as_str()))
             })
     })
 }
 
+/// A command word without its folder and `.exe`: `C:/x/node.exe` is `node`.
+fn program(word: &str) -> &str {
+    let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    base.strip_suffix(".exe").unwrap_or(base)
+}
+
+/// The git hard limits. Parses past global options so `git -C . push` reads as a push.
+fn git_limit(words: &[String]) -> Option<&'static str> {
+    let at = words
+        .iter()
+        .position(|w| program(&w.to_lowercase()) == "git")?;
+    let mut rest = words[at + 1..].iter();
+    let sub = loop {
+        let w = rest.next()?;
+        match w.as_str() {
+            // `-c` can set core.sshCommand, an alias or a remote URL for this one call.
+            "-c" => return Some("it changes git's config for this call"),
+            "-C" => {
+                rest.next();
+            }
+            w if w.starts_with("--config-env")
+                || w.starts_with("--exec-path=")
+                || w.starts_with("--git-dir")
+                || w.starts_with("--work-tree") =>
+            {
+                return Some("it points git somewhere else");
+            }
+            w if w.starts_with('-') => {}
+            w => break w.to_lowercase(),
+        }
+    };
+    let args: Vec<String> = rest.map(|a| a.to_lowercase()).collect();
+    let positional = |takes_value: &[&str]| {
+        let mut out = Vec::new();
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            if takes_value.contains(&a.as_str()) {
+                it.next();
+            } else if !a.starts_with('-') {
+                out.push(a.as_str());
+            }
+        }
+        out
+    };
+    let other_remote = |takes_value: &[&str]| {
+        positional(takes_value)
+            .first()
+            .is_some_and(|r| *r != "origin")
+            || args.iter().any(|a| {
+                a.starts_with("--repo")
+                    || a.starts_with("--receive-pack")
+                    || a.starts_with("--upload-pack")
+                    || a.starts_with("--exec")
+            })
+    };
+    match sub.as_str() {
+        "push" => {
+            if args.iter().any(|a| {
+                a.starts_with("--force")
+                    || a.starts_with('+')
+                    || a.starts_with(':')
+                    || matches!(a.as_str(), "-f" | "-d" | "--delete" | "--mirror" | "--all")
+                    || a == "main"
+                    || a == "master"
+                    || a.ends_with(":main")
+                    || a.ends_with(":master")
+            }) {
+                return Some("a force push, a branch delete or a push to the default branch");
+            }
+            other_remote(&["-o", "--push-option"])
+                .then_some("it pushes somewhere other than origin")
+        }
+        "fetch" | "pull" => other_remote(&["-o", "--depth", "-j", "--jobs"])
+            .then_some("it fetches from somewhere other than origin"),
+        "remote" => (!positional(&[])
+            .first()
+            .is_none_or(|s| matches!(*s, "show" | "get-url")))
+        .then_some("it changes the repo's remotes"),
+        "config" => {
+            let writes = args.iter().any(|a| {
+                [
+                    "--add",
+                    "--unset",
+                    "--replace",
+                    "--rename",
+                    "--remove",
+                    "--edit",
+                ]
+                .iter()
+                .any(|f| a.starts_with(f))
+                    || a == "-e"
+            });
+            let pos = positional(&["-f", "--file", "--blob", "--type"]);
+            let reads = matches!(pos.first(), Some(&"get" | &"list"))
+                || args
+                    .iter()
+                    .any(|a| a.starts_with("--get") || matches!(a.as_str(), "--list" | "-l"));
+            (writes || (!reads && pos.len() > 1)).then_some("it changes git's config")
+        }
+        // Lowercased, so `-D` reads as `-d`.
+        "branch" => args
+            .iter()
+            .any(|a| matches!(a.as_str(), "-d" | "--delete"))
+            .then_some("it deletes a branch"),
+        "worktree" => matches!(args.first().map(String::as_str), Some("remove" | "prune"))
+            .then_some("it removes a worktree"),
+        _ => None,
+    }
+}
+
+/// `gh` may only read: anything else (comments, merges, releases, gists, API writes) asks.
+fn gh_limit(low: &[String]) -> Option<&'static str> {
+    let at = low.iter().position(|w| program(w) == "gh")?;
+    let args = &low[at + 1..];
+    let (group, sub) = (
+        args.first().map_or("", String::as_str),
+        args.get(1).map_or("", String::as_str),
+    );
+    if group == "pr" && matches!(sub, "merge" | "ready") {
+        return Some("only you merge or mark a PR ready");
+    }
+    let reads = match group {
+        "pr" => matches!(sub, "view" | "list" | "status" | "diff" | "checks"),
+        "issue" | "release" | "repo" | "run" | "workflow" | "gist" | "label" => {
+            matches!(sub, "view" | "list" | "status" | "watch")
+        }
+        "search" | "status" | "browse" | "help" | "--version" | "version" => true,
+        "api" => !args.iter().enumerate().any(|(i, a)| {
+            let method = a
+                .strip_prefix("--method")
+                .or_else(|| a.strip_prefix("-x"))
+                .map(|m| m.trim_start_matches('='))
+                .map(|m| {
+                    if m.is_empty() {
+                        args.get(i + 1).map_or("", String::as_str)
+                    } else {
+                        m
+                    }
+                });
+            method.is_some_and(|m| m != "get")
+                || matches!(a.as_str(), "-f" | "--field" | "--raw-field" | "--input")
+                || a.starts_with("--field=")
+                || a.starts_with("--raw-field=")
+                || a.starts_with("--input=")
+        }),
+        _ => false,
+    };
+    (!reads).then_some("a gh command that writes to the code host")
+}
+
+/// An interpreter or shell given code on its command line (`node -e`, `python -c`, `sh -c`).
+fn runs_inline_code(low: &[String]) -> bool {
+    // A short-flag cluster such as `-lc` or `-pe` that holds `letter`.
+    let short = |a: &str, letter: char| {
+        a.strip_prefix('-').is_some_and(|f| {
+            !f.starts_with('-') && f.chars().all(|c| c.is_ascii_alphabetic()) && f.contains(letter)
+        })
+    };
+    low.iter().enumerate().any(|(i, w)| {
+        let args = &low[i + 1..];
+        let any = |f: &dyn Fn(&str) -> bool| args.iter().any(|a| f(a));
+        match program(w) {
+            // PowerShell reads a bare argument as a command, and takes any prefix of -Command.
+            "powershell" | "pwsh" | "cmd" | "eval" | "invoke-expression" | "iex" => true,
+            "node" | "nodejs" | "bun" | "deno" => any(&|a| {
+                short(a, 'e')
+                    || short(a, 'p')
+                    || a.starts_with("--eval")
+                    || a.starts_with("--print")
+                    || a == "eval"
+                    || a.contains("data:")
+            }),
+            "python" | "python3" | "py" | "pypy" => any(&|a| short(a, 'c')),
+            "ruby" | "perl" | "lua" | "rscript" => any(&|a| short(a, 'e')),
+            "php" => any(&|a| short(a, 'r')),
+            "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "busybox" => any(&|a| short(a, 'c')),
+            _ => false,
+        }
+    })
+}
+
 /// A shell word that names a path outside `cwd`: absolute elsewhere, `~`, or `..`.
-fn leaves(word: &str, cwd: &Path) -> bool {
+pub(crate) fn leaves(word: &str, cwd: &Path) -> bool {
     word.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '<' | '>' | '&'))
         .split('=')
         .filter(|p| !p.is_empty() && !p.contains("://") && *p != "/dev/null")

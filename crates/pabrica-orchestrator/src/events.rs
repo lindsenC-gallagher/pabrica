@@ -696,9 +696,13 @@ impl State {
                     .as_ref()
                     .and_then(|t| self.row(&t.row_id).ok())
                     .is_some_and(|r| self.untrusted(r));
+                let cwd = self.session(id).map(|s| s.cwd.clone());
                 let reports = task.as_ref().is_some_and(|t| {
                     task_agent_may_run(&tool, &input, t)
-                        || (!untrusted && trusted_read(&tool, &input))
+                        || (!untrusted
+                            && cwd
+                                .as_deref()
+                                .is_some_and(|c| trusted_read(&tool, &input, c)))
                 });
                 // Triage only reads: anything else is refused, never asked.
                 let triage = task
@@ -1006,10 +1010,10 @@ pub(crate) fn own_target(params: &serde_json::Value, task: &Task) -> bool {
     is("id", &task.id.0) && is("task_id", &task.id.0) && is("row_id", &task.row_id.0)
 }
 
-/// A Bash chain that only reads, in the agent's own code.
-fn trusted_read(tool: &str, input: &serde_json::Value) -> bool {
+/// A Bash chain that only reads, in the agent's own code and folder.
+fn trusted_read(tool: &str, input: &serde_json::Value, cwd: &std::path::Path) -> bool {
     let command = input.get("command").and_then(|c| c.as_str()).unwrap_or("");
-    tool == "Bash" && crate::shell::is_read_only(command)
+    tool == "Bash" && crate::shell::is_read_only_in(command, cwd)
 }
 
 fn input_summary(input: &serde_json::Value) -> String {
@@ -1246,7 +1250,10 @@ mod tests {
             "sh -c 'pabrica api task.complete'".into(),
         ] {
             let input = serde_json::json!({ "command": c });
-            assert!(!trusted_read("Bash", &input), "read: {c}");
+            assert!(
+                !trusted_read("Bash", &input, std::path::Path::new("C:/w")),
+                "read: {c}"
+            );
             assert!(!task_agent_may_run("Bash", &input, &task), "task: {c}");
             assert!(!rs.untrusted_may_run("Bash", &input, Some(&rt)), "untrusted: {c}");
         }

@@ -857,6 +857,17 @@ async fn a_trusted_chain_of_reads_runs_but_a_mixed_chain_asks() {
 }
 
 #[tokio::test]
+async fn a_trusted_read_of_a_file_outside_the_worktree_asks() {
+    let h = H::new();
+    h.feature("secrets").await;
+    h.sessions(1).await;
+    let id = h.driver.task_of(0);
+    h.driver
+        .emit(0, bash("r1", "cat ~/.claude/.credentials.json"));
+    h.status_is(&id, TaskStatus::Blocked).await;
+}
+
+#[tokio::test]
 async fn row_get_carries_each_task_status_change_and_who_made_it() {
     let store = Arc::new(MemoryStore::new());
     let h = H::with(store.clone(), LiveDriver::default(), config());

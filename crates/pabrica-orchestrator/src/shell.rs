@@ -12,6 +12,14 @@ pub fn is_read_only(command: &str) -> bool {
     segments(command).is_some_and(|s| !s.is_empty() && s.iter().all(|w| is_read(w)))
 }
 
+/// A read chain whose every word stays inside `cwd`: no `~`, `%VAR%`, `..` out of it,
+/// or absolute path elsewhere (`/proc`, `~/.ssh`). Anything else asks (security review 2026-12-21).
+pub fn is_read_only_in(command: &str, cwd: &std::path::Path) -> bool {
+    is_read_only(command)
+        && segments(command)
+            .is_some_and(|s| s.iter().flatten().all(|w| !crate::yolo::leaves(w, cwd)))
+}
+
 /// Splits on chain operators outside quotes into the words of each command.
 pub(crate) fn segments(command: &str) -> Option<Vec<Vec<String>>> {
     let mut out = vec![Vec::new()];
@@ -93,7 +101,7 @@ fn is_read(words: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_read_only;
+    use super::{is_read_only, is_read_only_in};
 
     #[test]
     fn chains_of_reads_are_reads() {
@@ -106,6 +114,36 @@ mod tests {
             "rg 'a;b|c' src || echo none",
         ] {
             assert!(is_read_only(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn a_read_outside_the_worktree_is_not_trusted() {
+        let cwd = std::path::Path::new("C:/data/worktrees/app/export");
+        for ok in [
+            "cat src/x.rs",
+            "git diff",
+            "rg foo",
+            "cat C:/data/worktrees/app/export/README.md",
+            "cat /c/data/worktrees/app/export/src/a.rs",
+            "cd src && cat lib.rs",
+        ] {
+            assert!(is_read_only_in(ok, cwd), "{ok}");
+        }
+        for asks in [
+            "cat ~/.ssh/id_rsa",
+            "cat ~/.claude/.credentials.json",
+            "head -c 4000 ~/.config/gh/hosts.yml",
+            "grep -r token ~/.azure",
+            "cat /proc/self/environ",
+            "cat C:/Users/me/.ssh/id_rsa",
+            "cat %USERPROFILE%/.ssh/id_rsa",
+            "cat ../../other/secret.txt",
+            "cd .. && cat other/x",
+            "git -C /c/other log",
+            "rg --file=/etc/passwd x",
+        ] {
+            assert!(!is_read_only_in(asks, cwd), "{asks}");
         }
     }
 
