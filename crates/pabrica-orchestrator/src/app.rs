@@ -32,6 +32,7 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
         tracing::info!("seeded the demo profile at {}", paths.config_dir.display());
     }
     let config = ConfigStore::open(paths.config_file()).context("reading the config")?;
+    config.keep_copies_in(paths.data_dir.join("backups").join("config"));
     // A broken watcher only costs live reload.
     if let Err(e) = config.watch_file() {
         tracing::warn!("config reload is off: {e}");
@@ -258,6 +259,20 @@ fn start_backups(store: &Store, paths: &Paths) -> anyhow::Result<()> {
     std::thread::Builder::new()
         .name("pabrica-backup".into())
         .spawn(move || {
+            // A damaged database must not push the good copies out of the rotation.
+            match store.integrity_problems() {
+                Ok(p) if p.is_empty() => {}
+                Ok(p) => {
+                    tracing::error!(
+                        "the database fails its integrity check, so no backups this run; \
+                         good copies are in {}: {}",
+                        data.join("backups").display(),
+                        p.join("; ")
+                    );
+                    return;
+                }
+                Err(e) => tracing::warn!("integrity check did not run: {e}"),
+            }
             loop {
                 let today = chrono::Local::now().date_naive();
                 match crate::backup::daily(&store, &data, &config, today) {

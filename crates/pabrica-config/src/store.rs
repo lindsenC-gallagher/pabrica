@@ -45,7 +45,12 @@ struct Inner {
     /// Serialises reloads and patches so a write never races a read of the file.
     write: Mutex<()>,
     watcher: Mutex<Option<DirWatcher>>,
+    /// Where a copy of the file goes before each rewrite; none until `keep_copies_in`.
+    copies: Mutex<Option<PathBuf>>,
 }
+
+/// How many before-rewrite copies of the config to keep.
+const COPIES: usize = 10;
 
 struct State {
     config: Arc<Config>,
@@ -104,12 +109,50 @@ impl ConfigStore {
                 subscribers: Mutex::new(Vec::new()),
                 write: Mutex::new(()),
                 watcher: Mutex::new(None),
+                copies: Mutex::new(None),
             }),
         })
     }
 
     pub fn path(&self) -> &Path {
         &self.inner.path
+    }
+
+    /// From now on, copy the file into `dir` before each rewrite, keeping the newest 10.
+    pub fn keep_copies_in(&self, dir: impl Into<PathBuf>) {
+        *lock(&self.inner.copies) = Some(dir.into());
+    }
+
+    /// Copies the file as it is now into the copies folder, then drops the oldest beyond `COPIES`.
+    fn copy_before_rewrite(&self) -> std::io::Result<()> {
+        let Some(dir) = lock(&self.inner.copies).clone() else {
+            return Ok(());
+        };
+        if !self.inner.path.exists() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&dir)?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::fs::copy(
+            &self.inner.path,
+            dir.join(format!("config-{stamp:020}.yaml")),
+        )?;
+        let mut copies: Vec<_> = std::fs::read_dir(&dir)?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("config-"))
+            })
+            .collect();
+        copies.sort();
+        for old in copies.iter().rev().skip(COPIES) {
+            std::fs::remove_file(old)?;
+        }
+        Ok(())
     }
 
     /// Whether the file on disk currently fails to load.
@@ -211,6 +254,9 @@ impl ConfigStore {
             }
         }
         let text = render(&config, &raw);
+        if let Err(e) = self.copy_before_rewrite() {
+            tracing::warn!("no copy of the config before rewriting it: {e}");
+        }
         write_atomic(&self.inner.path, &text)?;
         let config = Arc::new(config);
         let change = {
@@ -750,6 +796,32 @@ mod tests {
         let reopened = ConfigStore::open(s.path()).unwrap();
         assert_eq!(*reopened.current(), *patched);
         assert!(reopened.problems().is_empty(), "{:?}", reopened.problems());
+    }
+
+    #[test]
+    fn each_rewrite_keeps_a_copy_of_the_file_before_it() {
+        let (dir, s) = store();
+        let copies = dir.path().join("backups/config");
+        s.keep_copies_in(&copies);
+        let first = std::fs::read_to_string(s.path()).unwrap();
+        for n in 1..=12u32 {
+            let n = (n - 1) % 10 + 1;
+            block_on(s.patch(json!({ "orchestrator": { "max_parallel_agents": n } }))).unwrap();
+        }
+        let mut kept: Vec<_> = std::fs::read_dir(&copies)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        kept.sort();
+        assert_eq!(kept.len(), COPIES);
+        let newest = std::fs::read_to_string(kept.last().unwrap()).unwrap();
+        // The 11th patch set 1; the 12th copied the file before writing 2.
+        assert!(newest.contains("max_parallel_agents: 1\n"), "{newest}");
+        assert_ne!(
+            std::fs::read_to_string(&kept[0]).unwrap(),
+            first,
+            "the oldest were dropped"
+        );
     }
 
     #[test]

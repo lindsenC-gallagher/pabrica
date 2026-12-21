@@ -53,6 +53,16 @@ impl Store {
         self.read(|c| Ok(c.execute("VACUUM INTO ?1", [to]).map(|_| ())?))
     }
 
+    /// `PRAGMA integrity_check`'s complaints; empty when the database is sound.
+    pub fn integrity_problems(&self) -> Result<Vec<String>, StoreError> {
+        self.read(|c| {
+            let mut st = c.prepare("PRAGMA integrity_check")?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+            let found = rows.collect::<Result<Vec<_>, _>>()?;
+            Ok(found.into_iter().filter(|r| r != "ok").collect())
+        })
+    }
+
     /// An in-memory database, for tests.
     pub fn open_in_memory() -> Result<Store, StoreError> {
         Self::init(Connection::open_in_memory()?)
@@ -310,5 +320,6 @@ mod backup_tests {
         store.backup_to(&copy).unwrap();
         let back = Store::open(&copy).unwrap();
         assert_eq!(back.kv_get::<String>("k").unwrap().as_deref(), Some("v"));
+        assert_eq!(back.integrity_problems().unwrap(), Vec::<String>::new());
     }
 }
