@@ -322,6 +322,11 @@ pub fn examples() -> Vec<Command> {
         })),
         AutostartGet,
         AutostartSet { enabled: true },
+        BackupList,
+        BackupNow,
+        BackupRestore {
+            name: "2026-12-21".into(),
+        },
         CacheClear,
         UsageSummary {
             range: crate::usage::UsageRange::Month,

@@ -31,6 +31,12 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
     if demo && crate::demo::seed_if_empty(paths)? {
         tracing::info!("seeded the demo profile at {}", paths.config_dir.display());
     }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    match crate::backup::apply_pending_restore(&paths.data_dir, &paths.config_dir, &stamp) {
+        Ok(Some(name)) => tracing::info!("restored the backup {name}"),
+        Ok(None) => {}
+        Err(e) => tracing::error!("the staged restore failed: {e:#}"),
+    }
     let config = ConfigStore::open(paths.config_file()).context("reading the config")?;
     config.keep_copies_in(paths.data_dir.join("backups").join("config"));
     // A broken watcher only costs live reload.
@@ -112,6 +118,7 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
             tick: Duration::from_secs(5),
             poll_every: Some(Duration::from_secs(60)),
             data_dir: paths.data_dir.clone(),
+            config_dir: paths.config_dir.clone(),
             agent_env: vec![("PABRICA_SOCKET".into(), paths.socket.clone())],
         },
         demo: kit.clone(),

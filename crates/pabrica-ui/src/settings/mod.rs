@@ -89,6 +89,8 @@ pub struct SettingsPage {
     errors: BTreeMap<String, String>,
     paths: Paths,
     usage: Option<UsageSummary>,
+    /// Data → Backups, newest first.
+    backups: Vec<pabrica_core::BackupInfo>,
     usage_range: UsageRange,
     /// Why there is no summary: loading, or an engine without usage.
     usage_note: Option<String>,
@@ -149,6 +151,7 @@ impl SettingsPage {
             errors: BTreeMap::new(),
             paths: Paths::from_system(),
             usage: None,
+            backups: Vec::new(),
             usage_range: UsageRange::default(),
             usage_note: None,
             focus: cx.focus_handle(),
@@ -177,6 +180,7 @@ impl SettingsPage {
         self.load_integrations(cx);
         self.load_themes(cx);
         self.load_usage(cx);
+        self.load_backups(cx);
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             if let Ok(Reply::Autostart { enabled }) = engine.call(Command::AutostartGet).await {
@@ -273,6 +277,48 @@ impl SettingsPage {
                     this.health = h;
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn load_backups(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Reply::Backups(b)) = engine.call(Command::BackupList).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.backups = b;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Backs up now, or stages backup `restore` for the next start; then lists them again.
+    pub(super) fn backup_action(&mut self, restore: Option<String>, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let done = match &restore {
+            Some(name) => {
+                format!("{name} goes back when pabrica next starts. Restart to do it now.")
+            }
+            None => "Backed up.".to_owned(),
+        };
+        let cmd = match restore {
+            Some(name) => Command::BackupRestore { name },
+            None => Command::BackupNow,
+        };
+        self.errors.insert("backups".into(), "Working...".into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let reply = engine.call(cmd).await;
+            let _ = this.update(cx, |this, cx| {
+                let note = match reply {
+                    Ok(_) => done,
+                    Err(e) => e.message,
+                };
+                this.errors.insert("backups".into(), note);
+                this.load_backups(cx);
             });
         })
         .detach();

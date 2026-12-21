@@ -211,6 +211,20 @@ impl EngineStore for SqliteEngineStore {
         self.blocking(|s| s.cache_clear().map(|_| ())).await
     }
 
+    async fn backup_now(
+        &self,
+        data_dir: std::path::PathBuf,
+        config_dir: std::path::PathBuf,
+        today: chrono::NaiveDate,
+    ) -> Result<(), PersistError> {
+        let s = self.store.clone();
+        tokio::task::spawn_blocking(move || crate::backup::now(&s, &data_dir, &config_dir, today))
+            .await
+            .map_err(|e| PersistError(e.to_string()))?
+            .map(|_| ())
+            .map_err(|e| PersistError(format!("{e:#}")))
+    }
+
     async fn usage(&self, since: Option<Timestamp>) -> Result<Vec<UsageRecord>, PersistError> {
         self.blocking(move |s| s.usage_since(since)).await
     }

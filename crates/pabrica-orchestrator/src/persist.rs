@@ -92,6 +92,17 @@ pub trait EngineStore: Send + Sync {
     async fn clear_http_cache(&self) -> Result<(), PersistError> {
         Ok(())
     }
+    /// Backs up the database and `config_dir` into `data_dir/backups/<today>` now.
+    async fn backup_now(
+        &self,
+        _data_dir: std::path::PathBuf,
+        _config_dir: std::path::PathBuf,
+        _today: chrono::NaiveDate,
+    ) -> Result<(), PersistError> {
+        Err(PersistError(
+            "this store keeps no database to back up".into(),
+        ))
+    }
     /// Usage records at or after `since` (all when `None`).
     async fn usage(&self, since: Option<Timestamp>) -> Result<Vec<UsageRecord>, PersistError>;
     /// The action log, newest first; a store without one has none.

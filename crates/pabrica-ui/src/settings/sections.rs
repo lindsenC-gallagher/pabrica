@@ -1234,7 +1234,104 @@ impl SettingsPage {
                     .child(note.clone()),
             );
         }
-        col.child(self.presets(cx))
+        col.child(self.backups_list(cx)).child(self.presets(cx))
+    }
+
+    /// Data → Backups: the daily and before-migration copies, Back up now, and Restore.
+    fn backups_list(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = cx.theme().clone();
+        let mut col = v_flex()
+            .gap_1()
+            .child(self.section_title("Backups", cx))
+            .child(div().text_sm().text_color(theme.muted_foreground).pb_2().child(
+                "A copy of the database and config every day: the last 7 days, then one a week for 4 weeks. Restore puts one back when pabrica next starts, and keeps what it replaces as a before-restore copy. Tokens are never in a backup.",
+            ))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        Button::new("backup-now")
+                            .label("Back up now")
+                            .outline()
+                            .small()
+                            .on_click(cx.listener(|p, _, _, cx| p.backup_action(None, cx))),
+                    )
+                    .child(
+                        Button::new("backup-folder")
+                            .icon(IconName::FolderOpen)
+                            .label("Open folder")
+                            .ghost()
+                            .small()
+                            .on_click({
+                                let dir = self.paths.data_dir.join("backups");
+                                move |_, _, cx| {
+                                    let _ = std::fs::create_dir_all(&dir);
+                                    cx.open_with_system(&dir);
+                                }
+                            }),
+                    ),
+            );
+        if let Some(note) = self.errors.get("backups") {
+            col = col.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(note.clone()),
+            );
+        }
+        if self.backups.is_empty() {
+            col = col.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("No backups yet."),
+            );
+        }
+        for (i, b) in self.backups.iter().enumerate() {
+            let name = b.name.clone();
+            let what = if b.has_config {
+                "database and config"
+            } else {
+                "database"
+            };
+            col = col.child(
+                h_flex()
+                    .gap_3()
+                    .py_1()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(220.0))
+                            .text_sm()
+                            .font_family("monospace")
+                            .child(b.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{what}, {}", size_label(b.bytes))),
+                    )
+                    .child(if b.restore_pending {
+                        div()
+                            .text_xs()
+                            .text_color(theme.warning)
+                            .child("Restores at next start")
+                            .into_any_element()
+                    } else {
+                        Button::new(("backup-restore", i))
+                            .label("Restore")
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(move |p, _, _, cx| {
+                                p.backup_action(Some(name.clone()), cx)
+                            }))
+                            .into_any_element()
+                    }),
+            );
+        }
+        col
     }
 
     /// Setup presets: save how work flows here as a file, or load someone else's.
@@ -1496,5 +1593,24 @@ mod about_tests {
             "{}",
             crate::app::version()
         );
+    }
+}
+
+/// A file size in KB or MB, one decimal for MB.
+pub fn size_label(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    #[test]
+    fn sizes_read_in_kb_or_mb() {
+        assert_eq!(super::size_label(0), "0 KB");
+        assert_eq!(super::size_label(1500), "2 KB");
+        assert_eq!(super::size_label(5 * 1024 * 1024 + 512 * 1024), "5.5 MB");
     }
 }

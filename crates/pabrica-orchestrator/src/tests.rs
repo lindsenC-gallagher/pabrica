@@ -676,6 +676,7 @@ impl H {
                 tick: Duration::from_secs(3600),
                 poll_every,
                 data_dir: std::env::temp_dir(),
+                config_dir: std::env::temp_dir(),
                 agent_env: vec![("PABRICA_SOCKET".into(), "test-socket".into())],
             },
             demo: kit.clone(),

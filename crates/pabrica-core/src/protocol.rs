@@ -339,6 +339,15 @@ pub enum Command {
     AutostartGet,
     #[serde(rename = "autostart.set")]
     AutostartSet { enabled: bool },
+    /// The database and config backups, newest first.
+    #[serde(rename = "backup.list")]
+    BackupList,
+    /// Backs up the database and config now, replacing today's copy.
+    #[serde(rename = "backup.now")]
+    BackupNow,
+    /// App window only: put backup `name` back when pabrica next starts.
+    #[serde(rename = "backup.restore")]
+    BackupRestore { name: String },
     #[serde(rename = "cache.clear")]
     CacheClear,
 
@@ -943,6 +952,21 @@ impl Command {
             "Start pabrica at login, or not",
             Access::AgentDenied,
         ),
+        m(
+            "backup.list",
+            "The database and config backups, newest first",
+            Access::Read,
+        ),
+        m(
+            "backup.now",
+            "Back up the database and config now, replacing today's copy",
+            Access::AgentDenied,
+        ),
+        m(
+            "backup.restore",
+            "App window only: put a backup back when pabrica next starts",
+            Access::WindowOnly,
+        ),
         m("cache.clear", "Clear the HTTP cache", Access::Write),
         m(
             "usage.summary",
@@ -1222,6 +1246,9 @@ impl Command {
             ThemeSave(_) => "theme.save",
             AutostartGet => "autostart.get",
             AutostartSet { .. } => "autostart.set",
+            BackupList => "backup.list",
+            BackupNow => "backup.now",
+            BackupRestore { .. } => "backup.restore",
             CacheClear => "cache.clear",
             UsageSummary { .. } => "usage.summary",
             ActionsList(_) => "actions.list",
@@ -1441,6 +1468,7 @@ pub enum Reply {
     /// For `pr.diff`.
     Diff(Box<PrDiffText>),
     Usage(Box<UsageSummary>),
+    Backups(Vec<BackupInfo>),
     Actions(Vec<ActionRecord>),
     Pods(Box<PodList>),
     Pod(Box<PodDetail>),
@@ -1500,6 +1528,19 @@ pub struct OrchestratorState {
     /// Short-lived Claude runs outside tasks (Ask Claude turns, clone set-up), for the Agents list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub temp: Vec<TempSession>,
+}
+
+/// One backup in `<data>/backups`: a dated folder or a before-migration copy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupInfo {
+    /// The folder or file name, such as `2026-12-21` or `before-migration-v3.db`.
+    pub name: String,
+    /// The database copy's size.
+    pub bytes: u64,
+    /// Whether it holds a copy of the config folder too.
+    pub has_config: bool,
+    /// Staged to be put back at the next start.
+    pub restore_pending: bool,
 }
 
 /// A short-lived Claude run: what it is doing.

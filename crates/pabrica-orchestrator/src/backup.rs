@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use chrono::{Datelike, NaiveDate};
+use pabrica_core::BackupInfo;
 use pabrica_store::Store;
 
 const DAILY: usize = 7;
@@ -18,19 +19,130 @@ pub fn daily(
     config_dir: &Path,
     today: NaiveDate,
 ) -> anyhow::Result<Option<PathBuf>> {
-    let root = data_dir.join("backups");
-    let dir = root.join(today.format("%Y-%m-%d").to_string());
+    let dir = data_dir
+        .join("backups")
+        .join(today.format("%Y-%m-%d").to_string());
     if dir.join("pabrica.db").exists() {
         return Ok(None);
     }
+    now(store, data_dir, config_dir, today).map(Some)
+}
+
+/// Today's backup, made now even if there is one already, which it replaces.
+pub fn now(
+    store: &Store,
+    data_dir: &Path,
+    config_dir: &Path,
+    today: NaiveDate,
+) -> anyhow::Result<PathBuf> {
+    let root = data_dir.join("backups");
+    let dir = root.join(today.format("%Y-%m-%d").to_string());
     store
         .backup_to(&dir.join("pabrica.db"))
         .context("backing up the database")?;
+    let config_copy = dir.join("config");
+    if config_copy.exists() {
+        std::fs::remove_dir_all(&config_copy).context("replacing the config copy")?;
+    }
     if config_dir.exists() {
-        copy_dir(config_dir, &dir.join("config")).context("backing up the config")?;
+        copy_dir(config_dir, &config_copy).context("backing up the config")?;
     }
     prune(&root)?;
-    Ok(Some(dir))
+    Ok(dir)
+}
+
+/// The marker naming the backup to put back at the next start.
+const RESTORE_MARKER: &str = "restore-at-next-start";
+
+/// Dated folders, then before-restore and before-migration copies, newest first.
+pub fn list(data_dir: &Path) -> Vec<BackupInfo> {
+    let root = data_dir.join("backups");
+    let pending = std::fs::read_to_string(root.join(RESTORE_MARKER)).unwrap_or_default();
+    let mut out: Vec<BackupInfo> = std::fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let db = database_in(&root, &name)?;
+            Some(BackupInfo {
+                bytes: std::fs::metadata(&db).map(|m| m.len()).unwrap_or(0),
+                has_config: root.join(&name).join("config").is_dir(),
+                restore_pending: pending.trim() == name,
+                name,
+            })
+        })
+        .collect();
+    // Dates sort newest first; the before-migration copies follow, highest version first.
+    out.sort_by(|a, b| {
+        let dated = |n: &str| NaiveDate::parse_from_str(n, "%Y-%m-%d").is_ok();
+        (dated(&b.name), &b.name).cmp(&(dated(&a.name), &a.name))
+    });
+    out
+}
+
+/// The database file of backup `name`, if it is one.
+fn database_in(root: &Path, name: &str) -> Option<PathBuf> {
+    let dated = NaiveDate::parse_from_str(name, "%Y-%m-%d").is_ok();
+    let path = if dated || name.starts_with("before-restore-") {
+        root.join(name).join("pabrica.db")
+    } else if name.starts_with("before-migration-v") && name.ends_with(".db") {
+        root.join(name)
+    } else {
+        return None;
+    };
+    path.is_file().then_some(path)
+}
+
+/// Stages backup `name` to be put back when pabrica next starts.
+pub fn stage_restore(data_dir: &Path, name: &str) -> anyhow::Result<()> {
+    let root = data_dir.join("backups");
+    anyhow::ensure!(
+        database_in(&root, name).is_some(),
+        "there is no backup called {name}"
+    );
+    std::fs::write(root.join(RESTORE_MARKER), name).context("staging the restore")
+}
+
+/// At start, before the database opens: puts a staged backup back. The database and config
+/// it replaces go to `backups/before-restore-<stamp>/` first. Returns the backup's name.
+pub fn apply_pending_restore(
+    data_dir: &Path,
+    config_dir: &Path,
+    stamp: &str,
+) -> anyhow::Result<Option<String>> {
+    let root = data_dir.join("backups");
+    let marker = root.join(RESTORE_MARKER);
+    let Ok(name) = std::fs::read_to_string(&marker) else {
+        return Ok(None);
+    };
+    let name = name.trim().to_owned();
+    std::fs::remove_file(&marker).context("clearing the restore marker")?;
+    let Some(from) = database_in(&root, &name) else {
+        anyhow::bail!("the backup {name} to restore is gone");
+    };
+    let keep = root.join(format!("before-restore-{stamp}"));
+    std::fs::create_dir_all(&keep)?;
+    let db = data_dir.join("pabrica.db");
+    // The WAL and shared-memory files belong to the database they sit beside.
+    for suffix in ["", "-wal", "-shm"] {
+        let f = PathBuf::from(format!("{}{suffix}", db.display()));
+        if f.exists() {
+            std::fs::rename(&f, keep.join(format!("pabrica.db{suffix}")))
+                .with_context(|| format!("moving {} aside", f.display()))?;
+        }
+    }
+    std::fs::copy(&from, &db).context("putting the database back")?;
+    let config_copy = root.join(&name).join("config").join("config.yaml");
+    let config_file = config_dir.join("config.yaml");
+    if config_copy.is_file() {
+        if config_file.exists() {
+            std::fs::create_dir_all(keep.join("config"))?;
+            std::fs::copy(&config_file, keep.join("config").join("config.yaml"))?;
+        }
+        std::fs::copy(&config_copy, &config_file).context("putting the config back")?;
+    }
+    Ok(Some(name))
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -102,6 +214,53 @@ mod tests {
             "the last 7 days"
         );
         assert!(!kept.contains(&day(0)), "older than the weekly ones");
+    }
+
+    #[test]
+    fn a_staged_restore_puts_the_backup_back_and_keeps_what_it_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, config) = (dir.path().join("data"), dir.path().join("config"));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("config.yaml"), "old: 1\n").unwrap();
+        let db = data.join("pabrica.db");
+        {
+            let store = Store::open(&db).unwrap();
+            store.kv_set("k", &"old").unwrap();
+            now(&store, &data, &config, day(20)).unwrap();
+            store.kv_set("k", &"new").unwrap();
+        }
+        std::fs::write(config.join("config.yaml"), "new: 1\n").unwrap();
+        let listed = list(&data);
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].has_config && listed[0].bytes > 0 && !listed[0].restore_pending);
+        assert!(
+            stage_restore(&data, "../../etc").is_err(),
+            "only a listed backup"
+        );
+        stage_restore(&data, &listed[0].name).unwrap();
+        assert!(list(&data)[0].restore_pending);
+
+        let put = apply_pending_restore(&data, &config, "t1").unwrap();
+        assert_eq!(put.as_deref(), Some("2026-12-21"));
+        let store = Store::open(&db).unwrap();
+        assert_eq!(store.kv_get::<String>("k").unwrap().as_deref(), Some("old"));
+        assert_eq!(
+            std::fs::read_to_string(config.join("config.yaml")).unwrap(),
+            "old: 1\n"
+        );
+        drop(store);
+        let kept = Store::open(&data.join("backups/before-restore-t1/pabrica.db")).unwrap();
+        assert_eq!(kept.kv_get::<String>("k").unwrap().as_deref(), Some("new"));
+        assert!(
+            list(&data)
+                .iter()
+                .any(|b| b.name == "before-restore-t1" && b.has_config)
+        );
+        assert_eq!(
+            apply_pending_restore(&data, &config, "t2").unwrap(),
+            None,
+            "once"
+        );
     }
 
     #[test]

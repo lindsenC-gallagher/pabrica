@@ -58,6 +58,8 @@ pub struct EngineOptions {
     pub poll_every: Option<Duration>,
     /// Attachments go under `<data_dir>/attachments`.
     pub data_dir: PathBuf,
+    /// The config folder, for backups.
+    pub config_dir: PathBuf,
     /// Added to every agent, chat and terminal process, e.g. `PABRICA_SOCKET` so `pabrica api` finds this app.
     pub agent_env: Vec<(String, String)>,
 }
@@ -68,6 +70,7 @@ impl Default for EngineOptions {
             tick: Duration::from_secs(5),
             poll_every: Some(Duration::from_secs(60)),
             data_dir: PathBuf::from("."),
+            config_dir: PathBuf::from("."),
             agent_env: Vec::new(),
         }
     }
@@ -2794,6 +2797,24 @@ impl Core {
                 return;
             }
             IntegrationStatus => Ok(self.integration_status()),
+            BackupList => Ok(Reply::Backups(crate::backup::list(
+                &self.deps.options.data_dir,
+            ))),
+            BackupNow => {
+                let o = &self.deps.options;
+                let today = now.with_timezone(&chrono::Local).date_naive();
+                self.deps
+                    .store
+                    .backup_now(o.data_dir.clone(), o.config_dir.clone(), today)
+                    .await
+                    .map(|_| Reply::Ok)
+                    .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
+            }
+            BackupRestore { name } => {
+                crate::backup::stage_restore(&self.deps.options.data_dir, &name)
+                    .map(|_| Reply::Ok)
+                    .map_err(|e| EngineError::new(ErrorCode::InvalidParams, format!("{e:#}")))
+            }
             CacheClear => self
                 .deps
                 .store

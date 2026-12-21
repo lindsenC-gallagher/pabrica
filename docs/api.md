@@ -783,6 +783,32 @@ Start pabrica at login, or not. Changes state. Not from an agent session; a chat
 pabrica api autostart.set '{"enabled":true}'
 ```
 
+### backup
+
+#### `backup.list`
+
+The database and config backups, newest first. Read-only.
+
+```sh
+pabrica api backup.list
+```
+
+#### `backup.now`
+
+Back up the database and config now, replacing today's copy. Changes state. Not from an agent session; a chat always asks first.
+
+```sh
+pabrica api backup.now
+```
+
+#### `backup.restore`
+
+App window only: put a backup back when pabrica next starts. Changes state.
+
+```sh
+pabrica api backup.restore '{"name":"2026-12-21"}'
+```
+
 ### cache
 
 #### `cache.clear`
