@@ -506,7 +506,7 @@ mod platform {
     }
 
     pub fn browser_args(ado_hosts: &[String]) -> String {
-        let mut args = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection".to_owned();
+        let mut args = "--disable-features=msWebOOUI,msPdfOOUI".to_owned();
         if !ado_hosts.is_empty() {
             args.push_str(&format!(" --auth-server-allowlist={}", ado_hosts.join(",")));
         }
@@ -613,7 +613,11 @@ mod tests {
     #[test]
     fn ado_hosts_get_windows_sign_in_and_wry_defaults_stay() {
         let args = super::platform::browser_args(&["tfs.example.com".into(), "ado.corp".into()]);
-        assert!(args.starts_with("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
+        assert!(args.starts_with("--disable-features=msWebOOUI,msPdfOOUI "));
+        assert!(
+            !args.contains("SmartScreen"),
+            "SmartScreen stays on (security review 2026-12-21)"
+        );
         assert!(args.ends_with(" --auth-server-allowlist=tfs.example.com,ado.corp"));
         assert!(!super::platform::browser_args(&[]).contains("auth-server"));
     }

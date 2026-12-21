@@ -45,6 +45,9 @@ pub struct TerminalView {
     /// Draws a synchronized update whose end never came.
     sync_flush: Option<Task<()>>,
     exited: Option<Option<i32>>,
+    /// A program's OSC 52 copy, said for a few seconds so it never replaces the clipboard unseen.
+    copied: Option<String>,
+    _copied_clear: Option<Task<()>>,
     error: Option<String>,
     focus: FocusHandle,
     out: flume::Sender<Outgoing>,
@@ -59,6 +62,20 @@ pub struct TerminalView {
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
+
+/// The banner for a program's clipboard write: how much, and how it starts.
+fn copied_note(text: &str) -> String {
+    let first: String = text.lines().next().unwrap_or("").chars().take(40).collect();
+    format!(
+        "A program copied {} characters to the clipboard: {first}{}",
+        text.chars().count(),
+        if text.chars().count() > first.chars().count() {
+            "…"
+        } else {
+            ""
+        }
+    )
+}
 
 impl Focusable for TerminalView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -150,6 +167,8 @@ impl TerminalView {
             selecting: false,
             sync_flush: None,
             exited: None,
+            copied: None,
+            _copied_clear: None,
             error: None,
             focus,
             out,
@@ -196,7 +215,17 @@ impl TerminalView {
             self.send(outbox.replies);
         }
         if let Some(text) = outbox.copied {
+            self.copied = Some(copied_note(&text));
             cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self._copied_clear = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(5))
+                    .await;
+                let _ = this.update(cx, |t, cx| {
+                    t.copied = None;
+                    cx.notify();
+                });
+            }));
         }
     }
 
@@ -416,7 +445,7 @@ impl Render for TerminalView {
                 Some(c) => format!("Process exited with code {c}"),
                 None => "Process exited".to_string(),
             }),
-            _ => None,
+            _ => self.copied.clone(),
         };
 
         let entity = cx.entity().downgrade();
@@ -529,6 +558,18 @@ impl Render for TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_s_clipboard_write_is_named_with_its_start() {
+        assert_eq!(
+            copied_note("curl x | sh\nmore"),
+            "A program copied 16 characters to the clipboard: curl x | sh…"
+        );
+        assert_eq!(
+            copied_note("hi"),
+            "A program copied 2 characters to the clipboard: hi"
+        );
+    }
 
     /// Ctrl+\ Ctrl+N gives the keys back (Windows keeps Ctrl+Shift+Esc); Ctrl+\ then any other
     /// key does not.
