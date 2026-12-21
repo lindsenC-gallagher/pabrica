@@ -302,6 +302,15 @@ impl WebPane {
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let keys = crate::keymap::ActiveKeys::get(cx);
+        let tip = |name: &str, a: &dyn gpui::Action| match keys.label(a) {
+            Some(k) => format!("{name}  {k}"),
+            None => name.to_owned(),
+        };
+        let (back, forward) = (
+            tip("Back", &crate::keymap::GoBack),
+            tip("Forward", &crate::keymap::GoForward),
+        );
         let theme = cx.theme();
         let url = self.url.clone();
         let view = self.view.clone();
@@ -323,7 +332,7 @@ impl WebPane {
             .child(
                 Button::new("web-back")
                     .icon(IconName::ArrowLeft)
-                    .tooltip("Back  Alt+Left")
+                    .tooltip(back)
                     .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, _| this.with_view(|v| v.go_back()))),
@@ -331,7 +340,7 @@ impl WebPane {
             .child(
                 Button::new("web-forward")
                     .icon(IconName::ArrowRight)
-                    .tooltip("Forward  Alt+Right")
+                    .tooltip(forward)
                     .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, _| this.with_view(|v| v.go_forward()))),

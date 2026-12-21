@@ -309,3 +309,30 @@ fn opening_an_item_from_search_gives_its_pane_the_keys() {
         assert_eq!(focused(cx), Some(pane), "j moves in the pane");
     });
 }
+
+#[test]
+fn ctrl_b_and_ctrl_f_go_back_and_forward_and_ctrl_q_stays_in_vim_style() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let page = |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.page);
+        cx.simulate_keystrokes("space t");
+        assert_eq!(page(cx), pabrica_core::Page::Todo);
+        cx.simulate_keystrokes("ctrl-b");
+        assert_eq!(page(cx), pabrica_core::Page::Board, "Ctrl+B goes back");
+        cx.simulate_keystrokes("ctrl-f");
+        assert_eq!(page(cx), pabrica_core::Page::Todo, "Ctrl+F goes forward");
+        let quit = cx.update(|window, _| {
+            window
+                .bindings_for_action(&keymap::Quit)
+                .iter()
+                .map(|b| format!("{:?}", b.keystrokes()))
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            quit.iter()
+                .any(|k| k.contains("control: true") && k.contains("key: \"q\"")),
+            "{quit:?}"
+        );
+    });
+}

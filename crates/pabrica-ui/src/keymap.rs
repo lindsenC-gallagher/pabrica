@@ -917,6 +917,22 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
         false,
     ),
     s(
+        "ctrl-b",
+        Some(NOT_TYPING),
+        || Box::new(GoBack),
+        VIM_GROUP,
+        "Back (in a web tab, the page's back)",
+        false,
+    ),
+    s(
+        "ctrl-f",
+        Some(NOT_TYPING),
+        || Box::new(GoForward),
+        VIM_GROUP,
+        "Forward (in a web tab, the page's forward)",
+        false,
+    ),
+    s(
         "space",
         Some(NOT_TYPING),
         || Box::new(Leader),
@@ -1047,7 +1063,15 @@ impl ActiveKeys {
 
     /// The keys of the first shortcut bound to `action`, as people write them.
     pub fn label(&self, action: &dyn Action) -> Option<String> {
-        shortcut_for(action).map(|s| display_keys(&self.keys(s)))
+        let s = shortcut_for(action)?;
+        // In vim style a direct vim key (Ctrl+B for back) beats the leader path.
+        let vim = VIM_SHORTCUTS
+            .iter()
+            .find(|v| (v.action)().partial_eq(action));
+        if let Some(v) = vim.filter(|_| self.vim() && !self.overrides.contains_key(action.name())) {
+            return Some(display_keys(v.keys));
+        }
+        Some(display_keys(&self.keys(s)))
     }
 
     /// The keys in force in this app; the defaults before [`apply`] runs.
@@ -1128,7 +1152,9 @@ pub fn apply(raw: &BTreeMap<String, String>, style: KeymapStyle, cx: &mut App) -
 
 /// In vim style a Ctrl or Alt shortcut moves to the leader menu, when the menu has its action.
 fn vim_leader(s: &Shortcut) -> Option<String> {
-    let modifier = s.keys.starts_with("ctrl-") || s.keys.starts_with("alt-");
+    // Ctrl+Q stays in vim style: quitting should not depend on the leader.
+    let modifier =
+        (s.keys.starts_with("ctrl-") || s.keys.starts_with("alt-")) && s.keys != "ctrl-q";
     modifier
         .then(|| crate::leader::path((s.action)().name()))
         .flatten()
@@ -1301,8 +1327,9 @@ mod tests {
         let (vim, _) = ActiveKeys::resolve(&none, KeymapStyle::Vim);
         assert_eq!(vim.label(&ToggleSidebar).as_deref(), Some("Space e"));
         assert_eq!(vim.label(&ShowBoard).as_deref(), Some("Space b"));
-        assert_eq!(vim.label(&GoBack).as_deref(), Some("Space ["));
-        assert_eq!(vim.label(&Quit).as_deref(), Some("Space Q"));
+        assert_eq!(vim.label(&GoBack).as_deref(), Some("Ctrl+B"));
+        assert_eq!(vim.label(&GoForward).as_deref(), Some("Ctrl+F"));
+        assert_eq!(vim.label(&Quit).as_deref(), Some("Ctrl+Q"));
         let (plain, _) = ActiveKeys::resolve(&none, KeymapStyle::Default);
         assert_eq!(plain.label(&ToggleSidebar).as_deref(), Some("Ctrl+B"));
         // An override still wins over the move.
