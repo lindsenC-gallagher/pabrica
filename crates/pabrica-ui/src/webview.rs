@@ -295,6 +295,21 @@ pub fn toggle_keys(host: &str, cx: &mut App) {
     .detach();
 }
 
+/// Turns one vim-style key on or off for `host`, in `ui.web_keys.site_off_keys`.
+pub fn toggle_site_key(host: &str, key: &str, cx: &mut App) {
+    let Some(engine) = cx.try_global::<Engine>().map(|e| e.0.clone()) else {
+        return;
+    };
+    let map = keys::toggle_site_key(&policy(cx).keys, host, key);
+    let patch = serde_json::json!({ "ui": { "web_keys": { "site_off_keys": map } } });
+    cx.spawn(async move |_| {
+        let _ = engine
+            .call(pabrica_core::Command::ConfigPatch { patch })
+            .await;
+    })
+    .detach();
+}
+
 /// Opens `url`: code links in the web view, the rest in the browser.
 pub fn open(url: &str, cx: &mut App) {
     if policy(cx).opens_here(url) {

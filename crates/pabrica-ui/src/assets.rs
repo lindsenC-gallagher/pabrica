@@ -24,6 +24,8 @@ gpui_kit_assets::icon_assets!(
         Maximize2,
         Minimize2,
         Folder,
+        Keyboard,
+        KeyboardOff,
         FolderOpen,
         File,
         FileText,

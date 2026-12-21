@@ -80,6 +80,31 @@ pub fn toggle_site(cfg: &WebKeysConfig, host: &str) -> Vec<String> {
     }
 }
 
+/// `site_off_keys` with `key` turned on or off for `host`: on clears it from every entry the
+/// host is on, off adds it under the host itself.
+pub fn toggle_site_key(
+    cfg: &WebKeysConfig,
+    host: &str,
+    key: &str,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut map = cfg.site_off_keys.clone();
+    let off_here = map
+        .iter()
+        .any(|(site, keys)| on_site(host, site) && keys.iter().any(|k| k == key));
+    if off_here {
+        for (site, keys) in map.iter_mut() {
+            if on_site(host, site) {
+                keys.retain(|k| k != key);
+            }
+        }
+    } else {
+        map.entry(host.to_ascii_lowercase())
+            .or_default()
+            .push(key.to_owned());
+    }
+    map
+}
+
 /// The init script, with `cfg` built in.
 pub fn script(cfg: &WebKeysConfig) -> String {
     SCRIPT.replace("__PABRICA_KEYS__", &script_config(cfg).to_string())
@@ -301,5 +326,21 @@ mod tests {
         // Turning a subdomain back on clears the parent site's entry that covered it.
         c.off_sites = toggle_site(&c, "inbox.mail.example.com");
         assert!(c.off_sites.is_empty());
+    }
+
+    #[test]
+    fn one_key_toggles_on_one_site() {
+        let mut c = WebKeysConfig::default();
+        c.site_off_keys = toggle_site_key(&c, "GitHub.com", "x");
+        assert!(
+            !active_keys(&c, "gist.github.com").contains(&"x"),
+            "x off on that site"
+        );
+        assert!(
+            active_keys(&c, "example.com").contains(&"x"),
+            "and only there"
+        );
+        c.site_off_keys = toggle_site_key(&c, "gist.github.com", "x");
+        assert!(c.site_off_keys["github.com"].is_empty(), "x back on");
     }
 }

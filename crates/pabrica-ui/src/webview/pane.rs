@@ -12,6 +12,8 @@ use gpui::{
     Window, canvas, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::menu::DropdownMenu as _;
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
@@ -279,25 +281,49 @@ impl WebPane {
         }
     }
 
-    /// Turns the vim-style keys on or off for this site; hidden when they are off everywhere.
+    /// The vim-style keys for this site, like an extension's icon: a menu to turn them on or off
+    /// here, key by key; hidden when they are off everywhere.
     fn keys_button(&self) -> Option<impl IntoElement> {
         let host = super::host_of(&self.url)?;
         if !self.keys.enabled {
             return None;
         }
         let on = super::keys::site_on(&self.keys, &host);
+        let active = super::keys::active_keys(&self.keys, &host);
         let tip = if on {
-            "Vim keys work on this site (f, j, k, gg, G, H, L, /, yy, x; Ctrl+\\ Ctrl+N back to pabrica). Click to turn them off here."
+            "Vim keys work on this site (Ctrl+\\ Ctrl+N back to pabrica). Click for this site's keys."
         } else {
             "Vim keys are off on this site. Click to turn them on."
         };
+        let icon = if on {
+            gpui_kit_assets::IconName::Keyboard
+        } else {
+            gpui_kit_assets::IconName::KeyboardOff
+        };
         Some(
             Button::new("web-keys")
-                .label(if on { "Keys on" } else { "Keys off" })
+                .icon(icon)
                 .ghost()
                 .small()
                 .tooltip(tip)
-                .on_click(move |_, _, cx| super::toggle_keys(&host, cx)),
+                .dropdown_menu(move |mut menu, _, _| {
+                    let h = host.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(format!("Keys on {host}"))
+                            .checked(on)
+                            .on_click(move |_, _, cx| super::toggle_keys(&h, cx)),
+                    );
+                    menu = menu.separator();
+                    for (key, what) in super::keys::KEYS {
+                        let h = host.clone();
+                        let item = PopupMenuItem::new(format!("{key}  {what}"))
+                            .checked(active.contains(key))
+                            .disabled(!on)
+                            .on_click(move |_, _, cx| super::toggle_site_key(&h, key, cx));
+                        menu = menu.item(item);
+                    }
+                    menu
+                }),
         )
     }
 
