@@ -601,25 +601,30 @@ fn row_agent_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> Option<g
     )
 }
 
-/// The task's description, which agents read as extra context; Edit swaps in a text box.
+/// The task's description, which agents read as extra context; a click swaps in a text box.
 fn description(pane: &DetailPane, body_md: &str, cx: &mut Context<DetailPane>) -> Div {
-    let head = h_flex()
-        .justify_between()
-        .items_end()
-        .child(section("Description", cx));
+    let head = h_flex().child(section("Description", cx));
     let Some(input) = pane.desc_edit.clone() else {
-        let edit = Button::new("desc-edit")
-            .label("Edit")
-            .xsmall()
-            .ghost()
-            .tooltip("Extra context the agent gets when it starts this task")
-            .on_click(cx.listener(|this, _, window, cx| this.edit_description(window, cx)));
         let text = if body_md.trim().is_empty() {
             muted("No description. Add context the agent should know.", cx).into_any_element()
         } else {
             markdown("task-body", body_md, cx).into_any_element()
         };
-        return v_flex().child(head.child(edit)).child(text);
+        let hover = cx.theme().muted.opacity(0.5);
+        let body = div()
+            .id("desc-edit")
+            .rounded_md()
+            .cursor_text()
+            .hover(move |s| s.bg(hover))
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new(
+                    "Click to edit: extra context the agent gets when it starts this task",
+                )
+                .build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.edit_description(window, cx)))
+            .child(text);
+        return v_flex().child(head).child(body);
     };
     let buttons = h_flex()
         .gap_2()
