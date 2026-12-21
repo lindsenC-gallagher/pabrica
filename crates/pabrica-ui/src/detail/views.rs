@@ -929,8 +929,39 @@ fn open_actions(mut row: Div, task: &Task, cx: &mut Context<DetailPane>) -> Div 
     )
 }
 
+/// The note "Run again" reopens a finished agent task with, so the agent redoes it in full.
+pub(super) const RUN_AGAIN_NOTE: &str = "Run this task again from the start. The PR, the code or \
+     the facts may have changed since your last run, or that run went wrong. Do the whole task \
+     again and report fresh results; do not just repeat your last answer.";
+
+/// Agent tasks can be run again; human steps only reopen.
+fn can_run_again(kind: pabrica_core::TaskKind) -> bool {
+    !matches!(pabrica_core::role_for(kind), pabrica_core::AgentRole::Human)
+        && !kind.runs_in_engine()
+}
+
 fn closed_actions(row: Div, task: &Task, cx: &mut Context<DetailPane>) -> Div {
     let id = task.id.clone();
+    let again = id.clone();
+    let row = gpui::prelude::FluentBuilder::when(row, can_run_again(task.kind), |r| {
+        r.child(
+            Button::new("run-again")
+                .label("Run again")
+                .small()
+                .primary()
+                .tooltip("Reopens the task and has its agent do it again from the start")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.run(
+                        vec![pabrica_core::Command::TaskReopen {
+                            id: again.clone(),
+                            note: Some(RUN_AGAIN_NOTE.into()),
+                        }],
+                        "Running again",
+                        cx,
+                    )
+                })),
+        )
+    });
     row.child(
         Button::new("reopen-task")
             .label("Reopen")
@@ -1583,5 +1614,19 @@ mod activity_tests {
             lines[2],
             "18 Dec 09:03:12 In progress → Closed by ccws-1 after 3m 12s"
         );
+    }
+}
+
+#[cfg(test)]
+mod run_again_tests {
+    use pabrica_core::TaskKind;
+
+    #[test]
+    fn agent_tasks_run_again_but_human_and_engine_steps_only_reopen() {
+        assert!(super::can_run_again(TaskKind::Research));
+        assert!(super::can_run_again(TaskKind::PrSummary));
+        assert!(super::can_run_again(TaskKind::CodeReview));
+        assert!(!super::can_run_again(TaskKind::HumanReview));
+        assert!(!super::can_run_again(TaskKind::MarkReady));
     }
 }
