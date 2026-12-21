@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **The leader menu's `w` section follows focus, not the page (2026-12-21).** With the notifications feed focused over the board, Space opens the leader menu with "Board: press w, then" and the board's keys (hold row, split, close…). Those don't apply to what you're in. `leader_menu` in `shell/actions.rs` picks the section from `self.page` (`leader::page_menu`). It should pick it from the focused panel first: the feed shows "Notifications: press w, then" with its keys (mark read, snooze, open, mark all read, next/previous tab, filter). The detail pane and Ask Claude should do the same. Only fall back to the page when no panel has focus.
+
 - **Unread counts on the feed's tabs (2026-12-21).** The tabs (All, Mentions, Waiting on you, Pull requests, Other) don't say where the unread items are. Show each tab's unread count beside its name, such as "Mentions 3", as a small badge. Hide the badge at 0. All counts every unread item. The counts update live as items arrive, are read or are snoozed.
 
 - **Notifications show at most 3 lines until selected (2026-12-21).** Long notifications, such as a triage comment or a command an agent wants to run, take up lots of room in the feed.
