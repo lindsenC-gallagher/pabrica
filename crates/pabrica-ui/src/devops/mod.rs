@@ -2,6 +2,7 @@
 //! from the sidebar. All but PagerDuty read the environment picked at the top. Every call runs
 //! only while its view shows. See `docs/specs/devops.md`.
 
+mod copy;
 mod highlight;
 mod kube;
 mod kube_table;
@@ -14,12 +15,12 @@ use crate::reading_cursor::Move;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     HighlightStyle, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription, Task,
-    Window, div, prelude::*, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_component::table::{DataTable, TableEvent, TableState};
@@ -33,6 +34,7 @@ use pabrica_core::{
 
 pub use model::*;
 
+use copy::{copy, copy_item, sel};
 use kube::*;
 use kube_table::KubeTable;
 
@@ -199,6 +201,14 @@ enum PanelData {
     Pods(PodList),
     Logs(LogResult),
     Failed(String),
+}
+
+/// Which list of CloudWatch lines a line belongs to, for its "Copy all lines".
+#[derive(Clone, Copy)]
+enum LinesOf {
+    Results,
+    Trace,
+    Panel(usize, usize),
 }
 
 type PodKey = (String, String, String);
@@ -1499,7 +1509,12 @@ impl DevopsPage {
             None if self.env().is_none() => {}
             None => body = body.child(muted("Checking the sign-in...", &theme)),
             Some(Err(e)) => {
-                body = body.child(div().text_sm().text_color(theme.danger).child(e.clone()))
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .child(sel("devops-aws-failed", e.clone())),
+                )
             }
             Some(Ok(s)) => {
                 let or = |v: &str, blank: &str| {
@@ -1519,16 +1534,19 @@ impl DevopsPage {
                             .text_color(theme.success)
                             .child("Signed in: a read worked just now."),
                     ),
-                    Some(e) => {
-                        body.child(div().text_sm().text_color(theme.danger).child(e.clone()))
-                    }
+                    Some(e) => body.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.danger)
+                            .child(sel("devops-aws-error", e.clone())),
+                    ),
                 };
                 body = body.child(section_title("Log groups", &theme));
                 if s.groups.is_empty() {
                     body = body.child(muted("This environment has no log groups.", &theme));
                 }
                 let now = chrono::Utc::now();
-                for g in &s.groups {
+                for (i, g) in s.groups.iter().enumerate() {
                     let last = match (&g.error, g.last_event) {
                         (Some(e), _) => e.clone(),
                         (None, Some(t)) => format!("last event {} ago", age(Some(t), now)),
@@ -1539,7 +1557,12 @@ impl DevopsPage {
                         h_flex()
                             .gap_3()
                             .text_sm()
-                            .child(div().w(px(360.0)).truncate().child(g.name.clone()))
+                            .child(
+                                div()
+                                    .w(px(360.0))
+                                    .truncate()
+                                    .child(sel(("devops-aws-group", i), g.name.clone())),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -1547,7 +1570,7 @@ impl DevopsPage {
                                     .when(g.error.is_none(), |d| {
                                         d.text_color(theme.muted_foreground)
                                     })
-                                    .child(last),
+                                    .child(sel(("devops-aws-last", i), last)),
                             ),
                     );
                 }
@@ -1579,7 +1602,12 @@ impl DevopsPage {
         match &self.incidents {
             None => body = body.child(muted("Loading incidents...", &theme)),
             Some(Err(e)) => {
-                body = body.child(div().text_sm().text_color(theme.danger).child(e.clone()))
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .child(sel("devops-pd-failed", e.clone())),
+                )
             }
             Some(Ok(list)) if list.is_empty() => {
                 body = body.child(muted(
@@ -1619,6 +1647,7 @@ impl DevopsPage {
         let status = inc.status;
         let high = inc.urgency == pabrica_core::IncidentUrgency::High;
         let mut row = h_flex()
+            .id(("devops-pd-incident", i))
             .gap_3()
             .px_2()
             .py_1()
@@ -1645,9 +1674,15 @@ impl DevopsPage {
                     .w(px(160.0))
                     .flex_none()
                     .truncate()
-                    .child(inc.service.name.clone()),
+                    .child(sel(("devops-pd-service", i), inc.service.name.clone())),
             )
-            .child(div().flex_1().min_w_0().truncate().child(inc.row_title()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(sel(("devops-pd-title", i), inc.row_title())),
+            )
             .child(
                 div()
                     .w(px(40.0))
@@ -1694,7 +1729,13 @@ impl DevopsPage {
                     })),
             );
         }
-        row.into_any_element()
+        let (title, pd_id, url) = (inc.title.clone(), inc.id.clone(), inc.url.clone());
+        row.context_menu(move |menu, _, _| {
+            menu.item(copy_item("Copy title", title.clone()))
+                .item(copy_item("Copy incident id", pd_id.clone()))
+                .item(copy_item("Copy link", url.clone()))
+        })
+        .into_any_element()
     }
 
     fn render_pods(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1810,13 +1851,13 @@ impl DevopsPage {
             .collect();
         let list = v_flex()
             .size_full()
-            .children(errors.into_iter().map(|e| {
+            .children(errors.into_iter().enumerate().map(|(i, e)| {
                 div()
                     .px_3()
                     .pb_1()
                     .text_sm()
                     .text_color(theme.danger)
-                    .child(e)
+                    .child(sel(("devops-pods-error", i), e))
             }))
             .child(
                 div().flex_1().min_h_0().child(
@@ -1906,7 +1947,7 @@ impl DevopsPage {
                     .min_w_0()
                     .truncate()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(title),
+                    .child(sel("devops-pod-title", title)),
             )
             .child(
                 Button::new("devops-pod-dock")
@@ -1937,20 +1978,38 @@ impl DevopsPage {
             .gap_1();
         match &self.detail {
             None => info = info.child(muted("Loading the pod...", &theme)),
-            Some(Err(e)) => info = info.child(div().text_color(theme.danger).child(e.clone())),
+            Some(Err(e)) => {
+                info = info.child(
+                    div()
+                        .text_color(theme.danger)
+                        .child(sel("devops-pod-error", e.clone())),
+                )
+            }
             Some(Ok(p)) => {
-                for e in p.errors.iter().filter(|e| !e.starts_with("logs of")) {
-                    info = info.child(div().text_sm().text_color(theme.danger).child(e.clone()));
+                for (i, e) in p
+                    .errors
+                    .iter()
+                    .filter(|e| !e.starts_with("logs of"))
+                    .enumerate()
+                {
+                    info = info.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.danger)
+                            .child(sel(("devops-pod-errors", i), e.clone())),
+                    );
                 }
                 info = info.child(section_title("Containers", &theme));
-                for c in &p.containers {
+                for (i, c) in p.containers.iter().enumerate() {
                     let state = match &c.reason {
                         Some(r) => format!("{} ({r})", c.state),
                         None => c.state.clone(),
                     };
                     let bad = !c.ready && c.state != "running" || c.reason.is_some();
+                    let (name, image) = (c.name.clone(), c.image.clone());
                     info = info.child(
                         h_flex()
+                            .id(("devops-container", i))
                             .gap_3()
                             .text_sm()
                             .child(
@@ -1958,14 +2017,14 @@ impl DevopsPage {
                                     .w(px(120.0))
                                     .flex_none()
                                     .truncate()
-                                    .child(c.name.clone()),
+                                    .child(sel(("devops-container-name", i), c.name.clone())),
                             )
                             .child(
                                 div()
                                     .w(px(170.0))
                                     .flex_none()
                                     .when(bad, |d| d.text_color(theme.danger))
-                                    .child(state),
+                                    .child(sel(("devops-container-state", i), state)),
                             )
                             .child(
                                 div()
@@ -1979,15 +2038,19 @@ impl DevopsPage {
                                     .min_w_0()
                                     .truncate()
                                     .text_color(theme.muted_foreground)
-                                    .child(c.image.clone()),
-                            ),
+                                    .child(sel(("devops-container-image", i), c.image.clone())),
+                            )
+                            .context_menu(move |menu, _, _| {
+                                menu.item(copy_item("Copy container name", name.clone()))
+                                    .item(copy_item("Copy image", image.clone()))
+                            }),
                     );
                 }
                 info = info.child(section_title("Events", &theme));
                 if p.events.is_empty() {
                     info = info.child(muted("No recent events.", &theme));
                 }
-                for e in &p.events {
+                for (i, e) in p.events.iter().enumerate() {
                     let when =
                         e.at.map(|t| {
                             t.with_timezone(&chrono::Local)
@@ -2007,10 +2070,15 @@ impl DevopsPage {
                                     .w(px(130.0))
                                     .flex_none()
                                     .when(warn, |d| d.text_color(theme.danger))
-                                    .child(e.reason.clone()),
+                                    .child(sel(("devops-event-reason", i), e.reason.clone())),
                             )
                             .child(div().w(px(36.0)).flex_none().child(format!("x{}", e.count)))
-                            .child(div().flex_1().min_w_0().child(e.message.clone())),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(sel(("devops-event-message", i), e.message.clone())),
+                            ),
                     );
                 }
             }
@@ -2084,14 +2152,19 @@ impl DevopsPage {
             .pb_2()
             .font_family(family)
             .text_xs();
-        for e in &self.log_errors {
-            log = log.child(div().text_color(theme.danger).child(e.clone()));
+        for (i, e) in self.log_errors.iter().enumerate() {
+            log = log.child(
+                div()
+                    .text_color(theme.danger)
+                    .child(sel(("devops-log-error", i), e.clone())),
+            );
         }
         if self.pod_logs.is_empty() && self.log_errors.is_empty() {
             log = log.child(muted("No log lines yet.", &theme));
         }
-        for l in &self.pod_logs {
-            log = log.child(pod_log_line(l, multi, &theme));
+        let page = cx.weak_entity();
+        for (i, l) in self.pod_logs.iter().enumerate() {
+            log = log.child(pod_log_line(i, l, multi, &page, &theme));
         }
         let first = self.log_scroll.bounds_for_item(self.log_errors.len());
         if let Some((c, line)) = self
@@ -2228,11 +2301,11 @@ impl DevopsPage {
                     .min_h_0()
                     .size_full()
                     .child(
-                        h_flex()
-                            .px_3()
-                            .gap_2()
-                            .child(back)
-                            .child(div().text_sm().child(format!("Trace {id}"))),
+                        h_flex().px_3().gap_2().child(back).child(
+                            div()
+                                .text_sm()
+                                .child(sel("devops-trace-title", format!("Trace {id}"))),
+                        ),
                     )
                     .child(self.render_lines("devops-trace-lines", result, false, cx)),
             );
@@ -2249,7 +2322,7 @@ impl DevopsPage {
                     .gap_1()
                     .child(section_title("Traces", &theme));
                 for t in r.traces.iter().take(200) {
-                    let id = t.id.clone();
+                    let (id, copy_id) = (t.id.clone(), t.id.clone());
                     traces = traces.child(
                         v_flex()
                             .id(SharedString::from(format!("trace-{}", t.id)))
@@ -2270,7 +2343,10 @@ impl DevopsPage {
                             .child(muted(
                                 &format!("{} lines in {} groups", t.lines, t.groups.len()),
                                 &theme,
-                            )),
+                            ))
+                            .context_menu(move |menu, _, _| {
+                                menu.item(copy_item("Copy trace id", copy_id.clone()))
+                            }),
                     );
                 }
                 body = body.child(traces);
@@ -2313,16 +2389,32 @@ impl DevopsPage {
             .px_3()
             .pb_3();
         match result {
-            Err(e) => list = list.child(div().text_color(theme.danger).child(e.clone())),
+            Err(e) => {
+                list = list.child(
+                    div()
+                        .text_color(theme.danger)
+                        .child(sel("devops-lines-failed", e.clone())),
+                )
+            }
             Ok(r) => {
-                for e in &r.errors {
-                    list = list.child(div().text_sm().text_color(theme.danger).child(e.clone()));
+                for (i, e) in r.errors.iter().enumerate() {
+                    list = list.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.danger)
+                            .child(sel(("devops-lines-error", i), e.clone())),
+                    );
                 }
                 if r.lines.is_empty() {
                     list = list.child(muted("No lines in that time range.", &theme));
                 }
+                let of = if trace_links {
+                    LinesOf::Results
+                } else {
+                    LinesOf::Trace
+                };
                 for (i, l) in r.lines.iter().take(MAX_LINES).enumerate() {
-                    list = list.child(self.line_el(i, l, trace_links, &theme, cx));
+                    list = list.child(self.line_el(i, l, of, &theme, cx));
                 }
                 if r.lines.len() > MAX_LINES {
                     list = list.child(muted(
@@ -2350,10 +2442,11 @@ impl DevopsPage {
         &self,
         i: usize,
         l: &LogLine,
-        trace_links: bool,
+        of: LinesOf,
         theme: &gpui_component::Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let trace_links = !matches!(of, LinesOf::Trace);
         let when =
             l.at.with_timezone(&chrono::Local)
                 .format("%H:%M:%S%.3f")
@@ -2367,7 +2460,11 @@ impl DevopsPage {
                 .child(short_trace(&t))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_trace(id.clone(), cx)))
         });
+        let page = cx.weak_entity();
+        let (message, line, trace_id) =
+            (l.message.clone(), copy::log_line_text(l), l.trace.clone());
         h_flex()
+            .id(("devops-line", i))
             .gap_3()
             .items_start()
             .py(px(1.0))
@@ -2379,7 +2476,10 @@ impl DevopsPage {
                     .flex_none()
                     .truncate()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{} {}", l.source, l.group)),
+                    .child(sel(
+                        ("devops-line-source", i),
+                        format!("{} {}", l.source, l.group),
+                    )),
             )
             .children(trace)
             .child(
@@ -2388,9 +2488,34 @@ impl DevopsPage {
                     .min_w_0()
                     .font_family("monospace")
                     .whitespace_normal()
-                    .child(l.message.clone()),
+                    .child(sel(("devops-line-message", i), l.message.clone())),
             )
+            .context_menu(move |mut menu, _, cx| {
+                menu = menu
+                    .item(copy_item("Copy message", message.clone()))
+                    .item(copy_item("Copy line", line.clone()));
+                if let Some(t) = &trace_id {
+                    menu = menu.item(copy_item("Copy trace id", t.clone()));
+                }
+                let all = page
+                    .upgrade()
+                    .map(|p| copy::log_lines_text(p.read(cx).lines_of(of)))
+                    .unwrap_or_default();
+                menu.item(copy_item("Copy all lines", all))
+            })
             .into_any_element()
+    }
+
+    fn lines_of(&self, of: LinesOf) -> &[LogLine] {
+        let r = match of {
+            LinesOf::Results => self.logs.as_ref().and_then(|r| r.as_ref().ok()),
+            LinesOf::Trace => self.trace.as_ref().and_then(|(_, r)| r.as_ref().ok()),
+            LinesOf::Panel(d, p) => match self.panels.get(&(d, p)) {
+                Some(PanelData::Logs(r)) => Some(r),
+                _ => None,
+            },
+        };
+        r.map_or(&[], |r| &r.lines)
     }
 
     fn render_dashboard(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -2460,12 +2585,21 @@ impl DevopsPage {
             match self.panels.get(&(ix, p)) {
                 None | Some(PanelData::Loading) => card = card.child(muted("Loading...", &theme)),
                 Some(PanelData::Failed(e)) => {
-                    card = card.child(div().text_sm().text_color(theme.danger).child(e.clone()))
+                    card = card.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.danger)
+                            .child(sel(("devops-panel-failed", p), e.clone())),
+                    )
                 }
                 Some(PanelData::Pods(list)) => {
-                    for e in &list.errors {
-                        card =
-                            card.child(div().text_sm().text_color(theme.danger).child(e.clone()));
+                    for (i, e) in list.errors.iter().enumerate() {
+                        card = card.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.danger)
+                                .child(sel(("devops-panel-error", p * 1000 + i), e.clone())),
+                        );
                     }
                     let bad = list.pods.iter().filter(|p| pod_unhealthy(p)).count();
                     card = card.child(muted(
@@ -2473,14 +2607,19 @@ impl DevopsPage {
                         &theme,
                     ));
                     card = card.child(pod_header(&theme));
-                    for pod in list.pods.iter().take(PANEL_ROWS) {
-                        card = card.child(pod_row_el(pod, &age(pod.created, now), &theme));
+                    for (i, pod) in list.pods.iter().take(PANEL_ROWS).enumerate() {
+                        let row = p * 1000 + i;
+                        card = card.child(pod_row_el(row, pod, &age(pod.created, now), &theme));
                     }
                 }
                 Some(PanelData::Logs(r)) => {
-                    for e in &r.errors {
-                        card =
-                            card.child(div().text_sm().text_color(theme.danger).child(e.clone()));
+                    for (i, e) in r.errors.iter().enumerate() {
+                        card = card.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.danger)
+                                .child(sel(("devops-panel-error", p * 1000 + i), e.clone())),
+                        );
                     }
                     card = card.child(muted(
                         &format!("{} lines, {} traces", r.lines.len(), r.traces.len()),
@@ -2488,7 +2627,13 @@ impl DevopsPage {
                     ));
                     let start = r.lines.len().saturating_sub(PANEL_ROWS);
                     for (i, l) in r.lines.iter().enumerate().skip(start) {
-                        card = card.child(self.line_el(p * 100_000 + i, l, true, &theme, cx));
+                        card = card.child(self.line_el(
+                            p * 100_000 + i,
+                            l,
+                            LinesOf::Panel(ix, p),
+                            &theme,
+                            cx,
+                        ));
                     }
                 }
             }
@@ -2538,8 +2683,15 @@ fn tok_color(t: highlight::Tok, theme: &gpui_component::Theme) -> gpui::Hsla {
 }
 
 /// One pod log line: its local time, its container when there are several, and the text
-/// coloured by [`highlight::highlight`].
-fn pod_log_line(l: &PodLogLine, multi: bool, theme: &gpui_component::Theme) -> AnyElement {
+/// coloured by [`highlight::highlight`]. The text selects with the mouse; right-click copies it or
+/// the whole log.
+fn pod_log_line(
+    i: usize,
+    l: &PodLogLine,
+    multi: bool,
+    page: &gpui::WeakEntity<DevopsPage>,
+    theme: &gpui_component::Theme,
+) -> AnyElement {
     let spans = highlight::highlight(&l.text);
     let error = highlight::line_level(&spans) == Some(highlight::Level::Error);
     let highlights: Vec<_> = spans
@@ -2561,7 +2713,9 @@ fn pod_log_line(l: &PodLogLine, multi: bool, theme: &gpui_component::Theme) -> A
                 .to_string()
         })
         .unwrap_or_default();
+    let (line, page) = (copy::pod_line_text(l, multi), page.clone());
     h_flex()
+        .id(("devops-pod-line", i))
         .gap_2()
         .items_start()
         .when(error, |d| d.bg(theme.danger.opacity(0.06)))
@@ -2584,8 +2738,19 @@ fn pod_log_line(l: &PodLogLine, multi: bool, theme: &gpui_component::Theme) -> A
                 .flex_1()
                 .min_w_0()
                 .whitespace_normal()
-                .child(StyledText::new(l.text.clone()).with_highlights(highlights)),
+                .child(sel(("devops-pod-text", i), l.text.clone()).highlights(highlights)),
         )
+        .context_menu(move |menu, _, cx| {
+            let all = page
+                .upgrade()
+                .map(|p| {
+                    let p = p.read(cx);
+                    copy::pod_log_text(&p.pod_logs, multi)
+                })
+                .unwrap_or_default();
+            menu.item(copy_item("Copy line", line.clone()))
+                .item(copy_item("Copy whole log", all))
+        })
         .into_any_element()
 }
 
@@ -2625,7 +2790,7 @@ fn kv(key: &str, value: String, theme: &gpui_component::Theme) -> gpui::Div {
                 .text_color(theme.muted_foreground)
                 .child(key.to_owned()),
         )
-        .child(value)
+        .child(sel(SharedString::from(format!("devops-kv-{key}")), value))
 }
 
 fn section_title(text: &str, theme: &gpui_component::Theme) -> gpui::Div {
@@ -2666,7 +2831,13 @@ fn pod_header(theme: &gpui_component::Theme) -> gpui::Div {
     )
 }
 
-fn pod_row_el(p: &pabrica_core::Pod, age: &str, theme: &gpui_component::Theme) -> gpui::Div {
+/// A dashboard pod row; right-click copies the pod's name or the whole row.
+fn pod_row_el(
+    ix: usize,
+    p: &pabrica_core::Pod,
+    age: &str,
+    theme: &gpui_component::Theme,
+) -> impl IntoElement {
     let bad = pod_unhealthy(p);
     let vals = [
         p.namespace.clone(),
@@ -2677,7 +2848,14 @@ fn pod_row_el(p: &pabrica_core::Pod, age: &str, theme: &gpui_component::Theme) -
         age.to_owned(),
         p.node.clone().unwrap_or_default(),
     ];
-    let mut row = h_flex().gap_3().px_2().py(px(2.0)).rounded_md().text_sm();
+    let (name, whole) = (p.name.clone(), copy::row_text(vals.iter().cloned()));
+    let mut row = h_flex()
+        .id(("devops-panel-pod", ix))
+        .gap_3()
+        .px_2()
+        .py(px(2.0))
+        .rounded_md()
+        .text_sm();
     for (i, (v, (_, w))) in vals.into_iter().zip(POD_COLS).enumerate() {
         let c = cell(v, w);
         row = row.child(if i == 3 && bad {
@@ -2686,7 +2864,10 @@ fn pod_row_el(p: &pabrica_core::Pod, age: &str, theme: &gpui_component::Theme) -
             c
         });
     }
-    row
+    row.context_menu(move |menu, _, _| {
+        menu.item(copy_item("Copy pod name", name.clone()))
+            .item(copy_item("Copy row", whole.clone()))
+    })
 }
 
 impl Render for DevopsPage {

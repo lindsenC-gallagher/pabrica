@@ -9,6 +9,8 @@ gpui.workspace = true
 gpui_platform.workspace = true
 # Tree-sitter grammars for the Files tab (TS, C#, C++, YAML, Rust, Markdown).
 gpui-component = { workspace = true, features = ["tree-sitter-typescript", "tree-sitter-tsx", "tree-sitter-javascript", "tree-sitter-csharp", "tree-sitter-cpp", "tree-sitter-yaml", "tree-sitter-rust", "tree-sitter-markdown"] }
+# SelectableText: plain text that joins the window-wide mouse selection, Ctrl+C copying it.
+gpui-base = "=1.0.0"
 # Embeds the icon SVGs gpui-component draws; without an asset source icons render blank.
 gpui-kit-assets = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "bundled"] }
 anyhow.workspace = true

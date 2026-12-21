@@ -13,8 +13,8 @@ use gpui_component::table::{Column, ColumnSort, TableDelegate, TableState};
 use pabrica_config::KubeView;
 use pabrica_core::{KubeKind, KubeResource, Pod};
 
-use super::DevopsPage;
 use super::kube::*;
+use super::{DevopsPage, copy};
 
 pub struct KubeTable {
     pub kind: KubeKind,
@@ -241,11 +241,25 @@ impl TableDelegate for KubeTable {
         row_ix: usize,
         menu: PopupMenu,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
+        let name = match self.row(row_ix) {
+            Some(RowRef::Item(r)) => r.name.clone(),
+            Some(RowRef::Pod(p)) => p.name.clone(),
+            None => return menu,
+        };
+        let row = copy::row_text(
+            (0..self.cols.len())
+                .filter(|&i| self.cols[i].key != STAR)
+                .map(|i| self.cell_text(row_ix, i, cx)),
+        );
+        let menu = menu
+            .item(copy::copy_item("Copy name", name))
+            .item(copy::copy_item("Copy row", row));
         let Some(RowRef::Item(r)) = self.row(row_ix) else {
             return menu;
         };
+        let menu = menu.separator();
         let page = self.page.clone();
         let (ns, name) = toggle_key(&self.view, r);
         let starred = is_favourite(&self.view, r);
