@@ -1072,16 +1072,7 @@ impl State {
         }
         let (mut pr, mut work_item) = (new.pr, new.work_item);
         if let Some(url) = &new.url {
-            let by_id = pabrica_core::bare_work_item_id(url).and_then(|id| {
-                // A bare id names a work item on the first Azure DevOps account set up.
-                let (provider, _, project) = self.integrations.ado.first()?;
-                Some(EntityRef::WorkItem(WorkItemRef {
-                    provider: provider.clone(),
-                    project: project.clone(),
-                    id,
-                }))
-            });
-            match by_id.or_else(|| crate::events::parse_url(url, &self.integrations)) {
+            match self.link_target(url) {
                 Some(EntityRef::Pr(p)) => pr = pr.or(Some(p)),
                 Some(EntityRef::WorkItem(w)) => work_item = work_item.or(Some(w)),
                 _ => {}
@@ -2549,9 +2540,29 @@ impl State {
         out
     }
 
-    /// For a pasted PR or work item link: the item itself, then any row made from it.
+    /// The PR or work item a link names: a URL, or a bare work item id (`1234`, `#1234`, `AB#1234`).
+    pub fn link_target(&self, text: &str) -> Option<EntityRef> {
+        let by_id = pabrica_core::bare_work_item_id(text).and_then(|id| {
+            // A bare id names a work item on the first Azure DevOps account set up.
+            let (provider, _, project) = self.integrations.ado.first()?;
+            Some(EntityRef::WorkItem(WorkItemRef {
+                provider: provider.clone(),
+                project: project.clone(),
+                id,
+            }))
+        });
+        by_id.or_else(|| crate::events::parse_url(text, &self.integrations))
+    }
+
+    /// For a pasted PR or work item link, or `AB#1234`: the item itself, then any row made from it.
     pub fn link_hits(&self, q: &SearchQuery) -> Vec<SearchHit> {
-        let Some(target) = crate::events::parse_url(&q.text, &self.integrations) else {
+        // In search a bare number is too common to read as a work item, so it needs `AB#`.
+        let text = q.text.trim();
+        let id_like = pabrica_core::bare_work_item_id(text).is_some();
+        if id_like && !text.to_ascii_uppercase().starts_with("AB#") {
+            return Vec::new();
+        }
+        let Some(target) = self.link_target(text) else {
             return Vec::new();
         };
         let (kind, title) = match &target {

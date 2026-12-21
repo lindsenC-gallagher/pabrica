@@ -62,6 +62,8 @@ pub struct BoardView {
     new_row_kind: RowKind,
     /// Repos from config, for the new-row form, and the one picked there.
     repos: Vec<RepoId>,
+    /// Each repo's `origin` URL, so a pasted link picks its repo.
+    repo_remotes: Vec<(RepoId, Option<String>)>,
     new_row_repo: Option<RepoId>,
     /// The pipelines in use (config over built-ins), for the new-row Start choices.
     pipelines: pabrica_core::PipelineTemplates,
@@ -168,6 +170,7 @@ impl BoardView {
             form: None,
             new_row_kind: RowKind::Feature,
             repos: Vec::new(),
+            repo_remotes: Vec::new(),
             new_row_repo: None,
             pipelines: pabrica_core::default_pipelines(),
             repo_ranking: Vec::new(),
@@ -380,6 +383,7 @@ impl BoardView {
                 return;
             };
             let repos = nav::config_repos(&config);
+            let remotes = nav::config_repo_remotes(&config);
             let saved = match engine.call(Command::AppBoardFilter).await {
                 Ok(Reply::BoardFilter(f)) => f,
                 _ => BoardFilter::default(),
@@ -388,6 +392,7 @@ impl BoardView {
                 this.new_row_repo = nav::config_default_repo(&config, &repos);
                 this.pipelines = nav::config_pipelines(&config);
                 this.repos = repos;
+                this.repo_remotes = remotes;
                 if this.filter.is_empty() && !saved.is_empty() {
                     this.restore_text = saved.text.clone();
                     this.filter = saved;
@@ -679,8 +684,9 @@ impl BoardView {
         let repos = nav::rank_repos(&self.repos, &self.repo_ranking);
         let repo = self.new_row_repo.clone();
         let pipelines = self.pipelines.clone();
+        let (remotes, engine) = (self.repo_remotes.clone(), self.engine.clone());
         let form = cx.new(|cx| {
-            let mut f = new_row::NewRowForm::new(kind, repos, repo, window, cx);
+            let mut f = new_row::NewRowForm::new(kind, repos, repo, remotes, engine, window, cx);
             f.set_pipelines(pipelines);
             if let Some(l) = link {
                 f.set_link(l, window, cx);
@@ -691,9 +697,19 @@ impl BoardView {
             &form,
             window,
             |this, _, ev: &new_row::NewRowEvent, window, cx| {
-                if let new_row::NewRowEvent::Create(row) = ev {
-                    this.new_row_kind = row.kind;
-                    this.create_row((**row).clone(), cx);
+                match ev {
+                    new_row::NewRowEvent::Create(row) => {
+                        this.new_row_kind = row.kind;
+                        this.create_row((**row).clone(), cx);
+                    }
+                    new_row::NewRowEvent::ShowExisting { row, reopen } => {
+                        if *reopen {
+                            let id = row.clone();
+                            this.send(vec![Command::RowReopen { id }], "Row reopened", cx);
+                        }
+                        this.open_row_tab(row.clone(), 0, cx);
+                    }
+                    new_row::NewRowEvent::Cancel => {}
                 }
                 window.close_dialog(cx);
                 window.focus(&this.focus, cx);

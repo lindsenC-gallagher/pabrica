@@ -679,6 +679,21 @@ pub fn config_repos(config: &serde_json::Value) -> Vec<RepoId> {
         .collect()
 }
 
+/// Each configured repo with the `origin` URL of its folder, read from `.git/config`.
+pub fn config_repo_remotes(config: &serde_json::Value) -> Vec<(RepoId, Option<String>)> {
+    let repos = config.get("repos").and_then(|r| r.as_array());
+    repos
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let id = RepoId::from(r.get("id")?.as_str()?);
+            let path = r.get("path").and_then(|p| p.as_str());
+            let origin = path.and_then(|p| super::new_row::origin_url(std::path::Path::new(p)));
+            Some((id, origin))
+        })
+        .collect()
+}
+
 /// The repo a new row starts with: `app.default_repo` when it names a repo, else the first.
 pub fn config_default_repo(config: &serde_json::Value, repos: &[RepoId]) -> Option<RepoId> {
     let set = config.pointer("/app/default_repo").and_then(|v| v.as_str());

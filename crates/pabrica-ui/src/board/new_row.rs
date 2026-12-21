@@ -2,17 +2,25 @@
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Styled, Subscription, Window, div, px,
+    ParentElement, Render, Styled, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
-use pabrica_core::{NewRow, PipelineTemplates, RepoId, RowKind, StartAt, TaskKind};
+use pabrica_core::{
+    Command, EngineHandle, EntityRef, NewRow, PipelineTemplates, Reply, RepoId, RowId, RowKind,
+    SearchQuery, StartAt, TaskKind,
+};
 
 pub enum NewRowEvent {
     Create(Box<NewRow>),
+    /// The link already has this row: show it instead, reopening it first when `reopen`.
+    ShowExisting {
+        row: RowId,
+        reopen: bool,
+    },
     Cancel,
 }
 
@@ -29,6 +37,16 @@ pub struct NewRowForm {
     /// The pipelines in use, for the Start choices.
     pipelines: PipelineTemplates,
     error: Option<String>,
+    engine: EngineHandle,
+    /// Each repo with its `origin` URL, to match a pasted link to its repo.
+    remotes: Vec<(RepoId, Option<String>)>,
+    /// The title the link filled in; a title you typed is never replaced.
+    auto_title: Option<String>,
+    /// Looking up the link's title; a new link drops the old lookup.
+    lookup: Option<Task<()>>,
+    looking: bool,
+    /// A row already made from the link.
+    duplicate: Option<Duplicate>,
     _subs: Vec<Subscription>,
 }
 
@@ -58,6 +76,147 @@ pub fn start_steps_in(kind: RowKind, pipelines: &PipelineTemplates) -> Vec<TaskK
         .into_iter()
         .map(|s| s.kind)
         .collect()
+}
+
+/// `owner/name` (or just `name`) of the repo a PR, work item or remote URL points at, lower case.
+/// Knows GitHub and GitLab paths, Azure DevOps `_git/<name>`, and `git@host:owner/name.git`.
+pub fn repo_key(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/');
+    let path = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?.1,
+        // scp-like `git@github.com:owner/name.git`
+        None => url.split_once(':')?.1,
+    };
+    let path = path.split(['?', '#']).next()?;
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    let clean = |s: &str| s.trim_end_matches(".git").to_lowercase();
+    if let Some(i) = parts.iter().position(|p| *p == "_git") {
+        return parts.get(i + 1).map(|n| clean(n));
+    }
+    // GitLab puts `/-/` before merge requests; GitHub has owner/name first.
+    let end = parts
+        .iter()
+        .position(|p| *p == "-")
+        .unwrap_or(parts.len().min(2));
+    match &parts[..end] {
+        [] => None,
+        [name] => Some(clean(name)),
+        [.., owner, name] => Some(format!("{}/{}", owner.to_lowercase(), clean(name))),
+    }
+}
+
+/// The repo `link` belongs to: one whose remote names the same repo, else one whose id is the
+/// repo's name. `None` when nothing matches or the link names no repo.
+pub fn infer_repo(link: &str, repos: &[(RepoId, Option<String>)]) -> Option<RepoId> {
+    let want = repo_key(link)?;
+    let name = |k: &str| k.rsplit('/').next().unwrap_or(k).to_owned();
+    let by_remote = |exact: bool| {
+        repos.iter().find(|(_, remote)| {
+            remote.as_deref().and_then(repo_key).is_some_and(|have| {
+                if exact {
+                    have == want
+                } else {
+                    name(&have) == name(&want)
+                }
+            })
+        })
+    };
+    by_remote(true)
+        .or_else(|| by_remote(false))
+        .or_else(|| {
+            repos
+                .iter()
+                .find(|(id, _)| id.0.to_lowercase() == name(&want))
+        })
+        .map(|(id, _)| id.clone())
+}
+
+/// A row already made from the link.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Duplicate {
+    pub row: RowId,
+    pub title: String,
+    pub closed: bool,
+}
+
+/// What a link tells the form: the item's title and any row already made from it.
+#[derive(Default)]
+struct LinkInfo {
+    title: Option<String>,
+    duplicate: Option<Duplicate>,
+}
+
+/// The search text for a link: a bare id `1234` or `#1234` reads as `AB#1234`.
+pub fn link_query(link: &str) -> String {
+    match pabrica_core::bare_work_item_id(link) {
+        Some(id) => format!("AB#{id}"),
+        None => link.trim().to_owned(),
+    }
+}
+
+/// The first row among `hits` made from the linked item, open rows before closed ones.
+pub fn duplicate_in(hits: &[pabrica_core::SearchHit]) -> Option<Duplicate> {
+    // The engine lists rows made from the item straight after the item itself.
+    let item = hits
+        .iter()
+        .position(|h| matches!(h.target, EntityRef::Pr(_) | EntityRef::WorkItem(_)))?;
+    let after = hits[item + 1..].iter();
+    let made = after.take_while(|h| {
+        matches!(h.target, EntityRef::Row(_)) && matches!(h.snippet.as_str(), "Row" | "Closed row")
+    });
+    let rows = made.filter_map(|h| match &h.target {
+        EntityRef::Row(id) => Some(Duplicate {
+            row: id.clone(),
+            title: h.title.clone(),
+            closed: h.snippet == "Closed row",
+        }),
+        _ => None,
+    });
+    let mut rows: Vec<Duplicate> = rows.collect();
+    rows.sort_by_key(|d| d.closed);
+    rows.into_iter().next()
+}
+
+/// The linked PR's or work item's title and any row made from it, through the engine's accounts.
+async fn link_info(engine: &EngineHandle, link: &str) -> LinkInfo {
+    let query = SearchQuery {
+        text: link_query(link),
+        kinds: Vec::new(),
+        limit: 20,
+    };
+    let Ok(Reply::SearchHits(hits)) = engine.call(Command::Search(query)).await else {
+        return LinkInfo::default();
+    };
+    let duplicate = duplicate_in(&hits);
+    let item = hits
+        .into_iter()
+        .map(|h| h.target)
+        .find(|t| matches!(t, EntityRef::Pr(_) | EntityRef::WorkItem(_)));
+    let cmd = match item {
+        Some(EntityRef::Pr(pr)) => Command::PrGet { pr, fresh: false },
+        Some(EntityRef::WorkItem(wi)) => Command::WorkItemGet { wi, fresh: false },
+        _ => return LinkInfo::default(),
+    };
+    let title = match engine.call(cmd).await {
+        Ok(Reply::Pr(d)) => Some(d.snapshot.title),
+        Ok(Reply::WorkItem(d)) => Some(d.snapshot.title),
+        _ => None,
+    };
+    LinkInfo { title, duplicate }
+}
+
+/// The `origin` URL in a clone's `.git/config`, if it has one.
+pub fn origin_url(repo_dir: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(repo_dir.join(".git").join("config")).ok()?;
+    let mut in_origin = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_origin = line == "[remote \"origin\"]";
+        } else if in_origin && let Some(v) = line.strip_prefix("url") {
+            return Some(v.trim_start().trim_start_matches('=').trim().to_owned());
+        }
+    }
+    None
 }
 
 /// What the form's boxes and switches hold.
@@ -107,6 +266,8 @@ impl NewRowForm {
         kind: RowKind,
         repos: Vec<RepoId>,
         repo: Option<RepoId>,
+        remotes: Vec<(RepoId, Option<String>)>,
+        engine: EngineHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -116,10 +277,18 @@ impl NewRowForm {
         });
         let link =
             cx.new(|cx| InputState::new(window, cx).placeholder("PR or work item URL (optional)"));
-        title.update(cx, |s, cx| s.focus(window, cx));
+        link.update(cx, |s, cx| s.focus(window, cx));
         let enter = cx.subscribe_in(&title, window, |this, _, ev: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 this.submit(cx);
+            }
+        });
+        let linked = cx.subscribe_in(&link, window, |this, _, ev: &InputEvent, window, cx| {
+            match ev {
+                InputEvent::Change => this.link_changed(window, cx),
+                // Enter in Link moves on to the title.
+                InputEvent::PressEnter { .. } => this.title.update(cx, |s, cx| s.focus(window, cx)),
+                _ => {}
             }
         });
         Self {
@@ -134,7 +303,99 @@ impl NewRowForm {
             hold: false,
             pipelines: pabrica_core::default_pipelines(),
             error: None,
-            _subs: vec![enter],
+            engine,
+            remotes,
+            auto_title: None,
+            lookup: None,
+            looking: false,
+            duplicate: None,
+            _subs: vec![enter, linked],
+        }
+    }
+
+    /// A new link picks its repo at once, and looks up its title to fill in.
+    fn link_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let link = self.link.read(cx).value().trim().to_owned();
+        if let Some(r) = infer_repo(&link, &self.remotes) {
+            self.repo = Some(r);
+        }
+        self.looking = false;
+        self.lookup = None;
+        self.duplicate = None;
+        if link.starts_with("http") || pabrica_core::bare_work_item_id(&link).is_some() {
+            self.looking = true;
+            let engine = self.engine.clone();
+            self.lookup = Some(cx.spawn_in(window, async move |this, cx| {
+                let info = link_info(&engine, &link).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.looking = false;
+                    this.duplicate = info.duplicate;
+                    if let Some(t) = info.title {
+                        this.fill_title(t, window, cx);
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Puts `title` in the Title box unless you typed your own there.
+    fn fill_title(&mut self, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.title.read(cx).value().trim().to_owned();
+        if !now.is_empty() && self.auto_title.as_deref() != Some(now.as_str()) {
+            return;
+        }
+        self.auto_title = Some(title.clone());
+        self.title
+            .update(cx, |s, cx| s.set_value(title, window, cx));
+    }
+
+    /// "Already on the board" with Open, or Reopen for a closed row.
+    fn duplicate_note(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let d = self.duplicate.clone()?;
+        let theme = cx.theme();
+        let (said, label) = if d.closed {
+            ("A closed row already has this link", "Reopen it")
+        } else {
+            ("A row already has this link", "Open it")
+        };
+        let row = d.row.clone();
+        Some(
+            h_flex()
+                .gap_2()
+                .p_2()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.warning)
+                .text_sm()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .child(format!("{said}: {}", d.title)),
+                )
+                .child(
+                    Button::new("nr-duplicate")
+                        .label(label)
+                        .primary()
+                        .xsmall()
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(NewRowEvent::ShowExisting {
+                                row: row.clone(),
+                                reopen: d.closed,
+                            })
+                        })),
+                ),
+        )
+    }
+
+    fn title_help(&self) -> &'static str {
+        if self.looking {
+            "Looking up the link's title..."
+        } else {
+            "Filled in from the link; leave it blank to use the PR's or work item's title."
         }
     }
 
@@ -245,8 +506,17 @@ impl Render for NewRowForm {
             .child(div().text_lg().child("New row"))
             .child(Self::field("Kind", None, kinds, cx))
             .child(Self::field(
+                "Link",
+                Some(
+                    "Paste a PR or work item link, or AB#1234: the title and repo fill in from it.",
+                ),
+                Input::new(&self.link),
+                cx,
+            ))
+            .children(self.duplicate_note(cx))
+            .child(Self::field(
                 "Title",
-                Some("Leave it blank to use the linked PR's title, or the work item's."),
+                Some(self.title_help()),
                 Input::new(&self.title),
                 cx,
             ))
@@ -254,12 +524,6 @@ impl Render for NewRowForm {
                 "Details",
                 None,
                 Textarea::new(&self.body).h(px(110.0)),
-                cx,
-            ))
-            .child(Self::field(
-                "Link",
-                Some("A PR or work item this row is about."),
-                Input::new(&self.link),
                 cx,
             ));
         if !self.repos.is_empty() {
@@ -357,6 +621,96 @@ fn this_kind(f: &NewRowForm, k: RowKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_names_its_repo_on_every_host() {
+        let k = |u: &str| repo_key(u);
+        assert_eq!(
+            k("https://github.com/GGLSecDev/cc-workspaces/pull/1074/files").as_deref(),
+            Some("gglsecdev/cc-workspaces")
+        );
+        assert_eq!(
+            k("git@github.com:GGLSecDev/CC-Workspaces.git").as_deref(),
+            Some("gglsecdev/cc-workspaces")
+        );
+        assert_eq!(
+            k("https://gitlab.x.com/g/sub/proj/-/merge_requests/9").as_deref(),
+            Some("sub/proj")
+        );
+        assert_eq!(
+            k("https://tfs.x/Coll/Proj/_git/Command-Centre/pullrequest/5").as_deref(),
+            Some("command-centre")
+        );
+        assert_eq!(k("AB#1234"), None);
+    }
+
+    #[test]
+    fn a_link_picks_the_repo_whose_remote_matches_else_by_id() {
+        let repos = vec![
+            (
+                RepoId::from("ccws"),
+                Some("https://github.com/GGLSecDev/cc-workspaces.git".to_owned()),
+            ),
+            (RepoId::from("pabrica"), None),
+        ];
+        let pick = |u: &str| infer_repo(u, &repos).map(|r| r.0);
+        assert_eq!(
+            pick("https://github.com/GGLSecDev/cc-workspaces/pull/1").as_deref(),
+            Some("ccws")
+        );
+        assert_eq!(
+            pick("https://github.com/someone/pabrica/pull/2").as_deref(),
+            Some("pabrica")
+        );
+        assert_eq!(pick("https://github.com/o/other/pull/3"), None);
+    }
+
+    #[test]
+    fn origin_is_read_from_git_config() {
+        let dir = std::env::temp_dir().join(format!("pabrica-origin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir(dir.as_path().join(".git")).unwrap();
+        std::fs::write(
+            dir.as_path().join(".git/config"),
+            "[remote \"upstream\"]\n\turl = https://x/up.git\n[remote \"origin\"]\n\turl = git@github.com:o/r.git\n",
+        )
+        .unwrap();
+        assert_eq!(
+            origin_url(dir.as_path()).as_deref(),
+            Some("git@github.com:o/r.git")
+        );
+        assert_eq!(origin_url(&dir.as_path().join("none")), None);
+    }
+
+    #[test]
+    fn a_row_made_from_the_link_is_a_duplicate_open_ones_first() {
+        use pabrica_core::{SearchHit, SearchKind};
+        let hit = |target: EntityRef, snippet: &str| SearchHit {
+            target,
+            kind: SearchKind::Row,
+            title: "t".into(),
+            snippet: snippet.into(),
+            score: 1.0,
+        };
+        let wi = EntityRef::WorkItem(pabrica_core::WorkItemRef {
+            provider: "ado:work".into(),
+            project: "P".into(),
+            id: 7,
+        });
+        let hits = vec![
+            hit(wi.clone(), ""),
+            hit(EntityRef::Row("r_closed".into()), "Closed row"),
+            hit(EntityRef::Row("r_open".into()), "Row"),
+            hit(EntityRef::Row("r_text".into()), "matched words"),
+        ];
+        let d = duplicate_in(&hits).unwrap();
+        assert_eq!((d.row.0.as_str(), d.closed), ("r_open", false));
+        assert!(duplicate_in(&hits[..2]).unwrap().closed);
+        assert_eq!(duplicate_in(&[hit(wi, "")]), None);
+        assert_eq!(link_query(" 1234 "), "AB#1234");
+        assert_eq!(link_query("#12"), "AB#12");
+    }
 
     #[test]
     fn the_form_builds_a_row_and_needs_a_title_or_a_link() {
