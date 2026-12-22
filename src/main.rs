@@ -117,6 +117,12 @@ fn main() -> anyhow::Result<()> {
             if let Err(e) = pabrica_api::spawn_container_server(engine.clone()) {
                 eprintln!("pabrica: no API port for dev containers: {e}");
             }
+            // The browser extension's endpoint, only when `extension.enabled` is on.
+            if let Err(e) =
+                pabrica_api::spawn_extension_server(engine.clone(), paths.data_dir.clone())
+            {
+                eprintln!("pabrica: no browser extension endpoint: {e}");
+            }
             pabrica_ui::run(engine);
             drop(app);
         }

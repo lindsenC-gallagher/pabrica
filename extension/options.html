@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>pabrica extension</title>
+<style>body{font:14px/1.5 system-ui,sans-serif;max-width:40rem;margin:2rem auto}label{display:block;margin:.75rem 0}input{width:100%}code{background:#f6f8fa;padding:0 4px}</style>
+</head><body>
+<h1>pabrica extension</h1>
+<ol>
+  <li>In pabrica's config, set <code>extension.enabled: true</code> and add this to <code>extension.origins</code>: <code id="origin"></code></li>
+  <li>Restart pabrica, then paste the secret from <code>&lt;pabrica data&gt;/extension/secret.txt</code> below.</li>
+</ol>
+<label>Port <input id="port" type="number" min="1" max="65535"></label>
+<label>Secret <input id="secret" type="password" autocomplete="off"></label>
+<label>TFS address (optional), e.g. https://tfs.example.com <input id="tfsHost" type="url"></label>
+<button id="save">Save</button> <button id="test">Test</button> <span id="msg"></span>
+<script type="module" src="options.js"></script>
+</body></html>

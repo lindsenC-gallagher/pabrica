@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "pabrica",
+  "version": "0.1.0",
+  "description": "pabrica's buttons on GitHub and TFS pages. Every request goes to the pabrica app on this PC.",
+  "permissions": ["storage", "scripting"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*", "https://github.com/*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "pabrica", "default_popup": "popup.html" },
+  "options_page": "options.html",
+  "content_scripts": [
+    {
+      "matches": ["https://github.com/*"],
+      "js": ["content/ui.js", "content/github.js"],
+      "css": ["content/style.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

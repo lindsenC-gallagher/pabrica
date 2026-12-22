@@ -5,6 +5,7 @@
 mod ancestry;
 mod cli;
 mod client;
+mod http;
 mod methods;
 mod server;
 mod socket;
@@ -15,6 +16,7 @@ mod wire;
 pub use ancestry::*;
 pub use cli::*;
 pub use client::*;
+pub use http::*;
 pub use methods::*;
 pub use server::*;
 pub use socket::*;

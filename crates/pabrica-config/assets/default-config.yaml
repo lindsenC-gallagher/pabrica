@@ -120,3 +120,11 @@ voice:
   enabled: false
   model: base.en
   speak_answers: true
+
+# pabrica's browser extension (extension/README.md). Off by default. On, pabrica listens on
+# 127.0.0.1:<port> and needs the secret in <data>/extension/secret.txt on every call.
+#   origins: the exact extension origins allowed, e.g. chrome-extension://<id>. No wildcards.
+extension:
+  enabled: false
+  port: 47831
+  origins: []

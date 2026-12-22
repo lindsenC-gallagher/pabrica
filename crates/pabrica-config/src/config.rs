@@ -41,6 +41,8 @@ pub struct Config {
     pub features: FeaturesConfig,
     /// Microphone mode: hold Space to ask Claude out loud.
     pub voice: crate::voice::VoiceConfig,
+    /// The local endpoint pabrica's browser extension calls.
+    pub extension: ExtensionConfig,
 }
 
 /// Feature switches. Off hides the feature's page, menu, keys and status lights, and stops
@@ -65,6 +67,27 @@ impl Default for FeaturesConfig {
             rest: true,
             logs: true,
             timesheet: true,
+        }
+    }
+}
+
+/// pabrica's browser extension endpoint on 127.0.0.1 (see `extension/README.md`). Off by
+/// default; each request needs the per-install secret in `<data>/extension/secret.txt`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExtensionConfig {
+    pub enabled: bool,
+    pub port: u16,
+    /// Exact `Origin` values allowed to call, e.g. `chrome-extension://<id>`. No wildcards.
+    pub origins: Vec<String>,
+}
+
+impl Default for ExtensionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 47831,
+            origins: Vec::new(),
         }
     }
 }
