@@ -1028,7 +1028,7 @@ mod tests {
         );
         let out = rank(&parse_query(">theme"), &hits, &[], &cmds, &[]);
         assert!(out.iter().all(|e| e.group == Group::Commands));
-        assert_eq!(out.len(), 2);
+        assert!(out[..2].iter().all(|e| e.title.contains("pabrica-")));
         let all = rank(&parse_query(">"), &[], &[], &cmds, &[]);
         assert_eq!(all.len(), cmds.len());
     }

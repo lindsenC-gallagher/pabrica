@@ -81,6 +81,28 @@ The **Timesheet** page sits in the sidebar (Alt+W, or Space T). `features.timesh
 - **Move a task:** click it in the matrix, then **Move up** (`Alt+K` or `Alt+Up`) or **Move down** (`Alt+J` or `Alt+Down`).
 - **Saved weeks:** each week's events and changes live in `<config>/timesheet/weeks/<monday>.json`.
 
+### Keys
+
+The page has the keys as soon as it opens. They are the same in both key styles, and each button's tooltip names its key. In vim style `Space w` lists them, and the `?` sheet does in both.
+
+| Key | What it does |
+|---|---|
+| `h` `l`, Left, Right | The day before or after |
+| `j` `k`, Down, Up | Through the day's events, then the hours matrix below them |
+| `Enter` | Type hours for the picked event or cell. `Enter` saves and `Esc` leaves; both give the keys back to the page |
+| `t` | Give the event to a task: `1` to `9`, or `j` `k` and `Enter` |
+| `a` | Always give events like this to that task |
+| `x` | Leave the event out, or ignore the task; again puts it back |
+| `u` | Undo my changes to the event |
+| `d` | The day: normal, holiday, then each whole-day task |
+| `Alt+J` `Alt+K`, `Alt+Down` `Alt+Up` | Move the task |
+| `[` `]` `0` | Week before, week after, this week |
+| `o` | Read this week from Outlook |
+| `Shift+S` | Sync tasks from OnePlan |
+| `Shift+F` | Fill OnePlan. It asks first: `y` fills, `Esc` does not. An API client may not press `y` |
+
+When the hours box goes away while it has the keys, such as on a click on **This week**, the page takes them back.
+
 ## Reading Outlook
 
 1. Press **Read this week from Outlook**. With no Outlook tab open, the page opens `outlook.office.com/calendar` in a web tab and asks you to sign in, come back, and press again.

@@ -4,8 +4,11 @@
 //! signed-in web tabs (`webview::bridge`). Nothing is ever submitted. See `docs/specs/timesheet.md`.
 
 mod files;
+mod keys;
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -29,29 +32,7 @@ use serde_json::Value;
 use crate::webview::bridge;
 
 pub use files::*;
-
-gpui::actions!(timesheet, [LeaveOut, MoveTaskUp, MoveTaskDown]);
-
-pub const CONTEXT: &str = "TimesheetPage";
-
-struct Bound;
-impl gpui::Global for Bound {}
-
-fn bind(cx: &mut App) {
-    use gpui::KeyBinding as K;
-    if cx.has_global::<Bound>() {
-        return;
-    }
-    cx.set_global(Bound);
-    let c = Some("TimesheetPage && !Input");
-    cx.bind_keys([
-        K::new("x", LeaveOut, c),
-        K::new("alt-k", MoveTaskUp, c),
-        K::new("alt-up", MoveTaskUp, c),
-        K::new("alt-j", MoveTaskDown, c),
-        K::new("alt-down", MoveTaskDown, c),
-    ]);
-}
+use keys::CONTEXT;
 
 /// A script running in a web tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +93,7 @@ pub struct TimesheetPage {
     /// The matrix cell being edited: task id and date.
     pub(crate) cell: Option<(String, Date)>,
     hours: Entity<InputState>,
-    _hours: Subscription,
+    _subs: [Subscription; 2],
     running: Option<Running>,
     pub(crate) note: Option<String>,
     pub(crate) error: Option<String>,
@@ -120,6 +101,11 @@ pub struct TimesheetPage {
     oneplan: Option<OnePlanWeek>,
     pub(crate) sync: Option<SyncResult>,
     pub(crate) confirm_fill: bool,
+    /// The task picker's cursor while `t` has it open.
+    picking: Option<usize>,
+    scroll: gpui::ScrollHandle,
+    /// Scroll the cursor into view at the next paint.
+    reveal: Rc<Cell<bool>>,
     focus: FocusHandle,
 }
 
@@ -152,11 +138,20 @@ fn long_date(d: Date) -> String {
 
 impl TimesheetPage {
     pub fn new(dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        bind(cx);
+        keys::bind(cx);
         let hours = cx.new(|cx| InputState::new(window, cx).placeholder("Hours, like 1.5 or 90m"));
-        let sub = cx.subscribe(&hours, |this, _, ev, cx| {
+        let enter = cx.subscribe_in(&hours, window, |this, _, ev, window, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 this.apply_hours(cx);
+                if this.error.is_none() {
+                    window.focus(&this.focus, cx);
+                }
+            }
+        });
+        // The hours box goes when nothing is picked; if it had the keys, no key worked after.
+        let lost = cx.on_focus_lost(window, |this, window, cx| {
+            if this.hours.focus_handle(cx).is_focused(window) {
+                window.focus(&this.focus, cx);
             }
         });
         let mut page = Self {
@@ -168,13 +163,16 @@ impl TimesheetPage {
             selected: None,
             cell: None,
             hours,
-            _hours: sub,
+            _subs: [enter, lost],
             running: None,
             note: None,
             error: None,
             oneplan: None,
             sync: None,
             confirm_fill: false,
+            picking: None,
+            scroll: Default::default(),
+            reveal: Default::default(),
             focus: cx.focus_handle(),
         };
         page.reload(cx);
@@ -204,6 +202,7 @@ impl TimesheetPage {
         self.cell = None;
         self.oneplan = None;
         self.confirm_fill = false;
+        self.picking = None;
         self.note = None;
         self.error = None;
         cx.notify();
@@ -274,6 +273,7 @@ impl TimesheetPage {
         cx: &mut Context<Self>,
     ) {
         self.cell = None;
+        self.picking = None;
         let hours = key
             .as_ref()
             .and_then(|k| self.week.overrides.get(k))
@@ -294,6 +294,7 @@ impl TimesheetPage {
         cx: &mut Context<Self>,
     ) {
         self.selected = None;
+        self.picking = None;
         let hours = self
             .week
             .manual
@@ -724,7 +725,7 @@ impl TimesheetPage {
             .child(
                 Button::new("ts-prev")
                     .label("<")
-                    .tooltip("Week before")
+                    .tooltip("Week before ([)")
                     .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| this.go_week(add_days(this.monday, -7), cx))),
@@ -733,7 +734,7 @@ impl TimesheetPage {
             .child(
                 Button::new("ts-next")
                     .label(">")
-                    .tooltip("Week after")
+                    .tooltip("Week after (])")
                     .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| this.go_week(add_days(this.monday, 7), cx))),
@@ -741,6 +742,7 @@ impl TimesheetPage {
             .child(
                 Button::new("ts-this")
                     .label("This week")
+                    .tooltip("Back to this week (0)")
                     .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -752,7 +754,7 @@ impl TimesheetPage {
             .child(
                 Button::new("ts-outlook")
                     .label("Read this week from Outlook")
-                    .tooltip("Reads your calendar in the signed-in Outlook web tab. Opens the tab first if there is none.")
+                    .tooltip("Reads your calendar in the signed-in Outlook web tab. Opens the tab first if there is none. (o)")
                     .outline()
                     .small()
                     .disabled(busy || !has_config)
@@ -761,23 +763,20 @@ impl TimesheetPage {
             .child(
                 Button::new("ts-sync")
                     .label("Sync tasks from OnePlan")
-                    .tooltip("Adds OnePlan's timesheet lines to the rules file, in OnePlan's order until you move one.")
+                    .tooltip("Adds OnePlan's timesheet lines to the rules file, in OnePlan's order until you move one. (Shift+S)")
                     .ghost()
                     .small()
                     .disabled(busy || !has_config)
-                    .on_click(cx.listener(|this, _, _, cx| this.read_oneplan(Job::Sync, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.sync_tasks(cx))),
             )
             .child(
                 Button::new("ts-fill")
                     .label("Fill OnePlan")
-                    .tooltip("Saves the hours below into OnePlan's timesheet. You submit it yourself.")
+                    .tooltip("Saves the hours below into OnePlan's timesheet. You submit it yourself. (Shift+F)")
                     .outline()
                     .small()
                     .disabled(busy || !has_config)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.confirm_fill = true;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_fill(cx))),
             )
             .child(
                 Button::new("ts-open-outlook")
@@ -824,16 +823,15 @@ impl TimesheetPage {
                     .child(
                         Button::new("ts-fill-yes")
                             .label("Fill")
+                            .tooltip("Fill OnePlan now (y)")
                             .primary()
                             .xsmall()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm_fill = false;
-                                this.read_oneplan(Job::FillRead, cx);
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.fill(cx))),
                     )
                     .child(
                         Button::new("ts-fill-no")
                             .label("Cancel")
+                            .tooltip("Leave OnePlan as it is (Esc)")
                             .ghost()
                             .xsmall()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -912,6 +910,7 @@ impl TimesheetPage {
             .map_or("Normal day".to_owned(), |t| self.task_name(t));
         Button::new(SharedString::from(format!("ts-day-{date}")))
             .label(label)
+            .tooltip("A normal day, or one task all day (d on the picked day)")
             .ghost()
             .xsmall()
             .dropdown_menu(move |mut menu, _, _| {
@@ -994,6 +993,8 @@ impl TimesheetPage {
                                 theme.background
                             })
                             .cursor_pointer()
+                            .relative()
+                            .children(selected.then(|| self.reveal_mark()))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let pick = (this.selected.as_deref() != Some(key.as_str()))
                                     .then(|| key.clone());
@@ -1053,6 +1054,7 @@ impl TimesheetPage {
                         .as_deref()
                         .map_or("Use the rule".to_owned(), |t| self.task_name(t))
                 })
+                .tooltip("Give the event to a task (t)")
                 .outline()
                 .small()
                 .dropdown_menu(move |mut menu, _, _| {
@@ -1108,19 +1110,27 @@ impl TimesheetPage {
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child("Enter sets the hours; 0 puts the event's own back"),
+                )
+                .child(
+                    Button::new("ts-skip")
+                        .label(if skip {
+                            "Count it again"
+                        } else {
+                            "Leave it out"
+                        })
+                        .tooltip("Leave the event out of the timesheet, or put it back (x)")
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(|this, _, _, cx| this.leave_out(cx))),
                 );
-            if let Some(t) = o
-                .task
-                .clone()
-                .filter(|_| !o.skip && r.rule == Match::Unmatched)
-            {
-                let subject = r.event.subject.clone();
+            if let Some((subject, t)) = self.rule_offer() {
                 bar = bar.child(
                     Button::new("ts-rule")
                         .label(format!(
                             "Always: events containing \"{}\"",
                             subject.to_lowercase()
                         ))
+                        .tooltip("Add a rule for events like this one (a)")
                         .ghost()
                         .xsmall()
                         .on_click(
@@ -1133,6 +1143,7 @@ impl TimesheetPage {
                 bar = bar.child(
                     Button::new("ts-reset")
                         .label("Undo my changes")
+                        .tooltip("Back to what the rules say (u)")
                         .ghost()
                         .xsmall()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1140,7 +1151,7 @@ impl TimesheetPage {
                         })),
                 );
             }
-            return Some(bar);
+            return Some(bar.children(self.picker(cx)));
         }
         let (task, date) = self.cell.clone()?;
         let ignored = self.is_ignored(&task);
@@ -1202,6 +1213,63 @@ impl TimesheetPage {
                 )
                 }),
         )
+    }
+
+    /// An unseen layer over the cursor that scrolls it into view when a key moved it.
+    fn reveal_mark(&self) -> impl IntoElement + use<> {
+        let (reveal, scroll) = (self.reveal.clone(), self.scroll.clone());
+        gpui::canvas(
+            move |item, window, _| {
+                if !reveal.take() {
+                    return;
+                }
+                let view = scroll.bounds();
+                let by = if item.bottom() > view.bottom() {
+                    view.bottom() - item.bottom()
+                } else {
+                    (view.top() - item.top()).max(px(0.0))
+                };
+                if by != px(0.0) {
+                    let at = scroll.offset();
+                    scroll.set_offset(gpui::point(at.x, at.y + by));
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
+    /// The task list `t` opens under the picked event.
+    fn picker(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let at = self.picking?;
+        let mut list = v_flex().w_full().gap_0p5().child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("1-9 picks · j k move · Enter picks · Esc cancels"),
+        );
+        for (i, (_, name)) in self.task_choices().into_iter().enumerate() {
+            let number = if i < 9 {
+                (i + 1).to_string()
+            } else {
+                String::new()
+            };
+            list = list.child(
+                h_flex()
+                    .id(("ts-pick", i))
+                    .gap_2()
+                    .px_2()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .map(|d| crate::theme::keyboard_cursor(d, i == at, true, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_task(i, cx)))
+                    .child(div().w(px(12.0)).child(number))
+                    .child(name),
+            );
+        }
+        Some(list)
     }
 
     /// The ignored tasks as (id, name), as the matrix lists them under its total.
@@ -1283,6 +1351,8 @@ impl TimesheetPage {
                         .text_right()
                         .rounded_sm()
                         .cursor_pointer()
+                        .relative()
+                        .children(picked.then(|| self.reveal_mark()))
                         .when(picked, |d| d.bg(theme.accent))
                         .when(manual, |d| d.text_color(theme.info))
                         .hover(|d| d.bg(theme.muted))
@@ -1340,9 +1410,7 @@ impl Render for TimesheetPage {
             .size_full()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &LeaveOut, _, cx| this.leave_out(cx)))
-            .on_action(cx.listener(|this, _: &MoveTaskUp, _, cx| this.move_task(false, cx)))
-            .on_action(cx.listener(|this, _: &MoveTaskDown, _, cx| this.move_task(true, cx)))
+            .map(|el| keys::on_keys(el, cx))
             .child(toolbar)
             .child(status);
         if self.config.is_none() {
@@ -1384,6 +1452,7 @@ impl Render for TimesheetPage {
         page.child(
             v_flex()
                 .id("ts-body")
+                .track_scroll(&self.scroll)
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()

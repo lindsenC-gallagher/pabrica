@@ -22,7 +22,7 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Timesheet config: ignore OnePlan tasks (2026-12-22).** "extend timesheet config to allow ignoring oneplan tasks". Add a list of OnePlan tasks to the timesheet config that matching and autofill skip. This fits with the timesheet rules moving into pabrica's own config (below). **Done (2026-12-23).** `ignore_tasks` in the timesheet config lists the names to skip. Pick a task in the hours matrix and press `x` to ignore it, and again to use it.
 
-- **Keyboard shortcuts don't work on the Timesheet page (2026-12-22).** "keyboard shortcuts doesn't work in timesheet page". Check where focus goes when the page shows. Its web pane (Outlook, OnePlan) may hold the keys, or the page may not track focus at all.
+- **Keyboard shortcuts don't work on the Timesheet page (2026-12-22).** "keyboard shortcuts doesn't work in timesheet page". Check where focus goes when the page shows. Its web pane (Outlook, OnePlan) may hold the keys, or the page may not track focus at all. **Done (2026-12-23).** The page took focus but had no keys of its own to answer. It also lost the keys when the hours box closed under them, and then nothing worked. Now the whole page works by key, and the keys come back to it. The list is in the timesheet spec, under Keys.
 
 - **DevOps > Logs opens the Logs page's menu (2026-12-22).** "devops > logs opens the logs menu. keep it separate." The DevOps page's Logs view and the Logs page are two things. Picking Logs under DevOps should stay on DevOps and not open the Logs page's menu. **Done (2026-12-23).** DevOps > Logs and `Ctrl+2` stay on DevOps and show its own Logs view, whether the Logs page is on or off.
 

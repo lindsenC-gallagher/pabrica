@@ -200,6 +200,42 @@ static HISTORY: &[Entry] = &[
     named("c", "Clear the filters", "history::ClearFilters"),
 ];
 
+static TIMESHEET: &[Entry] = &[
+    named("o", "Read this week from Outlook", "timesheet::ReadOutlook"),
+    named("s", "Sync tasks from OnePlan", "timesheet::SyncTasks"),
+    named(
+        "f",
+        "Fill OnePlan, after you confirm",
+        "timesheet::FillOneplan",
+    ),
+    named("t", "Give the event to a task", "timesheet::PickTask"),
+    named(
+        "a",
+        "Always give events like this to the task",
+        "timesheet::AlwaysThisTask",
+    ),
+    named(
+        "u",
+        "Undo my changes to the event",
+        "timesheet::UndoMyChanges",
+    ),
+    named(
+        "x",
+        "Leave the event out, or ignore the task",
+        "timesheet::LeaveOut",
+    ),
+    named(
+        "d",
+        "Day: normal, holiday or leave",
+        "timesheet::NextDayType",
+    ),
+    named("k", "Move the task up", "timesheet::MoveTaskUp"),
+    named("j", "Move the task down", "timesheet::MoveTaskDown"),
+    named("[", "Week before", "timesheet::WeekBefore"),
+    named("]", "Week after", "timesheet::WeekAfter"),
+    named("0", "This week", "timesheet::ThisWeek"),
+];
+
 /// DevOps views, so the palette lists each as "DevOps: Logs" and `space w l` opens it.
 static DEVOPS: &[Entry] = &[
     named("d", "Dashboards", "devops::ShowDashboards"),
@@ -307,6 +343,7 @@ pub fn page_menu(page: pabrica_core::Page) -> Option<(&'static str, &'static [En
         Page::Todo => Some(("Todo", TODO)),
         Page::History => Some(("History", HISTORY)),
         Page::Devops => Some(("DevOps", DEVOPS)),
+        Page::Timesheet => Some(("Timesheet", TIMESHEET)),
         _ => None,
     }
 }

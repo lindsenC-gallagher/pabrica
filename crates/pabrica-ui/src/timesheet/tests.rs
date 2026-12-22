@@ -281,6 +281,98 @@ fn alt_j_and_alt_k_move_the_picked_task_and_the_order_is_saved() {
 }
 
 #[test]
+fn the_whole_week_is_worked_by_key() {
+    let mut app = gpui::TestAppContext::single();
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(config_path(d.path()), RULES).unwrap();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    let (mon, tue) = (date(2026, 12, 21), date(2026, 12, 22));
+    page.update_in(cx, |p, window, cx| {
+        p.go_week(mon, cx);
+        p.took_outlook(&outlook_answer());
+        window.focus(&p.focus_handle(cx), cx);
+    });
+    let subject = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| {
+            let key = p.selected.clone()?;
+            let row = p.rows().into_iter().find(|r| r.key == key)?;
+            Some(row.event.subject)
+        })
+    };
+    let cell = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.cell.clone());
+    cx.simulate_keystrokes("j");
+    assert_eq!(subject(cx).as_deref(), Some("Sprint planning"));
+    cx.simulate_keystrokes("j");
+    assert_eq!(subject(cx).as_deref(), Some("Lunch"));
+    cx.simulate_keystrokes("l");
+    assert_eq!(subject(cx).as_deref(), Some("Customer call"));
+
+    // t opens the task list: Use the rule, Labour, FoE Meetings. Then a makes it a rule.
+    cx.simulate_keystrokes("t j j enter");
+    let task_of_call = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| match &p.rows()[2].matched {
+            Match::Task { task, .. } => Some(task.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(task_of_call(cx).as_deref(), Some("meetings"));
+    cx.simulate_keystrokes("t 2");
+    assert_eq!(task_of_call(cx).as_deref(), Some("labour"));
+    cx.simulate_keystrokes("t 3 a u");
+    assert_eq!(task_of_call(cx).as_deref(), Some("meetings"), "by rule now");
+    page.read_with(cx, |p, _| assert!(p.week.overrides.is_empty()));
+    cx.simulate_keystrokes("x");
+    assert_eq!(task_of_call(cx), None);
+    cx.simulate_keystrokes("x");
+
+    // Below the day's events is the matrix; Enter types hours there and gives the keys back.
+    cx.simulate_keystrokes("j j");
+    assert_eq!(cell(cx), Some(("meetings".into(), tue)));
+    cx.simulate_keystrokes("l enter");
+    cx.simulate_input("2");
+    cx.simulate_keystrokes("enter");
+    let wed = date(2026, 12, 23);
+    page.read_with(cx, |p, _| assert_eq!(p.week.manual["meetings"][&wed], 2.0));
+    cx.simulate_keystrokes("d");
+    page.read_with(cx, |p, _| assert_eq!(p.week.day_types[&wed], "holiday"));
+    cx.simulate_keystrokes("d h k k");
+    page.read_with(cx, |p, _| assert!(p.week.day_types.is_empty()));
+    assert_eq!(subject(cx).as_deref(), Some("Customer call"), "back up");
+
+    // A fill asks first, and Esc says no.
+    cx.simulate_keystrokes("shift-f");
+    page.read_with(cx, |p, _| assert!(p.confirm_fill));
+    cx.simulate_keystrokes("escape");
+    page.read_with(cx, |p, _| assert!(!p.confirm_fill && p.running.is_none()));
+    cx.simulate_keystrokes("]");
+    page.read_with(cx, |p, _| assert_eq!(p.monday, date(2026, 12, 28)));
+    cx.simulate_keystrokes("[ [");
+    page.read_with(cx, |p, _| assert_eq!(p.monday, date(2026, 12, 14)));
+}
+
+#[test]
+fn the_keys_come_back_to_the_page_when_the_hours_box_goes() {
+    let mut app = gpui::TestAppContext::single();
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(config_path(d.path()), RULES).unwrap();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    cx.update(|window, _| window.activate_window());
+    page.update_in(cx, |p, window, cx| {
+        p.select_cell("meetings".into(), p.monday, window, cx);
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        p.hours.update(cx, |s, cx| s.focus(window, cx));
+    });
+    cx.run_until_parked();
+    // As a click on This week does while the box has the keys.
+    page.update_in(cx, |p, _, cx| p.go_week(p.monday, cx));
+    cx.run_until_parked();
+    let on_page = page.update_in(cx, |p, window, _| p.focus.is_focused(window));
+    assert!(on_page, "the page has the keys again");
+}
+
+#[test]
 fn a_failed_read_shows_why() {
     let mut app = gpui::TestAppContext::single();
     let d = tempfile::tempdir().unwrap();
