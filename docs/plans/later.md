@@ -2,7 +2,7 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
-- **Global search finds GitHub PRs in History by number (2026-12-22).** "allow searching for github prs in global search by id in history". Typing a PR number in the global search (`Space /`), such as `123` or `#123`, lists the matching PRs from History. Opening one opens the PR.
+- **Global search finds GitHub PRs in History by number (2026-12-22).** "allow searching for github prs in global search by id in history". Typing a PR number in the global search (`Space /`), such as `123` or `#123`, lists the matching PRs from History. Opening one opens the PR. **Done (2026-12-23).** `123` or `#123` lists the History PRs with exactly that number first, each with its repo. Enter opens the PR.
 
 - **REST editor: vim keys (2026-12-22).** "REST editor should be like vim. insert mode to type. hjkl to go up and down." The REST page's `.http` editor starts in normal mode: `h j k l` move, and `i` (or `a`, `o`) enters insert mode to type. Reuse the Files tab's vim mode (`detail/vim.rs`, behind `ui.editor.vim`) rather than writing a second one. **Done (2026-12-23).** The editor uses the Files tab's vim mode when Settings → Keyboard → "Vim keys in the code editors" is on, and shows the mode under it. That switch is off by default.
 

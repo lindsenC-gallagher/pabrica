@@ -167,6 +167,51 @@ impl State {
         out
     }
 
+    /// `123` or `#123`: the PRs in History with that number, newest visit first. A PR opened by
+    /// its link counts too.
+    pub fn history_pr_hits(&self, q: &SearchQuery) -> Vec<SearchHit> {
+        let text = q.text.trim();
+        let digits = text.strip_prefix('#').unwrap_or(text);
+        let wanted = q.kinds.is_empty() || q.kinds.contains(&SearchKind::Pr);
+        let is_number = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+        let Some(number) = digits.parse().ok().filter(|_: &u64| wanted && is_number) else {
+            return Vec::new();
+        };
+        let mut seen: Vec<(PrRef, Timestamp)> = Vec::new();
+        for h in &self.history {
+            let pr = match &h.target {
+                EntityRef::Pr(p) => Some(p.clone()),
+                EntityRef::Url(u) => match crate::events::parse_url(u, &self.integrations) {
+                    Some(EntityRef::Pr(p)) => Some(p),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(pr) = pr.filter(|p| p.number == number) else {
+                continue;
+            };
+            match seen.iter_mut().find(|(p, _)| *p == pr) {
+                Some((_, at)) => *at = h.visited_at.max(*at),
+                None => seen.push((pr, h.visited_at)),
+            }
+        }
+        seen.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+        seen.into_iter()
+            .take(q.limit as usize)
+            .enumerate()
+            .map(|(i, (pr, _))| SearchHit {
+                title: self
+                    .pr_snapshot(&pr)
+                    .map_or_else(|| format!("{}#{number}", pr.repo), |s| s.title.clone()),
+                snippet: pr.repo.clone(),
+                kind: SearchKind::Pr,
+                target: EntityRef::Pr(pr),
+                // Above any text match, in this order.
+                score: 900.0 - i as f32,
+            })
+            .collect()
+    }
+
     /// Substring search over the board and todos, for stores without an index.
     pub fn search_local(&self, q: &SearchQuery) -> Vec<SearchHit> {
         let text = q.text.to_lowercase();

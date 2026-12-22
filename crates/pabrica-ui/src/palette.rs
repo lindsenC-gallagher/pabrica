@@ -560,10 +560,11 @@ pub fn rank(
             .map(|h| Entry {
                 group: Group::of(h.kind),
                 title: h.title.clone(),
-                subtitle: if h.snippet.is_empty() {
-                    kind_label(&h.target).into()
-                } else {
-                    h.snippet.clone()
+                subtitle: match &h.target {
+                    // PR numbers repeat across repos, so each one names its own.
+                    EntityRef::Pr(p) => format!("{}#{}", p.repo, p.number),
+                    t if h.snippet.is_empty() => kind_label(t).into(),
+                    _ => h.snippet.clone(),
                 },
                 target: Target::Go(Route::Entity(h.target.clone())),
                 score: h.score + boost(&h.target),
@@ -1284,6 +1285,24 @@ mod tests {
             .collect();
         let out = rank(&parse_query("x"), &hits, &[], &[], &[]);
         assert_eq!(out.len(), PER_GROUP);
+    }
+
+    #[test]
+    fn a_pr_hit_names_its_repo_and_opens_the_pr() {
+        let pr = |repo: &str| {
+            EntityRef::Pr(pabrica_core::PrRef {
+                provider: "github:github.com".into(),
+                repo: repo.into(),
+                number: 123,
+            })
+        };
+        let hits = ["o/app", "o/web"].map(|r| hit(SearchKind::Pr, pr(r), "Login fix", 900.0));
+        for text in ["123", "#123"] {
+            let out = rank(&parse_query(text), &hits, &[], &[], &[]);
+            let subs: Vec<_> = out.iter().map(|e| e.subtitle.as_str()).collect();
+            assert_eq!(subs, ["o/app#123", "o/web#123"]);
+            assert_eq!(out[1].target, Target::Go(Route::Entity(pr("o/web"))));
+        }
     }
 
     #[test]

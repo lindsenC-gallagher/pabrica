@@ -1015,6 +1015,54 @@ async fn searching_a_pasted_link_finds_the_pr_then_its_rows() {
     assert_eq!(hits[1].kind, SearchKind::Row);
 }
 
+#[tokio::test]
+async fn a_number_finds_the_history_prs_with_that_number_in_every_repo() {
+    let h = H::new();
+    let other = PrRef {
+        repo: "o/other".into(),
+        ..pr_ref()
+    };
+    let longer = PrRef {
+        number: 70,
+        ..pr_ref()
+    };
+    for target in [
+        EntityRef::Pr(pr_ref()),
+        EntityRef::Pr(longer),
+        EntityRef::Url("https://github.com/o/other/pull/7".into()),
+        EntityRef::Url("https://example.com/7".into()),
+    ] {
+        h.call(Command::HistoryRecord { target }).await;
+    }
+    for (text, kinds) in [
+        ("7", vec![]),
+        ("#7", vec![]),
+        ("7", vec![SearchKind::Pr, SearchKind::WorkItem]),
+    ] {
+        let q = SearchQuery {
+            text: text.into(),
+            kinds,
+            limit: 50,
+        };
+        let Reply::SearchHits(hits) = h.call(Command::Search(q)).await else {
+            panic!()
+        };
+        let mut found: Vec<_> = hits
+            .iter()
+            .map(|h| (&h.target, h.snippet.as_str()))
+            .collect();
+        found.sort_by_key(|f| f.1);
+        assert_eq!(
+            found,
+            [
+                (&EntityRef::Pr(pr_ref()), "o/app"),
+                (&EntityRef::Pr(other.clone()), "o/other")
+            ],
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn a_task_kind_set_to_a_skill_tells_its_agent_to_run_it() {
     let mut cfg = Config::default();

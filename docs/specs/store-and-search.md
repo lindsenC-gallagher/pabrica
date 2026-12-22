@@ -10,6 +10,7 @@
 - **Results are grouped**: Board (rows and tasks), Todos, Agents and sessions, Pull requests, Work items, Artifacts and decisions, Commands.
 - **Remote results arrive after local ones.** GitHub, GitLab and ADO searches run in the background and append under "From GitHub" and so on. They are cached for 5 minutes.
 - **Prefixes narrow the search**: `>` commands, `#` PRs and work items by number, `@` agents, `t:` todos.
+- **A PR number finds the PRs in History**: `123` or `#123` lists every PR with exactly that number you opened before, newest visit first, above other matches. A PR result shows its repo (`owner/repo#123`), because numbers repeat across repos.
 - **`Enter` opens the result** and records a history entry. `Ctrl+Enter` opens a remote result in the browser.
 - **Commands** in the palette include every board action, page navigation, theme switch and "Ask Claude".
 - **Nothing is lost on restart**: rows, sessions, history, filters and cached remote data are all in the database.
