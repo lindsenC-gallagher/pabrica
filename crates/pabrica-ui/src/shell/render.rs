@@ -21,6 +21,11 @@ use super::*;
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = panel::panels(cx);
+        // Tabs switch in many places; a change in what is in front reports the screen once.
+        let front = self.front_tab(cx).map(|t| t.0);
+        if self.reported.as_ref().is_some_and(|r| r.tab != front) {
+            cx.defer_in(window, |ws, _, cx| ws.report_screen(cx));
+        }
         let modal = layout.detail.modal;
         let detail_pinned = layout.detail.pinned && !modal;
         let board_detail =

@@ -1337,3 +1337,33 @@ fn the_row_title_takes_the_detail_panes_full_width() {
         );
     });
 }
+
+#[test]
+fn a_files_tab_in_front_is_what_app_screen_reports_and_no_page_is_lit() {
+    big_stack(|| {
+        let state = FakeState::sample();
+        let row = state.rows[0].id.clone();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        ws.update_in(cx, |w, window, cx| {
+            w.open_files(row.clone(), "Door schedule editor".into(), window, cx)
+        });
+        settle(cx);
+        let engine = ws.read_with(cx, |w, _| w.engine.clone());
+        let Ok(pabrica_core::Reply::Screen(s)) =
+            engine.call_blocking(pabrica_core::Command::AppScreen)
+        else {
+            panic!("no screen");
+        };
+        assert_eq!(s.tab.as_deref(), Some("Files tab: Door schedule editor"));
+        assert_eq!(s.focus, Some(pabrica_core::EntityRef::Row(row)));
+        let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+        assert!(sidebar.read_with(cx, |s, _| s.tab_front), "no page is lit");
+        ws.update(cx, |w, cx| w.switch_tab(None, cx));
+        settle(cx);
+        assert!(
+            !sidebar.read_with(cx, |s, _| s.tab_front),
+            "the page is lit again"
+        );
+    });
+}

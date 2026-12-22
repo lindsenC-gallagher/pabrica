@@ -155,23 +155,46 @@ impl Workspace {
         });
     }
 
+    /// The tab in front of the page, for `app.screen`, with what it shows.
+    pub(super) fn front_tab(&self, cx: &gpui::App) -> Option<(String, Vec<EntityRef>)> {
+        if self.preview.is_some() {
+            return None;
+        }
+        let web = |url: String| {
+            let pr = pr_from_url(&url).map(EntityRef::Pr).into_iter().collect();
+            (format!("Web tab: {url}"), pr)
+        };
+        if self.term_active {
+            let title = self.term.as_ref().map_or("", |(_, _, t)| t.as_str());
+            return Some((format!("Terminal tab: {title}"), Vec::new()));
+        }
+        if let Some(tab) = self.active_tab.and_then(|i| self.tabs.get(i)) {
+            return Some(match tab {
+                Tab::Web(p, _) => web(p.read(cx).url().to_owned()),
+                Tab::Files { row, title, .. } => (
+                    format!("Files tab: {title}"),
+                    vec![EntityRef::Row(row.clone())],
+                ),
+                Tab::Pod(v) => (format!("{} tab", v.read(cx).title(cx)), Vec::new()),
+            });
+        }
+        let (pin, _) = self.active_pin.and_then(|i| self.pinned.get(i))?;
+        Some(web(pin.read(cx).url().to_owned()))
+    }
+
     pub(super) fn screen(&self, cx: &gpui::App) -> ScreenContext {
-        if self.page == Page::Settings && self.open.is_none() {
+        let tab = self.front_tab(cx);
+        if self.page == Page::Settings && self.open.is_none() && tab.is_none() {
             return self.settings.read(cx).screen_context();
         }
         let mut ctx = screen_context(self.page, self.open.as_ref());
-        // What is in front wins: a temporary tab, a web tab, a detail pane, then the board.
-        let web = self
-            .active_tab
-            .filter(|_| self.preview.is_none())
-            .and_then(|i| self.tabs.get(i))
-            .and_then(Tab::web)
-            .map(|p| p.read(cx).url().to_owned());
+        // What is in front wins: a temporary tab, another tab, a detail pane, then the page.
         let entities = if let Some(p) = &self.preview {
             p.pane.read(cx).context_entities()
-        } else if let Some(url) = &web {
-            ctx.summary = format!("Web tab: {url}");
-            pr_from_url(url).map(EntityRef::Pr).into_iter().collect()
+        } else if let Some((label, entities)) = tab {
+            ctx.summary = label.clone();
+            ctx.tab = Some(label);
+            entities
         } else if let Some((pane, _)) = &self.detail {
             pane.read(cx).context_entities()
         } else if self.page == Page::Board {
@@ -185,7 +208,7 @@ impl Workspace {
             Some(e) => self.board.read(cx).label_of(e),
             None => None,
         };
-        if self.page == Page::Board {
+        if self.page == Page::Board && ctx.tab.is_none() {
             ctx.board_filter = Some(self.board.read(cx).filter().clone());
         }
         ctx
@@ -194,6 +217,8 @@ impl Workspace {
     /// Tells the engine (for `app.screen`) and an open chat what is on screen.
     pub(super) fn report_screen(&mut self, cx: &mut Context<Self>) {
         let ctx = self.screen(cx);
+        let front = ctx.tab.is_some();
+        self.sidebar.update(cx, |s, cx| s.set_tab_front(front, cx));
         if self.chat_open {
             let c = ctx.clone();
             self.chat_panel.update(cx, |p, cx| p.set_context(c, cx));

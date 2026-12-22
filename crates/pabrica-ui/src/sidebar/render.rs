@@ -133,7 +133,7 @@ impl Render for Sidebar {
                     gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 });
             }
-            if page == self.page {
+            if page == self.page && !self.tab_front {
                 let t = cx.theme();
                 row = row
                     .bg(t.sidebar_accent)

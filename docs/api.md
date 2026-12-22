@@ -1319,6 +1319,7 @@ pabrica api app.action '{"name":"pabrica::ShowTodo"}'
 #### `app.screen`
 
 What is on screen now. Read-only.
+When a tab is in front (a web, Files, pod log or terminal tab), `tab` names it, such as `"Web tab: https://example.com"`, and `page` is the page behind it.
 
 ```sh
 pabrica api app.screen

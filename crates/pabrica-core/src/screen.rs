@@ -95,6 +95,10 @@ pub struct ScreenContext {
     /// The focused item as people say it, e.g. "R28 · Fix login"; the chip shows it.
     #[serde(default)]
     pub focus_label: Option<String>,
+    /// The tab in front of `page`, e.g. "Web tab: https://example.com" or "Files tab: R3 Fix login".
+    /// `None` when the page itself shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
 }
 
 impl ScreenContext {
@@ -109,6 +113,7 @@ impl ScreenContext {
             summary: page.label().into(),
             detail: None,
             focus_label: None,
+            tab: None,
         }
     }
 }

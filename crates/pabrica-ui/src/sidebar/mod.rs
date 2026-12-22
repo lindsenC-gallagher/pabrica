@@ -190,6 +190,8 @@ pub struct Sidebar {
     containers_up: std::collections::HashSet<String>,
     _docker: Option<Task<()>>,
     pub page: Page,
+    /// A tab is in front of the page, so no page is lit.
+    pub(crate) tab_front: bool,
     pub(crate) cursor: usize,
     /// The cursor's entry in the open submenu under the cursor's page (Board kinds, DevOps views).
     sub: Option<usize>,
@@ -268,6 +270,7 @@ impl Sidebar {
         let mut s = Self {
             engine,
             page: Page::Board,
+            tab_front: false,
             cursor: 0,
             sub: None,
             focus: cx.focus_handle(),
@@ -443,6 +446,14 @@ impl Sidebar {
             self.cursor = i;
         }
         cx.notify();
+    }
+
+    /// A tab came in front of the page, or left: the page is lit only while it shows.
+    pub fn set_tab_front(&mut self, front: bool, cx: &mut Context<Self>) {
+        if self.tab_front != front {
+            self.tab_front = front;
+            cx.notify();
+        }
     }
 
     /// Switches one kind of token-spending work on or off; the open menu ticks at once.
