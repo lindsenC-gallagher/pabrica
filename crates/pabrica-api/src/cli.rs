@@ -370,3 +370,101 @@ mod export_tests {
         );
     }
 }
+
+/// What the small `pabrica-cli` binary does with its command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FastCli {
+    /// `[--demo] api …`: run it here, without loading the app.
+    Api { demo: bool, args: ApiArgs },
+    /// Anything else, including `--help` and bad flags: the app binary handles it.
+    App,
+}
+
+/// Reads `pabrica`'s own command line (program name left out) the way `src/main.rs` does for `api`.
+pub fn fast_cli(args: &[String]) -> FastCli {
+    let demo = args.iter().any(|a| a == "--demo");
+    let mut rest = args.iter().filter(|a| *a != "--demo");
+    if rest.next().map(String::as_str) != Some("api") {
+        return FastCli::App;
+    }
+    let mut api = ApiArgs::default();
+    let mut positional = Vec::new();
+    for a in rest {
+        match a.as_str() {
+            "--list" => api.list = true,
+            "--pretty" => api.pretty = true,
+            "-" => positional.push(a.clone()),
+            f if f.starts_with('-') => return FastCli::App,
+            _ => positional.push(a.clone()),
+        }
+    }
+    if positional.len() > 2 {
+        return FastCli::App;
+    }
+    let mut p = positional.into_iter();
+    api.method = p.next();
+    api.params = p.next();
+    FastCli::Api { demo, args: api }
+}
+
+/// The app binary beside `pabrica-cli`, or one folder up from the `cli` copy agents run.
+pub fn app_exe(cli: &std::path::Path) -> std::path::PathBuf {
+    let dir = cli.parent().unwrap_or(std::path::Path::new("."));
+    let dir = match dir.file_name() {
+        Some(n) if n == "cli" => dir.parent().unwrap_or(dir),
+        _ => dir,
+    };
+    dir.join(format!("pabrica{}", std::env::consts::EXE_SUFFIX))
+}
+
+#[cfg(test)]
+mod fast_cli_tests {
+    use super::*;
+
+    fn args(s: &[&str]) -> Vec<String> {
+        s.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn api_calls_run_here_and_everything_else_goes_to_the_app() {
+        let call = fast_cli(&args(&["api", "board.get", r#"{"filter":{}}"#, "--pretty"]));
+        let want = ApiArgs {
+            method: Some("board.get".into()),
+            params: Some(r#"{"filter":{}}"#.into()),
+            list: false,
+            pretty: true,
+        };
+        assert_eq!(
+            call,
+            FastCli::Api {
+                demo: false,
+                args: want
+            }
+        );
+        let demo = fast_cli(&args(&["--demo", "api", "row.create", "-"]));
+        assert!(
+            matches!(demo, FastCli::Api { demo: true, ref args } if args.params.as_deref() == Some("-"))
+        );
+        let list = fast_cli(&args(&["api", "--list"]));
+        assert!(
+            matches!(list, FastCli::Api { ref args, .. } if args.list && args.method.is_none())
+        );
+        for other in [
+            &[][..],
+            &["--version"],
+            &["api", "--help"],
+            &["api", "a", "b", "c"],
+            &["gui"],
+        ] {
+            assert_eq!(fast_cli(&args(other)), FastCli::App, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_app_sits_beside_the_cli_or_above_its_cli_folder() {
+        let exe = format!("pabrica{}", std::env::consts::EXE_SUFFIX);
+        let d = std::path::Path::new("target").join("debug");
+        assert_eq!(app_exe(&d.join("pabrica-cli.exe")), d.join(&exe));
+        assert_eq!(app_exe(&d.join("cli").join("pabrica.exe")), d.join(&exe));
+    }
+}

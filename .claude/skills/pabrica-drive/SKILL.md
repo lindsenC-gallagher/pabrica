@@ -17,6 +17,8 @@ The running app serves an API on a named pipe that only this Windows user can op
 
 Use the release build: `C:\Dev\pabrica\target\release\pabrica.exe`. A debug build is at `target\debug\pabrica.exe`. Both talk to whichever app is running.
 
+For API calls, run `pabrica-cli.exe` from the same folder instead, with the same arguments (`pabrica-cli api board.get`). It answers in about 50 ms; the app binary takes about half a second just to start. Agents the app starts already get it as `pabrica`.
+
 ## 1. See what methods exist
 
 ```sh

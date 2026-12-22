@@ -20,11 +20,35 @@ pub fn path_with_exe_dir(
     std::env::join_paths(all).unwrap_or_else(|_| exe_dir.as_os_str().to_owned())
 }
 
-/// PATH for a child process: this pabrica's folder first, then the inherited PATH.
+/// PATH for a child process: the fast `pabrica api` client, this pabrica's folder, then the
+/// inherited PATH.
 pub fn child_path() -> Option<std::ffi::OsString> {
     let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
     let path = std::env::var_os("PATH");
-    Some(path_with_exe_dir(path.as_deref(), exe.parent()?))
+    let path = path_with_exe_dir(path.as_deref(), dir);
+    Some(match fast_cli_dir(dir) {
+        Some(cli) => path_with_exe_dir(Some(&path), &cli),
+        None => path,
+    })
+}
+
+/// `<exe dir>/cli` with the small `pabrica-cli` copied in as `pabrica`, so an agent's
+/// `pabrica api` skips loading the whole app (about half a second each). Refreshed after a
+/// build; `None` when the build has no `pabrica-cli`.
+pub fn fast_cli_dir(exe_dir: &std::path::Path) -> Option<PathBuf> {
+    let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let src = exe_dir.join(exe("pabrica-cli"));
+    let cli = exe_dir.join("cli");
+    let dst = cli.join(exe("pabrica"));
+    let built = modified(&src)?;
+    if modified(&dst).is_none_or(|d| d < built) {
+        // A copy in use fails; the old one still answers until the next spawn.
+        let _ = std::fs::create_dir_all(&cli);
+        let _ = std::fs::copy(&src, &dst);
+    }
+    dst.exists().then_some(cli)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -573,6 +597,17 @@ mod tests {
         let parts: Vec<_> = std::env::split_paths(&path_with_exe_dir(Some(&old), dir)).collect();
         assert_eq!(parts, ["pabrica-bin", "a", "b"].map(PathBuf::from));
         assert_eq!(path_with_exe_dir(None, dir), "pabrica-bin");
+    }
+
+    #[test]
+    fn agents_get_the_small_api_client_first_on_path_when_the_build_has_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(fast_cli_dir(dir.path()), None, "no pabrica-cli built");
+        let exe = |n: &str| format!("{n}{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(dir.path().join(exe("pabrica-cli")), b"v1").unwrap();
+        let cli = fast_cli_dir(dir.path()).expect("installed");
+        assert_eq!(cli, dir.path().join("cli"));
+        assert_eq!(std::fs::read(cli.join(exe("pabrica"))).unwrap(), b"v1");
     }
 
     fn spec() -> SessionSpec {
