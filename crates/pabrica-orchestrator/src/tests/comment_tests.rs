@@ -458,3 +458,27 @@ async fn a_bots_comment_the_agent_disagrees_with_is_answered_and_resolved() {
     .await;
     h.until(|| async { h.resolves().len() == 1 }).await;
 }
+
+#[tokio::test]
+async fn a_reply_i_typed_posts_from_the_window_only_and_never_empty() {
+    let h = H::new();
+    let cmd = |body: &str| Command::PrReply {
+        pr: pr_ref(),
+        thread_id: "PRRT_1".into(),
+        body: body.into(),
+    };
+    let e = h.engine.for_socket().call(cmd("Done.")).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden, "{}", e.message);
+    let e = h.engine.call(cmd("  ")).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams);
+    assert!(h.provider.actions.lock().unwrap().is_empty());
+    assert_eq!(h.call(cmd("Done, thanks.")).await, Reply::Ok);
+    assert_eq!(
+        h.provider.actions.lock().unwrap().clone(),
+        [ProviderAction::Reply {
+            pr: pr_ref(),
+            thread_id: Some("PRRT_1".into()),
+            body: "Done, thanks.".into(),
+        }]
+    );
+}

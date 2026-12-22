@@ -40,6 +40,10 @@ pub struct DevopsConfig {
     /// What the Kubernetes view remembers: kind, favourites, columns and pane width.
     #[serde(skip_serializing_if = "KubeView::is_default")]
     pub kube: KubeView,
+    /// Starred CloudWatch log groups per environment name; the Logs page lists them first and
+    /// searches them when none are ticked.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub log_stars: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for DevopsConfig {
@@ -65,6 +69,7 @@ struct RawDevops {
     dashboard_order: Vec<String>,
     refresh_secs: u32,
     kube: KubeView,
+    log_stars: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for RawDevops {
@@ -82,6 +87,7 @@ impl Default for RawDevops {
             dashboard_order: Vec::new(),
             refresh_secs: 15,
             kube: KubeView::default(),
+            log_stars: BTreeMap::new(),
         }
     }
 }
@@ -114,6 +120,7 @@ impl From<RawDevops> for DevopsConfig {
             dashboard_order: r.dashboard_order,
             refresh_secs: r.refresh_secs,
             kube: r.kube,
+            log_stars: r.log_stars,
         }
     }
 }
@@ -223,6 +230,13 @@ impl DevopsConfig {
             Some(r) => format!("{}/{}", e.name, r.name),
             None => e.name.clone(),
         })
+    }
+
+    /// The starred log groups of environment `env`; a region target such as `integration/US` reads its
+    /// environment's.
+    pub fn starred_groups(&self, env: &str) -> &[String] {
+        let base = env.split('/').next().unwrap_or(env);
+        self.log_stars.get(base).map_or(&[], Vec::as_slice)
     }
 
     /// Every environment with regions split into one per region (`integration/US`), each with that
@@ -554,6 +568,17 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starred_log_groups_round_trip_and_a_region_reads_its_environments() {
+        let c: DevopsConfig =
+            serde_saphyr::from_str("log_stars:\n  integration: [/ecs/doors-api]\n").unwrap();
+        assert_eq!(c.starred_groups("integration/US"), ["/ecs/doors-api"]);
+        assert!(c.starred_groups("staging").is_empty());
+        let back: DevopsConfig =
+            serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+        assert_eq!(back.log_stars, c.log_stars);
+    }
 
     const YAML: &str = r#"
 environments:

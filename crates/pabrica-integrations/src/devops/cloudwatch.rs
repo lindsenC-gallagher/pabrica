@@ -20,6 +20,8 @@ use super::{InsightsRequest, InsightsRow, LogsApi, RawEvent};
 const QUERY_WAIT_SECS: u64 = 60;
 /// Pages of `filter-log-events` read per group at most.
 const MAX_PAGES: usize = 10;
+/// Pages of `DescribeLogGroups` (50 groups each) read at most.
+const MAX_GROUP_PAGES: usize = 40;
 
 /// One client per profile and region, made on first use.
 #[derive(Default)]
@@ -174,5 +176,38 @@ impl LogsApi for AwsLogs {
             .log_streams()
             .first()
             .and_then(|s| s.last_event_timestamp()))
+    }
+
+    async fn groups(
+        &self,
+        source: &CloudWatchSource,
+    ) -> Result<Vec<pabrica_core::LogGroupInfo>, String> {
+        let client = self.client(source).await;
+        let mut out = Vec::new();
+        let mut token: Option<String> = None;
+        for _ in 0..MAX_GROUP_PAGES {
+            let page = client
+                .describe_log_groups()
+                .set_next_token(token.take())
+                .send()
+                .await
+                .map_err(err)?;
+            out.extend(page.log_groups().iter().map(|g| {
+                pabrica_core::LogGroupInfo {
+                    name: g.log_group_name().unwrap_or_default().to_owned(),
+                    stored_bytes: g.stored_bytes(),
+                    created: g
+                        .creation_time()
+                        .and_then(chrono::DateTime::from_timestamp_millis),
+                    retention_days: g.retention_in_days(),
+                    starred: false,
+                }
+            }));
+            token = page.next_token().map(str::to_owned);
+            if token.is_none() {
+                break;
+            }
+        }
+        Ok(out)
     }
 }

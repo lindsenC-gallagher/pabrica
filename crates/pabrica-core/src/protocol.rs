@@ -285,6 +285,13 @@ pub enum Command {
     /// The PR's diff against its base, cut at about 200 KB.
     #[serde(rename = "pr.diff")]
     PrDiff { pr: PrRef },
+    /// Replies on a review thread as me. Only from the app window, after I saw the draft.
+    #[serde(rename = "pr.reply")]
+    PrReply {
+        pr: PrRef,
+        thread_id: String,
+        body: String,
+    },
     #[serde(rename = "workitem.get")]
     WorkItemGet {
         wi: WorkItemRef,
@@ -949,6 +956,11 @@ impl Command {
             Access::UntrustedRead,
         ),
         m(
+            "pr.reply",
+            "App window only: reply on a review thread as you, after you saw the draft",
+            Access::WindowOnly,
+        ),
+        m(
             "workitem.get",
             "A work item's detail from cache. It refreshes in the background when over 2 min old; `fresh` asks the host now",
             Access::UntrustedRead,
@@ -1310,6 +1322,7 @@ impl Command {
             PrMarkReady { .. } => "pr.mark_ready",
             PrMerge { .. } => "pr.merge",
             PrDiff { .. } => "pr.diff",
+            PrReply { .. } => "pr.reply",
             WorkItemGet { .. } => "workitem.get",
             ImageGet { .. } => "image.get",
             WebIcon { .. } => "web.icon",

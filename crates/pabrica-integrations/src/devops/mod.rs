@@ -3,9 +3,9 @@
 
 #[cfg(feature = "devops")]
 mod cloudwatch;
+mod demo;
 #[cfg(feature = "devops")]
 mod kube_api;
-mod demo;
 mod resources;
 #[cfg(test)]
 mod tests;
@@ -20,9 +20,9 @@ use futures::future::join_all;
 use k8s_openapi::api::core::v1::{Event as K8sEvent, Pod as K8sPod};
 use pabrica_config::{CloudWatchSource, DevopsConfig, KubeTarget};
 use pabrica_core::{
-    AwsStatus, ContainerStatus, EngineError, ErrorCode, KubeEvent, KubeKind, LogGroupStatus,
-    LogLine, LogMode, LogQuery, LogResult, Pod, PodDetail, PodFilter, PodList, PodLogLine, PodLogs,
-    ResourceList, Timestamp,
+    AwsStatus, ContainerStatus, EngineError, ErrorCode, KubeEvent, KubeKind, LogGroupInfo,
+    LogGroupStatus, LogLine, LogMode, LogQuery, LogResult, Pod, PodDetail, PodFilter, PodList,
+    PodLogLine, PodLogs, ResourceList, Timestamp,
 };
 
 #[cfg(feature = "devops")]
@@ -121,6 +121,8 @@ pub trait LogsApi: Send + Sync {
         source: &CloudWatchSource,
         group: &str,
     ) -> Result<Option<i64>, String>;
+    /// Every log group the source's profile can see (`DescribeLogGroups`, all pages up to a cap).
+    async fn groups(&self, source: &CloudWatchSource) -> Result<Vec<LogGroupInfo>, String>;
 }
 
 /// The DevOps reads, over swappable backends.
@@ -545,6 +547,52 @@ impl Devops {
     }
 
     /// Whether `env`'s AWS profile can read, and when each of its log groups last got an event.
+    /// The log groups environment `env` can read, starred ones first, then by name. A group named in
+    /// its `log_groups` or starred is listed even when AWS did not return it.
+    pub async fn log_groups(
+        &self,
+        cfg: &DevopsConfig,
+        env: &str,
+    ) -> Result<Vec<LogGroupInfo>, EngineError> {
+        let e = cfg.env(env).ok_or_else(|| {
+            EngineError::new(ErrorCode::NotFound, format!("No environment named {env}"))
+        })?;
+        if e.aws.profile.is_empty() && e.log_groups.is_empty() {
+            return Err(EngineError::new(
+                ErrorCode::NotFound,
+                format!(
+                    "{} has no AWS profile, so pabrica makes no AWS calls for it.",
+                    e.name
+                ),
+            ));
+        }
+        let id = format!("aws:{}", e.name);
+        let got = self.logs.groups(&e.source()).await;
+        self.note(
+            id,
+            got.as_ref()
+                .err()
+                .map(|x| aws_error(&e.name, &e.aws.profile, x)),
+        );
+        let mut groups = got.map_err(|x| {
+            EngineError::new(ErrorCode::Remote, aws_error(&e.name, &e.aws.profile, &x))
+        })?;
+        let starred = cfg.starred_groups(env);
+        for name in e.log_groups.iter().chain(starred) {
+            if !groups.iter().any(|g| &g.name == name) {
+                groups.push(LogGroupInfo {
+                    name: name.clone(),
+                    ..LogGroupInfo::default()
+                });
+            }
+        }
+        for g in &mut groups {
+            g.starred = starred.contains(&g.name);
+        }
+        groups.sort_by(|a, b| b.starred.cmp(&a.starred).then_with(|| a.name.cmp(&b.name)));
+        Ok(groups)
+    }
+
     pub async fn aws(&self, cfg: &DevopsConfig, env: &str) -> Result<AwsStatus, EngineError> {
         let e = cfg.env(env).ok_or_else(|| {
             EngineError::new(ErrorCode::NotFound, format!("No environment named {env}"))

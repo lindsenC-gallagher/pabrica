@@ -241,6 +241,11 @@ pub fn examples() -> Vec<Command> {
             method: MergeMethod::Squash,
         },
         PrDiff { pr: sample::pr(42) },
+        PrReply {
+            pr: sample::pr(42),
+            thread_id: "PRRT_kwDOthread".into(),
+            body: "Good catch, fixed in the next push.".into(),
+        },
         WorkItemGet {
             wi: sample::work_item(1234),
             fresh: true,

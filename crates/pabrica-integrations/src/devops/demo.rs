@@ -118,6 +118,16 @@ fn demo_events(group: &str, start_ms: i64, end_ms: i64) -> Vec<RawEvent> {
     ]
 }
 
+/// The demo account's log groups and their sizes, for the Logs page's group browser.
+const DEMO_GROUPS: [(&str, i64); 6] = [
+    ("/ecs/doors-api", 48_000_000),
+    ("/ecs/alarms-api", 12_500_000),
+    ("/ecs/web-bff", 7_200_000),
+    ("/aws/lambda/login", 900_000),
+    ("/aws/lambda/badge-printer", 64_000),
+    ("/aws/apigateway/cc-gateway", 3_300_000),
+];
+
 #[async_trait]
 impl LogsApi for DemoLogs {
     async fn insights(
@@ -163,6 +173,20 @@ impl LogsApi for DemoLogs {
     async fn last_event(&self, _: &CloudWatchSource, _: &str) -> Result<Option<i64>, String> {
         Ok(Some(chrono::Utc::now().timestamp_millis() - 5_000))
     }
+    async fn groups(
+        &self,
+        _: &CloudWatchSource,
+    ) -> Result<Vec<pabrica_core::LogGroupInfo>, String> {
+        Ok(DEMO_GROUPS
+            .iter()
+            .map(|(name, bytes)| pabrica_core::LogGroupInfo {
+                name: (*name).to_owned(),
+                stored_bytes: Some(*bytes),
+                retention_days: Some(30),
+                ..Default::default()
+            })
+            .collect())
+    }
 }
 
 impl Devops {
@@ -180,7 +204,12 @@ mod demo_tests {
     async fn the_demo_backends_answer_without_a_cluster_or_aws() {
         let k = DemoKube;
         assert!(!k.pods("demo", None, None).await.unwrap().is_empty());
-        assert!(!k.pods("demo", Some("doors"), None).await.unwrap().is_empty());
+        assert!(
+            !k.pods("demo", Some("doors"), None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         let src = CloudWatchSource::default();
         let req = InsightsRequest {
             groups: vec!["/ecs/doors-api".into()],

@@ -187,6 +187,21 @@ impl LogsApi for FakeLogs {
             _ => Err("ResourceNotFoundException".into()),
         }
     }
+    async fn groups(
+        &self,
+        source: &CloudWatchSource,
+    ) -> Result<Vec<pabrica_core::LogGroupInfo>, String> {
+        if source.profile == "old" {
+            return Err("the SSO session has expired or is invalid".into());
+        }
+        Ok(["/zeta", "/ecs/doors-api", "/alpha"]
+            .into_iter()
+            .map(|n| pabrica_core::LogGroupInfo {
+                name: n.into(),
+                ..Default::default()
+            })
+            .collect())
+    }
 }
 
 fn cfg() -> DevopsConfig {
@@ -525,6 +540,38 @@ async fn a_query_reads_only_the_picked_environment_and_groups() {
     };
     let r = d.query(&cfg(), &q, now()).await.unwrap();
     assert_eq!(r.errors, ["staging has no log groups"]);
+}
+
+#[tokio::test]
+async fn log_groups_list_starred_first_and_keep_configured_ones() {
+    let d = Devops::new(Arc::new(FakeKube::default()), Arc::new(FakeLogs::default()));
+    let mut c = cfg();
+    c.log_stars
+        .insert("api".into(), vec!["/zeta".into(), "/gone".into()]);
+    let names = |g: &[pabrica_core::LogGroupInfo]| -> Vec<(String, bool)> {
+        g.iter().map(|g| (g.name.clone(), g.starred)).collect()
+    };
+    let got = d.log_groups(&c, "api").await.unwrap();
+    assert_eq!(
+        names(&got),
+        [
+            ("/gone".to_owned(), true),
+            ("/zeta".to_owned(), true),
+            ("/alpha".to_owned(), false),
+            ("/aws/lambda/alarms".to_owned(), false),
+            ("/ecs/doors-api".to_owned(), false),
+        ]
+    );
+    let err = d.log_groups(&c, "expired").await.unwrap_err();
+    assert!(
+        err.message.contains("aws sso login --profile old"),
+        "{}",
+        err.message
+    );
+    assert_eq!(
+        d.log_groups(&c, "nope").await.unwrap_err().code,
+        ErrorCode::NotFound
+    );
 }
 
 #[tokio::test]

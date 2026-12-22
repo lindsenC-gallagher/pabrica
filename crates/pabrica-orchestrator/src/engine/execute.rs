@@ -87,6 +87,22 @@ impl Core {
                 self.confirms.insert(id, (pr, method, sha, reply, now));
                 return;
             }
+            // Window only (the access table): I typed it and saw the draft before Post reply.
+            PrReply {
+                pr,
+                thread_id,
+                body,
+            } => {
+                if body.trim().is_empty() || thread_id.trim().is_empty() {
+                    Err(EngineError::new(
+                        ErrorCode::InvalidParams,
+                        "a reply needs a thread and some text",
+                    ))
+                } else {
+                    let thread_id = Some(thread_id);
+                    return self.act(ProviderAction::Reply { pr, thread_id, body }, reply, None);
+                }
+            }
             AppConfirm {
                 id,
                 allow,

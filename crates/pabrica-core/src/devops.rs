@@ -144,6 +144,54 @@ pub struct LogLine {
     pub trace: Option<String>,
 }
 
+/// One CloudWatch log group of an environment, from `devops.log_groups`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogGroupInfo {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_bytes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_days: Option<i32>,
+    /// Starred in `devops.log_stars`: listed first and searched by default.
+    #[serde(default)]
+    pub starred: bool,
+}
+
+/// `logs.set_view`: what the Logs page should show. A field left out keeps what the page has.
+/// The page shows each change in its own boxes, so the user sees and can edit it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LogsView {
+    /// Environment name from `devops.environments`; picks the CloudWatch source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// Log groups to read; empty means the starred ones (else the environment's own list).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groups: Option<Vec<String>>,
+    /// How far back from `end`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    /// The end of the range; unset means now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end: Option<Timestamp>,
+    /// Text CloudWatch matches; empty reads every line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<LogMode>,
+    /// Highlight this in the lines read (the page's Find box).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub find: Option<String>,
+    /// Follow this request id across the lines read and show its timeline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<String>,
+    /// Only fill the boxes in; by default the page reads at once.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fill_only: bool,
+}
+
 /// One trace id seen in a result, with where it showed up.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceSummary {

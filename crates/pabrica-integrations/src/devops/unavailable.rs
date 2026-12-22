@@ -79,6 +79,12 @@ impl LogsApi for Unavailable {
     async fn last_event(&self, _: &CloudWatchSource, _: &str) -> Result<Option<i64>, String> {
         off()
     }
+    async fn groups(
+        &self,
+        _: &CloudWatchSource,
+    ) -> Result<Vec<pabrica_core::LogGroupInfo>, String> {
+        off()
+    }
 }
 
 #[cfg(test)]

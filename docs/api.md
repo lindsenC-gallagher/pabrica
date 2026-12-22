@@ -626,6 +626,14 @@ A pull request's diff against its base, cut at about 200 KB. Read-only. A review
 pabrica api pr.diff '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"}}'
 ```
 
+#### `pr.reply`
+
+App window only: reply on a review thread as you, after you saw the draft. Changes state.
+
+```sh
+pabrica api pr.reply '{"body":"Good catch, fixed in the next push.","pr":{"number":42,"provider":"github:github.com","repo":"example/doors"},"thread_id":"PRRT_kwDOthread"}'
+```
+
 ### workitem
 
 #### `workitem.get`
