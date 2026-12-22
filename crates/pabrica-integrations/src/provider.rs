@@ -122,6 +122,14 @@ pub trait Provider: Send + Sync {
     async fn create_pr(&self, _pr: &NewPr) -> Result<PrRef, ProviderError> {
         Err(ProviderError::Unsupported)
     }
+    /// Facts for the checks on my own work items: the items `pr_items` name, my open Feature
+    /// Backlogs and their children.
+    async fn my_item_facts(
+        &self,
+        _pr_items: &[u64],
+    ) -> Result<pabrica_core::ghplus::MineFacts, ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
     /// Writes a work item draft I approved: its fields, then its comment.
     async fn update_work_item(
         &self,

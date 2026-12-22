@@ -145,6 +145,8 @@ pub fn kind_brief(kind: TaskKind) -> Option<&'static str> {
              TODO or FIXME comments the diff added, and follow-ups people asked for in comments. \
              Do not change, create or commit any files, and do not write to the PR or the work item."
         }
+        // The PR pane lists the findings from this block (`pr.findings`).
+        TaskKind::CodeReview => pabrica_core::ghplus::FINDINGS_NOTE,
         _ => return None,
     })
 }
@@ -778,5 +780,10 @@ mod tests {
         for b in [ready, merged] {
             assert!(b.contains("do not write to the PR or the work item"), "{b}");
         }
+        let review = kind_brief(TaskKind::CodeReview).unwrap();
+        assert!(
+            review.contains("```json") && review.contains("findings"),
+            "{review}"
+        );
     }
 }

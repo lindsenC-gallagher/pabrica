@@ -634,6 +634,30 @@ App window only: reply on a review thread as you, after you saw the draft. Chang
 pabrica api pr.reply '{"body":"Good catch, fixed in the next push.","pr":{"number":42,"provider":"github:github.com","repo":"example/doors"},"thread_id":"PRRT_kwDOthread"}'
 ```
 
+#### `pr.skill`
+
+Run a summary or a code review on a PR: a task on its row, or a new PR review row. Changes state. Not from an agent session; a chat always asks first.
+
+```sh
+pabrica api pr.skill '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"},"skill":"review"}'
+```
+
+#### `pr.findings`
+
+The newest code review's findings on a PR, worst first. Read-only.
+
+```sh
+pabrica api pr.findings '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"}}'
+```
+
+#### `pr.page`
+
+Save the newest summary of a PR as a web page; returns its path and token. Read-only.
+
+```sh
+pabrica api pr.page '{"pr":{"number":42,"provider":"github:github.com","repo":"example/doors"}}'
+```
+
 ### workitem
 
 #### `workitem.get`
@@ -642,6 +666,42 @@ A work item's detail from cache. It refreshes in the background when over 2 min 
 
 ```sh
 pabrica api workitem.get '{"fresh":true,"wi":{"id":1234,"project":"Doors","provider":"ado:work"}}'
+```
+
+#### `workitem.checks`
+
+Checks on my own TFS items (tasks my ready PRs name, my Feature Backlogs in a sprint), each with a key for workitem.fix. Read-only.
+
+```sh
+pabrica api workitem.checks
+```
+
+#### `workitem.fix`
+
+Make the fix of one workitem.checks finding, found again from fresh data; `size` is the estimate. Changes state. Not from an agent session; an API client without a session waits for your OK in the window.
+
+```sh
+pabrica api workitem.fix '{"key":"estimate-1234","size":3.0}'
+```
+
+### inbox
+
+#### `inbox.get`
+
+Every open PR on the board, coloured from my point of view, worst first. Read-only.
+
+```sh
+pabrica api inbox.get
+```
+
+### robot
+
+#### `robot.jobs`
+
+What pabrica works on now, what waits on me, and what finished lately. Read-only.
+
+```sh
+pabrica api robot.jobs
 ```
 
 ### image

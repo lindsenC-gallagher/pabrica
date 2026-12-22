@@ -867,6 +867,26 @@ impl Provider for AdoProvider {
         Ok(())
     }
 
+    async fn my_item_facts(
+        &self,
+        pr_items: &[u64],
+    ) -> Result<pabrica_core::ghplus::MineFacts, ProviderError> {
+        let me = self.me().await?;
+        let cond = "[System.WorkItemType] = 'Feature Backlog' AND [System.AssignedTo] = @Me \
+                    AND [System.State] NOT IN ('Closed', 'Removed')";
+        let fb_ids = self.wiql(cond, MAX_BATCH as u32).await?;
+        let backlogs: Vec<_> = self.fetch(&fb_ids).await?.iter().map(facts).collect();
+        let mut kid_ids: Vec<u64> = backlogs.iter().flat_map(|b| b.children.clone()).collect();
+        kid_ids.sort_unstable();
+        kid_ids.dedup();
+        Ok(pabrica_core::ghplus::MineFacts {
+            me_id: me.id,
+            pr_items: self.fetch(pr_items).await?.iter().map(facts).collect(),
+            kids: self.fetch(&kid_ids).await?.iter().map(facts).collect(),
+            backlogs,
+        })
+    }
+
     fn make_all_due(&self) {
         if let Ok(mut st) = self.state.lock() {
             st.last_discovery = None;
@@ -925,4 +945,30 @@ fn parent_id(item: &WorkItem) -> Option<u64> {
         .iter()
         .find(|r| r.rel == "System.LinkTypes.Hierarchy-Reverse")
         .and_then(|r| wire::related_id(&r.url))
+}
+
+/// What the checks on my items need from one work item.
+fn facts(item: &WorkItem) -> pabrica_core::ghplus::WiFacts {
+    let text = |f: &str| item.str(f).unwrap_or_default().to_owned();
+    let who = item.fields.get("System.AssignedTo").and_then(wire::person);
+    pabrica_core::ghplus::WiFacts {
+        id: item.id,
+        kind: text("System.WorkItemType"),
+        state: text("System.State"),
+        title: text("System.Title"),
+        assigned_id: who.as_ref().and_then(|p| p.id.clone()),
+        assigned_name: who.as_ref().map(|p| p.display.clone()),
+        assigned_unique: who.and_then(|p| p.unique),
+        size: item
+            .fields
+            .get(pabrica_core::ghplus::SIZE_FIELD)
+            .and_then(serde_json::Value::as_f64),
+        children: item
+            .relations
+            .iter()
+            .filter(|r| r.rel == "System.LinkTypes.Hierarchy-Forward")
+            .filter_map(|r| wire::related_id(&r.url))
+            .collect(),
+        iteration: item.str("System.IterationPath").map(str::to_owned),
+    }
 }

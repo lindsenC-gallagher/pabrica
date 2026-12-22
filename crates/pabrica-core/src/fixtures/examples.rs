@@ -246,10 +246,23 @@ pub fn examples() -> Vec<Command> {
             thread_id: "PRRT_kwDOthread".into(),
             body: "Good catch, fixed in the next push.".into(),
         },
+        PrSkill {
+            pr: sample::pr(42),
+            skill: crate::ghplus::PrSkillKind::Review,
+        },
+        PrFindings { pr: sample::pr(42) },
+        PrPage { pr: sample::pr(42) },
         WorkItemGet {
             wi: sample::work_item(1234),
             fresh: true,
         },
+        WorkItemChecks,
+        WorkItemFix {
+            key: "estimate-1234".into(),
+            size: Some(3.0),
+        },
+        InboxGet,
+        RobotJobs,
         ImageGet {
             provider: sample::ado(),
             url: format!("{}0d5e7a10-1234?fileName=schedule.png", sample::IMAGE_BASE),

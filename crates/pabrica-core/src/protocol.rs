@@ -298,6 +298,35 @@ pub enum Command {
         #[serde(default)]
         fresh: bool,
     },
+    /// Checks on my own TFS items, each with a fix (gh-plus `tfsme`).
+    #[serde(rename = "workitem.checks")]
+    WorkItemChecks,
+    /// Makes the fix of the check named `key`, found again from fresh data.
+    #[serde(rename = "workitem.fix")]
+    WorkItemFix {
+        key: String,
+        /// The estimate, for a missing-estimate check.
+        #[serde(default)]
+        size: Option<f64>,
+    },
+    /// Runs a summary or review on a PR: a task on its row, or a new PR review row.
+    #[serde(rename = "pr.skill")]
+    PrSkill {
+        pr: PrRef,
+        skill: crate::ghplus::PrSkillKind,
+    },
+    /// The newest Code review's findings on a PR.
+    #[serde(rename = "pr.findings")]
+    PrFindings { pr: PrRef },
+    /// Saves the newest summary of a PR as a web page and says where.
+    #[serde(rename = "pr.page")]
+    PrPage { pr: PrRef },
+    /// Every open PR on the board, coloured from my point of view.
+    #[serde(rename = "inbox.get")]
+    InboxGet,
+    /// What pabrica works on now, what waits on me, and what finished lately.
+    #[serde(rename = "robot.jobs")]
+    RobotJobs,
     /// An image a PR, issue or work item body shows, fetched with that account's sign-in.
     #[serde(rename = "image.get")]
     ImageGet { provider: ProviderId, url: String },
@@ -999,9 +1028,44 @@ impl Command {
             Access::WindowOnly,
         ),
         m(
+            "pr.skill",
+            "Run a summary or a code review on a PR: a task on its row, or a new PR review row",
+            Access::AgentDenied,
+        ),
+        m(
+            "pr.findings",
+            "The newest code review's findings on a PR, worst first",
+            Access::Read,
+        ),
+        m(
+            "pr.page",
+            "Save the newest summary of a PR as a web page; returns its path and token",
+            Access::Read,
+        ),
+        m(
             "workitem.get",
             "A work item's detail from cache. It refreshes in the background when over 2 min old; `fresh` asks the host now",
             Access::UntrustedRead,
+        ),
+        m(
+            "workitem.checks",
+            "Checks on my own TFS items (tasks my ready PRs name, my Feature Backlogs in a sprint), each with a key for workitem.fix",
+            Access::Read,
+        ),
+        m(
+            "workitem.fix",
+            "Make the fix of one workitem.checks finding, found again from fresh data; `size` is the estimate",
+            Access::Confirm,
+        ),
+        m(
+            "inbox.get",
+            "Every open PR on the board, coloured from my point of view, worst first",
+            Access::Read,
+        ),
+        m(
+            "robot.jobs",
+            "What pabrica works on now, what waits on me, and what finished lately",
+            Access::Read,
         ),
         m(
             "image.get",
@@ -1397,6 +1461,13 @@ impl Command {
             PrDiff { .. } => "pr.diff",
             PrReply { .. } => "pr.reply",
             WorkItemGet { .. } => "workitem.get",
+            WorkItemChecks => "workitem.checks",
+            WorkItemFix { .. } => "workitem.fix",
+            PrSkill { .. } => "pr.skill",
+            PrFindings { .. } => "pr.findings",
+            PrPage { .. } => "pr.page",
+            InboxGet => "inbox.get",
+            RobotJobs => "robot.jobs",
             ImageGet { .. } => "image.get",
             WebIcon { .. } => "web.icon",
             WebTitle { .. } => "web.title",
@@ -1646,6 +1717,17 @@ pub enum Reply {
     Chat(Box<ChatDetail>),
     /// For `pr.diff`.
     Diff(Box<PrDiffText>),
+    /// For `workitem.checks`.
+    WorkItemChecks(Vec<crate::ghplus::WiCheck>),
+    /// For `pr.findings`: `None` when no review has findings yet.
+    Findings(Option<Box<crate::ghplus::PrFindings>>),
+    /// For `pr.page`: the saved page and the token the extension endpoint serves it by.
+    Page {
+        path: PathBuf,
+        token: String,
+    },
+    Inbox(Vec<crate::ghplus::InboxPr>),
+    Jobs(Box<crate::ghplus::RobotJobs>),
     Usage(Box<UsageSummary>),
     Backups(Vec<BackupInfo>),
     /// For `backup.offer`: `None` when the database and config were sound at start.

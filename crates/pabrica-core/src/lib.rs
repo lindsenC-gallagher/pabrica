@@ -8,6 +8,7 @@ pub mod base64;
 pub mod board;
 pub mod demo;
 pub mod devops;
+pub mod ghplus;
 pub mod history;
 pub mod ids;
 pub mod incident;

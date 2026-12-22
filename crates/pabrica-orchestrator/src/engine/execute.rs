@@ -108,7 +108,15 @@ impl Core {
                     ))
                 } else {
                     let thread_id = Some(thread_id);
-                    return self.act(ProviderAction::Reply { pr, thread_id, body }, reply, None);
+                    return self.act(
+                        ProviderAction::Reply {
+                            pr,
+                            thread_id,
+                            body,
+                        },
+                        reply,
+                        None,
+                    );
                 }
             }
             AppConfirm {
@@ -188,6 +196,13 @@ impl Core {
                 });
                 return;
             }
+            WorkItemChecks => return self.wi_checks(None, reply),
+            WorkItemFix { key, size } => return self.wi_checks(Some((key, size)), reply),
+            PrSkill { pr, skill } => self.pr_skill(pr, skill, now),
+            PrFindings { pr } => Ok(self.pr_findings(&pr)),
+            PrPage { pr } => self.pr_page(&pr),
+            InboxGet => self.ghplus_view(false, now),
+            RobotJobs => self.ghplus_view(true, now),
             ImageGet { provider, url } => {
                 let Some(p) = self.provider(&provider) else {
                     let _ = reply.send(Err(EngineError::not_found(format!("provider {provider}"))));

@@ -25,6 +25,7 @@ mod chats;
 mod commands;
 mod effects;
 mod execute;
+mod ghplus;
 mod internal;
 mod language;
 mod providers;

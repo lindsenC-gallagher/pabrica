@@ -854,6 +854,7 @@ mod chat_tests;
 mod comment_tests;
 mod demo_tests;
 mod flows;
+mod ghplus_tests;
 mod models;
 mod restart_tests;
 mod review3;
