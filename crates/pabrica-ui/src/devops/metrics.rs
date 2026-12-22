@@ -1,7 +1,9 @@
 //! Prometheus dashboards on the Dashboards view: files in `<config>/dashboards/`, one tab each.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px, relative,
@@ -16,7 +18,9 @@ use pabrica_core::devops::{MetricSeries, MetricsQuery};
 use pabrica_core::{Command, Reply};
 
 use super::DevopsPage;
-use super::time_range::{RANGE_PRESETS, REFRESH_PRESETS, TimeRange, parse_range, short_duration};
+use super::time_range::{
+    RANGE_PRESETS, REFRESH_PRESETS, TimeRange, Zone, parse_range, short_duration,
+};
 
 pub type MetricFile = (PathBuf, Result<MetricsDashboard, String>);
 pub type PanelResult = Result<Vec<MetricSeries>, String>;
@@ -51,6 +55,7 @@ impl DevopsPage {
     pub(super) fn reload_metric_files(&mut self) {
         self.metric_files =
             pabrica_config::load_dashboards(&pabrica_config::Paths::from_system().dashboards_dir());
+        pabrica_config::sort_by_order(&mut self.metric_files, &self.cfg.dashboard_order);
         // A file deleted in Settings takes its tab with it.
         if self
             .metrics_pick
@@ -66,6 +71,7 @@ impl DevopsPage {
             self.metrics_range = None;
             self.metrics_refresh = None;
             self.metrics_custom_error = None;
+            self.metrics_legend.clear();
         }
         self.metrics_pick = Some(ix);
         self.load_metrics(cx);
@@ -76,6 +82,18 @@ impl DevopsPage {
             Some((_, Ok(d))) => Some(d),
             _ => None,
         }
+    }
+
+    /// The clock times show in: local, or UTC once picked on the toolbar.
+    fn zone(&self) -> Zone {
+        Zone::of(self.cfg.utc)
+    }
+
+    /// The toolbar's Local / UTC switch; the pick is kept in `devops.utc`.
+    pub(super) fn set_utc(&mut self, utc: bool, cx: &mut Context<Self>) {
+        self.cfg.utc = utc;
+        self.remember(serde_json::json!({ "utc": utc }), cx);
+        cx.notify();
     }
 
     /// The picker's range, else the file's.
@@ -104,7 +122,7 @@ impl DevopsPage {
     /// Enter in the custom range box.
     pub(super) fn apply_custom_range(&mut self, cx: &mut Context<Self>) {
         let text = self.metrics_custom.read(cx).value().to_string();
-        match parse_range(&text, chrono::Utc::now().timestamp()) {
+        match parse_range(&text, chrono::Utc::now().timestamp(), self.zone()) {
             Ok(r) => self.set_range(r, cx),
             Err(e) => {
                 self.metrics_custom_error = Some(e);
@@ -205,7 +223,7 @@ impl DevopsPage {
         let me = cx.entity().downgrade();
         let current = self.time_range();
         Button::new("devops-metrics-range")
-            .label(current.label())
+            .label(current.label(self.zone()))
             .icon(gpui_component::IconName::Calendar)
             .small()
             .outline()
@@ -280,6 +298,19 @@ impl DevopsPage {
                     .child(env),
             )
             .child(self.range_picker(cx))
+            .child({
+                let utc = self.cfg.utc;
+                Button::new("devops-metrics-zone")
+                    .label(if utc { "UTC" } else { "Local time" })
+                    .small()
+                    .outline()
+                    .tooltip(if utc {
+                        "Times are in UTC. Click for local time"
+                    } else {
+                        "Times are in local time. Click for UTC"
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_utc(!utc, cx)))
+            })
             .child(
                 Button::new("devops-metrics-back")
                     .label("<")
@@ -336,6 +367,7 @@ impl DevopsPage {
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.reload_metric_files();
+                        this.reload_log_files();
                         this.metrics_data.clear();
                         this.load_metrics(cx);
                     })),
@@ -397,7 +429,7 @@ impl DevopsPage {
                         }
                         rows.into_any_element()
                     }
-                    PanelKind::Timeseries => timeseries(ix, p, series, &colors, &theme),
+                    PanelKind::Timeseries => self.timeseries(ix, p, series, &colors, cx),
                 },
             };
             grid = grid.child(
@@ -439,93 +471,220 @@ impl DevopsPage {
     }
 }
 
-/// Every series as a line on one shared scale, with a legend underneath.
-fn timeseries(
-    dash: usize,
-    panel: usize,
-    series: &[MetricSeries],
-    colors: &[gpui::Hsla; 5],
-    theme: &gpui_component::Theme,
-) -> AnyElement {
-    let shown: Vec<&MetricSeries> = series
-        .iter()
-        .filter(|s| !s.points.is_empty())
-        .take(10)
-        .collect();
-    let (lo, hi) = shown
-        .iter()
-        .flat_map(|s| s.points.iter().map(|p| p.1))
-        .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
-    let (lo, hi) = if lo >= hi {
-        (lo - 1.0, hi + 1.0)
-    } else {
-        (lo.min(0.0), hi)
-    };
-    let mut stack = div().relative().h(px(180.));
-    for (i, s) in shown.iter().enumerate() {
-        let first = i == 0;
-        // Every line keeps both axes so all share one plot area; only the first labels its times.
-        let time = move |p: &(i64, f64)| -> SharedString {
-            if !first {
-                return SharedString::default();
+/// Which lines of a timeseries panel show, picked in its legend as in Grafana; empty shows all.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LegendPick(BTreeSet<String>);
+
+impl LegendPick {
+    pub fn shows(&self, name: &str) -> bool {
+        self.0.is_empty() || self.0.contains(name)
+    }
+
+    pub fn is_all(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// A click shows only `name`, or all again when it was the only one. Ctrl+click adds or
+    /// removes `name` from what shows. `all` is every name in the legend.
+    pub fn click(&mut self, name: &str, ctrl: bool, all: &[String]) {
+        if !ctrl {
+            let only = self.0.len() == 1 && self.0.contains(name);
+            self.0.clear();
+            if !only {
+                self.0.insert(name.to_owned());
             }
-            chrono::DateTime::from_timestamp_millis(p.0)
-                .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
-                .unwrap_or_default()
-                .into()
+            return;
+        }
+        if self.0.is_empty() {
+            self.0 = all.iter().filter(|n| *n != name).cloned().collect();
+        } else if !self.0.remove(name) {
+            self.0.insert(name.to_owned());
+        }
+        // None left, or every one, is the same as all.
+        if all.iter().all(|n| self.0.contains(n)) {
+            self.0.clear();
+        }
+    }
+}
+
+/// A series' name in the legend.
+fn legend_name(s: &MetricSeries) -> String {
+    if s.legend.is_empty() {
+        "value".to_owned()
+    } else {
+        s.legend.clone()
+    }
+}
+
+impl DevopsPage {
+    /// A legend click on panel `panel`'s series `name`; Ctrl adds or removes it.
+    fn pick_legend(&mut self, panel: usize, name: &str, ctrl: bool, cx: &mut Context<Self>) {
+        let all: Vec<String> = match self.metrics_data.get(&panel) {
+            Some(Ok(s)) => s
+                .iter()
+                .filter(|s| !s.points.is_empty())
+                .take(10)
+                .map(legend_name)
+                .collect(),
+            _ => return,
         };
-        stack = stack.child(
-            div().absolute().size_full().child(
-                LineChart::new(s.points.clone())
-                    .id(SharedString::from(format!("metrics-{dash}-{panel}-{i}")))
-                    .x(time)
-                    .y(|p| p.1)
-                    .y_domain(lo, hi)
-                    .stroke(colors[i % colors.len()])
-                    .linear()
-                    .name(s.legend.clone())
-                    .grid(first)
-                    .y_axis(true)
-                    .y_tick_format(short_number)
-                    .x_tick_count(6)
-                    .interactive(first)
-                    .appear(false),
-            ),
-        );
+        let pick = self.metrics_legend.entry(panel).or_default();
+        pick.click(name, ctrl, &all);
+        if pick.is_all() {
+            self.metrics_legend.remove(&panel);
+        }
+        cx.notify();
     }
-    let mut legend = h_flex().flex_wrap().gap_x_3().text_xs();
-    for (i, s) in shown.iter().enumerate() {
-        legend =
-            legend.child(
-                h_flex()
-                    .gap_1()
-                    .child(div().size_2().rounded_full().bg(colors[i % colors.len()]))
-                    .child(div().text_color(theme.muted_foreground).child(
-                        if s.legend.is_empty() {
-                            "value".to_owned()
-                        } else {
-                            s.legend.clone()
-                        },
-                    )),
+
+    /// Esc on a dashboard: every legend shows all its lines again.
+    pub(super) fn clear_legends(&mut self, cx: &mut Context<Self>) {
+        self.metrics_legend.clear();
+        cx.notify();
+    }
+
+    /// The series picked in the legend as lines on one shared scale, with the legend underneath.
+    fn timeseries(
+        &self,
+        dash: usize,
+        panel: usize,
+        series: &[MetricSeries],
+        colors: &[gpui::Hsla; 5],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let zone = self.zone();
+        let pick = self.metrics_legend.get(&panel).cloned().unwrap_or_default();
+        // Colours go by place among all lines, so a line keeps its colour when others hide.
+        let all: Vec<(usize, &MetricSeries)> = series
+            .iter()
+            .filter(|s| !s.points.is_empty())
+            .take(10)
+            .enumerate()
+            .collect();
+        let shown: Vec<(usize, &MetricSeries)> = all
+            .iter()
+            .copied()
+            .filter(|(_, s)| pick.shows(&legend_name(s)))
+            .collect();
+        let (lo, hi) = shown
+            .iter()
+            .flat_map(|(_, s)| s.points.iter().map(|p| p.1))
+            .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        let (lo, hi) = if lo >= hi {
+            (lo - 1.0, hi + 1.0)
+        } else {
+            (lo.min(0.0), hi)
+        };
+        let mut stack = div().relative().h(px(180.));
+        for (n, (i, s)) in shown.iter().enumerate() {
+            let first = n == 0;
+            // Every line keeps both axes so all share one plot area; only the first labels its times.
+            let time = move |p: &(i64, f64)| -> SharedString {
+                if !first {
+                    return SharedString::default();
+                }
+                zone.format(p.0, "%H:%M").into()
+            };
+            stack = stack.child(
+                div().absolute().size_full().child(
+                    LineChart::new(s.points.clone())
+                        .id(SharedString::from(format!("metrics-{dash}-{panel}-{i}")))
+                        .x(time)
+                        .y(|p| p.1)
+                        .y_domain(lo, hi)
+                        .stroke(colors[i % colors.len()])
+                        .linear()
+                        .name(s.legend.clone())
+                        .grid(first)
+                        .y_axis(true)
+                        .y_tick_format(short_number)
+                        .x_tick_count(6)
+                        .interactive(first)
+                        .tooltip_title(move |p| {
+                            format!("{}{}", zone.format(p.0, "%d %b %H:%M:%S"), zone.suffix())
+                                .into()
+                        })
+                        .appear(false),
+                ),
             );
+        }
+        let mut legend = h_flex().flex_wrap().gap_x_3().text_xs();
+        for (i, s) in &all {
+            let name = legend_name(s);
+            let on = pick.shows(&name);
+            legend = legend.child(
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "metrics-legend-{dash}-{panel}-{i}"
+                    )))
+                    .gap_1()
+                    .cursor_pointer()
+                    .when(!on, |d| d.opacity(0.4))
+                    .tooltip(|w, cx| {
+                        gpui_component::tooltip::Tooltip::new(
+                            "Click: show only this line. Ctrl+click: add or remove it",
+                        )
+                        .build(w, cx)
+                    })
+                    .child(div().size_2().rounded_full().bg(colors[i % colors.len()]))
+                    .child(div().text_color(theme.muted_foreground).child(name.clone()))
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                        let m = ev.modifiers();
+                        this.pick_legend(panel, &name, m.control || m.platform, cx);
+                    })),
+            );
+        }
+        if series.len() > all.len() {
+            legend = legend.child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("and {} more", series.len() - all.len())),
+            );
+        }
+        v_flex()
+            .gap_2()
+            .child(stack)
+            .child(legend)
+            .into_any_element()
     }
-    if series.len() > shown.len() {
-        legend = legend.child(
-            div()
-                .text_color(theme.muted_foreground)
-                .child(format!("and {} more", series.len() - shown.len())),
-        );
-    }
-    v_flex()
-        .gap_2()
-        .child(stack)
-        .child(legend)
-        .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::short_number;
+    use super::{LegendPick, short_number};
+
+    #[test]
+    fn a_legend_click_shows_one_line_and_ctrl_click_adds_or_removes_one() {
+        let all: Vec<String> = ["api", "db", "web"].map(String::from).to_vec();
+        let shown = |p: &LegendPick| -> Vec<&str> {
+            all.iter()
+                .filter(|n| p.shows(n))
+                .map(String::as_str)
+                .collect()
+        };
+        let mut p = LegendPick::default();
+        assert_eq!(shown(&p), ["api", "db", "web"]);
+        p.click("db", false, &all);
+        assert_eq!(shown(&p), ["db"]);
+        // Clicking the only one again shows them all.
+        p.click("db", false, &all);
+        assert!(p.is_all());
+        // Ctrl+click from all hides that one.
+        p.click("web", true, &all);
+        assert_eq!(shown(&p), ["api", "db"]);
+        p.click("web", true, &all);
+        assert!(p.is_all(), "every line back is the same as all");
+        p.click("api", false, &all);
+        p.click("web", true, &all);
+        assert_eq!(shown(&p), ["api", "web"]);
+        p.click("api", true, &all);
+        p.click("web", true, &all);
+        assert!(p.is_all(), "none left shows all");
+        // A plain click on another line switches to it alone.
+        p.click("api", false, &all);
+        p.click("db", false, &all);
+        assert_eq!(shown(&p), ["db"]);
+    }
 
     #[test]
     fn numbers_shorten_with_a_suffix() {

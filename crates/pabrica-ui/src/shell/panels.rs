@@ -383,9 +383,24 @@ impl Workspace {
                             .icon(IconName::Settings)
                             .ghost()
                             .small()
-                            .tooltip("DevOps settings: environments, Prometheus and dashboards")
+                            .tooltip(
+                                if self.devops.read(cx).view()
+                                    == pabrica_core::DevopsView::Dashboards
+                                {
+                                    "Manage dashboards"
+                                } else {
+                                    "DevOps settings: environments and Prometheus"
+                                },
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.go(Route::Settings(Some("devops".into())), window, cx)
+                                // On Dashboards the gear manages them in place; elsewhere it opens Settings.
+                                if this.devops.read(cx).view()
+                                    == pabrica_core::DevopsView::Dashboards
+                                {
+                                    this.devops.update(cx, |p, cx| p.toggle_manage(window, cx));
+                                } else {
+                                    this.go(Route::Settings(Some("devops".into())), window, cx)
+                                }
                             }))
                     }))
                     // The chips give way first when the bar is narrow, so the buttons stay reachable.

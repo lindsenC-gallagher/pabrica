@@ -154,7 +154,7 @@ impl SettingsPage {
         .child(self.dashboards(cx))
     }
 
-    /// Every dashboard, to delete: log dashboards from the config, Prometheus ones from their files.
+    /// Every dashboard file, to open or delete, and any log dashboard still in the old config list.
     fn dashboards(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let note = |t: String| div().text_xs().text_color(theme.muted_foreground).child(t);
@@ -162,7 +162,7 @@ impl SettingsPage {
             .gap_2()
             .child(self.section_title("Dashboards", cx))
             .child(note(
-                "Log dashboards are made on the DevOps page. Prometheus dashboards are YAML files, one each, the same for every environment.".into(),
+                "Every dashboard is a YAML file in the dashboards folder. Manage them on DevOps → Dashboards (the gear there). Prometheus ones are the same for every environment.".into(),
             ));
         for (i, d) in self.config.devops.dashboards.iter().enumerate() {
             let what = format!("the log dashboard {}", d.name);
@@ -193,19 +193,18 @@ impl SettingsPage {
             );
         }
         let dir = self.paths.dashboards_dir();
-        for (i, (path, d)) in pabrica_config::load_dashboards(&dir)
+        let logs = pabrica_config::load_log_dashboards(&dir)
             .into_iter()
-            .enumerate()
-        {
+            .map(|(p, d)| (p, d.map(|d| ("logs", d.name, d.panels.len()))));
+        let proms = pabrica_config::load_dashboards(&dir)
+            .into_iter()
+            .map(|(p, d)| (p, d.map(|d| ("Prometheus", d.title, d.panels.len()))));
+        for (i, (path, d)) in logs.chain(proms).enumerate() {
             let file = path
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             let label = match &d {
-                Ok(d) => format!(
-                    "{} (Prometheus, {} panels, {file})",
-                    d.title,
-                    d.panels.len()
-                ),
+                Ok((kind, title, n)) => format!("{title} ({kind}, {n} panels, {file})"),
                 Err(e) => e.clone(),
             };
             let what = format!("the dashboard file {file}");

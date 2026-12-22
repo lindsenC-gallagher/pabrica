@@ -34,11 +34,6 @@ pub fn devops_of(config: &serde_json::Value) -> DevopsConfig {
         .unwrap_or_default()
 }
 
-/// The config patch that saves `dashboards`. Merge patches replace arrays whole.
-pub fn dashboards_patch(dashboards: &[Dashboard]) -> serde_json::Value {
-    serde_json::json!({ "devops": { "dashboards": dashboards } })
-}
-
 /// A name no dashboard has yet: "Dashboard", then "Dashboard 2", ...
 pub fn new_dashboard_name(dashboards: &[Dashboard]) -> String {
     (1..)
@@ -166,11 +161,6 @@ mod tests {
         add_panel(&mut d, Some(0), logs_panel(&LogQuery::default()));
         assert_eq!(d[0].panels.len(), 2);
         assert_eq!(new_dashboard_name(&d), "Dashboard 2");
-        let patch = dashboards_patch(&d);
-        assert_eq!(
-            patch["devops"]["dashboards"][0]["panels"][1]["type"],
-            "logs"
-        );
     }
 
     #[test]

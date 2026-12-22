@@ -1,0 +1,877 @@
+//! Dashboard files and the manage panel the gear opens on the Dashboards view: rename, reorder,
+//! delete, new, and a form for a Prometheus dashboard's panels, range and refresh.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::{ActiveTheme, Sizable, WindowExt as _, h_flex, v_flex};
+use pabrica_config::{MetricsDashboard, MetricsPanel, PanelKind, Paths};
+
+use super::DevopsPage;
+
+/// Which list a dashboard is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DashKind {
+    Logs,
+    Prometheus,
+}
+
+/// The manage panel while open.
+pub struct Manage {
+    /// One title box per dashboard: the log ones, then the Prometheus ones, as the tabs show.
+    rows: Vec<(DashKind, PathBuf, Entity<InputState>)>,
+    editor: Option<Editor>,
+    note: Option<String>,
+    _subs: Vec<Subscription>,
+}
+
+/// The form for one Prometheus dashboard file.
+struct Editor {
+    path: PathBuf,
+    environment: Option<String>,
+    title: Entity<InputState>,
+    range: Entity<InputState>,
+    refresh: Entity<InputState>,
+    panels: Vec<PanelForm>,
+    error: Option<String>,
+}
+
+struct PanelForm {
+    kind: PanelKind,
+    title: Entity<InputState>,
+    query: Entity<InputState>,
+    unit: Entity<InputState>,
+    width: Entity<InputState>,
+}
+
+/// One panel as typed in the form.
+pub struct PanelText {
+    pub kind: PanelKind,
+    pub title: String,
+    pub query: String,
+    pub unit: String,
+    pub width: String,
+}
+
+/// The dashboard the form describes; checked again when saved.
+pub fn dashboard_of_form(
+    title: &str,
+    environment: Option<String>,
+    range: &str,
+    refresh: &str,
+    panels: Vec<PanelText>,
+) -> Result<MetricsDashboard, String> {
+    let refresh_secs = match refresh.trim() {
+        "" => 0,
+        r => r
+            .parse()
+            .map_err(|_| format!("refresh \"{r}\" is not a number of seconds"))?,
+    };
+    let panels = panels
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let width =
+                p.width.trim().parse().map_err(|_| {
+                    format!("panel {}: width \"{}\" is not 1 to 12", i + 1, p.width)
+                })?;
+            let unit = p.unit.trim();
+            Ok(MetricsPanel {
+                title: p.title.trim().to_owned(),
+                kind: p.kind,
+                query: p.query.trim().to_owned(),
+                unit: (!unit.is_empty()).then(|| unit.to_owned()),
+                width,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(MetricsDashboard {
+        title: title.trim().to_owned(),
+        environment,
+        range: match range.trim() {
+            "" => "1h".to_owned(),
+            r => r.to_owned(),
+        },
+        refresh_secs,
+        panels,
+    })
+}
+
+/// The new order of file names after moving `name` one place up or down among `names`.
+pub fn moved(names: &[String], name: &str, up: bool) -> Vec<String> {
+    let mut v = names.to_vec();
+    if let Some(i) = v.iter().position(|n| n == name) {
+        let j = if up { i.checked_sub(1) } else { Some(i + 1) };
+        if let Some(j) = j.filter(|j| *j < v.len()) {
+            v.swap(i, j);
+        }
+    }
+    v
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+fn dir() -> PathBuf {
+    Paths::from_system().dashboards_dir()
+}
+
+fn input(text: &str, hint: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+    let (text, hint) = (text.to_owned(), hint.to_owned());
+    cx.new(|cx| {
+        let mut s = InputState::new(window, cx).placeholder(hint);
+        s.set_value(text, window, cx);
+        s
+    })
+}
+
+impl DevopsPage {
+    /// After the config is read: the old `devops.dashboards` list moves to files once, then the
+    /// log dashboards come from their files.
+    pub(super) fn adopt_log_dashboards(&mut self, cx: &mut Context<Self>) {
+        let old = std::mem::take(&mut self.cfg.dashboards);
+        if !old.is_empty() && !self.log_migrated {
+            self.log_migrated = true;
+            match pabrica_config::migrate_log_dashboards(&old, &dir()) {
+                Ok(_) => self.remember(serde_json::json!({ "dashboards": [] }), cx),
+                Err(e) => {
+                    self.error = Some(format!("Could not move the log dashboards to files: {e}"))
+                }
+            }
+        }
+        self.reload_log_files();
+    }
+
+    /// Reads the log dashboard files again, in the saved tab order.
+    pub(super) fn reload_log_files(&mut self) {
+        let mut files = pabrica_config::load_log_dashboards(&dir());
+        pabrica_config::sort_by_order(&mut files, &self.cfg.dashboard_order);
+        let (paths, dashboards): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .filter_map(|(p, d)| d.ok().map(|d| (p, d)))
+            .unzip();
+        self.log_paths = paths;
+        self.cfg.dashboards = dashboards;
+        if self
+            .last_dashboard
+            .is_some_and(|i| i >= self.cfg.dashboards.len())
+        {
+            self.last_dashboard = None;
+        }
+    }
+
+    /// Writes log dashboard `ix` to its file; a new one gets a file named after it.
+    pub(super) fn save_log(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(d) = self.cfg.dashboards.get(ix) else {
+            return;
+        };
+        if ix >= self.log_paths.len() {
+            self.log_paths
+                .push(pabrica_config::new_dashboard_path(&dir(), &d.name));
+        }
+        let Some(path) = self.log_paths.get(ix) else {
+            return;
+        };
+        if let Err(e) = pabrica_config::save_log_dashboard(path, d) {
+            self.error = Some(format!("Could not save the dashboard: {e}"));
+        }
+        cx.notify();
+    }
+
+    /// Moves log dashboard `ix`'s file to the backups folder. False when there is none.
+    pub(super) fn delete_log(&mut self, ix: usize, cx: &mut Context<Self>) -> bool {
+        if ix >= self.cfg.dashboards.len() {
+            return false;
+        }
+        if let Some(path) = self.log_paths.get(ix).cloned() {
+            if let Err(e) = backup(&path) {
+                self.error = Some(e);
+                cx.notify();
+                return false;
+            }
+            self.log_paths.remove(ix);
+        }
+        self.cfg.dashboards.remove(ix);
+        true
+    }
+
+    /// The gear: opens the manage panel on Dashboards, or closes it.
+    pub fn toggle_manage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.manage.take().is_none() {
+            self.open_manage(None, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn open_manage(&mut self, note: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_log_files();
+        self.reload_metric_files();
+        let mut rows = Vec::new();
+        for (p, d) in self.log_paths.iter().zip(&self.cfg.dashboards) {
+            rows.push((DashKind::Logs, p.clone(), d.name.clone()));
+        }
+        for (p, d) in &self.metric_files {
+            let title = d
+                .as_ref()
+                .map_or_else(|_| file_name(p), |d| d.title.clone());
+            rows.push((DashKind::Prometheus, p.clone(), title));
+        }
+        let mut subs = Vec::new();
+        let rows = rows
+            .into_iter()
+            .map(|(kind, path, title)| {
+                let box_ = input(&title, "Title", window, cx);
+                let p = path.clone();
+                subs.push(cx.subscribe_in(
+                    &box_,
+                    window,
+                    move |this, b, ev: &InputEvent, _, cx| {
+                        if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                            let t = b.read(cx).value().trim().to_owned();
+                            this.rename_file(kind, &p, &t, cx);
+                        }
+                    },
+                ));
+                (kind, path, box_)
+            })
+            .collect();
+        self.manage = Some(Manage {
+            rows,
+            editor: None,
+            note,
+            _subs: subs,
+        });
+    }
+
+    /// Opens the manage panel again so it shows the files as they are now.
+    fn refresh_manage(
+        &mut self,
+        note: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_manage(note, window, cx);
+        self.metrics_data.clear();
+        self.panels.clear();
+        cx.notify();
+    }
+
+    fn rename_file(&mut self, kind: DashKind, path: &Path, title: &str, cx: &mut Context<Self>) {
+        if title.is_empty() {
+            return;
+        }
+        match kind {
+            DashKind::Logs => {
+                let Some(ix) = self.log_paths.iter().position(|p| p == path) else {
+                    return;
+                };
+                if self.cfg.dashboards[ix].name == title {
+                    return;
+                }
+                self.cfg.dashboards[ix].name = title.to_owned();
+                self.save_log(ix, cx);
+            }
+            DashKind::Prometheus => {
+                let Some((_, Ok(d))) = self.metric_files.iter().find(|(p, _)| p == path) else {
+                    return;
+                };
+                if d.title == title {
+                    return;
+                }
+                let mut d = d.clone();
+                d.title = title.to_owned();
+                if let Err(e) = pabrica_config::save_dashboard(path, &d) {
+                    return self.manage_note(e, cx);
+                }
+                self.reload_metric_files();
+            }
+        }
+        cx.notify();
+    }
+
+    fn manage_note(&mut self, note: String, cx: &mut Context<Self>) {
+        if let Some(m) = &mut self.manage {
+            m.note = Some(note);
+        }
+        cx.notify();
+    }
+
+    /// Up or down among dashboards of its kind; the order is kept in `devops.dashboard_order`.
+    fn move_file(
+        &mut self,
+        kind: DashKind,
+        path: &Path,
+        up: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let logs: Vec<String> = self.log_paths.iter().map(|p| file_name(p)).collect();
+        let proms: Vec<String> = self
+            .metric_files
+            .iter()
+            .map(|(p, _)| file_name(p))
+            .collect();
+        let name = file_name(path);
+        let (logs, proms) = match kind {
+            DashKind::Logs => (moved(&logs, &name, up), proms),
+            DashKind::Prometheus => (logs, moved(&proms, &name, up)),
+        };
+        let order: Vec<String> = logs.into_iter().chain(proms).collect();
+        self.remember(serde_json::json!({ "dashboard_order": order }), cx);
+        self.cfg.dashboard_order = order;
+        self.last_dashboard = None;
+        self.metrics_pick = None;
+        self.refresh_manage(None, window, cx);
+    }
+
+    fn confirm_delete(
+        &mut self,
+        kind: DashKind,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let me = cx.entity().downgrade();
+        let name = file_name(&path);
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (me, path) = (me.clone(), path.clone());
+            alert
+                .title(format!("Delete the dashboard {name}?"))
+                .description("The file moves to the backups folder, so it can be put back.")
+                .ok_text("Delete")
+                .cancel_text("Keep")
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    let path = path.clone();
+                    let _ = me.update(cx, |this, cx| this.delete_file(kind, &path, window, cx));
+                    true
+                })
+        });
+    }
+
+    fn delete_file(
+        &mut self,
+        kind: DashKind,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let done = match kind {
+            DashKind::Logs => match self.log_paths.iter().position(|p| p == path) {
+                Some(ix) => self
+                    .delete_log(ix, cx)
+                    .then_some(())
+                    .ok_or_else(|| format!("Could not delete {}", path.display())),
+                None => Err(format!("{} is gone already", path.display())),
+            },
+            DashKind::Prometheus => backup(path).map(|_| ()),
+        };
+        let note = match done {
+            Ok(()) => format!(
+                "Deleted {}. It is in {}.",
+                file_name(path),
+                Paths::from_system()
+                    .data_dir
+                    .join("backups")
+                    .join("deleted-dashboards")
+                    .display()
+            ),
+            Err(e) => e,
+        };
+        self.last_dashboard = None;
+        self.metrics_pick = None;
+        self.refresh_manage(Some(note), window, cx);
+    }
+
+    fn new_prometheus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = "New dashboard";
+        let path = pabrica_config::new_dashboard_path(&dir(), title);
+        let d = MetricsDashboard {
+            title: title.into(),
+            environment: None,
+            range: "1h".into(),
+            refresh_secs: 0,
+            panels: vec![MetricsPanel {
+                title: "Targets up".into(),
+                kind: PanelKind::Timeseries,
+                query: "up".into(),
+                unit: None,
+                width: 6,
+            }],
+        };
+        if let Err(e) = pabrica_config::save_dashboard(&path, &d) {
+            return self.manage_note(e, cx);
+        }
+        self.refresh_manage(None, window, cx);
+        self.edit_file(&path, window, cx);
+    }
+
+    fn new_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_dashboard(cx);
+        self.refresh_manage(None, window, cx);
+    }
+
+    fn edit_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, Ok(d))) = self.metric_files.iter().find(|(p, _)| p == path).cloned() else {
+            return;
+        };
+        let panels = d.panels.iter().map(|p| panel_form(p, window, cx)).collect();
+        let editor = Editor {
+            path: path.to_owned(),
+            environment: d.environment.clone(),
+            title: input(&d.title, "Title", window, cx),
+            range: input(&d.range, "1h", window, cx),
+            refresh: input(&d.refresh_secs.to_string(), "0", window, cx),
+            panels,
+            error: None,
+        };
+        if let Some(m) = &mut self.manage {
+            m.editor = Some(editor);
+        }
+        cx.notify();
+    }
+
+    fn save_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.manage.as_ref().and_then(|m| m.editor.as_ref()) else {
+            return;
+        };
+        let text = |s: &Entity<InputState>| s.read(cx).value().to_string();
+        let panels = e
+            .panels
+            .iter()
+            .map(|p| PanelText {
+                kind: p.kind,
+                title: text(&p.title),
+                query: text(&p.query),
+                unit: text(&p.unit),
+                width: text(&p.width),
+            })
+            .collect();
+        let path = e.path.clone();
+        let got = dashboard_of_form(
+            &text(&e.title),
+            e.environment.clone(),
+            &text(&e.range),
+            &text(&e.refresh),
+            panels,
+        )
+        .and_then(|d| pabrica_config::save_dashboard(&path, &d));
+        match got {
+            Ok(()) => self.refresh_manage(Some(format!("Saved {}.", file_name(&path))), window, cx),
+            Err(err) => {
+                if let Some(e) = self.manage.as_mut().and_then(|m| m.editor.as_mut()) {
+                    e.error = Some(err);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn with_editor(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor)) {
+        if let Some(e) = self.manage.as_mut().and_then(|m| m.editor.as_mut()) {
+            f(e);
+        }
+        cx.notify();
+    }
+
+    /// The manage panel, in place of the dashboard.
+    pub(super) fn render_manage(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(m) = &self.manage else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme().clone();
+        if let Some(e) = &m.editor {
+            return self.render_editor(e, cx);
+        }
+        let mut list = v_flex().gap_1();
+        for (kind, rows) in [
+            (DashKind::Logs, "Log dashboards"),
+            (DashKind::Prometheus, "Prometheus dashboards"),
+        ] {
+            list = list.child(
+                div()
+                    .pt_2()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(rows),
+            );
+            let mine: Vec<_> = m.rows.iter().filter(|r| r.0 == kind).collect();
+            if mine.is_empty() {
+                list = list.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("None yet."),
+                );
+            }
+            for (i, (_, path, title)) in mine.into_iter().enumerate() {
+                let id = |what: &str| SharedString::from(format!("manage-{what}-{kind:?}-{i}"));
+                let (p1, p2, p3, p4) = (path.clone(), path.clone(), path.clone(), path.clone());
+                let broken = self
+                    .metric_files
+                    .iter()
+                    .find(|(p, _)| p == path)
+                    .and_then(|(_, d)| d.as_ref().err().cloned());
+                let mut row =
+                    h_flex()
+                        .gap_2()
+                        .child(div().w(px(280.)).child(Input::new(title).small()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(if broken.is_some() {
+                                    theme.danger
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(broken.unwrap_or_else(|| file_name(path))),
+                        )
+                        .child(Button::new(id("up")).label("Up").small().ghost().on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.move_file(kind, &p1, true, window, cx)
+                            }),
+                        ))
+                        .child(
+                            Button::new(id("down"))
+                                .label("Down")
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.move_file(kind, &p2, false, window, cx)
+                                })),
+                        );
+                if kind == DashKind::Prometheus {
+                    row = row.child(
+                        Button::new(id("edit"))
+                            .label("Edit")
+                            .small()
+                            .outline()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_file(&p3, window, cx)
+                            })),
+                    );
+                }
+                row = row.child(
+                    Button::new(id("delete"))
+                        .label("Delete")
+                        .small()
+                        .danger()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.confirm_delete(kind, p4.clone(), window, cx)
+                        })),
+                );
+                list = list.child(row);
+            }
+        }
+        let dir = dir();
+        v_flex()
+            .id("devops-manage")
+            .size_full()
+            .overflow_y_scroll()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("Each dashboard is a YAML file. A title saves on Enter or when you leave its box."),
+                    )
+                    .child(
+                        Button::new("manage-new-prom")
+                            .label("New Prometheus dashboard")
+                            .small()
+                            .outline()
+                            .on_click(cx.listener(|this, _, window, cx| this.new_prometheus(window, cx))),
+                    )
+                    .child(
+                        Button::new("manage-new-log")
+                            .label("New log dashboard")
+                            .small()
+                            .outline()
+                            .on_click(cx.listener(|this, _, window, cx| this.new_log(window, cx))),
+                    )
+                    .child(
+                        Button::new("manage-folder")
+                            .label("Open folder")
+                            .small()
+                            .ghost()
+                            .on_click(move |_, _, cx| {
+                                let _ = std::fs::create_dir_all(&dir);
+                                cx.open_with_system(&dir);
+                            }),
+                    )
+                    .child(
+                        Button::new("manage-close")
+                            .label("Done")
+                            .small()
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_manage(window, cx))),
+                    ),
+            )
+            .children(m.note.clone().map(|n| div().text_sm().child(n)))
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_editor(&self, e: &Editor, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let label = |t: &str| {
+            div()
+                .w(px(90.))
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(t.to_owned())
+        };
+        let mut panels = v_flex().gap_2();
+        let count = e.panels.len();
+        for (i, p) in e.panels.iter().enumerate() {
+            let id = |what: &str| SharedString::from(format!("editor-{what}-{i}"));
+            let me = cx.entity().downgrade();
+            let kind = p.kind;
+            panels = panels.child(
+                v_flex()
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().child(Input::new(&p.title).small()))
+                            .child(
+                                Button::new(id("kind"))
+                                    .label(format!("{kind:?}"))
+                                    .small()
+                                    .outline()
+                                    .dropdown_menu(move |mut menu, _, _| {
+                                        for k in [
+                                            PanelKind::Timeseries,
+                                            PanelKind::Stat,
+                                            PanelKind::Table,
+                                        ] {
+                                            let me = me.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new(format!("{k:?}"))
+                                                    .checked(k == kind)
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = me.update(cx, |this, cx| {
+                                                            this.with_editor(cx, |e| {
+                                                                e.panels[i].kind = k
+                                                            })
+                                                        });
+                                                    }),
+                                            );
+                                        }
+                                        menu
+                                    }),
+                            )
+                            .child(div().w(px(110.)).child(Input::new(&p.unit).small()))
+                            .child(div().w(px(60.)).child(Input::new(&p.width).small()))
+                            .child(Button::new(id("up")).label("Up").small().ghost().on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.with_editor(cx, |e| {
+                                        if i > 0 {
+                                            e.panels.swap(i, i - 1)
+                                        }
+                                    })
+                                }),
+                            ))
+                            .child(
+                                Button::new(id("down"))
+                                    .label("Down")
+                                    .small()
+                                    .ghost()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.with_editor(cx, |e| {
+                                            if i + 1 < count {
+                                                e.panels.swap(i, i + 1)
+                                            }
+                                        })
+                                    })),
+                            )
+                            .child(
+                                Button::new(id("remove"))
+                                    .label("Remove")
+                                    .small()
+                                    .ghost()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.with_editor(cx, |e| {
+                                            e.panels.remove(i);
+                                        })
+                                    })),
+                            ),
+                    )
+                    .child(Input::new(&p.query).small()),
+            );
+        }
+        v_flex()
+            .id("devops-editor")
+            .size_full()
+            .overflow_y_scroll()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{}: panels are title, type, unit, width (1 to 12) and the PromQL query. $environment becomes the environment's name.",
+                                file_name(&e.path)
+                            )),
+                    )
+                    .child(
+                        Button::new("editor-save")
+                            .label("Save")
+                            .small()
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| this.save_editor(window, cx))),
+                    )
+                    .child(
+                        Button::new("editor-cancel")
+                            .label("Cancel")
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(m) = &mut this.manage {
+                                    m.editor = None;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .children(
+                e.error
+                    .clone()
+                    .map(|err| div().text_sm().text_color(theme.danger).child(err)),
+            )
+            .child(h_flex().gap_2().child(label("Title")).child(div().w(px(320.)).child(Input::new(&e.title).small())))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(label("Range"))
+                    .child(div().w(px(100.)).child(Input::new(&e.range).small()))
+                    .child(label("Refresh (s)"))
+                    .child(div().w(px(100.)).child(Input::new(&e.refresh).small())),
+            )
+            .child(panels)
+            .child(
+                h_flex().child(
+                    Button::new("editor-add")
+                        .label("Add panel")
+                        .small()
+                        .outline()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let p = MetricsPanel {
+                                title: "New panel".into(),
+                                kind: PanelKind::Timeseries,
+                                query: "up".into(),
+                                unit: None,
+                                width: 6,
+                            };
+                            let form = panel_form(&p, window, cx);
+                            this.with_editor(cx, |e| e.panels.push(form));
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+fn panel_form(p: &MetricsPanel, window: &mut Window, cx: &mut App) -> PanelForm {
+    PanelForm {
+        kind: p.kind,
+        title: input(&p.title, "Title", window, cx),
+        query: input(&p.query, "PromQL query", window, cx),
+        unit: input(p.unit.as_deref().unwrap_or_default(), "Unit", window, cx),
+        width: input(&p.width.to_string(), "6", window, cx),
+    }
+}
+
+/// Moves a dashboard file to `<data>/backups/deleted-dashboards/`.
+fn backup(path: &Path) -> Result<PathBuf, String> {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    pabrica_config::delete_dashboard(path, &Paths::from_system().data_dir, &stamp)
+        .map_err(|e| format!("Could not delete {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn panel(width: &str) -> PanelText {
+        PanelText {
+            kind: PanelKind::Stat,
+            title: " Up ".into(),
+            query: " up ".into(),
+            unit: " ".into(),
+            width: width.into(),
+        }
+    }
+
+    #[test]
+    fn the_form_becomes_a_dashboard_and_saves_back_to_yaml() {
+        let d =
+            dashboard_of_form(" API ", Some("staging".into()), "", "30", vec![panel("3")]).unwrap();
+        assert_eq!(d.title, "API");
+        assert_eq!(d.range, "1h");
+        assert_eq!(d.refresh_secs, 30);
+        assert_eq!(d.environment.as_deref(), Some("staging"));
+        assert_eq!(
+            (d.panels[0].title.as_str(), d.panels[0].query.as_str()),
+            ("Up", "up")
+        );
+        assert_eq!((d.panels[0].unit.clone(), d.panels[0].width), (None, 3));
+        let dir = std::env::temp_dir().join(format!("pabrica-manage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("api.yaml");
+        pabrica_config::save_dashboard(&path, &d).unwrap();
+        let back = pabrica_config::load_dashboards(&dir);
+        assert_eq!(back[0].1.as_ref().unwrap(), &d);
+        assert!(
+            dashboard_of_form("t", None, "1h", "soon", vec![])
+                .unwrap_err()
+                .contains("refresh")
+        );
+        assert!(
+            dashboard_of_form("t", None, "1h", "", vec![panel("wide")])
+                .unwrap_err()
+                .contains("width")
+        );
+        // Out of range widths are caught when the file is checked.
+        let d = dashboard_of_form("t", None, "1h", "", vec![panel("13")]).unwrap();
+        assert!(pabrica_config::save_dashboard(&path, &d).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moving_swaps_with_the_neighbour_and_stops_at_the_ends() {
+        let n: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        assert_eq!(moved(&n, "b", true), ["b", "a", "c"]);
+        assert_eq!(moved(&n, "b", false), ["a", "c", "b"]);
+        assert_eq!(moved(&n, "a", true), n);
+        assert_eq!(moved(&n, "c", false), n);
+        assert_eq!(moved(&n, "x", true), n);
+    }
+}

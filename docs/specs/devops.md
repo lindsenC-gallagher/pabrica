@@ -72,10 +72,20 @@ While the page is open, the sidebar shows a submenu under DevOps, styled like Bo
 
 **Dashboards**
 
-- A tab per dashboard, then **New dashboard**. Its name box renames it (Enter or leaving the box saves).
+- A tab per dashboard, then **New dashboard** and **Manage**. Its name box renames it (Enter or leaving the box saves).
+- Log dashboards are files too (2026-12-22): `kind: logs` YAML files in `<config>/dashboards/`, beside the Prometheus ones (`load_log_dashboards`, `save_log_dashboard`). The old `devops.dashboards` list still loads; the page writes each entry to its own file once (`migrate_log_dashboards`) and empties the list.
 - On Logs, **Save to <dashboard>** adds the current search as a panel to the dashboard shown last (or a new one). A panel is saved without its environment or log groups.
 - A dashboard runs every panel against the environment picked: a pods panel shows a count of unhealthy pods and the first 40 rows; a logs panel shows the newest 40 lines. **Remove** drops a panel; **Delete dashboard** drops it all.
-- Prometheus dashboards are parked (`later.md`); `prometheus_url` on an environment is kept for them and read by nothing yet.
+- Prometheus dashboards: see below.
+
+**Manage dashboards (2026-12-22).** The gear next to "DevOps / Dashboards" (or **Manage** in the tab bar) opens a panel in place of the dashboard; on the other views the gear still opens Settings → DevOps. Esc or **Done** closes it.
+
+- It lists every log and Prometheus dashboard. Its title box renames it (Enter or leaving the box saves to the file).
+- **Up** and **Down** reorder within each kind. The order is kept as file names in `devops.dashboard_order`; files it does not name follow by name.
+- **Delete** asks first, then moves the file to `<data>/backups/deleted-dashboards/`.
+- **New Prometheus dashboard** writes `new-dashboard.yaml` with one panel and opens it in the form; **New log dashboard** adds one as Ctrl+N does.
+- **Edit** opens a Prometheus dashboard's form: title, default range and refresh, and per panel its title, type, unit, width and query, with Up, Down, Remove and **Add panel**. **Save** checks the dashboard as a file read would and writes it back (`save_dashboard`), keeping the file's leading `#` comment lines; an error shows above the form and leaves the file alone. Other comments are lost on save.
+- Settings → DevOps keeps its list of every file (both kinds), with Open file and Delete.
 
 **PagerDuty**
 
@@ -117,6 +127,8 @@ Grafana-style dashboards read from Prometheus, on the Dashboards view next to th
 - **Time picker, as in Grafana:** presets from the last 5 minutes to the last 30 days; `<` and `>` move by the range's length; Zoom out doubles it; the custom box takes `45m`, `09:00 to 12:30`, `2026-12-21 22:00 to 2026-12-22 02:00` or `14:00 to now`. A range up to now follows now; a fixed one stays put. Stat and table panels show the value at the range's end.
 - **Auto refresh:** Off, 5s to 1h. The Refresh button runs every query at once. The picker's range and refresh last until another dashboard is picked, which starts from its file's `range` and `refresh_secs`; they are not saved to the file.
 - **Reload files** reads the folder again after an edit.
+- **Local time or UTC (2026-12-22):** the toolbar's **Local time** / **UTC** button switches every chart's time labels, the hover tooltip (date and time to the second), the range label and the custom range box, which reads its times in the clock shown. UTC labels end in `UTC`. The pick is kept in `devops.utc`.
+- **Legend filter (2026-12-22):** click a series in a timeseries legend to show only that line; click it again, or press Esc, to show them all. Ctrl+click adds or removes one line. Hidden lines dim in the legend, lines keep their colours, and the scale fits what shows. The pick lasts until another dashboard is picked.
 - **One dashboard for every environment:** the environment picked in the page header supplies the Prometheus server, and `$environment` in a query becomes its name (`namespace="commandcentre-$environment"`). Switching environment runs the queries again. A file's `environment` pins it to one instead.
 - **A Prometheus-only environment** (no kube context on it or its regions, no AWS profile, no log groups; `Environment::prometheus_only`), such as production, reaches no cluster and no AWS account: Kubernetes says it has no context, and `devops.aws` answers without probing the default AWS credentials. Its chip is enabled on Dashboards only and disabled with a tooltip on the other views; Alt+E skips it there, and leaving Dashboards while it is picked moves to the first usable environment.
 - **Per region:** a region may carry its own `prometheus_url`, for a cluster with a server of its own. The integration, staging and production servers each cover AU and US, so they sit on the environment. `metrics.query` gets the picked target (`production/AU`) and reads `by_region()`, falling back to the environment's address. `$environment` stays the bare name. A target with no address says so on each panel.
@@ -145,11 +157,11 @@ panels:
 
 - **Own client, not `prometheus-http-query`.** There is no official Rust client. The third-party one is current, but it needs its own reqwest client, which would skip `network.proxy`, private CAs and the test fakes. The API is two GET calls.
 - **No Grafana import for now.** Grafana's JSON model carries layout, plugins and templating that the three panel kinds do not use. A copy of each panel's `expr` into a file is quick by hand.
-- **The old `devops.dashboards` list stays** until the page replaces it.
+- **Log dashboards moved to files, not the other way round.** The old `devops.dashboards` list becomes `kind: logs` files beside the Prometheus ones, so every dashboard is a file to edit, keep in git and back up. The config key still reads, so an old config loads.
 
 - **Engine command:** `metrics.query {env, query, range_secs, step_secs}` runs one panel's query off the engine loop and returns `MetricSeries` (legend and `(ms, value)` points, `NaN` and infinities left out). `range_secs` 0 is an instant query.
 
-Left: reading a token from the keystore, and moving the old `devops.dashboards` list over.
+Done since: the keystore token and moving the old list to files (2026-12-22).
 
 ## Engine and API
 

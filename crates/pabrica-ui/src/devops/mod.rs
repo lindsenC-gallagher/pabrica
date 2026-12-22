@@ -6,6 +6,7 @@ mod copy;
 mod highlight;
 mod kube;
 mod kube_table;
+mod manage;
 mod metrics;
 mod model;
 mod time_range;
@@ -322,9 +323,16 @@ pub struct DevopsPage {
     /// The dashboard shown, which "Save to dashboard" also adds to.
     last_dashboard: Option<usize>,
     /// Prometheus dashboard files; a picked one is shown in place of a log dashboard.
+    /// Each log dashboard's file, beside `cfg.dashboards`; the old config list moved to files once.
+    log_paths: Vec<std::path::PathBuf>,
+    log_migrated: bool,
+    /// The manage panel the gear opens, shown in place of the dashboard.
+    manage: Option<manage::Manage>,
     metric_files: Vec<metrics::MetricFile>,
     metrics_pick: Option<usize>,
     metrics_data: HashMap<usize, metrics::PanelResult>,
+    /// Lines picked in each timeseries panel's legend; a panel not here shows all.
+    metrics_legend: HashMap<usize, metrics::LegendPick>,
     metrics_at: Option<Instant>,
     /// The time picker and auto refresh, over the file's own `range` and `refresh_secs`.
     metrics_range: Option<time_range::TimeRange>,
@@ -471,9 +479,13 @@ impl DevopsPage {
             pd_cursor: 0,
             dash_name,
             last_dashboard: None,
+            log_paths: Vec::new(),
+            log_migrated: false,
+            manage: None,
             metric_files: Vec::new(),
             metrics_pick: None,
             metrics_data: HashMap::new(),
+            metrics_legend: HashMap::new(),
             metrics_at: None,
             metrics_range: None,
             metrics_refresh: None,
@@ -703,6 +715,7 @@ impl DevopsPage {
             DevopsView::Pagerduty => self.load_incidents(cx),
             DevopsView::Dashboards => {
                 self.reload_metric_files();
+                self.reload_log_files();
                 let ix = self
                     .last_dashboard
                     .filter(|i| *i < self.cfg.dashboards.len())
@@ -724,6 +737,7 @@ impl DevopsPage {
             let _ = this.update(cx, |this, cx| {
                 if let Ok(Reply::Config(v)) = got {
                     this.cfg = devops_of(&v);
+                    this.adopt_log_dashboards(cx);
                     this.loaded = true;
                     if !this.view_chosen {
                         this.view = this.cfg.view.unwrap_or_default();
@@ -1262,6 +1276,11 @@ impl DevopsPage {
             self.trace = None;
             self.lines_cursor = None;
             cx.notify();
+        } else if self.view == DevopsView::Dashboards && self.manage.is_some() {
+            self.manage = None;
+            cx.notify();
+        } else if self.view == DevopsView::Dashboards && !self.metrics_legend.is_empty() {
+            self.clear_legends(cx);
         } else {
             cx.propagate();
         }
@@ -1487,25 +1506,10 @@ impl DevopsPage {
         cx.notify();
     }
 
-    fn save_dashboards(&mut self, cx: &mut Context<Self>) {
-        let patch = dashboards_patch(&self.cfg.dashboards);
-        let engine = self.engine.clone();
-        cx.spawn(async move |this, cx| {
-            let got = engine.call(Command::ConfigPatch { patch }).await;
-            let _ = this.update(cx, |this, cx| {
-                if let Err(e) = got {
-                    this.error = Some(format!("Could not save the dashboard: {}", e.message));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn save_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         let ix = add_panel(&mut self.cfg.dashboards, self.last_dashboard, panel);
         self.last_dashboard = Some(ix);
-        self.save_dashboards(cx);
+        self.save_log(ix, cx);
     }
 
     fn new_dashboard(&mut self, cx: &mut Context<Self>) {
@@ -1514,7 +1518,7 @@ impl DevopsPage {
             name,
             panels: Vec::new(),
         });
-        self.save_dashboards(cx);
+        self.save_log(self.cfg.dashboards.len() - 1, cx);
         self.show_dashboard(self.cfg.dashboards.len() - 1, cx);
     }
 
@@ -1536,16 +1540,14 @@ impl DevopsPage {
             Some(d) if !name.is_empty() && d.name != name => d.name = name,
             _ => return,
         }
-        self.save_dashboards(cx);
+        self.save_log(ix, cx);
         cx.notify();
     }
 
     fn delete_dashboard(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if ix < self.cfg.dashboards.len() {
-            self.cfg.dashboards.remove(ix);
+        if self.delete_log(ix, cx) {
             self.panels.clear();
             self.last_dashboard = None;
-            self.save_dashboards(cx);
             self.fetch(cx);
         }
     }
@@ -1555,7 +1557,7 @@ impl DevopsPage {
             && p < dash.panels.len()
         {
             dash.panels.remove(p);
-            self.save_dashboards(cx);
+            self.save_log(d, cx);
             self.load_panels(d, cx);
         }
     }
@@ -1626,7 +1628,17 @@ impl DevopsPage {
                 .ghost()
                 .on_click(cx.listener(|this, _, _, cx| this.new_dashboard(cx))),
         );
+        tabs = tabs.child(
+            Button::new("devops-manage-dash")
+                .icon(gpui_component::IconName::Settings)
+                .label("Manage")
+                .small()
+                .ghost()
+                .selected(self.manage.is_some())
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_manage(window, cx))),
+        );
         let body = match self.last_dashboard {
+            _ if self.manage.is_some() => self.render_manage(cx),
             _ if self.metrics_pick.is_some() => {
                 self.render_metrics(self.metrics_pick.unwrap_or_default(), cx)
             }
