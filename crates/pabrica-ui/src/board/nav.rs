@@ -1341,6 +1341,15 @@ mod header_tests {
             (approved_text(&pr).0, merge_text(&pr).0),
             ("waiting", "blocked")
         );
+        pr.approvers = vec!["ben".into()];
+        assert_eq!(approved_text(&pr).0, "approved, more needed");
+        pr.approvers.clear();
+        pr.url = "https://github.com/o/r/pull/7".into();
+        pr.head_branch = "danny/AB#192407-setup".into();
+        assert_eq!(
+            branch_url(&pr).as_deref(),
+            Some("https://github.com/o/r/tree/danny/AB%23192407-setup")
+        );
         pr.checks = C::Failure;
         assert_eq!(merge_text(&pr).0, "ci fail");
         pr.review = R::None;
@@ -1401,6 +1410,8 @@ pub fn approved_text(pr: &pabrica_core::PrSnapshot) -> (&'static str, crate::det
     use pabrica_core::ReviewDecision as R;
     match pr.review {
         R::Approved => ("yes", Good),
+        // GitHub keeps REVIEW_REQUIRED until branch protection is met, even with approvals.
+        R::ReviewRequired if !pr.approvers.is_empty() => ("approved, more needed", Busy),
         R::ReviewRequired => ("waiting", Bad),
         R::ChangesRequested => ("changes requested", Bad),
         R::None => ("no", Plain),
@@ -1455,7 +1466,20 @@ pub fn closing_ends_row(view: &RowView, task: &TaskId) -> bool {
 /// The branch's page on the forge, from the PR's URL: `…/o/r/pull/7` gives `…/o/r/tree/<head>`.
 pub fn branch_url(pr: &pabrica_core::PrSnapshot) -> Option<String> {
     let (repo, _) = pr.url.rsplit_once("/pull/")?;
-    (!pr.head_branch.is_empty()).then(|| format!("{repo}/tree/{}", pr.head_branch))
+    (!pr.head_branch.is_empty()).then(|| format!("{repo}/tree/{}", encode_branch(&pr.head_branch)))
+}
+
+/// Percent-encodes a branch for a URL path, keeping its `/` (a `#` would start a fragment).
+fn encode_branch(branch: &str) -> String {
+    branch
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// Starts and ends gently, so a sliding card can be followed to where it lands.

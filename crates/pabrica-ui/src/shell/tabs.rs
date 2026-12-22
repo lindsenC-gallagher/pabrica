@@ -336,6 +336,13 @@ impl Workspace {
                 Tab::Web(pane, _) => (
                     pane.read(cx).title().to_owned(),
                     match pane.read(cx).icon() {
+                        // A light backing in dark themes, so a black favicon such as GitHub's shows.
+                        Some(image) if theme.mode.is_dark() => div()
+                            .p(px(1.0))
+                            .rounded(px(3.0))
+                            .bg(gpui::white().opacity(0.85))
+                            .child(gpui::img(image).size(px(14.0)))
+                            .into_any_element(),
                         Some(image) => gpui::img(image).size(px(16.0)).into_any_element(),
                         None => Icon::new(IconName::Globe).small().into_any_element(),
                     },
