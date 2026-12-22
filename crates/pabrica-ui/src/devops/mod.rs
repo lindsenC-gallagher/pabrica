@@ -204,6 +204,37 @@ pub enum DevopsEvent {
 
 impl EventEmitter<DevopsEvent> for DevopsPage {}
 
+/// Where a dragged pod pane header was dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PodSpot {
+    Right,
+    Bottom,
+    Tab,
+}
+
+/// The pod pane's header while it is dragged; drop it on an edge or the tab strip.
+#[derive(Clone)]
+pub struct DragPod(pub SharedString);
+
+struct PodGhost(SharedString);
+
+impl Render for PodGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.primary)
+            .bg(theme.secondary)
+            .shadow_lg()
+            .opacity(0.92)
+            .text_sm()
+            .child(self.0.clone())
+    }
+}
+
 /// The DevOps page's pod pane in an app tab: drawn by the page, so the live log keeps running.
 pub struct PodTab {
     page: Entity<DevopsPage>,
@@ -280,6 +311,8 @@ pub struct DevopsPage {
     open_pod: Option<PodKey>,
     /// The pod pane shows in an app tab of its own, not beside the table.
     pub(crate) pod_in_tab: bool,
+    /// The pod header is being dragged; `pod_dragging()` also checks the drag is still live.
+    pod_dragging: bool,
     /// The open star-pattern dialog's Enter handler.
     _dialog_sub: Option<Subscription>,
     detail: Option<Result<PodDetail, String>>,
@@ -453,6 +486,7 @@ impl DevopsPage {
             table,
             open_pod: None,
             pod_in_tab: false,
+            pod_dragging: false,
             _dialog_sub: None,
             detail: None,
             pod_logs: Vec::new(),
@@ -1137,13 +1171,44 @@ impl DevopsPage {
         if self.open_pod.is_none() {
             return;
         }
-        self.cfg.kube.detail_bottom = !self.cfg.kube.detail_bottom;
-        let bottom = self.cfg.kube.detail_bottom;
-        self.remember(
-            serde_json::json!({ "kube": { "detail_bottom": bottom } }),
-            cx,
-        );
+        let spot = if self.cfg.kube.detail_bottom {
+            PodSpot::Right
+        } else {
+            PodSpot::Bottom
+        };
+        self.dock_pod(spot, cx);
+    }
+
+    /// Puts the open pod pane at `spot`; an edge is remembered, a tab is not.
+    pub fn dock_pod(&mut self, spot: PodSpot, cx: &mut Context<Self>) {
+        self.pod_dragging = false;
+        if self.open_pod.is_none() {
+            return;
+        }
+        match spot {
+            PodSpot::Tab => {
+                if !self.pod_in_tab {
+                    self.pod_in_tab = true;
+                    cx.emit(DevopsEvent::PodTab);
+                }
+            }
+            PodSpot::Right | PodSpot::Bottom => {
+                let bottom = spot == PodSpot::Bottom;
+                if self.cfg.kube.detail_bottom != bottom {
+                    self.cfg.kube.detail_bottom = bottom;
+                    self.remember(
+                        serde_json::json!({ "kube": { "detail_bottom": bottom } }),
+                        cx,
+                    );
+                }
+            }
+        }
         cx.notify();
+    }
+
+    /// A pod header drag is under way, so the drop zones show.
+    pub fn pod_dragging(&self, cx: &App) -> bool {
+        self.pod_dragging && cx.has_active_drag()
     }
 
     fn close_pod(&mut self, cx: &mut Context<Self>) {
@@ -2092,10 +2157,54 @@ impl DevopsPage {
                     .into_any_element()
             }
         };
+        let zones = self.pod_dragging(cx).then(|| {
+            let zone = |id: &'static str, spot: PodSpot, label: &'static str| {
+                div()
+                    .id(id)
+                    .absolute()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .border_2()
+                    .border_dashed()
+                    .border_color(theme.primary.opacity(0.6))
+                    .bg(theme.primary.opacity(0.08))
+                    .text_sm()
+                    .text_color(theme.primary)
+                    .child(label)
+                    .drag_over::<DragPod>(|s, _, _, cx| s.bg(cx.theme().primary.opacity(0.25)))
+                    .on_drop(cx.listener(move |this, _: &DragPod, _, cx| this.dock_pod(spot, cx)))
+            };
+            [
+                zone("devops-drop-right", PodSpot::Right, "Dock right")
+                    .top(px(56.0))
+                    .bottom(px(96.0))
+                    .right(px(8.0))
+                    .w(px(140.0)),
+                zone("devops-drop-bottom", PodSpot::Bottom, "Dock at bottom")
+                    .left(px(8.0))
+                    .right(px(156.0))
+                    .bottom(px(8.0))
+                    .h(px(80.0)),
+                zone("devops-drop-tab", PodSpot::Tab, "Open in a tab")
+                    .top(px(8.0))
+                    .left(px(8.0))
+                    .right(px(156.0))
+                    .h(px(40.0)),
+            ]
+        });
         v_flex()
             .size_full()
             .child(toolbar)
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .children(zones.into_iter().flatten()),
+            )
             .into_any_element()
     }
 
@@ -2107,7 +2216,25 @@ impl DevopsPage {
             .as_ref()
             .map(|(_, ns, name)| format!("{ns} / {name}"))
             .unwrap_or_default();
+        let page = cx.entity().downgrade();
         let header = h_flex()
+            .id("devops-pod-header")
+            .when(!self.pod_in_tab, |h| {
+                h.cursor_grab()
+                    .tooltip(|window, cx| {
+                        gpui_component::tooltip::Tooltip::new(
+                            "Drag to the right edge, the bottom, or the tab strip",
+                        )
+                        .build(window, cx)
+                    })
+                    .on_drag(DragPod(title.clone().into()), move |d, _, _, cx| {
+                        let _ = page.update(cx, |p, cx| {
+                            p.pod_dragging = true;
+                            cx.notify();
+                        });
+                        cx.new(|_| PodGhost(d.0.clone()))
+                    })
+            })
             .px_3()
             .py_2()
             .gap_2()
@@ -3539,6 +3666,55 @@ mod keyboard_tests {
                     Some(focus),
                     "Esc gives the keys back to the page"
                 );
+            })
+            .unwrap();
+        run.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod pod_dock_tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    /// Dropping the pod header on an edge docks and remembers it; on the tab strip it asks for a tab.
+    #[test]
+    fn dropping_the_pod_header_docks_it_or_opens_a_tab() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let engine = pabrica_core::fixtures::FakeEngine::start();
+                let mut app = gpui::TestAppContext::single();
+                app.update(gpui_component::init);
+                let (page, cx) =
+                    app.add_window_view(|window, cx| DevopsPage::new(engine, window, cx));
+                let tabs = Rc::new(Cell::new(0));
+                let seen = tabs.clone();
+                let _sub = cx.update(|_, cx| {
+                    cx.subscribe(&page, move |_, e: &DevopsEvent, _| {
+                        if matches!(e, DevopsEvent::PodTab) {
+                            seen.set(seen.get() + 1);
+                        }
+                    })
+                });
+                page.update(cx, |p, cx| {
+                    p.dock_pod(PodSpot::Bottom, cx);
+                    assert!(!p.cfg.kube.detail_bottom, "no pod open, nothing moves");
+                    p.open_pod = Some(("dev".into(), "doors".into(), "api-1".into()));
+                    p.pod_dragging = true;
+                    p.dock_pod(PodSpot::Bottom, cx);
+                    assert!(p.cfg.kube.detail_bottom);
+                    assert!(!p.pod_dragging, "a drop ends the drag");
+                    p.dock_pod(PodSpot::Right, cx);
+                    assert!(!p.cfg.kube.detail_bottom);
+                    p.dock_pod(PodSpot::Tab, cx);
+                    p.dock_pod(PodSpot::Tab, cx);
+                    assert!(p.pod_in_tab);
+                });
+                cx.run_until_parked();
+                assert_eq!(tabs.get(), 1, "one tab, however often it is dropped there");
             })
             .unwrap();
         run.join().unwrap();

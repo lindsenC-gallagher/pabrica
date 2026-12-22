@@ -323,6 +323,13 @@ impl Workspace {
             .bg(theme.title_bar)
             .border_b_1()
             .border_color(theme.title_bar_border)
+            .drag_over::<crate::devops::DragPod>(|s, _, _, cx| {
+                s.bg(cx.theme().primary.opacity(0.2))
+            })
+            .on_drop(cx.listener(|ws, _: &crate::devops::DragPod, _, cx| {
+                ws.devops
+                    .update(cx, |d, cx| d.dock_pod(crate::devops::PodSpot::Tab, cx))
+            }))
             .child(
                 tab(
                     "tab-app".into(),

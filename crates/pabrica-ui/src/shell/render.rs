@@ -200,7 +200,11 @@ impl Render for Workspace {
             .h_full()
             .min_w(px(0.0))
             .when(
-                !self.tabs.is_empty() || self.preview.is_some() || self.term.is_some(),
+                !self.tabs.is_empty()
+                    || self.preview.is_some()
+                    || self.term.is_some()
+                    // So a dragged pod pane header has a strip to drop on.
+                    || self.devops.read(cx).pod_dragging(cx),
                 |p| p.child(self.tab_strip(cx)),
             )
             // A web tab has its own toolbar in place of the top bar.
