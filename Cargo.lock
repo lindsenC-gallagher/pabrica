@@ -4314,6 +4314,8 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -6264,6 +6266,19 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "pabrica-timesheet"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "jiff 0.2.46",
+ "regex",
+ "serde",
+ "serde-saphyr 3.1.0",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
