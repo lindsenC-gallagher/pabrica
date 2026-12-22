@@ -257,6 +257,30 @@ fn x_ignores_the_picked_task_and_a_sync_skips_it_until_x_again() {
 }
 
 #[test]
+fn alt_j_and_alt_k_move_the_picked_task_and_the_order_is_saved() {
+    let mut app = gpui::TestAppContext::single();
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(config_path(d.path()), RULES).unwrap();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    page.update_in(cx, |p, window, cx| {
+        window.focus(&p.focus_handle(cx), cx);
+        p.select_cell("labour".into(), p.monday, window, cx);
+    });
+    let order = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| {
+            let s = p.summary().unwrap().unwrap();
+            s.matrix.into_iter().map(|r| r.task).collect::<Vec<_>>()
+        })
+    };
+    cx.simulate_keystrokes("alt-j alt-down alt-j");
+    assert_eq!(order(cx), ["meetings", "holiday", "labour"]);
+    cx.simulate_keystrokes("alt-k");
+    assert_eq!(order(cx), ["meetings", "labour", "holiday"]);
+    page.update(cx, |p, cx| p.reload(cx));
+    assert_eq!(order(cx), ["meetings", "labour", "holiday"], "saved");
+}
+
+#[test]
 fn a_failed_read_shows_why() {
     let mut app = gpui::TestAppContext::single();
     let d = tempfile::tempdir().unwrap();

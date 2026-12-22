@@ -69,6 +69,9 @@ pub struct ConfigFile {
     /// OnePlan task names that matching, syncing and filling skip.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignore_tasks: Vec<String>,
+    /// The user has moved tasks, so a sync keeps their order.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub custom_order: bool,
     /// A folder of weekly Outlook exports to pick from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub json_input_dir: Option<String>,
@@ -125,6 +128,24 @@ impl ConfigFile {
         self.ignore_tasks
             .iter()
             .any(|n| n.trim().to_lowercase() == name)
+    }
+
+    /// Moves task `id` past the next task in use, down or up. False at either end.
+    pub fn move_task(&mut self, id: &str, down: bool) -> bool {
+        let Some(from) = self.tasks.get_index_of(id) else {
+            return false;
+        };
+        let used =
+            |i: &usize| (self.tasks.get_index(*i)).is_some_and(|(_, t)| !self.ignores(&t.name));
+        let to = if down {
+            (from + 1..self.tasks.len()).find(used)
+        } else {
+            (0..from).rev().find(used)
+        };
+        let Some(to) = to else { return false };
+        self.tasks.move_index(from, to);
+        self.custom_order = true;
+        true
     }
 
     /// Ignores a task by name, or stops ignoring it. Returns whether it is ignored now.
@@ -413,6 +434,24 @@ events:
         assert_eq!(ids, ["labour", "admin", "holiday"]);
         assert!(!file.toggle_ignored(" LEAVE "));
         assert!(!file.to_yaml().unwrap().contains("ignore_tasks"));
+    }
+
+    #[test]
+    fn a_moved_task_keeps_its_place_on_disk_and_steps_over_ignored_ones() {
+        let mut file = parse_config(VALID, "config.yml").unwrap().file;
+        assert!(!file.move_task("labour", false), "already first");
+        assert!(!file.move_task("nope", true));
+        assert!(!file.custom_order);
+        file.toggle_ignored("Leave");
+        assert!(file.move_task("admin", true));
+        let c = parse_config(&file.to_yaml().unwrap(), "config.yml").unwrap();
+        assert!(c.file.custom_order);
+        let ids: Vec<&String> = c.active_tasks().map(|(id, _)| id).collect();
+        assert_eq!(ids, ["labour", "holiday", "admin"]);
+        assert!(!file.move_task("admin", true), "now last");
+        assert!(file.move_task("admin", false));
+        let ids: Vec<&String> = file.tasks.keys().collect();
+        assert_eq!(ids, ["labour", "leave", "admin", "holiday"]);
     }
 
     #[test]

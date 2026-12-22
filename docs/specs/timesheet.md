@@ -35,7 +35,7 @@ json_input_dir: outlook-exports                  # optional
 ```
 
 - **Task names** must match the OnePlan line names exactly.
-- **Task order** is kept: the matrix lists tasks in the order the file does.
+- **Task order** is kept: the matrix and the task menus list tasks in the order the file does. A sync puts them in OnePlan's order until you move one. Then the file gets `custom_order: true`, a sync keeps your order, and new tasks go last. Remove that line to follow OnePlan again.
 - **`ignore_tasks`** lists OnePlan task names to skip, whatever their case:
   - **Matching:** a rule for an ignored task is passed over, so a later rule can match. Minimums, manual hours and picks for it stop counting too.
   - **Sync:** an ignored task is not added.
@@ -78,6 +78,7 @@ The **Timesheet** page sits in the sidebar (Alt+W, or Space T). `features.timesh
 - **Whole days:** each column head picks a normal day, the holiday task or a `whole_day` task.
 - **Hours matrix:** task by day, in config order, with totals and warnings. Click a cell to type manual hours.
 - **Ignore a task:** click it in the matrix, then **Ignore this task** (`x`). It moves to an Ignored list under the total. Pick it there and press `x` again to use it.
+- **Move a task:** click it in the matrix, then **Move up** (`Alt+K` or `Alt+Up`) or **Move down** (`Alt+J` or `Alt+Down`).
 - **Saved weeks:** each week's events and changes live in `<config>/timesheet/weeks/<monday>.json`.
 
 ## Reading Outlook
@@ -93,7 +94,7 @@ No DOM scraping is used. These endpoints are not public APIs, so a change at Mic
 
 The calls are the ones timesheet-generator makes (its `docs/specs/oneplan-timesheet-api.md`), run inside the signed-in `au.oneplan.ai` tab.
 
-- **Sync tasks:** reads `/api/ts/initial` and the current period's lines. New lines are added to the rules file, and tasks follow OnePlan's order. Past-due lines are left out and listed. A task OnePlan no longer has gets a "Remove it and its rules" button.
+- **Sync tasks:** reads `/api/ts/initial` and the current period's lines. New lines are added to the rules file, and tasks follow OnePlan's order unless you set your own. Past-due lines are left out and listed. A task OnePlan no longer has gets a "Remove it and its rules" button.
 - **Fill OnePlan:** asks first. Then it reads the periods holding Monday to Sunday and plans every write in Rust: clear every named line all week (ignored tasks aside), then save each matrix cell on a live line with that name. It saves four at a time and retries deadlocks. It reloads the page and ticks the filled rows, like timesheet-generator does. It never submits.
 
 ## How the scripts talk back

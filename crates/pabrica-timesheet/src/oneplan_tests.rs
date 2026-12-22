@@ -258,6 +258,31 @@ events:
 }
 
 #[test]
+fn a_sync_keeps_an_order_the_user_set_and_adds_new_tasks_last() {
+    let mut file = parse_config(crate::DEFAULT_CONFIG_YAML, "config.yml")
+        .unwrap()
+        .file;
+    assert!(file.move_task("general_admin", false));
+    let web = ["Leave", "New Project", "Labour", "General Admin"].map(|n| WebTask {
+        name: n.into(),
+        line_id: "x".into(),
+    });
+    merge_tasks(&mut file, &web);
+    let ids: Vec<&str> = file.tasks.keys().map(String::as_str).collect();
+    assert_eq!(
+        ids,
+        [
+            "general_admin",
+            "labour",
+            "statutory_holiday",
+            "leave",
+            "sick_leave",
+            "new_project"
+        ]
+    );
+}
+
+#[test]
 fn slugs_match_the_old_app() {
     assert_eq!(
         slugify("Training & Development"),

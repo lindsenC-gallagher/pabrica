@@ -350,7 +350,8 @@ pub fn slugify(name: &str) -> String {
     out.trim_matches('_').to_owned()
 }
 
-/// Adds OnePlan's tasks to the config and puts its tasks in OnePlan's order. Tasks OnePlan
+/// Adds OnePlan's tasks to the config and puts its tasks in OnePlan's order, unless the user set
+/// their own; then new ones go last. Tasks OnePlan
 /// lacks are reported, never removed here; reserved ones are never reported. Ignored tasks are
 /// not added.
 pub fn merge_tasks(file: &mut ConfigFile, web: &[WebTask]) -> SyncResult {
@@ -403,6 +404,9 @@ pub fn merge_tasks(file: &mut ConfigFile, web: &[WebTask]) -> SyncResult {
             .filter(|r| r.task.as_deref() == Some(id))
             .count();
         result.removable.push((id.clone(), t.name.clone(), rules));
+    }
+    if file.custom_order {
+        return result;
     }
     let mut ordered: IndexMap<String, TaskConfig> = IndexMap::new();
     for name in &web_names {

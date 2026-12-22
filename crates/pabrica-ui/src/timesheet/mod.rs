@@ -30,7 +30,7 @@ use crate::webview::bridge;
 
 pub use files::*;
 
-gpui::actions!(timesheet, [LeaveOut]);
+gpui::actions!(timesheet, [LeaveOut, MoveTaskUp, MoveTaskDown]);
 
 pub const CONTEXT: &str = "TimesheetPage";
 
@@ -38,12 +38,19 @@ struct Bound;
 impl gpui::Global for Bound {}
 
 fn bind(cx: &mut App) {
+    use gpui::KeyBinding as K;
     if cx.has_global::<Bound>() {
         return;
     }
     cx.set_global(Bound);
     let c = Some("TimesheetPage && !Input");
-    cx.bind_keys([gpui::KeyBinding::new("x", LeaveOut, c)]);
+    cx.bind_keys([
+        K::new("x", LeaveOut, c),
+        K::new("alt-k", MoveTaskUp, c),
+        K::new("alt-up", MoveTaskUp, c),
+        K::new("alt-j", MoveTaskDown, c),
+        K::new("alt-down", MoveTaskDown, c),
+    ]);
 }
 
 /// A script running in a web tab.
@@ -361,6 +368,17 @@ impl TimesheetPage {
             } else {
                 format!("Using {name} again.")
             });
+        }
+    }
+
+    /// Moves the picked matrix task one place; it stays picked.
+    pub(crate) fn move_task(&mut self, down: bool, cx: &mut Context<Self>) {
+        let (Some(c), Some((task, _))) = (&self.config, &self.cell) else {
+            return;
+        };
+        let mut file = c.file.clone();
+        if !self.is_ignored(task) && file.move_task(task, down) {
+            self.write_config(file, cx);
         }
     }
 
@@ -743,7 +761,7 @@ impl TimesheetPage {
             .child(
                 Button::new("ts-sync")
                     .label("Sync tasks from OnePlan")
-                    .tooltip("Adds OnePlan's timesheet lines to the rules file, in OnePlan's order.")
+                    .tooltip("Adds OnePlan's timesheet lines to the rules file, in OnePlan's order until you move one.")
                     .ghost()
                     .small()
                     .disabled(busy || !has_config)
@@ -1151,7 +1169,25 @@ impl TimesheetPage {
                                 .child("Enter adds them on top of the events; 0 clears them"),
                         )
                 })
-                .when(!reserved, |bar| {
+                .when(!ignored, |bar| {
+                bar.child(
+                    Button::new("ts-up")
+                        .label("Move up")
+                        .tooltip("Move the task up the list; a sync keeps your order (Alt+K or Alt+Up)")
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(|this, _, _, cx| this.move_task(false, cx))),
+                )
+                .child(
+                    Button::new("ts-down")
+                        .label("Move down")
+                        .tooltip("Move the task down the list; a sync keeps your order (Alt+J or Alt+Down)")
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(|this, _, _, cx| this.move_task(true, cx))),
+                )
+            })
+            .when(!reserved, |bar| {
                     bar.child(
                     Button::new("ts-ignore")
                         .label(if ignored { "Use it again" } else { "Ignore this task" })
@@ -1305,6 +1341,8 @@ impl Render for TimesheetPage {
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &LeaveOut, _, cx| this.leave_out(cx)))
+            .on_action(cx.listener(|this, _: &MoveTaskUp, _, cx| this.move_task(false, cx)))
+            .on_action(cx.listener(|this, _: &MoveTaskDown, _, cx| this.move_task(true, cx)))
             .child(toolbar)
             .child(status);
         if self.config.is_none() {

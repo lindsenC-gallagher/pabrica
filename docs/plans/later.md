@@ -16,7 +16,7 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **A removed config key still shows as "unknown key" (2026-12-22).** Settings shows "pagerduty.auto_investigate: unknown key; kept in the file but not used". That key was removed on purpose today, with the PagerDuty rules. The spec says it is "ignored and dropped at the next save", but the warning still shows until something saves. Treat keys we removed (`pagerduty.auto_investigate`, `pagerduty.rules`) as known and gone: drop them on load with no warning, or say "removed in 2026-12-22, safe to delete" instead.
 
-- **Timesheet tasks in a custom order (2026-12-22).** "timesheet task custom ordering". Let me set the order the timesheet's tasks show in. Keep the order in the timesheet config.
+- **Timesheet tasks in a custom order (2026-12-22).** "timesheet task custom ordering". Let me set the order the timesheet's tasks show in. Keep the order in the timesheet config. **Done (2026-12-23).** Pick a task in the hours matrix and press `Alt+J` or `Alt+K` to move it down or up. The order is saved, and a OnePlan sync keeps it.
 
 - **Remind me to fill in the timesheet (2026-12-22).** "add setting to remind me to fill in timesheet. default it to every friday 4pm." Add a setting for a repeating reminder that opens the Timesheet page. It defaults to every Friday at 4 pm, local time.
 
