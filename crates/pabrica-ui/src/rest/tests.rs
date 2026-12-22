@@ -134,3 +134,126 @@ fn an_empty_folder_shows_where_it_is_and_sends_nothing() {
     });
     assert!(!dir.exists(), "opening the page writes nothing");
 }
+
+#[test]
+fn f2_renames_the_open_file_in_place_and_keeps_its_edits_and_history() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = folder();
+    std::fs::write(d.path().join("taken.http"), "GET https://taken\n").unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    let history = d.path().join("history");
+    page.update_in(cx, |p, window, cx| {
+        p.history_dir = Some(history.clone());
+        p.new_request(window, cx);
+        p.focus_editor(window, cx);
+        p.sending = Some("cc.http".into());
+    });
+    let sent = Sent {
+        at_ms: 1,
+        request: "List".into(),
+        env: None,
+        status: 200,
+        elapsed_ms: 1,
+        size: 1,
+    };
+    record_send(&history, "cc.http", sent).unwrap();
+    let edited = page.read_with(cx, |p, cx| p.text(cx)).unwrap();
+
+    // The name is picked without its extension, so typing replaces only that.
+    cx.simulate_keystrokes("f2");
+    cx.simulate_input("taken");
+    cx.simulate_keystrokes("enter");
+    page.read_with(cx, |p, _| {
+        let r = p.renaming.as_ref().expect("the box stays open");
+        assert_eq!(r.error.as_deref(), Some("taken.http already exists."));
+        assert_eq!(p.open_name(), Some("cc.http"));
+    });
+    let taken = std::fs::read_to_string(d.path().join("taken.http")).unwrap();
+    assert_eq!(taken, "GET https://taken\n", "never overwritten");
+
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("CC");
+    cx.simulate_keystrokes("enter");
+    page.read_with(cx, |p, cx| {
+        assert!(p.renaming.is_none());
+        assert_eq!(p.open_name(), Some("CC.http"), "a case-only rename works");
+        assert_eq!(p.files, ["CC.http", "taken.http"]);
+        assert_eq!(p.text(cx), Some(edited.clone()), "edits are kept");
+        assert!(p.dirty(cx), "and still unsaved");
+        assert_eq!(p.sending.as_deref(), Some("CC.http"));
+    });
+    let on_disk = std::fs::read_to_string(d.path().join("CC.http")).unwrap();
+    assert_eq!(on_disk, FILE, "a rename does not save");
+    assert_eq!(load_history(&history, "CC.http").len(), 1);
+
+    // Esc leaves the name alone and gives the keys back to the editor.
+    cx.simulate_keystrokes("f2");
+    cx.simulate_input("other");
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| {
+        let p = page.read(cx);
+        assert!(p.renaming.is_none());
+        assert_eq!(p.open_name(), Some("CC.http"));
+        assert!(p.focus_handle(cx).is_focused(window));
+    });
+}
+
+#[test]
+fn a_double_click_renames_and_other_files_keep_their_unsaved_edits() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = folder();
+    std::fs::write(d.path().join("b.http"), "GET https://b\n").unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    // `b.http` sorts first, so it is the one open.
+    page.update_in(cx, |p, window, cx| p.new_request(window, cx));
+    let edited = page.read_with(cx, |p, cx| p.text(cx)).unwrap();
+    let at = |name: &'static str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds(name).expect("the row is drawn").center()
+    };
+    let double = |at: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext| {
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                position: at,
+                button: gpui::MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position: at,
+                button: gpui::MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+        }
+    };
+    // On the open file the first click must not read the file again over the edits.
+    let b = at("rest-file-b.http", cx);
+    double(b, cx);
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.renaming.as_ref().map(|r| r.from.as_str()), Some("b.http"));
+        assert_eq!(p.text(cx), Some(edited.clone()));
+    });
+    cx.simulate_keystrokes("escape");
+    // On another file, the edits left behind wait for it to be opened again.
+    let cc = at("rest-file-cc.http", cx);
+    double(cc, cx);
+    cx.simulate_input("api");
+    cx.simulate_keystrokes("enter");
+    page.update_in(cx, |p, window, cx| {
+        assert_eq!(p.open_name(), Some("api.http"));
+        assert_eq!(p.files, ["api.http", "b.http"]);
+        // Renaming a file that is not open moves its unsaved edits too, and opens nothing.
+        p.start_rename("b.http", window, cx);
+        p.finish_rename("z", window, cx);
+        assert_eq!(p.open_name(), Some("api.http"));
+        p.open_file("z.http", window, cx);
+        assert_eq!(p.text(cx), Some(edited.clone()));
+        assert!(p.dirty(cx));
+        // The environments file has a fixed name.
+        p.start_rename(ENV_FILE, window, cx);
+        assert!(p.renaming.is_none());
+    });
+}

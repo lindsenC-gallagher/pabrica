@@ -89,6 +89,11 @@ Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Setti
 
 - **Where the files are:** `<config>/rest/`, such as `~/.config/pabrica/rest/`. The page shows the path at the top, and you can select and copy it.
 - **Left:** each `.http` file, the requests of the open one, then **Environments** (`http-client.env.json`). Clicking a request puts the cursor on it.
+- **Rename a file:** press F2 for the open file, double-click a name, or right-click it and pick **Rename**. A box opens over the name with everything but `.http` selected. Enter renames, Esc cancels.
+  - The file stays open and selected, with its cursor, unsaved edits and history. A rename does not save the file.
+  - `.http` is added when you leave it out. A name in use, or one Windows cannot hold (`con`, `a|b`), is refused with the reason under the box. Another file is never overwritten.
+  - Changing only the case works (`cc.http` to `CC.http`). The environments file keeps its name.
+- **Unsaved edits** stay when you open another file. The file shows ` *` in the list until you open it again and save it. They are lost when pabrica closes.
 - **Middle:** the whole file in an editor. Send uses the request in the cursor's `###` block, and the text as it stands, saved or not.
 - **Keystore row:** the picked environment's `{ "keystore": key }` names, each set or missing (`secret.status`). **Set** or **Replace** opens a masked box that stores the value with `secret.set`. The page never shows or keeps a value.
 - **Bottom:** status, time, size and the request's name. The body is pretty JSON with colours; **Raw** shows it as sent. **Headers** lists the response headers. **Save body** writes the body to a file you pick; a body that is not text cannot be saved.
@@ -100,6 +105,7 @@ Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Setti
 | Ctrl+S | Save the file (makes the folder if needed) |
 | Alt+N | New request at the end of the file |
 | Ctrl+Alt+N | New `.http` file |
+| F2 | Rename the open file |
 | Alt+E | Next environment |
 | Alt+F | Next file |
 | Alt+R | Raw body on or off |
@@ -132,4 +138,4 @@ Rules:
 
 ## Status
 
-Done (2026-12-22): the file engine, with 10 tests. The page and `rest.send` (2026-12-22): engine command with 5 tests, page logic with 3 tests and the page with 3 gpui tests. Dynamic variables, history and Save body (2026-12-22): `dynamic.rs` with 4 tests, `dollar_names_are_made_at_send_time_and_unknown_ones_are_errors`, `dynamic_variables_fill_in_fresh_on_each_send`, `history_keeps_the_newest_sends_per_file_and_finds_their_rows` and `a_saved_response_is_named_after_its_request`. The request line now keeps spaces inside `{{ }}`, so `{{$randomInt 1 9}}` works in a URL.
+Done (2026-12-22): the file engine, with 10 tests. The page and `rest.send` (2026-12-22): engine command with 5 tests, page logic with 3 tests and the page with 3 gpui tests. Dynamic variables, history and Save body (2026-12-22): `dynamic.rs` with 4 tests, `dollar_names_are_made_at_send_time_and_unknown_ones_are_errors`, `dynamic_variables_fill_in_fresh_on_each_send`, `history_keeps_the_newest_sends_per_file_and_finds_their_rows` and `a_saved_response_is_named_after_its_request`. The request line now keeps spaces inside `{{ }}`, so `{{$randomInt 1 9}}` works in a URL. Rename and kept edits (2026-12-23): `a_rename_never_overwrites_and_can_change_only_the_case`, `typed_names_get_one_extension_and_device_names_are_refused`, `f2_renames_the_open_file_in_place_and_keeps_its_edits_and_history` and `a_double_click_renames_and_other_files_keep_their_unsaved_edits`.

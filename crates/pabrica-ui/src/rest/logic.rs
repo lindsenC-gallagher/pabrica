@@ -7,6 +7,9 @@ use pabrica_http::{HttpFile, parse_env, parse_http};
 /// The env file beside the collections; listed after them so it can be edited too.
 pub const ENV_FILE: &str = "http-client.env.json";
 
+/// Every collection file ends with this.
+pub const EXT: &str = ".http";
+
 /// Written into a new collection, so the format explains itself.
 pub const NEW_FILE: &str = "@host = https://example.com
 
@@ -32,7 +35,7 @@ pub fn list_files(dir: &Path) -> Vec<String> {
         .flatten()
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".http"))
+        .filter(|n| n.ends_with(EXT))
         .collect();
     out.sort_by_key(|n| n.to_lowercase());
     out
@@ -66,14 +69,57 @@ pub fn secret_keys(dir: &Path, env: &str) -> Vec<String> {
 
 /// A typed name as a collection file name: `cc api` becomes `cc api.http`.
 pub fn file_name(typed: &str) -> Result<String, String> {
-    let t = typed.trim().trim_end_matches(".http").trim();
+    let mut t = typed.trim();
+    while let Some(cut) = t.len().checked_sub(EXT.len())
+        && t.get(cut..).is_some_and(|e| e.eq_ignore_ascii_case(EXT))
+    {
+        t = t[..cut].trim_end();
+    }
     if t.is_empty() {
         return Err("Type a name for the file.".into());
     }
-    if t.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) || t.starts_with('.') {
+    if t.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || t.contains(char::is_control)
+        || t.starts_with('.')
+        || reserved(t)
+    {
         return Err(format!("{t} cannot be a file name."));
     }
-    Ok(format!("{t}.http"))
+    Ok(format!("{t}{EXT}"))
+}
+
+/// Windows keeps these names for devices, whatever comes after the first dot.
+fn reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let stem = stem.to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+}
+
+/// Renames a collection in `dir`, never over another file. Same name is a no-op.
+pub fn rename_file(dir: &Path, from: &str, to: &str) -> Result<(), String> {
+    if from == to {
+        return Ok(());
+    }
+    let (old, new) = (dir.join(from), dir.join(to));
+    // On Windows a new name that differs only in case is the file itself, not one in the way.
+    let itself = from.to_lowercase() == to.to_lowercase()
+        && matches!((old.canonicalize(), new.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    if new.symlink_metadata().is_ok() && !itself {
+        return Err(format!("{to} already exists."));
+    }
+    std::fs::rename(&old, &new).map_err(|e| format!("Could not rename {from}: {e}"))
+}
+
+/// Moves `from`'s send history to `to`; a file never sent from has none to move.
+pub fn rename_history(dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
+    match std::fs::rename(history_path(dir, from), history_path(dir, to)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// One request as the list shows it: its label and 0-based line, for jumping to it.
@@ -295,6 +341,38 @@ mod tests {
         );
         assert_eq!(add_request("", 1).1, 1);
         assert!(requests("GET https://x\nbad header\n").is_err());
+    }
+
+    #[test]
+    fn typed_names_get_one_extension_and_device_names_are_refused() {
+        assert_eq!(file_name("Orders.HTTP"), Ok("Orders.http".into()));
+        assert_eq!(file_name("x.http.http"), Ok("x.http".into()));
+        assert_eq!(file_name("caf\u{e9}"), Ok("caf\u{e9}.http".into()));
+        for bad in [".http", "con", "Nul.old", "com1", "a\tb", "a|b"] {
+            assert!(file_name(bad).is_err(), "{bad}");
+        }
+        assert!(file_name("console").is_ok() && file_name("com10").is_ok());
+    }
+
+    #[test]
+    fn a_rename_never_overwrites_and_can_change_only_the_case() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a.http"), "a").unwrap();
+        std::fs::write(d.path().join("b.http"), "b").unwrap();
+        assert!(rename_file(d.path(), "a.http", "b.http").is_err());
+        let b = std::fs::read_to_string(d.path().join("b.http")).unwrap();
+        assert_eq!(b, "b", "the file in the way is left alone");
+        #[cfg(windows)]
+        assert!(
+            rename_file(d.path(), "a.http", "B.http").is_err(),
+            "b.http is in the way in any case"
+        );
+        rename_file(d.path(), "a.http", "A.http").unwrap();
+        assert_eq!(list_files(d.path()), ["A.http", "b.http"]);
+        rename_file(d.path(), "A.http", "A.http").unwrap();
+        assert!(rename_file(d.path(), "gone.http", "c.http").is_err());
+        assert_eq!(list_files(d.path()), ["A.http", "b.http"]);
+        rename_history(&d.path().join("none"), "a.http", "b.http").unwrap();
     }
 
     #[test]

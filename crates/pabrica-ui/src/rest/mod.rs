@@ -4,6 +4,7 @@
 
 mod logic;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{
@@ -14,6 +15,7 @@ use gpui::{
 use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
 use pabrica_core::rest::{RestResponse, RestSend};
 use pabrica_core::{Command, EngineHandle, Reply, SecretKey};
@@ -27,6 +29,7 @@ gpui::actions!(
         Save,
         NewRequest,
         NewFile,
+        Rename,
         NextEnv,
         NextFile,
         ToggleRaw,
@@ -37,13 +40,14 @@ gpui::actions!(
 );
 
 pub const CONTEXT: &str = "RestPage";
-/// The new file name and secret boxes: Esc closes them.
+/// The new file name, rename and secret boxes: Esc closes them.
 const INPUT_CONTEXT: &str = "RestInput";
-// Every key has a modifier, so typing in the editor is never taken.
+// Every key has a modifier or is a function key, so typing in the editor is never taken.
 const SEND_KEYS: &str = "ctrl-enter";
 const SAVE_KEYS: &str = "ctrl-s";
 const NEW_REQUEST_KEYS: &str = "alt-n";
 const NEW_FILE_KEYS: &str = "ctrl-alt-n";
+const RENAME_KEYS: &str = "f2";
 const ENV_KEYS: &str = "alt-e";
 const FILE_KEYS: &str = "alt-f";
 const RAW_KEYS: &str = "alt-r";
@@ -66,6 +70,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new(SAVE_KEYS, Save, c),
         KeyBinding::new(NEW_REQUEST_KEYS, NewRequest, c),
         KeyBinding::new(NEW_FILE_KEYS, NewFile, c),
+        KeyBinding::new(RENAME_KEYS, Rename, c),
         KeyBinding::new(ENV_KEYS, NextEnv, c),
         KeyBinding::new(FILE_KEYS, NextFile, c),
         KeyBinding::new(RAW_KEYS, ToggleRaw, c),
@@ -88,6 +93,14 @@ struct Open {
     _sub: Subscription,
 }
 
+/// The file whose name is being changed, in place in the list.
+struct Renaming {
+    from: String,
+    input: Entity<InputState>,
+    error: Option<String>,
+    _sub: Subscription,
+}
+
 pub struct RestPage {
     engine: EngineHandle,
     pub(crate) dir: PathBuf,
@@ -96,15 +109,22 @@ pub struct RestPage {
     env_error: Option<String>,
     pub(crate) env: Option<String>,
     open: Option<Open>,
+    /// Unsaved text of files that are not open, by name.
+    drafts: HashMap<String, String>,
     pub(crate) rows: Vec<RequestRow>,
     parse_error: Option<String>,
     pub(crate) busy: bool,
+    /// The file the request being sent came from; a rename keeps it right.
+    sending: Option<String>,
     pub(crate) response: Option<RestResponse>,
     pub(crate) error: Option<String>,
     body_view: Option<Entity<EditorState>>,
     pub(crate) raw: bool,
     pub(crate) show_headers: bool,
     new_file: Option<(Entity<InputState>, Subscription)>,
+    renaming: Option<Renaming>,
+    /// The file name last clicked, for a double-click to rename.
+    clicked: Option<String>,
     /// The environment's keystore keys and whether each is set.
     pub(crate) secrets: Vec<(String, bool)>,
     /// The key being set and its masked box.
@@ -142,15 +162,19 @@ impl RestPage {
             env_error: None,
             env: None,
             open: None,
+            drafts: HashMap::new(),
             rows: Vec::new(),
             parse_error: None,
             busy: false,
+            sending: None,
             response: None,
             error: None,
             body_view: None,
             raw: false,
             show_headers: false,
             new_file: None,
+            renaming: None,
+            clicked: None,
             secrets: Vec::new(),
             secret_input: None,
             // Tests set their own folder, so they never write to the real data folder.
@@ -209,6 +233,7 @@ impl RestPage {
     }
 
     /// Opens `name` from the folder; the env file opens with a template when it is missing.
+    /// Unsaved edits in the file it replaces are kept for when that one is opened again.
     pub(crate) fn open_file(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.dir.join(name);
         let (text, saved) = match std::fs::read_to_string(&path) {
@@ -219,6 +244,14 @@ impl RestPage {
                 return;
             }
         };
+        self.renaming = None;
+        if self.dirty(cx)
+            && let Some(o) = &self.open
+        {
+            let edits = o.editor.read(cx).value().to_string();
+            self.drafts.insert(o.name.clone(), edits);
+        }
+        let text = self.drafts.remove(name).unwrap_or(text);
         let lang = if name == ENV_FILE { "json" } else { "text" };
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
@@ -311,17 +344,21 @@ impl RestPage {
             env: self.env.clone(),
         });
         self.busy = true;
+        self.sending = Some(open.name.clone());
         self.error = None;
         cx.notify();
         let engine = self.engine.clone();
-        let (file, env) = (open.name.clone(), self.env.clone());
+        let env = self.env.clone();
         cx.spawn(async move |this, cx| {
             let got = engine.call(cmd).await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
+                let file = this.sending.take();
                 match got {
                     Ok(Reply::Rest(r)) => {
-                        this.remember_send(&file, env, &r);
+                        if let Some(file) = file {
+                            this.remember_send(&file, env, &r);
+                        }
                         this.response = Some(*r);
                         this.body_view = None;
                     }
@@ -473,6 +510,103 @@ impl RestPage {
         }
     }
 
+    /// F2, a double-click or the right-click menu: a box over `name` in the list.
+    fn start_rename(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if name == ENV_FILE {
+            self.note = Some(format!(
+                "{ENV_FILE} keeps its name: other tools look for it."
+            ));
+            cx.notify();
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name.to_owned()));
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, input, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    let typed = input.read(cx).value().to_string();
+                    this.finish_rename(&typed, window, cx);
+                }
+            },
+        );
+        input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.set_selected_range(0..name.len() - EXT.len(), cx);
+        });
+        self.renaming = Some(Renaming {
+            from: name.to_owned(),
+            input,
+            error: None,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    /// Renames the file on disk; the editor, its edits and the send history stay with it.
+    pub(crate) fn finish_rename(
+        &mut self,
+        typed: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(r) = &mut self.renaming else {
+            return;
+        };
+        cx.notify();
+        let from = r.from.clone();
+        let to = match file_name(typed).and_then(|to| {
+            rename_file(&self.dir, &from, &to)?;
+            Ok(to)
+        }) {
+            Ok(to) => to,
+            Err(e) => {
+                r.error = Some(e);
+                return;
+            }
+        };
+        self.renaming = None;
+        if to != from {
+            self.note = Some(format!("Renamed {from} to {to}"));
+            if let Some(d) = &self.history_dir
+                && let Err(e) = rename_history(d, &from, &to)
+            {
+                self.note = Some(format!("Renamed to {to}, but its history stayed: {e}"));
+            }
+            if let Some(o) = self.open.as_mut().filter(|o| o.name == from) {
+                o.name = to.clone();
+            }
+            if self.sending.as_ref() == Some(&from) {
+                self.sending = Some(to.clone());
+            }
+            if let Some(edits) = self.drafts.remove(&from) {
+                self.drafts.insert(to, edits);
+            }
+            self.files = list_files(&self.dir);
+        }
+        self.focus_editor(window, cx);
+    }
+
+    fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.renaming = None;
+        self.focus_editor(window, cx);
+        cx.notify();
+    }
+
+    fn rename_box(&self, r: &Renaming, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        v_flex()
+            .key_context(INPUT_CONTEXT)
+            .on_action(cx.listener(|this, _: &CancelInput, w, cx| this.cancel_rename(w, cx)))
+            .child(Input::new(&r.input).small())
+            .children(r.error.clone().map(|e| {
+                div()
+                    .px_2()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(e)
+            }))
+    }
+
     fn next_env(&mut self, cx: &mut Context<Self>) {
         if self.envs.is_empty() {
             return;
@@ -602,6 +736,21 @@ impl RestPage {
         }
     }
 
+    /// A click on a request or a past send. The second half of a double-click may only be here
+    /// because the list moved, so it does nothing.
+    fn click_line(
+        &mut self,
+        ev: &gpui::ClickEvent,
+        line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ev.click_count() == 1 {
+            self.clicked = None;
+            self.jump_to(line, window, cx);
+        }
+    }
+
     fn file_list(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let cursor_line = self
@@ -614,6 +763,14 @@ impl RestPage {
         });
         let mut list = v_flex()
             .id("rest-files")
+            // On the list, not the row: the first click opens the file, which can move its row away.
+            .on_click(cx.listener(|this, ev: &gpui::ClickEvent, window, cx| {
+                if ev.click_count() == 2
+                    && let Some(name) = this.clicked.take()
+                {
+                    this.start_rename(&name, window, cx);
+                }
+            }))
             .w(px(240.0))
             .h_full()
             .overflow_y_scroll()
@@ -625,10 +782,14 @@ impl RestPage {
         names.push(ENV_FILE.to_owned());
         for (i, name) in names.into_iter().enumerate() {
             let open = self.open_name() == Some(name.as_str());
-            let n = name.clone();
-            list = list.child(
-                div()
+            let renaming = self.renaming.as_ref().filter(|r| r.from == name);
+            let unsaved = self.drafts.contains_key(&name);
+            let (n, menu_name, page) = (name.clone(), name.clone(), cx.entity().downgrade());
+            let row = match renaming {
+                Some(r) => self.rename_box(r, cx).into_any_element(),
+                None => div()
                     .id(("rest-file", i))
+                    .debug_selector(|| format!("rest-file-{name}"))
                     .px_2()
                     .py_1()
                     .rounded_md()
@@ -642,16 +803,54 @@ impl RestPage {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
                     .hover(|d| d.bg(theme.secondary))
-                    .child(if name == ENV_FILE {
-                        "Environments".to_owned()
-                    } else {
-                        name.clone()
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_file(&n, window, cx);
+                    .child(format!(
+                        "{}{}",
+                        if name == ENV_FILE {
+                            "Environments"
+                        } else {
+                            &name
+                        },
+                        if unsaved { " *" } else { "" }
+                    ))
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
+                        if ev.click_count() > 1 {
+                            return;
+                        }
+                        this.clicked = (n != ENV_FILE).then(|| n.clone());
+                        // A click on the open file only moves the keys there: its edits stay.
+                        if this.open_name() != Some(n.as_str()) {
+                            this.open_file(&n, window, cx);
+                        }
                         this.focus_editor(window, cx);
-                    })),
-            );
+                    }))
+                    .when(name != ENV_FILE, |d| {
+                        d.tooltip(|window, cx| {
+                            let tip = format!(
+                                "Double-click to rename ({})",
+                                crate::keymap::display_keys(RENAME_KEYS)
+                            );
+                            gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
+                        })
+                    })
+                    .map(|d| match name == ENV_FILE {
+                        true => d.into_any_element(),
+                        false => d
+                            .context_menu(move |menu, _, _| {
+                                let (page, name) = (page.clone(), menu_name.clone());
+                                menu.item(
+                                    PopupMenuItem::new("Rename")
+                                        .action(Box::new(Rename))
+                                        .on_click(move |_, window, cx| {
+                                            let _ = page.update(cx, |p, cx| {
+                                                p.start_rename(&name, window, cx)
+                                            });
+                                        }),
+                                )
+                            })
+                            .into_any_element(),
+                    }),
+            };
+            list = list.child(row);
             if open {
                 for (j, r) in self.rows.iter().enumerate() {
                     let line = r.line;
@@ -674,8 +873,8 @@ impl RestPage {
                                     .child(r.method.clone()),
                             )
                             .child(div().min_w_0().truncate().child(r.label.clone()))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.jump_to(line, window, cx)
+                            .on_click(cx.listener(move |this, ev, window, cx| {
+                                this.click_line(ev, line, window, cx)
                             })),
                     );
                 }
@@ -740,8 +939,8 @@ impl RestPage {
                                     .child(when),
                             )
                             .when_some(line, |d, line| {
-                                d.on_click(cx.listener(move |this, _, window, cx| {
-                                    this.jump_to(line, window, cx)
+                                d.on_click(cx.listener(move |this, ev, window, cx| {
+                                    this.click_line(ev, line, window, cx)
                                 }))
                             }),
                     );
@@ -1088,6 +1287,11 @@ impl Render for RestPage {
             .on_action(cx.listener(|this, _: &SaveResponse, _, cx| this.save_response(cx)))
             .on_action(cx.listener(|this, _: &NewRequest, window, cx| this.new_request(window, cx)))
             .on_action(cx.listener(|this, _: &NewFile, window, cx| this.start_new_file(window, cx)))
+            .on_action(cx.listener(|this, _: &Rename, window, cx| {
+                if let Some(name) = this.open_name().map(str::to_owned) {
+                    this.start_rename(&name, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NextEnv, _, cx| this.next_env(cx)))
             .on_action(cx.listener(|this, _: &NextFile, window, cx| this.next_file(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleRaw, _, cx| {
