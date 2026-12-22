@@ -78,12 +78,14 @@ pub async fn attach(folder: &Path) -> Result<Container, AgentError> {
         Some(id) => id,
         None => {
             devcontainer(&["up", "--workspace-folder", &path_arg(folder)]).await?;
-            find_container(folder).await?.ok_or_else(|| {
+            let id = find_container(folder).await?.ok_or_else(|| {
                 AgentError::Other(format!(
                     "devcontainer up ran, but no container is labelled with {}",
                     folder.display()
                 ))
-            })?
+            })?;
+            started().insert(folder_key(folder), id.clone());
+            id
         }
     };
     let c = Container { id, user, workdir };
@@ -109,6 +111,36 @@ pub fn parse_configuration(json: &str) -> Option<(String, String)> {
 }
 
 pub use pabrica_core::same_folder;
+
+/// Containers this app started with `devcontainer up`, by folder; idle stop touches only these.
+static STARTED: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn started() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, String>> {
+    STARTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn folder_key(folder: &Path) -> String {
+    folder
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
+/// The id of the container this app started for `folder`, if it has not stopped it since.
+pub fn started_here(folder: &Path) -> Option<String> {
+    started().get(&folder_key(folder)).cloned()
+}
+
+/// Stops (never removes) a container this app started: `docker stop`. The next `attach` starts it again.
+pub async fn stop(folder: &Path, id: &str) -> Result<(), AgentError> {
+    run("docker", &["stop", id]).await?;
+    started().remove(&folder_key(folder));
+    Ok(())
+}
 
 async fn find_container(folder: &Path) -> Result<Option<String>, AgentError> {
     let out = run(
@@ -299,6 +331,13 @@ mod tests {
             r"c:\Dev\cc-workspaces\2",
             Path::new(r"C:\Dev\cc-workspaces\3")
         ));
+    }
+
+    #[test]
+    fn only_containers_this_app_started_are_known_whatever_the_slashes() {
+        started().insert(folder_key(Path::new(r"C:\Dev\idle\1\")), "abc".into());
+        assert_eq!(started_here(Path::new("c:/dev/idle/1")), Some("abc".into()));
+        assert_eq!(started_here(Path::new("c:/dev/idle/2")), None);
     }
 
     #[test]

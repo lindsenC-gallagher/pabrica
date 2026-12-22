@@ -183,6 +183,17 @@ pub(super) fn internal_record(m: &Internal, at: Timestamp) -> Option<ActionRecor
         Internal::ChatGone { chat, .. } => {
             line(State, "chat.exited", chat.to_string(), Value::Null)
         }
+        Internal::IdleStopped {
+            agent,
+            folder,
+            container,
+            result,
+        } => {
+            let name = "container.idle_stop";
+            let mut a = failed(State, name, agent.to_string(), result.as_ref().err())?;
+            a.payload = json!({ "folder": folder, "container": container });
+            Some(a)
+        }
         Internal::CardPosted {
             chat,
             proposal,

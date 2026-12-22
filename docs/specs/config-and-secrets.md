@@ -37,6 +37,7 @@ agents:
   context: { compact_at: 0.60, fresh_at: 0.85 }
   permission_mode: acceptEdits
   allowed_tools: ["Bash(git status)", "Bash(git commit *)"]   # task sessions run these without asking
+  devcontainer_idle_mins: 5   # stop an idle dev container agent's container; 0 never
 repos:
   - { id: pabrica, path: C:/Dev/pabrica, default_branch: main, isolation: worktree,
       allowed_tools: ["Bash(cargo test *)", "Bash(cargo build *)"] }   # added to agents.allowed_tools

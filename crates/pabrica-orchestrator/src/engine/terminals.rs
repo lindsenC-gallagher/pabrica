@@ -96,6 +96,7 @@ impl Core {
     pub(super) fn open_shell(&self, row: Row, size: PtySize, reply: ReplyTx) {
         let untrusted = self.state.untrusted(&row);
         let (deps, tx, lock) = (self.deps.clone(), self.tx.clone(), self.setup_lock.clone());
+        let gate = self.container_gate.clone();
         tokio::spawn(async move {
             let cfg = deps.config.current();
             let repo = row.repo.as_ref().and_then(|id| cfg.repo(id)).cloned();
@@ -105,8 +106,9 @@ impl Core {
                     .ensure(&row, repo.as_ref(), untrusted, None)
                     .await
             };
+            let _attaching = gate.read().await;
             let ws = match ws {
-                Ok(w) => in_container(repo.as_ref(), &w.path, untrusted)
+                Ok(w) => in_container(deps.containers.as_ref(), repo.as_ref(), &w.path, untrusted)
                     .await
                     .map(|c| (w, c)),
                 Err(e) => Err(e.to_string()),
@@ -219,6 +221,7 @@ impl Core {
                 ready: Some(ready_tx),
                 session,
                 local: false,
+                folder: None,
             },
         );
         Ok(Reply::Terminal { id })

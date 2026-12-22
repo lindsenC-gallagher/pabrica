@@ -983,6 +983,7 @@ impl FakeState {
             temp: vec![TempSession {
                 label: "Ask Claude: what is blocked?".into(),
             }],
+            idle_stopped: Default::default(),
         }
     }
 

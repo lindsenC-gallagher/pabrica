@@ -148,6 +148,12 @@ impl State {
             max_active_rows: self.limits.max_active_rows as u32,
             claude_limits: self.claude_limits.clone(),
             temp: Vec::new(),
+            idle_stopped: self
+                .idle
+                .stopped
+                .iter()
+                .map(|(a, at)| (a.to_string(), *at))
+                .collect(),
         }
     }
 

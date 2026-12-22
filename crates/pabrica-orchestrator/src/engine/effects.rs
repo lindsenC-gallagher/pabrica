@@ -85,6 +85,7 @@ impl Core {
                 let me = self.state.me_on(&pr.provider).login;
                 Some((self.provider(&pr.provider)?, pr, me))
             });
+        let gate = self.container_gate.clone();
         let clone = self.state.agent_clones.get(&l.session.agent_id).cloned();
         tokio::spawn(async move {
             let cfg = deps.config.current();
@@ -118,13 +119,22 @@ impl Core {
                     return;
                 }
             };
-            let container = match in_container(repo.as_ref(), &workspace.path, untrusted).await {
+            let attaching = gate.read().await;
+            let container = match in_container(
+                deps.containers.as_ref(),
+                repo.as_ref(),
+                &workspace.path,
+                untrusted,
+            )
+            .await
+            {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = tx.send(fail(e));
                     return;
                 }
             };
+            drop(attaching);
             let effort = cfg
                 .agents
                 .effort
@@ -212,8 +222,10 @@ impl Core {
         // Save "started" before any process starts, so a crash never leaves one unrecorded.
         self.flush().await;
         for l in launches {
+            self.state.idle.working(&l.session.agent_id);
             self.launch(l);
         }
+        self.stop_idle_containers(now);
     }
 
     /// Logs each task the scheduler starts, and each new reason a ready task waits.

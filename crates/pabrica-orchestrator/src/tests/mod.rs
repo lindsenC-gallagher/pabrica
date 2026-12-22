@@ -155,6 +155,42 @@ struct FakeWorkspaces {
     merge: Mutex<Option<MergeOutcome>>,
 }
 
+/// Records attaches and stops; an attach counts as one pabrica started, like `devcontainer up`.
+#[derive(Default)]
+struct FakeContainers {
+    attached: Mutex<Vec<std::path::PathBuf>>,
+    started: Mutex<HashMap<std::path::PathBuf, String>>,
+    stopped: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl crate::Containers for FakeContainers {
+    async fn attach(
+        &self,
+        folder: &std::path::Path,
+    ) -> Result<pabrica_agents::devcontainer::Container, String> {
+        self.attached.lock().unwrap().push(folder.into());
+        let id = format!("c{}", self.attached.lock().unwrap().len());
+        self.started
+            .lock()
+            .unwrap()
+            .insert(folder.into(), id.clone());
+        Ok(pabrica_agents::devcontainer::Container {
+            id,
+            user: "dev".into(),
+            workdir: "/workspaces/app".into(),
+        })
+    }
+    fn started_here(&self, folder: &std::path::Path) -> Option<String> {
+        self.started.lock().unwrap().get(folder).cloned()
+    }
+    async fn stop(&self, folder: &std::path::Path, id: &str) -> Result<(), String> {
+        self.started.lock().unwrap().remove(folder);
+        self.stopped.lock().unwrap().push(id.into());
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl Workspaces for Arc<FakeWorkspaces> {
     async fn ensure(
@@ -162,7 +198,7 @@ impl Workspaces for Arc<FakeWorkspaces> {
         row: &Row,
         repo: Option<&RepoConfig>,
         untrusted: bool,
-        _clone: Option<&std::path::Path>,
+        clone: Option<&std::path::Path>,
     ) -> Result<Workspace, WorkspaceError> {
         self.branches.lock().unwrap().push(row.branch.clone());
         self.untrusted.lock().unwrap().push(untrusted);
@@ -172,7 +208,11 @@ impl Workspaces for Arc<FakeWorkspaces> {
         let delay = *self.delay.lock().unwrap();
         tokio::time::sleep(delay).await;
         Ok(Workspace {
-            path: format!("/ws/{}", row_slug(row)).into(),
+            // A row of a pooled repo holds its first clone, as a row shell finds it.
+            path: clone
+                .map(Into::into)
+                .or_else(|| repo.and_then(|r| r.pool.first().cloned()))
+                .unwrap_or_else(|| format!("/ws/{}", row_slug(row)).into()),
             branch: repo.map(|_| format!("pabrica/{}", row_slug(row))),
             brief: self.brief.lock().unwrap().clone(),
             env: Vec::new(),
@@ -215,6 +255,17 @@ impl Workspaces for Arc<FakeWorkspaces> {
             .unwrap()
             .clone()
             .unwrap_or(MergeOutcome::Merged))
+    }
+    /// Every clone free; enough for one row per pooled repo.
+    fn pool(
+        &self,
+        repo: &RepoConfig,
+        _open: &std::collections::HashSet<RowId>,
+    ) -> Option<PoolSlots> {
+        (!repo.pool.is_empty()).then(|| PoolSlots {
+            free: repo.pool.clone(),
+            held: Default::default(),
+        })
     }
 }
 
@@ -436,6 +487,7 @@ impl Ptys for FakePtys {
 struct H {
     ptys: FakePtys,
     engine: EngineHandle,
+    containers: Arc<FakeContainers>,
     events_in: flume::Sender<Vec<IntegrationEvent>>,
     events: flume::Receiver<Event>,
     driver: LiveDriver,
@@ -635,6 +687,7 @@ impl H {
         let notifier = Arc::new(RecordingNotifier::default());
         let clock = Arc::new(FakeClock::new(t0()));
         let ptys = FakePtys::default();
+        let containers = Arc::new(FakeContainers::default());
         let secrets = Arc::new(MemorySecretStore::new());
         let connector = FakeConnector::default();
         let config = Arc::new(TestConfig::new(cfg));
@@ -669,6 +722,7 @@ impl H {
             themes: None,
             ptys: Arc::new(ptys.clone()),
             connector: Arc::new(connector.clone()),
+            containers: containers.clone(),
             devops: Default::default(),
             usage: Some(usage_rx),
             limits: Some(limits_rx),
@@ -689,6 +743,7 @@ impl H {
         Self {
             engine: running.handle,
             ptys,
+            containers,
             events_in: running.integration_events,
             events,
             driver,
@@ -855,6 +910,7 @@ mod comment_tests;
 mod demo_tests;
 mod flows;
 mod ghplus_tests;
+mod idle_tests;
 mod models;
 mod restart_tests;
 mod review3;

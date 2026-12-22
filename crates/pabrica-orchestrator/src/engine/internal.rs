@@ -164,6 +164,7 @@ impl Core {
                 let r = workspace
                     .map_err(|e| EngineError::new(ErrorCode::Internal, e))
                     .and_then(|(ws, container)| {
+                        let folder = container.is_some().then(|| ws.path.clone());
                         let mut spec = PtySpec::shell(ws.path, size);
                         spec.env = vec![("PABRICA_ROW_ID".into(), row.to_string())];
                         spec.env.extend(ws.env);
@@ -171,7 +172,13 @@ impl Core {
                         if let Some(c) = &container {
                             spec = spec.in_container(c, "bash");
                         }
-                        self.start_terminal(spec, None, now)
+                        let r = self.start_terminal(spec, None, now);
+                        if let Ok(Reply::Terminal { id }) = &r
+                            && let Some(t) = self.terminals.get_mut(id)
+                        {
+                            t.folder = folder;
+                        }
+                        r
                     });
                 let _ = reply.send(r);
             }
@@ -242,6 +249,9 @@ impl Core {
                 self.poll_pagerduty(now);
             }
             Internal::DevopsChecked(list) => self.state.on_devops_checked(list),
+            Internal::IdleStopped { agent, result, .. } => {
+                self.state.idle.done(&agent, result.is_ok(), now)
+            }
             Internal::ChatGone { chat, epoch } => {
                 if self
                     .chat_controls

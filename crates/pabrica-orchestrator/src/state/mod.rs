@@ -183,6 +183,8 @@ pub struct State {
     pub shifts: Vec<pabrica_integrations::pagerduty::OnCallShift>,
     /// The latest Claude rate-limit report per window; never saved.
     pub claude_limits: pabrica_core::ClaudeLimits,
+    /// Dev container agents idle, stopping or stopped for idleness (`agents.devcontainer_idle_mins`).
+    pub idle: crate::idle_stop::IdleStops,
     pub last_toast: HashMap<RowId, Timestamp>,
     /// YOLO rows: questions already answered for me, and answers waiting for a turn end (U9).
     pub yolo: crate::yolo::YoloState,
@@ -291,6 +293,7 @@ impl State {
             web_hosts: Vec::new(),
             auto_start_pending: HashMap::new(),
             claude_limits: Default::default(),
+            idle: Default::default(),
             shifts: Vec::new(),
             incidents: loaded
                 .kv

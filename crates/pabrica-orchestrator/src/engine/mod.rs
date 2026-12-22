@@ -26,6 +26,7 @@ mod commands;
 mod effects;
 mod execute;
 mod ghplus;
+mod idle;
 mod internal;
 mod language;
 mod providers;
@@ -50,6 +51,8 @@ pub struct EngineDeps {
     pub secrets: Option<Arc<dyn SecretStore>>,
     pub themes: Option<Arc<dyn ThemeApi>>,
     pub ptys: Arc<dyn Ptys>,
+    /// Starts and stops dev containers (`devcontainer up`, `docker stop`).
+    pub containers: Arc<dyn crate::Containers>,
     /// Builds throwaway providers for `integration.test`.
     pub connector: Arc<dyn crate::Connector>,
     /// Kubernetes and CloudWatch clients for `devops.*`, kept so connections are reused.
@@ -232,6 +235,13 @@ enum Internal {
         chat: ChatId,
         epoch: u64,
     },
+    /// A dev container agent's idle container was stopped, or not.
+    IdleStopped {
+        agent: AgentId,
+        folder: PathBuf,
+        container: String,
+        result: Result<(), String>,
+    },
     /// An approved chat card was posted, or not.
     CardPosted {
         chat: ChatId,
@@ -250,6 +260,8 @@ struct Term {
     session: Option<SessionId>,
     /// A plain shell on this PC (`TerminalTarget::Local`): only the window may type into it.
     local: bool,
+    /// The dev container folder a row shell runs in, so idle stop leaves that container up.
+    folder: Option<PathBuf>,
 }
 
 type ReplyTx = flume::Sender<Result<Reply, EngineError>>;
@@ -275,6 +287,8 @@ struct Core {
     /// `pending_prompt` as last saved, so a note to an agent survives a restart.
     saved_prompts: HashMap<TaskId, String>,
     setup_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Attaching to a dev container reads it; an idle stop writes it, so neither runs mid-way through the other.
+    container_gate: Arc<tokio::sync::RwLock<()>>,
     terminals: HashMap<TerminalId, Term>,
     next_terminal: u64,
     chats: Chats,
@@ -462,6 +476,7 @@ async fn run(
         last_orch: None,
         saved_prompts: HashMap::new(),
         setup_lock: Arc::new(tokio::sync::Mutex::new(())),
+        container_gate: Default::default(),
         terminals: HashMap::new(),
         next_terminal: 0,
         chats,
@@ -629,6 +644,7 @@ fn short(sha: &str) -> &str {
 /// The repo's dev container for `folder`, when the repo runs in one (`repos[].devcontainer`).
 /// Never for untrusted code: `devcontainer up` runs the PR's `initializeCommand` on the host (S2).
 async fn in_container(
+    containers: &dyn crate::Containers,
     repo: Option<&pabrica_config::RepoConfig>,
     folder: &std::path::Path,
     untrusted: bool,
@@ -636,10 +652,7 @@ async fn in_container(
     if untrusted || !repo.is_some_and(|r| r.devcontainer) {
         return Ok(None);
     }
-    pabrica_agents::devcontainer::attach(folder)
-        .await
-        .map(Some)
-        .map_err(|e| e.to_string())
+    containers.attach(folder).await.map(Some)
 }
 
 /// Where `pabrica api` in a dev container reaches the app; set everywhere, used only in containers.
@@ -730,7 +743,7 @@ mod container_tests {
         let folder = std::path::Path::new("C:/no/such/worktree");
         // `attach` is never reached: it would run `devcontainer up` on the PR's own config.
         assert_eq!(
-            super::in_container(Some(&repo), folder, true).await,
+            super::in_container(&crate::DevContainers, Some(&repo), folder, true).await,
             Ok(None)
         );
     }

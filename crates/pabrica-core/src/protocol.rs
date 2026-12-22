@@ -1830,6 +1830,9 @@ pub struct OrchestratorState {
     /// Short-lived Claude runs outside tasks (Ask Claude turns, clone set-up), for the Agents list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub temp: Vec<TempSession>,
+    /// Dev container agents whose container pabrica stopped for sitting idle, by agent id, with when.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub idle_stopped: std::collections::BTreeMap<String, Timestamp>,
 }
 
 /// One backup in `<data>/backups`: a dated folder or a before-migration copy.

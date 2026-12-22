@@ -37,6 +37,8 @@ orchestrator:
 #     Never given to sessions reviewing someone else's code. Repos can add their own.
 #   web_hosts: hosts a YOLO row's agents may WebFetch without asking, such as ["docs.rs"].
 #     Every other fetch, and every web search, waits for you.
+#   devcontainer_idle_mins: minutes a dev container agent sits with no task before pabrica
+#     stops the container it started (`docker stop`, never removed). 0 never stops it.
 agents:
   context:
     compact_at: 0.6
@@ -45,6 +47,7 @@ agents:
   chat_model: opus
   models: {}
   allowed_tools: []
+  devcontainer_idle_mins: 5
 
 # Local repositories agents may work in.
 #   - id: pabrica
