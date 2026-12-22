@@ -128,6 +128,8 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Logs gets its own sidebar menu (2026-12-20).** Logs are not only CloudWatch (local files, S3, rotated and gzipped parts), so move Logs out of the DevOps submenu into a top-level page of its own. CloudWatch becomes one source among several; it can still use the DevOps environments for profile, region and log groups. Pairs with the timburr rewrite and the Ask Claude log entries below.
 
+- **Overview dashboard shows Command Centre services only (2026-12-22).** Drop every `ccp-*` and `smb-*` series from `~/.config/pabrica/dashboards/overview.yaml`; keep only the Command Centre ones (app, apigateway, web-bff, licensing, arw, kloaker and the other `commandcentre-*` jobs and pods). Filter in each query, such as `job=~"commandcentre-.*"` and `pod=~"commandcentre-.*"`, so it holds for every environment.
+
 - **Dashboards switch between local time and UTC (2026-12-22).** A toggle on the Prometheus dashboard toolbar, as in Grafana: chart time labels, tooltips, the range label and the custom range box all follow it (today they are always local). The pick is remembered.
 
 - **Manage dashboards inside the Dashboards view (2026-12-22).** The gear next to "DevOps / Dashboards" should not jump to Settings → DevOps. It should open a manage panel inside the Dashboards view itself: list every log and Prometheus dashboard, rename, reorder, delete (files still move to `backups/deleted-dashboards/`), make a new Prometheus dashboard, and edit its panels (title, type, query, unit, width) and its default range and refresh, saving back to the YAML file. Settings → DevOps can keep its list or drop it once this lands.
