@@ -149,6 +149,46 @@ pub fn apply_pending_restore(
     Ok(Some(name))
 }
 
+/// At start, when the database will not open at all: moves it (and its WAL) to
+/// `backups/broken-<stamp>/` and copies the newest dated backup in. `None` when there is none.
+pub fn recover_unopenable(
+    data_dir: &Path,
+    stamp: &str,
+    error: &str,
+) -> anyhow::Result<Option<RestoreOffer>> {
+    let root = data_dir.join("backups");
+    let Some(name) = list(data_dir)
+        .into_iter()
+        .map(|b| b.name)
+        .find(|n| NaiveDate::parse_from_str(n, "%Y-%m-%d").is_ok())
+    else {
+        return Ok(None);
+    };
+    let Some(from) = database_in(&root, &name) else {
+        return Ok(None);
+    };
+    let keep = root.join(format!("broken-{stamp}"));
+    std::fs::create_dir_all(&keep)?;
+    let db = data_dir.join("pabrica.db");
+    for suffix in ["", "-wal", "-shm"] {
+        let f = PathBuf::from(format!("{}{suffix}", db.display()));
+        if f.exists() {
+            std::fs::rename(&f, keep.join(format!("pabrica.db{suffix}")))
+                .with_context(|| format!("moving {} aside", f.display()))?;
+        }
+    }
+    std::fs::copy(&from, &db).context("putting the database back")?;
+    Ok(Some(RestoreOffer {
+        problem: format!(
+            "The database would not open ({error}), so pabrica put back the {name} copy. \
+             The broken file is in backups/broken-{stamp}."
+        ),
+        backup: Some(name),
+        config_only: false,
+        restored: true,
+    }))
+}
+
 /// At start: what is damaged and the newest dated backup that puts it right; `None` when all is well.
 pub fn restore_offer(
     data_dir: &Path,
@@ -166,6 +206,7 @@ pub fn restore_offer(
             problem: format!("The database fails its integrity check: {first}"),
             backup: dated.next(),
             config_only: false,
+            restored: false,
         });
     }
     let problem = config_problem?;
@@ -173,6 +214,7 @@ pub fn restore_offer(
         problem: format!("config.yaml does not load: {problem}"),
         backup: dated.find(|n| config_loads(&root.join(n).join("config").join("config.yaml"))),
         config_only: true,
+        restored: false,
     })
 }
 
@@ -294,6 +336,35 @@ mod tests {
             assert_eq!(database_in(&root, name), None, "{name}");
             assert!(stage_restore(dir.path(), name).is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_database_that_will_not_open_is_swapped_for_the_newest_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, config) = (dir.path().join("data"), dir.path().join("config"));
+        std::fs::create_dir_all(&config).unwrap();
+        assert!(recover_unopenable(&data, "t1", "x").unwrap().is_none(), "no backup yet");
+        let db = data.join("pabrica.db");
+        {
+            let store = Store::open(&db).unwrap();
+            store.kv_set("k", &"good").unwrap();
+            now(&store, &data, &config, day(20)).unwrap();
+        }
+        std::fs::write(&db, b"not a database at all").unwrap();
+        let _ = std::fs::remove_file(data.join("pabrica.db-wal"));
+        assert!(Store::open(&db).is_err());
+
+        let offer = recover_unopenable(&data, "t1", "file is not a database")
+            .unwrap()
+            .unwrap();
+        assert!(offer.restored && !offer.config_only);
+        assert!(offer.problem.contains("broken-t1"), "{}", offer.problem);
+        let store = Store::open(&db).unwrap();
+        assert_eq!(store.kv_get::<String>("k").unwrap().as_deref(), Some("good"));
+        assert_eq!(
+            std::fs::read(data.join("backups/broken-t1/pabrica.db")).unwrap(),
+            b"not a database at all"
+        );
     }
 
     #[test]

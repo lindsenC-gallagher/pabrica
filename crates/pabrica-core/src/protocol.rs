@@ -1634,6 +1634,9 @@ pub struct RestoreOffer {
     /// Only the config is broken: put back just its `config.yaml`, keeping the database.
     #[serde(default)]
     pub config_only: bool,
+    /// Already put back at start, because the database would not open at all.
+    #[serde(default)]
+    pub restored: bool,
 }
 
 /// A short-lived Claude run: what it is doing.

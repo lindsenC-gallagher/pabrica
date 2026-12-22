@@ -1,7 +1,10 @@
 //! A bar under the top bar when the database or config was damaged at start, offering to put the
 //! newest good backup back.
 
-use gpui::{Context, IntoElement, ParentElement, Render, SharedString, Styled, Window, div};
+use gpui::{
+    Context, IntoElement, prelude::FluentBuilder as _, ParentElement, Render, SharedString, Styled, Window,
+    div,
+};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, h_flex};
 use pabrica_core::{Command, EngineHandle, Reply, RestoreOffer};
@@ -59,6 +62,22 @@ impl RestoreBanner {
     }
 }
 
+/// Starts a fresh pabrica that waits for this one to exit, then quits this one.
+fn restart(cx: &mut gpui::App) {
+    let started = std::env::current_exe().and_then(|exe| {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--restarted");
+        if pabrica_config::profile().is_demo() {
+            cmd.arg("--demo");
+        }
+        cmd.spawn()
+    });
+    match started {
+        Ok(_) => cx.quit(),
+        Err(e) => eprintln!("pabrica: could not restart: {e}"),
+    }
+}
+
 fn restore_label(backup: &str) -> String {
     format!("Restore {backup} copy")
 }
@@ -82,7 +101,7 @@ impl Render for RestoreBanner {
         };
         let theme = cx.theme();
         let keep = Button::new("restore-offer-keep")
-            .label(if self.note.is_some() {
+            .label(if self.note.is_some() || offer.restored {
                 "Close"
             } else {
                 "Keep going"
@@ -93,8 +112,18 @@ impl Render for RestoreBanner {
                 s.hidden = true;
                 cx.notify();
             }));
+        let restart_now = Button::new("restore-offer-restart")
+            .label("Restart now")
+            .primary()
+            .xsmall()
+            .on_click(|_, _, cx| restart(cx));
+        let staged = self.note.is_some() && !offer.config_only;
         let action = match (&self.note, &offer.backup) {
-            (Some(note), _) => div().child(SharedString::from(note.clone())),
+            _ if offer.restored => div(),
+            (Some(note), _) => h_flex()
+                .gap_2()
+                .child(SharedString::from(note.clone()))
+                .when(staged && note.ends_with("now."), |d| d.child(restart_now)),
             (None, Some(b)) => div().child(
                 Button::new("restore-offer-restore")
                     .label(restore_label(b))
@@ -134,6 +163,7 @@ mod tests {
             problem: "The database fails its integrity check: page 3".into(),
             backup: Some("2026-12-20".into()),
             config_only,
+            restored: false,
         }
     }
 

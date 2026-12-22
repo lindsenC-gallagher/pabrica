@@ -48,13 +48,27 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
         tracing::warn!("theme reload is off: {e}");
     }
     let db = paths.data_dir.join("pabrica.db");
-    let store = Store::open(&db).context("opening the database")?;
+    let (store, recovered) = match Store::open(&db) {
+        Ok(s) => (s, None),
+        Err(e) => {
+            tracing::error!("the database will not open: {e:#}");
+            let Some(offer) =
+                crate::backup::recover_unopenable(&paths.data_dir, &stamp, &e.to_string())?
+            else {
+                return Err(anyhow::Error::new(e).context("opening the database"));
+            };
+            let store = Store::open(&db).context("opening the restored database")?;
+            (store, Some(offer))
+        }
+    };
     install_panic_hook(db);
-    let restore_offer = check_at_start(&store, &config, paths);
+    let restore_offer = recovered.or_else(|| check_at_start(&store, &config, paths));
     start_backups(
         &store,
         paths,
-        restore_offer.as_ref().is_some_and(|o| !o.config_only),
+        restore_offer
+            .as_ref()
+            .is_some_and(|o| !o.config_only && !o.restored),
     )?;
     let secrets: Arc<dyn SecretStore> = Arc::new(system_secret_store());
     let cfg = config.current();

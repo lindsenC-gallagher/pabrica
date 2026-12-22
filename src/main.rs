@@ -19,6 +19,9 @@ struct Cli {
     /// Set by the login entry; with `app.start_minimised` the window starts minimised.
     #[arg(long, hide = true)]
     at_login: bool,
+    /// Set by Restart now: wait for the old window to exit before starting.
+    #[arg(long, hide = true)]
+    restarted: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -89,6 +92,15 @@ fn main() -> anyhow::Result<()> {
                     paths.config_dir.display(),
                     paths.data_dir.display()
                 );
+            }
+            if cli.restarted {
+                // Up to 30 s for the old app to let go of its socket.
+                for _ in 0..120 {
+                    if pabrica_api::ApiClient::connect(&socket).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
             }
             // One app per profile: a second launch brings the first one forward.
             if !cli.fake && pabrica_api::focus_running_app(&socket) {
