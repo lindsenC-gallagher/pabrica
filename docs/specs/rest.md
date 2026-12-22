@@ -111,11 +111,25 @@ Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Setti
 | Alt+N | New request at the end of the file |
 | Ctrl+Alt+N | New `.http` file |
 | F2 | Rename the open file |
+| Ctrl+Shift+E | Move the keys to the list |
 | Alt+E | Next environment |
 | Alt+F | Next file |
 | Alt+R | Raw body on or off |
 | Alt+V | Headers or body |
 | Ctrl+Shift+S | Save the response body to a file |
+
+### Moving around by key
+
+- **Between panes:** in vim style, `Ctrl+H` goes from the editor or response to the list, and from the list to the sidebar. `Ctrl+L` goes from the list to the editor. `Ctrl+J` and `Ctrl+K` step through list, editor and response, then on to the app's other panes (DECISIONS K9). They work in insert mode too. In the default style, `Ctrl+Shift+E` goes to the list.
+- **In the list:** the cursor and a frame show where the keys go. While the editor has the keys, a dimmed cursor marks its request.
+
+| Key in the list | Does |
+|---|---|
+| `j` / `k`, arrows | Down, up. On a request, the editor's cursor follows, so Ctrl+Enter sends that one |
+| `g g` / `G` | First, last |
+| Enter | Open the file or request and move to the editor |
+| `l` | Open the file and stay in the list |
+| F2 | Rename the file under the cursor |
 
 ## Sending (`rest.send`)
 
@@ -143,4 +157,4 @@ Rules:
 
 ## Status
 
-Done (2026-12-22): the file engine, with 10 tests. The page and `rest.send` (2026-12-22): engine command with 5 tests, page logic with 3 tests and the page with 3 gpui tests. Dynamic variables, history and Save body (2026-12-22): `dynamic.rs` with 4 tests, `dollar_names_are_made_at_send_time_and_unknown_ones_are_errors`, `dynamic_variables_fill_in_fresh_on_each_send`, `history_keeps_the_newest_sends_per_file_and_finds_their_rows` and `a_saved_response_is_named_after_its_request`. The request line now keeps spaces inside `{{ }}`, so `{{$randomInt 1 9}}` works in a URL. Rename and kept edits (2026-12-23): `a_rename_never_overwrites_and_can_change_only_the_case`, `typed_names_get_one_extension_and_device_names_are_refused`, `f2_renames_the_open_file_in_place_and_keeps_its_edits_and_history` and `a_double_click_renames_and_other_files_keep_their_unsaved_edits`. Vim keys (2026-12-23): `vim_keys_edit_the_file_and_the_pages_own_keys_still_work` and `another_text_keeps_the_register_but_not_the_undo_marks_or_mode`. The Files tab and this page share `detail/vim.rs` (the keys) and `detail/vim_editor.rs` (which joins them to an editor).
+Done (2026-12-22): the file engine, with 10 tests. The page and `rest.send` (2026-12-22): engine command with 5 tests, page logic with 3 tests and the page with 3 gpui tests. Dynamic variables, history and Save body (2026-12-22): `dynamic.rs` with 4 tests, `dollar_names_are_made_at_send_time_and_unknown_ones_are_errors`, `dynamic_variables_fill_in_fresh_on_each_send`, `history_keeps_the_newest_sends_per_file_and_finds_their_rows` and `a_saved_response_is_named_after_its_request`. The request line now keeps spaces inside `{{ }}`, so `{{$randomInt 1 9}}` works in a URL. Rename and kept edits (2026-12-23): `a_rename_never_overwrites_and_can_change_only_the_case`, `typed_names_get_one_extension_and_device_names_are_refused`, `f2_renames_the_open_file_in_place_and_keeps_its_edits_and_history` and `a_double_click_renames_and_other_files_keep_their_unsaved_edits`. Vim keys (2026-12-23): `vim_keys_edit_the_file_and_the_pages_own_keys_still_work` and `another_text_keeps_the_register_but_not_the_undo_marks_or_mode`. The Files tab and this page share `detail/vim.rs` (the keys) and `detail/vim_editor.rs` (which joins them to an editor). Moving by key (2026-12-23): `the_list_is_worked_by_key_and_the_editor_follows_its_cursor` and `the_rest_editor_is_left_with_the_pane_keys_in_any_mode`.

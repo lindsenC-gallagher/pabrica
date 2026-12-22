@@ -334,3 +334,61 @@ fn vim_keys_edit_the_file_and_the_pages_own_keys_still_work() {
     cx.simulate_input("j");
     assert_eq!(text(cx), "jGET https://z\n");
 }
+
+#[test]
+fn the_list_is_worked_by_key_and_the_editor_follows_its_cursor() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = folder();
+    std::fs::write(d.path().join("z.http"), "### Z\nGET https://z\n").unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    page.update_in(cx, |p, window, cx| p.focus_editor(window, cx));
+    let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+    let on = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.items()[p.cursor].clone());
+    let in_list = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| page.read(cx).list_focus.is_focused(window))
+    };
+    let line = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, cx| {
+            let open = p.open.as_ref().unwrap();
+            open.editor.read(cx).cursor_position().line as usize
+        })
+    };
+    cx.simulate_keystrokes("ctrl-shift-e");
+    draw(cx);
+    assert!(in_list(cx));
+    let create = page.read_with(cx, |p, _| p.rows[1].line);
+    cx.simulate_keystrokes("g g j j");
+    assert_eq!(on(cx), Item::Request(Some(create)));
+    assert_eq!(
+        line(cx),
+        create,
+        "the editor's cursor follows, so Send sends this one"
+    );
+    assert!(in_list(cx), "and the list keeps the keys");
+    // `l` shows the next file and stays; its requests are then in reach.
+    cx.simulate_keystrokes("j l");
+    draw(cx);
+    assert_eq!(on(cx), Item::File("z.http".into()));
+    page.read_with(cx, |p, _| assert_eq!(p.open_name(), Some("z.http")));
+    assert!(in_list(cx));
+    // F2 renames the file under the cursor, and the list gets the keys back on it.
+    cx.simulate_keystrokes("k f2");
+    cx.simulate_input("jj");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert_eq!(on(cx), Item::File("jj.http".into()));
+    assert!(in_list(cx));
+    page.read_with(cx, |p, _| assert_eq!(p.open_name(), Some("z.http")));
+    cx.simulate_keystrokes("shift-g");
+    assert_eq!(on(cx), Item::File(ENV_FILE.into()));
+    // Enter goes on to the editor.
+    cx.simulate_keystrokes("g g enter");
+    draw(cx);
+    page.read_with(cx, |p, _| assert_eq!(p.open_name(), Some("jj.http")));
+    assert!(!in_list(cx));
+    cx.simulate_input("x");
+    page.read_with(cx, |p, cx| {
+        assert!(p.dirty(cx), "typing lands in the editor")
+    });
+}

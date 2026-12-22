@@ -1378,6 +1378,9 @@ pub const FILES_GROUP: &str = "Files";
 pub const VIM_GROUP: &str = "Vim";
 /// Vim keys stay out of text boxes and the terminal, which need the plain letters and Space.
 const NOT_TYPING: &str = "!Input && !Terminal";
+/// Moving between panes also works from the REST page's editors, which hold the keys all the time.
+/// Matched on the editor itself, so Ctrl+H beats its Replace.
+const PANES: &str = "(!Input && !Terminal) || (RestEditor > Input)";
 /// Back and forward, except in the text panes where Ctrl+F and Ctrl+B page the text.
 const NOT_PAGING: &str = "!Input && !Terminal && !Detail && !ChatPanel && !KeySheet";
 /// A web tab or the PRs page: not the board, whose `d d` and `u` win, nor a pane with its own `d` and `u`.
@@ -1389,7 +1392,7 @@ const SEARCH_BOX: &str = "Palette > Input";
 pub static VIM_SHORTCUTS: &[Shortcut] = &[
     s(
         "ctrl-h",
-        Some(NOT_TYPING),
+        Some(PANES),
         || Box::new(FocusPaneLeft),
         VIM_GROUP,
         "Focus the pane to the left",
@@ -1397,7 +1400,7 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "ctrl-l",
-        Some(NOT_TYPING),
+        Some(PANES),
         || Box::new(FocusPaneRight),
         VIM_GROUP,
         "Focus the pane to the right",
@@ -1405,7 +1408,7 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "ctrl-j",
-        Some(NOT_TYPING),
+        Some(PANES),
         || Box::new(FocusPaneNext),
         VIM_GROUP,
         "Focus the next pane",
@@ -1413,7 +1416,7 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "ctrl-k",
-        Some(NOT_TYPING),
+        Some(PANES),
         || Box::new(FocusPanePrev),
         VIM_GROUP,
         "Focus the previous pane",

@@ -33,6 +33,7 @@ const PAGES: &[(&str, &[&str])] = &[
     ("DevOps", &["DevopsPage"]),
     ("Logs", &["LogsPage"]),
     ("Timesheet", &["TimesheetPage"]),
+    ("REST", &["RestPage", "RestList"]),
     ("Ask Claude", &["ChatPanel"]),
     ("Terminal", &["Terminal"]),
     ("Files tab", &["FilesView", "FilesTree"]),

@@ -1527,3 +1527,56 @@ fn devops_logs_stays_on_devops() {
         });
     });
 }
+
+#[test]
+fn the_rest_editor_is_left_with_the_pane_keys_in_any_mode() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a.http"), "### A\nGET https://a\n").unwrap();
+        let rest = ws.read_with(cx, |w, _| w.rest.clone());
+        ws.update_in(cx, |w, window, cx| {
+            w.go(pabrica_core::Route::Rest, window, cx)
+        });
+        settle(cx);
+        rest.update_in(cx, |r, window, cx| {
+            r.dir = d.path().to_path_buf();
+            r.reload(window, cx);
+        });
+        let list = rest.read_with(cx, |r, _| r.list_focus.clone());
+        for vim in [true, false] {
+            rest.update(cx, |r, cx| r.set_vim(vim, cx));
+            let editor = cx.update(|_, cx| rest.focus_handle(cx));
+            cx.update(|window, cx| window.focus(&editor, cx));
+            settle(cx);
+            // Insert mode, or plain typing with the editor's vim keys off.
+            cx.simulate_keystrokes("i ctrl-h");
+            assert_eq!(
+                focused(cx),
+                Some(list.clone()),
+                "Ctrl+H: the list (vim {vim})"
+            );
+            cx.simulate_keystrokes("ctrl-l");
+            assert_eq!(
+                focused(cx),
+                Some(editor.clone()),
+                "Ctrl+L: back to the editor"
+            );
+            cx.simulate_keystrokes("ctrl-k");
+            assert_eq!(focused(cx), Some(list.clone()), "Ctrl+K: the pane before");
+            cx.simulate_keystrokes("ctrl-j");
+            assert_eq!(focused(cx), Some(editor.clone()), "Ctrl+J: the next pane");
+            cx.simulate_keystrokes("ctrl-h ctrl-h");
+            let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+            assert!(
+                cx.update(|w, cx| sidebar.focus_handle(cx).contains_focused(w, cx)),
+                "Ctrl+H on the list: the sidebar"
+            );
+        }
+        // The list is no text box, so the leader opens there.
+        cx.update(|window, cx| window.focus(&list, cx));
+        cx.simulate_keystrokes("space");
+        assert!(ws.read_with(cx, |w, _| w.leader.is_some()));
+    });
+}

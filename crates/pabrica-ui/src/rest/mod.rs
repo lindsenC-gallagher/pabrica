@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, Global, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, Render, Styled, Subscription, Window, div, prelude::*,
-    px,
+    IntoElement, KeyBinding, ParentElement, Render, ScrollHandle, Styled, Subscription, Window,
+    div, prelude::*, px,
 };
 use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants};
@@ -21,6 +21,8 @@ use pabrica_core::rest::{RestResponse, RestSend};
 use pabrica_core::{Command, EngineHandle, Reply, SecretKey};
 
 use crate::detail::files::{vim::Vim, vim_editor};
+use crate::keymap::{FocusPaneLeft, FocusPaneNext, FocusPanePrev, FocusPaneRight};
+use crate::shell::PaneStep;
 pub use logic::*;
 
 gpui::actions!(
@@ -37,10 +39,21 @@ gpui::actions!(
         ToggleHeaders,
         SaveResponse,
         CancelInput,
+        FocusList,
+        ListDown,
+        ListUp,
+        ListFirst,
+        ListLast,
+        ListOpen,
+        ListShow,
     ]
 );
 
 pub const CONTEXT: &str = "RestPage";
+/// Around the file's editor and the response's: the pane keys work in here (`keymap::PANES`).
+const EDITOR_CONTEXT: &str = "RestEditor";
+/// The list has the keys; the rename box inside it takes plain typing.
+const LIST: &str = "RestList && !Input";
 /// The new file name, rename and secret boxes: Esc closes them.
 const INPUT_CONTEXT: &str = "RestInput";
 // Every key has a modifier or is a function key, so typing in the editor is never taken.
@@ -49,6 +62,8 @@ const SAVE_KEYS: &str = "ctrl-s";
 const NEW_REQUEST_KEYS: &str = "alt-n";
 const NEW_FILE_KEYS: &str = "ctrl-alt-n";
 const RENAME_KEYS: &str = "f2";
+/// VS Code's key for its file list. Vim style also gets here with Ctrl+H.
+const LIST_KEYS: &str = "ctrl-shift-e";
 const ENV_KEYS: &str = "alt-e";
 const FILE_KEYS: &str = "alt-f";
 const RAW_KEYS: &str = "alt-r";
@@ -72,6 +87,15 @@ fn bind(cx: &mut App) {
         KeyBinding::new(NEW_REQUEST_KEYS, NewRequest, c),
         KeyBinding::new(NEW_FILE_KEYS, NewFile, c),
         KeyBinding::new(RENAME_KEYS, Rename, c),
+        KeyBinding::new(LIST_KEYS, FocusList, c),
+        KeyBinding::new("j", ListDown, Some(LIST)),
+        KeyBinding::new("down", ListDown, Some(LIST)),
+        KeyBinding::new("k", ListUp, Some(LIST)),
+        KeyBinding::new("up", ListUp, Some(LIST)),
+        KeyBinding::new("g g", ListFirst, Some(LIST)),
+        KeyBinding::new("shift-g", ListLast, Some(LIST)),
+        KeyBinding::new("enter", ListOpen, Some(LIST)),
+        KeyBinding::new("l", ListShow, Some(LIST)),
         KeyBinding::new(ENV_KEYS, NextEnv, c),
         KeyBinding::new(FILE_KEYS, NextFile, c),
         KeyBinding::new(RAW_KEYS, ToggleRaw, c),
@@ -94,11 +118,29 @@ struct Open {
     _sub: Subscription,
 }
 
+/// One line of the list on the left that the cursor can be on, in the order drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Item {
+    File(String),
+    /// A request, or a past send of one: its line, unless the file no longer has it.
+    Request(Option<usize>),
+}
+
+/// The page's own panes, left to right then down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pane {
+    List,
+    Editor,
+    Response,
+}
+
 /// The file whose name is being changed, in place in the list.
 struct Renaming {
     from: String,
     input: Entity<InputState>,
     error: Option<String>,
+    /// Started from the list, which gets the keys back.
+    from_list: bool,
     _sub: Subscription,
 }
 
@@ -126,6 +168,10 @@ pub struct RestPage {
     renaming: Option<Renaming>,
     /// The file name last clicked, for a double-click to rename.
     clicked: Option<String>,
+    pub(crate) list_focus: FocusHandle,
+    list_scroll: ScrollHandle,
+    /// The [`Item`] under the list's cursor. It follows the editor while the list has no keys.
+    pub(crate) cursor: usize,
     /// The environment's keystore keys and whether each is set.
     pub(crate) secrets: Vec<(String, bool)>,
     /// The key being set and its masked box.
@@ -179,6 +225,9 @@ impl RestPage {
             new_file: None,
             renaming: None,
             clicked: None,
+            list_focus: cx.focus_handle(),
+            list_scroll: ScrollHandle::new(),
+            cursor: 0,
             secrets: Vec::new(),
             secret_input: None,
             // Tests set their own folder, so they never write to the real data folder.
@@ -565,6 +614,7 @@ impl RestPage {
             cx.notify();
             return;
         }
+        let from_list = self.list_focus.is_focused(window);
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name.to_owned()));
         let sub = cx.subscribe_in(
             &input,
@@ -584,6 +634,7 @@ impl RestPage {
             from: name.to_owned(),
             input,
             error: None,
+            from_list,
             _sub: sub,
         });
         cx.notify();
@@ -611,7 +662,9 @@ impl RestPage {
                 return;
             }
         };
+        let from_list = r.from_list;
         self.renaming = None;
+        let now = to.clone();
         if to != from {
             self.note = Some(format!("Renamed {from} to {to}"));
             if let Some(d) = &self.history_dir
@@ -630,12 +683,28 @@ impl RestPage {
             }
             self.files = list_files(&self.dir);
         }
-        self.focus_editor(window, cx);
+        self.leave_rename(from_list, &now, window, cx);
+    }
+
+    /// Gives the keys back to where the rename started: the list, on `name`, or the editor.
+    fn leave_rename(
+        &mut self,
+        from_list: bool,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !from_list {
+            return self.focus_editor(window, cx);
+        }
+        self.cursor_to_file(name);
+        window.focus(&self.list_focus, cx);
     }
 
     fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.renaming = None;
-        self.focus_editor(window, cx);
+        if let Some(r) = self.renaming.take() {
+            self.leave_rename(r.from_list, &r.from, window, cx);
+        }
         cx.notify();
     }
 
@@ -797,16 +866,122 @@ impl RestPage {
         }
     }
 
+    /// What the list shows, top to bottom.
+    pub(crate) fn items(&self) -> Vec<Item> {
+        let mut out = Vec::new();
+        for name in self.files.iter().map(String::as_str).chain([ENV_FILE]) {
+            out.push(Item::File(name.to_owned()));
+            if self.open_name() == Some(name) {
+                out.extend(self.rows.iter().map(|r| Item::Request(Some(r.line))));
+                out.extend(
+                    self.history
+                        .iter()
+                        .take(HISTORY_SHOWN)
+                        .map(|s| Item::Request(s.row(&self.rows).map(|i| self.rows[i].line))),
+                );
+            }
+        }
+        out
+    }
+
+    /// The request the editor's cursor is in.
+    fn current_request(&self, cx: &App) -> Option<usize> {
+        let line = self.open.as_ref()?.editor.read(cx).cursor_position().line as usize;
+        let text = self.text(cx)?;
+        let file = pabrica_http::parse_http(&text).ok()?;
+        request_for_cursor(&text, &file, line)
+    }
+
+    fn cursor_to_file(&mut self, name: &str) {
+        let at = |i: &Item| matches!(i, Item::File(f) if f == name);
+        self.cursor = self.items().iter().position(at).unwrap_or(0);
+    }
+
+    fn list_go(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.items();
+        self.cursor = to.min(items.len().saturating_sub(1));
+        // The History heading is a child of the list but not an item.
+        let open = self.files.iter().position(|f| self.open_name() == Some(f));
+        let heading = open
+            .map(|i| i + self.rows.len())
+            .filter(|_| !self.history.is_empty());
+        self.list_scroll
+            .scroll_to_item(self.cursor + usize::from(heading.is_some_and(|h| self.cursor > h)));
+        // The editor follows, so Ctrl+Enter here sends the request the cursor is on.
+        if let Some(Item::Request(Some(line))) = items.get(self.cursor) {
+            self.jump_to(*line, window, cx);
+            // Setting the cursor also takes the focus.
+            window.focus(&self.list_focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Enter opens the file or request and moves to the editor; `l` shows it and stays.
+    fn list_open(&mut self, stay: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Item::File(name)) = self.items().get(self.cursor).cloned() {
+            if self.open_name() != Some(name.as_str()) {
+                self.open_file(&name, window, cx);
+            }
+            // The file open before it may have shut above it.
+            self.cursor_to_file(&name);
+        }
+        if !stay {
+            self.focus_editor(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn panes(&self) -> Vec<Pane> {
+        let mut out = vec![Pane::List];
+        out.extend(self.open.is_some().then_some(Pane::Editor));
+        let body = self.response.is_some() && self.error.is_none() && !self.show_headers;
+        out.extend((body && self.body_view.is_some()).then_some(Pane::Response));
+        out
+    }
+
+    fn pane(&self, window: &Window, cx: &App) -> Pane {
+        let body = self.body_view.as_ref();
+        if self.list_focus.contains_focused(window, cx) {
+            Pane::List
+        } else if body.is_some_and(|b| b.focus_handle(cx).is_focused(window)) {
+            Pane::Response
+        } else {
+            Pane::Editor
+        }
+    }
+
+    /// Ctrl+H/J/K/L inside the page. Past its first or last pane the shell takes over.
+    fn pane_key(&mut self, step: PaneStep, window: &mut Window, cx: &mut Context<Self>) {
+        let panes = self.panes();
+        let here = self.pane(window, cx);
+        let at = panes.iter().position(|p| *p == here);
+        let to = match step {
+            PaneStep::Left if here != Pane::List => Some(Pane::List),
+            PaneStep::Right if here == Pane::List => panes.get(1).copied(),
+            PaneStep::Next => at.and_then(|i| panes.get(i + 1).copied()),
+            PaneStep::Prev => at.and_then(|i| panes.get(i.checked_sub(1)?).copied()),
+            _ => None,
+        };
+        match (to, &self.body_view) {
+            (Some(Pane::List), _) => window.focus(&self.list_focus, cx),
+            (Some(Pane::Response), Some(b)) => b.update(cx, |b, cx| b.focus(window, cx)),
+            (Some(_), _) => self.focus_editor(window, cx),
+            (None, _) => return cx.propagate(),
+        }
+        cx.notify();
+    }
+
     fn file_list(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let cursor_line = self
-            .open
-            .as_ref()
-            .map(|o| o.editor.read(cx).cursor_position().line as usize);
-        let current = self.text(cx).and_then(|t| {
-            let f = pabrica_http::parse_http(&t).ok()?;
-            request_for_cursor(&t, &f, cursor_line?)
-        });
+        let current = self.current_request(cx);
+        let keyed = self.list_focus.is_focused(window);
+        let cursor = self.cursor;
+        let mut at = 0;
+        // Draws the cursor on the next item in line.
+        let mut mark = move |d: gpui::Stateful<gpui::Div>, cx: &App| {
+            at += 1;
+            crate::theme::keyboard_cursor(d, at - 1 == cursor, keyed, cx)
+        };
         let mut list = v_flex()
             .id("rest-files")
             // On the list, not the row: the first click opens the file, which can move its row away.
@@ -817,11 +992,9 @@ impl RestPage {
                     this.start_rename(&name, window, cx);
                 }
             }))
-            .w(px(240.0))
-            .h_full()
+            .size_full()
             .overflow_y_scroll()
-            .border_r_1()
-            .border_color(theme.border)
+            .track_scroll(&self.list_scroll)
             .p_2()
             .gap_0p5();
         let mut names = self.files.clone();
@@ -832,7 +1005,10 @@ impl RestPage {
             let unsaved = self.drafts.contains_key(&name);
             let (n, menu_name, page) = (name.clone(), name.clone(), cx.entity().downgrade());
             let row = match renaming {
-                Some(r) => self.rename_box(r, cx).into_any_element(),
+                Some(r) => {
+                    let _ = mark(div().id("rest-renaming"), cx);
+                    self.rename_box(r, cx).into_any_element()
+                }
                 None => div()
                     .id(("rest-file", i))
                     .debug_selector(|| format!("rest-file-{name}"))
@@ -849,6 +1025,7 @@ impl RestPage {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
                     .hover(|d| d.bg(theme.secondary))
+                    .map(|d| mark(d, cx))
                     .child(format!(
                         "{}{}",
                         if name == ENV_FILE {
@@ -872,8 +1049,9 @@ impl RestPage {
                     .when(name != ENV_FILE, |d| {
                         d.tooltip(|window, cx| {
                             let tip = format!(
-                                "Double-click to rename ({})",
-                                crate::keymap::display_keys(RENAME_KEYS)
+                                "Double-click to rename ({}). {} moves the keys to this list",
+                                crate::keymap::display_keys(RENAME_KEYS),
+                                crate::keymap::display_keys(LIST_KEYS)
                             );
                             gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
                         })
@@ -911,6 +1089,7 @@ impl RestPage {
                             .text_xs()
                             .when(current == Some(j), |d| d.bg(theme.secondary))
                             .hover(|d| d.bg(theme.secondary))
+                            .map(|d| mark(d, cx))
                             .child(
                                 div()
                                     .w(px(52.0))
@@ -954,6 +1133,7 @@ impl RestPage {
                             .rounded_md()
                             .text_xs()
                             .hover(|d| d.bg(theme.secondary))
+                            .map(|d| mark(d, cx))
                             .tooltip({
                                 let tip = format!(
                                     "{} · {} · {} ms · {}{}",
@@ -993,8 +1173,27 @@ impl RestPage {
                 }
             }
         }
-        let _ = window;
-        list
+        div()
+            .w(px(240.0))
+            .flex_none()
+            .h_full()
+            .relative()
+            .border_r_1()
+            .border_color(theme.border)
+            .key_context("RestList")
+            .track_focus(&self.list_focus)
+            .on_action(
+                cx.listener(|this, _: &ListDown, w, cx| this.list_go(this.cursor + 1, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ListUp, w, cx| {
+                this.list_go(this.cursor.saturating_sub(1), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ListFirst, w, cx| this.list_go(0, w, cx)))
+            .on_action(cx.listener(|this, _: &ListLast, w, cx| this.list_go(usize::MAX, w, cx)))
+            .on_action(cx.listener(|this, _: &ListOpen, w, cx| this.list_open(false, w, cx)))
+            .on_action(cx.listener(|this, _: &ListShow, w, cx| this.list_open(true, w, cx)))
+            .child(list)
+            .child(crate::theme::focus_ring(keyed, cx))
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1274,6 +1473,12 @@ impl RestPage {
 impl Render for RestPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        if !self.list_focus.is_focused(window) {
+            let open = self.open_name().map(str::to_owned);
+            self.cursor_to_file(open.as_deref().unwrap_or_default());
+            self.cursor += self.current_request(cx).map_or(0, |i| i + 1);
+        }
+        self.cursor = self.cursor.min(self.items().len() - 1);
         let toolbar = self.toolbar(cx);
         let files = self.file_list(window, cx);
         let editor: gpui::AnyElement = match &self.open {
@@ -1336,6 +1541,9 @@ impl Render for RestPage {
                 )
         });
         let secrets = self.secrets_row(cx);
+        let editor_keyed = self.focus_handle(cx).is_focused(window) && self.open.is_some();
+        let pane = self.pane(window, cx);
+        let ring = |p: Pane| pane == p && (p != Pane::Editor || editor_keyed);
         v_flex()
             .size_full()
             .key_context(CONTEXT)
@@ -1346,10 +1554,34 @@ impl Render for RestPage {
             .on_action(cx.listener(|this, _: &NewRequest, window, cx| this.new_request(window, cx)))
             .on_action(cx.listener(|this, _: &NewFile, window, cx| this.start_new_file(window, cx)))
             .on_action(cx.listener(|this, _: &Rename, window, cx| {
-                if let Some(name) = this.open_name().map(str::to_owned) {
+                // On the list, the file under the cursor.
+                let item = this.items().get(this.cursor).cloned();
+                let name = match item.filter(|_| this.list_focus.is_focused(window)) {
+                    Some(Item::File(name)) => Some(name),
+                    _ => this.open_name().map(str::to_owned),
+                };
+                if let Some(name) = name {
                     this.start_rename(&name, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &FocusList, window, cx| {
+                window.focus(&this.list_focus, cx);
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &FocusPaneLeft, w, cx| this.pane_key(PaneStep::Left, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FocusPaneRight, w, cx| {
+                    this.pane_key(PaneStep::Right, w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &FocusPaneNext, w, cx| this.pane_key(PaneStep::Next, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FocusPanePrev, w, cx| this.pane_key(PaneStep::Prev, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &NextEnv, _, cx| this.next_env(cx)))
             .on_action(cx.listener(|this, _: &NextFile, window, cx| this.next_file(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleRaw, _, cx| {
@@ -1370,7 +1602,15 @@ impl Render for RestPage {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .child(div().flex_1().min_h_0().child(editor))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .relative()
+                                .key_context(EDITOR_CONTEXT)
+                                .child(editor)
+                                .child(crate::theme::focus_ring(ring(Pane::Editor), cx)),
+                        )
                         .child(status)
                         .child(
                             div()
@@ -1378,7 +1618,10 @@ impl Render for RestPage {
                                 .min_h_0()
                                 .border_t_1()
                                 .border_color(theme.border)
-                                .child(response),
+                                .relative()
+                                .key_context(EDITOR_CONTEXT)
+                                .child(response)
+                                .child(crate::theme::focus_ring(ring(Pane::Response), cx)),
                         ),
                 ),
             )
