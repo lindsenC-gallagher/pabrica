@@ -8,6 +8,8 @@ license.workspace = true
 default = []
 # Speech to text with whisper.cpp. Building it needs CMake, a C++ compiler and libclang.
 whisper = ["dep:whisper-rs"]
+# The same name as in pabrica and pabrica-ui, so scripts/cargo-voice.ps1 works with -p pabrica-voice.
+voice = ["whisper"]
 
 [dependencies]
 async-trait.workspace = true

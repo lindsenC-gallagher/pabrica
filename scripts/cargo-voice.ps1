@@ -1,7 +1,9 @@
 # Runs cargo with microphone mode's speech to text (the `voice` feature) when this PC has the tools
-# for it, and without it otherwise. Pass any cargo arguments:
+# for it, and without it otherwise. Pass any cargo arguments. Start it with `pwsh`, as below:
+# called as ./scripts/cargo-voice.ps1, PowerShell drops a bare `--` before the script sees it.
 #   pwsh scripts/cargo-voice.ps1 build
 #   pwsh scripts/cargo-voice.ps1 build --release
+#   pwsh scripts/cargo-voice.ps1 run -- --demo
 $llvm = "$env:ProgramFiles\LLVM"
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 # A shell opened before CMake was installed does not have it on PATH yet.
@@ -28,5 +30,10 @@ if ($missing) {
     $env:BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc = $bindgenArgs -replace '\\', '/'
     $voice = '--features', 'voice'
 }
-cargo @args @voice
+# Before a bare `--`: what follows it goes to the app or the tests, not to cargo.
+$cut = [array]::IndexOf($args, '--')
+if ($cut -lt 0) { $cut = $args.Count }
+$before = @($args | Select-Object -First $cut)
+$after = @($args | Select-Object -Skip $cut)
+cargo @before @voice @after
 exit $LASTEXITCODE
