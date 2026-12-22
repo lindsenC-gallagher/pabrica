@@ -7,6 +7,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
+use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
@@ -1097,6 +1098,26 @@ fn row_header(
         )
         .child(stepper(view.phase, cx))
         .child(chips)
+        .context_menu({
+            let items = super::nav::row_copy_items(view);
+            move |menu, _, _| copy_menu(menu, &items)
+        })
+}
+
+/// Right-click Copy entries: each puts its text on the clipboard.
+fn copy_menu(
+    mut menu: gpui_component::menu::PopupMenu,
+    items: &[(&'static str, String)],
+) -> gpui_component::menu::PopupMenu {
+    for (label, text) in items {
+        let text = text.clone();
+        menu = menu.item(
+            gpui_component::menu::PopupMenuItem::new(*label).on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))
+            }),
+        );
+    }
+    menu
 }
 
 fn stepper(phase: Phase, cx: &Context<BoardView>) -> impl IntoElement {
@@ -1335,7 +1356,12 @@ fn card(
                 ),
         );
     }
-    card
+    let items = vec![
+        ("Copy title", t.task.title.clone()),
+        ("Copy task ref", t.task.short_ref()),
+        ("Copy row title", row.row.title.clone()),
+    ];
+    card.context_menu(move |menu, _, _| copy_menu(menu, &items))
 }
 
 /// The YOLO chip on a feature or bug row header (U9): magenta and filled when on.

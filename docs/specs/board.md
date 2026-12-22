@@ -90,6 +90,7 @@ The board is the main page. It shows every open row as a lane and every task as 
 - **Toolbar tooltips beside their buttons (2026-12-22):** the native page draws over GPUI, so a tooltip below the toolbar hid under it. Back, forward and reload show theirs to the right; the keys icon and Open in browser to the left, inside the toolbar's height. Test: `every_toolbar_tooltip_opens_beside_its_button`.
 - The page hides while a dialog or an overlaid right panel shows, because the native view would cover it.
 - Right-click a link (detail header button, task Source and answer links, work item links, timeline lines) for **Open here**, **Open in browser** and **Copy link**.
+- **Copy on the board (2026-12-22):** right-click a row header for **Copy title**, **Copy row ref**, and when the row has them **Copy PR link**, **Copy work item** and **Copy branch** (`nav::row_copy_items`). Right-click a task card for **Copy title**, **Copy task ref** and **Copy row title**. Test: `a_row_header_copies_its_title_ref_and_whatever_links_it_has`.
 - **Two kinds of tab.** A **permanent** tab (a web page) stays until you close it. A **temp** tab sits at the far right of the strip, apart from the permanent ones, titled in italics; there is only ever one, and it closes as soon as you switch to another tab, the app or a page.
 - **Open** on a notification (toast or feed) shows the item in the temp tab. The AWS sign-in terminal (DevOps) is also a temp tab, so each replaces the other.
 

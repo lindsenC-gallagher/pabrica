@@ -1359,6 +1359,24 @@ mod header_tests {
     }
 
     #[test]
+    fn a_row_header_copies_its_title_ref_and_whatever_links_it_has() {
+        let board = pabrica_core::fixtures::FakeState::sample()
+            .board(&pabrica_core::BoardFilter::default());
+        let with_pr = board.rows.iter().find(|r| r.pr.is_some()).unwrap();
+        let items = row_copy_items(with_pr);
+        assert_eq!(items[0], ("Copy title", with_pr.row.title.clone()));
+        assert_eq!(items[1], ("Copy row ref", with_pr.row.short_ref()));
+        let url = with_pr.pr.as_ref().unwrap().url.clone();
+        assert!(items.contains(&("Copy PR link", url)));
+        let bare = board
+            .rows
+            .iter()
+            .find(|r| r.pr.is_none() && r.row.work_item.is_none() && r.row.branch.is_none())
+            .unwrap();
+        assert_eq!(row_copy_items(bare).len(), 2);
+    }
+
+    #[test]
     fn shift_k_lines_name_the_pr_in_full_and_skip_what_is_missing() {
         use pabrica_core::fixtures::FakeState;
         let board = FakeState::sample().board(&pabrica_core::BoardFilter::default());
@@ -1381,6 +1399,28 @@ mod header_tests {
                 .all(|(k, _)| k != "PR" && !k.starts_with("ADO"))
         );
     }
+}
+
+/// The right-click Copy entries on a row header: menu label, then the text it copies.
+pub fn row_copy_items(view: &RowView) -> Vec<(&'static str, String)> {
+    let mut out = vec![
+        ("Copy title", view.row.title.clone()),
+        ("Copy row ref", view.row.short_ref()),
+    ];
+    if let Some(p) = &view.pr {
+        out.push(("Copy PR link", p.url.clone()));
+    }
+    if let Some(w) = &view.row.work_item {
+        out.push(("Copy work item", format!("AB#{}", w.id)));
+    }
+    let branch = view
+        .pr
+        .as_ref()
+        .map(|p| p.head_branch.clone())
+        .filter(|b| !b.is_empty())
+        .or_else(|| view.row.branch.clone());
+    out.extend(branch.map(|b| ("Copy branch", b)));
+    out
 }
 
 /// The row header's lines in full, for Shift+K: label, then value.
