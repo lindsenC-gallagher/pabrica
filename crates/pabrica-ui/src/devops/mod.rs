@@ -1206,6 +1206,17 @@ impl DevopsPage {
         cx.notify();
     }
 
+    /// The open pod as (context, namespace, name), for the window's saved state.
+    pub fn open_pod_key(&self) -> Option<(String, String, String)> {
+        self.open_pod.clone()
+    }
+
+    /// Opens `key` straight into its app tab, as the last run left it; the shell adds the tab.
+    pub fn restore_pod_tab(&mut self, key: (String, String, String), cx: &mut Context<Self>) {
+        self.pod_in_tab = true;
+        self.open_pod(key, cx);
+    }
+
     /// A pod header drag is under way, so the drop zones show.
     pub fn pod_dragging(&self, cx: &App) -> bool {
         self.pod_dragging && cx.has_active_drag()

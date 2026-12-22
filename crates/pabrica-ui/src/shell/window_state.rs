@@ -24,12 +24,20 @@ pub(super) struct WindowState {
     /// A row shell (`Ctrl+T`) open in the detail pane.
     pub shell: Option<RowId>,
     pub chat_open: bool,
+    /// Pinned pages that were loaded, by URL, and the one in front.
+    pub pins: Vec<String>,
+    pub active_pin: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum SavedTab {
     Web(String),
-    Files { row: RowId, title: String },
+    Files {
+        row: RowId,
+        title: String,
+    },
+    /// The DevOps pod pane in its own tab: context, namespace and pod name.
+    Pod(String, String, String),
 }
 
 /// The sign-in the temp terminal runs, kept for the save; the tab itself holds only a title.
@@ -46,6 +54,9 @@ impl WindowState {
             .map(|t| match t {
                 SavedTab::Web(url) => json!({ "web": url }),
                 SavedTab::Files { row, title } => json!({ "files": row.0, "title": title }),
+                SavedTab::Pod(c, ns, name) => {
+                    json!({ "pod": { "context": c, "namespace": ns, "name": name } })
+                }
             })
             .collect();
         json!({
@@ -55,6 +66,8 @@ impl WindowState {
             "sign_in": self.sign_in.as_ref().map(|(p, d)| json!({ "profile": p, "dir": d })),
             "shell": self.shell.as_ref().map(|r| r.0.clone()),
             "chat_open": self.chat_open,
+            "pins": self.pins,
+            "active_pin": self.active_pin,
         })
     }
 
@@ -62,24 +75,39 @@ impl WindowState {
     pub fn from_json(v: &Value) -> Self {
         let s = |v: &Value| v.as_str().map(str::to_owned);
         let tabs: Vec<SavedTab> = (v["tabs"].as_array().into_iter().flatten())
-            .filter_map(|t| match (s(&t["web"]), s(&t["files"])) {
-                (Some(url), _) => Some(SavedTab::Web(url)),
-                (_, Some(row)) => Some(SavedTab::Files {
-                    row: RowId(row),
-                    title: s(&t["title"]).unwrap_or_default(),
-                }),
-                _ => None,
+            .filter_map(|t| {
+                let pod = &t["pod"];
+                match (s(&t["web"]), s(&t["files"])) {
+                    (Some(url), _) => Some(SavedTab::Web(url)),
+                    (_, Some(row)) => Some(SavedTab::Files {
+                        row: RowId(row),
+                        title: s(&t["title"]).unwrap_or_default(),
+                    }),
+                    _ => Some(SavedTab::Pod(
+                        s(&pod["context"])?,
+                        s(&pod["namespace"])?,
+                        s(&pod["name"])?,
+                    )),
+                }
             })
             .collect();
         let active_tab = (v["active_tab"].as_u64())
             .map(|i| i as usize)
             .filter(|i| *i < tabs.len());
+        let pins: Vec<String> = (v["pins"].as_array().into_iter().flatten())
+            .filter_map(s)
+            .collect();
+        let active_pin = (v["active_pin"].as_u64())
+            .map(|i| i as usize)
+            .filter(|i| *i < pins.len());
         Self {
             tabs,
             active_tab,
             sign_in: s(&v["sign_in"]["profile"]).map(|p| (p, s(&v["sign_in"]["dir"]))),
             shell: s(&v["shell"]).map(RowId),
             chat_open: v["chat_open"].as_bool().unwrap_or(false),
+            pins,
+            active_pin,
         }
     }
 }
@@ -124,14 +152,19 @@ impl Workspace {
                     row: row.clone(),
                     title: title.clone(),
                 }),
-                Tab::Pod(_) => None,
+                Tab::Pod(_) => (self.devops.read(cx).open_pod_key())
+                    .map(|(c, ns, name)| SavedTab::Pod(c, ns, name)),
             })
             .collect::<Vec<_>>();
-        // The pod tab is not saved, so count only the tabs that are.
-        let pod = |t: &Tab| matches!(t, Tab::Pod(_));
+        // A pod tab with no pod open is not saved, so count only the tabs that are.
+        let saved =
+            |t: &Tab| !matches!(t, Tab::Pod(_)) || self.devops.read(cx).open_pod_key().is_some();
         let active_tab = (self.active_tab)
-            .filter(|i| self.tabs.get(*i).is_some_and(|t| !pod(t)))
-            .map(|i| self.tabs[..i].iter().filter(|t| !pod(t)).count());
+            .filter(|i| self.tabs.get(*i).is_some_and(saved))
+            .map(|i| self.tabs[..i].iter().filter(|t| saved(t)).count());
+        let pins = (self.pinned.iter())
+            .map(|(p, _)| p.read(cx).home().to_owned())
+            .collect();
         let sign_in = (self.term.is_some())
             .then(|| cx.try_global::<SignIn>())
             .flatten()
@@ -153,6 +186,8 @@ impl Workspace {
             sign_in,
             shell,
             chat_open: self.chat_open,
+            pins,
+            active_pin: self.active_pin,
         }
     }
 
@@ -184,15 +219,32 @@ impl Workspace {
     }
 
     fn restore_window(&mut self, s: WindowState, window: &mut Window, cx: &mut Context<Self>) {
+        for url in &s.pins {
+            self.open_pin(url.clone(), window, cx);
+        }
         for t in &s.tabs {
             match t {
                 SavedTab::Web(url) => self.open_web(url.clone(), window, cx),
                 SavedTab::Files { row, title } => {
                     self.open_files(row.clone(), title.clone(), window, cx)
                 }
+                SavedTab::Pod(c, ns, name) => {
+                    let key = (c.clone(), ns.clone(), name.clone());
+                    self.devops.update(cx, |d, cx| d.restore_pod_tab(key, cx));
+                    self.open_pod_tab(cx);
+                }
             }
         }
         self.switch_tab(s.active_tab.filter(|i| *i < self.tabs.len()), cx);
+        // A pinned page in front wins over the app page; switch_tab cleared it.
+        let front = (s.active_pin)
+            .and_then(|i| s.pins.get(i))
+            .and_then(|url| (self.pinned.iter()).position(|(p, _)| p.read(cx).home() == url));
+        if s.active_tab.is_none()
+            && let Some(i) = front
+        {
+            self.active_pin = Some(i);
+        }
         if s.chat_open {
             self.chat_open = true;
         }
@@ -243,11 +295,17 @@ mod tests {
                     row: RowId("r1".into()),
                     title: "Login".into(),
                 },
+                SavedTab::Pod("dev".into(), "doors".into(), "doors-api-7d9c5-abcde".into()),
             ],
             active_tab: Some(1),
             sign_in: Some(("dev".into(), Some("C:/infra".into()))),
             shell: Some(RowId("r2".into())),
             chat_open: true,
+            pins: vec![
+                "https://mentoring.local".into(),
+                "https://wiki.local".into(),
+            ],
+            active_pin: Some(1),
         };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("window.json");
@@ -261,11 +319,13 @@ mod tests {
 
     #[test]
     fn a_damaged_or_old_file_opens_what_it_can() {
-        let v = json!({ "tabs": [{ "web": "https://a" }, { "pod": 1 }, 7], "active_tab": 5 });
+        let v = json!({ "tabs": [{ "web": "https://a" }, { "pod": 1 }, 7], "active_tab": 5, "pins": ["https://p", 3], "active_pin": 1 });
         let s = WindowState::from_json(&v);
         assert_eq!(s.tabs, [SavedTab::Web("https://a".into())]);
         assert_eq!(s.active_tab, None, "past the end");
         assert!(!s.chat_open && s.shell.is_none() && s.sign_in.is_none());
+        assert_eq!(s.pins, ["https://p"]);
+        assert_eq!(s.active_pin, None, "past the end");
     }
 
     #[test]
