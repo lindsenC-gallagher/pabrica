@@ -286,9 +286,13 @@ fn path_arg(p: &Path) -> String {
 }
 
 /// No console window per call: the app runs without one of its own.
-fn no_window(mut cmd: tokio::process::Command) -> tokio::process::Command {
+fn no_window(cmd: tokio::process::Command) -> tokio::process::Command {
     #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
+    let cmd = {
+        let mut cmd = cmd;
+        cmd.creation_flags(0x0800_0000);
+        cmd
+    };
     cmd
 }
 
