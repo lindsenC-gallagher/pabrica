@@ -79,6 +79,7 @@ pub fn page_of(route: &Route) -> Page {
         Route::History => Page::History,
         Route::Devops(_) => Page::Devops,
         Route::Rest => Page::Rest,
+        Route::Logs => Page::Logs,
         Route::Timesheet => Page::Timesheet,
         Route::Settings(_) => Page::Settings,
         Route::Entity(_) => Page::Board,
@@ -189,6 +190,7 @@ pub struct Workspace {
     history: Entity<HistoryPage>,
     devops: Entity<DevopsPage>,
     rest: Entity<crate::rest::RestPage>,
+    logs: Entity<crate::logs::LogsPage>,
     timesheet: Entity<crate::timesheet::TimesheetPage>,
     settings: Entity<SettingsPage>,
     /// Detail of the entity opened from search, history or a toast.
@@ -252,6 +254,7 @@ impl Workspace {
             let dir = pabrica_config::Paths::from_system().rest_dir();
             crate::rest::RestPage::new(engine.clone(), dir, window, cx)
         });
+        let logs = cx.new(|cx| crate::logs::LogsPage::new(engine.clone(), window, cx));
         let timesheet = cx.new(|cx| {
             let dir = pabrica_config::Paths::from_system()
                 .config_dir
@@ -455,6 +458,7 @@ impl Workspace {
             history,
             devops,
             rest,
+            logs,
             timesheet,
             settings,
             detail: None,
@@ -516,6 +520,12 @@ impl Workspace {
                     crate::webview::open_external(&u, cx);
                 }
                 return;
+            }
+            // The DevOps menu's Logs entry is a link to the Logs page while that is on.
+            Route::Devops(Some(pabrica_core::DevopsView::Logs))
+                if !self.sidebar.read(cx).off.contains(&Page::Logs) =>
+            {
+                Route::Logs
             }
             r => r,
         };

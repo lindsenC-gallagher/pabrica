@@ -16,6 +16,7 @@ mod key_sheet;
 mod keymap;
 mod leader;
 mod lightbox;
+mod logs;
 mod limits;
 mod link_picker;
 mod markdown;

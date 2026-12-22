@@ -29,6 +29,8 @@ pabrica-core.workspace = true
 pabrica-config.workspace = true
 # The REST page reads its .http collections and env file names.
 pabrica-http = { path = "../pabrica-http" }
+# The Logs page: memory-mapped logs, search, filters, merge and trace (timburr-core, owned here).
+pabrica-logs = { path = "../pabrica-logs" }
 # The Timesheet page: rules, hours and the Outlook and OnePlan scripts.
 pabrica-timesheet = { path = "../pabrica-timesheet" }
 # In-app web view for GitHub, GitLab and Azure DevOps pages (U7): WebView2, WKWebView or WebKitGTK.

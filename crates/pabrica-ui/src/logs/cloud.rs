@@ -1,0 +1,549 @@
+//! The CloudWatch side of the Logs page: pick an environment, browse and star its log groups,
+//! read a time range through `devops.logs`, and open the lines as a tab.
+
+use gpui::{
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use pabrica_config::DevopsConfig;
+use pabrica_core::{
+    Command, EngineHandle, LogGroupInfo, LogMode, LogQuery, LogResult, LogsView, Reply,
+};
+use pabrica_logs::view::bookmarks::RecentFetch;
+use pabrica_logs::view::scratch;
+
+use super::LogsPage;
+use super::logic::{self, CloudForm};
+
+/// Lines a read asks CloudWatch for, per environment.
+const READ_LIMIT: u32 = 10_000;
+
+pub struct Cloud {
+    engine: Option<EngineHandle>,
+    pub form: CloudForm,
+    cfg: DevopsConfig,
+    groups: Option<Result<Vec<LogGroupInfo>, String>>,
+    groups_busy: bool,
+    search: Entity<InputState>,
+    minutes: Entity<InputState>,
+    filter: Entity<InputState>,
+    pub busy: bool,
+    error: Option<String>,
+    /// A read finished and waits to open as a tab.
+    done: Option<Result<LogResult, String>>,
+}
+
+pub fn subscriptions(
+    c: &Cloud,
+    window: &mut Window,
+    cx: &mut Context<LogsPage>,
+) -> Vec<Subscription> {
+    let _ = window;
+    vec![
+        cx.subscribe(&c.search, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        }),
+        cx.subscribe(&c.filter, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.read_cloud(cx);
+            }
+        }),
+        cx.subscribe(&c.minutes, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.read_cloud(cx);
+            }
+        }),
+    ]
+}
+
+/// "env integration, last 5 min, filter "timeout"", for the status bar.
+pub fn describe(v: &LogsView) -> String {
+    let mut bits = Vec::new();
+    if let Some(e) = &v.env {
+        bits.push(format!("environment {e}"));
+    }
+    if let Some(g) = &v.groups {
+        bits.push(format!("groups {}", g.join(", ")));
+    }
+    if let Some(m) = v.minutes {
+        bits.push(format!("last {m} min"));
+    }
+    if let Some(f) = v.filter.as_ref().filter(|f| !f.is_empty()) {
+        bits.push(format!("filter \"{f}\""));
+    }
+    if let Some(f) = v.find.as_ref().filter(|f| !f.is_empty()) {
+        bits.push(format!("find \"{f}\""));
+    }
+    if let Some(t) = &v.trace {
+        bits.push(format!("trace {t}"));
+    }
+    if bits.is_empty() {
+        "no change".into()
+    } else {
+        bits.join(", ")
+    }
+}
+
+impl Cloud {
+    pub fn new(window: &mut Window, cx: &mut Context<LogsPage>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search log groups"));
+        let minutes = cx.new(|cx| InputState::new(window, cx).placeholder("Minutes"));
+        minutes.update(cx, |s, cx| s.set_value("60", window, cx));
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("CloudWatch filter (empty reads every line)")
+        });
+        Self {
+            engine: None,
+            form: CloudForm::default(),
+            cfg: DevopsConfig::default(),
+            groups: None,
+            groups_busy: false,
+            search,
+            minutes,
+            filter,
+            busy: false,
+            error: None,
+            done: None,
+        }
+    }
+
+    /// Reads the environments, then the picked one's log groups.
+    pub fn load(&mut self, cx: &mut Context<LogsPage>) {
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let got = engine.call(Command::ConfigGet).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(Reply::Config(v)) = got {
+                    this.cloud.cfg = crate::devops::devops_of(&v);
+                    if this.cloud.form.env.is_none() {
+                        this.cloud.form.env = this
+                            .cloud
+                            .cfg
+                            .environments
+                            .iter()
+                            .find(|e| !e.aws.profile.is_empty() || !e.log_groups.is_empty())
+                            .map(|e| e.name.clone());
+                    }
+                    this.cloud.load_groups(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_groups(&mut self, cx: &mut Context<LogsPage>) {
+        let (Some(engine), Some(env)) = (self.engine.clone(), self.form.env.clone()) else {
+            return;
+        };
+        self.groups_busy = true;
+        cx.spawn(async move |this, cx| {
+            let got = engine.call(Command::DevopsLogGroups { env }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.cloud.groups_busy = false;
+                this.cloud.groups = Some(match got {
+                    Ok(Reply::LogGroups(g)) => Ok(g),
+                    Ok(other) => Err(format!("Unexpected reply: {other:?}")),
+                    Err(e) => Err(e.message),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_view(&mut self, v: &LogsView, window: &mut Window, cx: &mut Context<LogsPage>) {
+        let env_before = self.form.env.clone();
+        self.form.apply(v);
+        let f = &self.form;
+        let (minutes, filter) = (f.minutes.to_string(), f.filter.clone());
+        self.minutes
+            .update(cx, |s, cx| s.set_value(minutes, window, cx));
+        self.filter
+            .update(cx, |s, cx| s.set_value(filter, window, cx));
+        if self.form.env != env_before || self.groups.is_none() {
+            self.groups = None;
+            self.load(cx);
+        }
+    }
+
+    pub fn poll(&mut self, _: &mut Context<LogsPage>) -> bool {
+        self.busy
+    }
+
+    fn starred(&self) -> Vec<String> {
+        self.form
+            .env
+            .as_deref()
+            .map(|e| self.cfg.starred_groups(e).to_vec())
+            .unwrap_or_default()
+    }
+
+    fn env_groups(&self) -> Vec<String> {
+        self.form
+            .env
+            .as_deref()
+            .and_then(|e| self.cfg.env(e))
+            .map(|e| e.log_groups.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl LogsPage {
+    /// Reads the form's range from CloudWatch through `devops.logs`.
+    pub fn read_cloud(&mut self, cx: &mut Context<Self>) {
+        if self.cloud.engine.is_none() {
+            self.cloud.engine = Some(self.engine.clone());
+        }
+        let c = &mut self.cloud;
+        c.form.minutes = c
+            .minutes
+            .read(cx)
+            .value()
+            .trim()
+            .parse()
+            .unwrap_or(60)
+            .max(1);
+        c.form.filter = c.filter.read(cx).value().trim().to_owned();
+        let Some(env) = c.form.env.clone() else {
+            c.error = Some("Pick an environment first.".into());
+            return cx.notify();
+        };
+        let groups = logic::read_groups(&c.form.ticked, &c.starred(), &c.env_groups());
+        if groups.is_empty() {
+            c.error = Some(format!(
+                "Tick or star a log group of {env} to read, or add log_groups to it in Settings → DevOps."
+            ));
+            return cx.notify();
+        }
+        let q = LogQuery {
+            sources: vec![env.clone()],
+            groups: groups.clone(),
+            filter: c.form.filter.clone(),
+            minutes: c.form.minutes,
+            end: c.form.end,
+            mode: c.form.mode,
+            limit: READ_LIMIT,
+        };
+        c.busy = true;
+        c.error = None;
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let got = engine.call(Command::DevopsLogsQuery(q)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.cloud.busy = false;
+                let got = match got {
+                    Ok(Reply::Logs(r)) => Ok(*r),
+                    Ok(other) => Err(format!("Unexpected reply: {other:?}")),
+                    Err(e) => Err(e.message),
+                };
+                this.cloud.done = Some(got);
+                this.open_cloud_read(env, groups, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_cloud_read(&mut self, env: String, groups: Vec<String>, cx: &mut Context<Self>) {
+        let Some(got) = self.cloud.done.take() else {
+            return;
+        };
+        let result = match got {
+            Ok(r) => r,
+            Err(e) => {
+                self.cloud.error = Some(e);
+                return cx.notify();
+            }
+        };
+        if !result.errors.is_empty() {
+            self.cloud.error = Some(result.errors.join("\n"));
+        }
+        let text = logic::cloud_text(&result.lines);
+        let path = match scratch::new_output_file("pabrica-cloudwatch")
+            .and_then(|(p, mut f)| std::io::Write::write_all(&mut f, text.as_bytes()).map(|_| p))
+        {
+            Ok(p) => p,
+            Err(e) => {
+                self.cloud.error = Some(format!("Could not write the scratch file: {e}"));
+                return cx.notify();
+            }
+        };
+        let (profile, region) = self
+            .cloud
+            .cfg
+            .env(&env)
+            .map(|e| (e.aws.profile.clone(), e.aws.region.clone()))
+            .unwrap_or_default();
+        let fetch = RecentFetch {
+            group: if groups.len() == 1 {
+                groups[0].clone()
+            } else {
+                format!("{} ({} groups)", env, groups.len())
+            },
+            profile,
+            region,
+            env: env.clone(),
+            filter: self.cloud.form.filter.clone(),
+        };
+        for g in &groups {
+            self.settings.read(RecentFetch {
+                group: g.clone(),
+                ..fetch.clone()
+            });
+        }
+        let _ = self.settings.save(&self.dir);
+        self.status = Some(format!(
+            "Read {} lines from {} in {env}",
+            result.lines.len(),
+            if groups.len() == 1 {
+                groups[0].clone()
+            } else {
+                format!("{} groups", groups.len())
+            }
+        ));
+        if self.open_document(&path, None, Some(fetch), cx).is_none() {
+            return;
+        }
+        if let Some(id) = self.cloud.form.trace.take() {
+            self.trace(id, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_star(&mut self, group: &str, cx: &mut Context<Self>) {
+        let Some(env) = self.cloud.form.env.clone() else {
+            return;
+        };
+        let base = env.split('/').next().unwrap_or(&env).to_owned();
+        let stars = self.cloud.cfg.log_stars.entry(base.clone()).or_default();
+        match stars.iter().position(|s| s == group) {
+            Some(i) => {
+                stars.remove(i);
+            }
+            None => stars.push(group.to_owned()),
+        }
+        let list = stars.clone();
+        if let Some(Ok(groups)) = &mut self.cloud.groups {
+            for g in groups.iter_mut() {
+                g.starred = list.contains(&g.name);
+            }
+        }
+        let engine = self.engine.clone();
+        let patch = serde_json::json!({ "devops": { "log_stars": { base: list } } });
+        cx.background_spawn(async move {
+            let _ = engine.call(Command::ConfigPatch { patch }).await;
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn render_cloud(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.cloud.engine.is_none() {
+            self.cloud.engine = Some(self.engine.clone());
+            self.cloud.load(cx);
+        }
+        let theme = cx.theme().clone();
+        let c = &self.cloud;
+        let mut envs = h_flex().gap_1().flex_wrap();
+        for (i, e) in c.cfg.environments.iter().enumerate() {
+            let usable = !e.aws.profile.is_empty() || !e.log_groups.is_empty();
+            let name = e.name.clone();
+            envs = envs.child(
+                Button::new(("logs-env", i))
+                    .label(name.clone())
+                    .small()
+                    .ghost()
+                    .disabled(!usable)
+                    .selected(c.form.env.as_deref() == Some(name.as_str()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let v = LogsView {
+                            env: Some(name.clone()),
+                            fill_only: true,
+                            ..LogsView::default()
+                        };
+                        this.cloud.apply_view(&v, window, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        let query = c.search.read(cx).value().to_string();
+        let starred = c.starred();
+        let mut list = v_flex().gap_0p5();
+        match &c.groups {
+            None if c.groups_busy => list = list.child(muted("Reading log groups…", &theme)),
+            None => {
+                list = list.child(muted(
+                    if c.cfg.environments.is_empty() {
+                        "No DevOps environments yet. Add one in Settings → DevOps."
+                    } else {
+                        "Pick an environment."
+                    },
+                    &theme,
+                ))
+            }
+            Some(Err(e)) => {
+                list = list.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .whitespace_normal()
+                        .child(e.clone()),
+                )
+            }
+            Some(Ok(groups)) => {
+                let shown = logic::shown_groups(groups, &query);
+                if shown.is_empty() {
+                    list = list.child(muted("No log group matches.", &theme));
+                }
+                for (i, g) in shown.into_iter().take(400).enumerate() {
+                    let (name, name2) = (g.name.clone(), g.name.clone());
+                    let ticked = c.form.ticked.contains(&g.name);
+                    let default = c.form.ticked.is_empty() && starred.contains(&g.name);
+                    list = list.child(
+                        h_flex()
+                            .id(("logs-group", i))
+                            .gap_1()
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .when(ticked, |d| d.bg(theme.accent))
+                            .child(
+                                div()
+                                    .id(("logs-star", i))
+                                    .text_color(if g.starred {
+                                        theme.warning
+                                    } else {
+                                        theme.muted_foreground
+                                    })
+                                    .child(if g.starred { "★" } else { "☆" })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_star(&name2, cx)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .when(default, |d| d.text_color(theme.primary))
+                                    .child(g.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(logic::size_text(g.stored_bytes)),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let t = &mut this.cloud.form.ticked;
+                                match t.iter().position(|x| *x == name) {
+                                    Some(i) => {
+                                        t.remove(i);
+                                    }
+                                    None => t.push(name.clone()),
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+            }
+        }
+        let reads = logic::read_groups(&c.form.ticked, &starred, &c.env_groups());
+        let what = match (c.form.ticked.is_empty(), reads.len()) {
+            (_, 0) => "Nothing to read: tick or star a group.".to_owned(),
+            (true, n) => format!("Reads the {n} starred (or configured) groups."),
+            (false, n) => format!("Reads the {n} ticked groups."),
+        };
+        let mode = c.form.mode;
+        v_flex()
+            .w(px(340.0))
+            .flex_none()
+            .h_full()
+            .p_2()
+            .gap_2()
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("CloudWatch"),
+            )
+            .child(envs)
+            .child(Input::new(&c.search).small())
+            .child(
+                div()
+                    .id("logs-groups")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(list),
+            )
+            .child(muted(&what, &theme))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(div().w(px(70.0)).child(Input::new(&c.minutes).small()))
+                    .child(muted("min back", &theme))
+                    .child(
+                        Button::new("logs-mode-filter")
+                            .label("Filter")
+                            .small()
+                            .ghost()
+                            .selected(mode == LogMode::Filter)
+                            .tooltip("FilterLogEvents: plain text match, no Insights cost")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cloud.form.mode = LogMode::Filter;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("logs-mode-insights")
+                            .label("Insights")
+                            .small()
+                            .ghost()
+                            .selected(mode == LogMode::Insights)
+                            .tooltip("One Logs Insights query over the groups")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cloud.form.mode = LogMode::Insights;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(Input::new(&c.filter).small())
+            .child(
+                Button::new("logs-read")
+                    .label(if c.busy { "Reading…" } else { "Read" })
+                    .small()
+                    .primary()
+                    .on_click(cx.listener(|this, _, _, cx| this.read_cloud(cx))),
+            )
+            .children(c.error.clone().map(|e| {
+                div()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .whitespace_normal()
+                    .child(e)
+            }))
+            .into_any_element()
+    }
+}
+
+fn muted(text: &str, theme: &gpui_component::Theme) -> gpui::Div {
+    div()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .whitespace_normal()
+        .child(text.to_owned())
+}

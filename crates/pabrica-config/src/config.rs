@@ -50,6 +50,8 @@ pub struct FeaturesConfig {
     pub devops: bool,
     /// The REST page: `.http` collections, environments and sending requests.
     pub rest: bool,
+    /// The Logs page: local log files and CloudWatch log groups.
+    pub logs: bool,
     /// The Timesheet page: the week's Outlook calendar matched to OnePlan tasks.
     pub timesheet: bool,
 }
@@ -59,6 +61,7 @@ impl Default for FeaturesConfig {
         Self {
             devops: true,
             rest: true,
+            logs: true,
             timesheet: true,
         }
     }
@@ -741,6 +744,7 @@ mod tests {
     fn features_default_on_and_one_can_be_turned_off() {
         assert!(Config::default().features.devops);
         assert!(Config::default().features.rest);
+        assert!(Config::default().features.logs);
         assert!(Config::default().features.timesheet);
         let c: Config = serde_saphyr::from_str("features:\n  devops: false\n").unwrap();
         assert!(!c.features.devops);

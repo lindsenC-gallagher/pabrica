@@ -847,6 +847,7 @@ pub fn page_route(p: Page) -> Route {
         Page::History => Route::History,
         Page::Devops => Route::Devops(None),
         Page::Rest => Route::Rest,
+        Page::Logs => Route::Logs,
         Page::Timesheet => Route::Timesheet,
         Page::Settings => Route::Settings(None),
     }
@@ -859,6 +860,7 @@ fn page_icon(p: Page) -> IconName {
         Page::History => IconName::BookOpen,
         Page::Devops => IconName::Network,
         Page::Rest => IconName::Globe,
+        Page::Logs => IconName::FileText,
         Page::Timesheet => IconName::Calendar,
         Page::Settings => IconName::Settings,
     }
@@ -871,6 +873,7 @@ fn page_action(p: Page) -> Box<dyn Action> {
         Page::History => Box::new(ShowHistory),
         Page::Devops => Box::new(ShowDevops),
         Page::Rest => Box::new(ShowRest),
+        Page::Logs => Box::new(crate::keymap::ShowLogs),
         Page::Timesheet => Box::new(ShowTimesheet),
         Page::Settings => Box::new(ShowSettings),
     }

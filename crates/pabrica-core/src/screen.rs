@@ -17,15 +17,18 @@ pub enum Page {
     Settings,
     /// The REST page: send requests from `.http` collections.
     Rest,
+    /// The Logs page: local log files and CloudWatch log groups.
+    Logs,
     /// The Timesheet page: the week's calendar matched to OnePlan tasks.
     Timesheet,
 }
 
 impl Page {
-    pub const ALL: [Page; 7] = [
+    pub const ALL: [Page; 8] = [
         Page::Board,
         Page::Todo,
         Page::Devops,
+        Page::Logs,
         Page::Rest,
         Page::Timesheet,
         Page::History,
@@ -40,6 +43,7 @@ impl Page {
             Page::Devops => "DevOps",
             Page::Settings => "Settings",
             Page::Rest => "REST",
+            Page::Logs => "Logs",
             Page::Timesheet => "Timesheet",
         }
     }
@@ -55,6 +59,7 @@ pub enum Route {
     /// The DevOps page, at one view; `None` reopens the last one.
     Devops(#[serde(default)] Option<crate::devops::DevopsView>),
     Rest,
+    Logs,
     Timesheet,
     Settings(Option<String>),
     Entity(EntityRef),

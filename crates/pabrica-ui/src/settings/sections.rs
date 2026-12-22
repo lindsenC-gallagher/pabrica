@@ -300,6 +300,12 @@ impl SettingsPage {
                 cx,
             ))
             .child(self.switch_row(
+                "features.logs",
+                "Logs page",
+                "Read local log files and CloudWatch log groups. Off hides the page and its keys.",
+                cx,
+            ))
+            .child(self.switch_row(
                 "features.timesheet",
                 "Timesheet page",
                 "Fill in your OnePlan timesheet from your Outlook calendar. Off hides the page and its keys.",
@@ -1513,6 +1519,7 @@ fn page_slug(p: Page) -> &'static str {
         Page::History => "history",
         Page::Devops => "devops",
         Page::Rest => "rest",
+        Page::Logs => "logs",
         Page::Timesheet => "timesheet",
         Page::Settings => "settings",
     }

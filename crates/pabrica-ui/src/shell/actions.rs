@@ -32,6 +32,8 @@ impl Workspace {
         self.preview = None;
         self.leave_term(cx);
         self.page = page_of(&route);
+        let on = self.page == Page::Logs;
+        self.logs.update(cx, |l, _| l.shown = on);
         self.open = match &route {
             Route::Entity(e) => Some(e.clone()),
             _ => None,
@@ -82,6 +84,7 @@ impl Workspace {
             (_, Page::History) => window.focus(&self.history.focus_handle(cx), cx),
             (_, Page::Devops) => window.focus(&self.devops.focus_handle(cx), cx),
             (_, Page::Rest) => window.focus(&self.rest.focus_handle(cx), cx),
+            (_, Page::Logs) => window.focus(&self.logs.focus_handle(cx), cx),
             (_, Page::Timesheet) => window.focus(&self.timesheet.focus_handle(cx), cx),
             (_, Page::Settings) => window.focus(&self.settings.focus_handle(cx), cx),
             // An opened item's pane keeps the keys it was given above.
@@ -148,6 +151,7 @@ impl Workspace {
             Page::History => window.focus(&self.history.focus_handle(cx), cx),
             Page::Devops => window.focus(&self.devops.focus_handle(cx), cx),
             Page::Rest => window.focus(&self.rest.focus_handle(cx), cx),
+            Page::Logs => window.focus(&self.logs.focus_handle(cx), cx),
             Page::Timesheet => window.focus(&self.timesheet.focus_handle(cx), cx),
             Page::Settings => window.focus(&self.settings.focus_handle(cx), cx),
         }
@@ -167,6 +171,8 @@ impl Workspace {
             self.go(Route::Devops(None), window, cx);
         } else if is(&ShowRest) {
             self.go(Route::Rest, window, cx);
+        } else if is(&crate::keymap::ShowLogs) {
+            self.go(Route::Logs, window, cx);
         } else if is(&ShowTimesheet) {
             self.go(Route::Timesheet, window, cx);
         } else if is(&ShowSettings) {
@@ -470,6 +476,7 @@ impl Workspace {
                     Page::History => self.history.focus_handle(cx),
                     Page::Devops => self.devops.focus_handle(cx),
                     Page::Rest => self.rest.focus_handle(cx),
+                    Page::Logs => self.logs.focus_handle(cx),
                     Page::Timesheet => self.timesheet.focus_handle(cx),
                     Page::Settings => self.settings.focus_handle(cx),
                 },

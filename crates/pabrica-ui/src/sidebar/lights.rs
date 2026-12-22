@@ -80,6 +80,7 @@ pub fn pages_off(config: &serde_json::Value) -> Vec<Page> {
     [
         ("devops", Page::Devops),
         ("rest", Page::Rest),
+        ("logs", Page::Logs),
         ("timesheet", Page::Timesheet),
     ]
     .into_iter()

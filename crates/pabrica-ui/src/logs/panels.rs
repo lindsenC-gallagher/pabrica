@@ -1,0 +1,708 @@
+//! The Logs page's right-hand panels: Filters (rules and saved sets), Bookmarks, Summary ("what
+//! this log says") and Trace (a request followed across the open logs, as a waterfall).
+
+use gpui::{
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use pabrica_logs::cluster;
+use pabrica_logs::filter::{Op, Rule, RuleAction, Target};
+use pabrica_logs::view::{clusters, tracer};
+
+use super::viewer::LogTab;
+use super::{LogsPage, Side, logic};
+
+pub struct Panels {
+    value: Entity<InputState>,
+    preset: Entity<InputState>,
+    tag: Entity<InputState>,
+    marks: Entity<InputState>,
+    trace_id: Entity<InputState>,
+    action: RuleAction,
+    target: Target,
+    op: Op,
+    summary: Option<clusters::Run>,
+    trace: Option<tracer::Run>,
+}
+
+pub fn subscriptions(p: &Panels, _: &mut Window, cx: &mut Context<LogsPage>) -> Vec<Subscription> {
+    vec![
+        cx.subscribe(&p.value, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.add_typed_rule(cx);
+            }
+        }),
+        cx.subscribe(&p.preset, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.save_preset(cx);
+            }
+        }),
+        cx.subscribe(&p.marks, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        }),
+        cx.subscribe(&p.trace_id, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                let id = this.panels.trace_id.read(cx).value().trim().to_owned();
+                this.trace(id, cx);
+            }
+        }),
+    ]
+}
+
+impl Panels {
+    pub fn new(window: &mut Window, cx: &mut Context<LogsPage>) -> Self {
+        let input = |p: &'static str, window: &mut Window, cx: &mut Context<LogsPage>| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(p))
+        };
+        Self {
+            value: input("Value, Enter adds the rule", window, cx),
+            preset: input("Save these rules as…", window, cx),
+            tag: input("Tag for the next bookmark", window, cx),
+            marks: input("Search bookmarks", window, cx),
+            trace_id: input("Request or trace id", window, cx),
+            action: RuleAction::Include,
+            target: Target::Line,
+            op: Op::Contains,
+            summary: None,
+            trace: None,
+        }
+    }
+
+    pub fn tag(&self, cx: &gpui::App) -> String {
+        self.tag.read(cx).value().trim().to_owned()
+    }
+
+    pub fn poll(&mut self, _: &[Entity<LogTab>], _: usize, _: &mut Context<LogsPage>) -> bool {
+        let mut changed = false;
+        if let Some(s) = &mut self.summary {
+            changed |= s.poll() || s.running();
+        }
+        if let Some(t) = &mut self.trace {
+            changed |= t.poll() || t.running();
+        }
+        changed
+    }
+
+    pub fn start_summary(&mut self, tabs: &[Entity<LogTab>], active: usize, cx: &gpui::App) {
+        self.summary = tabs.get(active).map(|t| {
+            let d = &t.read(cx).doc;
+            clusters::Run::start(d.log.clone(), d.filter.visible.clone())
+        });
+    }
+
+    pub fn start_trace(&mut self, id: String, tabs: &[Entity<LogTab>], cx: &mut Context<LogsPage>) {
+        let sources = tabs
+            .iter()
+            .map(|t| {
+                let t = t.read(cx);
+                tracer::Source {
+                    title: t.title.clone(),
+                    path: t.doc.path.clone(),
+                    log: t.doc.log.clone(),
+                    format: t.doc.format,
+                }
+            })
+            .collect();
+        self.trace = Some(tracer::Run::start(id, sources));
+    }
+}
+
+fn target_label(t: &Target) -> String {
+    match t {
+        Target::Line => "Anywhere".into(),
+        Target::Level => "Level".into(),
+        Target::Logger => "Logger".into(),
+        Target::Thread => "Thread".into(),
+        Target::Message => "Message".into(),
+        Target::Field(f) => f.clone(),
+    }
+}
+
+impl LogsPage {
+    fn add_typed_rule(&mut self, cx: &mut Context<Self>) {
+        let value = self.panels.value.read(cx).value().trim().to_owned();
+        if value.is_empty() {
+            return;
+        }
+        let p = &self.panels;
+        let rule = Rule::simple(p.action, p.target.clone(), p.op, &value);
+        self.add_rule(rule, cx);
+    }
+
+    fn save_preset(&mut self, cx: &mut Context<Self>) {
+        let name = self.panels.preset.read(cx).value().trim().to_owned();
+        let Some(rules) = self.active_tab().map(|t| t.read(cx).doc.rules.clone()) else {
+            return;
+        };
+        if name.is_empty() {
+            return;
+        }
+        self.settings.save_preset(&name, rules);
+        let _ = self.settings.save(&self.dir);
+        self.status = Some(format!("Saved the rules as \"{name}\"."));
+        cx.notify();
+    }
+
+    fn edit_rules(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Vec<Rule>)) {
+        self.with_active(cx, |t| f(&mut t.doc.rules.rules));
+        self.rules_changed(cx);
+    }
+
+    pub(super) fn render_side(&mut self, side: Side, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let body = match side {
+            Side::Filters => self.render_filters(cx),
+            Side::Bookmarks => self.render_bookmarks(cx),
+            Side::Summary => self.render_summary(cx),
+            Side::Trace => self.render_trace(cx),
+        };
+        div()
+            .id("logs-side")
+            .w(px(380.0))
+            .flex_none()
+            .h_full()
+            .p_2()
+            .border_l_1()
+            .border_color(theme.border)
+            .overflow_y_scroll()
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_filters(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let rules = self
+            .active_tab()
+            .map(|t| t.read(cx).doc.rules.rules.clone())
+            .unwrap_or_default();
+        let fields = self
+            .active_tab()
+            .map(|t| t.read(cx).doc.sample_field_names(40))
+            .unwrap_or_default();
+        let me = cx.entity().downgrade();
+        let mut list = v_flex().gap_1();
+        if rules.is_empty() {
+            list = list.child(muted(
+                "No rules. Right-click a value in the log, or add one below. The first Show or Hide that matches decides; Highlights always paint.",
+                &theme,
+            ));
+        }
+        for (i, r) in rules.iter().enumerate() {
+            let on = r.enabled;
+            list = list.child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .whitespace_normal()
+                            .when(!on, |d| d.text_color(theme.muted_foreground).line_through())
+                            .child(logic::describe_rule(r)),
+                    )
+                    .child(
+                        Button::new(("logs-rule-on", i))
+                            .label(if on { "On" } else { "Off" })
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.edit_rules(cx, |r| r[i].enabled = !r[i].enabled)
+                            })),
+                    )
+                    .child(
+                        Button::new(("logs-rule-up", i))
+                            .label("↑")
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if i > 0 {
+                                    this.edit_rules(cx, |r| r.swap(i, i - 1))
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new(("logs-rule-x", i))
+                            .label("✕")
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.edit_rules(cx, |r| {
+                                    r.remove(i);
+                                })
+                            })),
+                    ),
+            );
+        }
+        let p = &self.panels;
+        let action = Button::new("logs-rule-action")
+            .label(match p.action {
+                RuleAction::Include => "Show",
+                RuleAction::Exclude => "Hide",
+                RuleAction::Highlight => "Highlight",
+            })
+            .xsmall()
+            .outline()
+            .dropdown_menu({
+                let me = me.clone();
+                move |mut menu, _, _| {
+                    for (l, a) in [
+                        ("Show", RuleAction::Include),
+                        ("Hide", RuleAction::Exclude),
+                        ("Highlight", RuleAction::Highlight),
+                    ] {
+                        let me = me.clone();
+                        menu = menu.item(PopupMenuItem::new(l).on_click(move |_, _, cx| {
+                            let _ = me.update(cx, |t, cx| {
+                                t.panels.action = a;
+                                cx.notify();
+                            });
+                        }));
+                    }
+                    menu
+                }
+            });
+        let targets: Vec<Target> = [
+            Target::Line,
+            Target::Level,
+            Target::Logger,
+            Target::Thread,
+            Target::Message,
+        ]
+        .into_iter()
+        .chain(fields.into_iter().map(Target::Field))
+        .collect();
+        let target = Button::new("logs-rule-target")
+            .label(target_label(&p.target))
+            .xsmall()
+            .outline()
+            .dropdown_menu({
+                let me = me.clone();
+                move |mut menu, _, _| {
+                    for t in targets.clone() {
+                        let me = me.clone();
+                        menu = menu.item(PopupMenuItem::new(target_label(&t)).on_click(
+                            move |_, _, cx| {
+                                let _ = me.update(cx, |p, cx| {
+                                    p.panels.target = t.clone();
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                }
+            });
+        let op = Button::new("logs-rule-op")
+            .label(match p.op {
+                Op::Contains => "contains",
+                Op::Is => "is",
+                Op::IsNot => "is not",
+                Op::Matches => "matches",
+            })
+            .xsmall()
+            .outline()
+            .dropdown_menu({
+                let me = me.clone();
+                move |mut menu, _, _| {
+                    for (l, o) in [
+                        ("contains", Op::Contains),
+                        ("is", Op::Is),
+                        ("is not", Op::IsNot),
+                        ("matches", Op::Matches),
+                    ] {
+                        let me = me.clone();
+                        menu = menu.item(PopupMenuItem::new(l).on_click(move |_, _, cx| {
+                            let _ = me.update(cx, |p, cx| {
+                                p.panels.op = o;
+                                cx.notify();
+                            });
+                        }));
+                    }
+                    menu
+                }
+            });
+        let presets = self.settings.filter_presets.clone();
+        let load = Button::new("logs-presets")
+            .label("Saved sets")
+            .xsmall()
+            .outline()
+            .dropdown_menu(move |mut menu, _, _| {
+                if presets.is_empty() {
+                    return menu.item(PopupMenuItem::new("None saved yet").disabled(true));
+                }
+                for pr in presets.clone() {
+                    let me = me.clone();
+                    let me2 = me.clone();
+                    let name = pr.name.clone();
+                    menu = menu
+                        .item(
+                            PopupMenuItem::new(format!("Load \"{}\"", pr.name)).on_click(
+                                move |_, _, cx| {
+                                    let rules = pr.rules.clone();
+                                    let _ = me.update(cx, |p, cx| {
+                                        p.edit_rules(cx, |r| *r = rules.rules.clone())
+                                    });
+                                },
+                            ),
+                        )
+                        .item(PopupMenuItem::new(format!("Forget \"{name}\"")).on_click(
+                            move |_, _, cx| {
+                                let _ = me2.update(cx, |p, cx| {
+                                    p.settings.forget_preset(&name);
+                                    let _ = p.settings.save(&p.dir);
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                }
+                menu
+            });
+        v_flex()
+            .gap_2()
+            .child(title("Filters"))
+            .child(list)
+            .child(h_flex().gap_1().child(action).child(target).child(op))
+            .child(Input::new(&p.value).small())
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("logs-rule-add")
+                            .label("Add rule")
+                            .xsmall()
+                            .primary()
+                            .on_click(cx.listener(|this, _, _, cx| this.add_typed_rule(cx))),
+                    )
+                    .child(
+                        Button::new("logs-rule-clear")
+                            .label("Clear all")
+                            .xsmall()
+                            .ghost()
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.edit_rules(cx, |r| r.clear())),
+                            ),
+                    ),
+            )
+            .child(title("Saved sets"))
+            .child(h_flex().gap_1().child(load))
+            .child(Input::new(&p.preset).small())
+            .into_any_element()
+    }
+
+    fn render_bookmarks(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let needle = self.panels.marks.read(cx).value().trim().to_owned();
+        let found = self.bookmarks.search_tags(&needle);
+        let mut list = v_flex().gap_1();
+        if found.is_empty() {
+            list = list.child(muted(
+                "No bookmarks. Ctrl+B or right-click marks a line; F2 and Shift+F2 step through them.",
+                &theme,
+            ));
+        }
+        for (i, (path, b)) in found.into_iter().take(500).enumerate() {
+            let label = if b.tag.is_empty() {
+                format!("{}:{}", super::file_name(&path), b.line + 1)
+            } else {
+                format!("{}  ({}:{})", b.tag, super::file_name(&path), b.line + 1)
+            };
+            let line = b.line;
+            list = list.child(
+                v_flex()
+                    .id(("logs-mark", i))
+                    .px_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme.accent))
+                    .child(div().text_sm().child(label))
+                    .child(muted(&b.preview, &theme))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let key = pabrica_logs::view::bookmarks::path_key(&path);
+                        let at = this.tabs.iter().position(|t| {
+                            pabrica_logs::view::bookmarks::path_key(&t.read(cx).doc.path) == key
+                        });
+                        match at {
+                            Some(i) => this.show_tab(i, cx),
+                            None => this.open_path(&path, cx),
+                        }
+                        this.with_active(cx, |t| t.go_to_line(line));
+                    })),
+            );
+        }
+        v_flex()
+            .gap_2()
+            .child(title("Bookmarks"))
+            .child(Input::new(&self.panels.tag).small())
+            .child(Input::new(&self.panels.marks).small())
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_summary(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let head = h_flex()
+            .gap_1()
+            .child(title("What this log says"))
+            .child(div().flex_1())
+            .child(
+                Button::new("logs-recount")
+                    .label("Recount")
+                    .xsmall()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.panels.start_summary(&this.tabs, this.active, cx);
+                        cx.notify();
+                    })),
+            );
+        let Some(run) = &self.panels.summary else {
+            return v_flex()
+                .gap_2()
+                .child(head)
+                .child(muted("Open a log first.", &theme))
+                .into_any_element();
+        };
+        let Some(out) = &run.result else {
+            return v_flex()
+                .gap_2()
+                .child(head)
+                .child(muted(
+                    &format!("Counting… {:.0}%", run.fraction() * 100.0),
+                    &theme,
+                ))
+                .into_any_element();
+        };
+        let mut list = v_flex().gap_1().child(muted(
+            &format!(
+                "{} sentences over {} lines. Numbers read as <n>, ids as <id>, quoted text as <str>.",
+                pabrica_logs::fmt_count(out.distinct),
+                pabrica_logs::fmt_count(out.lines)
+            ),
+            &theme,
+        ));
+        for (i, c) in out.top.iter().take(200).enumerate() {
+            let (line, re1, re2) = (
+                c.first_line as usize,
+                cluster::template_regex(&c.template),
+                cluster::template_regex(&c.template),
+            );
+            list = list.child(
+                h_flex()
+                    .id(("logs-cluster", i))
+                    .gap_2()
+                    .items_start()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme.accent))
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.primary)
+                            .child(pabrica_logs::fmt_count(c.count)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .whitespace_normal()
+                            .child(c.template.clone()),
+                    )
+                    .child(
+                        Button::new(("logs-cluster-only", i))
+                            .label("only")
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.add_rule(
+                                    Rule::simple(
+                                        RuleAction::Include,
+                                        Target::Line,
+                                        Op::Matches,
+                                        &re1,
+                                    ),
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(
+                        Button::new(("logs-cluster-hide", i))
+                            .label("hide")
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.add_rule(
+                                    Rule::simple(
+                                        RuleAction::Exclude,
+                                        Target::Line,
+                                        Op::Matches,
+                                        &re2,
+                                    ),
+                                    cx,
+                                )
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.with_active(cx, |t| t.go_to_line(line));
+                    })),
+            );
+        }
+        v_flex().gap_2().child(head).child(list).into_any_element()
+    }
+
+    fn render_trace(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let head = v_flex()
+            .gap_1()
+            .child(title("Trace a request"))
+            .child(muted(
+                "Every open log is searched for the id, then for the ids found beside it, up to five rounds.",
+                &theme,
+            ))
+            .child(Input::new(&self.panels.trace_id).small());
+        let Some(run) = &self.panels.trace else {
+            return head.into_any_element();
+        };
+        let found = match &run.result {
+            None => {
+                return head
+                    .child(muted(&format!("Round {}…", run.round()), &theme))
+                    .into_any_element();
+            }
+            Some(Err(e)) => return head.child(muted(e, &theme)).into_any_element(),
+            Some(Ok(f)) => f,
+        };
+        let mut body = v_flex().gap_1();
+        let failed = found.failed_at().map(|h| h.source);
+        body = body.child(muted(
+            &format!(
+                "{} hops, {} ids, {} lines over {}{}{}",
+                found.hops.len(),
+                found.ids.len(),
+                found.entries.len(),
+                pabrica_logs::fmt_gap(found.nanos()).trim(),
+                if found.capped {
+                    ", stopped at a cap"
+                } else {
+                    ""
+                },
+                failed
+                    .and_then(|s| found.titles.get(s as usize))
+                    .map(|t| format!(", failed at {t}"))
+                    .unwrap_or_default()
+            ),
+            &theme,
+        ));
+        for w in &found.zone_warnings {
+            body = body.child(div().text_xs().text_color(theme.warning).child(w.clone()));
+        }
+        // The waterfall: one bar per hop, placed and sized by time.
+        let first = found.hops.iter().map(|h| h.first).min().unwrap_or(0);
+        let span = found.nanos().max(1) as f32;
+        for (i, h) in found.hops.iter().enumerate() {
+            let left = (h.first - first) as f32 / span;
+            let width = (h.nanos() as f32 / span).max(0.01);
+            let name = found
+                .titles
+                .get(h.source as usize)
+                .cloned()
+                .unwrap_or_default();
+            let link = found
+                .link_of(h.source)
+                .map(|l| l.describe())
+                .unwrap_or_default();
+            let bad = h.outcome == pabrica_logs::trace::Outcome::Failed;
+            let (src, line) = (
+                h.source as usize,
+                h.lines.first().copied().unwrap_or(0) as usize,
+            );
+            let path = found.paths.get(src).cloned();
+            body = body.child(
+                v_flex()
+                    .id(("logs-hop", i))
+                    .cursor_pointer()
+                    .child(div().text_xs().child(format!(
+                        "{name}  {}",
+                        pabrica_logs::fmt_gap(h.nanos()).trim()
+                    )))
+                    .child(
+                        div().h(px(8.0)).w_full().relative().child(
+                            div()
+                                .absolute()
+                                .h_full()
+                                .left(gpui::relative(left.min(0.99)))
+                                .w(gpui::relative(width.min(1.0 - left.min(0.99))))
+                                .rounded_sm()
+                                .bg(if bad { theme.danger } else { theme.primary }),
+                        ),
+                    )
+                    .when(!link.is_empty(), |d| d.child(muted(&link, &theme)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(p) = &path {
+                            this.jump_to(p, line, cx);
+                        }
+                    })),
+            );
+        }
+        body = body.child(title("Lines"));
+        for (i, e) in found.entries.iter().take(300).enumerate() {
+            let (src, line) = (e.source as usize, e.line as usize);
+            let path = found.paths.get(src).cloned();
+            let text = self
+                .tabs
+                .iter()
+                .find(|t| Some(&t.read(cx).doc.path) == path.as_ref())
+                .and_then(|t| t.read(cx).doc.line_text(line).map(str::to_owned))
+                .unwrap_or_default();
+            let name = found.titles.get(src).cloned().unwrap_or_default();
+            body = body.child(
+                div()
+                    .id(("logs-trace-line", i))
+                    .text_xs()
+                    .cursor_pointer()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .hover(|d| d.bg(theme.accent))
+                    .child(format!("{name}: {text}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(p) = &path {
+                            this.jump_to(p, line, cx);
+                        }
+                    })),
+            );
+        }
+        head.child(body).into_any_element()
+    }
+
+    /// Shows `line` of the tab holding `path`.
+    fn jump_to(&mut self, path: &std::path::Path, line: usize, cx: &mut Context<Self>) {
+        if let Some(i) = self.tabs.iter().position(|t| t.read(cx).doc.path == path) {
+            self.show_tab(i, cx);
+            self.with_active(cx, |t| t.go_to_line(line));
+        }
+    }
+}
+
+fn title(text: &str) -> gpui::Div {
+    div()
+        .text_sm()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(text.to_owned())
+}
+
+fn muted(text: &str, theme: &gpui_component::Theme) -> gpui::Div {
+    div()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .whitespace_normal()
+        .child(text.to_owned())
+}

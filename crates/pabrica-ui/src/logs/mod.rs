@@ -1,0 +1,1376 @@
+//! The Logs page: local files (rotated and gzipped parts joined) and CloudWatch log groups read
+//! through the DevOps environments, shown with `pabrica-logs`. One tab per log. See
+//! `docs/specs/logs.md`.
+
+mod cloud;
+pub mod logic;
+mod panels;
+mod viewer;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use gpui::{
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use pabrica_core::{EngineHandle, LogsView};
+use pabrica_logs::filter::{Rule, RuleSet};
+use pabrica_logs::view::bookmarks::{Bookmarks, bookmarks_path};
+use pabrica_logs::view::document::Document;
+use pabrica_logs::view::settings::LogSettings;
+use pabrica_logs::view::{export, join, scratch};
+use pabrica_logs::when::{self, Zone};
+use pabrica_logs::{MatchKind, Matcher, concat};
+
+use viewer::{LogTab, ViewOpts};
+
+gpui::actions!(
+    logs,
+    [
+        OpenFile,
+        FocusFind,
+        FindNext,
+        FindPrev,
+        JumpToTime,
+        ToggleBookmark,
+        NextBookmark,
+        PrevBookmark,
+        ShowFilters,
+        CloseTab,
+        NextTab,
+        PrevTab,
+        LineDown,
+        LineUp,
+        PageDown,
+        PageUp,
+        Top,
+        Bottom,
+        Escape,
+        CopyLines,
+        ToggleFollow,
+        ToggleCloud
+    ]
+);
+
+/// The page's key context.
+pub const CONTEXT: &str = "LogsPage";
+const TICK: Duration = Duration::from_millis(120);
+
+struct Bound;
+impl gpui::Global for Bound {}
+
+fn bind(cx: &mut App) {
+    use gpui::KeyBinding as K;
+    if cx.has_global::<Bound>() {
+        return;
+    }
+    cx.set_global(Bound);
+    let c = Some(CONTEXT);
+    let rows = Some("LogsPage && !Input");
+    cx.bind_keys([
+        K::new("ctrl-o", OpenFile, c),
+        K::new("ctrl-f", FocusFind, c),
+        K::new("f3", FindNext, c),
+        K::new("shift-f3", FindPrev, c),
+        K::new("ctrl-g", JumpToTime, c),
+        K::new("ctrl-b", ToggleBookmark, c),
+        K::new("f2", NextBookmark, c),
+        K::new("shift-f2", PrevBookmark, c),
+        K::new("ctrl-shift-f", ShowFilters, c),
+        K::new("ctrl-w", CloseTab, c),
+        K::new("ctrl-pagedown", NextTab, c),
+        K::new("ctrl-pageup", PrevTab, c),
+        K::new("alt-f", ToggleFollow, c),
+        K::new("alt-c", ToggleCloud, c),
+        K::new("escape", Escape, c),
+        K::new("down", LineDown, rows),
+        K::new("j", LineDown, rows),
+        K::new("up", LineUp, rows),
+        K::new("k", LineUp, rows),
+        K::new("pagedown", PageDown, rows),
+        K::new("pageup", PageUp, rows),
+        K::new("home", Top, rows),
+        K::new("end", Bottom, rows),
+        K::new("ctrl-c", CopyLines, rows),
+    ]);
+}
+
+/// JetBrains Mono, as the terminal uses it, else the theme's mono font.
+pub(crate) fn log_font(cx: &App) -> SharedString {
+    static FONT: std::sync::OnceLock<Option<&str>> = std::sync::OnceLock::new();
+    let found = *FONT.get_or_init(|| {
+        let names = cx.text_system().all_font_names();
+        crate::terminal::TERMINAL_FONTS
+            .into_iter()
+            .chain(["JetBrains Mono"])
+            .find(|f| names.iter().any(|n| n == f))
+    });
+    found.map_or_else(|| cx.theme().mono_font_family.clone(), Into::into)
+}
+
+/// The side panel on the right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Filters,
+    Bookmarks,
+    Summary,
+    Trace,
+}
+
+pub struct LogsPage {
+    engine: EngineHandle,
+    focus: FocusHandle,
+    /// `<config>/logs`: settings, bookmarks and formats.
+    dir: PathBuf,
+    settings: LogSettings,
+    bookmarks: Bookmarks,
+    tabs: Vec<Entity<LogTab>>,
+    active: usize,
+    /// The tab shown beside the active one.
+    split: Option<usize>,
+    /// Scrolling the left pane moves the right one to the same moment.
+    sync_time: bool,
+    last_sync: Option<i64>,
+    side: Option<Side>,
+    /// The CloudWatch browser shows on the left.
+    cloud_open: bool,
+    cloud: cloud::Cloud,
+    find: Entity<InputState>,
+    find_regex: bool,
+    find_case: bool,
+    find_all: bool,
+    jump: Entity<InputState>,
+    alert: Entity<InputState>,
+    alert_matcher: Option<Arc<Matcher>>,
+    panels: panels::Panels,
+    joins: Vec<(join::Join, PathBuf)>,
+    exports: Vec<export::Export>,
+    status: Option<String>,
+    /// Problems with `formats.json`, said once in the status bar.
+    format_problems: Vec<String>,
+    pub shown: bool,
+    _subs: Vec<Subscription>,
+    _poll: Task<()>,
+}
+
+impl Focusable for LogsPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl LogsPage {
+    pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        bind(cx);
+        let dir = pabrica_config::Paths::from_system().config_dir.join("logs");
+        let format_problems = pabrica_logs::view::formats::install(&dir);
+        let settings = LogSettings::load(&dir);
+        let bookmarks = Bookmarks::load_from(&bookmarks_path(&dir));
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find (Ctrl+F)"));
+        let jump = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Jump to time (Ctrl+G): 09:15, -1h, now")
+        });
+        let alert =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Alert when a new line matches…"));
+        alert.update(cx, |s, cx| s.set_value(settings.alert.clone(), window, cx));
+        let cloud = cloud::Cloud::new(window, cx);
+        let panels = panels::Panels::new(window, cx);
+        let mut subs = vec![
+            cx.subscribe_in(
+                &find,
+                window,
+                |this, _, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Change => this.run_find(cx),
+                    InputEvent::PressEnter { shift, .. } => this.step_find(!*shift, window, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe(&jump, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.jump_to_typed(cx);
+                }
+            }),
+            cx.subscribe(&alert, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.set_alert(cx);
+                }
+            }),
+        ];
+        subs.extend(cloud::subscriptions(&cloud, window, cx));
+        subs.extend(panels::subscriptions(&panels, window, cx));
+        let poll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut page = Self {
+            engine,
+            focus: cx.focus_handle(),
+            dir,
+            alert_matcher: None,
+            settings,
+            bookmarks,
+            tabs: Vec::new(),
+            active: 0,
+            split: None,
+            sync_time: true,
+            last_sync: None,
+            side: None,
+            cloud_open: false,
+            cloud,
+            find,
+            find_regex: false,
+            find_case: false,
+            find_all: false,
+            jump,
+            alert,
+            panels,
+            joins: Vec::new(),
+            exports: Vec::new(),
+            status: None,
+            format_problems,
+            shown: false,
+            _subs: subs,
+            _poll: poll,
+        };
+        page.set_alert(cx);
+        page
+    }
+
+    fn opts(&self) -> ViewOpts {
+        ViewOpts {
+            wrap: self.settings.wrap,
+            json: self.settings.expand_json,
+            gap: self.settings.show_gap,
+            zone: self.settings.zone,
+            file_zone: self.settings.file_zone,
+            minimap: self.settings.minimap,
+            timeline: self.settings.timeline,
+        }
+    }
+
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = self.settings.save(&self.dir) {
+            self.status = Some(format!("Could not save the Logs settings: {e}"));
+        }
+        let opts = self.opts();
+        for t in &self.tabs {
+            t.update(cx, |t, cx| {
+                t.set_opts(opts);
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    fn active_tab(&self) -> Option<&Entity<LogTab>> {
+        self.tabs.get(self.active)
+    }
+
+    /// Runs `f` on the active tab and repaints it.
+    fn with_active<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut LogTab) -> R,
+    ) -> Option<R> {
+        let tab = self.active_tab()?.clone();
+        Some(tab.update(cx, |t, cx| {
+            let r = f(t);
+            cx.notify();
+            r
+        }))
+    }
+
+    /// The tab's rules changed: filter again.
+    fn rules_changed(&mut self, cx: &mut Context<Self>) {
+        self.with_active(cx, |t| t.doc.apply_rules());
+        cx.notify();
+    }
+
+    pub fn add_rule(&mut self, rule: Rule, cx: &mut Context<Self>) {
+        self.with_active(cx, |t| t.doc.rules.rules.push(rule));
+        self.side = Some(Side::Filters);
+        self.rules_changed(cx);
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        let alert = self.alert_matcher.clone();
+        for (i, t) in self.tabs.clone().into_iter().enumerate() {
+            // Tabs off screen are polled only to tail them for an alert.
+            let on_screen = self.shown && (i == self.active || Some(i) == self.split);
+            let tailing = t.read(cx).doc.tailer.is_some();
+            if on_screen || (tailing && alert.is_some()) {
+                let c = t.update(cx, |t, _| t.poll(alert.as_deref()));
+                if c && on_screen {
+                    t.update(cx, |_, cx| cx.notify());
+                }
+                changed |= c;
+            }
+        }
+        changed |= self.poll_jobs(cx);
+        changed |= self.panels.poll(&self.tabs, self.active, cx);
+        if self.sync_split(cx) {
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn poll_jobs(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = !self.joins.is_empty() || !self.exports.is_empty();
+        let mut done = Vec::new();
+        for (i, (j, from)) in self.joins.iter_mut().enumerate() {
+            if let Some(out) = j.poll() {
+                done.push((i, out, j.path().to_path_buf(), from.clone()));
+            }
+        }
+        for (i, out, path, from) in done.into_iter().rev() {
+            self.joins.remove(i);
+            match out {
+                Ok(joined) => {
+                    let parts = joined.headers.len();
+                    if let Some(tab) = self.tabs.iter().find(|t| t.read(cx).doc.path == path) {
+                        tab.update(cx, |t, _| {
+                            t.doc.set_parts(joined.headers);
+                            t.doc.joined_from = Some(from.clone());
+                        });
+                    }
+                    self.status = Some(format!("Joined {parts} parts of {}", file_name(&from)));
+                }
+                Err(e) => self.status = Some(format!("Could not join {}: {e}", file_name(&from))),
+            }
+        }
+        self.exports.retain_mut(|e| match e.poll() {
+            Some(Ok(n)) => {
+                self.status = Some(format!("Exported {n} lines to {}", e.path().display()));
+                false
+            }
+            Some(Err(err)) => {
+                self.status = Some(format!("Export failed: {err}"));
+                false
+            }
+            None => true,
+        });
+        changed |= self.cloud.poll(cx);
+        changed
+    }
+
+    /// Keeps the split pane at the moment the left one shows.
+    fn sync_split(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(split), true) = (self.split, self.sync_time) else {
+            return false;
+        };
+        let (Some(left), Some(right)) = (self.tabs.get(self.active), self.tabs.get(split)) else {
+            return false;
+        };
+        let stamp = {
+            let d = &left.read(cx).doc;
+            d.line_of_row(d.top_row)
+                .and_then(|l| d.line_text(l))
+                .and_then(pabrica_logs::parse::detect_timestamp)
+        };
+        if stamp.is_none() || stamp == self.last_sync {
+            return false;
+        }
+        self.last_sync = stamp;
+        right.update(cx, |t, cx| {
+            if let Some(n) = stamp {
+                t.jump_to_nanos(n);
+                t.mark = None;
+            }
+            cx.notify();
+        });
+        true
+    }
+
+    // --- opening ---------------------------------------------------------
+
+    fn prompt_open(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Open logs".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |this, cx| {
+                    for p in paths {
+                        this.open_path(&p, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Opens a log: a live file with rotated parts beside it is joined with them, a lone `.gz`
+    /// is unpacked, and anything else is mapped as it is.
+    pub fn open_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if let Some(i) = self.tabs.iter().position(|t| {
+            let d = &t.read(cx).doc;
+            d.path == path || d.joined_from.as_deref() == Some(path)
+        }) {
+            self.show_tab(i, cx);
+            return;
+        }
+        self.settings.opened(path);
+        let _ = self.settings.save(&self.dir);
+        let parts = if concat::is_gzipped(path) {
+            vec![concat::Part {
+                path: path.to_path_buf(),
+                order: concat::RotationKey::Current,
+            }]
+        } else if self.settings.join_rotated {
+            concat::find_parts(path)
+                .ok()
+                .filter(|p| p.len() > 1 && p.last().is_some_and(|l| l.path == path))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if !parts.is_empty() {
+            let out = match scratch::new_output_file("pabrica-joined") {
+                Ok((p, _)) => p,
+                Err(e) => {
+                    self.status = Some(format!("Could not make a scratch file: {e}"));
+                    return cx.notify();
+                }
+            };
+            let j = join::Join::start(parts, out.clone());
+            self.joins.push((j, path.to_path_buf()));
+            self.open_document(&out, Some(path), None, cx);
+            return;
+        }
+        self.open_document(path, None, None, cx);
+    }
+
+    /// Opens `path` as a tab, named after `named_as` when it stands for another file.
+    fn open_document(
+        &mut self,
+        path: &Path,
+        named_as: Option<&Path>,
+        cloud: Option<pabrica_logs::view::bookmarks::RecentFetch>,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<LogTab>> {
+        let rules = RuleSet::default();
+        let mut doc = match Document::open(path, rules) {
+            Ok(d) => d,
+            Err(e) => {
+                self.status = Some(format!("Could not open {}: {e}", path.display()));
+                cx.notify();
+                return None;
+            }
+        };
+        let title = match (&cloud, named_as) {
+            (Some(c), _) => c.label(),
+            (None, Some(p)) => file_name(p),
+            (None, None) => file_name(path),
+        };
+        doc.joined_from = named_as.map(Path::to_path_buf);
+        doc.cloudwatch = cloud;
+        let (opts, page) = (self.opts(), cx.entity().downgrade());
+        let tab = cx.new(|cx| LogTab::new(doc, title, opts, page, cx));
+        self.tabs.push(tab.clone());
+        self.active = self.tabs.len() - 1;
+        self.run_find(cx);
+        cx.notify();
+        Some(tab)
+    }
+
+    fn show_tab(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        self.active = i;
+        if self.split == Some(i) {
+            self.split = None;
+        }
+        self.tabs[i].update(cx, |t, _| t.doc.clear_alerts());
+        self.last_sync = None;
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        self.tabs[i].update(cx, |t, _| t.doc.set_tailing(false, 0));
+        self.tabs.remove(i);
+        self.split = match self.split {
+            Some(s) if s == i => None,
+            Some(s) if s > i => Some(s - 1),
+            s => s,
+        };
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len().saturating_sub(1);
+        } else if self.active > i {
+            self.active -= 1;
+        }
+        cx.notify();
+    }
+
+    // --- find -------------------------------------------------------------
+
+    fn match_kind(&self) -> MatchKind {
+        match (self.find_regex, self.find_case) {
+            (true, true) => MatchKind::Regex,
+            (true, false) => MatchKind::RegexNoCase,
+            (false, true) => MatchKind::Literal,
+            (false, false) => MatchKind::LiteralNoCase,
+        }
+    }
+
+    fn run_find(&mut self, cx: &mut Context<Self>) {
+        let q = self.find.read(cx).value().to_string();
+        let kind = self.match_kind();
+        let all = self.find_all;
+        for (i, t) in self.tabs.clone().into_iter().enumerate() {
+            if all || i == self.active {
+                t.update(cx, |t, cx| {
+                    t.doc.start_search(&q, kind);
+                    cx.notify();
+                });
+            }
+        }
+    }
+
+    pub fn find_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_owned();
+        self.find.update(cx, |s, cx| s.set_value(text, window, cx));
+        self.run_find(cx);
+    }
+
+    fn step_find(&mut self, forward: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.with_active(cx, |t| {
+            t.doc.jump_match(if forward { 1 } else { -1 });
+            t.mark = t.doc.selected_line;
+        });
+    }
+
+    // --- bookmarks ----------------------------------------------------------
+
+    pub fn bookmarked(&self, path: &Path, line: usize) -> bool {
+        self.bookmarks.line_at(path, line).is_some()
+    }
+
+    pub fn toggle_bookmark(
+        &mut self,
+        path: &Path,
+        line: usize,
+        preview: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let tag = self.panels.tag(cx);
+        self.bookmarks.toggle_line(path, line, &tag, preview);
+        if let Err(e) = self.bookmarks.save_to(&bookmarks_path(&self.dir)) {
+            self.status = Some(format!("Could not save bookmarks: {e}"));
+        }
+        cx.notify();
+        for t in &self.tabs {
+            t.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    fn bookmark_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab().cloned() else {
+            return;
+        };
+        let (path, line, text) = {
+            let d = &tab.read(cx).doc;
+            let Some(line) = d.selected_line else {
+                self.status = Some("Click a line first, then Ctrl+B bookmarks it.".into());
+                return cx.notify();
+            };
+            (
+                d.path.clone(),
+                line,
+                d.line_text(line).unwrap_or_default().to_owned(),
+            )
+        };
+        self.toggle_bookmark(&path, line, &text, cx);
+    }
+
+    fn step_bookmark(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab().cloned() else {
+            return;
+        };
+        let (path, at) = {
+            let d = &tab.read(cx).doc;
+            (d.path.clone(), d.selected_line)
+        };
+        let mut lines: Vec<usize> = self
+            .bookmarks
+            .lines_for(&path)
+            .iter()
+            .map(|b| b.line)
+            .collect();
+        lines.sort_unstable();
+        let next = match (at, forward) {
+            (Some(a), true) => lines.iter().find(|l| **l > a).or(lines.first()),
+            (Some(a), false) => lines.iter().rev().find(|l| **l < a).or(lines.last()),
+            (None, true) => lines.first(),
+            (None, false) => lines.last(),
+        };
+        if let Some(l) = next.copied() {
+            tab.update(cx, |t, cx| {
+                t.go_to_line(l);
+                cx.notify();
+            });
+        }
+    }
+
+    // --- view ---------------------------------------------------------------
+
+    fn jump_to_typed(&mut self, cx: &mut Context<Self>) {
+        let text = self.jump.read(cx).value().to_string();
+        let zone = self.settings.zone;
+        let Some(at) = when::parse(&text, SystemTime::now(), zone) else {
+            self.status = Some(format!("Could not read \"{text}\" as a time."));
+            return cx.notify();
+        };
+        // The file's own clock: a bare stamp is read as file_zone, so shift into it.
+        let mut nanos = when::nanos_since_epoch(at);
+        nanos += when::display_shift_nanos(Zone::Utc, self.settings.file_zone);
+        let found = self.with_active(cx, |t| t.jump_to_nanos(nanos));
+        self.status = Some(match found {
+            Some(true) => format!("Jumped to {}", when::format(at, zone)),
+            Some(false) => "This log has no timestamps to jump by.".into(),
+            None => "Open a log first.".into(),
+        });
+        cx.notify();
+    }
+
+    fn set_alert(&mut self, cx: &mut Context<Self>) {
+        let text = self.alert.read(cx).value().trim().to_owned();
+        let kind = if self.settings.alert_regex {
+            MatchKind::RegexNoCase
+        } else {
+            MatchKind::LiteralNoCase
+        };
+        self.alert_matcher = (!text.is_empty())
+            .then(|| Matcher::new(&text, kind).ok().map(Arc::new))
+            .flatten();
+        if self.settings.alert != text {
+            self.settings.alert = text;
+            let _ = self.settings.save(&self.dir);
+        }
+        cx.notify();
+    }
+
+    fn toggle_follow(&mut self, cx: &mut Context<Self>) {
+        self.with_active(cx, |t| {
+            let on = t.doc.tailer.is_none();
+            t.doc.set_tailing(on, 500);
+        });
+        cx.notify();
+    }
+
+    fn export(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab().cloned() else {
+            return;
+        };
+        let (log, visible, name) = {
+            let d = &tab.read(cx).doc;
+            (
+                d.log.clone(),
+                d.filter.visible.clone(),
+                tab.read(cx).title.clone(),
+            )
+        };
+        let dir = dirs_home();
+        let rx = cx.prompt_for_new_path(&dir, Some(&format!("{name}.filtered.log")));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.exports.push(export::Export::start(log, visible, path));
+                    this.status = Some("Exporting…".into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn merge_open(&mut self, cx: &mut Context<Self>) {
+        let sources: Vec<(String, Arc<pabrica_logs::LogFile>)> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                let t = t.read(cx);
+                (t.title.clone(), t.doc.log.clone())
+            })
+            .collect();
+        if sources.len() < 2 {
+            self.status = Some("Open two or more logs to merge them.".into());
+            return cx.notify();
+        }
+        self.status = Some(format!("Merging {} logs…", sources.len()));
+        let task =
+            cx.background_spawn(
+                async move { pabrica_logs::view::merge_files::write_merged(&sources) },
+            );
+        cx.spawn(async move |this, cx| {
+            let got = task.await;
+            let _ = this.update(cx, |this, cx| match got {
+                Ok(path) => {
+                    this.status = Some("Merged into one timeline.".into());
+                    if let Some(t) = this.open_document(&path, None, None, cx) {
+                        t.update(cx, |t, _| t.title = "Merged".into());
+                    }
+                }
+                Err(e) => {
+                    this.status = Some(format!("Merge failed: {e}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Follows a request id across every open log.
+    pub fn trace(&mut self, id: String, cx: &mut Context<Self>) {
+        self.side = Some(Side::Trace);
+        self.panels.start_trace(id, &self.tabs, cx);
+        cx.notify();
+    }
+
+    /// `logs.set_view` from the API or a chat: fill the CloudWatch form in and read.
+    pub fn apply_view(&mut self, view: LogsView, window: &mut Window, cx: &mut Context<Self>) {
+        self.cloud_open = true;
+        self.cloud.apply_view(&view, window, cx);
+        if let Some(f) = &view.find {
+            self.find_text(f, window, cx);
+        }
+        self.status = Some(format!("Set by Ask Claude: {}", cloud::describe(&view)));
+        if !view.fill_only {
+            self.read_cloud(cx);
+        }
+        cx.notify();
+    }
+
+    // --- render -------------------------------------------------------------
+
+    fn tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let mut strip = h_flex().gap_1().flex_wrap();
+        for (i, t) in self.tabs.iter().enumerate() {
+            let t = t.read(cx);
+            let alerts = t.doc.alert_hits;
+            let following = t.doc.tailer.is_some();
+            let label = format!(
+                "{}{}{}",
+                t.title,
+                if following { " ⟳" } else { "" },
+                if alerts > 0 {
+                    format!(" ▲{alerts}")
+                } else {
+                    String::new()
+                }
+            );
+            strip = strip.child(
+                h_flex()
+                    .id(("logs-tab", i))
+                    .px_2()
+                    .py_0p5()
+                    .gap_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if i == self.active {
+                        theme.primary
+                    } else {
+                        theme.border
+                    })
+                    .when(Some(i) == self.split, |d| d.bg(theme.accent))
+                    .when(alerts > 0, |d| d.text_color(theme.danger))
+                    .text_sm()
+                    .child(label)
+                    .child(
+                        div()
+                            .id(("logs-tab-close", i))
+                            .text_color(theme.muted_foreground)
+                            .child("✕")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(i, cx)
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_tab(i, cx))),
+            );
+        }
+        strip.into_any_element()
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let me = cx.entity().downgrade();
+        let recent_files = self.settings.recent_files.clone();
+        let recent_reads = self.settings.recent_reads.clone();
+        let recent = Button::new("logs-recent")
+            .label("Recent")
+            .small()
+            .ghost()
+            .dropdown_menu(move |mut menu, _, _| {
+                if recent_files.is_empty() && recent_reads.is_empty() {
+                    return menu.item(PopupMenuItem::new("Nothing opened yet").disabled(true));
+                }
+                for p in recent_files.clone() {
+                    let me = me.clone();
+                    menu = menu.item(PopupMenuItem::new(p.display().to_string()).on_click(
+                        move |_, _, cx| {
+                            let _ = me.update(cx, |this, cx| this.open_path(&p, cx));
+                        },
+                    ));
+                }
+                if !recent_reads.is_empty() {
+                    menu = menu.separator();
+                }
+                for r in recent_reads.clone() {
+                    let me = me.clone();
+                    let label = format!("CloudWatch: {} ({})", r.group, r.env);
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        let _ = me.update(cx, |this, cx| {
+                            let view = LogsView {
+                                env: Some(r.env.clone()),
+                                groups: Some(vec![r.group.clone()]),
+                                filter: Some(r.filter.clone()),
+                                fill_only: true,
+                                ..LogsView::default()
+                            };
+                            this.apply_view(view, window, cx);
+                        });
+                    }));
+                }
+                menu
+            });
+        let s = &self.settings;
+        let toggle = |id: &'static str, label: &'static str, on: bool, tip: &'static str| {
+            Button::new(id)
+                .label(label)
+                .small()
+                .ghost()
+                .selected(on)
+                .tooltip(tip)
+        };
+        let following = self
+            .active_tab()
+            .is_some_and(|t| t.read(cx).doc.tailer.is_some());
+        let filters = self
+            .active_tab()
+            .map_or(0, |t| t.read(cx).doc.rules.rules.len());
+        h_flex()
+            .px_3()
+            .py_1()
+            .gap_1()
+            .flex_wrap()
+            .child(
+                Button::new("logs-open")
+                    .label("Open…")
+                    .small()
+                    .primary()
+                    .tooltip("Open log files (Ctrl+O). Rotated and .gz parts are joined")
+                    .on_click(cx.listener(|this, _, _, cx| this.prompt_open(cx))),
+            )
+            .child(recent)
+            .child(
+                Button::new("logs-cloud")
+                    .label("CloudWatch")
+                    .small()
+                    .ghost()
+                    .selected(self.cloud_open)
+                    .tooltip("Browse the log groups of a DevOps environment (Alt+C)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.cloud_open = !this.cloud_open;
+                        if this.cloud_open {
+                            this.cloud.load(cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("logs-merge")
+                    .label("Merge open")
+                    .small()
+                    .ghost()
+                    .tooltip("Every open log in one timeline")
+                    .on_click(cx.listener(|this, _, _, cx| this.merge_open(cx))),
+            )
+            .child(
+                Button::new("logs-export")
+                    .label("Export…")
+                    .small()
+                    .ghost()
+                    .tooltip("Write the lines the filters show to a file")
+                    .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
+            )
+            .child(div().w(px(8.0)))
+            .child(
+                toggle("logs-wrap", "Wrap", s.wrap, "Wrap long lines").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.settings.wrap = !this.settings.wrap;
+                        this.save_settings(cx)
+                    },
+                )),
+            )
+            .child(
+                toggle(
+                    "logs-json",
+                    "JSON",
+                    s.expand_json,
+                    "Expand JSON, one field a row",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.expand_json = !this.settings.expand_json;
+                    this.save_settings(cx)
+                })),
+            )
+            .child(
+                toggle(
+                    "logs-gap",
+                    "Gap",
+                    s.show_gap,
+                    "Time since the previous line",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.show_gap = !this.settings.show_gap;
+                    this.save_settings(cx)
+                })),
+            )
+            .child(
+                Button::new("logs-zone")
+                    .label(match s.zone {
+                        Zone::Utc => "UTC",
+                        Zone::Local => "Local",
+                    })
+                    .small()
+                    .ghost()
+                    .tooltip("Show times in UTC or local time. Hover a time to see the other")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.zone = match this.settings.zone {
+                            Zone::Utc => Zone::Local,
+                            Zone::Local => Zone::Utc,
+                        };
+                        this.save_settings(cx)
+                    })),
+            )
+            .child(
+                Button::new("logs-file-zone")
+                    .label(match s.file_zone {
+                        Zone::Utc => "File: UTC",
+                        Zone::Local => "File: local",
+                    })
+                    .small()
+                    .ghost()
+                    .tooltip("How a time with no zone in the file is read")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.file_zone = match this.settings.file_zone {
+                            Zone::Utc => Zone::Local,
+                            Zone::Local => Zone::Utc,
+                        };
+                        this.save_settings(cx)
+                    })),
+            )
+            .child(
+                toggle(
+                    "logs-minimap",
+                    "Minimap",
+                    s.minimap,
+                    "The whole file down the right",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.minimap = !this.settings.minimap;
+                    this.save_settings(cx)
+                })),
+            )
+            .child(
+                toggle(
+                    "logs-timeline",
+                    "Timeline",
+                    s.timeline,
+                    "When things happened",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.timeline = !this.settings.timeline;
+                    this.save_settings(cx)
+                })),
+            )
+            .child(
+                toggle("logs-follow", "Follow", following, "Tail the file (Alt+F)")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_follow(cx))),
+            )
+            .child(
+                toggle(
+                    "logs-split",
+                    "Split",
+                    self.split.is_some(),
+                    "Show the next tab beside this one, lined up by time",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.split = match this.split {
+                        Some(_) => None,
+                        None if this.tabs.len() > 1 => Some((this.active + 1) % this.tabs.len()),
+                        None => None,
+                    };
+                    this.last_sync = None;
+                    cx.notify();
+                })),
+            )
+            .child(div().w(px(8.0)))
+            .children(
+                [
+                    (Side::Filters, "logs-side-filters", "Filters"),
+                    (Side::Bookmarks, "logs-side-bookmarks", "Bookmarks"),
+                    (Side::Summary, "logs-side-summary", "Summary"),
+                    (Side::Trace, "logs-side-trace", "Trace"),
+                ]
+                .into_iter()
+                .map(|(side, id, label)| {
+                    let label = if side == Side::Filters && filters > 0 {
+                        format!("{label} ({filters})")
+                    } else {
+                        label.to_owned()
+                    };
+                    Button::new(id)
+                        .label(label)
+                        .small()
+                        .ghost()
+                        .selected(self.side == Some(side))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.side = (this.side != Some(side)).then_some(side);
+                            if this.side == Some(Side::Summary) {
+                                this.panels.start_summary(&this.tabs, this.active, cx);
+                            }
+                            cx.notify();
+                        }))
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn find_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (count, err, busy) = self
+            .active_tab()
+            .map(|t| {
+                let d = &t.read(cx).doc;
+                (
+                    d.visible_matches(),
+                    d.search.error.clone(),
+                    d.search.running,
+                )
+            })
+            .unwrap_or((0, None, false));
+        let counts: Vec<String> = if self.find_all && self.tabs.len() > 1 {
+            self.tabs
+                .iter()
+                .map(|t| {
+                    let t = t.read(cx);
+                    format!("{}: {}", t.title, t.doc.search.matches.len())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        h_flex()
+            .px_3()
+            .pb_1()
+            .gap_1()
+            .flex_wrap()
+            .child(div().w(px(260.0)).child(Input::new(&self.find).small()))
+            .child(
+                Button::new("logs-find-regex")
+                    .label(".*")
+                    .small()
+                    .ghost()
+                    .selected(self.find_regex)
+                    .tooltip("Regular expression")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.find_regex = !this.find_regex;
+                        this.run_find(cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("logs-find-case")
+                    .label("Aa")
+                    .small()
+                    .ghost()
+                    .selected(self.find_case)
+                    .tooltip("Match case")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.find_case = !this.find_case;
+                        this.run_find(cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("logs-find-all")
+                    .label("All tabs")
+                    .small()
+                    .ghost()
+                    .selected(self.find_all)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.find_all = !this.find_all;
+                        this.run_find(cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("logs-find-prev")
+                    .label("◀")
+                    .small()
+                    .ghost()
+                    .tooltip("Previous hit (Shift+F3)")
+                    .on_click(cx.listener(|this, _, w, cx| this.step_find(false, w, cx))),
+            )
+            .child(
+                Button::new("logs-find-next")
+                    .label("▶")
+                    .small()
+                    .ghost()
+                    .tooltip("Next hit (F3)")
+                    .on_click(cx.listener(|this, _, w, cx| this.step_find(true, w, cx))),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(if err.is_some() {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(match (err, busy) {
+                        (Some(e), _) => e,
+                        (None, true) => "Searching…".into(),
+                        (None, false) => format!("{} hits", pabrica_logs::fmt_count(count)),
+                    }),
+            )
+            .children(
+                counts
+                    .into_iter()
+                    .map(|c| div().text_xs().text_color(theme.muted_foreground).child(c)),
+            )
+            .child(div().w(px(12.0)))
+            .child(div().w(px(240.0)).child(Input::new(&self.jump).small()))
+            .child(div().w(px(220.0)).child(Input::new(&self.alert).small()))
+            .into_any_element()
+    }
+
+    fn status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let mut bits: Vec<String> = Vec::new();
+        if let Some(t) = self.active_tab() {
+            let t = t.read(cx);
+            let d = &t.doc;
+            let stats = d.log.stats();
+            bits.push(format!(
+                "{} lines, {}",
+                pabrica_logs::fmt_count(d.log.line_count()),
+                pabrica_logs::fmt_bytes(d.log.file_bytes())
+            ));
+            if !d.log.indexing_done() {
+                bits.push(format!("indexing {:.0}%", stats.progress() * 100.0));
+            }
+            bits.push(format!("{:?}", d.format));
+            if let Some(v) = &d.filter.visible {
+                bits.push(format!("{} shown", pabrica_logs::fmt_count(v.len())));
+            }
+            if d.filter.running {
+                bits.push(format!("filtering {:.0}%", d.filter.fraction() * 100.0));
+            }
+            if let Some(e) = &d.filter.error {
+                bits.push(format!("filter: {e}"));
+            }
+            if let Some(e) = &d.tail_error {
+                bits.push(format!("stopped following: {e}"));
+            }
+            bits.push(
+                d.joined_from
+                    .as_ref()
+                    .unwrap_or(&d.path)
+                    .display()
+                    .to_string(),
+            );
+        }
+        for (j, from) in &self.joins {
+            bits.push(format!(
+                "joining {} parts of {} {:.0}%",
+                j.part_count(),
+                file_name(from),
+                j.fraction() * 100.0
+            ));
+        }
+        if let Some(s) = &self.status {
+            bits.push(s.clone());
+        }
+        bits.extend(
+            self.format_problems
+                .iter()
+                .map(|p| format!("formats.json: {p}")),
+        );
+        div()
+            .px_3()
+            .py_0p5()
+            .border_t_1()
+            .border_color(theme.border)
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(bits.join("  ·  "))
+            .into_any_element()
+    }
+
+    fn empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        v_flex()
+            .flex_1()
+            .p_6()
+            .gap_2()
+            .text_color(theme.muted_foreground)
+            .child("No log open.")
+            .child("Open a file with Open… (Ctrl+O), pick one under Recent, or read CloudWatch log groups with CloudWatch (Alt+C).")
+            .child("Rotated parts beside a live file (app.log.1, app.log.2.gz) are joined into one tab.")
+            .into_any_element()
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.display().to_string())
+}
+
+fn dirs_home() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+impl Render for LogsPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let main: AnyElement = match self.active_tab() {
+            None => self.empty_state(cx),
+            Some(t) => {
+                let left = div().flex_1().min_w_0().h_full().child(t.clone());
+                match self.split.and_then(|s| self.tabs.get(s)) {
+                    Some(r) => h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(left)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .border_l_2()
+                                .border_color(theme.border)
+                                .child(r.clone()),
+                        )
+                        .into_any_element(),
+                    None => left.into_any_element(),
+                }
+            }
+        };
+        v_flex()
+            .id("logs-page")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .on_action(cx.listener(|this, _: &OpenFile, _, cx| this.prompt_open(cx)))
+            .on_action(cx.listener(|this, _: &FocusFind, w, cx| {
+                this.find.update(cx, |s, cx| s.focus(w, cx))
+            }))
+            .on_action(cx.listener(|this, _: &FindNext, w, cx| this.step_find(true, w, cx)))
+            .on_action(cx.listener(|this, _: &FindPrev, w, cx| this.step_find(false, w, cx)))
+            .on_action(cx.listener(|this, _: &JumpToTime, w, cx| {
+                this.jump.update(cx, |s, cx| s.focus(w, cx))
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| this.bookmark_selected(cx)))
+            .on_action(cx.listener(|this, _: &NextBookmark, _, cx| this.step_bookmark(true, cx)))
+            .on_action(cx.listener(|this, _: &PrevBookmark, _, cx| this.step_bookmark(false, cx)))
+            .on_action(cx.listener(|this, _: &ShowFilters, _, cx| {
+                this.side = Some(Side::Filters);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_tab(this.active, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| {
+                if !this.tabs.is_empty() {
+                    this.show_tab((this.active + 1) % this.tabs.len(), cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PrevTab, _, cx| {
+                if !this.tabs.is_empty() {
+                    let n = this.tabs.len();
+                    this.show_tab((this.active + n - 1) % n, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &LineDown, _, cx| {
+                this.with_active(cx, |t| t.step(1));
+            }))
+            .on_action(cx.listener(|this, _: &LineUp, _, cx| {
+                this.with_active(cx, |t| t.step(-1));
+            }))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| {
+                this.with_active(cx, |t| t.page(true));
+            }))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| {
+                this.with_active(cx, |t| t.page(false));
+            }))
+            .on_action(cx.listener(|this, _: &Top, _, cx| {
+                this.with_active(cx, |t| t.scroll_by(isize::MIN / 2));
+            }))
+            .on_action(cx.listener(|this, _: &Bottom, _, cx| {
+                this.with_active(cx, |t| t.scroll_by(isize::MAX / 2));
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFollow, _, cx| this.toggle_follow(cx)))
+            .on_action(cx.listener(|this, _: &ToggleCloud, _, cx| {
+                this.cloud_open = !this.cloud_open;
+                if this.cloud_open {
+                    this.cloud.load(cx);
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Escape, _, cx| {
+                this.with_active(cx, |t| t.doc.detail_line = None);
+            }))
+            .on_action(cx.listener(|this, _: &CopyLines, _, cx| {
+                let text = this.active_tab().and_then(|t| {
+                    let d = &t.read(cx).doc;
+                    let (a, b) = d.selected_range()?;
+                    Some(d.selected_text(a, b, 32 * 1024 * 1024).0)
+                });
+                if let Some(text) = text {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }))
+            .child(h_flex().px_3().pt_2().gap_2().child(self.tab_strip(cx)))
+            .child(self.toolbar(cx))
+            .child(self.find_bar(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .when(self.cloud_open, |d| d.child(self.render_cloud(cx)))
+                    .child(main)
+                    .children(self.side.map(|s| self.render_side(s, cx))),
+            )
+            .child(self.status_bar(cx))
+    }
+}

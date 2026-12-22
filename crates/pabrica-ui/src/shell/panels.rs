@@ -86,6 +86,13 @@ impl Workspace {
             Event::NotificationsChanged if self.feed_open => {
                 self.feed.update(cx, |f, cx| f.refresh(cx));
             }
+            Event::LogsView { view } => {
+                self.go(pabrica_core::Route::Logs, window, cx);
+                if self.page == Page::Logs {
+                    self.logs
+                        .update(cx, |l, cx| l.apply_view(*view, window, cx));
+                }
+            }
             Event::Navigate { route } => self.go(route, window, cx),
             Event::Action { name } => self.run_named(&name, window, cx),
             Event::Focus => window.activate_window(),
@@ -449,6 +456,7 @@ impl Workspace {
             Page::History => self.history.clone().into_any_element(),
             Page::Devops => self.devops.clone().into_any_element(),
             Page::Rest => self.rest.clone().into_any_element(),
+            Page::Logs => self.logs.clone().into_any_element(),
             Page::Timesheet => self.timesheet.clone().into_any_element(),
             Page::Settings => self.settings.clone().into_any_element(),
         }

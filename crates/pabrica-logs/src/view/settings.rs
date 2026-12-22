@@ -29,7 +29,13 @@ pub struct LogSettings {
     pub wrap: bool,
     pub expand_json: bool,
     pub show_gap: bool,
+    /// Times are shown in this zone.
     pub zone: Zone,
+    /// A time with no zone of its own in the file is read as this.
+    pub file_zone: Zone,
+    pub minimap: bool,
+    /// The "when things happened" strip.
+    pub timeline: bool,
     /// Opening a rotated log's live file joins its parts.
     pub join_rotated: bool,
     /// Tailing marks a tab when a new line matches this; empty is off.
@@ -47,6 +53,9 @@ impl Default for LogSettings {
             expand_json: false,
             show_gap: false,
             zone: Zone::Local,
+            file_zone: Zone::Local,
+            minimap: true,
+            timeline: false,
             join_rotated: true,
             alert: String::new(),
             alert_regex: false,
