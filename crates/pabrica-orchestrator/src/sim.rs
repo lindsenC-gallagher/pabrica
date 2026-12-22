@@ -12,8 +12,8 @@ use pabrica_agents::{
     AgentControl, AgentDriver, AgentError, AgentEvent, SessionHandle, SessionSpec,
 };
 use pabrica_core::{
-    ArtifactKind, Command, DemoAct, EngineHandle, NewArtifact, NewDecision, OnBehalf, Reply, RowId,
-    SessionId, Significance, TaskId, TaskKind,
+    ArtifactKind, Command, CommentVerdict, DemoAct, EngineHandle, NewArtifact, NewDecision,
+    OnBehalf, Reply, RowId, SessionId, Significance, TaskId, TaskKind,
 };
 
 /// Who "me" is on every demo provider; the sample board mentions `@octo-me`.
@@ -23,6 +23,31 @@ pub const DEMO_LOGIN: &str = "octo-me";
 pub struct DemoKit {
     pub agents: Arc<SimAgents>,
     pub clock: Arc<crate::OffsetClock>,
+}
+
+/// The demo controls a restart keeps, under [`crate::state::kv::DEMO`].
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept {
+    offset_secs: i64,
+    autoplay_secs: Option<u32>,
+}
+
+impl DemoKit {
+    pub(crate) fn kept(&self) -> serde_json::Value {
+        serde_json::json!(Kept {
+            offset_secs: self.clock.offset().num_seconds(),
+            autoplay_secs: self.agents.autoplay(),
+        })
+    }
+
+    /// Puts back what [`Self::kept`] saved, so due times and auto-play carry on after a restart.
+    pub(crate) fn restore(&self, kept: &serde_json::Value) {
+        if let Ok(k) = serde_json::from_value::<Kept>(kept.clone()) {
+            let by = chrono::Duration::try_seconds(k.offset_secs).unwrap_or_default();
+            self.clock.jump_to(crate::Clock::now(&*self.clock) + by);
+            self.agents.set_autoplay(k.autoplay_secs);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -97,7 +122,7 @@ impl SimAgents {
             let _ = s.events.send(e);
         };
         match act {
-            DemoAct::Complete { summary } => self.complete(&s, task.clone(), summary),
+            DemoAct::Complete { summary } => self.complete(&s, task.clone(), Some(summary)),
             DemoAct::Ask { question } => ev(AgentEvent::Question {
                 request_id: format!("ask-{}", uuid::Uuid::new_v4()),
                 text: question.clone(),
@@ -144,8 +169,9 @@ impl SimAgents {
     }
 
     /// Reports the task done with what its kind leaves behind: a commit in the row's folder for
-    /// code tasks, a work item draft for Fill in TFS, so the steps after it have something to act on.
-    fn complete(&self, s: &SimSession, task: TaskId, summary: String) {
+    /// code tasks, a work item draft for Fill in TFS, a verdict for a review comment, so the steps
+    /// after it have something to act on. With no `summary` it writes its own.
+    fn complete(&self, s: &SimSession, task: TaskId, summary: Option<String>) {
         let Some(engine) = self.engine.get().cloned() else {
             return;
         };
@@ -160,6 +186,7 @@ impl SimAgents {
                 _ => None,
             };
             let mut artifacts = Vec::new();
+            let triage = matches!(kind, Some((TaskKind::TriageComment, _)));
             match kind {
                 Some((k, title)) if COMMITTING.contains(&k) => {
                     if let Err(e) = commit_change(&cwd, &title).await {
@@ -181,9 +208,19 @@ impl SimAgents {
             }
             let done = Command::TaskComplete {
                 id: task,
-                summary,
+                summary: summary.unwrap_or_else(|| {
+                    match triage {
+                        true => "(simulated) The comment is right: the last slot is lost on save. Fix it, or dismiss the comment?",
+                        false => "(simulated) Done by auto-play.",
+                    }
+                    .into()
+                }),
                 artifacts,
-                verdict: None,
+                // Only a person's comment is triaged; a bot's goes straight to a fix.
+                verdict: triage.then_some(CommentVerdict {
+                    ai_written: false,
+                    agree: true,
+                }),
             };
             if let Err(e) = api.call(done).await {
                 tracing::warn!("simulated agent report refused: {e}");
@@ -257,7 +294,7 @@ impl SimAgents {
                             .is_some_and(|n| s.started.elapsed() >= Duration::from_secs(n.into()));
                         if due && !reported {
                             reported = true;
-                            self.complete(&s, task.clone(), "(simulated) Done by auto-play.".into());
+                            self.complete(&s, task.clone(), None);
                         }
                     }
                 }

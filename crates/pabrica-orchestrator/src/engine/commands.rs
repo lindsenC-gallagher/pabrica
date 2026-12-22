@@ -51,6 +51,7 @@ impl Core {
                 .map_err(|e| EngineError::new(ErrorCode::NotFound, e)),
             DemoCommand::AutoPlay { secs } => {
                 kit.agents.set_autoplay(secs);
+                self.state.kv(crate::state::kv::DEMO, kit.kept());
                 Ok(Reply::Ok)
             }
             // The loop schedules after every command, so this one only has to arrive.
@@ -61,6 +62,7 @@ impl Core {
             DemoCommand::FireDue => {
                 if let Some(at) = self.next_due(now) {
                     kit.clock.jump_to(at + chrono::Duration::seconds(1));
+                    self.state.kv(crate::state::kv::DEMO, kit.kept());
                 }
                 Ok(Reply::Ok)
             }

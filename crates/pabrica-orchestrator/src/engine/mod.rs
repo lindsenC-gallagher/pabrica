@@ -462,6 +462,10 @@ async fn run(
         }
     };
     let chats = Chats::new(std::mem::take(&mut loaded.chats));
+    // Before the first look at the clock: the demo's runs ahead by what it kept.
+    if let (Some(kit), Some(kept)) = (&deps.demo, loaded.kv.get(crate::state::kv::DEMO)) {
+        kit.restore(kept);
+    }
     let now = deps.clock.now();
     let (tx, rx) = flume::unbounded();
     let (tracked, _) = watch::channel(Tracked::default());

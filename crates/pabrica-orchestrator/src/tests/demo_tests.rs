@@ -327,3 +327,65 @@ async fn pagerduty_polls_run_on_the_engine_clock_so_a_time_jump_brings_the_next_
     h.call(demo(DemoCommand::Tick)).await;
     h.until(|| async { count() == 2 }).await;
 }
+
+#[tokio::test]
+async fn auto_play_gives_a_persons_comment_a_verdict_for_me_to_decide() {
+    let h = H::demo(config());
+    let row = h.pr_row("reviewed").await;
+    h.call(demo(DemoCommand::AutoPlay { secs: Some(1) })).await;
+    h.call(demo(DemoCommand::Event {
+        row,
+        kind: EventKind::ReviewThread {
+            thread_id: "PRRT_1".into(),
+            author: "sam".into(),
+            is_bot: false,
+            excerpt: "The last slot is lost".into(),
+            url: "https://github.com/o/app/pull/7#discussion_r1".into(),
+        },
+    }))
+    .await;
+    let judged = || async {
+        let tasks = h.tasks().await;
+        tasks
+            .into_iter()
+            .find(|t| t.kind == TaskKind::TriageComment && t.status == TaskStatus::Blocked)
+    };
+    for _ in 0..60 {
+        if judged().await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let t = judged().await.expect("the comment is judged");
+    let verdict = t.verdict.expect("with a verdict");
+    assert!(verdict.agree && !verdict.ai_written);
+    let Some(BlockReason::Question { text, .. }) = &t.block else {
+        panic!("{:?}", t.block)
+    };
+    assert!(text.contains("The comment is right"), "{text}");
+}
+
+#[tokio::test]
+async fn a_restart_keeps_the_demo_clock_and_auto_play() {
+    let store = Arc::new(MemoryStore::new());
+    let h = H::demo_on(store.clone(), config());
+    h.call(demo(DemoCommand::AutoPlay { secs: Some(7) })).await;
+    let at = t0() + chrono::Duration::hours(3);
+    h.call(Command::TodoCreate(NewTodo {
+        title: "Ring the site".into(),
+        body_md: String::new(),
+        due_at: None,
+        links: vec![],
+        reminders: vec![ReminderWhen::At { at }],
+    }))
+    .await;
+    h.call(demo(DemoCommand::FireDue)).await;
+    let before = h.demo_status().await;
+    assert!(before.clock_offset_secs >= 3 * 3600);
+    drop(h);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    let after = H::demo_on(store, config()).demo_status().await;
+    assert_eq!(after.clock_offset_secs, before.clock_offset_secs);
+    assert_eq!(after.autoplay_secs, Some(7));
+}

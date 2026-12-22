@@ -682,7 +682,10 @@ impl H {
 
     /// A demo-profile engine: scripted agents in front of `driver` and a clock that can jump.
     fn demo(cfg: Config) -> Self {
-        let store = Arc::new(MemoryStore::new());
+        Self::demo_on(Arc::new(MemoryStore::new()), cfg)
+    }
+
+    fn demo_on(store: Arc<MemoryStore>, cfg: Config) -> Self {
         Self::build_with(
             store,
             LiveDriver::default(),

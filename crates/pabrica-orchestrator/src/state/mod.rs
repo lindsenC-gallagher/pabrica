@@ -211,6 +211,8 @@ pub(crate) mod kv {
     pub const YOLO_NUDGED: &str = "yolo.nudged";
     /// The last row and task short ref numbers, `[rows, tasks]`.
     pub const REF_COUNTERS: &str = "ids.ref_counters";
+    /// The demo's clock offset and auto-play.
+    pub const DEMO: &str = "demo.controls";
 }
 
 impl State {
