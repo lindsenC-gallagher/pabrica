@@ -7,6 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $exe = Join-Path $repo 'target\debug\pabrica.exe'
+$cargo = Join-Path $PSScriptRoot 'cargo-voice.ps1'
 
 function Test-Watched([string]$path) {
     $rel = $path.Substring($repo.Length).TrimStart('\')
@@ -27,10 +28,10 @@ function Update-Pabrica {
     Push-Location $repo
     try {
         # Check while the app still runs: a broken build never closes it.
-        cargo check --bin pabrica
+        & $cargo check --bin pabrica
         if ($LASTEXITCODE -ne 0) { Write-Host 'Build failed: pabrica keeps running.' -ForegroundColor Red; return }
         Stop-Pabrica
-        cargo build --bin pabrica
+        & $cargo build --bin pabrica
         if ($LASTEXITCODE -ne 0) { Write-Host 'Build failed after closing pabrica.' -ForegroundColor Red; return }
         # Through Explorer, so this shell's environment does not leak into the app.
         Start-Process explorer.exe $exe

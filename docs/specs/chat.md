@@ -257,4 +257,4 @@ Hold Space to ask Claude out loud. Each question opens a new Ask Claude chat.
 
 - `pabrica-voice` holds the parts with no window: `PushToTalk` (hold timing), `Recording` (cpal capture), `for_whisper` (16 kHz mono), `Download` and `fetch_model`, `Transcriber` (whisper-rs), `Speaker` (tts) and `first_sentence`.
 - `pabrica-ui/src/voice.rs` holds the `Voice` entity. The shell's key interceptor gives it every key before the leader menu; the window root's key-up listener ends the recording.
-- Speech to text needs the `voice` cargo feature (`cargo build --features voice`). whisper.cpp builds with CMake, a C++ compiler and LLVM's libclang (`LIBCLANG_PATH`). Without the feature, the rest works and Settings says what is missing.
+- Speech to text needs the `voice` cargo feature. `pwsh scripts/cargo-voice.ps1 build` turns it on when CMake, LLVM and Visual Studio's C++ tools are installed (`docs/plans/microphone.md`, "Built"). Without the feature, the rest works and Settings says what is missing.

@@ -35,6 +35,8 @@ On Windows the in-app web view uses the WebView2 runtime, which Windows 11 alrea
 
 `cargo build --release --no-default-features` builds without either.
 
+**Speech to text for microphone mode (`voice`)** is off by default, because it needs CMake, LLVM and a C++ compiler. On Windows, `pwsh scripts/cargo-voice.ps1 build --release` turns it on when those are installed.
+
 ## Try it safely
 
 Two modes leave your real board, config and tokens alone:

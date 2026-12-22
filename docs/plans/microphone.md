@@ -41,9 +41,10 @@ The Windows recogniser is the fallback if the build step or the download proves 
 
 - **Done:** push-to-talk on Space, capture, 16 kHz resampling, the model download, Settings → Microphone, a new chat per question, and the first sentence read aloud. Details are in `docs/specs/chat.md` under "Microphone mode".
 - **Hold times:** 300 ms in default style, 450 ms in vim style. The microphone opens only after the hold, so a tap never touches it.
-- **Speech to text is behind the `voice` feature, off by default.** whisper-rs builds whisper.cpp from source, and on the build PC it does not build yet:
-  - **CMake:** found inside Visual Studio 18 (`Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe`), but not on `PATH`. Set `CMAKE` to it, or install CMake.
-  - **libclang is missing.** whisper-rs-sys runs bindgen, which needs `libclang.dll`. Visual Studio's LLVM folder has only clang-format and clang-tidy. Install LLVM (`winget install LLVM.LLVM`) and set `LIBCLANG_PATH` to its `bin` folder.
-  - The crate's bundled bindings are Linux ones and fail on Windows, so `WHISPER_DONT_GENERATE_BINDINGS` is no way round it.
-  - **Then:** `cargo build --features voice`. Without the feature, holding Space says the build has no speech to text.
-- **Not checked yet:** the whisper code path compiled or ran on this PC, for the reason above. How long `base.en` takes for a 3-second phrase (target under one second).
+- **Speech to text is behind the `voice` feature, off by default.** whisper-rs builds whisper.cpp from source, so it needs CMake, Visual Studio's C++ tools and LLVM. A default feature would stop the build on a PC without them.
+- **Build with it (2026-12-23):**
+  1. Once per PC: `winget install Kitware.CMake`, then `winget install LLVM.LLVM`.
+  2. `pwsh scripts/cargo-voice.ps1 build`, or `build --release`. `scripts/watch.ps1` uses the same script. When a tool is missing, it says which and builds without speech to text.
+- **Why a script and not `LIBCLANG_PATH`:** libclang is found without it. The trouble is headers. LLVM 23.1.7's libclang looks for its own in a relative folder, and clang does not find Visual Studio on this PC. The script finds both and passes them to bindgen for that one run (`BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc`).
+- **bindgen fails quietly:** it falls back to the crate's Linux bindings, and the build then stops on "attempt to compute `12_usize - 16_usize`". That error means the headers were not found.
+- **Checked (2026-12-23):** `base.en` turned a 3.4-second synthetic phrase into the right words except one ("poll" for "pull"). It took 1.3 to 3.5 seconds with other builds running, and the target is under one second. Not measured on an idle PC, and not tried with a real microphone.

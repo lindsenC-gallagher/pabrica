@@ -102,6 +102,15 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "whisper")]
+    #[test]
+    fn with_the_feature_whisper_answers_for_a_missing_model() {
+        assert!(matches!(
+            Transcriber::load(Path::new("x.bin")),
+            Err(VoiceError::Transcribe(_))
+        ));
+    }
+
     #[cfg(not(feature = "whisper"))]
     #[test]
     fn without_the_feature_loading_says_so() {
