@@ -101,10 +101,18 @@ impl State {
             if row.repo.is_some() || row.branch.is_some() {
                 self.out.effects.push(Effect::RemoveWorkspace(row.clone()));
             }
+            let skipped = self.skipped_notes(&row.id);
+            let (title, body) = match row.pr.is_none() && !skipped.is_empty() {
+                true => (
+                    format!("Closed without a PR: {}", row.title),
+                    skipped.join("\n"),
+                ),
+                false => (format!("Done: {}", row.title), String::new()),
+            };
             self.notify(
                 NotificationKind::RowClosed,
-                format!("Done: {}", row.title),
-                String::new(),
+                title,
+                body,
                 Some(EntityRef::Row(row.id.clone())),
                 vec![open_action(EntityRef::Row(row.id.clone()))],
                 format!("row-closed:{}", row.id),
@@ -112,6 +120,15 @@ impl State {
             );
         }
         Ok(())
+    }
+
+    /// Why each skipped step on the row did not run, from `skip`.
+    fn skipped_notes(&self, row: &RowId) -> Vec<String> {
+        self.artifacts
+            .iter()
+            .filter(|a| &a.row_id == row && a.title.starts_with("Skipped "))
+            .map(|a| a.content_md.clone())
+            .collect()
     }
 
     pub fn check_close(&mut self, id: &RowId, now: Timestamp) {

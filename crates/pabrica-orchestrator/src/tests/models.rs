@@ -608,7 +608,7 @@ async fn a_finished_develop_task_pushes_the_branch_and_records_it() {
         h.artifacts(&row)
             .await
             .iter()
-            .any(|a| a.title == "Draft PR")
+            .any(|a| a.title == "Draft PR" || a.title.starts_with("Skipped Raise draft PR"))
     })
     .await;
     // Develop pushes; Raise draft PR pushes again before it opens the PR.
@@ -1062,7 +1062,7 @@ async fn a_refused_task_complete_pushes_nothing_and_adds_no_artifacts() {
         h.artifacts(&row)
             .await
             .iter()
-            .any(|a| a.title == "Draft PR")
+            .any(|a| a.title == "Draft PR" || a.title.starts_with("Skipped Raise draft PR"))
     })
     .await;
     let pushes = h.ws.pushed.lock().unwrap().len();

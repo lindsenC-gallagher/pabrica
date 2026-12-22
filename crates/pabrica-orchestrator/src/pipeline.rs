@@ -35,7 +35,7 @@ impl State {
                 self.engine_close(id, Resolution::Done, now)
             }
             TaskKind::RaiseDraftPr if row.repo.is_none() => {
-                self.engine_close(id, Resolution::Cancelled, now)
+                self.skip(id, "No repo on this row", now)
             }
             TaskKind::RaiseDraftPr => {
                 let body = self.pr_body(&row);
@@ -49,7 +49,7 @@ impl State {
             TaskKind::MarkReady => match row.pr.clone() {
                 // No PR: nothing to mark ready, and nothing to merge.
                 None => {
-                    self.engine_close(id, Resolution::Cancelled, now);
+                    self.skip(id, "No PR on this row", now);
                     self.close_pipeline_merge(&row.id, now);
                 }
                 Some(pr) if self.pr_snapshot(&pr).is_some_and(|s| !s.draft) => {
@@ -66,6 +66,23 @@ impl State {
             },
             _ => {}
         }
+    }
+
+    /// Closes a step that has nothing to act on, with why on the task (its Timeline and detail pane).
+    pub(crate) fn skip(&mut self, id: &TaskId, why: &str, now: Timestamp) {
+        let Ok(task) = self.task(id).cloned() else {
+            return;
+        };
+        let a = NewArtifact {
+            row_id: None,
+            task_id: None,
+            kind: ArtifactKind::Summary,
+            title: format!("Skipped {}: {why}", task.title),
+            content_md: format!("{} did not run: {why}.", task.title),
+            path: None,
+        };
+        self.put_artifact(task.row_id, Some(id.clone()), a, now);
+        self.engine_close(id, Resolution::Cancelled, now);
     }
 
     fn engine_close(&mut self, id: &TaskId, resolution: Resolution, now: Timestamp) {
@@ -219,11 +236,7 @@ impl State {
                 self.out.effects.push(Effect::FetchPr(pr));
                 self.engine_close(task, Resolution::Done, now);
             }
-            Ok(Raised::Skipped(why)) => {
-                let a = note(format!("No PR raised: {why}."));
-                self.put_artifact(row_id, Some(task.clone()), a, now);
-                self.engine_close(task, Resolution::Cancelled, now);
-            }
+            Ok(Raised::Skipped(why)) => self.skip(task, &why, now),
             Err(e) => self.engine_failed(task, format!("Could not raise the draft PR: {e}"), now),
         }
     }
@@ -381,7 +394,7 @@ impl State {
             .map(|t| t.id.clone())
             .collect();
         for id in ids {
-            self.engine_close(&id, Resolution::Cancelled, now);
+            self.skip(&id, "No PR to merge", now);
         }
     }
 
@@ -689,7 +702,7 @@ impl State {
         let skip = task.kind == TaskKind::FillTfs
             && self.row(&task.row_id).is_ok_and(|r| r.work_item.is_none());
         if skip {
-            self.engine_close(&task.id, Resolution::Cancelled, now);
+            self.skip(&task.id, "No work item on this row", now);
         }
         skip
     }
@@ -726,5 +739,50 @@ impl State {
         for id in skip {
             self.engine_close(&id, Resolution::Superseded, now);
         }
+    }
+}
+
+#[cfg(test)]
+mod skip_tests {
+    use chrono::{TimeZone, Utc};
+    use pabrica_config::Config;
+
+    use super::*;
+
+    #[test]
+    fn a_skipped_step_says_why_and_the_row_does_not_say_done() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 22, 8, 0, 0).unwrap();
+        let mut s = State::new(Default::default(), &Config::default(), now);
+        let row = s.create_row(NewRow::new(RowKind::Feature, "Export"), now);
+        let task = |s: &State, k: TaskKind| {
+            s.tasks
+                .iter()
+                .find(|t| t.row_id == row && t.kind == k)
+                .cloned()
+                .unwrap()
+        };
+        s.start_engine_task(&task(&s, TaskKind::RaiseDraftPr).id, now);
+        s.start_engine_task(&task(&s, TaskKind::MarkReady).id, now);
+        for k in [TaskKind::RaiseDraftPr, TaskKind::MarkReady, TaskKind::Merge] {
+            assert_eq!(task(&s, k).resolution, Some(Resolution::Cancelled), "{k:?}");
+        }
+        let why: Vec<&str> = s.artifacts.iter().map(|a| a.title.as_str()).collect();
+        assert!(
+            why.contains(&"Skipped Raise draft PR: No repo on this row"),
+            "{why:?}"
+        );
+        assert!(
+            why.iter().any(|t| t.ends_with(": No PR to merge")),
+            "{why:?}"
+        );
+
+        s.close_row(&row, true, now).unwrap();
+        let n = s.notifications.last().unwrap();
+        assert_eq!(n.title, "Closed without a PR: Export");
+        assert!(
+            n.body.contains("did not run: No repo on this row."),
+            "{}",
+            n.body
+        );
     }
 }

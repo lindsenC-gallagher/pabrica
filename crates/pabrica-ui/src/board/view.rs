@@ -1179,6 +1179,9 @@ fn card(
     if agent_working(t) {
         meta = meta.child(Spinner::new().xsmall().color(theme.info));
     }
+    if t.task.resolution == Some(pabrica_core::Resolution::Cancelled) {
+        meta = meta.child(div().text_xs().text_color(theme.warning).child("Skipped"));
+    }
     // Clicking who has it opens the Assignee menu, as in the detail pane.
     let choices = if t.task.is_open() {
         crate::detail::assign_choices(&this.agents, t.task.kind)
