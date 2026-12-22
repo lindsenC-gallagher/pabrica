@@ -60,6 +60,30 @@ impl SettingsPage {
                 "Acknowledge and resolve need a PagerDuty user's email when the token is an account key.",
                 FieldKind::Optional,
             ),
+            (
+                "pagerduty.user_id",
+                "On-call user id",
+                "Whose on-call shifts to watch. Blank: the token's user, or the user with the email above for an account key.",
+                FieldKind::Optional,
+            ),
+            (
+                "pagerduty.shift_lead_mins",
+                "Warn before a shift (minutes)",
+                "A notification this long before each on-call shift, and one when it starts. 0 warns only at the start.",
+                FieldKind::Count { min: 0 },
+            ),
+            (
+                "pagerduty.shift_runbook",
+                "Runbook at shift start",
+                "The runbook to open when a shift starts. Runbooks are not built yet, so this is only kept for now.",
+                FieldKind::Optional,
+            ),
+            (
+                "pagerduty.web_url",
+                "PagerDuty web page",
+                "Such as https://acme.pagerduty.com/incidents. DevOps → PagerDuty opens it in a web tab.",
+                FieldKind::Optional,
+            ),
         ] {
             let width = if matches!(kind, FieldKind::Count { .. }) {
                 90.0
@@ -221,7 +245,8 @@ mod tests {
     #[test]
     fn every_pagerduty_key_has_a_control() {
         let c: Config = serde_json::from_value(json!({ "pagerduty": {
-            "services": ["PABC"], "teams": ["PTEAM"], "from_email": "me@acme.test"
+            "services": ["PABC"], "teams": ["PTEAM"], "from_email": "me@acme.test",
+            "user_id": "PUSR1", "shift_runbook": "checkout", "web_url": "https://acme.pagerduty.com/incidents"
         }}))
         .unwrap();
         let missing: Vec<String> = leaf_paths(&serde_json::to_value(&c).unwrap())

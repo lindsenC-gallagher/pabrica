@@ -700,6 +700,10 @@ pub const CONTROLLED: &[&str] = &[
     "pagerduty.assigned_to_me",
     "pagerduty.poll_secs",
     "pagerduty.from_email",
+    "pagerduty.user_id",
+    "pagerduty.shift_lead_mins",
+    "pagerduty.shift_runbook",
+    "pagerduty.web_url",
 ];
 
 /// Keys deliberately left to the file and the API for now.

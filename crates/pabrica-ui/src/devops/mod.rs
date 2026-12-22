@@ -9,6 +9,7 @@ mod kube_table;
 mod manage;
 mod metrics;
 mod model;
+mod pd_web;
 mod time_range;
 
 use std::collections::HashMap;
@@ -787,6 +788,7 @@ impl DevopsPage {
             return;
         }
         self.incidents_busy = true;
+        pd_web::load(self.engine.clone(), cx);
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let got = engine.call(Command::IncidentList).await;
@@ -1803,6 +1805,7 @@ impl DevopsPage {
         }
         v_flex()
             .size_full()
+            .children(pd_web::bar(cx))
             .child(toolbar)
             .child(
                 div()

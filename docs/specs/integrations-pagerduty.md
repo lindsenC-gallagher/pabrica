@@ -4,6 +4,8 @@
 
 pabrica follows your open PagerDuty incidents and lists them on the DevOps page. A new incident raises a notification. You acknowledge or resolve an incident in PagerDuty from that list.
 
+It also warns you before each of your on-call shifts, and can open the PagerDuty web app in a web tab.
+
 Incidents never become board rows. That was dropped on 2026-12-22 in favour of on-call shift alerts and runbook dashboards (see `docs/plans/later.md`).
 
 ## Set it up
@@ -32,6 +34,31 @@ The followed incidents are kept in kv `pagerduty.incidents`, so a restart does n
 
 The DevOps page's PagerDuty view shows **Acknowledge** and **Resolve** on each incident. Each sends `incident.set_status`, which is window-only: no agent, chat or script can call it, and nothing calls it by itself. A user token acts as its user. An account key needs `pagerduty.from_email`.
 
+## On-call shift alerts
+
+pabrica warns you before each of your on-call shifts starts, and again when it starts. Both come as notifications of kind `on_call_shift` ("PagerDuty on-call shift starting" in Settings → Notifications, under Other). Open goes to the schedule's PagerDuty page.
+
+- **Lead time:** `pagerduty.shift_lead_mins`, default 15. 0 warns only at the start.
+- **Reads:** `/oncalls` for the next 12 hours, every 5 minutes, only while PagerDuty is on. The engine tick checks the read shifts every few seconds, so an alert is on time.
+- **Whose shifts:** `pagerduty.user_id` if set. Else the token's own user. An account key has no user, so pabrica looks up the user with `pagerduty.from_email` (`/users?query=`, exact email match). An account key with neither watches nobody and says nothing.
+- **Once only:** each alert has a dedupe key from the schedule and start time, so a restart does not repeat it. A shift that carries straight on from another of yours on the same schedule is not a new start. Several escalation levels on one schedule give one alert.
+- **Late start:** if pabrica opens more than 30 minutes into a shift, there is no start alert.
+- **Errors:** a failed read raises one integration problem until a read works again.
+- **Runbook:** `pagerduty.shift_runbook` names the runbook a shift start should open. It is only stored for now. Runbooks are not built, because their format is still open with the user.
+
+## Open the PagerDuty web page
+
+Set `pagerduty.web_url` (Settings → PagerDuty → PagerDuty web page), for example `https://acme.pagerduty.com/incidents`. The DevOps → PagerDuty view then shows an **Open PagerDuty** button that opens it in an in-app web tab. Ctrl+click sends it to your browser. The page signs in through the web view's own session, so no token is needed.
+
+The first time the view shows in a session with no API token saved, it opens the page by itself. The API incidents list stays below the button.
+
+```yaml
+pagerduty:
+  enabled: true
+  shift_lead_mins: 15
+  web_url: https://acme.pagerduty.com/incidents
+```
+
 ## API
 
 | Method | Does |
@@ -44,7 +71,7 @@ The demo window can raise a pretend incident (`demo {"action":"incident", ...}`)
 
 ## Status
 
-Done: polling, notifications, the DevOps list, acknowledge and resolve, Settings, demo event. Left: the poll does not page past 500 open incidents.
+Done: polling, notifications, the DevOps list, acknowledge and resolve, Settings, demo event. On-call shift alerts and the Open PagerDuty web tab (2026-12-22). Tests: `alerts_come_lead_minutes_before_and_at_the_start`, `a_carried_on_shift_and_a_second_level_do_not_alert_again`, `each_alert_notifies_once_and_a_failed_read_is_one_problem`, `the_watched_user_is_the_setting_the_token_user_or_the_from_email`, `on_calls_reads_shifts_and_skips_always_on_ones`, `it_opens_by_itself_once_and_only_without_a_token`. Left: shift-start runbooks (format still open), OAuth sign-in, and paging past 500 open incidents.
 
 Dropped (2026-12-22): incident rows, the Investigate brief for them, `pagerduty.rules` and `pagerduty.auto_investigate`, and the Settings rules editor. Store migration 6 turns any old incident row into a closed personal row. Old config keys are ignored. Tests: `a_new_incident_notifies_once_and_makes_no_row`, `resolved_or_gone_incidents_are_dropped`, `old_incident_rows_become_closed_personal_rows_that_load`.
 
