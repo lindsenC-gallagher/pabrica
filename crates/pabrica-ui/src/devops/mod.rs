@@ -365,9 +365,8 @@ impl DevopsPage {
         let minutes = cx.new(|cx| InputState::new(window, cx).placeholder("Minutes"));
         minutes.update(cx, |s, cx| s.set_value("60", window, cx));
         let dash_name = cx.new(|cx| InputState::new(window, cx).placeholder("Dashboard name"));
-        let metrics_custom = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Custom range: 45m, or 09:00 to 12:30")
-        });
+        let metrics_custom =
+            cx.new(|cx| InputState::new(window, cx).placeholder("45m, or 09:00 to 12:30"));
         let subs = vec![
             cx.subscribe(&pod_filter, |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {

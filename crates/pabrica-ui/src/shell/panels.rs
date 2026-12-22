@@ -369,9 +369,15 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap_4()
+                    .flex_1()
                     .min_w_0()
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
-                    .children(switcher)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
                     .children((self.page == Page::Devops && self.open.is_none()).then(|| {
                         Button::new("devops-settings")
                             .icon(IconName::Settings)
@@ -381,10 +387,13 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.go(Route::Settings(Some("devops".into())), window, cx)
                             }))
-                    })),
+                    }))
+                    // The chips give way first when the bar is narrow, so the buttons stay reachable.
+                    .children(switcher.map(|s| div().min_w_0().overflow_hidden().child(s))),
             )
             .child(
                 h_flex()
+                    .flex_none()
                     .gap_2()
                     .child(
                         Button::new("top-search")
