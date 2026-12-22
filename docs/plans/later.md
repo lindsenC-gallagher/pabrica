@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Mic mode: bundle the speech model with the app (2026-12-22).** "mic mode can you bundle the model to the app instead? i want small.en". Today the model downloads on first use (`voice.rs`, `download_model`). Ship Whisper `small.en` (about 466 MB as ggml) with the app instead, and drop the download step. Check what that does to the installer size and to CI.
+
 - **Timesheet tasks in a custom order (2026-12-22).** "timesheet task custom ordering". Let me set the order the timesheet's tasks show in. Keep the order in the timesheet config.
 
 - **Remind me to fill in the timesheet (2026-12-22).** "add setting to remind me to fill in timesheet. default it to every friday 4pm." Add a setting for a repeating reminder that opens the Timesheet page. It defaults to every Friday at 4 pm, local time.
