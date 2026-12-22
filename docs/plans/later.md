@@ -128,6 +128,14 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Logs gets its own sidebar menu (2026-12-20).** Logs are not only CloudWatch (local files, S3, rotated and gzipped parts), so move Logs out of the DevOps submenu into a top-level page of its own. CloudWatch becomes one source among several; it can still use the DevOps environments for profile, region and log groups. Pairs with the timburr rewrite and the Ask Claude log entries below.
 
+- **Branch link gives a 404 (2026-12-22, bug).** Clicking `branch: cc-workspaces:danny/AB#192407-setup-bff-integ...` on a card opens the wrong page. `board/nav.rs` builds `{repo}/tree/{head_branch}` without encoding it, so the `#` in `AB#192407` starts a URL fragment and GitHub gets `/tree/danny/AB`. Fix: percent-encode the branch, keeping its `/`.
+
+- **Webview tooltips hide under the page (2026-12-22, bug).** A tooltip on the web tab toolbar (such as the button next to Open in browser) draws behind the embedded page, so it cannot be read. The native webview sits above GPUI; show the tooltip below or beside the toolbar so it stays out of the page area, or move the page down while one shows.
+
+- **Webview address can be selected (2026-12-22).** The web tab's address (`github.com/GGLSecDev...`) should be selectable and copyable, ideally an editable box as in a browser: click to select it all, Ctrl+C to copy, type a new address and Enter to go.
+
+- **Web tab favicons hard to see on dark (2026-12-22).** A dark favicon, such as GitHub's black one, vanishes on the dark tab bar. Put favicons on a small light rounded backing in dark themes, or use the site's dark-mode icon when it has one.
+
 - **Approved shows "waiting" on a PR that has approvals (2026-12-22, bug).** PR 1074 (row R28) has approvals from bensheridanggl and lindsenC-gallagher, yet the card says Approved: waiting. The label comes from GitHub's `reviewDecision` alone (`board/nav.rs` `approved_text`), which stays `REVIEW_REQUIRED` until branch protection is met (a code owner, or more approvals). Fix: with any approval, show "approved" (or "approved, 1 more needed" when GitHub still requires a review), and keep "waiting" for no approvals.
 
 - **Overview dashboard shows Command Centre services only (2026-12-22).** Drop every `ccp-*` and `smb-*` series from `~/.config/pabrica/dashboards/overview.yaml`; keep only the Command Centre ones (app, apigateway, web-bff, licensing, arw, kloaker and the other `commandcentre-*` jobs and pods). Filter in each query, such as `job=~"commandcentre-.*"` and `pod=~"commandcentre-.*"`, so it holds for every environment.
