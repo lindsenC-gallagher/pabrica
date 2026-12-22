@@ -106,7 +106,13 @@ impl Workspace {
                 let key = (context, namespace, name);
                 self.devops.update(cx, |d, cx| d.show_pod(key, cx));
             }
-            Event::Navigate { route } => self.go(route, window, cx),
+            Event::Navigate { route } => {
+                // The palette is a dialog over the page: a page change from the API closes it.
+                if self.palette.read(cx).has_focus(window, cx) {
+                    window.close_dialog(cx);
+                }
+                self.go(route, window, cx)
+            }
             Event::Action { name } => self.run_named(&name, window, cx),
             Event::Focus => window.activate_window(),
             Event::ConfirmRequest {

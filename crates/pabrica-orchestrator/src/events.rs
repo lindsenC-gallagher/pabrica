@@ -369,6 +369,8 @@ impl State {
             EventKind::PrClosed => s.state = PrState::Closed,
             EventKind::PrDraft => s.draft = true,
             EventKind::PrReady => s.draft = false,
+            EventKind::PrApproved => s.review = ReviewDecision::Approved,
+            EventKind::PrChangesRequested => s.review = ReviewDecision::ChangesRequested,
             EventKind::MergeQueueLeft => s.in_merge_queue = false,
             // Only the poll says when it is no longer behind; till then the card offers Update branch.
             EventKind::BranchBehind { .. } if s.state == PrState::Open => {
@@ -1488,6 +1490,23 @@ mod behind_tests {
             "I start the update myself"
         );
         s.resolve_behind(&pr, now);
+        let changes = IntegrationEvent::new(
+            EntityRef::Pr(pr.clone()),
+            EventKind::PrChangesRequested,
+            now,
+        );
+        s.on_integration(changes, now);
+        let review = |s: &State| s.pr_snapshot(&pr).unwrap().review;
+        assert_eq!(review(&s), ReviewDecision::ChangesRequested);
+        s.on_integration(
+            IntegrationEvent::new(EntityRef::Pr(pr.clone()), EventKind::PrApproved, now),
+            now,
+        );
+        assert_eq!(
+            review(&s),
+            ReviewDecision::Approved,
+            "the Approved line follows the event"
+        );
         assert!(
             s.notifications.last().unwrap().resolved_at.is_some(),
             "caught up"

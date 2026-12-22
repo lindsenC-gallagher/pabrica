@@ -146,6 +146,25 @@ impl Section {
         }
     }
 
+    /// The section a route names: its slug, else the one section the word finds. Otherwise
+    /// General, with a line saying what the word matched.
+    pub fn resolve(slug: &str) -> Result<Section, String> {
+        if let Some(s) = Section::from_slug(slug) {
+            return Ok(s);
+        }
+        match Section::matching(slug).as_slice() {
+            [one] => Ok(*one),
+            [] => Err(format!("No settings section is named \"{slug}\".")),
+            many => {
+                let names: Vec<&str> = many.iter().map(|s| s.slug()).collect();
+                Err(format!(
+                    "No settings section is named \"{slug}\". Did you mean {}?",
+                    names.join(", ")
+                ))
+            }
+        }
+    }
+
     /// Sections that match the `/` filter, all of them when it is blank.
     pub fn matching(query: &str) -> Vec<Section> {
         let q = query.trim().to_lowercase();
@@ -1162,5 +1181,28 @@ mod tests {
             assert!(is_long_text(&p), "{p} should be multi-line");
         }
         assert!(!is_long_text("repos.0.agent_prefix"));
+    }
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::*;
+
+    #[test]
+    fn a_route_word_finds_its_section_or_says_what_it_matched() {
+        assert_eq!(Section::resolve("keyboard"), Ok(Section::Keyboard));
+        assert_eq!(Section::resolve("proxy"), Ok(Section::Network));
+        assert_eq!(Section::resolve("keys"), Ok(Section::WebKeys));
+        let key = Section::resolve("key").unwrap_err();
+        assert!(
+            key.contains("web-keys") && key.contains("keyboard"),
+            "{key}"
+        );
+        assert!(key.contains("Did you mean"), "{key}");
+        assert!(
+            Section::resolve("zzz")
+                .unwrap_err()
+                .starts_with("No settings section")
+        );
     }
 }

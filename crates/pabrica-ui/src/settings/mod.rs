@@ -188,9 +188,14 @@ impl SettingsPage {
 
     /// Shows a section by its route name, e.g. `agents` from `Route::Settings(Some("agents"))`.
     pub fn show_section(&mut self, slug: Option<&str>, cx: &mut Context<Self>) {
-        self.section = slug
-            .and_then(Section::from_slug)
-            .unwrap_or(Section::General);
+        self.section = match slug.map(Section::resolve) {
+            Some(Ok(s)) => s,
+            Some(Err(why)) => {
+                self.notice = Some(why);
+                Section::General
+            }
+            None => Section::General,
+        };
         cx.notify();
     }
 

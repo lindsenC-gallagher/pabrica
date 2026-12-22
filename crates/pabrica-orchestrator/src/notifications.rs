@@ -388,7 +388,7 @@ impl State {
                         },
                     },
                     NotificationAction {
-                        label: "Snooze".into(),
+                        label: "Remind in 1 h".into(),
                         command: Command::ReminderSnooze {
                             id: r.id.clone(),
                             until: now + chrono::Duration::hours(1),

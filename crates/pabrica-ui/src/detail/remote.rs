@@ -57,12 +57,22 @@ fn check_color(c: CheckRollup, cx: &gpui::App) -> Hsla {
 }
 
 pub(super) fn pr_chip(p: &PrSnapshot, cx: &Context<DetailPane>) -> Div {
-    let s = p.remote_state();
-    let mut text = format!("#{} {}", p.pr.number, state_label(s));
-    if let Some(c) = checks_label(p.checks) {
+    // A merged or closed PR's checks no longer matter, and a stale "running" misleads.
+    let checks = if p.is_done() {
+        CheckRollup::None
+    } else {
+        p.checks
+    };
+    chip(pr_chip_text(p), check_color(checks, cx))
+}
+
+/// "#42 Open · checks pass"; a merged or closed PR leaves its checks out.
+pub fn pr_chip_text(p: &PrSnapshot) -> String {
+    let mut text = format!("#{} {}", p.pr.number, state_label(p.remote_state()));
+    if let Some(c) = checks_label(p.checks).filter(|_| !p.is_done()) {
         text.push_str(&format!(" · {c}"));
     }
-    chip(text, check_color(p.checks, cx))
+    text
 }
 
 pub(super) fn pr_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement {
@@ -877,5 +887,22 @@ mod tests {
         let mut gl = sample::pr(1);
         gl.provider = "gitlab:gitlab.com".into();
         assert_eq!(pr_web_url(&gl), None);
+    }
+}
+
+#[cfg(test)]
+mod chip_tests {
+    use super::*;
+    use pabrica_core::{PrState, fixtures::FakeState};
+
+    #[test]
+    fn a_merged_pr_chip_leaves_its_checks_out() {
+        let mut p = FakeState::sample().prs[0].clone();
+        p.state = PrState::Open;
+        p.draft = false;
+        p.checks = CheckRollup::Pending;
+        assert!(pr_chip_text(&p).ends_with(" · checks running"));
+        p.state = PrState::Merged;
+        assert_eq!(pr_chip_text(&p), format!("#{} Merged", p.pr.number));
     }
 }

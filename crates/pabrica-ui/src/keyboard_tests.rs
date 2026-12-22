@@ -1417,3 +1417,26 @@ fn devops_show_pod_from_the_api_opens_the_pods_log_pane() {
         assert_eq!(pod, Some(key));
     });
 }
+
+#[test]
+fn a_page_change_from_the_api_closes_the_palette() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        ws.update_in(cx, |w, window, cx| w.open_palette(window, cx));
+        settle(cx);
+        assert!(
+            cx.update(|w, cx| w.has_active_dialog(cx)),
+            "the palette is open"
+        );
+        let engine = ws.read_with(cx, |w, _| w.engine.clone());
+        let to_todo = pabrica_core::Command::AppNavigate {
+            route: pabrica_core::Route::Todo,
+        };
+        engine.call_blocking(to_todo).unwrap();
+        settle_until(cx, |cx| {
+            ws.read_with(cx, |w, _| w.page) == pabrica_core::Page::Todo
+        });
+        assert!(!cx.update(|w, cx| w.has_active_dialog(cx)), "it closed");
+    });
+}

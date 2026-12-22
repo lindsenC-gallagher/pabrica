@@ -691,6 +691,11 @@ impl Palette {
         }
     }
 
+    /// Whether the palette, or its text box, has the keys: it is open.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
     /// Clears the query, reloads agents, themes and recent items, and takes focus.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| s.set_query("", window, cx));
