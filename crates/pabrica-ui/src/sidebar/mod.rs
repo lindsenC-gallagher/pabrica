@@ -884,6 +884,22 @@ impl Sidebar {
             pinned: !item.pinned,
         };
         let engine = self.engine.clone();
+        if item.pinned {
+            let (engine, target) = (engine.clone(), item.target.clone());
+            let label = format!("Unpinned {}", crate::undo::quoted(&item.title));
+            crate::undo::push(
+                label,
+                move |cx| {
+                    let cmd = Command::HistoryPin {
+                        target,
+                        pinned: true,
+                    };
+                    let task = async move { engine.call(cmd).await };
+                    gpui::AppContext::background_spawn(cx, task).detach();
+                },
+                cx,
+            );
+        }
         cx.spawn(async move |this, cx| {
             let _ = engine.call(cmd).await;
             let _ = this.update(cx, |s, cx| s.refresh(cx));

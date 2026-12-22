@@ -1123,6 +1123,14 @@ impl SettingsPage {
                 "Web links open in pabrica's web view. Ctrl+click a link, or press Ctrl+O, to open it in your browser.",
                 cx,
             ))
+            .child(self.text_row(
+                "ui.undo_secs",
+                "Undo toast (seconds)",
+                "How long the Undo toast stays after a delete. Hovering it pauses the count.",
+                FieldKind::Count { min: 1 },
+                window,
+                cx,
+            ))
             .child(self.section_title("Themes", cx))
             .child(list);
         if self.preview.is_some() {

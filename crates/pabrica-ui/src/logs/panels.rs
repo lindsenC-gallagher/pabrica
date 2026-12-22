@@ -191,6 +191,28 @@ impl LogsPage {
         self.rules_changed(cx);
     }
 
+    /// Clear all, with an undo toast that puts the rules back.
+    fn clear_rules(&mut self, cx: &mut Context<Self>) {
+        let Some(old) = self
+            .active_tab()
+            .map(|t| t.read(cx).doc.rules.rules.clone())
+        else {
+            return;
+        };
+        if old.is_empty() {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        crate::undo::push(
+            format!("Cleared {} filter rules", old.len()),
+            move |cx| {
+                let _ = this.update(cx, |p, cx| p.edit_rules(cx, |r| *r = old));
+            },
+            cx,
+        );
+        self.edit_rules(cx, |r| r.clear());
+    }
+
     pub(super) fn render_side(&mut self, side: Side, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let body = match side {
@@ -378,6 +400,7 @@ impl LogsPage {
                     let me = me.clone();
                     let me2 = me.clone();
                     let name = pr.name.clone();
+                    let kept = pr.rules.clone();
                     menu = menu
                         .item(
                             PopupMenuItem::new(format!("Load \"{}\"", pr.name)).on_click(
@@ -392,6 +415,19 @@ impl LogsPage {
                         .item(PopupMenuItem::new(format!("Forget \"{name}\"")).on_click(
                             move |_, _, cx| {
                                 let _ = me2.update(cx, |p, cx| {
+                                    let (this, n, rules) =
+                                        (cx.entity().downgrade(), name.clone(), kept.clone());
+                                    crate::undo::push(
+                                        format!("Forgot the saved set {}", crate::undo::quoted(&n)),
+                                        move |cx| {
+                                            let _ = this.update(cx, |p, cx| {
+                                                p.settings.save_preset(&n, rules);
+                                                let _ = p.settings.save(&p.dir);
+                                                cx.notify();
+                                            });
+                                        },
+                                        cx,
+                                    );
                                     p.settings.forget_preset(&name);
                                     let _ = p.settings.save(&p.dir);
                                     cx.notify();
@@ -422,9 +458,7 @@ impl LogsPage {
                             .label("Clear all")
                             .xsmall()
                             .ghost()
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.edit_rules(cx, |r| r.clear())),
-                            ),
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_rules(cx))),
                     ),
             )
             .child(title("Saved sets"))

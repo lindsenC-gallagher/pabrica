@@ -525,6 +525,19 @@ impl SettingsPage {
 
     /// Replaces the list at `path`, e.g. after adding or removing an agent.
     fn set_list(&mut self, path: &str, items: Vec<Value>, cx: &mut Context<Self>) {
+        // A shorter list is a delete: offer to put the old one back.
+        let old = list_at(&self.value, path);
+        if items.len() < old.len() {
+            let label = removed_label(old, &items, path);
+            let (this, path, old) = (cx.entity().downgrade(), path.to_owned(), old.to_vec());
+            crate::undo::push(
+                label,
+                move |cx| {
+                    let _ = this.update(cx, |p, cx| p.set_list(&path, old, cx));
+                },
+                cx,
+            );
+        }
         match form::list_patch(&self.value, path, items) {
             Ok(patch) => {
                 // Indexes shift, so every field inside the list is rebuilt.
@@ -596,6 +609,33 @@ impl SettingsPage {
 
     fn remove_token(&mut self, id: String, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
+        if self.secrets.get(&id).copied().unwrap_or(false) {
+            let item = pabrica_core::Trashed::Secret {
+                key: SecretKey(id.clone()),
+            };
+            let (undo_engine, this) = (engine.clone(), cx.entity().downgrade());
+            let (drop_engine, drop_item, undo_id) = (engine.clone(), item.clone(), id.clone());
+            crate::undo::push_with(
+                format!("Removed the token for {id}"),
+                move |cx| {
+                    crate::undo::restore(&undo_engine, item, cx);
+                    let _ = this.update(cx, |p, cx| {
+                        p.secrets.insert(undo_id, true);
+                        cx.notify();
+                    });
+                },
+                // The old value leaves the engine's memory as soon as the toast closes.
+                Some(move |cx: &mut gpui::App| {
+                    let cmd = Command::TrashDrop { item: drop_item };
+                    gpui::AppContext::background_spawn(
+                        cx,
+                        async move { drop_engine.call(cmd).await },
+                    )
+                    .detach();
+                }),
+                cx,
+            );
+        }
         cx.spawn(async move |this, cx| {
             let reply = engine
                 .call(Command::SecretDelete {
@@ -1132,7 +1172,7 @@ fn screen_context(section: Section, value: &Value) -> ScreenContext {
         Section::Devops => &["devops"],
         Section::Network => &["network"],
         Section::Microphone => &["voice"],
-        Section::Appearance => &["app.theme", "appearance", "ui.webview"],
+        Section::Appearance => &["app.theme", "appearance", "ui.webview", "ui.undo_secs"],
         Section::Pinned => &["ui.pins"],
         Section::WebKeys => &["ui.web_keys"],
         Section::Keyboard => &["keymap"],
@@ -1158,6 +1198,29 @@ fn text_at(value: &Value, path: &str) -> String {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Null) | None => String::new(),
         Some(v) => v.to_string(),
+    }
+}
+
+/// The list at `path`, empty when unset.
+fn list_at<'a>(value: &'a Value, path: &str) -> &'a [Value] {
+    lookup(value, path)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// "Removed staging from devops.environments": the first item `new` lacks, by its name or id.
+fn removed_label(old: &[Value], new: &[Value], path: &str) -> String {
+    let gone = old.iter().find(|v| !new.contains(v));
+    let name = gone.and_then(|v| match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Object(o) => ["name", "id", "title", "url", "path"]
+            .iter()
+            .find_map(|k| o.get(*k).and_then(Value::as_str).map(str::to_owned)),
+        _ => None,
+    });
+    match name {
+        Some(n) => format!("Removed {} from {path}", crate::undo::quoted(&n)),
+        None => format!("Removed an item from {path}"),
     }
 }
 

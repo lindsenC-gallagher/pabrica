@@ -394,6 +394,12 @@ pub enum Command {
     BackupOffer,
     #[serde(rename = "cache.clear")]
     CacheClear,
+    /// App window only: puts back what a delete just removed, from the engine's short-lived trash.
+    #[serde(rename = "trash.restore")]
+    TrashRestore { item: Trashed },
+    /// App window only: forgets a trashed item now, such as a secret when its undo toast closes.
+    #[serde(rename = "trash.drop")]
+    TrashDrop { item: Trashed },
 
     // ---- usage ----
     /// Claude usage of the sessions pabrica ran, over a range.
@@ -1156,6 +1162,16 @@ impl Command {
         ),
         m("cache.clear", "Clear the HTTP cache", Access::Write),
         m(
+            "trash.restore",
+            "App window only: undo a delete (todo, reminder, history clear, notification dismiss, secret)",
+            Access::WindowOnly,
+        ),
+        m(
+            "trash.drop",
+            "App window only: forget a trashed item now, such as a secret when its undo toast closes",
+            Access::WindowOnly,
+        ),
+        m(
             "usage.summary",
             "Claude tokens and cost by model, operation, row and day",
             Access::Read,
@@ -1506,6 +1522,8 @@ impl Command {
             BackupRestore { .. } => "backup.restore",
             BackupOffer => "backup.offer",
             CacheClear => "cache.clear",
+            TrashRestore { .. } => "trash.restore",
+            TrashDrop { .. } => "trash.drop",
             UsageSummary { .. } => "usage.summary",
             ActionsList(_) => "actions.list",
             ActionsRecord { .. } => "actions.record",
@@ -1660,6 +1678,21 @@ fn param_error(e: &serde_path_to_error::Error<serde_json::Error>) -> String {
         f if time => format!("{f} must be an RFC 3339 time, like 2026-12-20T09:00:00Z"),
         f => format!("{f}: {inner}"),
     }
+}
+
+/// Something a delete put in the engine's trash, named so `trash.restore` can put it back.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Trashed {
+    /// A todo with its reminders, back under the same id.
+    Todo { id: TodoId },
+    Reminder { id: ReminderId },
+    /// The entries the last `history.clear` removed.
+    History,
+    /// A dismissed notification, unread and unresolved again as it was.
+    Notification { id: NotificationId },
+    /// A keystore token; its value stays in memory only, for two minutes at most.
+    Secret { key: SecretKey },
 }
 
 /// What the engine answers. The API puts the payload, without the variant tag, in `result`.

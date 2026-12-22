@@ -124,6 +124,7 @@ pub static ROOT: &[Entry] = &[
     run("0", "pabrica::FocusSidebar"),
     run("Q", "pabrica::Quit"),
     run("i", "pabrica::FocusWebPage"),
+    run("u", "pabrica::UndoDelete"),
     on(Page::Board, named("N", "New row", "board::NewRow")),
     group("r", "Recent", RECENT),
     group("f", "Filter by", FILTER),

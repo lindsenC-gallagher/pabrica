@@ -263,7 +263,30 @@ impl Core {
                 r
             }
             SecretDelete { key } => {
-                let r = self.secrets(|s| s.delete(&key).map(|_| Reply::Ok));
+                // Kept in memory for the undo toast only; never written or logged.
+                let mut old = None;
+                let r = self.secrets(|s| {
+                    old = s.get(&key)?;
+                    s.delete(&key).map(|_| Reply::Ok)
+                });
+                if let (Ok(_), Some(v)) = (&r, old) {
+                    let kept = crate::state::trash::Kept::Secret(v);
+                    self.state.trash.put(Trashed::Secret { key }, kept, now);
+                }
+                self.reconcile_providers();
+                r
+            }
+            TrashRestore {
+                item: Trashed::Secret { key },
+            } => {
+                let item = Trashed::Secret { key: key.clone() };
+                let r = match self.state.trash.take(&item, now) {
+                    Ok(crate::state::trash::Kept::Secret(v)) => {
+                        self.secrets(|s| s.set(&key, &v).map(|_| Reply::Ok))
+                    }
+                    Ok(_) => Ok(Reply::Ok),
+                    Err(e) => Err(e),
+                };
                 self.reconcile_providers();
                 r
             }

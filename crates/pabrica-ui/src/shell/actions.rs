@@ -294,6 +294,8 @@ impl Workspace {
             if let Some(r) = self.sidebar.read(cx).recent_route(j) {
                 self.go(r, window, cx);
             }
+        } else if is(&keymap::UndoDelete) {
+            crate::undo::undo_last(cx);
         } else if is(&Quit) {
             cx.quit();
         } else if is(&Leader) {

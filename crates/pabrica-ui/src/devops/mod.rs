@@ -1634,7 +1634,22 @@ impl DevopsPage {
         if let Some(dash) = self.cfg.dashboards.get_mut(d)
             && p < dash.panels.len()
         {
-            dash.panels.remove(p);
+            let panel = dash.panels.remove(p);
+            let label = format!("Removed panel {}", crate::undo::quoted(panel.title()));
+            let this = cx.entity().downgrade();
+            crate::undo::push(
+                label,
+                move |cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(dash) = this.cfg.dashboards.get_mut(d) {
+                            dash.panels.insert(p.min(dash.panels.len()), panel);
+                            this.save_log(d, cx);
+                            this.load_panels(d, cx);
+                        }
+                    });
+                },
+                cx,
+            );
             self.save_log(d, cx);
             self.load_panels(d, cx);
         }

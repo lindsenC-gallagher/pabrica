@@ -348,6 +348,14 @@ pub fn examples() -> Vec<Command> {
         },
         BackupOffer,
         CacheClear,
+        TrashRestore {
+            item: crate::Trashed::Todo { id: todo() },
+        },
+        TrashDrop {
+            item: crate::Trashed::Secret {
+                key: SecretKey::from("github:github.com"),
+            },
+        },
         UsageSummary {
             range: crate::usage::UsageRange::Month,
         },

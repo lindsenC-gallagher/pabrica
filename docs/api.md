@@ -898,6 +898,24 @@ Clear the HTTP cache. Changes state.
 pabrica api cache.clear
 ```
 
+### trash
+
+#### `trash.restore`
+
+App window only: undo a delete (todo, reminder, history clear, notification dismiss, secret). Changes state.
+
+```sh
+pabrica api trash.restore '{"item":{"id":"todo_kpis","kind":"todo"}}'
+```
+
+#### `trash.drop`
+
+App window only: forget a trashed item now, such as a secret when its undo toast closes. Changes state.
+
+```sh
+pabrica api trash.drop '{"item":{"key":"github:github.com","kind":"secret"}}'
+```
+
 ### usage
 
 #### `usage.summary`

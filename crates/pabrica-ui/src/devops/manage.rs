@@ -192,7 +192,7 @@ impl DevopsPage {
             return false;
         }
         if let Some(path) = self.log_paths.get(ix).cloned() {
-            if let Err(e) = backup(&path) {
+            if let Err(e) = backup(&path, cx) {
                 self.error = Some(e);
                 cx.notify();
                 return false;
@@ -372,7 +372,7 @@ impl DevopsPage {
                     .ok_or_else(|| format!("Could not delete {}", path.display())),
                 None => Err(format!("{} is gone already", path.display())),
             },
-            DashKind::Prometheus => backup(path).map(|_| ()),
+            DashKind::Prometheus => backup(path, cx).map(|_| ()),
         };
         let note = match done {
             Ok(()) => format!(
@@ -810,10 +810,29 @@ fn panel_form(p: &MetricsPanel, window: &mut Window, cx: &mut App) -> PanelForm 
 }
 
 /// Moves a dashboard file to `<data>/backups/deleted-dashboards/`.
-fn backup(path: &Path) -> Result<PathBuf, String> {
+/// Moves a dashboard file to the backups folder, with an undo toast that moves it back.
+fn backup(path: &Path, cx: &mut Context<DevopsPage>) -> Result<PathBuf, String> {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-    pabrica_config::delete_dashboard(path, &Paths::from_system().data_dir, &stamp)
-        .map_err(|e| format!("Could not delete {}: {e}", path.display()))
+    let to = pabrica_config::delete_dashboard(path, &Paths::from_system().data_dir, &stamp)
+        .map_err(|e| format!("Could not delete {}: {e}", path.display()))?;
+    let this = cx.entity().downgrade();
+    crate::undo::push_file(
+        format!(
+            "Deleted dashboard {}",
+            crate::undo::quoted(&file_name(path))
+        ),
+        to.clone(),
+        path.to_owned(),
+        move |cx| {
+            let _ = this.update(cx, |p, cx| {
+                p.reload_log_files();
+                p.reload_metric_files();
+                cx.notify();
+            });
+        },
+        cx,
+    );
+    Ok(to)
 }
 
 #[cfg(test)]

@@ -19,8 +19,8 @@ use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use pabrica_core::{
-    Command, EngineHandle, EntityRef, NewTodo, Reply, TodoId, TodoPatch, TodoSection, TodoView,
-    Topic, Topics, parse_quick_add, todo_section,
+    Command, EngineHandle, EntityRef, NewTodo, ReminderId, Reply, TodoId, TodoPatch, TodoSection,
+    TodoView, Topic, Topics, Trashed, parse_quick_add, todo_section,
 };
 
 use logic::{parse_link, parse_reminder};
@@ -83,9 +83,8 @@ fn chips_of(t: &TodoView) -> Vec<Chip> {
         .collect()
 }
 
-/// What `u` reverses: the last delete or promote.
+/// What `u` reverses when no undo toast is open: the last promote.
 enum UndoStep {
-    Deleted(TodoView),
     Promoted {
         todo: TodoId,
         row: pabrica_core::RowId,
@@ -421,48 +420,25 @@ impl TodoPage {
             self.editor = None;
         }
         self.step(1, cx);
-        self.undo = Some(UndoStep::Deleted(t.clone()));
-        self.send(
-            vec![Command::TodoDelete { id: t.todo.id }],
-            format!("Deleted \"{}\". Press u to undo.", t.todo.title),
-            cx,
-        );
+        let label = format!("Deleted todo {}", crate::undo::quoted(&t.todo.title));
+        let item = Trashed::Todo {
+            id: t.todo.id.clone(),
+        };
+        crate::undo::push_trash(label.clone(), &self.engine, item, cx);
+        self.send(vec![Command::TodoDelete { id: t.todo.id }], label, cx);
     }
 
+    /// `u` and Ctrl+Z: the newest undo toast, else the last promote.
     fn undo_delete(&mut self, cx: &mut Context<Self>) {
-        let t = match self.undo.take() {
-            Some(UndoStep::Deleted(t)) => t,
-            Some(UndoStep::Promoted { todo, row }) => {
-                // Close the new row and drop the todo's link to it.
-                let rid = row.clone();
-                self.send(vec![Command::RowClose { id: rid }], "Promote undone", cx);
-                return self.remove_link(todo, EntityRef::Row(row), cx);
-            }
-            None => return,
-        };
-        let engine = self.engine.clone();
-        cx.spawn(async move |this, cx| {
-            let new = NewTodo {
-                title: t.todo.title.clone(),
-                body_md: t.todo.body_md.clone(),
-                due_at: t.todo.due_at,
-                links: t.todo.links.clone(),
-                reminders: t.reminders.iter().map(|r| r.when.clone()).collect(),
-            };
-            let mut result = engine.call(Command::TodoCreate(new)).await;
-            if let (Ok(Reply::Created { id }), true) = (&result, t.todo.is_done()) {
-                let id = TodoId::from(id.as_str());
-                result = engine.call(Command::TodoDone { id, done: true }).await;
-            }
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(_) => this.status = Some(format!("Restored \"{}\"", t.todo.title)),
-                    Err(e) => this.error = Some(e.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        if crate::undo::undo_last(cx) {
+            return;
+        }
+        if let Some(UndoStep::Promoted { todo, row }) = self.undo.take() {
+            // Close the new row and drop the todo's link to it.
+            let rid = row.clone();
+            self.send(vec![Command::RowClose { id: rid }], "Promote undone", cx);
+            self.remove_link(todo, EntityRef::Row(row), cx);
+        }
     }
 
     /// `s`: asks how long, then moves the due date there.
@@ -558,13 +534,23 @@ impl TodoPage {
         let Some(t) = self.view(&id) else {
             return;
         };
-        let links = t
-            .todo
-            .links
-            .iter()
-            .filter(|l| **l != link)
-            .cloned()
-            .collect();
+        let old = t.todo.links.clone();
+        let label = format!("Removed a link from {}", crate::undo::quoted(&t.todo.title));
+        let links = old.iter().filter(|l| **l != link).cloned().collect();
+        let (engine, tid) = (self.engine.clone(), id.clone());
+        crate::undo::push(
+            label.clone(),
+            move |cx| {
+                let patch = TodoPatch {
+                    links: Some(old),
+                    ..Default::default()
+                };
+                let cmd = Command::TodoUpdate { id: tid, patch };
+                cx.background_spawn(async move { engine.call(cmd).await })
+                    .detach();
+            },
+            cx,
+        );
         self.send(
             vec![Command::TodoUpdate {
                 id,
@@ -573,9 +559,23 @@ impl TodoPage {
                     ..Default::default()
                 },
             }],
-            "Link removed",
+            label,
             cx,
         );
+    }
+
+    /// Deletes a reminder, with an undo toast that puts it back.
+    fn delete_reminder(&mut self, rid: ReminderId, cx: &mut Context<Self>) {
+        let title = self
+            .todos
+            .iter()
+            .find(|t| t.reminders.iter().any(|r| r.id == rid))
+            .map(|t| t.todo.title.clone())
+            .unwrap_or_default();
+        let label = format!("Deleted a reminder on {}", crate::undo::quoted(&title));
+        let item = Trashed::Reminder { id: rid.clone() };
+        crate::undo::push_trash(label.clone(), &self.engine, item, cx);
+        self.send(vec![Command::ReminderDelete { id: rid }], label, cx);
     }
 
     // ---- prompt bar ----
@@ -874,11 +874,7 @@ impl TodoPage {
             return;
         };
         match self.editor_chips().get(self.chip).cloned() {
-            Some(Chip::Reminder(rid)) => self.send(
-                vec![Command::ReminderDelete { id: rid }],
-                "Reminder removed",
-                cx,
-            ),
+            Some(Chip::Reminder(rid)) => self.delete_reminder(rid, cx),
             Some(Chip::Link(l)) => self.remove_link(id, l, cx),
             _ => {}
         }
@@ -1275,15 +1271,9 @@ impl TodoPage {
                     cx,
                 );
                 meta = meta.child(
-                    crate::theme::keyboard_cursor(c, on(2 + k), true, cx).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.send(
-                                vec![Command::ReminderDelete { id: rid.clone() }],
-                                "Reminder removed",
-                                cx,
-                            )
-                        },
-                    )),
+                    crate::theme::keyboard_cursor(c, on(2 + k), true, cx).on_click(
+                        cx.listener(move |this, _, _, cx| this.delete_reminder(rid.clone(), cx)),
+                    ),
                 );
             }
             for (i, link) in t.todo.links.iter().enumerate() {

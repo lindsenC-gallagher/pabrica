@@ -384,6 +384,11 @@ impl HistoryPage {
 
     fn clear_history(&mut self, before: Option<Timestamp>, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
+        let label = match before {
+            Some(_) => "Cleared history older than 30 days",
+            None => "Cleared history",
+        };
+        crate::undo::push_trash(label, &engine, pabrica_core::Trashed::History, cx);
         cx.spawn(async move |this, cx| {
             let result = engine.call(Command::HistoryClear { before }).await;
             let _ = this.update(cx, |this, cx| {

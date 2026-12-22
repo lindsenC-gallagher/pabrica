@@ -590,6 +590,16 @@ impl LogsPage {
         cx: &mut Context<Self>,
     ) {
         let tag = self.panels.tag(cx);
+        if self.bookmarked(path, line) {
+            let (this, p, text) = (cx.entity().downgrade(), path.to_owned(), preview.to_owned());
+            crate::undo::push(
+                format!("Removed the bookmark on line {}", line + 1),
+                move |cx| {
+                    let _ = this.update(cx, |l, cx| l.toggle_bookmark(&p, line, &text, cx));
+                },
+                cx,
+            );
+        }
         self.bookmarks.toggle_line(path, line, &tag, preview);
         if let Err(e) = self.bookmarks.save_to(&bookmarks_path(&self.dir)) {
             self.status = Some(format!("Could not save bookmarks: {e}"));

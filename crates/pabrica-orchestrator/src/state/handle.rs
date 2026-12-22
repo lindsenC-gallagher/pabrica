@@ -384,7 +384,16 @@ impl State {
                 Reply::Ok
             }
             TodoDelete { id } => {
-                self.todo_index(&id)?;
+                let i = self.todo_index(&id)?;
+                let kept = trash::Kept::Todo(
+                    Box::new(self.todos[i].clone()),
+                    self.reminders
+                        .iter()
+                        .filter(|r| r.todo_id == id)
+                        .cloned()
+                        .collect(),
+                );
+                self.trash.put(Trashed::Todo { id: id.clone() }, kept, now);
                 self.todos.retain(|t| t.id != id);
                 let gone: Vec<ReminderId> = self
                     .reminders
@@ -435,6 +444,11 @@ impl State {
                 Reply::Ok
             }
             ReminderDelete { id } => {
+                if let Some(r) = self.reminders.iter().find(|r| r.id == id) {
+                    let kept = trash::Kept::Reminder(r.clone());
+                    self.trash
+                        .put(Trashed::Reminder { id: id.clone() }, kept, now);
+                }
                 self.reminders.retain(|r| r.id != id);
                 self.out.changes.push(Change::DeleteReminder(id));
                 self.out.events.push(Event::changed(Topic::Todo, vec![]));
@@ -469,6 +483,15 @@ impl State {
                 Reply::Ok
             }
             HistoryClear { before } => {
+                let gone = self
+                    .history
+                    .iter()
+                    .filter(|h| !self.pinned.contains(&h.target))
+                    .filter(|h| before.is_none_or(|b| h.visited_at < b))
+                    .cloned()
+                    .collect();
+                self.trash
+                    .put(Trashed::History, trash::Kept::History(gone), now);
                 self.clear_history(before);
                 self.out.events.push(Event::changed(Topic::History, vec![]));
                 Reply::Ok
@@ -517,11 +540,23 @@ impl State {
             NotificationDismiss { id } => {
                 // Kept as read and resolved, so its cause never notifies again.
                 if let Some(n) = self.notifications.iter_mut().find(|n| n.id == id) {
+                    let kept = trash::Kept::Notification(Box::new(n.clone()));
+                    self.trash
+                        .put(Trashed::Notification { id: id.clone() }, kept, now);
                     n.read_at.get_or_insert(now);
                     n.resolved_at.get_or_insert(now);
                     self.out.changes.push(Change::Notification(n.clone()));
                 }
                 self.out.events.push(Event::NotificationsChanged);
+                Reply::Ok
+            }
+            TrashRestore { item } => {
+                let kept = self.trash.take(&item, now)?;
+                self.restore(kept);
+                Reply::Ok
+            }
+            TrashDrop { item } => {
+                self.trash.drop_item(&item);
                 Reply::Ok
             }
             NotificationSnooze { id, until } => {

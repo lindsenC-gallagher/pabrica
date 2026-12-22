@@ -281,6 +281,7 @@ impl Workspace {
         let settings = cx.new(|cx| SettingsPage::new(engine.clone(), window, cx));
         let chat_panel = cx.new(|cx| ChatPanel::new(engine.clone(), window, cx));
         let voice = crate::voice::Voice::install(engine.clone(), cx);
+        crate::undo::UndoList::install(engine.clone(), cx);
         let limits = cx.new(|cx| crate::limits::LimitsBanner::new(engine.clone(), cx));
         let restore = cx.new(|cx| crate::restore::RestoreBanner::new(engine.clone(), cx));
         let mut subs = vec![

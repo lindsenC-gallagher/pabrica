@@ -694,6 +694,7 @@ pub const CONTROLLED: &[&str] = &[
     "ui.webview",
     "ui.web_keys.enabled",
     "ui.editor.vim",
+    "ui.undo_secs",
     "ui.web_keys.off_sites.**",
     "ui.web_keys.off_keys.**",
     "ui.web_keys.site_off_keys.**",

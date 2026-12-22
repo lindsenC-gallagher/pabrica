@@ -151,3 +151,4 @@ History page built by S12 (`pabrica-ui/src/history.rs`). The sidebar, `NavStack`
 
 - **Deleted targets** are not greyed out yet. That needs an engine flag on `HistoryEntry`.
 - **"Turn into a row"** for an untracked PR or work item is not on this page yet.
+- **Undo toast (2026-12-22):** Clear history and Clear older than 30 days show the undo toast (notifications spec); Undo puts the cleared entries back (`trash.restore`). Unpinning a recent item in the sidebar offers Undo too.

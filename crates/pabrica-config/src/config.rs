@@ -1071,6 +1071,8 @@ pub struct UiConfig {
     /// The row Files tab editor.
     #[serde(skip_serializing_if = "EditorUiConfig::is_default")]
     pub editor: EditorUiConfig,
+    /// Seconds an undo toast stays after a delete; hovering it pauses the count.
+    pub undo_secs: u32,
     /// The page the PRs page shows. Empty means GitHub's PR inbox on the first GitHub account's host.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pr_inbox_url: String,
@@ -1144,6 +1146,7 @@ impl Default for UiConfig {
             pins: Vec::new(),
             web_keys: WebKeysConfig::default(),
             editor: EditorUiConfig::default(),
+            undo_secs: 8,
             pr_inbox_url: String::new(),
         }
     }

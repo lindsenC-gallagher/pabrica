@@ -19,6 +19,7 @@ mod handle;
 mod rows;
 mod search;
 mod tasks;
+pub(crate) mod trash;
 
 pub(crate) const RESUME_PROMPT: &str = "Continue where you stopped.";
 /// How long a crashed session waits before its one retry. A Windows shutdown can kill `claude`
@@ -192,6 +193,8 @@ pub struct State {
     tokens: HashMap<SessionId, String>,
     /// The last row and task numbers handed out; short refs are never reused.
     pub(crate) ref_counters: (u64, u64),
+    /// What window deletes removed lately, for `trash.restore`.
+    pub trash: trash::Trash,
     next_seq: u64,
     pub out: Outbox,
 }
@@ -327,6 +330,7 @@ impl State {
             tokens: HashMap::new(),
             // Transcript sequence numbers stay increasing across restarts.
             next_seq: now.timestamp_micros().max(0) as u64,
+            trash: trash::Trash::default(),
             out: Outbox::default(),
         };
         s.apply_config(config);

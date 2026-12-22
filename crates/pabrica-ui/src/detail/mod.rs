@@ -3,8 +3,8 @@
 mod avatar;
 pub(crate) mod caret;
 mod checks;
-mod ghplus;
 pub(crate) mod files;
+mod ghplus;
 mod pr_page;
 mod questions;
 mod remote;
@@ -1595,8 +1595,9 @@ pub(crate) fn confirm_close_row(
         )
     };
     let (id, send) = (row.row.id.clone(), std::rc::Rc::new(send));
+    let label = format!("Closed row {}", crate::undo::quoted(&row.row.title));
     window.open_alert_dialog(cx, move |alert, _, _| {
-        let (id, send) = (id.clone(), send.clone());
+        let (id, send, label) = (id.clone(), send.clone(), label.clone());
         let buttons = h_flex()
             .gap_2()
             .justify_end()
@@ -1611,6 +1612,12 @@ pub(crate) fn confirm_close_row(
                     .danger()
                     .on_click(move |_, window, cx| {
                         send(Command::RowClose { id: id.clone() }, cx);
+                        let (send, id) = (send.clone(), id.clone());
+                        crate::undo::push(
+                            label.clone(),
+                            move |cx| send(Command::RowReopen { id }, cx),
+                            cx,
+                        );
                         window.close_dialog(cx);
                     }),
             );

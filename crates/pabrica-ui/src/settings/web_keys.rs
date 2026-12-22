@@ -131,6 +131,19 @@ impl SettingsPage {
                                     .ghost()
                                     .small()
                                     .on_click(cx.listener(move |p, _, _, cx| {
+                                        let old =
+                                            p.config.ui.web_keys.site_off_keys.get(&s).cloned();
+                                        let (this, site) = (cx.entity().downgrade(), s.clone());
+                                        crate::undo::push(
+                                            format!("Removed key settings for {site}"),
+                                            move |cx| {
+                                                let patch = site_patch(&site, old);
+                                                let _ = this.update(cx, |p, cx| {
+                                                    p.patch(SITE_OFF_KEYS.into(), patch, cx)
+                                                });
+                                            },
+                                            cx,
+                                        );
                                         p.patch(SITE_OFF_KEYS.into(), site_patch(&s, None), cx)
                                     })),
                             ),

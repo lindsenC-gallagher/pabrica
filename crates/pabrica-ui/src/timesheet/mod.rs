@@ -573,7 +573,16 @@ impl TimesheetPage {
     pub(crate) fn remove_task(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(c) = &self.config else { return };
         let mut file = c.file.clone();
+        let old = c.file.clone();
         let dropped = oneplan::remove_task(&mut file, id, None);
+        let this = cx.entity().downgrade();
+        crate::undo::push(
+            format!("Removed task {} and its rules", crate::undo::quoted(id)),
+            move |cx| {
+                let _ = this.update(cx, |this, cx| this.write_config(old, cx));
+            },
+            cx,
+        );
         self.write_config(file, cx);
         if let Some(s) = &mut self.sync {
             s.removable.retain(|(t, _, _)| t != id);

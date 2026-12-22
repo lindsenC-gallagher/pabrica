@@ -389,6 +389,10 @@ impl Render for ToastStack {
         for n in &items {
             stack = stack.child(self.card(n, cx));
         }
+        // Undo toasts sit at the bottom, nearest the corner, newest last.
+        if let Some(undo) = crate::undo::current(cx) {
+            stack = stack.child(undo);
+        }
         stack
     }
 }
@@ -538,9 +542,13 @@ impl Feed {
     }
 
     fn dismiss(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(id) = self.items.get(ix).map(|n| n.id.clone()) else {
+        let Some(n) = self.items.get(ix) else {
             return;
         };
+        let id = n.id.clone();
+        let label = format!("Dismissed {}", crate::undo::quoted(&n.title));
+        let item = pabrica_core::Trashed::Notification { id: id.clone() };
+        crate::undo::push_trash(label, &self.engine, item, cx);
         run(
             &self.engine,
             Command::NotificationDismiss { id: id.clone() },

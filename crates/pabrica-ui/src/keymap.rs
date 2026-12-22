@@ -71,6 +71,7 @@ gpui::actions!(
         ReleaseKeys,
         WidenPanel,
         NarrowPanel,
+        UndoDelete,
     ]
 );
 
@@ -676,6 +677,15 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(ZoomReset),
         TOOLS,
         "Reset text size",
+        true,
+    ),
+    s(
+        "ctrl-z",
+        // A text box, the code editor and the terminal keep Ctrl+Z for their own undo.
+        Some(NOT_TYPING),
+        || Box::new(UndoDelete),
+        TOOLS,
+        "Undo last delete",
         true,
     ),
     s(
@@ -1520,6 +1530,9 @@ pub fn bind(cx: &mut App) {
         .collect();
     cx.bind_keys(bindings);
     cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &UndoDelete, cx| {
+        crate::undo::undo_last(cx);
+    });
 }
 
 /// Tags the bindings [`apply`] adds, so a later call can take them out again.
@@ -1681,9 +1694,9 @@ pub fn apply(raw: &BTreeMap<String, String>, style: KeymapStyle, cx: &mut App) -
 
 /// In vim style a Ctrl or Alt shortcut moves to the leader menu, when the menu has its action.
 fn vim_leader(s: &Shortcut) -> Option<String> {
-    // Ctrl+Q stays in vim style: quitting should not depend on the leader.
-    let modifier =
-        (s.keys.starts_with("ctrl-") || s.keys.starts_with("alt-")) && s.keys != "ctrl-q";
+    // Ctrl+Q stays in vim style: quitting should not depend on the leader. Ctrl+Z is undo everywhere.
+    let modifier = (s.keys.starts_with("ctrl-") || s.keys.starts_with("alt-"))
+        && !matches!(s.keys, "ctrl-q" | "ctrl-z");
     modifier
         .then(|| crate::leader::path((s.action)().name()))
         .flatten()

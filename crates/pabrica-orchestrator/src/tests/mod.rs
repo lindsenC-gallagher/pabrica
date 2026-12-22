@@ -914,6 +914,7 @@ mod idle_tests;
 mod models;
 mod restart_tests;
 mod review3;
+mod trash_tests;
 mod yolo_tests;
 use chat::*;
 use models::*;

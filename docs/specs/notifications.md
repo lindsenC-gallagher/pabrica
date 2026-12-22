@@ -137,3 +137,27 @@ pub trait OsNotifier: Send + Sync {
 - **Feed by key (2026-12-21):** the list scrolls to keep the cursor in view. `g g` and `G` go to the first and last notification, `Ctrl+D`/`Ctrl+U` ten down or up (`keymap::Jump`, shared with the sidebar, Todo and search). The selected notification shows its toast's buttons, numbered: `1` to `9` press them (Open, or the notification's own action such as Merge or Done). Esc in the filter box now leaves the box and keeps the text, as chat and search do; a second Esc closes the feed. `n`/`N` are not added: `/` here filters the list rather than searching it, so there is no next match to go to. Test: `the_feed_scrolls_to_its_cursor_jumps_runs_buttons_by_number_and_esc_leaves_the_filter`.
 - **Feed look (2026-12-22):** unread items have a dot and a bold title; read ones are gray, title included. A 1 px border-colour line sits between items. The body shows at most 3 lines with "…" until the item is selected. Each tab shows its unread count as a badge, hidden at 0, and `[`/`]` step the tabs (wrapping) while the Filter box does not have focus. Agent questions get a question-mark icon, permission asks a terminal icon, and a failed agent an octagon-x in the error colour, in the feed and on the toast. Tests: `tab_badges_count_unread_only_and_all_counts_every_one`, `brackets_step_the_feed_tabs_and_s_asks_how_long_to_snooze`.
 - **Snooze asks how long (2026-12-22):** Snooze (feed `s`, the feed and toast buttons, and todo `s`) opens `snooze_picker`: 15 min, 1 hour, 3 hours, tomorrow 09:00, next Monday 09:00 on keys `1`-`5`, plus a box for "45m", "2h", "3d" or "16:30". Enter picks, Esc cancels, and the cursor starts on the last choice (kept until the app quits). Tests: `common_choices_from_a_thursday_afternoon`, `typed_values_read_minutes_hours_days_and_clock_times`.
+- **Undo toast for every delete (2026-12-22):** a delete in the window shows a toast at the bottom of the toast stack: what went ("Deleted todo 'Buy milk'"), an **Undo** button with its key, a close button and a bar that shrinks as time runs out. It closes by itself after `ui.undo_secs` (default 8, Settings → Appearance). Hovering any undo toast pauses every count. Toasts stack, newest at the bottom; a sixth closes the oldest. Each stays undoable by its own button, or by key newest first, until its timer ends. `crate::undo` (`push`, `push_trash`, `push_file`, `undo_last`). Deletes an agent or API client makes get no toast.
+  - **Keys:** `Ctrl+Z` undoes the newest delete anywhere a text box, the code editor or the terminal does not have focus (they keep their own undo). It stays `Ctrl+Z` in vim style, plus `Space u`. On the Todo list `u` works too. `u` is not global: it is Update branch on the board and half a page up in the reading panes. The palette lists "Undo last delete" (`pabrica::UndoDelete`).
+  - **How each delete comes back:**
+
+    | Delete | Undo |
+    |---|---|
+    | Todo (with its reminders) | `trash.restore` puts it back with the same id, reminders and attachments |
+    | Reminder | `trash.restore`, same id |
+    | Link removed from a todo | the old links list, written back |
+    | History clear (all, or older than 30 days) | `trash.restore` puts the removed entries back |
+    | Notification dismissed in the feed | `trash.restore`: unread and unresolved, as it was |
+    | Recent item unpinned in the sidebar | pinned again (at the end of the pins) |
+    | Row closed | `row.reopen`; its cancelled tasks stay cancelled |
+    | Token removed (Settings, PagerDuty, verification) | `trash.restore`; the value stays in engine memory only, never on disk or in a log, and `trash.drop` clears it when the toast closes (two minutes at most) |
+    | Any Settings list item (account, repo, environment, agent, pinned page, log dashboard, viewport, …) | the old list, written back to `config.yaml` |
+    | Web keys site settings | the site's keys, patched back |
+    | Dashboard file (DevOps page, its manage panel, Settings) | moved back from `<data>/backups/deleted-dashboards/` |
+    | Dashboard panel | put back at its place |
+    | Timesheet task and its rules | the old rules file, written back |
+    | Logs: bookmark, Clear all rules, Forget a saved set | the bookmark, the rules or the set, put back |
+
+  - **Not deletes, so no toast:** Clear cache (it refills itself), closing a tab, star and favourite toggles (the same key toggles back), task close. There is no window delete for chats, artifacts, REST requests, themes or attachments.
+  - **Engine:** `trash.restore` and `trash.drop` are window only (`Access::WindowOnly`). The engine keeps what a delete removed in memory (`state::trash`): records 10 minutes, secret values 2 minutes, 50 items at most. A restart empties it.
+  - Tests: `undo::tests` (`a_toast_closes_by_itself_and_runs_its_clean_up`, `hovering_pauses_the_count`, `toasts_stack_and_the_key_undoes_the_newest_first`, `a_sixth_toast_closes_the_oldest`, `ctrl_z_undoes_outside_a_text_box_and_the_box_keeps_it`, `vim_style_keeps_ctrl_z_and_adds_space_u`), `tests::trash_tests` (todo, reminder, history, notification and token round trips, the two-minute secret limit, window-only access), `state::trash::tests`.

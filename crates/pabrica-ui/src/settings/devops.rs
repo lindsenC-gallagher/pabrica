@@ -293,7 +293,14 @@ impl SettingsPage {
                 let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
                 self.dashboard_note = Some(
                     match pabrica_config::delete_dashboard(&path, &self.paths.data_dir, &stamp) {
-                        Ok(to) => format!("Deleted. To undo, move {} back.", to.display()),
+                        Ok(to) => {
+                            let label = format!(
+                                "Deleted dashboard {}",
+                                crate::undo::quoted(&path.display().to_string())
+                            );
+                            crate::undo::push_file(label, to.clone(), path.clone(), |_| {}, cx);
+                            format!("Deleted. To undo, move {} back.", to.display())
+                        }
                         Err(e) => format!("Could not delete {}: {e}", path.display()),
                     },
                 );
