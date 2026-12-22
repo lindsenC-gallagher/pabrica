@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Build with mic support on (2026-12-22).** "build with --feature on for mic support". Build pabrica with `--features voice` (whisper.cpp), both the everyday debug rebuild and the release build, so mic mode works. That feature needs CMake, a C++ compiler and LLVM's libclang. This PC has neither CMake nor LLVM on its PATH, so install them first: `winget install Kitware.CMake LLVM.LLVM`, then set `LIBCLANG_PATH`. Or make `voice` a default feature once the tools are in place.
+
 - **A removed config key still shows as "unknown key" (2026-12-22).** Settings shows "pagerduty.auto_investigate: unknown key; kept in the file but not used". That key was removed on purpose today, with the PagerDuty rules. The spec says it is "ignored and dropped at the next save", but the warning still shows until something saves. Treat keys we removed (`pagerduty.auto_investigate`, `pagerduty.rules`) as known and gone: drop them on load with no warning, or say "removed in 2026-12-22, safe to delete" instead.
 
 - **Timesheet tasks in a custom order (2026-12-22).** "timesheet task custom ordering". Let me set the order the timesheet's tasks show in. Keep the order in the timesheet config.
