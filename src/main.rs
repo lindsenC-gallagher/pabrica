@@ -111,6 +111,7 @@ fn main() -> anyhow::Result<()> {
             }
             // Keep `app` alive until the UI exits: dropping it stops the engine.
             let app = pabrica_orchestrator::start_app(&paths)?;
+            pabrica_ui::import_timesheet_rules(&paths);
             let engine = app.handle.clone();
             pabrica_api::spawn_server(engine.clone(), &socket)?;
             // Only agents in dev containers use it; without it they cannot report back.

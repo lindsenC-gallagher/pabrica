@@ -25,7 +25,7 @@ pub fn load_config(dir: &Path) -> Result<Option<Config>, String> {
 
 /// timesheet-generator's own config, if it is on this machine: `TIMESHEET_CONFIG_PATH` first,
 /// as that app reads it, then its usual clone.
-pub fn import_source() -> Option<PathBuf> {
+fn import_source() -> Option<PathBuf> {
     let env = std::env::var_os("TIMESHEET_CONFIG_PATH").map(PathBuf::from);
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
@@ -36,12 +36,27 @@ pub fn import_source() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Copies another app's `config.yml` in, after checking it reads.
-pub fn import_config(dir: &Path, from: &Path) -> Result<Config, String> {
+/// At startup: gives a first run timesheet-generator's rules as its own. Never in the demo.
+pub fn import_timesheet_rules(paths: &pabrica_config::Paths) {
+    if pabrica_config::profile().is_demo() {
+        return;
+    }
+    if let Some(from) = import_source()
+        && let Err(e) = import_config(&paths.config_dir.join("timesheet"), &from)
+    {
+        eprintln!("pabrica: timesheet rules not imported: {e}");
+    }
+}
+
+/// Copies `from` in after checking it reads, unless there is a rules file already. True if copied.
+pub(super) fn import_config(dir: &Path, from: &Path) -> Result<bool, String> {
+    if config_path(dir).exists() {
+        return Ok(false);
+    }
     let text = std::fs::read_to_string(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    let config = parse_config(&text, CONFIG_FILE).map_err(|e| e.to_string())?;
+    parse_config(&text, CONFIG_FILE).map_err(|e| e.to_string())?;
     write(&config_path(dir), &text)?;
-    Ok(config)
+    Ok(true)
 }
 
 /// Writes the starting rules file.

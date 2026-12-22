@@ -44,3 +44,4 @@ mod zoom;
 pub use app::{run, set_commit, set_version};
 pub use board::BoardView;
 pub use shell::Workspace;
+pub use timesheet::import_timesheet_rules;

@@ -60,18 +60,31 @@ fn a_first_visit_offers_a_new_rules_file() {
     });
     assert!(config_path(d.path()).is_file());
 
-    let src = d.path().join("theirs.yml");
-    std::fs::write(&src, RULES).unwrap();
-    page.update(cx, |p, cx| {
-        p.import_config(src, cx);
-        assert!(p.config.as_ref().unwrap().task("meetings").is_some());
-    });
     std::fs::write(config_path(d.path()), "version: 2").unwrap();
     page.update(cx, |p, cx| {
         p.reload(cx);
         assert!(p.config.is_none());
         assert!(p.config_error.as_ref().unwrap().starts_with("config.yml: "));
     });
+}
+
+#[test]
+fn the_old_rules_are_imported_once_and_never_over_pabricas_own() {
+    let d = tempfile::tempdir().unwrap();
+    let (dir, theirs) = (d.path().join("timesheet"), d.path().join("theirs.yml"));
+    std::fs::write(&theirs, "version: 2").unwrap();
+    assert!(files::import_config(&dir, &theirs).is_err());
+    assert!(!config_path(&dir).exists(), "a broken file is not copied");
+
+    std::fs::write(&theirs, RULES).unwrap();
+    assert_eq!(files::import_config(&dir, &theirs), Ok(true));
+    let ours = load_config(&dir).unwrap().unwrap();
+    assert!(ours.task("meetings").is_some());
+
+    // From then on pabrica owns its copy, even a broken one.
+    std::fs::write(config_path(&dir), "mine").unwrap();
+    assert_eq!(files::import_config(&dir, &theirs), Ok(false));
+    assert_eq!(std::fs::read_to_string(config_path(&dir)).unwrap(), "mine");
 }
 
 #[test]

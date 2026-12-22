@@ -332,18 +332,6 @@ impl TimesheetPage {
         cx.notify();
     }
 
-    pub(crate) fn import_config(&mut self, from: PathBuf, cx: &mut Context<Self>) {
-        match import_config(&self.dir, &from) {
-            Ok(c) => {
-                self.config = Some(c);
-                self.config_error = None;
-                self.note = Some(format!("Copied the rules from {}.", from.display()));
-            }
-            Err(e) => self.error = Some(e),
-        }
-        cx.notify();
-    }
-
     /// Runs a job's script in its web tab, opening the tab first when there is none.
     fn start(&mut self, job: Job, make: impl FnOnce(&str) -> String, cx: &mut Context<Self>) {
         if self.running.is_some() {
@@ -801,38 +789,22 @@ impl TimesheetPage {
 
     fn no_config(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let mut col = v_flex()
-            .p_4()
-            .gap_3()
-            .text_sm()
-            .child(format!(
-                "The Timesheet page needs a rules file at {}. It is the same format as timesheet-generator's config.yml.",
-                config_path(&self.dir).display()
-            ));
+        let mut col = v_flex().p_4().gap_3().text_sm().child(format!(
+            "The Timesheet page needs a rules file at {}.",
+            config_path(&self.dir).display()
+        ));
         if let Some(e) = &self.config_error {
             col = col.child(div().text_color(theme.danger).child(e.clone()));
         }
-        let mut row = h_flex().gap_2();
-        if let Some(src) = import_source() {
-            let label = format!("Copy the rules from {}", src.display());
-            row = row.child(
-                Button::new("ts-import")
-                    .label(label)
+        col.child(
+            h_flex().child(
+                Button::new("ts-new")
+                    .label("Start a new rules file")
                     .primary()
                     .small()
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.import_config(src.clone(), cx)),
-                    ),
-            );
-        }
-        row = row.child(
-            Button::new("ts-new")
-                .label("Start a new rules file")
-                .outline()
-                .small()
-                .on_click(cx.listener(|this, _, _, cx| this.create_config(cx))),
-        );
-        col.child(row)
+                    .on_click(cx.listener(|this, _, _, cx| this.create_config(cx))),
+            ),
+        )
     }
 
     /// The day's whole-day pick, as a menu on the column head.

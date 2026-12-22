@@ -10,7 +10,7 @@ It is a Rust rewrite of the user's own Electron app, `C:\Dev\timesheet-generator
 
 The crate has no UI and no I/O. It holds four steps:
 
-1. **Config** (`parse_config`): reads the same `config.yml` format as timesheet-generator, so one file works in both.
+1. **Config** (`parse_config`): reads pabrica's own `config.yml`. The format started as timesheet-generator's, so that app's file imports as it is.
 2. **Events** (`parse_events`, `check_week`, `preview`): reads the week's events as Outlook gives them and places each on its local date.
 3. **Matching** (`match_events`): the first rule that matches an event's subject wins.
 4. **Hours** (`summarise`): each weekday's items, the residual fill and the task-by-day matrix.
@@ -64,7 +64,8 @@ The week is Monday to Friday around the first weekday event. With no events it c
 
 The **Timesheet** page sits in the sidebar (Alt+W, or Space T). `features.timesheet` turns it off; it is on by default.
 
-- **Rules file:** `<config>/timesheet/config.yml`. On a first visit the page offers to copy timesheet-generator's `config.yml` (from `TIMESHEET_CONFIG_PATH`, else `C:\Dev\timesheet-generator\config.yml`) or to start a new one. Each rewrite keeps the old file as `config.yml.bak`, as rewriting drops comments.
+- **Rules file:** `<config>/timesheet/config.yml`. pabrica owns it. Each rewrite keeps the old file as `config.yml.bak`, as rewriting drops comments.
+- **First run:** with no rules file yet, the app copies timesheet-generator's `config.yml` at startup (from `TIMESHEET_CONFIG_PATH`, else `C:\Dev\timesheet-generator\config.yml`). It never does so while pabrica has its own file, and never in the demo profile. With nothing to copy, the page offers to start a new file.
 - **Week picker:** week before, week after, this week.
 - **Week grid:** Monday to Friday, one card per event with its time, subject and task. Unmatched events show in amber.
 - **Per-event changes:** click a card. Pick another task or "Leave it out", type hours, or undo. For an unmatched event given a task, one button adds a `contains` rule at the top of the rules file.
