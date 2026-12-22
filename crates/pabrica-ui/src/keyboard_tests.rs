@@ -1477,7 +1477,7 @@ fn web_tabs_scroll_by_ctrl_keys_in_vim_style() {
     assert!(crate::webview::keys::scroll_script(0.5).contains("scroll(0.5)"));
     // With the keys in the page, its own script scrolls on the same keys.
     let js = crate::webview::keys::script(&Default::default());
-    for k in ["ctrl-d", "ctrl-u", "ctrl-f", "ctrl-b"] {
+    for k in ["d", "u", "ctrl-f", "ctrl-b"] {
         assert!(js.contains(&format!("case '{k}'")), "{k}");
     }
 }

@@ -1380,6 +1380,8 @@ pub const VIM_GROUP: &str = "Vim";
 const NOT_TYPING: &str = "!Input && !Terminal";
 /// Back and forward, except in the text panes where Ctrl+F and Ctrl+B page the text.
 const NOT_PAGING: &str = "!Input && !Terminal && !Detail && !ChatPanel && !KeySheet";
+/// A web tab or the PRs page: not the board, whose `d d` and `u` win, nor a pane with its own `d` and `u`.
+const WEB_TAB: &str = "!Input && !Terminal && !Board && !Detail && !ChatPanel && !KeySheet";
 /// The search palette's own text box, the one text box a vim key may reach.
 const SEARCH_BOX: &str = "Palette > Input";
 
@@ -1475,16 +1477,16 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
         false,
     ),
     s(
-        "ctrl-d",
-        Some(NOT_PAGING),
+        "d",
+        Some(WEB_TAB),
         || Box::new(WebHalfDown),
         VIM_GROUP,
         "Web tab: half a page down",
         false,
     ),
     s(
-        "ctrl-u",
-        Some(NOT_PAGING),
+        "u",
+        Some(WEB_TAB),
         || Box::new(WebHalfUp),
         VIM_GROUP,
         "Web tab: half a page up",
