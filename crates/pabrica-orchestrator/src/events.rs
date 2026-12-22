@@ -244,7 +244,20 @@ impl State {
             EventKind::MyApprovalReset { .. } if matches!(&ev.target, EntityRef::Pr(p) if self.pr_snapshot(p).is_some_and(|s| s.review == ReviewDecision::Approved)) => {
                 self.close_kind(row_id, TaskKind::ReReview, Resolution::Superseded, now)
             }
-            EventKind::PrMergeReady { .. } => {
+            EventKind::PrMergeReady { head_sha } => {
+                // Merge-ready says approved, green and mergeable at this head; a pipeline Merge approves it.
+                if let EntityRef::Pr(p) = &ev.target
+                    && let Some(s) = self.prs.iter_mut().find(|s| &s.pr == p)
+                {
+                    s.head_sha = head_sha.clone();
+                    s.draft = false;
+                    s.review = ReviewDecision::Approved;
+                    s.checks = CheckRollup::Success;
+                    s.mergeable = Mergeable::Mergeable;
+                    let s = s.clone();
+                    self.out.changes.push(Change::Pr(s));
+                    self.board_changed(EntityRef::Pr(p.clone()));
+                }
                 let url = match &ev.target {
                     EntityRef::Pr(p) => self
                         .pr_snapshot(p)

@@ -93,12 +93,12 @@ impl State {
         pr: &PrRef,
         now: Timestamp,
     ) -> Result<String, EngineError> {
-        let merges: Vec<(TaskId, Option<String>)> = self
+        let merges: Vec<(TaskId, Option<String>, bool)> = self
             .tasks
             .iter()
             .filter(|t| t.kind == TaskKind::Merge && t.is_open())
             .filter(|t| self.row(&t.row_id).is_ok_and(|r| r.pr.as_ref() == Some(pr)))
-            .map(|t| (t.id.clone(), merge_sha(t)))
+            .map(|t| (t.id.clone(), merge_sha(t), t.url.is_some()))
             .collect();
         if merges.is_empty() {
             return Err(EngineError::new(
@@ -110,9 +110,14 @@ impl State {
             .pr_snapshot(pr)
             .map(|s| s.head_sha.clone())
             .filter(|h| !h.is_empty());
+        // A pipeline Merge has no event key: it approves the head while the PR is still merge-ready.
+        let ready = self
+            .pr_snapshot(pr)
+            .is_some_and(pabrica_core::is_merge_ready);
         let mut approved = None;
-        for (id, sha) in merges {
+        for (id, sha, armed) in merges {
             match (&head, sha) {
+                (Some(h), None) if armed && ready => approved = Some(h.clone()),
                 (Some(h), Some(s)) if *h != s => {
                     let _ = self.move_task(
                         &id,

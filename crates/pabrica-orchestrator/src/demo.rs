@@ -1,6 +1,7 @@
 //! The `--demo` profile (U6): first-run seeding and `--reset`.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::Context;
 use pabrica_config::{
@@ -10,6 +11,15 @@ use pabrica_core::TaskKind;
 #[cfg(feature = "demo")]
 use pabrica_core::{AgentId, TaskStatus};
 use pabrica_store::Store;
+
+#[cfg(all(test, feature = "demo"))]
+mod flow_tests;
+#[cfg(feature = "demo")]
+pub mod hosts;
+#[cfg(feature = "demo")]
+pub mod repo;
+#[cfg(feature = "demo")]
+pub mod server;
 
 /// The only model demo agents use.
 pub const DEMO_MODEL: &str = "opus";
@@ -91,6 +101,270 @@ pub fn demo_config_patch() -> serde_json::Value {
             "s3_logs": { "demo": ["demo-logs/cloudfront/", "demo-logs/exports/doors-api/"] },
         },
     })
+}
+
+/// Makes the demo engine offline: in-memory GitHub and Azure DevOps instead of real accounts,
+/// a real git repo with a bare origin, and a local server for the REST and dashboard samples.
+/// Runs on every demo start, so older demo folders get what they lack.
+pub async fn go_offline(deps: &mut crate::EngineDeps, paths: &Paths) {
+    // Real accounts are never built, whatever the config or keystore holds.
+    deps.accounts = None;
+    deps.connector = Arc::new(OfflineConnector);
+    deps.options.poll_every = Some(std::time::Duration::from_secs(10));
+    #[cfg(feature = "demo")]
+    {
+        let repo = repo::DemoRepo::under(&paths.data_dir);
+        let have_repo = match repo.ensure() {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("the demo repo is off: {e:#}");
+                false
+            }
+        };
+        if let Err(e) = seed_files(paths) {
+            tracing::warn!("could not write the demo REST and dashboard samples: {e:#}");
+        }
+        if let Err(e) = deps
+            .config
+            .patch(extras_patch(
+                &deps.config.current(),
+                have_repo.then_some(&repo),
+            ))
+            .await
+        {
+            tracing::warn!("could not add the demo repo and accounts to the config: {e}");
+        }
+        let origins = have_repo
+            .then(|| (repo::SLUG.to_owned(), repo.origin.clone()))
+            .into_iter()
+            .collect();
+        deps.providers = vec![
+            Arc::new(hosts::DemoGithub::new(deps.clock.clone(), origins)),
+            Arc::new(hosts::DemoAdo::new(deps.clock.clone())),
+        ];
+        deps.workspaces = Arc::new(DemoWorkspaces(deps.workspaces.clone(), Default::default()));
+        server::spawn();
+    }
+    #[cfg(not(feature = "demo"))]
+    {
+        let _ = paths;
+        deps.providers.clear();
+    }
+}
+
+/// What an older demo config lacks: the demo repo, the demo accounts and the dashboard source.
+#[cfg(feature = "demo")]
+fn extras_patch(cfg: &pabrica_config::Config, repo: Option<&repo::DemoRepo>) -> serde_json::Value {
+    let mut patch = serde_json::Map::new();
+    let id = pabrica_core::RepoId::from(repo::REPO_ID);
+    if let Some(r) = repo.filter(|_| cfg.repo(&id).is_none()) {
+        let mut repos = serde_json::to_value(&cfg.repos).unwrap_or_default();
+        if let Some(list) = repos.as_array_mut() {
+            list.push(serde_json::json!({
+                "id": repo::REPO_ID,
+                "path": r.work,
+                "default_branch": "main",
+            }));
+        }
+        patch.insert("repos".into(), repos);
+    }
+    let i = &cfg.integrations;
+    if i.github.is_empty() && i.ado.is_empty() && i.gitlab.is_empty() {
+        let gh = pabrica_core::fixtures::sample::github().0;
+        let ado = pabrica_core::fixtures::sample::ado().0;
+        patch.insert(
+            "integrations".into(),
+            serde_json::json!({
+                "github": [{ "id": gh, "host": "github.com" }],
+                "ado": [{
+                    "id": ado,
+                    "base_url": "https://tfs.example.com/tfs/DefaultCollection",
+                    "project": "Doors",
+                }],
+            }),
+        );
+    }
+    let envs = &cfg.devops.environments;
+    if envs
+        .iter()
+        .any(|e| e.name == "demo" && e.prometheus_url.is_none())
+    {
+        let mut envs = envs.clone();
+        for e in envs.iter_mut().filter(|e| e.name == "demo") {
+            e.prometheus_url = Some(server::BASE.into());
+        }
+        patch.insert("devops".into(), serde_json::json!({ "environments": envs }));
+    }
+    serde_json::Value::Object(patch)
+}
+
+/// The sample `.http` collection and dashboard, unless a file of that name is there.
+#[cfg(feature = "demo")]
+fn seed_files(paths: &Paths) -> anyhow::Result<()> {
+    check_demo_dir(&paths.config_dir)?;
+    let files = [
+        (paths.rest_dir().join("demo.http"), REST_SAMPLE),
+        (
+            paths.dashboards_dir().join("doors-api.yaml"),
+            DASHBOARD_SAMPLE,
+        ),
+    ];
+    for (path, text) in files {
+        if path.exists() {
+            continue;
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, text.replace("{base}", server::BASE))
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "demo")]
+const REST_SAMPLE: &str = r#"# Requests to the demo's own server on this PC: nothing leaves the machine.
+@host = {base}
+@api = {{host}}/api
+
+### List cardholders
+GET {{api}}/cardholders
+    ?top=2
+Accept: application/json
+
+###
+# @name create
+POST {{api}}/cardholders
+Content-Type: application/json
+
+{ "firstName": "Sam", "lastName": "Example" }
+
+### Echo
+POST {{host}}/echo?from=pabrica
+Content-Type: application/json
+
+{ "hello": "world" }
+"#;
+
+#[cfg(feature = "demo")]
+const DASHBOARD_SAMPLE: &str = r#"# Answered by the demo's own server with made-up lines.
+title: Doors API
+environment: demo
+range: 1h
+refresh_secs: 30
+panels:
+  - title: Requests per second
+    query: sum by (service) (rate(http_requests_total[5m]))
+    unit: req/s
+  - title: Error rate
+    query: sum by (service) (rate(http_requests_total{code=~"5.."}[5m]))
+    unit: "%"
+  - title: Ready pods
+    type: stat
+    query: sum(kube_pod_status_ready{condition="true"})
+  - title: p95 latency
+    type: table
+    query: histogram_quantile(0.95, sum by (le, service) (rate(http_request_duration_seconds_bucket[5m])))
+    unit: s
+"#;
+
+/// The real worktrees, but `origin` reads as the demo GitHub repo, so Raise draft PR finds its host.
+#[cfg(feature = "demo")]
+struct DemoWorkspaces(Arc<dyn crate::Workspaces>, tokio::sync::Mutex<()>);
+
+#[cfg(feature = "demo")]
+#[async_trait::async_trait]
+impl crate::Workspaces for DemoWorkspaces {
+    async fn ensure(
+        &self,
+        row: &pabrica_core::Row,
+        repo: Option<&pabrica_config::RepoConfig>,
+        untrusted: bool,
+        clone: Option<&Path>,
+    ) -> Result<crate::Workspace, crate::WorkspaceError> {
+        self.0.ensure(row, repo, untrusted, clone).await
+    }
+    async fn remove(
+        &self,
+        row: &pabrica_core::Row,
+        repo: Option<&pabrica_config::RepoConfig>,
+        merged: bool,
+        untrusted: bool,
+    ) -> Result<(), crate::WorkspaceError> {
+        self.0.remove(row, repo, merged, untrusted).await
+    }
+    async fn push(
+        &self,
+        row: &pabrica_core::Row,
+        repo: Option<&pabrica_config::RepoConfig>,
+        untrusted: bool,
+    ) -> Result<crate::PushOutcome, crate::WorkspaceError> {
+        // Develop's push and Raise draft PR's can overlap; a local origin refuses the second ref lock.
+        let _one = self.1.lock().await;
+        self.0.push(row, repo, untrusted).await
+    }
+    async fn merge_base(
+        &self,
+        row: &pabrica_core::Row,
+        repo: Option<&pabrica_config::RepoConfig>,
+        untrusted: bool,
+    ) -> Result<crate::MergeOutcome, crate::WorkspaceError> {
+        self.0.merge_base(row, repo, untrusted).await
+    }
+    async fn pr_target(
+        &self,
+        row: &pabrica_core::Row,
+        repo: Option<&pabrica_config::RepoConfig>,
+        untrusted: bool,
+    ) -> Result<Option<crate::PrTarget>, crate::WorkspaceError> {
+        let t = self.0.pr_target(row, repo, untrusted).await?;
+        let demo = repo.is_some_and(|r| r.id.0 == repo::REPO_ID);
+        Ok(t.map(|t| match demo {
+            true => crate::PrTarget {
+                origin: repo::REMOTE.into(),
+                ..t
+            },
+            false => t,
+        }))
+    }
+    fn pool(
+        &self,
+        repo: &pabrica_config::RepoConfig,
+        open: &std::collections::HashSet<pabrica_core::RowId>,
+    ) -> Option<crate::PoolSlots> {
+        self.0.pool(repo, open)
+    }
+}
+
+/// Refuses every real host: the demo's "Test" on an account, and PagerDuty, stay offline.
+struct OfflineConnector;
+
+impl crate::Connector for OfflineConnector {
+    fn connect(
+        &self,
+        _id: pabrica_core::ProviderId,
+        _draft: &pabrica_core::IntegrationDraft,
+        _token: &str,
+        _proxy: Option<&str>,
+    ) -> Result<Arc<dyn pabrica_integrations::Provider>, pabrica_integrations::ProviderError> {
+        Err(pabrica_integrations::ProviderError::Other(
+            "the demo profile never signs in to a real host".into(),
+        ))
+    }
+
+    fn pagerduty(
+        &self,
+        _api_url: &str,
+        _token: &str,
+        _proxy: Option<&str>,
+    ) -> Result<
+        Arc<dyn pabrica_integrations::pagerduty::IncidentSource>,
+        pabrica_integrations::pagerduty::PdError,
+    > {
+        Err(pabrica_integrations::pagerduty::PdError::Other(
+            "the demo profile never calls PagerDuty".into(),
+        ))
+    }
 }
 
 /// Without the `demo` feature there is no sample board: the demo profile starts empty and paused.

@@ -116,7 +116,7 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
         .context("starting the engine runtime")?;
     let config: Arc<dyn pabrica_config::ConfigApi> = Arc::new(config);
     let accounts: Arc<dyn ProviderFactory> = Arc::new(StoreProviders(store.clone()));
-    let deps = EngineDeps {
+    let mut deps = EngineDeps {
         store: Arc::new(SqliteEngineStore::new(store, clock.clone())),
         config: config.clone(),
         providers: Vec::new(),
@@ -149,7 +149,12 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
         },
         demo: kit.clone(),
     };
-    let handle = runtime.block_on(async { Engine::start(deps) });
+    let handle = runtime.block_on(async {
+        if demo {
+            crate::demo::go_offline(&mut deps, paths).await;
+        }
+        Engine::start(deps)
+    });
     if let Some(k) = &kit {
         k.agents.attach(handle.clone());
     }

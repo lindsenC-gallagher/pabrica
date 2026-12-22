@@ -12,7 +12,8 @@ use pabrica_agents::{
     AgentControl, AgentDriver, AgentError, AgentEvent, SessionHandle, SessionSpec,
 };
 use pabrica_core::{
-    Command, DemoAct, EngineHandle, NewDecision, OnBehalf, RowId, SessionId, Significance, TaskId,
+    ArtifactKind, Command, DemoAct, EngineHandle, NewArtifact, NewDecision, OnBehalf, Reply, RowId,
+    SessionId, Significance, TaskId, TaskKind,
 };
 
 /// Who "me" is on every demo provider; the sample board mentions `@octo-me`.
@@ -30,6 +31,8 @@ struct SimSession {
     token: String,
     events: flume::Sender<AgentEvent>,
     started: Instant,
+    /// The row's folder, where a simulated code task commits.
+    cwd: std::path::PathBuf,
 }
 
 /// The demo driver: task sessions run a scripted agent while `simulated` is on, else the real one.
@@ -94,15 +97,7 @@ impl SimAgents {
             let _ = s.events.send(e);
         };
         match act {
-            DemoAct::Complete { summary } => self.report(
-                &s,
-                Command::TaskComplete {
-                    id: task.clone(),
-                    summary,
-                    artifacts: Vec::new(),
-                    verdict: None,
-                },
-            ),
+            DemoAct::Complete { summary } => self.complete(&s, task.clone(), summary),
             DemoAct::Ask { question } => ev(AgentEvent::Question {
                 request_id: format!("ask-{}", uuid::Uuid::new_v4()),
                 text: question.clone(),
@@ -143,6 +138,54 @@ impl SimAgents {
             .with_token(Some(s.token.clone()));
         tokio::spawn(async move {
             if let Err(e) = api.call(command).await {
+                tracing::warn!("simulated agent report refused: {e}");
+            }
+        });
+    }
+
+    /// Reports the task done with what its kind leaves behind: a commit in the row's folder for
+    /// code tasks, a work item draft for Fill in TFS, so the steps after it have something to act on.
+    fn complete(&self, s: &SimSession, task: TaskId, summary: String) {
+        let Some(engine) = self.engine.get().cloned() else {
+            return;
+        };
+        let api = engine
+            .for_socket()
+            .as_session(Some(s.session.clone()))
+            .with_token(Some(s.token.clone()));
+        let cwd = s.cwd.clone();
+        tokio::spawn(async move {
+            let kind = match engine.call(Command::TaskGet { id: task.clone() }).await {
+                Ok(Reply::Task(d)) => Some((d.view.task.kind, d.view.task.title.clone())),
+                _ => None,
+            };
+            let mut artifacts = Vec::new();
+            match kind {
+                Some((k, title)) if COMMITTING.contains(&k) => {
+                    if let Err(e) = commit_change(&cwd, &title).await {
+                        tracing::warn!(
+                            "simulated agent could not commit in {}: {e}",
+                            cwd.display()
+                        );
+                    }
+                }
+                Some((TaskKind::FillTfs, _)) => artifacts.push(NewArtifact {
+                    row_id: None,
+                    task_id: None,
+                    kind: ArtifactKind::WorkItemDraft,
+                    title: "Work item changes".into(),
+                    content_md: WORK_ITEM_DRAFT.into(),
+                    path: None,
+                }),
+                _ => {}
+            }
+            let done = Command::TaskComplete {
+                id: task,
+                summary,
+                artifacts,
+                verdict: None,
+            };
+            if let Err(e) = api.call(done).await {
                 tracing::warn!("simulated agent report refused: {e}");
             }
         });
@@ -214,12 +257,7 @@ impl SimAgents {
                             .is_some_and(|n| s.started.elapsed() >= Duration::from_secs(n.into()));
                         if due && !reported {
                             reported = true;
-                            self.report(&s, Command::TaskComplete {
-                                id: task.clone(),
-                                summary: "(simulated) Done by auto-play.".into(),
-                                artifacts: Vec::new(),
-                                verdict: None,
-                            });
+                            self.complete(&s, task.clone(), "(simulated) Done by auto-play.".into());
                         }
                     }
                 }
@@ -279,6 +317,7 @@ impl AgentDriver for SimAgents {
             token: token.to_owned(),
             events: events.clone(),
             started: Instant::now(),
+            cwd: spec.cwd.clone(),
         };
         lock(&self.live).insert(task.clone(), s.clone());
         // The task prompt carries the YOLO brief only on a YOLO row.
@@ -298,6 +337,59 @@ impl AgentDriver for SimAgents {
             group: None,
         })
     }
+}
+
+/// Kinds whose simulated agent leaves a commit, so a branch has something to push and review.
+const COMMITTING: [TaskKind; 6] = [
+    TaskKind::Develop,
+    TaskKind::Fix,
+    TaskKind::FixCi,
+    TaskKind::FixTests,
+    TaskKind::AddressComment,
+    TaskKind::ResolveConflict,
+];
+
+/// What a simulated Fill in TFS proposes; I approve it to write it to the work item.
+const WORK_ITEM_DRAFT: &str = "(simulated) Repro steps and a comment for the work item.\n\n```json\n{\n  \"fields\": {\n    \"Microsoft.VSTS.TCM.ReproSteps\": \"<ol><li>Open the Front door schedule</li><li>Add a slot at 18:00</li><li>Save: the last slot is gone</li></ol>\"\n  },\n  \"comment\": \"Reproduced on the demo build. The editor drops the last slot on save.\"\n}\n```\n";
+
+/// Appends a line to `CHANGES.md` and commits it, when `dir` is a git checkout.
+async fn commit_change(dir: &std::path::Path, title: &str) -> Result<(), String> {
+    if !dir.join(".git").exists() {
+        return Ok(());
+    }
+    let file = dir.join("CHANGES.md");
+    let mut text = std::fs::read_to_string(&file).unwrap_or_default();
+    text.push_str(&format!("- {title} (simulated)\n"));
+    std::fs::write(&file, text).map_err(|e| e.to_string())?;
+    let msg = format!("{title} (simulated)");
+    let ident = [
+        "-c",
+        "user.name=Octo Me",
+        "-c",
+        "user.email=octo-me@example.com",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    for args in [
+        vec!["add", "CHANGES.md"],
+        [&ident[..], &["commit", "-q", "--no-verify", "-m", &msg]].concat(),
+    ] {
+        let mut cmd = tokio::process::Command::new("git");
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        let out = cmd
+            .args(&args)
+            .current_dir(dir)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+        }
+    }
+    Ok(())
 }
 
 /// Calls a simulated agent on a YOLO row makes for me, in turn: (question, choice, why, significance, alternatives, how to reverse).
