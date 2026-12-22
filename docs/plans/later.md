@@ -2,6 +2,14 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **DevOps > Logs opens the Logs page's menu (2026-12-22).** "devops > logs opens the logs menu. keep it separate." The DevOps page's Logs view and the Logs page are two things. Picking Logs under DevOps should stay on DevOps and not open the Logs page's menu.
+
+- **Logs page: the empty-state text runs off the right edge (2026-12-22).** In a screenshot of "No log open.", the line "…read CloudWatch log groups or S3 lo…" is cut off at the pane's right edge instead of wrapping. Other text at the top right is clipped too ("(e", "ms"). Wrap the text to the pane's width.
+
+- **Timesheet rules live in pabrica's own config (2026-12-22).** "timesheet config, just make it part of your own config, you can copy the rules as a starting point from timesheet generator. no need for a button to copy. from now on, you keep your own config." Copy the timesheet-generator's rules into pabrica's config once, as a starting point. Drop any "copy from timesheet generator" button. From then on pabrica owns the rules.
+
+- **Some link clicks open the browser, not the web view (2026-12-22).** "sometimes clicking on a link opens the browser instead of webview". It doesn't happen every time. Find which links, or which panes, skip the web view (Ctrl held, a new-window link, a host outside the link policy, the web view not started yet) and send them to a pabrica tab.
+
 - **An undo toast for every delete (2026-12-22):** "for every delete, it should show a toast timed to close by itself which allows user to undo it. of course keyboard shortcuts!" **Done (2026-12-22).** Every window delete shows a toast with Undo and its key, closing by itself after `ui.undo_secs` (8 s; hover pauses). `Ctrl+Z` outside text boxes, `Space u` in vim style, and the palette command "Undo last delete" undo the newest. The engine keeps deleted todos, reminders, history, notifications and token values briefly for `trash.restore` (window only). The full list, and how each delete comes back, is in the notifications spec.
 
 - **PRs page: GitHub's PR inbox in its own page (2026-12-22, done 2026-12-22).** "a PR menu in the side bar. below board. it should be a webview of github inbox page with our extension but as its own dedicated page. opening a pr from here should open it in a tab." Later: "show with numbers like board around how many prs I have in draft and in review. only mine!" Done: PRs sits below Board (`Alt+G`, `Space g`, `features.prs`). It shows `github.com/pulls/inbox` (or `ui.pr_inbox_url`) in a web view that stays loaded. The extension's GitHub scripts run in it and colour the rows. A PR or any link leaving the inbox opens in an app tab, and Ctrl+click goes to the browser. Grey and blue numbers count my own draft and in-review PRs. See `docs/specs/board.md`, PRs page.
