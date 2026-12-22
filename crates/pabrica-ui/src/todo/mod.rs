@@ -43,6 +43,7 @@ gpui::actions!(
         Delete,
         Undo,
         Filter,
+        ClearFilter,
         Promote,
         MoveUp,
         MoveDown,
@@ -1527,6 +1528,11 @@ impl Render for TodoPage {
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo_delete(cx)))
             .on_action(cx.listener(|this, _: &Filter, window, cx| {
                 this.open_prompt(PromptKind::Filter, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ClearFilter, _, cx| {
+                this.filter.clear();
+                this.normalize_sel();
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Promote, _, cx| this.promote(cx)))
             .on_action(cx.listener(|this, _: &Chips, w, cx| this.focus_chips(w, cx)))

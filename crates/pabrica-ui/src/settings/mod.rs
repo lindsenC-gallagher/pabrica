@@ -32,6 +32,8 @@ pub use form::{FieldKind, OPERATION_MODELS, Provider, Section};
 
 pub use crate::history::OpenEntity;
 
+gpui::actions!(settings, [FocusFilter]);
+
 /// A text field bound to one dotted config path.
 struct Field {
     state: FieldState,
@@ -1162,6 +1164,11 @@ impl Render for SettingsPage {
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_action(
+                cx.listener(|s, _: &FocusFilter, w, cx| {
+                    s.filter.update(cx, |f, cx| f.focus(w, cx))
+                }),
+            )
             .map(|d| crate::reading_cursor::on_sections(d, cx, Self::jump_group))
             .relative()
             .bg(theme.background)

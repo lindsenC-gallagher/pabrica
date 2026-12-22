@@ -118,9 +118,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let home = leader::page_menus()
-            .find(|(_, _, entries)| entries.iter().any(|e| e.action() == Some(name)))
-            .map(|(p, _, _)| p);
+        let home = leader::home(name);
         if let Some(page) = home.filter(|p| *p != self.page) {
             self.go(sidebar::page_route(page), window, cx);
         }

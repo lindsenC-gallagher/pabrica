@@ -229,6 +229,15 @@ pub fn commands(themes: &[String], keys: &ActiveKeys) -> Vec<PaletteCommand> {
                 })
             })
         }))
+        .chain(pabrica_core::Page::ALL.into_iter().flat_map(|p| {
+            crate::leader::filter_menu(p).filter_map(move |e| {
+                Some(PaletteCommand {
+                    label: format!("{}: Filter by {}", p.label(), e.label()),
+                    keys: Some(format!("space f {}", e.key)),
+                    run: Run::Page(e.action()?),
+                })
+            })
+        }))
         .chain(themes.iter().map(|t| PaletteCommand {
             label: format!("Theme: {t}"),
             keys: None,

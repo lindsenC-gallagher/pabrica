@@ -39,12 +39,13 @@ impl Entry {
     }
 
     /// Whether the menu shows and takes this entry on `page`. `w` stands for the page's own
-    /// menu, so a page without one hides it.
+    /// menu, so a page without one hides it, as is any group with nothing for this page.
     pub fn shows_on(&self, page: Page) -> bool {
-        if self.key == "w" && self.is_group() {
-            return page_menu(page).is_some();
+        match self.does {
+            Do::Group(_) if self.key == "w" => page_menu(page).is_some(),
+            Do::Group(g) if !g.iter().any(|e| e.shows_on(page)) => false,
+            _ => self.only.is_none_or(|p| p == page),
         }
-        self.only.is_none_or(|p| p == page)
     }
 
     /// The label inside the group `title`, without the group's name repeated.
@@ -121,6 +122,7 @@ pub static ROOT: &[Entry] = &[
     run("i", "pabrica::FocusWebPage"),
     on(Page::Board, named("N", "New row", "board::NewRow")),
     group("r", "Recent", RECENT),
+    group("f", "Filter by", FILTER),
     group("w", "Board", BOARD),
     group("z", "Zoom", ZOOM),
 ];
@@ -206,6 +208,73 @@ static DEVOPS: &[Entry] = &[
         "devops::FocusTable",
     ),
 ];
+
+/// `Space f`: what this page filters on. Every page leads with `/` for its text box and,
+/// where it has more than one filter, `0` to clear them all.
+static FILTER: &[Entry] = &[
+    by(Page::Board, "/", "Text", "board::FocusFilter"),
+    by(
+        Page::Board,
+        "m",
+        "Assigned to me",
+        "board::FilterAssignedToMe",
+    ),
+    by(Page::Board, "b", "Blocked on me", "board::FilterBlocked"),
+    by(Page::Board, "p", "Has PR", "board::FilterHasPr"),
+    by(Page::Board, "d", "Draft PR", "board::FilterDraftPr"),
+    by(Page::Board, "s", "Has session", "board::FilterHasSession"),
+    by(Page::Board, "r", "Reviewing", "board::FilterReviewing"),
+    by(
+        Page::Board,
+        "a",
+        "Claude answered",
+        "board::FilterClaudeAnswered",
+    ),
+    by(Page::Board, "x", "Closed tasks", "board::ToggleClosed"),
+    by(Page::Board, "g", "Graveyard", "board::ToggleGraveyard"),
+    by(Page::Board, "0", "Clear", "board::ClearFilters"),
+    by(Page::Todo, "/", "Text", "todo::Filter"),
+    by(Page::Todo, "x", "Done todos", "todo::ToggleDoneSection"),
+    by(Page::Todo, "0", "Clear", "todo::ClearFilter"),
+    by(Page::History, "/", "Text", "history::FocusFilter"),
+    by(Page::History, "r", "Rows", "history::Kind1"),
+    by(Page::History, "t", "Tasks", "history::Kind2"),
+    by(Page::History, "p", "PRs", "history::Kind3"),
+    by(Page::History, "w", "Work items", "history::Kind4"),
+    by(Page::History, "d", "Todos", "history::Kind5"),
+    by(Page::History, "0", "Clear", "history::ClearFilters"),
+    by(Page::Devops, "/", "Text", "devops::FocusFilter"),
+    by(
+        Page::Devops,
+        "f",
+        "Favourite pods or all",
+        "devops::ToggleFavourites",
+    ),
+    by(Page::Settings, "/", "Text", "settings::FocusFilter"),
+];
+
+/// A `Space f` entry for `page`.
+const fn by(page: Page, key: &'static str, label: &'static str, action: &'static str) -> Entry {
+    on(page, named(key, label, action))
+}
+
+/// The page whose action `name` is, from its `w` menu or its `Space f` entries.
+pub fn home(name: &str) -> Option<Page> {
+    page_menus()
+        .find(|(_, _, entries)| entries.iter().any(|e| e.action() == Some(name)))
+        .map(|(p, _, _)| p)
+        .or_else(|| {
+            FILTER
+                .iter()
+                .find(|e| e.action() == Some(name))
+                .and_then(|e| e.only)
+        })
+}
+
+/// `Space f`'s entries on `page`, for the palette.
+pub fn filter_menu(page: Page) -> impl Iterator<Item = &'static Entry> {
+    FILTER.iter().filter(move |e| e.shows_on(page))
+}
 
 /// Every page menu, for the palette: page, name and entries.
 pub fn page_menus() -> impl Iterator<Item = (pabrica_core::Page, &'static str, &'static [Entry])> {
@@ -397,17 +466,54 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_unique_in_each_menu() {
-        fn check(menu: &'static [Entry]) {
+    fn keys_are_unique_in_each_menu_on_each_page() {
+        fn check(menu: &'static [Entry], page: Page) {
             let mut seen = std::collections::HashSet::new();
-            for e in menu {
-                assert!(seen.insert(e.key), "{} twice", e.key);
+            for e in menu.iter().filter(|e| e.shows_on(page)) {
+                assert!(seen.insert(e.key), "{} twice on {page:?}", e.key);
                 if let Do::Group(g) = e.does {
-                    check(g);
+                    check(g, page);
                 }
             }
         }
-        check(ROOT);
+        for page in Page::ALL {
+            check(ROOT, page);
+        }
+    }
+
+    #[test]
+    fn space_f_opens_filter_by_and_every_page_answers_slash_and_0() {
+        for page in Page::ALL {
+            let Step::Open(title, menu) = step(ROOT, "f", page) else {
+                assert!(filter_menu(page).next().is_none(), "{page:?} hides f");
+                continue;
+            };
+            assert_eq!(title, "Filter by");
+            let Step::Run(text) = step(menu, "/", page) else {
+                panic!("{page:?} has no f /");
+            };
+            assert!(text.contains("Filter"), "{page:?}: {text}");
+            let many = filter_menu(page).count() > 2;
+            assert_eq!(
+                matches!(step(menu, "0", page), Step::Run(_)),
+                many,
+                "{page:?}: 0 clears where there is more than one filter"
+            );
+            for e in filter_menu(page) {
+                assert_eq!(home(e.action().unwrap()), Some(page), "{}", e.key);
+            }
+        }
+        let Step::Open(_, f) = step(ROOT, "f", Page::Board) else {
+            panic!("the board filters");
+        };
+        assert_eq!(step(f, "p", Page::Board), Step::Run("board::FilterHasPr"));
+        assert_eq!(
+            step(f, "p", Page::Todo),
+            Step::Close,
+            "a board key elsewhere"
+        );
+        assert_eq!(home("board::NewRow"), Some(Page::Board));
+        assert_eq!(home("pabrica::ShowBoard"), None);
     }
 
     #[test]

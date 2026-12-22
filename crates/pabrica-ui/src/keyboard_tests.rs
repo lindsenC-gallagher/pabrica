@@ -324,6 +324,33 @@ fn slash_filters_the_board_and_esc_leaves_the_box_with_the_text_kept() {
 }
 
 #[test]
+fn space_f_filters_by_on_the_board_and_f_slash_reaches_settings_text_box() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let view = ws.read_with(cx, |w, _| w.board.clone());
+        cx.simulate_keystrokes("space f p");
+        assert!(view.read_with(cx, |b, _| b.filter().has_pr), "f p: Has PR");
+        cx.simulate_keystrokes("space f 0");
+        assert!(
+            view.read_with(cx, |b, _| b.filter().is_empty()),
+            "f 0 clears"
+        );
+        // From the sidebar, the entry still goes to its page.
+        cx.simulate_keystrokes("space s space 0 space f /");
+        let settings = ws.read_with(cx, |w, _| w.settings.clone());
+        let page = cx.update(|_, cx| settings.focus_handle(cx));
+        let inside = cx.update(|w, cx| page.contains_focused(w, cx));
+        assert!(
+            inside && focused(cx) != Some(page.clone()),
+            "f / is in the box"
+        );
+        cx.simulate_keystrokes("escape");
+        assert_eq!(focused(cx), Some(page), "Esc leaves the box");
+    });
+}
+
+#[test]
 fn esc_in_history_s_filter_keeps_the_text_and_esc_again_clears_it() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();
