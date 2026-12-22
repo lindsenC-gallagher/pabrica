@@ -1,7 +1,7 @@
 //! Filling in `{{variables}}`: file variables first, then the chosen environment. A secret is
 //! read from the keystore only here, as the request is about to go.
 
-use crate::{Body, EnvValue, EnvVars, Request};
+use crate::{Body, Dynamic, EnvValue, EnvVars, Request};
 
 /// A request ready to send.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +29,7 @@ struct Scope<'a> {
     file: &'a [(String, String)],
     env: &'a EnvVars,
     secret: &'a dyn Fn(&str) -> Option<String>,
+    dynamic: &'a Dynamic<'a>,
     unknown: Vec<String>,
 }
 
@@ -36,6 +37,9 @@ impl Scope<'_> {
     fn value(&mut self, name: &str, depth: usize) -> Result<Option<String>, ResolveError> {
         if depth > MAX_DEPTH {
             return Err(ResolveError::Loop(name.to_owned()));
+        }
+        if name.starts_with('$') {
+            return Ok(self.dynamic.value(name));
         }
         // The last definition in the file wins, as when reading it top to bottom.
         if let Some((_, v)) = self.file.iter().rev().find(|(n, _)| n == name) {
@@ -77,17 +81,20 @@ impl Scope<'_> {
     }
 }
 
-/// Fills every `{{name}}` in the URL, headers and inline body. `secret` reads a keystore key.
+/// Fills every `{{name}}` in the URL, headers and inline body. `secret` reads a keystore key;
+/// `dynamic` makes `{{$uuid}}` and the other `$` names.
 pub fn resolve(
     req: &Request,
     file_vars: &[(String, String)],
     env: &EnvVars,
     secret: &dyn Fn(&str) -> Option<String>,
+    dynamic: &Dynamic,
 ) -> Result<Resolved, ResolveError> {
     let mut s = Scope {
         file: file_vars,
         env,
         secret,
+        dynamic,
         unknown: Vec::new(),
     };
     let url = s.fill(&req.url, 0)?;
@@ -138,10 +145,46 @@ Authorization: Bearer {{token}}
         (k == "rest:dev").then(|| "s3cret".to_owned())
     }
 
+    fn seven() -> u128 {
+        7
+    }
+
+    /// 1970-01-01, and dice that always roll 7.
+    fn dy() -> Dynamic<'static> {
+        Dynamic {
+            now_ms: 0,
+            local_offset_s: 0,
+            random: &seven,
+        }
+    }
+
+    #[test]
+    fn dollar_names_are_made_at_send_time_and_unknown_ones_are_errors() {
+        let f = parse_http(
+            "@id = {{$guid}}\nPOST https://x/{{id}}?at={{$timestamp 1 d}}&n={{ $randomInt 5 10 }}\n",
+        )
+        .unwrap();
+        let r = resolve(
+            &f.requests[0],
+            &f.variables,
+            &EnvVars::new(),
+            &keystore,
+            &dy(),
+        )
+        .unwrap();
+        assert_eq!(
+            r.url,
+            "https://x/00000000-0000-4000-8000-000000000007?at=86400&n=7"
+        );
+        let f = parse_http("GET https://x/{{$processEnv HOME}}\n").unwrap();
+        let e = resolve(&f.requests[0], &[], &EnvVars::new(), &keystore, &dy()).unwrap_err();
+        assert_eq!(e.to_string(), "unknown variables: $processEnv HOME");
+    }
+
     #[test]
     fn variables_fill_from_the_file_then_the_environment_and_the_keystore() {
         let f = parse_http(FILE).unwrap();
-        let r = resolve(&f.requests[0], &f.variables, &env(), &keystore).unwrap();
+        let r = resolve(&f.requests[0], &f.variables, &env(), &keystore, &dy()).unwrap();
         assert_eq!(r.url, "https://dev.local/api/v2/items?debug=true&n=30");
         assert_eq!(r.headers[0].1, "Bearer s3cret");
         assert_eq!(r.body, Some(Body::Text("{\"by\": \"sam\"}".into())));
@@ -151,7 +194,7 @@ Authorization: Bearer {{token}}
     fn a_file_variable_wins_over_the_environment() {
         let f = parse_http("@user = alex\n@version = v9\nGET https://x/{{version}}/{{user}}\n")
             .unwrap();
-        let r = resolve(&f.requests[0], &f.variables, &env(), &keystore).unwrap();
+        let r = resolve(&f.requests[0], &f.variables, &env(), &keystore, &dy()).unwrap();
         assert_eq!(r.url, "https://x/v9/alex");
     }
 
@@ -159,22 +202,29 @@ Authorization: Bearer {{token}}
     fn unknown_names_missing_secrets_and_loops_are_errors() {
         let f = parse_http(FILE).unwrap();
         let none = EnvVars::new();
-        let e = resolve(&f.requests[0], &f.variables, &none, &keystore).unwrap_err();
+        let e = resolve(&f.requests[0], &f.variables, &none, &keystore, &dy()).unwrap_err();
         assert_eq!(
             e.to_string(),
             "unknown variables: host, version, verbose, timeout, token, user"
         );
-        let e = resolve(&f.requests[0], &f.variables, &env(), &|_| None).unwrap_err();
+        let e = resolve(&f.requests[0], &f.variables, &env(), &|_| None, &dy()).unwrap_err();
         assert_eq!(e, ResolveError::MissingSecret("rest:dev".into()));
         let looped = parse_http("@a = {{b}}\n@b = {{a}}\nGET https://x/{{a}}\n").unwrap();
-        let e = resolve(&looped.requests[0], &looped.variables, &none, &keystore).unwrap_err();
+        let e = resolve(
+            &looped.requests[0],
+            &looped.variables,
+            &none,
+            &keystore,
+            &dy(),
+        )
+        .unwrap_err();
         assert!(matches!(e, ResolveError::Loop(_)), "{e}");
     }
 
     #[test]
     fn unclosed_braces_stay_as_written() {
         let f = parse_http("GET https://x/{{oops\n").unwrap();
-        let r = resolve(&f.requests[0], &[], &EnvVars::new(), &keystore).unwrap();
+        let r = resolve(&f.requests[0], &[], &EnvVars::new(), &keystore, &dy()).unwrap();
         assert_eq!(r.url, "https://x/{{oops");
     }
 }

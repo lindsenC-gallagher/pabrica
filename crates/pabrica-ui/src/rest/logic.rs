@@ -167,6 +167,96 @@ pub fn status_label(status: u16) -> String {
     format!("{status} {reason}").trim_end().to_owned()
 }
 
+/// Sends kept per collection file.
+pub const HISTORY_KEEP: usize = 50;
+
+/// One send as the history keeps it. No URL, headers or body, so no secret lands on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    /// Milliseconds since 1970 UTC.
+    pub at_ms: i64,
+    /// The request's label as written in the file, unfilled.
+    pub request: String,
+    pub env: Option<String>,
+    pub status: u16,
+    pub elapsed_ms: u64,
+    pub size: u64,
+}
+
+impl Sent {
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "at_ms": self.at_ms,
+            "request": self.request,
+            "env": self.env,
+            "status": self.status,
+            "elapsed_ms": self.elapsed_ms,
+            "size": self.size,
+        })
+    }
+
+    fn from_json(v: &serde_json::Value) -> Option<Self> {
+        Some(Self {
+            at_ms: v.get("at_ms")?.as_i64()?,
+            request: v.get("request")?.as_str()?.to_owned(),
+            env: v.get("env").and_then(|e| e.as_str()).map(str::to_owned),
+            status: u16::try_from(v.get("status")?.as_u64()?).ok()?,
+            elapsed_ms: v.get("elapsed_ms")?.as_u64()?,
+            size: v.get("size")?.as_u64()?,
+        })
+    }
+
+    /// The row this send came from: its label is the name, or the method and URL.
+    pub fn row(&self, rows: &[RequestRow]) -> Option<usize> {
+        rows.iter().position(|r| {
+            r.label == self.request || format!("{} {}", r.method, r.label) == self.request
+        })
+    }
+}
+
+fn history_path(dir: &Path, file: &str) -> std::path::PathBuf {
+    dir.join(format!("{file}.json"))
+}
+
+/// `file`'s sends in `dir`, newest first; a missing or broken file has none.
+pub fn load_history(dir: &Path, file: &str) -> Vec<Sent> {
+    std::fs::read_to_string(history_path(dir, file))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok())
+        .map(|v| v.iter().filter_map(Sent::from_json).collect())
+        .unwrap_or_default()
+}
+
+/// Puts `sent` first in `file`'s history, keeping the newest `HISTORY_KEEP`.
+pub fn record_send(dir: &Path, file: &str, sent: Sent) -> std::io::Result<Vec<Sent>> {
+    let mut all = load_history(dir, file);
+    all.insert(0, sent);
+    all.truncate(HISTORY_KEEP);
+    let json: Vec<_> = all.iter().map(Sent::to_json).collect();
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(
+        history_path(dir, file),
+        serde_json::to_string_pretty(&json).unwrap_or_default(),
+    )?;
+    Ok(all)
+}
+
+/// A name to save a response body as: `<request>.json` for JSON, else `.txt`.
+pub fn response_file_name(request: &str, body: &str) -> String {
+    let stem = request
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let stem = if stem.is_empty() { "response" } else { &stem };
+    let stem: String = stem.chars().take(60).collect();
+    let ext = if serde_json::from_str::<serde_json::Value>(body).is_ok() {
+        "json"
+    } else {
+        "txt"
+    };
+    format!("{stem}.{ext}")
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,5 +312,60 @@ mod tests {
         assert_eq!(size_label(2048), "2.0 KB");
         assert_eq!(status_label(201), "201 Created");
         assert_eq!(status_label(299), "299");
+    }
+
+    fn sent(n: i64, request: &str) -> Sent {
+        Sent {
+            at_ms: n,
+            request: request.into(),
+            env: Some("dev".into()),
+            status: 200,
+            elapsed_ms: 12,
+            size: 34,
+        }
+    }
+
+    #[test]
+    fn history_keeps_the_newest_sends_per_file_and_finds_their_rows() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("rest-history");
+        assert!(load_history(&dir, "cc.http").is_empty());
+        for n in 0..(HISTORY_KEEP as i64 + 5) {
+            record_send(&dir, "cc.http", sent(n, "List")).unwrap();
+        }
+        let all = record_send(&dir, "cc.http", sent(999, "GET https://x/{{id}}")).unwrap();
+        assert_eq!(all.len(), HISTORY_KEEP);
+        assert_eq!(
+            load_history(&dir, "cc.http"),
+            all,
+            "it reads back as written"
+        );
+        assert_eq!(all[0].at_ms, 999, "newest first");
+        assert!(load_history(&dir, "other.http").is_empty(), "per file");
+        let rows = requests("### List\nGET https://x/a\n\n###\nGET https://x/{{id}}\n")
+            .unwrap()
+            .1;
+        assert_eq!(
+            all[0].row(&rows),
+            Some(1),
+            "an unnamed request by method and URL"
+        );
+        assert_eq!(all[1].row(&rows), Some(0));
+        assert_eq!(sent(0, "gone").row(&rows), None);
+        std::fs::write(dir.join("cc.http.json"), "not json").unwrap();
+        assert!(load_history(&dir, "cc.http").is_empty());
+    }
+
+    #[test]
+    fn a_saved_response_is_named_after_its_request() {
+        assert_eq!(
+            response_file_name("List cardholders", "{}"),
+            "List-cardholders.json"
+        );
+        assert_eq!(
+            response_file_name("GET {{api}}/x", "<html>"),
+            "GET-api-x.txt"
+        );
+        assert_eq!(response_file_name("///", ""), "response.txt");
     }
 }

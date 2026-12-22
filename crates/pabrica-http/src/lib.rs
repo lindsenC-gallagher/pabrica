@@ -3,10 +3,12 @@
 //! `http-client.env.json`, so both work in other tools. Secrets are keystore references, never
 //! values. No I/O and no sending here; see `docs/specs/rest.md`.
 
+mod dynamic;
 mod env;
 mod parse;
 mod resolve;
 
+pub use dynamic::*;
 pub use env::*;
 pub use parse::*;
 pub use resolve::*;

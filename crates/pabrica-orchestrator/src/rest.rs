@@ -8,7 +8,7 @@ use std::time::Instant;
 use pabrica_config::{Config, SecretStore};
 use pabrica_core::rest::{RestResponse, RestSend};
 use pabrica_core::{Command, EngineError, ErrorCode, Reply, SecretKey};
-use pabrica_http::{Body, EnvVars, parse_env, parse_http, resolve};
+use pabrica_http::{Body, Dynamic, EnvVars, parse_env, parse_http, resolve};
 use pabrica_integrations::{
     HttpRequest, HttpTransport, Method, ReqwestTransport, TransportOptions,
 };
@@ -154,7 +154,18 @@ pub async fn send(
             .and_then(|s| s.get(&SecretKey(key.to_owned())).ok())
             .flatten()
     };
-    let r = resolve(req, &file.variables, &env, &secret).map_err(|e| invalid(e.to_string()))?;
+    // A block, so the borrowed dice are gone before the send awaits.
+    let r = {
+        let random = || uuid::Uuid::new_v4().as_u128();
+        let now = chrono::Local::now();
+        let dynamic = Dynamic {
+            now_ms: now.timestamp_millis(),
+            local_offset_s: now.offset().local_minus_utc(),
+            random: &random,
+        };
+        resolve(req, &file.variables, &env, &secret, &dynamic)
+    }
+    .map_err(|e| invalid(e.to_string()))?;
     let body = match r.body {
         Some(Body::Text(t)) => Some(t.into_bytes()),
         Some(Body::File(p)) => {
@@ -281,6 +292,20 @@ Content-Type: application/json
         assert!(!serde_json::to_string(&r).unwrap().contains("s3cret"));
     }
 
+    #[tokio::test]
+    async fn dynamic_variables_fill_in_fresh_on_each_send() {
+        let d = folder();
+        let fake = Fake::default();
+        let mut cmd = q("x");
+        cmd.text = Some("### x\nGET https://cc.local/{{$guid}}?n={{$randomInt 1 2}}\n".into());
+        for _ in 0..2 {
+            send(&cmd, d.path(), None, &fake).await.unwrap();
+        }
+        let sent = fake.sent.lock().unwrap();
+        assert!(sent[0].url.ends_with("?n=1"), "{}", sent[0].url);
+        assert_eq!(sent[0].url.len(), "https://cc.local/".len() + 36 + 4);
+        assert_ne!(sent[0].url, sent[1].url, "a new uuid each time");
+    }
     #[tokio::test]
     async fn unsaved_text_and_a_file_body_from_the_rest_folder_are_sent() {
         let d = folder();

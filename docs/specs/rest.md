@@ -64,7 +64,17 @@ A broken line is an error naming its line number, such as `line 7: expected a he
 - **Environment next:** text, numbers and true/false are used as written.
 - **Secrets last:** `{ "keystore": "rest:dev" }` is read from the OS keystore only when the request is resolved. A missing entry is an error.
 - **Errors:** every unknown name is listed at once. Variables that refer to each other in a loop stop after 10 steps.
-- **Not supported yet:** dynamic variables such as `{{$uuid}}` and `{{$timestamp}}`. They show as unknown.
+- **Dynamic variables:** made fresh on each send, as VS Code REST Client defines them. `$processEnv` and `$dotenv` are left out, so a file cannot send the engine's environment to its host; they show as unknown.
+
+| Written | Gives |
+|---|---|
+| `{{$guid}}`, `{{$uuid}}` | A new version 4 UUID. |
+| `{{$timestamp}}`, `{{$timestamp -1 d}}` | Seconds since 1970 UTC, moved by an optional offset. |
+| `{{$randomInt 1 10}}` | A whole number from 1 up to but not 10. With no numbers, 0 to 999. |
+| `{{$datetime iso8601}}`, `{{$datetime rfc1123 1 h}}` | UTC: `2024-01-31T22:30:15.250Z` or `Wed, 31 Jan 2024 22:30:15 GMT`. |
+| `{{$localDatetime iso8601}}` | Local time: `2024-02-01T11:30:15+13:00`, or `rfc1123` with `+1300`. |
+
+Offsets are a number and a unit: `y`, `M`, `w`, `d`, `h`, `m`, `s` or `ms`. Custom date formats are not read.
 
 ## Decisions
 
@@ -81,7 +91,8 @@ Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Setti
 - **Left:** each `.http` file, the requests of the open one, then **Environments** (`http-client.env.json`). Clicking a request puts the cursor on it.
 - **Middle:** the whole file in an editor. Send uses the request in the cursor's `###` block, and the text as it stands, saved or not.
 - **Keystore row:** the picked environment's `{ "keystore": key }` names, each set or missing (`secret.status`). **Set** or **Replace** opens a masked box that stores the value with `secret.set`. The page never shows or keeps a value.
-- **Bottom:** status, time, size and the request's name. The body is pretty JSON with colours; **Raw** shows it as sent. **Headers** lists the response headers.
+- **Bottom:** status, time, size and the request's name. The body is pretty JSON with colours; **Raw** shows it as sent. **Headers** lists the response headers. **Save body** writes the body to a file you pick; a body that is not text cannot be saved.
+- **History:** under the open file, its last 10 sends: status, request and time. Hover for the time taken, size and environment; click to put the cursor on that request. Each file keeps its last 50 in `<data>/rest-history/<file>.json`. Only when, which request (as written, not filled in), environment, status, time and size are kept, never the URL, headers or body, so no secret lands on disk.
 
 | Key | Does |
 |---|---|
@@ -93,6 +104,7 @@ Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Setti
 | Alt+F | Next file |
 | Alt+R | Raw body on or off |
 | Alt+V | Headers or body |
+| Ctrl+Shift+S | Save the response body to a file |
 
 ## Sending (`rest.send`)
 
@@ -115,9 +127,9 @@ Rules:
 
 ## Not built yet
 
-- **Dynamic variables** such as `{{$uuid}}`, and saving responses.
-- **Request history** and following redirects on request.
+- **Following redirects** on request.
+- **Custom date formats** in `$datetime`, such as `"DD-MM-YYYY"`.
 
 ## Status
 
-Done (2026-12-22): the file engine, with 10 tests. The page and `rest.send` (2026-12-22): engine command with 5 tests, page logic with 3 tests and the page with 3 gpui tests.
+Done (2026-12-22): the file engine, with 10 tests. The page and `rest.send` (2026-12-22): engine command with 5 tests, page logic with 3 tests and the page with 3 gpui tests. Dynamic variables, history and Save body (2026-12-22): `dynamic.rs` with 4 tests, `dollar_names_are_made_at_send_time_and_unknown_ones_are_errors`, `dynamic_variables_fill_in_fresh_on_each_send`, `history_keeps_the_newest_sends_per_file_and_finds_their_rows` and `a_saved_response_is_named_after_its_request`. The request line now keeps spaces inside `{{ }}`, so `{{$randomInt 1 9}}` works in a URL.

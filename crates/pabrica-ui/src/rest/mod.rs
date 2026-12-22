@@ -14,7 +14,7 @@ use gpui::{
 use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
 use pabrica_core::rest::{RestResponse, RestSend};
 use pabrica_core::{Command, EngineHandle, Reply, SecretKey};
 
@@ -31,6 +31,7 @@ gpui::actions!(
         NextFile,
         ToggleRaw,
         ToggleHeaders,
+        SaveResponse,
         CancelInput,
     ]
 );
@@ -47,6 +48,9 @@ const ENV_KEYS: &str = "alt-e";
 const FILE_KEYS: &str = "alt-f";
 const RAW_KEYS: &str = "alt-r";
 const HEADERS_KEYS: &str = "alt-v";
+const SAVE_RESPONSE_KEYS: &str = "ctrl-shift-s";
+/// History lines shown under the open file.
+const HISTORY_SHOWN: usize = 10;
 
 struct Bound;
 impl Global for Bound {}
@@ -66,6 +70,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new(FILE_KEYS, NextFile, c),
         KeyBinding::new(RAW_KEYS, ToggleRaw, c),
         KeyBinding::new(HEADERS_KEYS, ToggleHeaders, c),
+        KeyBinding::new(SAVE_RESPONSE_KEYS, SaveResponse, c),
         KeyBinding::new("escape", CancelInput, Some(INPUT_CONTEXT)),
     ]);
 }
@@ -104,6 +109,10 @@ pub struct RestPage {
     pub(crate) secrets: Vec<(String, bool)>,
     /// The key being set and its masked box.
     secret_input: Option<(String, Entity<InputState>, Subscription)>,
+    /// Where each file's send history is kept; none in tests.
+    pub(crate) history_dir: Option<PathBuf>,
+    /// The open file's sends, newest first.
+    pub(crate) history: Vec<Sent>,
     note: Option<String>,
     focus: FocusHandle,
 }
@@ -144,6 +153,13 @@ impl RestPage {
             new_file: None,
             secrets: Vec::new(),
             secret_input: None,
+            // Tests set their own folder, so they never write to the real data folder.
+            history_dir: (!cfg!(test)).then(|| {
+                pabrica_config::Paths::from_system()
+                    .data_dir
+                    .join("rest-history")
+            }),
+            history: Vec::new(),
             note: None,
             focus: cx.focus_handle(),
         };
@@ -230,6 +246,11 @@ impl RestPage {
             saved,
             _sub: sub,
         });
+        self.history = self
+            .history_dir
+            .as_ref()
+            .map(|d| load_history(d, name))
+            .unwrap_or_default();
         self.note = None;
         self.parse(cx);
         cx.notify();
@@ -293,18 +314,69 @@ impl RestPage {
         self.error = None;
         cx.notify();
         let engine = self.engine.clone();
+        let (file, env) = (open.name.clone(), self.env.clone());
         cx.spawn(async move |this, cx| {
             let got = engine.call(cmd).await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match got {
                     Ok(Reply::Rest(r)) => {
+                        this.remember_send(&file, env, &r);
                         this.response = Some(*r);
                         this.body_view = None;
                     }
                     Ok(other) => this.error = Some(format!("Unexpected reply: {other:?}")),
                     Err(e) => this.error = Some(e.message),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Adds a send to `file`'s history: when, which request, status, time and size only.
+    fn remember_send(&mut self, file: &str, env: Option<String>, r: &RestResponse) {
+        let Some(dir) = &self.history_dir else {
+            return;
+        };
+        let sent = Sent {
+            at_ms: chrono::Utc::now().timestamp_millis(),
+            request: r.request.clone(),
+            env,
+            status: r.status,
+            elapsed_ms: r.elapsed_ms,
+            size: r.size,
+        };
+        match record_send(dir, file, sent) {
+            Ok(all) if self.open_name() == Some(file) => self.history = all,
+            Ok(_) => {}
+            Err(e) => self.note = Some(format!("Could not keep the send history: {e}")),
+        }
+    }
+
+    /// Saves the response body to a file the user picks.
+    pub(crate) fn save_response(&mut self, cx: &mut Context<Self>) {
+        // A body that is not text was decoded lossily, so a saved copy would be wrong.
+        let Some(r) = self.response.as_ref().filter(|r| !r.binary) else {
+            return;
+        };
+        let body = r.body.clone();
+        let name = response_file_name(&r.request, &body);
+        let start = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.dir.clone());
+        let rx = cx.prompt_for_new_path(&start, Some(&name));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else {
+                return;
+            };
+            let note = match std::fs::write(&path, body) {
+                Ok(()) => format!("Saved the response to {}", path.display()),
+                Err(e) => format!("Could not save {}: {e}", path.display()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.note = Some(note);
                 cx.notify();
             });
         })
@@ -607,6 +679,73 @@ impl RestPage {
                             })),
                     );
                 }
+                if !self.history.is_empty() {
+                    list = list.child(
+                        div()
+                            .pl_5()
+                            .pt_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("History"),
+                    );
+                }
+                for (j, s) in self.history.iter().take(HISTORY_SHOWN).enumerate() {
+                    let line = s.row(&self.rows).map(|i| self.rows[i].line);
+                    let when = chrono::DateTime::from_timestamp_millis(s.at_ms)
+                        .map(|t| {
+                            t.with_timezone(&chrono::Local)
+                                .format("%d %b %H:%M")
+                                .to_string()
+                        })
+                        .unwrap_or_default();
+                    let ok = (200..300).contains(&s.status);
+                    list = list.child(
+                        h_flex()
+                            .id(("rest-sent", j))
+                            .pl_5()
+                            .pr_2()
+                            .py_0p5()
+                            .gap_2()
+                            .rounded_md()
+                            .text_xs()
+                            .hover(|d| d.bg(theme.secondary))
+                            .tooltip({
+                                let tip = format!(
+                                    "{} · {} · {} ms · {}{}",
+                                    s.request,
+                                    status_label(s.status),
+                                    s.elapsed_ms,
+                                    size_label(s.size),
+                                    s.env
+                                        .as_ref()
+                                        .map(|e| format!(" · {e}"))
+                                        .unwrap_or_default()
+                                );
+                                move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(tip.clone())
+                                        .build(window, cx)
+                                }
+                            })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(if ok { theme.success } else { theme.danger })
+                                    .child(s.status.to_string()),
+                            )
+                            .child(div().min_w_0().flex_1().truncate().child(s.request.clone()))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(theme.muted_foreground)
+                                    .child(when),
+                            )
+                            .when_some(line, |d, line| {
+                                d.on_click(cx.listener(move |this, _, window, cx| {
+                                    this.jump_to(line, window, cx)
+                                }))
+                            }),
+                    );
+                }
             }
         }
         let _ = window;
@@ -733,6 +872,20 @@ impl RestPage {
                     .child(r.request.clone()),
             )
             .child(div().flex_1())
+            .child(
+                Button::new("rest-save-response")
+                    .label("Save body")
+                    .small()
+                    .ghost()
+                    .disabled(r.binary)
+                    .tooltip(if r.binary {
+                        "The body is not text, so it cannot be saved as received"
+                    } else {
+                        "Save the response body to a file"
+                    })
+                    .child(hint(SAVE_RESPONSE_KEYS))
+                    .on_click(cx.listener(|this, _, _, cx| this.save_response(cx))),
+            )
             .child(
                 Button::new("rest-headers")
                     .label(format!("Headers ({})", r.headers.len()))
@@ -932,6 +1085,7 @@ impl Render for RestPage {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
+            .on_action(cx.listener(|this, _: &SaveResponse, _, cx| this.save_response(cx)))
             .on_action(cx.listener(|this, _: &NewRequest, window, cx| this.new_request(window, cx)))
             .on_action(cx.listener(|this, _: &NewFile, window, cx| this.start_new_file(window, cx)))
             .on_action(cx.listener(|this, _: &NextEnv, _, cx| this.next_env(cx)))

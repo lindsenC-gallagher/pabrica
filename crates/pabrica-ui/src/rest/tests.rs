@@ -52,6 +52,7 @@ fn the_page_lists_the_folder_and_sends_the_request_under_the_cursor() {
     });
     // The cursor on the Create block sends request 1, with the picked environment.
     page.update_in(cx, |p, window, cx| {
+        p.history_dir = Some(d.path().join("history"));
         let line = p.rows[1].line;
         p.jump_to(line, window, cx);
         p.send(cx);
@@ -81,7 +82,14 @@ fn the_page_lists_the_folder_and_sends_the_request_under_the_cursor() {
         assert_eq!(sent["request"], 1);
         assert_eq!(sent["env"], "dev");
         assert_eq!(sent["file"], "cc.http");
+        assert_eq!(p.history.len(), 1, "the send is in the history");
+        assert_eq!(p.history[0].status, 200);
     });
+    let kept = std::fs::read_to_string(d.path().join("history").join("cc.http.json")).unwrap();
+    assert!(
+        !kept.contains("cc.local"),
+        "no filled-in URL on disk: {kept}"
+    );
 }
 
 #[test]

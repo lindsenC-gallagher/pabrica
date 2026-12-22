@@ -137,16 +137,24 @@ fn request(block: Block, vars: &mut Vec<(String, String)>) -> Result<Option<Requ
         }
         break (n, l);
     };
-    let mut parts = first.split_whitespace();
-    let head = parts.next().unwrap_or_default();
+    // The URL runs to the end of the line, less any HTTP version, so `{{$randomInt 1 9}}` stays whole.
+    let first = first.trim();
+    let first = match first.rsplit_once(char::is_whitespace) {
+        Some((rest, v)) if v.starts_with("HTTP/") => rest.trim_end(),
+        _ => first,
+    };
+    let (head, tail) = first.split_once(char::is_whitespace).unwrap_or((first, ""));
     let (method, mut url) = if METHODS.contains(&head.to_ascii_uppercase().as_str()) {
-        let url = parts.next().ok_or_else(|| ParseError {
-            line,
-            message: format!("{head} has no URL"),
-        })?;
+        let url = tail.trim();
+        if url.is_empty() {
+            return Err(ParseError {
+                line,
+                message: format!("{head} has no URL"),
+            });
+        }
         (head.to_ascii_uppercase(), url.to_owned())
     } else {
-        ("GET".to_owned(), head.to_owned())
+        ("GET".to_owned(), first.to_owned())
     };
     // A long query may go on over lines that start with `?` or `&`.
     while let Some((_, l)) = lines.peek() {
