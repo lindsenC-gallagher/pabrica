@@ -266,6 +266,9 @@ pub fn examples() -> Vec<Command> {
             size: Some(3.0),
         },
         InboxGet,
+        InboxRows {
+            prs: vec![sample::pr(42)],
+        },
         RobotJobs,
         ImageGet {
             provider: sample::ado(),

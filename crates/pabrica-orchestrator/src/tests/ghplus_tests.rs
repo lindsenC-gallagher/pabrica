@@ -124,3 +124,69 @@ async fn the_inbox_and_robot_read_the_board_and_tfs_checks_need_ado() {
     let e = h.engine.call(Command::WorkItemChecks).await.unwrap_err();
     assert_eq!(e.code, ErrorCode::Unsupported);
 }
+
+#[tokio::test]
+async fn inbox_rows_ask_the_host_only_for_prs_off_the_board() {
+    use pabrica_core::ghplus::PrNeed;
+    let provider = FakeProvider::default();
+    let mut off_board = detail(PrState::Open, "x", "");
+    off_board.snapshot.pr = pr(8);
+    provider.details.lock().unwrap().insert(pr(8), off_board);
+    let asks = provider.glance_asks.clone();
+    let h = H::build(
+        Arc::new(MemoryStore::new()),
+        LiveDriver::default(),
+        config(),
+        provider,
+        None,
+    );
+    let ask = |numbers: &[u64]| Command::InboxRows {
+        prs: numbers.iter().copied().map(pr).collect(),
+    };
+    // Nobody knows PR 9, and asking twice for PR 8 is one ask.
+    let Reply::InboxRows(rows) = h.call(ask(&[9, 8, 8])).await else {
+        panic!()
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].pr.number, rows[0].need), (8, PrNeed::Review));
+    assert_eq!(*asks.lock().unwrap(), vec![vec![pr(9), pr(8)]]);
+    // An account pabrica does not have is no error.
+    let mut other = pr(8);
+    other.provider = "github:elsewhere".into();
+    let reply = h.call(Command::InboxRows { prs: vec![other] }).await;
+    assert_eq!(reply, Reply::InboxRows(vec![]));
+    assert_eq!(asks.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn inbox_rows_take_board_prs_from_the_last_poll() {
+    let provider = FakeProvider::default();
+    provider
+        .details
+        .lock()
+        .unwrap()
+        .insert(pr(7), detail(PrState::Open, "x", ""));
+    let asks = provider.glance_asks.clone();
+    let h = H::build(
+        Arc::new(MemoryStore::new()),
+        LiveDriver::default(),
+        config(),
+        provider,
+        None,
+    );
+    row_with_pr(&h, 7).await;
+    h.call(Command::PrGet {
+        pr: pr(7),
+        fresh: true,
+    })
+    .await;
+    if h.board().await.rows[0].pr.is_none() {
+        panic!("the row has no snapshot yet");
+    }
+    let reply = h.call(Command::InboxRows { prs: vec![pr(7)] }).await;
+    let Reply::InboxRows(rows) = reply else {
+        panic!()
+    };
+    assert_eq!(rows[0].need, pabrica_core::ghplus::PrNeed::Merge);
+    assert!(asks.lock().unwrap().is_empty());
+}

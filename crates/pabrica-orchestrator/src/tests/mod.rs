@@ -292,6 +292,8 @@ struct FakeProvider {
     cached_at: Arc<Mutex<Option<Timestamp>>>,
     /// Every `update_work_item` call.
     wi_writes: Arc<Mutex<Vec<(WorkItemRef, WorkItemDraft)>>>,
+    /// What each `pr_glances` call asked for.
+    glance_asks: Arc<Mutex<Vec<Vec<PrRef>>>>,
     /// How many times `make_all_due` ran.
     all_due: Arc<Mutex<u32>>,
 }
@@ -344,6 +346,22 @@ impl Provider for FakeProvider {
             (None, _) => {}
         }
         Ok(d)
+    }
+    async fn pr_glances(
+        &self,
+        prs: &[PrRef],
+    ) -> Result<Vec<pabrica_core::ghplus::PrGlance>, ProviderError> {
+        self.glance_asks.lock().unwrap().push(prs.to_vec());
+        let details = self.details.lock().unwrap();
+        Ok(prs
+            .iter()
+            .filter_map(|p| details.get(p))
+            .map(|d| pabrica_core::ghplus::PrGlance {
+                snapshot: d.snapshot.clone(),
+                mine: false,
+                asked: pabrica_core::ghplus::Asked::Me,
+            })
+            .collect())
     }
     async fn update_work_item(
         &self,

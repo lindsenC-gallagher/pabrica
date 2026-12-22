@@ -1392,3 +1392,59 @@ async fn a_team_my_review_dropped_is_asked_again() {
         "once, for my new review"
     );
 }
+
+#[tokio::test]
+async fn inbox_glances_are_one_light_query_kept_for_a_while() {
+    let fake = FakeTransport::new();
+    quiet(&fake);
+    let body = serde_json::json!({ "data": {
+        "p0": { "pullRequest": {
+            "title": "Lock the door", "url": "https://github.com/acme/web/pull/12", "state": "OPEN",
+            "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "BEHIND",
+            "reviewDecision": "REVIEW_REQUIRED", "updatedAt": "2026-12-16T09:30:00Z",
+            "headRefOid": "a1", "headRefName": "x", "baseRefName": "main",
+            "author": { "login": "sam", "__typename": "User" },
+            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "FAILURE" } } }] },
+            "reviewRequests": { "nodes": [
+                { "requestedReviewer": { "__typename": "Team", "slug": "web" } },
+                { "requestedReviewer": { "__typename": "User", "login": "octo-me" } }
+            ] },
+            "myReviews": { "nodes": [{ "state": "APPROVED", "commit": null }] }
+        } },
+        "p1": null
+    } });
+    fake.on(Method::Post, GQL, json(200, &body.to_string()));
+    let gh = provider(&fake);
+    let asked = [pr("acme/web", 12), pr("acme/gone", 1)];
+    let got = gh.pr_glances(&asked).await.unwrap();
+    assert_eq!(got.len(), 1, "a PR it cannot see is left out");
+    let g = &got[0];
+    assert!(!g.mine);
+    assert_eq!(g.asked, pabrica_core::ghplus::Asked::Me);
+    assert_eq!(g.snapshot.mergeable, Mergeable::Behind);
+    assert_eq!(g.snapshot.checks, CheckRollup::Failure);
+    assert!(g.snapshot.my_review.is_some());
+    // Again: both come from the cache, the unseen one too.
+    assert_eq!(gh.pr_glances(&asked).await.unwrap(), got);
+    assert_eq!(fake.count(Method::Post, GQL), 1);
+    let sent = fake.requests().into_iter().find(|r| r.url == GQL).unwrap();
+    let sent = String::from_utf8_lossy(sent.body.as_deref().unwrap_or_default()).into_owned();
+    assert!(!sent.contains("reviewThreads") && !sent.contains("comments"));
+}
+
+#[tokio::test]
+async fn inbox_glances_leave_the_last_of_the_quota_to_the_poll() {
+    let fake = FakeTransport::new();
+    let user = with(ok("user"), "x-ratelimit-remaining", "100");
+    let user = with(user, "x-ratelimit-limit", "5000");
+    fake.on(Method::Get, &format!("{API}/user"), user);
+    let gh = provider(&fake);
+    gh.identity().await.unwrap();
+    assert!(
+        gh.pr_glances(&[pr("acme/web", 12)])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fake.count(Method::Post, GQL), 0);
+}

@@ -1,5 +1,6 @@
 //! GraphQL queries and their response shapes. One batched query covers up to 50 PRs.
 
+use pabrica_core::ghplus::Asked;
 use pabrica_core::{
     CheckRollup, CheckRun, Comment, Mergeable, MyReview, MyReviewState, PrRef, PrSnapshot, PrState,
     ReviewDecision, ReviewThreadView, Timestamp,
@@ -24,6 +25,17 @@ fragment Poll on PullRequest {
   reviews(last: 20) { nodes { id author { login __typename } body url createdAt } }
   latestReviews(first: 20) { nodes { author { login __typename } state } }
   reviewRequests(first: 30) { nodes { requestedReviewer { __typename ... on Team { slug } } } }
+}
+"#;
+
+/// What a row of the PR inbox shows; no lists, so 50 PRs cost one point.
+const GLANCE_FIELDS: &str = r#"
+fragment Glance on PullRequest {
+  title url state isDraft isInMergeQueue mergeable mergeStateStatus reviewDecision updatedAt
+  headRefOid headRefName baseRefName
+  author { login __typename }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  reviewRequests(first: 30) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug } } } }
 }
 "#;
 
@@ -72,6 +84,15 @@ mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }
 /// One query for many PRs, aliased `p0`, `p1`, ... in the order given. With my login, each
 /// PR also carries my latest approving, change-requesting or dismissed review.
 pub fn batch_query(prs: &[PrRef], me: &str) -> String {
+    aliased(prs, me, "Poll", POLL_FIELDS)
+}
+
+/// As [`batch_query`], with only what [`GLANCE_FIELDS`] asks.
+pub fn glance_query(prs: &[PrRef], me: &str) -> String {
+    aliased(prs, me, "Glance", GLANCE_FIELDS)
+}
+
+fn aliased(prs: &[PrRef], me: &str, fragment: &str, fields: &str) -> String {
     let mine = match me {
         "" => String::new(),
         login => format!(
@@ -83,14 +104,14 @@ pub fn batch_query(prs: &[PrRef], me: &str) -> String {
     for (i, pr) in prs.iter().enumerate() {
         let (owner, name) = pr.repo.split_once('/').unwrap_or((pr.repo.as_str(), ""));
         q.push_str(&format!(
-            "  p{i}: repository(owner: {}, name: {}) {{ pullRequest(number: {}) {{ ...Poll{mine} }} }}\n",
+            "  p{i}: repository(owner: {}, name: {}) {{ pullRequest(number: {}) {{ ...{fragment}{mine} }} }}\n",
             quote(owner),
             quote(name),
             pr.number
         ));
     }
     q.push_str("}\n");
-    q.push_str(POLL_FIELDS);
+    q.push_str(fields);
     q
 }
 
@@ -375,6 +396,22 @@ impl PrNode {
         })
     }
 
+    /// Whose review the PR waits for now.
+    pub fn asked(&self, me: &pabrica_core::Identity) -> Asked {
+        let who = || {
+            self.review_requests
+                .iter()
+                .filter_map(|r| r.requested_reviewer.as_ref())
+        };
+        if who().any(|r| r.login.as_deref().is_some_and(|l| me.is(l))) {
+            Asked::Me
+        } else if who().any(|r| r.slug.is_some()) {
+            Asked::Team
+        } else {
+            Asked::Nobody
+        }
+    }
+
     /// Teams asked to review now.
     pub fn team_reviewers(&self) -> Vec<String> {
         self.review_requests
@@ -392,9 +429,11 @@ pub struct ReviewRequest {
     pub requested_reviewer: Option<Reviewer>,
 }
 
-/// A user or a team; only a team has a slug.
+/// A user or a team; only a team has a slug. Only the glance asks for a user's login.
 #[derive(Debug, Deserialize)]
 pub struct Reviewer {
+    #[serde(default)]
+    pub login: Option<String>,
     #[serde(default)]
     pub slug: Option<String>,
 }

@@ -6,12 +6,14 @@ pub mod files;
 pub mod findings;
 pub mod inbox;
 pub mod robot;
+pub mod rows;
 pub mod tfs;
 
 pub use files::*;
 pub use findings::*;
 pub use inbox::*;
 pub use robot::*;
+pub use rows::*;
 pub use tfs::*;
 
 /// The work items a PR names: the title's `AB#`s, else the branch's, else the description's.

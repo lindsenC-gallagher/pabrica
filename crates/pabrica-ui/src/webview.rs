@@ -186,12 +186,8 @@ pub enum PageMessage {
     Script { id: String, body: Value },
     /// The PRs page's script: a click on a link that leaves the inbox; `external` is Ctrl held.
     Open { url: String, external: bool },
-    /// The PRs page's copy of the extension asks pabrica (`crate::prs::ext_call` checks it).
-    Ext {
-        id: String,
-        method: String,
-        params: Value,
-    },
+    /// The PRs page's script asks what these PRs need (`crate::prs::rows::cards` checks them).
+    PrRows { id: String, urls: Vec<String> },
 }
 
 impl PageMessage {
@@ -217,10 +213,14 @@ impl PageMessage {
                 url: v.get("url")?.as_str()?.to_owned(),
                 external: v.get("external").and_then(Value::as_bool).unwrap_or(false),
             }),
-            "pabrica.ext" => Some(PageMessage::Ext {
+            "pabrica.prs" => Some(PageMessage::PrRows {
                 id: v.get("id")?.as_str()?.to_owned(),
-                method: v.get("method")?.as_str()?.to_owned(),
-                params: v.get("params").cloned().unwrap_or(Value::Null),
+                urls: v
+                    .get("urls")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|u| u.as_str().map(str::to_owned))
+                    .collect(),
             }),
             "key" => {
                 let k = v.get("key")?.as_str()?;
@@ -828,23 +828,25 @@ mod tests {
                 external: true
             })
         );
-        let ext = PageMessage::parse(r#"{"kind":"pabrica.ext","id":"x1","method":"inbox.get"}"#);
+        let rows = PageMessage::parse(r#"{"kind":"pabrica.prs","id":"r1","urls":["u",3]}"#);
         assert_eq!(
-            ext,
-            Some(PageMessage::Ext {
-                id: "x1".into(),
-                method: "inbox.get".into(),
-                params: Value::Null
+            rows,
+            Some(PageMessage::PrRows {
+                id: "r1".into(),
+                urls: vec!["u".into()]
             })
         );
-        assert_eq!(
-            PageMessage::parse(r#"{"kind":"pabrica.ext","id":"x1"}"#),
-            None
-        );
+        // No message names a method, so the page cannot ask for a command.
+        for body in [
+            r#"{"kind":"pabrica.prs","id":"r1"}"#,
+            r#"{"kind":"pabrica.ext","id":"x1","method":"config.get"}"#,
+        ] {
+            assert_eq!(PageMessage::parse(body), None);
+        }
         let p = LinkPolicy::from_config(&config());
-        let ext = ext.unwrap();
-        assert!(page_may_send(&p, "https://github.com/pulls/inbox", &ext));
-        assert!(!page_may_send(&p, "https://evil.example.org/", &ext));
+        let rows = rows.unwrap();
+        assert!(page_may_send(&p, "https://github.com/pulls/inbox", &rows));
+        assert!(!page_may_send(&p, "https://evil.example.org/", &rows));
         assert!(!page_may_send(
             &p,
             "https://evil.example.org/",

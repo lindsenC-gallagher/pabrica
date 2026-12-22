@@ -332,6 +332,10 @@ pub enum Command {
     /// Every open PR on the board, coloured from my point of view.
     #[serde(rename = "inbox.get")]
     InboxGet,
+    /// What each of these PRs needs from me, for the PRs page. PRs off the board are read from
+    /// the host in one batch and cached; ones it cannot read are left out.
+    #[serde(rename = "inbox.rows")]
+    InboxRows { prs: Vec<PrRef> },
     /// What pabrica works on now, what waits on me, and what finished lately.
     #[serde(rename = "robot.jobs")]
     RobotJobs,
@@ -1095,6 +1099,11 @@ impl Command {
             Access::Read,
         ),
         m(
+        m(
+            "inbox.rows",
+            "What each of these PRs (100 at most) needs from me, with checks, review, base and work item; ones off the board are read in one batch and cached for 5 min",
+            Access::Read,
+        ),
             "robot.jobs",
             "What pabrica works on now, what waits on me, and what finished lately",
             Access::Read,
@@ -1530,6 +1539,7 @@ impl Command {
             PrPage { .. } => "pr.page",
             InboxGet => "inbox.get",
             RobotJobs => "robot.jobs",
+            InboxRows { .. } => "inbox.rows",
             ImageGet { .. } => "image.get",
             WebIcon { .. } => "web.icon",
             WebTitle { .. } => "web.title",
@@ -1818,6 +1828,8 @@ pub enum Reply {
     },
     Inbox(Vec<crate::ghplus::InboxPr>),
     Jobs(Box<crate::ghplus::RobotJobs>),
+    /// For `inbox.rows`, in the order asked.
+    InboxRows(Vec<crate::ghplus::InboxRow>),
     Usage(Box<UsageSummary>),
     Backups(Vec<BackupInfo>),
     /// For `backup.offer`: `None` when the database and config were sound at start.

@@ -704,6 +704,14 @@ Every open PR on the board, coloured from my point of view, worst first. Read-on
 pabrica api inbox.get
 ```
 
+#### `inbox.rows`
+
+What each of these PRs (100 at most) needs from me, with checks, review, base and work item; ones off the board are read in one batch and cached for 5 min. Read-only.
+
+```sh
+pabrica api inbox.rows '{"prs":[{"number":42,"provider":"github:github.com","repo":"example/doors"}]}'
+```
+
 ### robot
 
 #### `robot.jobs`

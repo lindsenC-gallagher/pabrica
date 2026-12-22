@@ -1,0 +1,42 @@
+/* GitHub's own colour variables, so rows follow its light, dark and high-contrast themes. */
+[data-pabrica-tone="bad"] { box-shadow: inset 3px 0 0 var(--borderColor-danger-emphasis, light-dark(#cf222e, #da3633)); }
+[data-pabrica-tone="todo"] { box-shadow: inset 3px 0 0 var(--borderColor-attention-emphasis, light-dark(#9a6700, #9e6a03)); }
+[data-pabrica-tone="go"] { box-shadow: inset 3px 0 0 var(--borderColor-success-emphasis, light-dark(#1a7f37, #238636)); }
+
+/* A row that is one flex line: the strip goes on a line below. */
+[data-pabrica-wrap] { flex-wrap: wrap !important; }
+
+[data-pabrica-strip] {
+  display: flex;
+  flex: none;
+  box-sizing: border-box;
+  width: 100%;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 14px;
+  margin: 4px 0 2px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 20px;
+  white-space: nowrap;
+  color: var(--fgColor-muted, light-dark(#59636e, #9198a1));
+}
+
+/* One width, so what follows lines up from row to row. */
+.pabrica-need { box-sizing: border-box; min-width: 142px; font-weight: 600; }
+.pabrica-need:not(.pabrica-wait) { padding: 0 8px; border-radius: 10px; }
+.pabrica-need.pabrica-wait { font-weight: 400; padding: 0 8px; }
+.pabrica-need.pabrica-bad { color: var(--fgColor-danger, light-dark(#d1242f, #f85149)); background: var(--bgColor-danger-muted, light-dark(#ffebe9, #f851491a)); }
+.pabrica-need.pabrica-todo { color: var(--fgColor-attention, light-dark(#9a6700, #d29922)); background: var(--bgColor-attention-muted, light-dark(#fff8c5, #bb800926)); }
+.pabrica-need.pabrica-go { color: var(--fgColor-success, light-dark(#1a7f37, #3fb950)); background: var(--bgColor-success-muted, light-dark(#dafbe1, #2ea04326)); }
+
+.pabrica-chip { max-width: 34ch; overflow: hidden; text-overflow: ellipsis; color: inherit; }
+a.pabrica-chip:hover { color: var(--fgColor-accent, light-dark(#0969da, #4493f8)); text-decoration: underline; }
+.pabrica-chip::before { display: inline-block; margin-right: 4px; font-weight: 600; }
+.pabrica-chip.pabrica-bad { color: var(--fgColor-danger, light-dark(#d1242f, #f85149)); }
+.pabrica-chip.pabrica-bad::before { content: "\2715"; }
+.pabrica-chip.pabrica-todo { color: var(--fgColor-attention, light-dark(#9a6700, #d29922)); }
+.pabrica-chip.pabrica-todo::before { content: "!"; }
+.pabrica-chip.pabrica-go::before { content: "\2713"; color: var(--fgColor-success, light-dark(#1a7f37, #3fb950)); }
+.pabrica-chip.pabrica-busy::before { content: "\25CB"; color: var(--fgColor-attention, light-dark(#9a6700, #d29922)); }

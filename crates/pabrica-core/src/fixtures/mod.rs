@@ -191,6 +191,15 @@ impl FakeState {
         crate::check_params(&cmd)?;
         Ok(match cmd {
             BoardGet { filter } => (Reply::Board(self.board(&filter)), vec![]),
+            InboxRows { prs } => {
+                let board = self.board(&BoardFilter::default()).rows;
+                let rows = board
+                    .iter()
+                    .filter_map(|r| crate::ghplus::InboxRow::from_board(r, &[]))
+                    .filter(|r| prs.contains(&r.pr))
+                    .collect();
+                (Reply::InboxRows(rows), vec![])
+            }
             // The demo shows this checkout's files.
             RowFolder { id } => {
                 self.row(&id)?;

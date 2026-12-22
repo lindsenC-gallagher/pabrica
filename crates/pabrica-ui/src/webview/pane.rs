@@ -63,7 +63,7 @@ pub struct WebPane {
     /// The key settings the page last got, so only a change is sent.
     keys: pabrica_config::WebKeysConfig,
     _keys: gpui::Subscription,
-    /// Set on the PRs page: links leave the inbox for app tabs, and the extension's scripts run.
+    /// Set on the PRs page: links leave the inbox for app tabs, and rows get pabrica's line.
     inbox: Option<crate::prs::InboxMode>,
 }
 
@@ -325,19 +325,19 @@ impl WebPane {
                 crate::telemetry::ui(cx, "prs.open", Some(url.clone()), p);
                 super::open_with(&url, external, cx);
             }
-            super::PageMessage::Ext { id, method, params } if self.inbox.is_some() => {
-                let Some(engine) = super::engine(cx) else {
+            super::PageMessage::PrRows { id, urls } => {
+                let (Some(mode), Some(engine)) = (self.inbox.clone(), super::engine(cx)) else {
                     return;
                 };
                 cx.spawn(async move |this, cx| {
-                    let result = crate::prs::ext_call(&engine, &method, params).await;
-                    let js = crate::prs::reply_script(&id, result);
+                    let cards = crate::prs::rows::cards(&engine, &urls, &mode).await;
+                    let js = crate::prs::rows::answer_script(&id, cards, &mode);
                     let _ = this.update(cx, |p, _| p.run_script(&js));
                 })
                 .detach();
             }
-            // Only the PRs page acts on these.
-            super::PageMessage::Open { .. } | super::PageMessage::Ext { .. } => {}
+            // Only the PRs page acts on this.
+            super::PageMessage::Open { .. } => {}
         }
     }
 
@@ -766,7 +766,7 @@ fn build(
                     let _ = page.send(Report::Script(from, id, body));
                 }
                 // The PRs page's own messages, only from a GitHub page in it.
-                Some(m @ (super::PageMessage::Open { .. } | super::PageMessage::Ext { .. })) => {
+                Some(m @ (super::PageMessage::Open { .. } | super::PageMessage::PrRows { .. })) => {
                     if github
                         .as_ref()
                         .is_some_and(|h| crate::prs::on_github(&from, h))

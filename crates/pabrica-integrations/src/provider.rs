@@ -118,6 +118,14 @@ pub trait Provider: Send + Sync {
     async fn pr_diff(&self, _pr: &PrRef) -> Result<String, ProviderError> {
         Err(ProviderError::Unsupported)
     }
+    /// PRs pabrica does not track, read in one batch and cached for a few minutes. Ones the
+    /// account cannot see are left out.
+    async fn pr_glances(
+        &self,
+        _prs: &[PrRef],
+    ) -> Result<Vec<pabrica_core::ghplus::PrGlance>, ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
     /// Opens a PR, or returns the open one that already has `head`.
     async fn create_pr(&self, _pr: &NewPr) -> Result<PrRef, ProviderError> {
         Err(ProviderError::Unsupported)

@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use pabrica_core::ghplus::PrGlance;
 use pabrica_core::{
     EntityRef, EventKind, Identity, IntegrationEvent, PrDetail, PrRef, ProviderId, RateState,
     RemoteHit, RemoteState, WorkItemDetail, WorkItemRef,
@@ -32,6 +33,9 @@ use crate::provider::{
 };
 
 use graphql::{Part, PrNode, RepoNode, Response};
+
+/// How long a PR read for the inbox stays good.
+const GLANCE_MINS: i64 = 5;
 
 /// Pages of 100 read per list at most: threads, checks or comments past 1,000 are not read.
 const MAX_PAGES: usize = 10;
@@ -131,6 +135,8 @@ pub struct GithubProvider {
     client: CachedClient,
     snapshots: Arc<dyn SnapshotStore>,
     state: Mutex<State>,
+    /// Held while `pr_glances` reads.
+    glancing: tokio::sync::Mutex<()>,
 }
 
 /// Holds the state lock for one short, await-free step.
@@ -150,6 +156,7 @@ impl GithubProvider {
             client,
             snapshots,
             state: Mutex::new(State::default()),
+            glancing: Default::default(),
         }
     }
 
@@ -966,6 +973,66 @@ impl Provider for GithubProvider {
             .client
             .get_text(&url, "application/vnd.github.diff")
             .await?)
+    }
+
+    async fn pr_glances(&self, prs: &[PrRef]) -> Result<Vec<PrGlance>, ProviderError> {
+        // One at a time, so two quick calls do not ask for the same PRs twice.
+        let _one = self.glancing.lock().await;
+        let key = |pr: &PrRef| format!("glance {pr}");
+        let mut got: HashMap<&PrRef, Option<PrGlance>> = HashMap::new();
+        let mut due = Vec::new();
+        for pr in prs {
+            let kept = self.client.cached_json::<Option<PrGlance>>(&key(pr));
+            let age = kept.as_ref().map(|c| chrono::Utc::now() - c.fetched_at);
+            if age.is_none_or(|a| a >= chrono::Duration::minutes(GLANCE_MINS)) {
+                due.push(pr.clone());
+            }
+            // An old copy still shows when the host cannot be asked.
+            got.insert(pr, kept.and_then(|c| c.value));
+        }
+        // Polling my own PRs matters more than these: stop at the last tenth of the quota.
+        let rate = self.client.rate();
+        let spare = !matches!((rate.remaining, rate.limit), (Some(r), Some(l)) if u64::from(r) * 10 < u64::from(l));
+        if !due.is_empty()
+            && spare
+            && let Ok(me) = self.identity().await
+        {
+            for chunk in due.chunks(self.cfg.batch_size.max(1)) {
+                let body = serde_json::json!({ "query": graphql::glance_query(chunk, &me.login) });
+                let mut data = match self
+                    .graphql::<HashMap<String, Option<RepoNode>>>(&body)
+                    .await
+                {
+                    Ok(r) => r.data.unwrap_or_default(),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "PR inbox rows not read");
+                        break;
+                    }
+                };
+                for (i, pr) in chunk.iter().enumerate() {
+                    let node = data
+                        .remove(&format!("p{i}"))
+                        .flatten()
+                        .and_then(|r| r.pull_request);
+                    let glance = node.map(|n| {
+                        let mine = me.is(&n.author_login());
+                        let mut snapshot = n.snapshot(pr);
+                        snapshot.my_review = (!mine).then(|| n.my_review()).flatten();
+                        PrGlance {
+                            snapshot,
+                            mine,
+                            asked: n.asked(&me),
+                        }
+                    });
+                    // A PR it cannot see is kept as `None`, so it is not asked for again soon.
+                    self.client.remember(&key(pr), &glance);
+                    if let Some(slot) = got.get_mut(pr) {
+                        *slot = glance;
+                    }
+                }
+            }
+        }
+        Ok(prs.iter().filter_map(|p| got.remove(p).flatten()).collect())
     }
 
     fn make_all_due(&self) {

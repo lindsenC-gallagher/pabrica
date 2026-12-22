@@ -376,6 +376,20 @@ impl Provider for DemoGithub {
         Ok(self.advance(pr).await)
     }
 
+    async fn pr_glances(
+        &self,
+        prs: &[PrRef],
+    ) -> Result<Vec<pabrica_core::ghplus::PrGlance>, ProviderError> {
+        let seen = prs.iter().filter_map(|p| self.get(p).ok());
+        Ok(seen
+            .map(|d| pabrica_core::ghplus::PrGlance {
+                mine: d.author == DEMO_LOGIN,
+                asked: Default::default(),
+                snapshot: d.snapshot,
+            })
+            .collect())
+    }
+
     async fn pr_detail(&self, pr: &PrRef, _fresh: bool) -> Result<PrDetail, ProviderError> {
         let mut d = self.get(pr)?;
         d.fetched_at = Some(self.clock.now());

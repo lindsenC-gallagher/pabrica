@@ -1,11 +1,11 @@
 //! The PRs page: GitHub's own PR inbox in a web view kept alive between visits, so you can see
 //! which PRs to review. A PR opened from it goes to an app tab; the inbox never navigates away.
 //!
-//! pabrica's extension (`extension/`) works here by injection, not as a loaded browser extension:
-//! its page scripts run as init scripts, and their calls reach the engine through `window.ipc`,
-//! limited to the reads in [`PAGE_METHODS`].
+//! Each PR row in it gets pabrica's own line, drawn by a script in `prs/rows.js` (see [`rows`]).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+pub mod rows;
+
+use std::collections::HashMap;
 
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -13,8 +13,8 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, v_flex};
 use pabrica_core::{
-    Access, Command, EngineHandle, HealthState, IntegrationHealth, PrState, ProviderId, RemoteHit,
-    RemoteState, RowKind, RowView, Timestamp,
+    HealthState, IntegrationHealth, PrState, ProviderId, RemoteHit, RemoteState, RowKind, RowView,
+    Timestamp,
 };
 use serde_json::Value;
 
@@ -24,6 +24,23 @@ use crate::webview::{self, CloseTab, NewTab, WebPane};
 #[derive(Clone, Debug, PartialEq)]
 pub struct InboxMode {
     pub hosts: Vec<String>,
+    /// The account that reads each host.
+    pub accounts: HashMap<String, ProviderId>,
+}
+
+impl InboxMode {
+    pub fn from_config(config: &Value) -> Self {
+        let accounts = accounts(config)
+            .filter_map(|a| {
+                let host = webview::host_of(a.get("host")?.as_str()?)?;
+                Some((host, a.get("id")?.as_str()?.into()))
+            })
+            .collect();
+        Self {
+            hosts: github_hosts(config),
+            accounts,
+        }
+    }
 }
 
 /// Lower-case hosts of the configured GitHub accounts, plus `github.com`.
@@ -89,55 +106,10 @@ pub fn is_pr_url(url: &str, hosts: &[String]) -> bool {
 }
 
 /// Whether `from` is a page on one of `hosts`; only those may post the PRs page's messages.
+/// Plain `http` could be anyone on the network, so it only counts for a configured host.
 pub fn on_github(from: &str, hosts: &[String]) -> bool {
-    webview::host_of(from).is_some_and(|h| hosts.contains(&h))
-}
-
-/// The methods the PRs page's copy of the extension may call: the list colours. It is a subset
-/// of the extension endpoint's `EXTENSION_METHODS`, and reads only, since page scripts share
-/// the page's own JavaScript world, unlike a real extension's isolated one.
-pub const PAGE_METHODS: &[&str] = &["inbox.get"];
-
-/// On [`PAGE_METHODS`], never window-only, `app.*` or `secret.*`.
-pub fn ext_method_ok(method: &str) -> bool {
-    !method.starts_with("app.")
-        && !method.starts_with("secret.")
-        && PAGE_METHODS.contains(&method)
-        && Command::info(method).is_some_and(|m| m.access != Access::WindowOnly)
-}
-
-/// Each call gets its own connection id, well clear of the socket's.
-static NEXT: AtomicU64 = AtomicU64::new(1 << 40);
-
-/// Runs one call from the page as a socket client would, after the same checks as the endpoint.
-pub async fn ext_call(engine: &EngineHandle, method: &str, params: Value) -> Result<Value, String> {
-    if !ext_method_ok(method) {
-        return Err(format!("the PRs page may not call {method}"));
-    }
-    let cmd = Command::from_method(method, params).map_err(|e| e.message)?;
-    if cmd.writes() {
-        return Err(format!("the PRs page may not call {method}"));
-    }
-    engine
-        .for_socket()
-        .with_connection(NEXT.fetch_add(1, Ordering::Relaxed))
-        .as_session(None)
-        .call(cmd)
-        .await
-        .map(|r| r.to_result_value())
-        .map_err(|e| e.message)
-}
-
-/// The script that answers call `id` in the page.
-pub fn reply_script(id: &str, result: Result<Value, String>) -> String {
-    let id = Value::from(id);
-    match result {
-        Ok(v) => format!("window.__pabricaExtReply && window.__pabricaExtReply({id}, true, {v});"),
-        Err(e) => format!(
-            "window.__pabricaExtReply && window.__pabricaExtReply({id}, false, {});",
-            Value::from(e)
-        ),
-    }
+    webview::host_of(from)
+        .is_some_and(|h| hosts.contains(&h) && (h != "github.com" || from.starts_with("https://")))
 }
 
 const SHIM: &str = r#"(() => {
@@ -157,41 +129,11 @@ const SHIM: &str = r#"(() => {
     e.stopImmediatePropagation();
     post({ kind: 'pabrica.open', url: u.href, external: e.ctrlKey || e.metaKey });
   }, true);
-  const waiting = new Map();
-  let next = 0;
-  window.__pabricaExtReply = (id, ok, value) => {
-    const w = waiting.get(id);
-    if (!w) return;
-    waiting.delete(id);
-    if (ok) w[0](value); else w[1](new Error(value));
-  };
-  const start = () => {
-    const css = document.createElement('style');
-    css.textContent = /*CSS*/;
-    document.head.append(css);
-    /*UI*/
-    // The extension asks its service worker; here pabrica answers through window.ipc.
-    window.pabrica.ask = (method, params = {}) => new Promise((resolve, reject) => {
-      const id = `x${++next}`;
-      waiting.set(id, [resolve, reject]);
-      post({ kind: 'pabrica.ext', id, method, params });
-      setTimeout(() => { if (waiting.delete(id)) reject(new Error('No answer from pabrica')); }, 30000);
-    });
-    /*GITHUB*/
-  };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
-  else start();
 })();"#;
 
-/// The init script for the PRs page: link routing, then the extension's GitHub page scripts.
+/// The init script for the PRs page: link routing, then pabrica's line on each PR row.
 pub fn inbox_script() -> String {
-    let css = include_str!("../../../extension/content/style.css");
-    SHIM.replace("/*CSS*/", &Value::from(css).to_string())
-        .replace("/*UI*/", include_str!("../../../extension/content/ui.js"))
-        .replace(
-            "/*GITHUB*/",
-            include_str!("../../../extension/content/github.js"),
-        )
+    format!("{SHIM}\n{}", rows::script())
 }
 
 /// My open PRs, split into drafts and those ready for review.
@@ -311,7 +253,7 @@ pub fn search_due(
 /// The page: the inbox's web pane, made on the first visit and kept until the app closes.
 pub struct PrsPage {
     url: String,
-    hosts: Vec<String>,
+    mode: InboxMode,
     pane: Option<(Entity<WebPane>, Vec<Subscription>)>,
     focus: FocusHandle,
 }
@@ -320,7 +262,7 @@ impl PrsPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             url: inbox_url(&Value::Null),
-            hosts: github_hosts(&Value::Null),
+            mode: InboxMode::from_config(&Value::Null),
             pane: None,
             focus: cx.focus_handle(),
         }
@@ -328,7 +270,7 @@ impl PrsPage {
 
     /// Takes the inbox URL and GitHub hosts from a `config.get` reply; a new URL loads at once.
     pub fn set_config(&mut self, config: &Value, cx: &mut Context<Self>) {
-        self.hosts = github_hosts(config);
+        self.mode = InboxMode::from_config(config);
         let url = inbox_url(config);
         if url != self.url {
             self.url = url.clone();
@@ -348,9 +290,7 @@ impl PrsPage {
         if self.pane.is_some() {
             return;
         }
-        let mode = InboxMode {
-            hosts: self.hosts.clone(),
-        };
+        let mode = self.mode.clone();
         let url = self.url.clone();
         let pane = cx.new(|cx| WebPane::new_inbox(url, mode, window, cx));
         let subs = vec![
@@ -435,6 +375,7 @@ mod tests {
         let h = hosts();
         assert!(on_github("https://github.com/pulls/inbox", &h));
         assert!(on_github("https://ghe.corp.example/pulls", &h));
+        assert!(!on_github("http://github.com/pulls", &h));
         assert!(!on_github("https://evil.example/pulls", &h));
         assert!(!on_github("https://gitlab.com/pulls", &h));
     }
@@ -454,45 +395,6 @@ mod tests {
         assert_eq!(inbox_url(&bad), "https://github.com/pulls/inbox");
         let config = serde_json::to_value(pabrica_config::Config::default()).unwrap();
         assert_eq!(inbox_url(&config), "https://github.com/pulls/inbox");
-    }
-
-    #[test]
-    fn the_page_may_call_only_reads_the_extension_endpoint_allows() {
-        let endpoint = include_str!("../../pabrica-api/src/http.rs");
-        for m in PAGE_METHODS {
-            assert!(ext_method_ok(m), "{m}");
-            assert!(endpoint.contains(&format!("    \"{m}\",\n")), "{m}");
-            let cmd = Command::from_method(m, json!({})).unwrap();
-            assert!(!cmd.writes(), "{m} writes");
-        }
-        for m in [
-            "chat.send",
-            "pr.skill",
-            "workitem.fix",
-            "app.action",
-            "secret.set",
-            "config.patch",
-            "board.get",
-        ] {
-            assert!(!ext_method_ok(m), "{m}");
-        }
-    }
-
-    #[test]
-    fn the_script_carries_the_extension_and_answers_by_id() {
-        let s = inbox_script();
-        assert!(s.contains("window.pabrica = {"), "ui.js is in");
-        assert!(s.contains("colourList"), "github.js is in");
-        assert!(s.contains(".pabrica-c-waiting"), "style.css is in");
-        assert!(!s.contains("/*UI*/") && !s.contains("/*GITHUB*/") && !s.contains("/*CSS*/"));
-        assert_eq!(
-            reply_script("x1", Ok(json!([1]))),
-            "window.__pabricaExtReply && window.__pabricaExtReply(\"x1\", true, [1]);"
-        );
-        // Ids and messages go in as JSON strings, so a quote cannot end the call.
-        assert!(
-            reply_script("a\");alert(1);(\"", Err("no".into())).contains(r#""a\");alert(1);(\"""#)
-        );
     }
 
     fn hit(state: RemoteState) -> RemoteHit {

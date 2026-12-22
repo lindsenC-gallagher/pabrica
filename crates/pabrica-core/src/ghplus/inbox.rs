@@ -61,7 +61,7 @@ pub struct InboxPr {
     pub stacked_on: Option<String>,
 }
 
-const MAIN_BRANCHES: [&str; 4] = ["main", "master", "develop", "trunk"];
+pub(super) const MAIN_BRANCHES: [&str; 4] = ["main", "master", "develop", "trunk"];
 
 /// One inbox line per open PR on an open row, worst colour first. Pure.
 pub fn inbox(rows: &[RowView]) -> Vec<InboxPr> {

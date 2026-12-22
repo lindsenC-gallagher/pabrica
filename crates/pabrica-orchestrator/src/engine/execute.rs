@@ -209,6 +209,7 @@ impl Core {
             ImageGet { provider, url } => {
                 let Some(p) = self.provider(&provider) else {
                     let _ = reply.send(Err(EngineError::not_found(format!("provider {provider}"))));
+            InboxRows { prs } => return self.inbox_rows(prs, now, reply),
                     return;
                 };
                 tokio::spawn(async move {

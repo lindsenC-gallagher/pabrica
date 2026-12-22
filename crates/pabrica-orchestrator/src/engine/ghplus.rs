@@ -175,6 +175,50 @@ impl Core {
         Ok(Reply::Page { path, token })
     }
 
+    /// `inbox.rows`: the board's own PRs, and the rest from their hosts off the loop.
+    pub(super) fn inbox_rows(&mut self, mut prs: Vec<PrRef>, now: Timestamp, reply: ReplyTx) {
+        prs.truncate(ghplus::MAX_INBOX_ROWS);
+        let filter = Command::BoardGet {
+            filter: Default::default(),
+        };
+        let items = self.state.work_items.clone();
+        let mut found: HashMap<PrRef, ghplus::InboxRow> = match self.state.handle(filter, now) {
+            Ok(Reply::Board(b)) => b
+                .rows
+                .iter()
+                .filter(|r| r.row.is_open())
+                .filter_map(|r| ghplus::InboxRow::from_board(r, &items))
+                .map(|r| (r.pr.clone(), r))
+                .collect(),
+            _ => HashMap::new(),
+        };
+        let mut rest: HashMap<ProviderId, Vec<PrRef>> = HashMap::new();
+        for pr in prs.iter().filter(|p| !found.contains_key(p)) {
+            let of = rest.entry(pr.provider.clone()).or_default();
+            if !of.contains(pr) {
+                of.push(pr.clone());
+            }
+        }
+        let asks: Vec<_> = rest
+            .into_iter()
+            .filter_map(|(id, prs)| Some((self.provider(&id)?, prs)))
+            .collect();
+        tokio::spawn(async move {
+            for (p, prs) in asks {
+                match p.pr_glances(&prs).await {
+                    Ok(gs) => found.extend(gs.iter().map(|g| {
+                        let row = ghplus::InboxRow::from_glance(g, &items);
+                        (row.pr.clone(), row)
+                    })),
+                    // Those rows stay plain; the board's own still show.
+                    Err(e) => tracing::debug!(error = %e, "inbox rows not read"),
+                }
+            }
+            let rows = prs.iter().filter_map(|p| found.remove(p)).collect();
+            let _ = reply.send(Ok(Reply::InboxRows(rows)));
+        });
+    }
+
     /// `inbox.get` and `robot.jobs` read the board as `board.get` shows it.
     pub(super) fn ghplus_view(&mut self, jobs: bool, now: Timestamp) -> Result<Reply, EngineError> {
         let filter = Command::BoardGet {
