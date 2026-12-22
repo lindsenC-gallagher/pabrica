@@ -1316,3 +1316,24 @@ fn braces_jump_between_settings_groups() {
         assert_eq!(focused(cx), first, "{{ again goes to the group before");
     });
 }
+
+#[test]
+fn the_row_title_takes_the_detail_panes_full_width() {
+    big_stack(|| {
+        let state = FakeState::sample();
+        let id = state.rows[0].id.clone();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        open_detail(&ws, pabrica_core::EntityRef::Row(id), cx);
+        let head = cx.debug_bounds("detail-header").expect("header drawn");
+        let title = cx.debug_bounds("detail-title-line").expect("title drawn");
+        assert!(
+            title.origin.y > head.origin.y,
+            "the title sits under the buttons"
+        );
+        assert!(
+            title.size.width > head.size.width * 0.8,
+            "title {title:?} in header {head:?}"
+        );
+    });
+}

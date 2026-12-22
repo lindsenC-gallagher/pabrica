@@ -179,13 +179,13 @@ impl DetailPane {
 }
 
 pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoElement {
-    let theme = cx.theme();
+    let theme = cx.theme().clone();
     let (kind, title) = pane.heading();
     // The row pane's YOLO chip toggles like the board's (U9).
     let yolo = match (&pane.target, &pane.row) {
         (DetailTarget::Row(_), Some(r)) if r.view.row.kind.takes_yolo() => {
             let on = r.view.row.yolo;
-            let (text, color) = crate::board::yolo_chip(on, theme);
+            let (text, color) = crate::board::yolo_chip(on, &theme);
             let fill = if on {
                 color.opacity(0.15)
             } else {
@@ -202,46 +202,40 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
         }
         _ => None,
     };
-    h_flex()
-        .p_3()
+    // The title takes its own full-width line under the buttons, so a long one never squeezes.
+    let title_el = match (&pane.title_edit, &pane.target) {
+        (Some(input), _) => Input::new(input).into_any_element(),
+        (None, DetailTarget::Row(_)) if pane.row.is_some() => div()
+            .id("detail-title")
+            .text_lg()
+            .cursor_text()
+            .hover(|s| s.bg(theme.muted))
+            .rounded_sm()
+            .tooltip(|w, cx| {
+                gpui_component::tooltip::Tooltip::new("Click or press E to edit the title")
+                    .build(w, cx)
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)))
+            .child(title.unwrap_or_default())
+            .into_any_element(),
+        _ => div()
+            .text_lg()
+            .child(title.unwrap_or_else(|| "Loading...".into()))
+            .into_any_element(),
+    };
+    let buttons = h_flex()
         .gap_2()
         .items_start()
-        .border_b_1()
-        .border_color(theme.border)
         .child(
-            v_flex()
+            h_flex()
                 .flex_1()
                 .min_w_0()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(kind)
-                        .children(pane.short_ref().map(copy_ref)),
-                )
-                .child(match (&pane.title_edit, &pane.target) {
-                    (Some(input), _) => Input::new(input).into_any_element(),
-                    (None, DetailTarget::Row(_)) if pane.row.is_some() => div()
-                        .id("detail-title")
-                        .text_lg()
-                        .cursor_text()
-                        .hover(|s| s.bg(theme.muted))
-                        .rounded_sm()
-                        .tooltip(|w, cx| {
-                            gpui_component::tooltip::Tooltip::new(
-                                "Click or press E to edit the title",
-                            )
-                            .build(w, cx)
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)))
-                        .child(title.unwrap_or_default())
-                        .into_any_element(),
-                    _ => div()
-                        .text_lg()
-                        .child(title.unwrap_or_else(|| "Loading...".into()))
-                        .into_any_element(),
-                }),
+                .gap_2()
+                .pt_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(kind)
+                .children(pane.short_ref().map(copy_ref)),
         )
         .children(yolo)
         .children(row_agent_button(pane, cx))
@@ -275,6 +269,19 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
                 .ghost()
                 .tooltip("Close  Esc")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(DetailEvent::Close))),
+        );
+    v_flex()
+        .p_3()
+        .gap_1()
+        .border_b_1()
+        .border_color(theme.border)
+        .debug_selector(|| "detail-header".into())
+        .child(buttons)
+        .child(
+            div()
+                .w_full()
+                .debug_selector(|| "detail-title-line".into())
+                .child(title_el),
         )
 }
 
