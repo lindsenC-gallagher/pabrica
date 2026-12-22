@@ -30,8 +30,14 @@ pub struct TakeOver {
 }
 
 impl State {
-    /// Stops the headless process and hands the session to the human.
-    pub fn take_over(&mut self, id: &SessionId, now: Timestamp) -> Result<TakeOver, EngineError> {
+    /// Stops the headless process and hands the session to the human. `held`: a live terminal has it.
+    /// An Interactive session no terminal holds lost its terminal to a restart, so it opens again.
+    pub fn take_over(
+        &mut self,
+        id: &SessionId,
+        held: bool,
+        now: Timestamp,
+    ) -> Result<TakeOver, EngineError> {
         let s = self
             .session(id)
             .cloned()
@@ -39,7 +45,7 @@ impl State {
         let claude_id = s.claude_session_id.clone().ok_or_else(|| {
             EngineError::new(ErrorCode::Conflict, "this session has not started yet")
         })?;
-        if s.state == SessionState::Interactive {
+        if held && s.state == SessionState::Interactive {
             return Err(EngineError::new(
                 ErrorCode::Conflict,
                 "this session is already open in a terminal",

@@ -171,7 +171,10 @@ impl State {
 
     /// What the scheduler starts now, plus the ready tasks that did not start and why.
     pub fn plan_explained(&self) -> (Vec<Assignment>, Vec<crate::scheduler::Skip>) {
-        let snoozed: HashSet<TaskId> = self.task_snoozes.keys().cloned().collect();
+        let snoozed: HashSet<TaskId> = (self.task_snoozes.keys())
+            .chain(self.retry_at.keys())
+            .cloned()
+            .collect();
         let (picked, skips) = crate::scheduler::plan_explained(&SchedInput {
             rows: &self.rows,
             tasks: &self.tasks,
@@ -304,6 +307,8 @@ impl State {
         if *tries <= 1 {
             self.pending_prompt
                 .insert(task.id.clone(), RESUME_PROMPT.into());
+            let at = now + chrono::Duration::seconds(RETRY_DELAY_SECS);
+            self.retry_at.insert(task.id.clone(), at);
             let _ = self.move_task(&task.id, TaskStatus::Waiting, TransitionCause::Requeue, now);
             return;
         }

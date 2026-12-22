@@ -75,6 +75,9 @@ pub struct StoredChat {
     /// A summary of the chat so far, sent first when a full context forced a fresh session.
     #[serde(default)]
     pub seed: Option<String>,
+    /// The answer being written, so one cut off by a crash or shutdown is marked at the next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answering: Option<MessageId>,
 }
 
 #[async_trait]

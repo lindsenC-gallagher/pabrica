@@ -21,6 +21,9 @@ mod search;
 mod tasks;
 
 pub(crate) const RESUME_PROMPT: &str = "Continue where you stopped.";
+/// How long a crashed session waits before its one retry. A Windows shutdown can kill `claude`
+/// before pabrica, and an instant retry would die too and block the task as Agent failed.
+pub(crate) const RETRY_DELAY_SECS: i64 = 15;
 
 /// Side effects the engine runs after a message.
 #[derive(Clone, Debug, PartialEq)]
@@ -127,6 +130,8 @@ pub struct State {
     /// The open ask-the-user request per session.
     pub pending_questions: HashMap<SessionId, String>,
     pub retries: HashMap<TaskId, u32>,
+    /// Crashed tasks held off the queue until then, so a shutdown cannot spend their retry.
+    pub retry_at: HashMap<TaskId, Timestamp>,
     /// Claude mention tasks made from the poll batch being placed; cleared per batch.
     pub batch_mentions: HashSet<TaskId>,
     /// Integration events waiting for a PR's detail before they can be placed.
@@ -174,6 +179,8 @@ pub struct State {
     pub(crate) auto_start_pending: HashMap<RowId, bool>,
     /// PagerDuty incidents followed, with their rows; saved in kv `pagerduty.incidents`.
     pub incidents: crate::pagerduty::Incidents,
+    /// My PagerDuty on-call shifts from the last read; never saved.
+    pub shifts: Vec<pabrica_integrations::pagerduty::OnCallShift>,
     /// The latest Claude rate-limit report per window; never saved.
     pub claude_limits: pabrica_core::ClaudeLimits,
     pub last_toast: HashMap<RowId, Timestamp>,
@@ -259,6 +266,7 @@ impl State {
             pending_permissions: HashMap::new(),
             pending_questions: HashMap::new(),
             retries: HashMap::new(),
+            retry_at: HashMap::new(),
             batch_mentions: HashSet::new(),
             unlinked: HashMap::new(),
             thread_replies: HashMap::new(),
@@ -283,6 +291,7 @@ impl State {
             web_hosts: Vec::new(),
             auto_start_pending: HashMap::new(),
             claude_limits: Default::default(),
+            shifts: Vec::new(),
             incidents: loaded
                 .kv
                 .get(crate::pagerduty::KV)

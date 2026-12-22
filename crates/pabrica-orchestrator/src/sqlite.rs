@@ -462,6 +462,7 @@ mod chat_tests {
             },
             claude_session_id: Some("c1".into()),
             seed: None,
+            answering: None,
         };
         let (a, b) = (chat("a"), chat("b"));
         es.apply(vec![

@@ -159,7 +159,7 @@ async fn simulated_agents_complete_block_and_fail_without_claude() {
     h.feature("crash").await;
     let t = h.simulated_task().await;
     // A crash is retried once with resume; the second one blocks on me.
-    for _ in 0..2 {
+    for first in [true, false] {
         h.until(|| async { h.kit.as_ref().unwrap().agents.runs(&t) })
             .await;
         h.call(demo(DemoCommand::Agent {
@@ -167,6 +167,9 @@ async fn simulated_agents_complete_block_and_fail_without_claude() {
             act: DemoAct::Crash,
         }))
         .await;
+        if first {
+            h.retry_after_crash(&t).await;
+        }
     }
     h.status_is(&t, TaskStatus::Blocked).await;
 }

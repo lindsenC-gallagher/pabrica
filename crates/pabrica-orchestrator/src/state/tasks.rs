@@ -343,6 +343,7 @@ impl State {
 
     /// Brings snoozed tasks back once their time has passed, with their notification.
     pub fn wake_tasks(&mut self, now: Timestamp) {
+        self.retry_at.retain(|_, at| *at > now);
         let due: Vec<TaskId> = self
             .task_snoozes
             .iter()

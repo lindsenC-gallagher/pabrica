@@ -95,11 +95,16 @@ impl Chats {
             .collect()
     }
 
-    pub fn new(list: Vec<StoredChat>) -> Self {
+    pub fn new(mut list: Vec<StoredChat>) -> Self {
+        let mut out = ChatOut::default();
+        for c in list.iter_mut().filter(|c| c.answering.is_some()) {
+            mark_cut_off(c);
+            out.changes.push(Change::Chat(Box::new(c.clone())));
+        }
         Self {
             list,
             runs: HashMap::new(),
-            out: ChatOut::default(),
+            out,
             fresh_at: pabrica_agents::ContextPolicy::default().fresh_at,
             footer: ai_footer("opus", None),
             posting: Default::default(),
@@ -194,6 +199,7 @@ impl Chats {
             },
             claude_session_id: None,
             seed: None,
+            answering: None,
         });
         let i = self.list.len() - 1;
         self.save(i);
@@ -294,6 +300,7 @@ impl Chats {
             self.out.controls.push((id.clone(), m));
         }
 
+        self.list[i].answering = Some(answer.clone());
         let c = &mut self.list[i].detail;
         if c.chat.title == NEW_TITLE {
             c.chat.title = crate::state::first_line(&text);
@@ -612,6 +619,10 @@ impl Chats {
         };
         m.text_md.push_str(&piece);
         let message = m.id.clone();
+        // Kept as it streams, so a crash keeps what Claude had written.
+        if let Ok(i) = self.index(id) {
+            self.save(i);
+        }
         self.delta(
             id,
             ChatDeltaKind::Text {
@@ -881,6 +892,7 @@ impl Chats {
             r.permissions.clear();
             r.passes.clear();
         }
+        self.list[i].answering = None;
         self.list[i].detail.chat.updated_at = now;
         // The answer to my `@claude`: posted at once on a YOLO row, else waiting for me.
         if let Some(card) = first_reply
@@ -1047,6 +1059,39 @@ pub async fn post(
 /// Shown in the chat when a long chat moves to a fresh session.
 pub const FRESH_NOTICE: &str =
     "This chat is long, so the next message starts a fresh session with a summary of it.";
+
+/// Shown under an answer that pabrica closing cut off.
+pub const CUT_OFF_NOTICE: &str =
+    "pabrica closed while Claude was answering. Your next message carries on the same session.";
+
+/// An answer cut off by a crash or shutdown: its calls settle, an empty one goes, a notice says so.
+fn mark_cut_off(c: &mut StoredChat) {
+    let Some(answer) = c.answering.take() else {
+        return;
+    };
+    let messages = &mut c.detail.messages;
+    if let Some(m) = messages.iter_mut().find(|m| m.id == answer) {
+        for call in &mut m.tool_calls {
+            call.state = match call.state {
+                ToolCallState::Running => ToolCallState::Failed,
+                ToolCallState::AwaitingConfirm => ToolCallState::Denied,
+                s => s,
+            };
+        }
+    }
+    messages.retain(|m| m.id != answer || !m.text_md.is_empty() || !m.tool_calls.is_empty());
+    let at = messages.last().map_or(c.detail.chat.updated_at, |m| m.at);
+    messages.push(ChatMessage {
+        id: MessageId::new(),
+        chat: c.detail.chat.id.clone(),
+        role: ChatRole::Notice,
+        text_md: CUT_OFF_NOTICE.into(),
+        tool_calls: Vec::new(),
+        context_label: None,
+        at,
+        proposals: Vec::new(),
+    });
+}
 
 /// The opening of a fresh session for a long chat: the newest messages, each cut short, within a fixed size.
 fn chat_summary(messages: &[ChatMessage]) -> String {

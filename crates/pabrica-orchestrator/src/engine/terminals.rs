@@ -127,7 +127,8 @@ impl Core {
         container: Option<Container>,
         now: Timestamp,
     ) -> Result<Reply, EngineError> {
-        let t = self.state.take_over(&id, now)?;
+        let held = (self.terminals.values()).any(|t| t.session.as_ref() == Some(&id));
+        let t = self.state.take_over(&id, held, now)?;
         let claude = self
             .deps
             .config

@@ -383,6 +383,7 @@ pub(super) async fn failed_task(h: &H) -> TaskId {
     };
     h.driver.emit(0, started);
     h.driver.emit(0, AgentEvent::Exited { code: Some(1) });
+    h.retry_after_crash(&id).await;
     h.sessions(2).await;
     h.driver.emit(1, AgentEvent::Exited { code: Some(1) });
     h.status_is(&id, TaskStatus::Blocked).await;
@@ -474,6 +475,7 @@ async fn a_crash_retries_once_with_resume_then_blocks() {
         },
     );
     h.driver.emit(0, AgentEvent::Exited { code: Some(1) });
+    h.retry_after_crash(&id).await;
     h.sessions(2).await;
     assert_eq!(h.driver.spec(1).resume.as_deref(), Some("c0"));
     assert_eq!(h.driver.task_of(1), id);

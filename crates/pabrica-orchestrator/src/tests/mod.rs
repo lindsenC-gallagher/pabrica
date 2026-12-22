@@ -855,6 +855,7 @@ mod comment_tests;
 mod demo_tests;
 mod flows;
 mod models;
+mod restart_tests;
 mod review3;
 mod yolo_tests;
 use chat::*;
