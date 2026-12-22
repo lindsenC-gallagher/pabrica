@@ -430,8 +430,7 @@ fn failing_key(text: &str) -> Option<String> {
 }
 
 /// Keys pabrica once read and dropped on purpose: no warning, and the next save leaves them out.
-const REMOVED_KEYS: [(&str, &str); 2] =
-    [("pagerduty", "auto_investigate"), ("pagerduty", "rules")];
+const REMOVED_KEYS: [(&str, &str); 2] = [("pagerduty", "auto_investigate"), ("pagerduty", "rules")];
 
 fn drop_removed_keys(raw: &mut Value) {
     for (section, key) in REMOVED_KEYS {

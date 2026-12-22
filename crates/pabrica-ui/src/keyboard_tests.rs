@@ -1444,8 +1444,6 @@ fn devops_show_pod_from_the_api_opens_the_pods_log_pane() {
 }
 
 #[test]
-fn a_page_change_from_the_api_closes_the_palette() {
-#[test]
 fn the_timesheet_page_has_the_keys_and_vim_style_leaves_it_d_and_u() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();
@@ -1462,12 +1460,18 @@ fn the_timesheet_page_has_the_keys_and_vim_style_leaves_it_d_and_u() {
         assert_eq!(focused(cx), Some(focus), "the page has the keys");
         cx.simulate_keystrokes("j d");
         let days = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.week.day_types.len());
-        assert_eq!(days(cx), 1, "d marks the day, and is not the web tab's half page");
+        assert_eq!(
+            days(cx),
+            1,
+            "d marks the day, and is not the web tab's half page"
+        );
         cx.simulate_keystrokes("space w d space w d space w d");
         assert_eq!(days(cx), 0, "the leader menu has the same keys");
     });
 }
 
+#[test]
+fn a_page_change_from_the_api_closes_the_palette() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();
         let (ws, cx) = open(&mut app);

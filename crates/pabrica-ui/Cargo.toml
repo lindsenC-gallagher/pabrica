@@ -44,10 +44,6 @@ lsp-types = "0.97"
 # Files tab: .gitignore-aware walks for quick open, find in files and the tree (already built, through globwalk).
 ignore = "0.4.35"
 
-# SetWindowRgn: popups show through the native web view.
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
-
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 # wry's WebKitGTK needs gtk initialised and its loop pumped.

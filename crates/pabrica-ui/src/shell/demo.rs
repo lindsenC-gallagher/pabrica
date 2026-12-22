@@ -47,17 +47,6 @@ impl Workspace {
                         window.refresh();
                     }
                     Some(("web", url)) => crate::webview::open_here(url, cx),
-                    // `hover:120;250` puts gpui's pointer there, so a tooltip shows; no real input.
-                    Some(("hover", at)) => {
-                        let (x, y) = at.split_once(';').unwrap_or(("0", "0"));
-                        let at = |v: &str| gpui::px(v.parse().unwrap_or(0.0));
-                        let ev = gpui::MouseMoveEvent {
-                            position: gpui::point(at(x), at(y)),
-                            pressed_button: None,
-                            modifiers: Default::default(),
-                        };
-                        window.dispatch_event(gpui::PlatformInput::MouseMove(ev), cx);
-                    }
                     // `agents:240` sets the sidebar's Agents height as its divider drag would.
                     Some(("agents", h)) => {
                         panel::update(cx, |p| p.agents_height = h.parse().ok());

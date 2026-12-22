@@ -67,7 +67,6 @@ pub fn run(engine: EngineHandle) {
         .with_assets(crate::assets::Assets)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
-            crate::webview::cover::init(cx);
             // Paint the built-in theme at once; the engine's active theme follows when it answers.
             theme::apply_theme(&theme::builtin(Appearance::Dark), cx);
             keymap::bind(cx);

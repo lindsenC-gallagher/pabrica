@@ -516,8 +516,6 @@ impl Render for Voice {
             .justify_center()
             .child(
                 h_flex()
-                    .relative()
-                    .child(crate::webview::cover::mark())
                     .gap_2()
                     .items_center()
                     .px_4()

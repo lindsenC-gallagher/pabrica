@@ -5,7 +5,6 @@
 
 use std::rc::Rc;
 
-use crate::webview::cover;
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -388,12 +387,11 @@ impl Render for ToastStack {
         let mut stack = v_flex().w(px(380.0)).gap_2();
         let items = self.items.clone();
         for n in &items {
-            let card = self.card(n, cx);
-            stack = stack.child(div().relative().child(card).child(cover::mark()));
+            stack = stack.child(self.card(n, cx));
         }
         // Undo toasts sit at the bottom, nearest the corner, newest last.
         if let Some(undo) = crate::undo::current(cx) {
-            stack = stack.child(div().relative().child(undo).child(cover::mark()));
+            stack = stack.child(undo);
         }
         stack
     }
