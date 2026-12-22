@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Tooltips go under the web view (2026-12-22).** "fix tooltip appearing below webview". A screenshot shows the sidebar's PRs tooltip ("GitHub's PR inbox. Your open PRs: 1 in review / Space g") cut off where the PRs page's web view starts. The native web view draws over every GPUI popup. The keys menu already hides the view while it is open (`menu_open` in `webview/pane.rs`). Tooltips need a fix of their own: place them so they don't overlap the web view's rectangle, or clip the native view while one shows.
+
 - **Build with mic support on (2026-12-22).** "build with --feature on for mic support". Build pabrica with `--features voice` (whisper.cpp), both the everyday debug rebuild and the release build, so mic mode works. That feature needs CMake, a C++ compiler and LLVM's libclang. This PC has neither CMake nor LLVM on its PATH, so install them first: `winget install Kitware.CMake LLVM.LLVM`, then set `LIBCLANG_PATH`. Or make `voice` a default feature once the tools are in place.
 
 - **A removed config key still shows as "unknown key" (2026-12-22).** Settings shows "pagerduty.auto_investigate: unknown key; kept in the file but not used". That key was removed on purpose today, with the PagerDuty rules. The spec says it is "ignored and dropped at the next save", but the warning still shows until something saves. Treat keys we removed (`pagerduty.auto_investigate`, `pagerduty.rules`) as known and gone: drop them on load with no warning, or say "removed in 2026-12-22, safe to delete" instead.
