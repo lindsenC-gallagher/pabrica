@@ -57,6 +57,7 @@ gpui::actions!(
         Escape,
         StartTyping,
         PickLink,
+        OpenLinkOutside,
         NextModel,
         NextEffort
     ]
@@ -573,6 +574,13 @@ impl ChatPanel {
         }
     }
 
+    /// Ctrl+Enter on a link stop: the system browser, as Ctrl+click does.
+    fn open_link_outside(&mut self) {
+        if let Some(Stop::Link(_, url)) = self.at() {
+            let _ = self.links.send((url, true));
+        }
+    }
+
     pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         if !cx.has_global::<CreateRowBound>() {
             cx.set_global(CreateRowBound);
@@ -591,6 +599,7 @@ impl ChatPanel {
                 // The box binds Enter itself, so this one only fires when the panel, not the box, has focus.
                 gpui::KeyBinding::new("enter", StartTyping, Some("ChatPanel")),
                 gpui::KeyBinding::new("g x", PickLink, Some("ChatPanel && !Input")),
+                gpui::KeyBinding::new("ctrl-enter", OpenLinkOutside, Some("ChatPanel && !Input")),
                 gpui::KeyBinding::new("m", NextModel, Some("ChatPanel && !Input")),
                 gpui::KeyBinding::new("e", NextEffort, Some("ChatPanel && !Input")),
             ]);
@@ -1160,16 +1169,13 @@ impl ChatPanel {
         if let Some(Stop::Link(i, url)) = self.at().filter(|_| self.keyed)
             && i == ix
         {
-            col = col.child(
-                self.framed(
-                    Stop::Link(i, url.clone()),
-                    div()
-                        .px_1()
-                        .text_xs()
-                        .child(format!("Link: {url}  (Enter opens)")),
-                    cx,
-                ),
-            );
+            col = col.child(self.framed(
+                Stop::Link(i, url.clone()),
+                div().px_1().text_xs().child(format!(
+                    "Link: {url}  (Enter opens, Ctrl+Enter in your browser)"
+                )),
+                cx,
+            ));
         }
         for p in &m.proposals {
             col = col.child(self.card(ix, m, p, cx));
@@ -1587,6 +1593,7 @@ impl Render for ChatPanel {
         }))
         .on_action(cx.listener(|p, _: &Escape, window, cx| p.escape(window, cx)))
         .on_action(cx.listener(|p, _: &StartTyping, window, cx| p.enter(window, cx)))
+        .on_action(cx.listener(|p, _: &OpenLinkOutside, _, _| p.open_link_outside()))
         .on_action(cx.listener(|p, _: &NextModel, _, cx| {
             let all = crate::settings::OPERATION_MODELS;
             let at = all

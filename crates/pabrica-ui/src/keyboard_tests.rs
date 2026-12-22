@@ -784,6 +784,29 @@ fn the_chat_cursor_steps_buttons_box_then_messages_and_enter_types_in_the_box() 
     });
 }
 
+#[test]
+fn ctrl_enter_on_a_chat_link_opens_the_system_browser() {
+    big_stack(|| {
+        use crate::chat::Stop;
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let chat = ws.read_with(cx, |w, _| w.chat_panel.clone());
+        cx.simulate_keystrokes("space a");
+        settle(cx);
+        chat.update(cx, |c, _| {
+            let id = pabrica_core::ChatId::from("chat_1");
+            c.convo.push_user(&id, "see https://example.com/a", None);
+            c.convo.busy = false;
+        });
+        cx.simulate_keystrokes("escape g g j j j j j j");
+        let at = chat.read_with(cx, |c, _| c.at());
+        assert_eq!(at, Some(Stop::Link(0, "https://example.com/a".into())));
+        cx.simulate_keystrokes("ctrl-enter");
+        settle(cx);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/a"));
+    });
+}
+
 /// The task's status as the engine has it.
 fn task_status(
     ws: &Entity<Workspace>,
