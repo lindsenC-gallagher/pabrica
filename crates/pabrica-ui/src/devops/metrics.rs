@@ -8,12 +8,15 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::chart::LineChart;
+use gpui_component::input::Input;
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use pabrica_config::{MetricsDashboard, PanelKind};
 use pabrica_core::devops::{MetricSeries, MetricsQuery};
 use pabrica_core::{Command, Reply};
 
 use super::DevopsPage;
+use super::time_range::{RANGE_PRESETS, REFRESH_PRESETS, TimeRange, parse_range, short_duration};
 
 pub type MetricFile = (PathBuf, Result<MetricsDashboard, String>);
 pub type PanelResult = Result<Vec<MetricSeries>, String>;
@@ -35,6 +38,11 @@ pub fn short_number(v: f64) -> String {
     format!("{t}{s}")
 }
 
+/// Puts the environment's name in place of `$environment`, as a Grafana variable, so one file serves them all.
+pub fn with_environment(query: &str, env: &str) -> String {
+    query.replace("$environment", env)
+}
+
 fn latest(s: &MetricSeries) -> Option<f64> {
     s.points.last().map(|p| p.1)
 }
@@ -43,11 +51,66 @@ impl DevopsPage {
     pub(super) fn reload_metric_files(&mut self) {
         self.metric_files =
             pabrica_config::load_dashboards(&pabrica_config::Paths::from_system().dashboards_dir());
+        // A file deleted in Settings takes its tab with it.
+        if self
+            .metrics_pick
+            .is_some_and(|i| i >= self.metric_files.len())
+        {
+            self.metrics_pick = None;
+        }
     }
 
     pub(super) fn show_metrics(&mut self, ix: usize, cx: &mut Context<Self>) {
+        // Another dashboard starts from its own range and refresh, as in Grafana.
+        if self.metrics_pick != Some(ix) {
+            self.metrics_range = None;
+            self.metrics_refresh = None;
+            self.metrics_custom_error = None;
+        }
         self.metrics_pick = Some(ix);
         self.load_metrics(cx);
+    }
+
+    fn picked_metrics(&self) -> Option<&MetricsDashboard> {
+        match self.metric_files.get(self.metrics_pick?) {
+            Some((_, Ok(d))) => Some(d),
+            _ => None,
+        }
+    }
+
+    /// The picker's range, else the file's.
+    fn time_range(&self) -> TimeRange {
+        self.metrics_range.unwrap_or_else(|| {
+            TimeRange::Last(
+                self.picked_metrics()
+                    .map_or(3_600, MetricsDashboard::range_secs),
+            )
+        })
+    }
+
+    /// The picker's auto refresh, else the file's; 0 is off.
+    fn refresh_every(&self) -> u32 {
+        self.metrics_refresh
+            .unwrap_or_else(|| self.picked_metrics().map_or(0, |d| d.refresh_secs))
+    }
+
+    fn set_range(&mut self, r: TimeRange, cx: &mut Context<Self>) {
+        self.metrics_range = Some(r);
+        self.metrics_custom_error = None;
+        self.load_metrics(cx);
+        cx.notify();
+    }
+
+    /// Enter in the custom range box.
+    pub(super) fn apply_custom_range(&mut self, cx: &mut Context<Self>) {
+        let text = self.metrics_custom.read(cx).value().to_string();
+        match parse_range(&text, chrono::Utc::now().timestamp()) {
+            Ok(r) => self.set_range(r, cx),
+            Err(e) => {
+                self.metrics_custom_error = Some(e);
+                cx.notify();
+            }
+        }
     }
 
     /// The environment a dashboard reads: its own, else the one picked on the page.
@@ -67,15 +130,19 @@ impl DevopsPage {
             return;
         };
         self.metrics_at = Some(std::time::Instant::now());
+        let (start, end) = self.time_range().span(chrono::Utc::now().timestamp());
+        let secs = (end - start).max(1).unsigned_abs();
+        let step = u32::try_from((secs / 200).max(10)).unwrap_or(u32::MAX);
         for (p, panel) in d.panels.iter().enumerate() {
             let q = MetricsQuery {
                 env: env.clone(),
-                query: panel.query.clone(),
+                query: with_environment(&panel.query, &env),
                 range_secs: match panel.kind {
-                    PanelKind::Timeseries => d.range_secs(),
+                    PanelKind::Timeseries => secs,
                     _ => 0,
                 },
-                step_secs: d.step_secs(),
+                step_secs: step,
+                end: Some(end),
             };
             let engine = self.engine.clone();
             cx.spawn(async move |this, cx| {
@@ -95,15 +162,14 @@ impl DevopsPage {
         }
     }
 
-    /// Refreshes the shown dashboard when its `refresh_secs` has passed; called from the page's poll.
+    /// Refreshes the shown dashboard when its auto refresh has passed; called from the page's poll.
     pub(super) fn tick_metrics(&mut self, cx: &mut Context<Self>) {
-        let Some(Some((_, Ok(d)))) = self.metrics_pick.map(|i| self.metric_files.get(i)) else {
-            return;
-        };
-        let due = d.refresh_secs > 0
+        let every = self.refresh_every();
+        let due = self.picked_metrics().is_some()
+            && every > 0
             && self
                 .metrics_at
-                .is_none_or(|t| t.elapsed().as_secs() >= u64::from(d.refresh_secs));
+                .is_none_or(|t| t.elapsed().as_secs() >= u64::from(every));
         if due {
             self.load_metrics(cx);
         }
@@ -135,6 +201,57 @@ impl DevopsPage {
             .collect()
     }
 
+    /// The time picker: Grafana's presets, ticked when one is in use.
+    fn range_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let me = cx.entity().downgrade();
+        let current = self.time_range();
+        Button::new("devops-metrics-range")
+            .label(current.label())
+            .icon(gpui_component::IconName::Calendar)
+            .small()
+            .outline()
+            .dropdown_menu(move |mut menu, _, _| {
+                for (label, secs) in RANGE_PRESETS {
+                    let me = me.clone();
+                    let pick = TimeRange::Last(secs);
+                    menu = menu.item(PopupMenuItem::new(label).checked(current == pick).on_click(
+                        move |_, _, cx| {
+                            let _ = me.update(cx, |this, cx| this.set_range(pick, cx));
+                        },
+                    ));
+                }
+                menu
+            })
+    }
+
+    /// How often the dashboard runs its queries again by itself.
+    fn refresh_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let me = cx.entity().downgrade();
+        let every = self.refresh_every();
+        let label = match every {
+            0 => "Auto refresh: off".to_owned(),
+            s => format!("Auto refresh: {}", short_duration(u64::from(s))),
+        };
+        Button::new("devops-metrics-every")
+            .label(label)
+            .small()
+            .outline()
+            .dropdown_menu(move |mut menu, _, _| {
+                for (label, secs) in REFRESH_PRESETS {
+                    let me = me.clone();
+                    menu = menu.item(PopupMenuItem::new(label).checked(every == secs).on_click(
+                        move |_, _, cx| {
+                            let _ = me.update(cx, |this, cx| {
+                                this.metrics_refresh = Some(secs);
+                                cx.notify();
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
+    }
+
     pub(super) fn render_metrics(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let d = match self.metric_files.get(ix) {
@@ -161,7 +278,49 @@ impl DevopsPage {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{env} · last {}", d.range)),
+                    .child(env),
+            )
+            .child(self.range_picker(cx))
+            .child(
+                Button::new("devops-metrics-back")
+                    .label("<")
+                    .small()
+                    .ghost()
+                    .tooltip("Move back by the range")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let r = this
+                            .time_range()
+                            .shift(chrono::Utc::now().timestamp(), false);
+                        this.set_range(r, cx);
+                    })),
+            )
+            .child(
+                Button::new("devops-metrics-forward")
+                    .label(">")
+                    .small()
+                    .ghost()
+                    .tooltip("Move forward by the range")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let r = this
+                            .time_range()
+                            .shift(chrono::Utc::now().timestamp(), true);
+                        this.set_range(r, cx);
+                    })),
+            )
+            .child(
+                Button::new("devops-metrics-zoom")
+                    .label("Zoom out")
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let r = this.time_range().zoom_out(chrono::Utc::now().timestamp());
+                        this.set_range(r, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .w(px(260.))
+                    .child(Input::new(&self.metrics_custom).small()),
             )
             .child(
                 Button::new("devops-metrics-refresh")
@@ -170,6 +329,7 @@ impl DevopsPage {
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.load_metrics(cx))),
             )
+            .child(self.refresh_picker(cx))
             .child(
                 Button::new("devops-metrics-reload")
                     .label("Reload files")
@@ -181,6 +341,10 @@ impl DevopsPage {
                         this.load_metrics(cx);
                     })),
             );
+        let error = self
+            .metrics_custom_error
+            .clone()
+            .map(|e| div().px_3().text_sm().text_color(theme.danger).child(e));
         let colors = [
             theme.chart_1,
             theme.chart_2,
@@ -263,6 +427,7 @@ impl DevopsPage {
         v_flex()
             .size_full()
             .child(toolbar)
+            .children(error)
             .child(
                 div()
                     .id("devops-metrics-scroll")
@@ -370,5 +535,13 @@ mod tests {
         assert_eq!(short_number(1234.5), "1.23k");
         assert_eq!(short_number(-2_500_000.0), "-2.5M");
         assert_eq!(short_number(3e9), "3G");
+    }
+
+    #[test]
+    fn the_environment_variable_is_filled_in() {
+        assert_eq!(
+            super::with_environment("up{namespace=\"commandcentre-$environment\"}", "staging"),
+            "up{namespace=\"commandcentre-staging\"}"
+        );
     }
 }

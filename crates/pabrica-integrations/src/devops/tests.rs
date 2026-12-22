@@ -689,3 +689,31 @@ async fn pod_logs_read_times_and_keep_only_lines_after_since() {
     );
     assert!(plain[1].at.is_some() && plain[1].text.is_empty());
 }
+
+#[tokio::test]
+async fn an_environment_with_only_prometheus_reaches_no_cluster_or_aws_account() {
+    let d = Devops::new(Arc::new(FakeKube::default()), Arc::new(FakeLogs::default()));
+    let mut c = cfg();
+    let mut prod = env("production", "", "", &[]);
+    prod.aws.region.clear();
+    prod.prometheus_url = Some("https://prom.example.com".into());
+    c.environments.push(prod);
+    let s = d.aws(&c, "production").await.unwrap();
+    assert!(!s.signed_in);
+    assert!(s.error.unwrap().contains("makes no AWS calls"));
+    assert!(
+        d.take_checks().is_empty(),
+        "the default credentials were not probed"
+    );
+    let filter = PodFilter {
+        env: Some("production".into()),
+        ..Default::default()
+    };
+    let pods = d.pods(&c, &filter).await;
+    assert!(pods.pods.is_empty());
+    assert!(
+        pods.errors[0].contains("has no Kubernetes context"),
+        "{:?}",
+        pods.errors
+    );
+}

@@ -91,6 +91,8 @@ pub struct SettingsPage {
     editing: Option<String>,
     errors: BTreeMap<String, String>,
     paths: Paths,
+    /// What the last dashboard delete did, under the DevOps dashboards list.
+    dashboard_note: Option<String>,
     usage: Option<UsageSummary>,
     /// Data → Backups, newest first.
     backups: Vec<pabrica_core::BackupInfo>,
@@ -163,6 +165,7 @@ impl SettingsPage {
             editing: None,
             errors: BTreeMap::new(),
             paths: Paths::from_system(),
+            dashboard_note: None,
             usage: None,
             backups: Vec::new(),
             usage_range: UsageRange::default(),

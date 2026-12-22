@@ -371,7 +371,17 @@ impl Workspace {
                     .gap_4()
                     .min_w_0()
                     .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
-                    .children(switcher),
+                    .children(switcher)
+                    .children((self.page == Page::Devops && self.open.is_none()).then(|| {
+                        Button::new("devops-settings")
+                            .icon(IconName::Settings)
+                            .ghost()
+                            .small()
+                            .tooltip("DevOps settings: environments, Prometheus and dashboards")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.go(Route::Settings(Some("devops".into())), window, cx)
+                            }))
+                    })),
             )
             .child(
                 h_flex()

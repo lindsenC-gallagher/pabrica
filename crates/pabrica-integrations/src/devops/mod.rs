@@ -555,6 +555,15 @@ impl Devops {
             region: e.aws.region.clone(),
             ..AwsStatus::default()
         };
+        // No profile and no log groups: an environment for other things (such as only
+        // Prometheus) must not fall through to the default AWS credentials.
+        if e.aws.profile.is_empty() && e.log_groups.is_empty() {
+            out.error = Some(format!(
+                "{} has no AWS profile, so pabrica makes no AWS calls for it.",
+                e.name
+            ));
+            return Ok(out);
+        }
         let id = format!("aws:{}", e.name);
         if let Err(err) = self.logs.probe(&source).await {
             let err = aws_error(&e.name, &e.aws.profile, &err);

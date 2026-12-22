@@ -114,8 +114,11 @@ Grafana-style dashboards read from Prometheus, on the Dashboards view next to th
 
 - **Tabs:** one per file, with a chart icon, after the log dashboard tabs. Ctrl+PgUp/PgDn cycles through both kinds. A broken file's tab shows its error.
 - **Panels:** a 12-column grid. A `timeseries` panel draws up to 10 series on one shared scale, with a legend; a `stat` shows the first series' latest value; a `table` lists each series' latest value. Values are shortened (`1.23k`, `753.52M`).
-- **Refresh:** the Refresh button runs every query again, and `refresh_secs` repeats that while the view shows. Reload files reads the folder again after an edit.
-- **Environment:** the file's `environment`, else the one picked in the page header.
+- **Time picker, as in Grafana:** presets from the last 5 minutes to the last 30 days; `<` and `>` move by the range's length; Zoom out doubles it; the custom box takes `45m`, `09:00 to 12:30`, `2026-12-21 22:00 to 2026-12-22 02:00` or `14:00 to now`. A range up to now follows now; a fixed one stays put. Stat and table panels show the value at the range's end.
+- **Auto refresh:** Off, 5s to 1h. The Refresh button runs every query at once. The picker's range and refresh last until another dashboard is picked, which starts from its file's `range` and `refresh_secs`; they are not saved to the file.
+- **Reload files** reads the folder again after an edit.
+- **One dashboard for every environment:** the environment picked in the page header supplies the Prometheus server, and `$environment` in a query becomes its name (`namespace="commandcentre-$environment"`). Switching environment runs the queries again. A file's `environment` pins it to one instead.
+- **A Prometheus-only environment** (`prometheus_url` and nothing else, such as production) reaches no cluster and no AWS account: Kubernetes says it has no context, and `devops.aws` answers without probing the default AWS credentials.
 
 - **Data source:** each environment's `prometheus_url`. No token is sent yet: the servers in use are open on the VPN. `prometheus_secret()` names the keystore entry (`prometheus:<environment name>`) for when one needs it.
 - **Files:** one YAML file per dashboard in `<config>/dashboards/` (`Paths::dashboards_dir`), so they can be edited by hand, kept in git and backed up with chezmoi. `load_dashboards` reads them in name order; a broken file gives an error that starts with its name.
@@ -123,7 +126,7 @@ Grafana-style dashboards read from Prometheus, on the Dashboards view next to th
 
 ```yaml
 title: API health
-environment: staging        # optional; else the one picked on the page
+environment: staging        # optional pin; else the one picked in the page header
 range: 6h                   # s, m, h, d or w; default 1h
 refresh_secs: 30            # 0: no refresh (default)
 panels:
@@ -144,7 +147,7 @@ panels:
 
 - **Engine command:** `metrics.query {env, query, range_secs, step_secs}` runs one panel's query off the engine loop and returns `MetricSeries` (legend and `(ms, value)` points, `NaN` and infinities left out). `range_secs` 0 is an instant query.
 
-Left: reading a token from the keystore, a range picker on the page, and moving the old `devops.dashboards` list over.
+Left: reading a token from the keystore, and moving the old `devops.dashboards` list over.
 
 ## Engine and API
 

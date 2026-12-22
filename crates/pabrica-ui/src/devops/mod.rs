@@ -8,6 +8,7 @@ mod kube;
 mod kube_table;
 mod metrics;
 mod model;
+mod time_range;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -323,6 +324,11 @@ pub struct DevopsPage {
     metrics_pick: Option<usize>,
     metrics_data: HashMap<usize, metrics::PanelResult>,
     metrics_at: Option<Instant>,
+    /// The time picker and auto refresh, over the file's own `range` and `refresh_secs`.
+    metrics_range: Option<time_range::TimeRange>,
+    metrics_refresh: Option<u32>,
+    metrics_custom: Entity<InputState>,
+    metrics_custom_error: Option<String>,
     panels: HashMap<(usize, usize), PanelData>,
     error: Option<String>,
     /// The Columns menu while open, so Alt+C can open it as a click does.
@@ -359,6 +365,9 @@ impl DevopsPage {
         let minutes = cx.new(|cx| InputState::new(window, cx).placeholder("Minutes"));
         minutes.update(cx, |s, cx| s.set_value("60", window, cx));
         let dash_name = cx.new(|cx| InputState::new(window, cx).placeholder("Dashboard name"));
+        let metrics_custom = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Custom range: 45m, or 09:00 to 12:30")
+        });
         let subs = vec![
             cx.subscribe(&pod_filter, |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -380,6 +389,11 @@ impl DevopsPage {
             cx.subscribe(&log_filter, |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     this.run_logs(cx);
+                }
+            }),
+            cx.subscribe(&metrics_custom, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.apply_custom_range(cx);
                 }
             }),
             cx.subscribe(&dash_name, |this, _, ev: &InputEvent, cx| {
@@ -460,6 +474,10 @@ impl DevopsPage {
             metrics_pick: None,
             metrics_data: HashMap::new(),
             metrics_at: None,
+            metrics_range: None,
+            metrics_refresh: None,
+            metrics_custom,
+            metrics_custom_error: None,
             panels: HashMap::new(),
             error: None,
             columns_menu: None,
@@ -651,7 +669,11 @@ impl DevopsPage {
         self.trace = None;
         self.aws = None;
         self.panels.clear();
+        self.metrics_data.clear();
         self.fetch(cx);
+        if self.view == DevopsView::Dashboards {
+            self.load_metrics(cx);
+        }
         cx.notify();
     }
 
@@ -665,6 +687,7 @@ impl DevopsPage {
             DevopsView::Aws => self.load_aws(cx),
             DevopsView::Pagerduty => self.load_incidents(cx),
             DevopsView::Dashboards => {
+                self.reload_metric_files();
                 let ix = self
                     .last_dashboard
                     .filter(|i| *i < self.cfg.dashboards.len())

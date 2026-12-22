@@ -383,6 +383,7 @@ pub fn examples() -> Vec<Command> {
             query: "count(up)".into(),
             range_secs: 3600,
             step_secs: 0,
+            end: None,
         }),
         DevopsResources {
             kind: crate::devops::KubeKind::Services,

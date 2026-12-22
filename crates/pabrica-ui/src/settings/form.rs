@@ -689,6 +689,8 @@ pub const CONTROLLED: &[&str] = &[
     "devops.environments.*.aws.profile",
     "devops.environments.*.aws.region",
     "devops.environments.*.log_groups.**",
+    "devops.environments.*.prometheus_url",
+    "devops.dashboards.**",
     "devops.cloudwatch",
     "devops.cloudwatch.trace_field",
     "pagerduty.enabled",
@@ -702,14 +704,8 @@ pub const CONTROLLED: &[&str] = &[
 
 /// Keys deliberately left to the file and the API for now.
 #[cfg(test)]
-// The DevOps page keeps its dashboards, environment pick and view; Prometheus waits.
-pub const NOT_ON_PAGE: &[&str] = &[
-    "ui.**",
-    "devops.dashboards.**",
-    "devops.environment",
-    "devops.view",
-    "devops.environments.*.prometheus_url",
-];
+// The DevOps page keeps its environment pick and view.
+pub const NOT_ON_PAGE: &[&str] = &["ui.**", "devops.environment", "devops.view"];
 
 /// Whether `path` (with `*` indexes) matches a pattern from [`CONTROLLED`] or [`NOT_ON_PAGE`].
 #[cfg(test)]

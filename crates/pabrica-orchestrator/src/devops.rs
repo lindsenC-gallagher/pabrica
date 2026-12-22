@@ -158,7 +158,7 @@ async fn metrics(
         EngineError::new(ErrorCode::Remote, e.to_string())
     };
     let client = PromClient::connect(url, None, config.network.proxy.clone()).map_err(remote)?;
-    let end = now.timestamp();
+    let end = q.end.unwrap_or_else(|| now.timestamp());
     let series = if q.range_secs == 0 {
         client.instant(&q.query, end).await
     } else {

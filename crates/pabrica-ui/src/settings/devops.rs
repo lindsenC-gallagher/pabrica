@@ -1,7 +1,8 @@
-//! Settings → DevOps: the environments the DevOps page reads, one card each. Dashboards stay on
-//! the DevOps page, where they are made.
+//! Settings → DevOps: the environments the DevOps page reads, one card each, and the dashboards,
+//! to delete. Dashboards are made on the DevOps page or as files.
 
 use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, Window, div};
+use gpui_component::WindowExt;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
@@ -11,6 +12,14 @@ use super::form::FieldKind;
 use super::sections::card;
 
 const ENVS: &str = "devops.environments";
+const DASHBOARDS: &str = "devops.dashboards";
+
+/// A dashboard to delete: a log one by its index in the config, or a Prometheus file.
+#[derive(Clone)]
+pub(super) enum Doomed {
+    Log(usize),
+    File(std::path::PathBuf),
+}
 
 impl SettingsPage {
     pub(super) fn devops(
@@ -22,7 +31,7 @@ impl SettingsPage {
         let mut col = v_flex()
             .gap_2()
             .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "What the DevOps page reads. Sign-in stays with kubectl and the aws CLI, so nothing secret is kept here. Make dashboards on the DevOps page.",
+                "What the DevOps page reads. Sign-in stays with kubectl and the aws CLI, so nothing secret is kept here.",
             ))
             .child(self.text_row(
                 "devops.refresh_secs",
@@ -79,7 +88,7 @@ impl SettingsPage {
                     .child(self.text_row(
                         &format!("{base}.aws.profile"),
                         "AWS profile",
-                        "From ~/.aws/config. Blank uses the default profile.",
+                        "From ~/.aws/config. Blank uses the default profile, unless log groups are blank too: then no AWS calls are made.",
                         FieldKind::Plain,
                         window,
                         cx,
@@ -97,6 +106,14 @@ impl SettingsPage {
                         "Log groups",
                         "Comma separated, such as /aws/lambda/doors-api, /ecs/alarms.",
                         FieldKind::List,
+                        window,
+                        cx,
+                    ))
+                    .child(self.text_row(
+                        &format!("{base}.prometheus_url"),
+                        "Prometheus",
+                        "The server Prometheus dashboards read for this environment, such as https://prometheus.example.com. Blank means none.",
+                        FieldKind::Optional,
                         window,
                         cx,
                     ))
@@ -134,6 +151,156 @@ impl SettingsPage {
             window,
             cx,
         ))
+        .child(self.dashboards(cx))
+    }
+
+    /// Every dashboard, to delete: log dashboards from the config, Prometheus ones from their files.
+    fn dashboards(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let note = |t: String| div().text_xs().text_color(theme.muted_foreground).child(t);
+        let mut col = v_flex()
+            .gap_2()
+            .child(self.section_title("Dashboards", cx))
+            .child(note(
+                "Log dashboards are made on the DevOps page. Prometheus dashboards are YAML files, one each, the same for every environment.".into(),
+            ));
+        for (i, d) in self.config.devops.dashboards.iter().enumerate() {
+            let what = format!("the log dashboard {}", d.name);
+            col = col.child(
+                card(cx).p_2().child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().text_sm().child(format!(
+                            "{} (logs, {} panels)",
+                            d.name,
+                            d.panels.len()
+                        )))
+                        .child(
+                            Button::new(SharedString::from(format!("remove-log-dash-{i}")))
+                                .label("Delete")
+                                .danger()
+                                .small()
+                                .on_click(cx.listener(move |p, _, window, cx| {
+                                    p.confirm_delete_dashboard(
+                                        Doomed::Log(i),
+                                        what.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                })),
+                        ),
+                ),
+            );
+        }
+        let dir = self.paths.dashboards_dir();
+        for (i, (path, d)) in pabrica_config::load_dashboards(&dir)
+            .into_iter()
+            .enumerate()
+        {
+            let file = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let label = match &d {
+                Ok(d) => format!(
+                    "{} (Prometheus, {} panels, {file})",
+                    d.title,
+                    d.panels.len()
+                ),
+                Err(e) => e.clone(),
+            };
+            let what = format!("the dashboard file {file}");
+            let open = path.clone();
+            col = col.child(
+                card(cx).p_2().child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().text_sm().child(label))
+                        .child(
+                            Button::new(SharedString::from(format!("open-prom-dash-{i}")))
+                                .label("Open file")
+                                .outline()
+                                .small()
+                                .on_click(move |_, _, cx| cx.open_with_system(&open)),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("remove-prom-dash-{i}")))
+                                .label("Delete")
+                                .danger()
+                                .small()
+                                .on_click(cx.listener(move |p, _, window, cx| {
+                                    p.confirm_delete_dashboard(
+                                        Doomed::File(path.clone()),
+                                        what.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                })),
+                        ),
+                ),
+            );
+        }
+        if let Some(note_text) = self.dashboard_note.clone() {
+            col = col.child(note(note_text));
+        }
+        col.child(
+            h_flex().child(
+                Button::new("open-dashboards-folder")
+                    .label("Open dashboards folder")
+                    .outline()
+                    .small()
+                    .on_click(move |_, _, cx| {
+                        let _ = std::fs::create_dir_all(&dir);
+                        cx.open_with_system(&dir);
+                    }),
+            ),
+        )
+    }
+
+    fn confirm_delete_dashboard(
+        &mut self,
+        doomed: Doomed,
+        what: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.entity().downgrade();
+        let description = match &doomed {
+            Doomed::Log(_) => "It goes from config.yaml; the daily config backup keeps a copy.",
+            Doomed::File(_) => "The file moves to the backups folder, so it can be put back.",
+        };
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, doomed) = (this.clone(), doomed.clone());
+            alert
+                .title(format!("Delete {what}?"))
+                .description(description)
+                .ok_text("Delete")
+                .cancel_text("Keep")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    let doomed = doomed.clone();
+                    let _ = this.update(cx, |p, cx| p.delete_dashboard(doomed, cx));
+                    true
+                })
+        });
+    }
+
+    fn delete_dashboard(&mut self, doomed: Doomed, cx: &mut Context<Self>) {
+        match doomed {
+            Doomed::Log(i) => {
+                let items = super::form::without(&self.value, DASHBOARDS, i);
+                self.set_list(DASHBOARDS, items, cx);
+            }
+            Doomed::File(path) => {
+                let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+                self.dashboard_note = Some(
+                    match pabrica_config::delete_dashboard(&path, &self.paths.data_dir, &stamp) {
+                        Ok(to) => format!("Deleted. To undo, move {} back.", to.display()),
+                        Err(e) => format!("Could not delete {}: {e}", path.display()),
+                    },
+                );
+                cx.notify();
+            }
+        }
     }
 }
 

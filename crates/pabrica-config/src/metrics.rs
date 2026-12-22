@@ -48,7 +48,7 @@ fn half() -> u8 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MetricsDashboard {
     pub title: String,
-    /// The DevOps environment it reads; unset means the one picked on the page.
+    /// Pins the dashboard to one environment; unset follows the one picked on the page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
     /// How far back panels look: `30s`, `15m`, `6h`, `7d`.
@@ -147,6 +147,22 @@ pub fn load_dashboards(dir: &Path) -> Vec<(PathBuf, Result<MetricsDashboard, Str
         .collect()
 }
 
+/// Moves a dashboard file into `<data>/backups/deleted-dashboards/`, so deleting can be undone by
+/// moving it back. Returns where it went.
+pub fn delete_dashboard(file: &Path, data_dir: &Path, stamp: &str) -> std::io::Result<PathBuf> {
+    let dir = data_dir.join("backups").join("deleted-dashboards");
+    std::fs::create_dir_all(&dir)?;
+    let stem = file
+        .file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let ext = file
+        .extension()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let to = dir.join(format!("{stem}-{stamp}.{ext}"));
+    std::fs::rename(file, &to)?;
+    Ok(to)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,5 +258,17 @@ panels:
         assert_eq!(got[0].1.as_ref().unwrap().title, "API health");
         assert!(got[2].1.as_ref().unwrap_err().starts_with("c.yaml: "));
         assert!(load_dashboards(&dir.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn a_deleted_dashboard_goes_to_the_backups_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("dashboards").join("api.yaml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, API).unwrap();
+        let to = delete_dashboard(&file, &dir.path().join("data"), "20261222-170000").unwrap();
+        assert!(!file.exists());
+        assert!(to.ends_with("backups/deleted-dashboards/api-20261222-170000.yaml"));
+        assert_eq!(std::fs::read_to_string(to).unwrap(), API);
     }
 }

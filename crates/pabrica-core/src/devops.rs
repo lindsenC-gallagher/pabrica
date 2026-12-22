@@ -366,6 +366,9 @@ pub struct MetricsQuery {
     /// Seconds between points; 0 picks about 200 points over the range.
     #[serde(default)]
     pub step_secs: u32,
+    /// Where the range ends, in Unix seconds; unset is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<i64>,
 }
 
 /// One Prometheus series: its legend and `(unix ms, value)` points. `NaN` and infinite points are left out.
