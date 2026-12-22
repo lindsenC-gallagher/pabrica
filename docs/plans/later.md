@@ -2,6 +2,10 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Timesheet tasks in a custom order (2026-12-22).** "timesheet task custom ordering". Let me set the order the timesheet's tasks show in. Keep the order in the timesheet config.
+
+- **Remind me to fill in the timesheet (2026-12-22).** "add setting to remind me to fill in timesheet. default it to every friday 4pm." Add a setting for a repeating reminder that opens the Timesheet page. It defaults to every Friday at 4 pm, local time.
+
 - **Timesheet config: ignore OnePlan tasks (2026-12-22).** "extend timesheet config to allow ignoring oneplan tasks". Add a list of OnePlan tasks to the timesheet config that matching and autofill skip. This fits with the timesheet rules moving into pabrica's own config (below).
 
 - **Keyboard shortcuts don't work on the Timesheet page (2026-12-22).** "keyboard shortcuts doesn't work in timesheet page". Check where focus goes when the page shows. Its web pane (Outlook, OnePlan) may hold the keys, or the page may not track focus at all.
