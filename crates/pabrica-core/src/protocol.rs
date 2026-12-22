@@ -436,10 +436,10 @@ pub enum Command {
     },
 
     // ---- PagerDuty incidents ----
-    /// Open incidents from the last poll, plus resolved ones that still have an open row.
+    /// Open incidents from the last poll.
     #[serde(rename = "incident.list")]
     IncidentList,
-    /// App window only: acknowledge or resolve an incident in PagerDuty. `id` is its PagerDuty id or its row.
+    /// App window only: acknowledge or resolve an incident in PagerDuty by its PagerDuty id.
     #[serde(rename = "incident.set_status")]
     IncidentSetStatus { id: String, status: IncidentStatus },
     /// Checks a PagerDuty token: `token`, else the saved one.
@@ -1086,7 +1086,7 @@ impl Command {
         ),
         m(
             "incident.list",
-            "PagerDuty incidents from the last poll, with the row that tracks each",
+            "Open PagerDuty incidents from the last poll",
             Access::Read,
         ),
         m(

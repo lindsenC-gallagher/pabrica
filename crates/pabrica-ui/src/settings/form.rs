@@ -693,15 +693,11 @@ pub const CONTROLLED: &[&str] = &[
     "devops.cloudwatch.trace_field",
     "pagerduty.enabled",
     "pagerduty.api_url",
-    "pagerduty.services",
-    "pagerduty.teams",
+    "pagerduty.services.**",
+    "pagerduty.teams.**",
     "pagerduty.assigned_to_me",
     "pagerduty.poll_secs",
-    "pagerduty.auto_investigate",
     "pagerduty.from_email",
-    "pagerduty.rules.*.service",
-    "pagerduty.rules.*.urgency",
-    "pagerduty.rules.*.actions.**",
 ];
 
 /// Keys deliberately left to the file and the API for now.

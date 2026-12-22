@@ -11,6 +11,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0003_task_status.sql"),
     include_str!("migrations/0004_actions.sql"),
     include_str!("migrations/0005_actions_name.sql"),
+    include_str!("migrations/0006_no_incident_rows.sql"),
 ];
 
 /// The schema version this build writes.
@@ -89,6 +90,28 @@ mod tests {
             )
             .unwrap();
         assert_eq!(t, 0);
+    }
+
+    #[test]
+    fn old_incident_rows_become_closed_personal_rows_that_load() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn, &MIGRATIONS[..5]).unwrap();
+        let data = r##"{"id":"r1","kind":"incident","title":"#7 CPU high","state":"open","rank":0,"created_at":"2026-12-20T00:00:00Z","updated_at":"2026-12-20T00:00:00Z"}"##;
+        conn.execute(
+            "INSERT INTO rows(id, kind, state, rank, created_at, data) VALUES ('r1', 'incident', 'open', 0, 0, ?1)",
+            [data],
+        )
+        .unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        let (kind, state, data): (String, String, String) = conn
+            .query_row("SELECT kind, state, data FROM rows", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!((kind.as_str(), state.as_str()), ("personal", "closed"));
+        let row: pabrica_core::Row = serde_json::from_str(&data).unwrap();
+        assert_eq!(row.kind, pabrica_core::RowKind::Personal);
+        assert!(!row.is_open());
     }
 
     #[test]

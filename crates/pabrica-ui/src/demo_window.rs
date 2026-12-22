@@ -124,7 +124,6 @@ fn demo_incident() -> Command {
             },
             created_at: now,
             assignees: vec!["Me (demo)".into()],
-            row: None,
         }),
     })
 }

@@ -66,9 +66,7 @@ impl Core {
             }
             DemoCommand::Status => Ok(Reply::Demo(Box::new(self.demo_status(&kit)))),
             DemoCommand::Incident { incident } => {
-                let cfg = self.deps.config.current();
-                self.state
-                    .on_incidents(vec![*incident], false, &cfg.pagerduty, now);
+                self.state.on_incidents(vec![*incident], false, now);
                 Ok(Reply::Ok)
             }
             DemoCommand::Limits { limits } => {

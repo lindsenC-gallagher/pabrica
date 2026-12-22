@@ -928,7 +928,7 @@ pabrica api devops.pod_logs '{"context":"dev","name":"doors-api-1","namespace":"
 
 #### `incident.list`
 
-PagerDuty incidents from the last poll, with the row that tracks each. Read-only.
+Open PagerDuty incidents from the last poll. Read-only.
 
 ```sh
 pabrica api incident.list

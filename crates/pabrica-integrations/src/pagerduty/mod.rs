@@ -294,7 +294,6 @@ impl PdIncident {
                 .into_iter()
                 .map(|a| a.assignee.summary)
                 .collect(),
-            row: None,
         }
     }
 }

@@ -80,7 +80,7 @@ While the page is open, the sidebar shows a submenu under DevOps, styled like Bo
 **PagerDuty**
 
 - Not per environment. The incidents from `incident.list`: status, urgency, service, number and title, age.
-- **Acknowledge** and **Resolve** send `incident.set_status`, which only the window may call. **Open row** opens the incident's board row.
+- **Acknowledge** and **Resolve** send `incident.set_status`, which only the window may call.
 
 ## On demand
 

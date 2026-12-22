@@ -7,7 +7,6 @@ pub mod contain;
 mod context;
 pub mod devcontainer;
 mod driver;
-mod incident;
 mod model;
 mod prompt;
 mod pty;

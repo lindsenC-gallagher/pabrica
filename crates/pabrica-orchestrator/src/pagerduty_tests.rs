@@ -23,7 +23,6 @@ fn incident(id: &str, status: IncidentStatus) -> Incident {
         url: format!("https://acme.pagerduty.com/incidents/{id}"),
         created_at: now(),
         assignees: vec![],
-        row: None,
     }
 }
 
@@ -31,168 +30,60 @@ fn state() -> State {
     State::new(Default::default(), &Config::default(), now())
 }
 
-fn row_of(s: &State, id: &str) -> Row {
-    let row = s.incidents[id].row.clone().expect("linked");
-    s.row(&row).unwrap().clone()
-}
-
-#[test]
-fn a_new_incident_makes_a_held_row_and_a_notification() {
-    let mut s = state();
-    let cfg = PagerDutyConfig::default();
-    s.on_incidents(
-        vec![incident("Q1", IncidentStatus::Triggered)],
-        true,
-        &cfg,
-        now(),
-    );
-    let row = row_of(&s, "Q1");
-    assert_eq!(row.kind, RowKind::Incident);
-    assert_eq!(row.title, "#42 Checkout 5xx");
-    assert!(
-        row.hold,
-        "auto_investigate is off, so the agent waits for me"
-    );
-    let tasks: Vec<&Task> = s.tasks.iter().filter(|t| t.row_id == row.id).collect();
-    assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0].kind, TaskKind::Investigate);
-    let n: Vec<&Notification> = s
-        .notifications
+fn incident_notes(s: &State) -> Vec<&Notification> {
+    s.notifications
         .iter()
         .filter(|n| n.kind == NotificationKind::Incident)
-        .collect();
+        .collect()
+}
+
+#[test]
+fn a_new_incident_notifies_once_and_makes_no_row() {
+    let mut s = state();
+    s.on_incidents(vec![incident("Q1", IncidentStatus::Triggered)], true, now());
+    assert!(s.rows.is_empty() && s.tasks.is_empty() && s.todos.is_empty());
+    let n = incident_notes(&s);
     assert_eq!(n.len(), 1);
     assert!(n[0].title.contains("#42"));
-    // A repeat poll changes nothing.
-    s.on_incidents(
-        vec![incident("Q1", IncidentStatus::Triggered)],
-        true,
-        &cfg,
-        now(),
-    );
-    assert_eq!(
-        s.rows
-            .iter()
-            .filter(|r| r.kind == RowKind::Incident)
-            .count(),
-        1
-    );
-}
-
-#[test]
-fn auto_investigate_and_rules_pick_the_actions() {
-    let mut s = state();
-    let cfg = PagerDutyConfig {
-        auto_investigate: true,
-        rules: vec![IncidentRule {
-            service: "checkout-api".into(),
-            urgency: None,
-            actions: vec![IncidentAction::Investigate, IncidentAction::Todo],
-        }],
-        ..Default::default()
-    };
-    s.on_incidents(
-        vec![incident("Q1", IncidentStatus::Triggered)],
-        true,
-        &cfg,
-        now(),
-    );
-    let row = row_of(&s, "Q1");
-    assert!(!row.hold, "the investigation may start at once");
-    assert!(
-        !s.notifications
-            .iter()
-            .any(|n| n.kind == NotificationKind::Incident),
-        "the rule did not ask for a notification"
-    );
-    assert_eq!(s.todos.len(), 1);
-    assert!(s.todos[0].title.contains("#42"));
-    assert!(s.todos[0].links.contains(&EntityRef::Row(row.id)));
-}
-
-#[test]
-fn status_changes_update_the_row_and_resolve_closes_it() {
-    let mut s = state();
-    let cfg = PagerDutyConfig::default();
-    s.on_incidents(
-        vec![incident("Q1", IncidentStatus::Triggered)],
-        true,
-        &cfg,
-        now(),
-    );
-    let id = row_of(&s, "Q1").id;
-    // Findings written below the facts survive a refresh.
-    let i = s.row_index(&id).unwrap();
-    s.rows[i]
-        .body_md
-        .push_str("\n\n---\nLikely cause: bad deploy");
+    let url = EntityRef::Url("https://acme.pagerduty.com/incidents/Q1".into());
+    assert_eq!(n[0].target, Some(url));
+    // A repeat poll or a status change does not notify again.
     s.on_incidents(
         vec![incident("Q1", IncidentStatus::Acknowledged)],
         true,
-        &cfg,
         now(),
     );
-    let row = s.row(&id).unwrap();
-    assert!(row.body_md.contains("Status: Acknowledged"));
-    assert!(row.body_md.contains("Likely cause: bad deploy"));
-    assert!(row.is_open());
-    // Gone from the open list: resolved, so the row closes and its idle task is cancelled.
-    s.on_incidents(vec![], true, &cfg, now());
-    assert!(!s.row(&id).unwrap().is_open());
-    assert!(
-        s.tasks
-            .iter()
-            .filter(|t| t.row_id == id)
-            .all(|t| !t.is_open())
-    );
+    assert_eq!(incident_notes(&s).len(), 1);
+    assert_eq!(s.incidents["Q1"].status, IncidentStatus::Acknowledged);
+}
+
+#[test]
+fn resolved_or_gone_incidents_are_dropped() {
+    let mut s = state();
+    let both = vec![
+        incident("Q1", IncidentStatus::Triggered),
+        incident("Q2", IncidentStatus::Triggered),
+    ];
+    s.on_incidents(both, true, now());
+    s.on_incidents(vec![incident("Q1", IncidentStatus::Resolved)], false, now());
+    assert!(!s.incidents.contains_key("Q1") && s.incidents.contains_key("Q2"));
+    // Gone from a full poll: resolved, or no longer matching the filters.
+    s.on_incidents(vec![], true, now());
     assert!(s.incidents.is_empty());
 }
 
 #[test]
-fn a_resolved_incident_waits_for_a_running_investigation() {
+fn an_already_resolved_incident_is_not_followed() {
     let mut s = state();
-    let cfg = PagerDutyConfig::default();
-    s.on_incidents(
-        vec![incident("Q1", IncidentStatus::Triggered)],
-        true,
-        &cfg,
-        now(),
-    );
-    let id = row_of(&s, "Q1").id;
-    let t = s.tasks.iter().position(|t| t.row_id == id).unwrap();
-    s.tasks[t].status = TaskStatus::InProgress;
-    s.on_incidents(
-        vec![incident("Q1", IncidentStatus::Resolved)],
-        false,
-        &cfg,
-        now(),
-    );
-    assert!(s.row(&id).unwrap().is_open());
-    assert_eq!(s.incidents["Q1"].status, IncidentStatus::Resolved);
-    s.tasks[t].status = TaskStatus::Closed;
-    s.on_incidents(vec![], true, &cfg, now());
-    assert!(!s.row(&id).unwrap().is_open());
-}
-
-#[test]
-fn an_already_resolved_incident_makes_no_row() {
-    let mut s = state();
-    let cfg = PagerDutyConfig::default();
-    s.on_incidents(
-        vec![incident("Q1", IncidentStatus::Resolved)],
-        false,
-        &cfg,
-        now(),
-    );
-    assert!(s.rows.is_empty() && s.incidents.is_empty());
+    s.on_incidents(vec![incident("Q1", IncidentStatus::Resolved)], false, now());
+    assert!(s.incidents.is_empty() && incident_notes(&s).is_empty());
 }
 
 #[test]
 fn a_failed_poll_raises_one_problem_until_one_works() {
     let mut s = state();
-    let cfg = PagerDutyConfig::default();
-    s.on_pagerduty(Err("PagerDuty refused the token".into()), &cfg, now());
-    s.on_pagerduty(Err("PagerDuty refused the token".into()), &cfg, now());
+    s.on_pagerduty(Err("PagerDuty refused the token".into()), now());
+    s.on_pagerduty(Err("PagerDuty refused the token".into()), now());
     let open = |s: &State| {
         s.notifications
             .iter()
@@ -200,7 +91,7 @@ fn a_failed_poll_raises_one_problem_until_one_works() {
             .count()
     };
     assert_eq!(open(&s), 1);
-    s.on_pagerduty(Ok(vec![]), &cfg, now());
+    s.on_pagerduty(Ok(vec![]), now());
     assert_eq!(open(&s), 0);
 }
 
@@ -322,20 +213,15 @@ fn incident_set_status_is_window_only() {
 }
 
 #[test]
-fn the_row_id_finds_its_incident_and_open_ones_list_first() {
+fn open_incidents_list_newest_first() {
     let mut s = state();
-    let cfg = PagerDutyConfig::default();
     let mut older = incident("Q0", IncidentStatus::Acknowledged);
     older.created_at = now() - chrono::Duration::hours(1);
     s.on_incidents(
-        vec![incident("Q1", IncidentStatus::Triggered), older],
+        vec![older, incident("Q1", IncidentStatus::Triggered)],
         true,
-        &cfg,
         now(),
     );
-    let row = row_of(&s, "Q1").id;
-    assert_eq!(incident_id(&s.incidents, &row.0), "Q1");
-    assert_eq!(incident_id(&s.incidents, "Q0"), "Q0");
     let ids: Vec<String> = list(&s.incidents).into_iter().map(|i| i.id).collect();
     assert_eq!(ids, ["Q1", "Q0"]);
 }

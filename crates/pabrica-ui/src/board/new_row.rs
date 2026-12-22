@@ -450,9 +450,7 @@ impl NewRowForm {
 impl Render for NewRowForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut kinds = h_flex().gap_1().flex_wrap();
-        // Only a PagerDuty poll makes an incident row.
-        let manual = RowKind::ALL.into_iter().filter(|k| *k != RowKind::Incident);
-        for (i, k) in manual.enumerate() {
+        for (i, k) in RowKind::ALL.into_iter().enumerate() {
             let b = Button::new(("nr-kind", i))
                 .label(k.label())
                 .small()

@@ -27,9 +27,9 @@ use gpui_component::table::{DataTable, TableEvent, TableState};
 use gpui_component::{ActiveTheme, Selectable, Sizable, WindowExt as _, h_flex, v_flex};
 use pabrica_config::{DevopsConfig, Panel};
 use pabrica_core::{
-    AwsStatus, Command, DevopsView, EngineHandle, EntityRef, Incident, IncidentStatus, KubeKind,
-    LogLine, LogMode, LogQuery, LogResult, PodDetail, PodFilter, PodList, PodLogLine, Reply,
-    ResourceList, Route,
+    AwsStatus, Command, DevopsView, EngineHandle, Incident, IncidentStatus, KubeKind, LogLine,
+    LogMode, LogQuery, LogResult, PodDetail, PodFilter, PodList, PodLogLine, Reply, ResourceList,
+    Route,
 };
 
 pub use model::*;
@@ -1772,7 +1772,7 @@ impl DevopsPage {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(sel(("devops-pd-title", i), inc.row_title())),
+                    .child(sel(("devops-pd-title", i), inc.numbered_title())),
             )
             .child(
                 div()
@@ -1806,17 +1806,6 @@ impl DevopsPage {
                     .when(selected, |b| b.child(hint(RESOLVE_KEYS)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_incident(id.clone(), IncidentStatus::Resolved, cx)
-                    })),
-            );
-        }
-        if let Some(r) = inc.row.clone() {
-            row = row.child(
-                Button::new(SharedString::from(format!("devops-pd-row-{i}")))
-                    .label("Open row")
-                    .xsmall()
-                    .ghost()
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(DevopsEvent::Go(Route::Entity(EntityRef::Row(r.clone()))))
                     })),
             );
         }

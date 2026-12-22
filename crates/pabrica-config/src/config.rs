@@ -33,7 +33,7 @@ pub struct Config {
     pub pipelines: PipelineTemplates,
     /// The DevOps page: Kubernetes contexts, CloudWatch sources and dashboards.
     pub devops: crate::devops::DevopsConfig,
-    /// PagerDuty incidents: which to follow and what a new one starts.
+    /// PagerDuty incidents: which to follow on the DevOps page.
     pub pagerduty: crate::pagerduty::PagerDutyConfig,
     /// Test environments and screen sizes a Verify matrix task checks a change on.
     pub verification: crate::verification::VerificationConfig,

@@ -3,7 +3,6 @@
 pub(crate) mod caret;
 mod checks;
 pub(crate) mod files;
-mod incident;
 mod questions;
 mod remote;
 mod session;

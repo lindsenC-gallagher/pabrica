@@ -1,7 +1,7 @@
-//! `pagerduty.*`: which incidents pabrica follows and what it does with a new one. The API
+//! `pagerduty.*`: which incidents pabrica follows on the DevOps page. The API
 //! token lives in the keystore under [`PAGERDUTY_SECRET`], never here.
 
-use pabrica_core::{IncidentRule, SecretKey};
+use pabrica_core::SecretKey;
 use serde::{Deserialize, Serialize};
 
 /// The keystore entry holding the PagerDuty REST API token.
@@ -28,14 +28,9 @@ pub struct PagerDutyConfig {
     pub assigned_to_me: bool,
     /// Seconds between polls; at least 30.
     pub poll_secs: u32,
-    /// Lets the Investigate action start an agent by itself. Off by default.
-    pub auto_investigate: bool,
     /// The `From` email PagerDuty needs to acknowledge or resolve with an account token.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_email: Option<String>,
-    /// The first rule matching a new incident picks what happens; none means notify and investigate.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub rules: Vec<IncidentRule>,
 }
 
 impl Default for PagerDutyConfig {
@@ -47,9 +42,7 @@ impl Default for PagerDutyConfig {
             teams: Vec::new(),
             assigned_to_me: false,
             poll_secs: 60,
-            auto_investigate: false,
             from_email: None,
-            rules: Vec::new(),
         }
     }
 }
@@ -66,14 +59,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_are_off_and_rules_parse() {
+    fn defaults_are_off_and_old_rule_keys_are_ignored() {
         let c: PagerDutyConfig = serde_saphyr::from_str(
             "enabled: true\nservices: [PABC]\nrules:\n  - service: PABC\n    urgency: high\n    actions: [notify, investigate]\n",
         )
         .unwrap();
-        assert!(c.enabled && !c.auto_investigate && !c.assigned_to_me);
+        assert!(c.enabled && !c.assigned_to_me);
         assert_eq!(c.poll_secs, 60);
-        assert_eq!(c.rules[0].actions.len(), 2);
+        assert_eq!(c.services, ["PABC"]);
         let low = PagerDutyConfig {
             poll_secs: 1,
             ..Default::default()

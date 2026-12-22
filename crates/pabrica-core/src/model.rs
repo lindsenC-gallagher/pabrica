@@ -69,19 +69,16 @@ pub enum RowKind {
     Personal,
     /// Made from an Ask Claude prompt: a planning agent breaks it into tasks.
     Prompt,
-    /// A PagerDuty incident: an agent investigates it and reports back on the row.
-    Incident,
 }
 
 impl RowKind {
-    pub const ALL: [RowKind; 7] = [
+    pub const ALL: [RowKind; 6] = [
         RowKind::Feature,
         RowKind::Bug,
         RowKind::PrReview,
         RowKind::WorkItem,
         RowKind::Personal,
         RowKind::Prompt,
-        RowKind::Incident,
     ];
 
     pub fn label(self) -> &'static str {
@@ -92,7 +89,6 @@ impl RowKind {
             RowKind::WorkItem => "Work item",
             RowKind::Personal => "Personal",
             RowKind::Prompt => "Prompt",
-            RowKind::Incident => "Incident",
         }
     }
 

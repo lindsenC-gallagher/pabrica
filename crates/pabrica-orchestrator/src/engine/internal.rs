@@ -231,10 +231,7 @@ impl Core {
                 self.chats
                     .posted(&chat, &message, &proposal, action, result);
             }
-            Internal::Incidents(polled) => {
-                let cfg = self.deps.config.current();
-                self.state.on_pagerduty(polled, &cfg.pagerduty, now);
-            }
+            Internal::Incidents(polled) => self.state.on_pagerduty(polled, now),
             Internal::PollPagerDuty => {
                 self.pagerduty.soon();
                 self.poll_pagerduty(now);
