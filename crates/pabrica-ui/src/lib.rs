@@ -34,6 +34,7 @@ mod terminal;
 mod theme;
 mod timesheet;
 mod toast;
+mod voice;
 mod todo;
 mod webview;
 mod zoom;

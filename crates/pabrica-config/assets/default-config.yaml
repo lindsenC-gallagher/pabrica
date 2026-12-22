@@ -111,3 +111,12 @@ devops:
 #   deployment: cloud or onprem. No viewports checks a phone, a laptop and a 4K screen.
 #   A password goes in the keystore (Settings > Verification), never here.
 verification: {}
+
+# Microphone mode: hold Space to ask Claude out loud. Each question opens a new Ask Claude chat.
+#   enabled: off by default. On, the first hold downloads the speech model into <data>/models.
+#   model: tiny.en (78 MB, fastest) | base.en (148 MB) | small.en (488 MB, most accurate).
+#   speak_answers: read the first sentence of the answer aloud; the full answer shows as text.
+voice:
+  enabled: false
+  model: base.en
+  speak_answers: true

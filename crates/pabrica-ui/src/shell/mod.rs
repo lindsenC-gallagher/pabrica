@@ -210,6 +210,8 @@ pub struct Workspace {
     /// A temporary tab, shown over the others while it lasts.
     preview: Option<Preview>,
     chat_panel: Entity<ChatPanel>,
+    /// Microphone mode: hold Space to ask Claude out loud.
+    voice: Entity<crate::voice::Voice>,
     palette: Entity<Palette>,
     feed: Entity<Feed>,
     toasts: Entity<ToastStack>,
@@ -263,6 +265,7 @@ impl Workspace {
         });
         let settings = cx.new(|cx| SettingsPage::new(engine.clone(), window, cx));
         let chat_panel = cx.new(|cx| ChatPanel::new(engine.clone(), window, cx));
+        let voice = crate::voice::Voice::install(engine.clone(), cx);
         let limits = cx.new(|cx| crate::limits::LimitsBanner::new(engine.clone(), cx));
         let restore = cx.new(|cx| crate::restore::RestoreBanner::new(engine.clone(), cx));
         let mut subs = vec![
@@ -416,8 +419,21 @@ impl Workspace {
                 if window.window_handle() != handle {
                     return;
                 }
+                // Push-to-talk sees Space first: a hold talks, a tap stays a tap (the leader in vim style).
+                let typing = ev
+                    .context_stack
+                    .iter()
+                    .any(|c| c.contains("Input") || c.contains("Terminal"));
                 let taken = this
-                    .update(cx, |ws, cx| ws.leader_key(&ev.keystroke, window, cx))
+                    .update(cx, |ws, cx| {
+                        let ptt = ws
+                            .voice
+                            .update(cx, |v, cx| v.key_down(&ev.keystroke, typing, cx));
+                        matches!(
+                            ptt,
+                            pabrica_voice::Ptt::Swallow | pabrica_voice::Ptt::Cancel
+                        ) || ws.leader_key(&ev.keystroke, window, cx)
+                    })
                     .unwrap_or(false);
                 if taken {
                     cx.stop_propagation();
@@ -425,6 +441,30 @@ impl Workspace {
             })
         };
         subs.push(leader_keys);
+        // Space's key-up never comes once the window loses focus.
+        subs.push(cx.observe_window_activation(window, |ws, window, cx| {
+            if !window.is_window_active() {
+                ws.voice.update(cx, |v, cx| v.cancel(cx));
+            }
+        }));
+        subs.push(cx.subscribe_in(
+            &voice,
+            window,
+            |ws, _, ev: &crate::voice::VoiceEvent, window, cx| match ev {
+                crate::voice::VoiceEvent::Listening => {
+                    ws.leader = None;
+                    cx.notify();
+                }
+                crate::voice::VoiceEvent::Ask(text) => {
+                    ws.open_chat(window, cx);
+                    let text = text.clone();
+                    ws.chat_panel.update(cx, |c, cx| c.ask_spoken(text, cx));
+                    // The panel, not its text box, keeps the keys, so the next hold talks again.
+                    let focus = ws.chat_panel.focus_handle(cx);
+                    window.focus(&focus, cx);
+                }
+            },
+        ));
         subs.push(cx.observe_window_activation(window, |_, window, cx| {
             crate::telemetry::window_activation(window, cx)
         }));
@@ -470,6 +510,7 @@ impl Workspace {
             active_pin: None,
             preview: None,
             chat_panel,
+            voice,
             palette,
             feed,
             toasts,
@@ -690,9 +731,9 @@ mod panels;
 mod render;
 use render::feed_group;
 mod tabs;
-mod window_state;
 #[cfg(test)]
 mod tests;
+mod window_state;
 
 #[cfg(test)]
 #[path = "../keyboard_tests.rs"]

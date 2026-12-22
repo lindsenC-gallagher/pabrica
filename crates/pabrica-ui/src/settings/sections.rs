@@ -68,6 +68,7 @@ impl SettingsPage {
             Section::Pagerduty => self.pagerduty(window, cx).into_any_element(),
             Section::Devops => self.devops(window, cx).into_any_element(),
             Section::Network => self.network(window, cx).into_any_element(),
+            Section::Microphone => self.microphone(cx).into_any_element(),
             Section::Appearance => self.appearance(window, cx).into_any_element(),
             Section::Pinned => self.pins(window, cx).into_any_element(),
             Section::WebKeys => self.web_keys(window, cx).into_any_element(),
@@ -253,6 +254,36 @@ impl SettingsPage {
             .relative()
             .child(text.to_owned())
             .child(self.heading_mark())
+    }
+
+    fn microphone(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let model = self.choice(
+            "voice.model",
+            enum_text(serde_json::to_value(self.config.voice.model)),
+            &["tiny.en", "base.en", "small.en"],
+            cx,
+        );
+        v_flex()
+            .child(self.switch_row(
+                "voice.enabled",
+                "Hold Space to talk",
+                "Hold Space (in vim style, a moment longer than a leader press) and speak; let go to ask Claude in a new chat. The words stay on this PC.",
+                cx,
+            ))
+            .child(self.row(
+                "voice.model",
+                "Speech model",
+                "tiny.en (78 MB) is fastest, base.en (148 MB) is the default, small.en (488 MB) is most accurate. Downloads once into the data folder.",
+                model,
+                cx,
+            ))
+            .child(self.switch_row(
+                "voice.speak_answers",
+                "Read answers aloud",
+                "Says the first sentence of the answer to a spoken question. The full answer shows in the chat.",
+                cx,
+            ))
+            .children(crate::voice::settings_panel(cx))
     }
 
     fn general(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

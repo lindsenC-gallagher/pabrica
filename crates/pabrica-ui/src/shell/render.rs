@@ -233,6 +233,10 @@ impl Render for Workspace {
         v_flex()
             .relative()
             .size_full()
+            // Push-to-talk ends when Space comes up, wherever the focus is.
+            .capture_key_up(cx.listener(|ws, ev: &gpui::KeyUpEvent, _, cx| {
+                ws.voice.update(cx, |v, cx| v.key_up(&ev.keystroke, cx))
+            }))
             .child(
                 root.flex_1()
                     .min_h_0()
@@ -252,6 +256,7 @@ impl Render for Workspace {
                 self.leader_menu(window, cx)
                     .map(|m| div().absolute().bottom(px(36.0)).right_4().child(m)),
             )
+            .child(self.voice.clone())
             .child(crate::telemetry::mouse_layer())
     }
 }

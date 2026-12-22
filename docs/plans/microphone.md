@@ -2,7 +2,7 @@
 
 **Recommendation:** record with `cpal`, turn speech into text on this PC with `whisper-rs` (whisper.cpp), and read answers aloud with the `tts` crate. Nothing leaves the PC, and all three also work on Linux.
 
-Status: a write-up only (2026-12-21). Nothing is built yet. Later.md item 9 asked for this first step.
+Status: built (2026-12-22). See "Built" at the end, and "Microphone mode" in `docs/specs/chat.md`.
 
 ## What the feature needs
 
@@ -29,7 +29,7 @@ The Windows recogniser is the fallback if the build step or the download proves 
 
 ## Text to speech
 
-**Pick `tts` 0.26** (MIT). It wraps Windows' own voices (WinRT) and speech-dispatcher on Linux. Turn off its default features on Windows, so it does not pull in the Linux library. Reading aloud is off by default, with a switch in Settings.
+**Pick `tts` 0.26** (MIT). It wraps Windows' own voices (WinRT) and speech-dispatcher on Linux. Turn off its default features on Windows, so it does not pull in the Linux library. Reading aloud has its own switch in Settings. It is on by default, since microphone mode itself starts off.
 
 ## Decided (2026-12-21)
 
@@ -37,7 +37,13 @@ The Windows recogniser is the fallback if the build step or the download proves 
 2. **Speak the first sentence only.** The full reply shows as text.
 3. **Push-to-talk only.** No wake word, so the mic is never left open.
 
-## Not checked yet
+## Built (2026-12-22)
 
-- That whisper.cpp builds with this repo's toolchain (Rust 1.100.1, `rust-lld`) on Windows.
-- How long `base.en` takes for a 3-second phrase on the build PC. The target is under one second.
+- **Done:** push-to-talk on Space, capture, 16 kHz resampling, the model download, Settings → Microphone, a new chat per question, and the first sentence read aloud. Details are in `docs/specs/chat.md` under "Microphone mode".
+- **Hold times:** 300 ms in default style, 450 ms in vim style. The microphone opens only after the hold, so a tap never touches it.
+- **Speech to text is behind the `voice` feature, off by default.** whisper-rs builds whisper.cpp from source, and on the build PC it does not build yet:
+  - **CMake:** found inside Visual Studio 18 (`Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe`), but not on `PATH`. Set `CMAKE` to it, or install CMake.
+  - **libclang is missing.** whisper-rs-sys runs bindgen, which needs `libclang.dll`. Visual Studio's LLVM folder has only clang-format and clang-tidy. Install LLVM (`winget install LLVM.LLVM`) and set `LIBCLANG_PATH` to its `bin` folder.
+  - The crate's bundled bindings are Linux ones and fail on Windows, so `WHISPER_DONT_GENERATE_BINDINGS` is no way round it.
+  - **Then:** `cargo build --features voice`. Without the feature, holding Space says the build has no speech to text.
+- **Not checked yet:** the whisper code path compiled or ran on this PC, for the reason above. How long `base.en` takes for a 3-second phrase (target under one second).

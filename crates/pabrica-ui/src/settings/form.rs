@@ -20,6 +20,7 @@ pub enum Section {
     Pagerduty,
     Devops,
     Network,
+    Microphone,
     Appearance,
     Pinned,
     WebKeys,
@@ -29,7 +30,7 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 19] = [
+    pub const ALL: [Section; 20] = [
         Section::General,
         Section::Agents,
         Section::Pipeline,
@@ -43,6 +44,7 @@ impl Section {
         Section::Pagerduty,
         Section::Devops,
         Section::Network,
+        Section::Microphone,
         Section::Appearance,
         Section::Pinned,
         Section::WebKeys,
@@ -66,6 +68,7 @@ impl Section {
             Section::Pagerduty => "PagerDuty",
             Section::Devops => "DevOps",
             Section::Network => "Network",
+            Section::Microphone => "Microphone",
             Section::Appearance => "Appearance",
             Section::Pinned => "Pinned pages",
             Section::WebKeys => "Web view keys",
@@ -91,6 +94,7 @@ impl Section {
             Section::Pagerduty => "pagerduty",
             Section::Devops => "devops",
             Section::Network => "network",
+            Section::Microphone => "microphone",
             Section::Appearance => "appearance",
             Section::Pinned => "pinned",
             Section::WebKeys => "web-keys",
@@ -128,6 +132,9 @@ impl Section {
                 "devops kubernetes k8s kubectl pods context namespace cloudwatch aws logs trace profile region"
             }
             Section::Network => "network proxy http https firewall corporate internet",
+            Section::Microphone => {
+                "microphone mic voice speech talk whisper push to talk space speak aloud tts"
+            }
             Section::Appearance => {
                 "theme dark light colour color system font text size zoom web view link browser"
             }
@@ -609,6 +616,9 @@ pub const CONTROLLED: &[&str] = &[
     "features.rest",
     "features.logs",
     "features.timesheet",
+    "voice.enabled",
+    "voice.model",
+    "voice.speak_answers",
     "app.theme",
     "app.theme.light",
     "app.theme.dark",

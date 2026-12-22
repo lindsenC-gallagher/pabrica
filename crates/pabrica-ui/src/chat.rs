@@ -484,6 +484,8 @@ pub struct ChatPanel {
     pub(crate) effort: Option<String>,
     /// The edit box of each card waiting on me, by `message/card`.
     drafts: std::collections::HashMap<String, Entity<TextareaState>>,
+    /// The question was spoken: read the first sentence of its answer aloud.
+    speak_answer: bool,
 }
 
 impl EventEmitter<ChatPanelEvent> for ChatPanel {}
@@ -678,6 +680,7 @@ impl ChatPanel {
             model: "opus".into(),
             effort: None,
             drafts: Default::default(),
+            speak_answer: false,
         };
         panel.load_latest(cx);
         panel.load_model(cx);
@@ -746,8 +749,16 @@ impl ChatPanel {
     /// Starts an empty chat; the engine creates it on the first message.
     pub fn new_chat(&mut self, cx: &mut Context<Self>) {
         self.convo = Conversation::default();
+        self.speak_answer = false;
         self.refresh_chats(cx);
         cx.notify();
+    }
+
+    /// Asks a spoken question in a new chat; the first sentence of its answer is read aloud.
+    pub fn ask_spoken(&mut self, text: String, cx: &mut Context<Self>) {
+        self.new_chat(cx);
+        self.ask(text, cx);
+        self.speak_answer = true;
     }
 
     /// Refetches the past chats the Inbox menu lists.
@@ -816,6 +827,13 @@ impl ChatPanel {
         self.scroll.scroll_to_bottom();
         cx.notify();
         if was_busy && !self.convo.busy {
+            if std::mem::take(&mut self.speak_answer)
+                && self.convo.error.is_none()
+                && let Some(m) =
+                    (self.convo.messages.iter().rev()).find(|m| m.role == ChatRole::Assistant)
+            {
+                crate::voice::speak_answer(&m.text_md, cx);
+            }
             self.refresh_chats(cx);
             cx.emit(ChatPanelEvent::Finished);
         }
@@ -828,6 +846,7 @@ impl ChatPanel {
             return;
         }
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.speak_answer = false;
         self.ask(text, cx);
     }
 

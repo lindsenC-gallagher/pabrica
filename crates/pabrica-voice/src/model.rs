@@ -168,6 +168,28 @@ impl Download {
     }
 }
 
+/// Downloads `model` into `<data_dir>/models` on this thread, through pabrica's reqwest
+/// transport with `proxy` (`network.proxy`; unset uses the environment and OS settings).
+pub fn fetch_model(
+    model: Model,
+    data_dir: &Path,
+    proxy: Option<String>,
+    progress: impl FnMut(u64, u64),
+) -> Result<PathBuf, VoiceError> {
+    let opts = pabrica_integrations::TransportOptions {
+        // One range per request, so this only has to cover 8 MB on a slow line.
+        timeout: std::time::Duration::from_secs(120),
+        proxy,
+        ..Default::default()
+    };
+    let transport = pabrica_integrations::ReqwestTransport::new(&opts)
+        .map_err(|e| VoiceError::Download(e.to_string()))?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(Download::of(model, data_dir).run(&transport, progress))
+}
+
 /// The SHA-256 of a file, as lower-case hex.
 pub fn sha256_of(path: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(path)?;

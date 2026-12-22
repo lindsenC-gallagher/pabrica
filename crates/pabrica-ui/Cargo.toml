@@ -8,6 +8,8 @@ license.workspace = true
 default = ["demo"]
 # Debug builds' PABRICA_UI_DEMO start-up steps, which open sample work items from core's fixtures.
 demo = ["pabrica-core/fixtures"]
+# Speech to text for microphone mode (whisper.cpp): needs CMake, a C++ compiler and libclang.
+voice = ["pabrica-voice/whisper"]
 
 [dependencies]
 gpui.workspace = true
@@ -33,6 +35,8 @@ pabrica-http = { path = "../pabrica-http" }
 pabrica-logs = { path = "../pabrica-logs" }
 # The Timesheet page: rules, hours and the Outlook and OnePlan scripts.
 pabrica-timesheet = { path = "../pabrica-timesheet" }
+# Microphone mode: push-to-talk capture, the whisper model and reading answers aloud.
+pabrica-voice = { path = "../pabrica-voice" }
 # In-app web view for GitHub, GitLab and Azure DevOps pages (U7): WebView2, WKWebView or WebKitGTK.
 wry = "0.58.2"
 # Files tab LSP types (E2 in DECISIONS): the same lsp-types as gpui-component; the engine runs the servers.

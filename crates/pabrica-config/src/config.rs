@@ -39,6 +39,8 @@ pub struct Config {
     pub verification: crate::verification::VerificationConfig,
     /// Whole features turned on or off, so a half-built one can stay hidden.
     pub features: FeaturesConfig,
+    /// Microphone mode: hold Space to ask Claude out loud.
+    pub voice: crate::voice::VoiceConfig,
 }
 
 /// Feature switches. Off hides the feature's page, menu, keys and status lights, and stops

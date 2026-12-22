@@ -11,7 +11,7 @@ mod stt;
 
 pub use capture::{MAX_LENGTH, Recording};
 pub use hold::{HOLD, HOLD_VIM, Key, Ptt, PushToTalk};
-pub use model::{Download, Model, sha256_of};
+pub use model::{Download, Model, fetch_model, sha256_of};
 pub use resample::{WHISPER_HZ, for_whisper, resample, to_mono};
 pub use sentence::first_sentence;
 pub use speak::Speaker;

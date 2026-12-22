@@ -108,6 +108,7 @@ pub trait ProvidesContext {
 
 ## Status
 
+- **Microphone mode (2026-12-22):** hold Space to ask out loud. Turn it on in Settings → Microphone (`voice.enabled`, off by default). See "Microphone mode" below and `docs/plans/microphone.md`.
 - **Esc and typing keys (2026-12-21):** in vim style, Esc in the Ask Claude box leaves the box and keeps the panel open; a second Esc closes it. Default style still closes at once. With the panel focused, Enter (and `i` in vim style) goes back into the box.
 **Built (S13):** `ChatPanel::new(engine, window, cx)` in `pabrica-ui/src/chat.rs`. The shell mounts it in the side slot.
 
@@ -212,3 +213,23 @@ Tests: `detail::checks` tests (ids, prompts, warnings), `chat::plain_words_tests
 - **Model and effort by key (2026-12-21):** with the panel (not its box) focused, `m` picks the next model and `e` the next effort, as the pickers under the box do; their tooltips say so. Test: `m_and_e_pick_the_chat_model_and_effort`.
 - **Header tooltips and a named chip (2026-12-22):** the header buttons say what they do on hover: "Your chats", "New chat" with its shortcut, Big view with its shortcut, and "Close  Esc". The context chip names a row, task or todo by short ref and title ("Row R28 · Fix login", cut to fit) instead of its raw id: the shell fills the new `ScreenContext::focus_label` from the board or the Todo page. Test: `context_label` cases in `chat.rs`.
 - **Keyboard cursor by element (2026-12-22):** with the panel focused (not its box), `j`/`k` (and `g g`, `G`, `Ctrl+D`/`Ctrl+U`) step through the panel's parts instead of transcript lines. The order is the header buttons, the text box, then each message with its tool lines and links (`chat::stops`). `Enter` acts on the stop: it presses a header button (the chat list opens as a picker), types in the box, or opens the link. `i` in vim style still goes to the box. A tool line's Allow stays a click on purpose. Test: `the_chat_cursor_steps_buttons_box_then_messages_and_enter_types_in_the_box`.
+
+## Microphone mode (2026-12-22)
+
+Hold Space to ask Claude out loud. Each question opens a new Ask Claude chat.
+
+- **Turn it on:** Settings → Microphone → Hold Space to talk (`voice.enabled`). It is off by default.
+- **Talk:** hold Space for 300 ms. In vim style, hold it 450 ms, so a leader tap still opens the leader menu. A line at the bottom says "Listening…" with a level meter. The leader menu closes when listening starts.
+- **Ask:** let go of Space. The words become the first message of a new chat, and the panel opens with the keys on the panel, so the next hold works at once.
+- **Cancel:** Esc while listening, or switch to another window.
+- **Not a hold:** Space in a text box or terminal types a space. Another key pressed while Space is down makes it a leader chord, not talking.
+- **Answer aloud:** the first sentence of the answer is read with the system voice (`voice.speak_answers`, on). The full answer shows as text. Only spoken questions are read aloud. A new hold stops the voice.
+- **Model:** whisper `base.en` by default (`voice.model`: `tiny.en`, `base.en` or `small.en`). It downloads on the first hold, or with Download in Settings, into `<data>/models/`. The download goes through pabrica's own HTTP transport, so `network.proxy` applies. It runs in 8 MB ranges with a progress line, resumes a cut download, and checks the SHA-256 before use.
+- **Test:** Settings → Microphone → Test the microphone records 4 seconds and shows the words, without asking Claude.
+- **Privacy:** audio stays on this PC. The microphone is open only while Space is held, and never longer than 60 seconds.
+
+### How it works
+
+- `pabrica-voice` holds the parts with no window: `PushToTalk` (hold timing), `Recording` (cpal capture), `for_whisper` (16 kHz mono), `Download` and `fetch_model`, `Transcriber` (whisper-rs), `Speaker` (tts) and `first_sentence`.
+- `pabrica-ui/src/voice.rs` holds the `Voice` entity. The shell's key interceptor gives it every key before the leader menu; the window root's key-up listener ends the recording.
+- Speech to text needs the `voice` cargo feature (`cargo build --features voice`). whisper.cpp builds with CMake, a C++ compiler and LLVM's libclang (`LIBCLANG_PATH`). Without the feature, the rest works and Settings says what is missing.

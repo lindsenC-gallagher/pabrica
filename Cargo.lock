@@ -6646,6 +6646,7 @@ dependencies = [
  "pabrica-http",
  "pabrica-logs",
  "pabrica-timesheet",
+ "pabrica-voice",
  "serde_json",
  "tempfile",
  "wry",

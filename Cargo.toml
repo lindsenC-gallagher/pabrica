@@ -89,6 +89,8 @@ default = ["demo", "devops"]
 demo = ["pabrica-core/fixtures", "pabrica-orchestrator/demo", "pabrica-ui/demo"]
 # The Kubernetes and AWS clients behind the DevOps page.
 devops = ["pabrica-orchestrator/devops"]
+# Speech to text for microphone mode (whisper.cpp). Needs CMake, a C++ compiler and LLVM's libclang.
+voice = ["pabrica-ui/voice"]
 
 [dependencies]
 anyhow.workspace = true

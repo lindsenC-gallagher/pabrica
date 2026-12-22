@@ -15,7 +15,7 @@ use crate::watch::{DirWatcher, write_atomic};
 pub const DEFAULT_CONFIG_YAML: &str = include_str!("../assets/default-config.yaml");
 
 /// Top-level keys in the order the file lists them.
-const SECTIONS: [&str; 15] = [
+const SECTIONS: [&str; 16] = [
     "app",
     "orchestrator",
     "agents",
@@ -31,6 +31,7 @@ const SECTIONS: [&str; 15] = [
     "pagerduty",
     "verification",
     "features",
+    "voice",
 ];
 
 /// `config.yaml` on disk, kept in memory as the last good config. Cheap to clone.
@@ -710,6 +711,7 @@ fn render(config: &Config, raw: &Value) -> String {
                 "pagerduty" => to_yaml(&config.pagerduty),
                 "verification" => to_yaml(&config.verification),
                 "features" => to_yaml(&config.features),
+                "voice" => to_yaml(&config.voice),
                 _ => to_yaml(&config.data),
             },
         };

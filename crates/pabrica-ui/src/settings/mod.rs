@@ -1131,6 +1131,7 @@ fn screen_context(section: Section, value: &Value) -> ScreenContext {
         Section::Pagerduty => &["pagerduty"],
         Section::Devops => &["devops"],
         Section::Network => &["network"],
+        Section::Microphone => &["voice"],
         Section::Appearance => &["app.theme", "appearance", "ui.webview"],
         Section::Pinned => &["ui.pins"],
         Section::WebKeys => &["ui.web_keys"],
