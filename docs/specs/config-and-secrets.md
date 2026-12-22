@@ -11,7 +11,7 @@
 - **Edits apply live.** Save the file and the app reloads it within a second. The Settings page and the file always agree.
 - **A broken file never crashes the app.** The last good config stays active and a banner shows the line and the error.
 - **Secrets never touch the file.** Tokens go to Windows Credential Manager, macOS Keychain or the Linux Secret Service.
-- **Unknown keys are kept** with a warning, so a newer config still loads in an older build.
+- **Unknown keys are kept** with a warning, so a newer config still loads in an older build. Keys pabrica dropped on purpose (`REMOVED_KEYS` in `store.rs`) give no warning and go at the next save.
 
 ## Folders
 

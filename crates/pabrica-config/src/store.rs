@@ -378,6 +378,7 @@ fn parse(text: &str) -> Result<Parsed, Vec<ConfigProblem>> {
             message: "the file must be a mapping of sections such as `app:`".into(),
         }]);
     }
+    drop_removed_keys(&mut raw);
     let errors: Vec<_> = config
         .validate()
         .into_iter()
@@ -426,6 +427,18 @@ fn failing_key(text: &str) -> Option<String> {
         })
     });
     key
+}
+
+/// Keys pabrica once read and dropped on purpose: no warning, and the next save leaves them out.
+const REMOVED_KEYS: [(&str, &str); 2] =
+    [("pagerduty", "auto_investigate"), ("pagerduty", "rules")];
+
+fn drop_removed_keys(raw: &mut Value) {
+    for (section, key) in REMOVED_KEYS {
+        if let Some(s) = raw.get_mut(section).and_then(Value::as_object_mut) {
+            s.remove(key);
+        }
+    }
 }
 
 fn first_line(s: &str) -> String {
@@ -937,6 +950,23 @@ mod tests {
         let reopened = ConfigStore::open(s.path()).unwrap();
         assert!(reopened.problems().is_empty(), "{:?}", reopened.problems());
         assert_eq!(reopened.current().devops.environments, *envs);
+    }
+
+    #[test]
+    fn removed_keys_load_without_a_warning_and_go_at_the_next_save() {
+        let (_dir, s) = store();
+        let old = "pagerduty:\n  auto_investigate: true\n  rules:\n    - service: P1\n      action: todo\n  future_knob: 7\n";
+        std::fs::write(s.path(), old).unwrap();
+        assert!(s.reload());
+        let keys: Vec<_> = s.problems().into_iter().filter_map(|p| p.key).collect();
+        assert_eq!(keys, ["pagerduty.future_knob"]);
+        assert_eq!(std::fs::read_to_string(s.path()).unwrap(), old);
+
+        block_on(s.set("devops.refresh_secs", json!(30))).unwrap();
+        let text = std::fs::read_to_string(s.path()).unwrap();
+        assert!(!text.contains("auto_investigate"), "{text}");
+        assert!(!text.contains("rules:"), "{text}");
+        assert!(text.contains("future_knob: 7"), "{text}");
     }
 
     #[test]
