@@ -42,7 +42,10 @@ impl KubeApi for DemoKube {
     async fn events(&self, _: &str, _: &str, _: &str) -> Result<Vec<K8sEvent>, String> {
         Ok(items(include_str!("fixtures/events.json")))
     }
-    async fn logs(&self, _: &str, _: &str, _: &str, c: &str, _: u32) -> Result<String, String> {
+    async fn logs(&self, _: &str, _: &str, pod: &str, c: &str, _: u32) -> Result<String, String> {
+        if crashing(pod) {
+            return Ok(CRASH.iter().map(|(_, l)| format!("{l}\n")).collect());
+        }
         Ok(format!(
             "{c} starting\n{c} listening on :8080\n{c} level=warn slow request 1.2s\n"
         ))
@@ -74,13 +77,23 @@ impl KubeApi for DemoKube {
         &self,
         _: &str,
         _: &str,
-        _: &str,
+        pod: &str,
         c: &str,
-        _: Option<Timestamp>,
+        since: Option<Timestamp>,
         _: u32,
     ) -> Result<String, String> {
         let now = chrono::Utc::now();
         let at = |secs: i64| (now - chrono::Duration::seconds(secs)).to_rfc3339();
+        if crashing(pod) {
+            // The container is down between restarts, so a tail gets nothing new.
+            return Ok(match since {
+                Some(_) => String::new(),
+                None => CRASH
+                    .iter()
+                    .map(|(secs, l)| format!("{} {l}\n", at(*secs)))
+                    .collect(),
+            });
+        }
         Ok(format!(
             "{} {c} started\n{} {c} level=warn slow request 1.2s\n{} {c} level=error upstream timed out\n",
             at(90),
@@ -88,6 +101,57 @@ impl KubeApi for DemoKube {
             at(5)
         ))
     }
+}
+
+/// The fixture pod in `CrashLoopBackOff`.
+fn crashing(pod: &str) -> bool {
+    pod.starts_with("alarms-worker")
+}
+
+/// Its last run, as (seconds ago, line): it cannot reach its queue, so it panics and exits with 1.
+const CRASH: [(i64, &str); 11] = [
+    (
+        74,
+        "level=info msg=\"alarms-worker 0.9 starting\" restart=14",
+    ),
+    (
+        74,
+        "level=info msg=\"config loaded\" queue=amqp://alarms-queue.alarms:5672",
+    ),
+    (
+        73,
+        "level=warn msg=\"queue not reachable, retrying\" attempt=1 of=3 error=\"connection refused\"",
+    ),
+    (
+        68,
+        "level=warn msg=\"queue not reachable, retrying\" attempt=2 of=3 error=\"connection refused\"",
+    ),
+    (
+        58,
+        "level=error msg=\"queue not reachable\" attempt=3 of=3 error=\"connection refused\"",
+    ),
+    (58, "thread 'main' panicked at src/queue.rs:88:14:"),
+    (
+        58,
+        "could not connect to alarms-queue.alarms:5672: Connection refused (os error 111)",
+    ),
+    (
+        58,
+        "   3: alarms_worker::queue::connect at ./src/queue.rs:88",
+    ),
+    (58, "   4: alarms_worker::main at ./src/main.rs:31"),
+    (
+        58,
+        "note: run with `RUST_BACKTRACE=full` for a verbose backtrace",
+    ),
+    (57, "level=error msg=\"exiting\" code=1"),
+];
+
+/// The text an Insights query looks for: `insights_query` writes it as `like /text/`.
+fn wanted(query: &str) -> Option<regex::Regex> {
+    let (_, rest) = query.split_once("@message like /")?;
+    let end = rest.rfind("/\n").unwrap_or(rest.len().saturating_sub(1));
+    regex::Regex::new(&rest.get(..end)?.replace("\\/", "/")).ok()
 }
 
 /// Demo CloudWatch: a few lines per group in the asked window, two sharing a trace id.
@@ -136,8 +200,12 @@ impl LogsApi for DemoLogs {
         req: &InsightsRequest,
     ) -> Result<Vec<InsightsRow>, String> {
         let mut rows = Vec::new();
+        let wanted = wanted(&req.query);
         for g in &req.groups {
             for e in demo_events(g, req.start_secs * 1000, req.end_secs * 1000) {
+                if wanted.as_ref().is_some_and(|w| !w.is_match(&e.message)) {
+                    continue;
+                }
                 let ts = chrono::DateTime::from_timestamp_millis(e.at_ms)
                     .map(|t| t.format("%Y-%m-%d %H:%M:%S%.3f").to_string())
                     .unwrap_or_default();
@@ -224,5 +292,48 @@ mod demo_tests {
             .await
             .unwrap();
         assert_eq!(hits.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_insights_search_keeps_only_the_lines_that_match() {
+        for (text, n) in [("", 3), ("error", 1), ("1200 ms", 1), ("a/b", 0)] {
+            let req = InsightsRequest {
+                groups: vec!["/ecs/doors-api".into()],
+                query: insights_query(text, &[], 100),
+                start_secs: 0,
+                end_secs: 600,
+                limit: 100,
+            };
+            let src = CloudWatchSource::default();
+            assert_eq!(
+                DemoLogs.insights(&src, &req).await.unwrap().len(),
+                n,
+                "{text}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_crashing_pods_log_says_why_it_crashed() {
+        let bad = "alarms-worker-5f8d7c9b8-xyz12";
+        assert!(
+            pods()
+                .iter()
+                .any(|p| p.metadata.name.as_deref() == Some(bad))
+        );
+        let log = |pod: &'static str, since| {
+            DemoKube.timed_logs("demo", "alarms", pod, "worker", since, 300)
+        };
+        let text = log(bad, None).await.unwrap();
+        assert!(
+            text.contains("panicked") && text.contains("Connection refused"),
+            "{text}"
+        );
+        assert!(
+            text.lines().all(|l| l.starts_with("20")),
+            "every line has a time"
+        );
+        assert_eq!(log(bad, Some(chrono::Utc::now())).await.unwrap(), "");
+        assert!(!log("doors-api-1", None).await.unwrap().contains("panicked"));
     }
 }

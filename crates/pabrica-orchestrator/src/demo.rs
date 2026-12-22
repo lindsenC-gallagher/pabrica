@@ -98,6 +98,7 @@ pub fn demo_config_patch() -> serde_json::Value {
                 "aws": { "profile": "demo", "region": "ap-southeast-2" },
                 "log_groups": ["/ecs/doors-api", "/ecs/alarms-api"],
             }],
+            "log_stars": { "demo": ["/ecs/doors-api", "/ecs/alarms-api"] },
             "s3_logs": { "demo": ["demo-logs/cloudfront/", "demo-logs/exports/doors-api/"] },
         },
     })
@@ -408,7 +409,29 @@ fn seed_board(store: &Store) -> anyhow::Result<()> {
         store.put_work_item_snapshot(w)?;
     }
     store.kv_set("orchestrator.paused", &true)?;
+    let inc = seeded_incident(chrono::Utc::now());
+    let open = crate::pagerduty::Incidents::from([(inc.id.clone(), inc)]);
+    store.kv_set(crate::pagerduty::KV, &open)?;
     Ok(())
+}
+
+/// Tells the same story as the demo cluster: the alarms worker cannot reach its queue.
+#[cfg(feature = "demo")]
+fn seeded_incident(now: pabrica_core::Timestamp) -> pabrica_core::Incident {
+    pabrica_core::Incident {
+        id: "QDEMOSEED".into(),
+        number: 1042,
+        title: "alarms-worker is crash looping".into(),
+        status: pabrica_core::IncidentStatus::Triggered,
+        urgency: pabrica_core::IncidentUrgency::High,
+        service: pabrica_core::IncidentService {
+            id: "PDEMO2".into(),
+            name: "alarms-worker".into(),
+        },
+        url: "https://example.pagerduty.com/incidents/QDEMOSEED".into(),
+        created_at: now - chrono::Duration::minutes(40),
+        assignees: vec!["Me (demo)".into()],
+    }
 }
 
 /// Deletes the demo folders and the demo keystore entries; nothing else. Fails while a demo app runs.
@@ -477,6 +500,13 @@ mod tests {
         }
         let store = Store::open(&p.data_dir.join("pabrica.db")).unwrap();
         assert!(store.rows(false).unwrap().len() >= 3);
+        let open: crate::pagerduty::Incidents =
+            store.kv_get(crate::pagerduty::KV).unwrap().unwrap();
+        assert_eq!(open.len(), 1, "one incident to look into");
+        assert_eq!(
+            cfg.devops.log_stars["demo"],
+            cfg.devops.environments[0].log_groups
+        );
         assert_eq!(
             store.kv_get::<bool>("orchestrator.paused").unwrap(),
             Some(true)

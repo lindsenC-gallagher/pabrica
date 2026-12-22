@@ -67,7 +67,7 @@ pagerduty:
 | `incident.set_status {id, status}` | Window only. `id` is the PagerDuty id; `status` is `acknowledged` or `resolved` |
 | `pagerduty.test {token?}` | Checks a token (the typed one, else the saved one) |
 
-The demo window can raise a pretend incident (`demo {"action":"incident", ...}`).
+A new demo profile starts with one open incident. The demo window can raise more (`demo {"action":"incident", ...}`).
 
 ## Status
 
