@@ -200,6 +200,26 @@ pub fn may_navigate(url: &str) -> bool {
     web_scheme(url) || url.starts_with("about:") || url.starts_with("blob:")
 }
 
+/// The URL typed text in the address box goes to: `https://` added when it has no scheme.
+/// `None` for anything a web tab may not show, such as `file:` or `javascript:`.
+pub fn address_url(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() || text.contains(char::is_whitespace) {
+        return None;
+    }
+    // `localhost:3000` is a host and port, `mailto:x` a scheme.
+    let scheme = text.split_once(':').filter(|(s, rest)| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+            && !rest.starts_with(|c: char| c.is_ascii_digit())
+    });
+    let url = match scheme {
+        Some(_) => text.to_owned(),
+        None => format!("https://{text}"),
+    };
+    may_navigate(&url).then_some(url)
+}
+
 /// Whether page `from` may send `message`. Copy and icon fetches only from code hosts (S11).
 pub fn page_may_send(policy: &LinkPolicy, from: &str, message: &PageMessage) -> bool {
     matches!(
@@ -684,6 +704,31 @@ mod tests {
         }
         assert!(!web_scheme("mailto:me@example.com"));
         assert!(may_navigate("https://login.example.com/sso"));
+    }
+
+    #[test]
+    fn a_typed_address_gets_https_and_keeps_the_link_rules() {
+        for (typed, url) in [
+            ("github.com/o/r", "https://github.com/o/r"),
+            ("  example.com  ", "https://example.com"),
+            ("localhost:3000/x", "https://localhost:3000/x"),
+            ("http://intranet/a", "http://intranet/a"),
+            ("HTTPS://Example.com", "HTTPS://Example.com"),
+            ("about:blank", "about:blank"),
+        ] {
+            assert_eq!(address_url(typed).as_deref(), Some(url), "{typed}");
+        }
+        for typed in [
+            "",
+            "   ",
+            "two words",
+            "file:///C:/x.bat",
+            "javascript:alert(1)",
+            "mailto:me@example.com",
+            "ms-msdt:/id x",
+        ] {
+            assert_eq!(address_url(typed), None, "{typed}");
+        }
     }
 
     #[test]

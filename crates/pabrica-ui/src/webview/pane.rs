@@ -8,13 +8,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    Bounds, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    Window, canvas, div, prelude::FluentBuilder, px,
+    AppContext as _, Bounds, Context, Entity, EventEmitter, Focusable as _, InteractiveElement,
+    IntoElement, ParentElement, Render, Styled, Window, canvas, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::menu::DropdownMenu as _;
 use gpui_component::menu::PopupMenuItem;
-use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, IconName, Placement, Sizable, h_flex, v_flex};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
@@ -40,6 +41,9 @@ pub struct WebPane {
     /// The URL it opened with; `url` follows navigation.
     home: String,
     title: String,
+    /// The address box: shows `url`, and takes a typed address.
+    address: Entity<InputState>,
+    _typed: gpui::Subscription,
     /// The favicon's URL and, once fetched, its image.
     icon: Option<(String, Option<Arc<gpui::Image>>)>,
     view: Rc<RefCell<Option<WebView>>>,
@@ -83,9 +87,9 @@ impl WebPane {
             let _ = this.update(cx, |this, cx| this.started_with(built, context, cx));
         });
         let view = Rc::new(RefCell::new(None));
-        let pump = cx.spawn(async move |this, cx| {
+        let pump = cx.spawn_in(window, async move |this, cx| {
             while let Ok(report) = rx.recv_async().await {
-                let done = this.update(cx, |this, cx| match report {
+                let done = this.update_in(cx, |this, window, cx| match report {
                     Report::Title(t) => {
                         this.title = t;
                         cx.notify();
@@ -98,6 +102,7 @@ impl WebPane {
                             serde_json::Value::Null,
                         );
                         this.url = u;
+                        this.show_url(window, cx);
                         cx.notify();
                     }
                     Report::Open(u) => {
@@ -125,11 +130,21 @@ impl WebPane {
                 cx.notify();
             }
         });
+        let address = cx.new(|cx| InputState::new(window, cx).default_value(url.clone()));
+        let typed = cx.subscribe_in(&address, window, |this, _, ev, window, cx| match ev {
+            InputEvent::PressEnter { secondary, .. } => this.go_to_address(*secondary, window, cx),
+            // As in a browser, the first click selects the whole address.
+            InputEvent::Focus => this.address.update(cx, |s, cx| s.select_all(window, cx)),
+            InputEvent::Blur => this.show_url(window, cx),
+            _ => {}
+        });
         Self {
             title: url.clone(),
             icon: None,
             home: url.clone(),
             url,
+            address,
+            _typed: typed,
             view,
             shown: Cell::new(true),
             failed: false,
@@ -139,6 +154,45 @@ impl WebPane {
             keys: super::policy(cx).keys,
             _keys: keys,
         }
+    }
+
+    /// Puts the page's URL back in the address box, unless the box is being typed in.
+    fn show_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.url.clone();
+        self.address.update(cx, |s, cx| {
+            if !s.focus_handle(cx).is_focused(window) && s.value() != url {
+                s.set_value(url, window, cx);
+            }
+        });
+    }
+
+    /// Enter in the address box: go there, or with Ctrl open it in the system browser.
+    fn go_to_address(&mut self, external: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.address.read(cx).value();
+        let Some(url) = super::address_url(&typed) else {
+            crate::telemetry::error(cx, "web.bad_address", &typed);
+            return;
+        };
+        crate::telemetry::ui(
+            cx,
+            "web.address",
+            Some(url.clone()),
+            serde_json::Value::Null,
+        );
+        if external {
+            super::open_external(&url, cx);
+        } else {
+            self.url = url.clone();
+            self.with_view(|v| v.load_url(&url));
+        }
+        self.leave_address(window, cx);
+    }
+
+    /// Esc or Enter: the box lets go of the keys and shows the page's URL; the page takes them.
+    fn leave_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.blur(cx);
+        self.show_url(window, cx);
+        self.focus_page();
     }
 
     /// Keeps the new web view, or sends the page to the browser when it did not start.
@@ -306,6 +360,7 @@ impl WebPane {
                 .ghost()
                 .small()
                 .tooltip(tip)
+                .tooltip_placement(Placement::Left)
                 .dropdown_menu(move |mut menu, _, _| {
                     let h = host.clone();
                     menu = menu.item(
@@ -359,6 +414,7 @@ impl WebPane {
                 Button::new("web-back")
                     .icon(IconName::ArrowLeft)
                     .tooltip(back)
+                    .tooltip_placement(Placement::Right)
                     .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, _| this.with_view(|v| v.go_back()))),
@@ -367,6 +423,7 @@ impl WebPane {
                 Button::new("web-forward")
                     .icon(IconName::ArrowRight)
                     .tooltip(forward)
+                    .tooltip_placement(Placement::Right)
                     .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, _| this.with_view(|v| v.go_forward()))),
@@ -375,6 +432,7 @@ impl WebPane {
                 Button::new("web-reload")
                     .icon(IconName::RefreshCw)
                     .tooltip("Reload  F5")
+                    .tooltip_placement(Placement::Right)
                     .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, _| this.with_view(|v| v.reload()))),
@@ -383,14 +441,11 @@ impl WebPane {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(theme.secondary)
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .truncate()
-                    .child(url.clone()),
+                    // The box lets Esc through: restore the URL and give the keys back.
+                    .on_action(
+                        cx.listener(|this, _: &Escape, window, cx| this.leave_address(window, cx)),
+                    )
+                    .child(Input::new(&self.address).small().aria_label("Address")),
             )
             .children(self.keys_button())
             .child(
@@ -398,6 +453,7 @@ impl WebPane {
                     .icon(IconName::ExternalLink)
                     .label("Open in browser")
                     .tooltip("Open in your browser  Ctrl+O")
+                    .tooltip_placement(Placement::Left)
                     .ghost()
                     .small()
                     .on_click(move |_, _, cx| super::open_external(&url, cx)),
@@ -609,6 +665,89 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    /// The native page draws over GPUI, so a toolbar tooltip must open beside its button,
+    /// inside the toolbar, never above or below it (later.md 2026-12-22).
+    #[test]
+    fn every_toolbar_tooltip_opens_beside_its_button() {
+        let src = include_str!("pane.rs");
+        let lines: Vec<&str> = src.lines().collect();
+        let tips: Vec<usize> = (0..lines.len())
+            .filter(|&i| lines[i].trim_start().starts_with(".tooltip("))
+            .collect();
+        assert!(tips.len() >= 5, "found {} tooltips", tips.len());
+        for i in tips {
+            assert!(
+                lines[i + 1].contains(".tooltip_placement(Placement::Left)")
+                    || lines[i + 1].contains(".tooltip_placement(Placement::Right)"),
+                "line {}: a tooltip without a side placement",
+                i + 1
+            );
+        }
+    }
+
+    /// The test window has no native handle, so the page never starts; the toolbar still draws.
+    #[gpui::test]
+    fn the_address_box_selects_all_goes_on_enter_and_esc_puts_the_url_back(
+        app: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+        app.update(gpui_component::init);
+        let mut pane = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let p = cx.new(|cx| super::WebPane::new("https://example.com/a".into(), window, cx));
+            pane = Some(p.clone());
+            gpui_component::Root::new(p, window, cx)
+        });
+        let pane = pane.unwrap();
+        // Focus events only fire in the active window.
+        cx.update(|window, _| window.activate_window());
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        };
+        let value = |cx: &mut gpui::VisualTestContext| {
+            pane.read_with(cx, |p, cx| p.address.read(cx).value().to_string())
+        };
+        let focus = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let a = pane.read(cx).address.clone();
+                a.update(cx, |s, cx| s.focus(window, cx));
+            });
+            draw(cx);
+        };
+        draw(cx);
+        assert_eq!(value(cx), "https://example.com/a");
+
+        // Focus selects it all, so typing replaces it; Esc puts the URL back.
+        focus(cx);
+        cx.simulate_input("typo");
+        assert_eq!(value(cx), "typo");
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert_eq!(value(cx), "https://example.com/a");
+
+        focus(cx);
+        cx.simulate_input("github.com/o/r");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        assert_eq!(
+            pane.read_with(cx, |p, _| p.url.clone()),
+            "https://github.com/o/r"
+        );
+        assert_eq!(value(cx), "https://github.com/o/r");
+
+        focus(cx);
+        cx.simulate_input("example.org");
+        cx.simulate_keystrokes("ctrl-enter");
+        draw(cx);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.org"));
+        assert_eq!(
+            pane.read_with(cx, |p, _| p.url.clone()),
+            "https://github.com/o/r"
+        );
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn ado_hosts_get_windows_sign_in_and_wry_defaults_stay() {
