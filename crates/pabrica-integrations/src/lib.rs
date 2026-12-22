@@ -11,6 +11,7 @@ pub mod gitlab;
 mod http;
 pub mod pagerduty;
 pub mod poller;
+pub mod prometheus;
 mod provider;
 pub mod web;
 

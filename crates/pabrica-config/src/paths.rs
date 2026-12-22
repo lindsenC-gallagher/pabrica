@@ -84,6 +84,11 @@ impl Paths {
         self.config_dir.join("config.yaml")
     }
 
+    /// Prometheus dashboard files (`metrics.rs`).
+    pub fn dashboards_dir(&self) -> PathBuf {
+        self.config_dir.join("dashboards")
+    }
+
     pub fn themes_dir(&self) -> PathBuf {
         self.config_dir.join("themes")
     }

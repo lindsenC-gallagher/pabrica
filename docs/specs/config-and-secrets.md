@@ -66,6 +66,8 @@ pagerduty:           # incidents on the DevOps page (docs/specs/integrations-pag
   services: [PSVC123]  # empty: every service the token sees
   poll_secs: 60
 verification:        # where a Verify matrix task checks a change; passwords in the keystore as verify:<name>
+# Prometheus dashboards are files, not config keys: <config>/dashboards/*.yaml (docs/specs/devops.md).
+# Each environment's prometheus_url is their source; a token goes in the keystore as prometheus:<env name>.
   environments:
     - { name: CC 9.30 on-prem, product_version: "9.30", deployment: onprem, url: https://cc930.test.local,
         username: tester, notes: Use the Doors site.,
