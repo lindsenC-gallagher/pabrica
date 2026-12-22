@@ -181,8 +181,6 @@ pub struct State {
     pub incidents: crate::pagerduty::Incidents,
     /// My PagerDuty on-call shifts from the last read; never saved.
     pub shifts: Vec<pabrica_integrations::pagerduty::OnCallShift>,
-    /// My PagerDuty on-call shifts from the last read; never saved.
-    pub shifts: Vec<pabrica_integrations::pagerduty::OnCallShift>,
     /// The latest Claude rate-limit report per window; never saved.
     pub claude_limits: pabrica_core::ClaudeLimits,
     pub last_toast: HashMap<RowId, Timestamp>,
@@ -293,7 +291,6 @@ impl State {
             web_hosts: Vec::new(),
             auto_start_pending: HashMap::new(),
             claude_limits: Default::default(),
-            shifts: Vec::new(),
             shifts: Vec::new(),
             incidents: loaded
                 .kv
