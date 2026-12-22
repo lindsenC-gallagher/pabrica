@@ -8,7 +8,7 @@ license.workspace = true
 # Ordered task map: the hours matrix follows the order tasks are written in.
 indexmap = { version = "2.15", features = ["serde"] }
 # Time zones by IANA name, with the database bundled on Windows (already in the tree via k8s-openapi).
-jiff = "0.2.46"
+jiff = { version = "0.2.46", features = ["serde"] }
 regex.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true

@@ -422,6 +422,12 @@ pub enum Command {
     /// A PromQL query against an environment's Prometheus, for a metrics dashboard panel.
     #[serde(rename = "metrics.query")]
     MetricsQuery(crate::devops::MetricsQuery),
+    /// An environment's CloudWatch log groups, starred ones first (`devops.log_stars`).
+    #[serde(rename = "devops.log_groups")]
+    DevopsLogGroups { env: String },
+    /// Sets up the Logs page (environment, groups, time range, filter, find, trace) and reads.
+    #[serde(rename = "logs.set_view")]
+    LogsSetView(crate::devops::LogsView),
     /// Sends one request from a REST collection; secrets fill in inside the engine.
     #[serde(rename = "rest.send")]
     RestSend(crate::rest::RestSend),
@@ -1093,6 +1099,11 @@ impl Command {
             Access::Read,
         ),
         m(
+            "devops.log_groups",
+            "An environment's CloudWatch log groups (DescribeLogGroups), starred ones first",
+            Access::Read,
+        ),
+        m(
             "metrics.query",
             "A PromQL query against an environment's Prometheus, as a dashboard panel runs it",
             Access::Read,
@@ -1105,6 +1116,11 @@ impl Command {
         m(
             "devops.pod_logs",
             "A pod's log lines with times; since gives only newer ones, for a live tail",
+            Access::Read,
+        ),
+        m(
+            "logs.set_view",
+            "Sets up the Logs page for the user to see: env, groups, minutes, end, filter, mode, find, trace; it reads at once unless fill_only",
             Access::Read,
         ),
         m(
@@ -1356,6 +1372,8 @@ impl Command {
             DevopsTrace { .. } => "devops.trace",
             DevopsAws { .. } => "devops.aws",
             MetricsQuery(_) => "metrics.query",
+            DevopsLogGroups { .. } => "devops.log_groups",
+            LogsSetView(_) => "logs.set_view",
             DevopsResources { .. } => "devops.resources",
             DevopsPodLogs { .. } => "devops.pod_logs",
             RestSend(_) => "rest.send",
@@ -1578,6 +1596,7 @@ pub enum Reply {
     Metrics(Vec<crate::devops::MetricSeries>),
     Resources(Box<ResourceList>),
     PodLogs(Box<PodLogs>),
+    LogGroups(Vec<crate::devops::LogGroupInfo>),
     Rest(Box<crate::rest::RestResponse>),
     Incidents(Vec<Incident>),
     Terminal {
@@ -1742,6 +1761,8 @@ pub enum Event {
     Navigate {
         route: Route,
     },
+    /// `logs.set_view`: the Logs page shows this.
+    LogsView { view: Box<crate::devops::LogsView> },
     /// `app.action`: the GUI runs this action, e.g. `board::CloseRow`.
     Action {
         name: String,
@@ -1787,6 +1808,7 @@ impl Event {
                 Topic::Terminal(*id)
             }
             Event::Navigate { .. }
+            | Event::LogsView { .. }
             | Event::Action { .. }
             | Event::Focus
             | Event::ConfirmRequest { .. } => Topic::App,
