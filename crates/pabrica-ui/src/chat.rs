@@ -48,6 +48,13 @@ pub struct AskAbout {
     pub prompt: Option<String>,
 }
 
+/// Opens the chat and asks `prompt` in a new conversation, as the Logs page's summary does.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = pabrica, no_json)]
+pub struct AskText {
+    pub prompt: String,
+}
+
 /// The key that sends the prompt off as a new Prompt row.
 const CREATE_ROW_KEYS: &str = "ctrl-shift-enter";
 
@@ -752,6 +759,12 @@ impl ChatPanel {
         self.speak_answer = false;
         self.refresh_chats(cx);
         cx.notify();
+    }
+
+    /// Asks `text` in a new chat.
+    pub fn ask_new(&mut self, text: String, cx: &mut Context<Self>) {
+        self.new_chat(cx);
+        self.ask(text, cx);
     }
 
     /// Asks a spoken question in a new chat; the first sentence of its answer is read aloud.

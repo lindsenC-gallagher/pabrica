@@ -23,6 +23,24 @@ pub fn handles(c: &Command) -> bool {
             | Command::DevopsResources { .. }
             | Command::DevopsPodLogs { .. }
             | Command::MetricsQuery(_)
+            | Command::LogsS3List(_)
+            | Command::LogsS3Read(_)
+    )
+}
+
+/// The Logs page's commands, refused while `features.logs` is off.
+pub fn logs_refused(config: &Config, c: &Command) -> Option<EngineError> {
+    let logs = matches!(
+        c,
+        Command::LogsSetView(_) | Command::LogsS3List(_) | Command::LogsS3Read(_)
+    );
+    (logs && !config.features.logs).then(logs_off)
+}
+
+pub fn logs_off() -> EngineError {
+    EngineError::new(
+        ErrorCode::Unsupported,
+        "the Logs page is switched off (features.logs)",
     )
 }
 
@@ -82,6 +100,9 @@ pub async fn run(
     secrets: Option<&dyn SecretStore>,
     now: Timestamp,
 ) -> Result<Reply, EngineError> {
+    if let Some(e) = logs_refused(config, &command) {
+        return Err(e);
+    }
     // Regions become targets of their own (`integration/US`), so lookups by name and the lights see each.
     let cfg = &config.devops.by_region();
     match command {
@@ -109,6 +130,11 @@ pub async fn run(
             .map(|r| Reply::Logs(Box::new(r))),
         Command::DevopsAws { env } => d.aws(cfg, &env).await.map(|s| Reply::Aws(Box::new(s))),
         Command::DevopsLogGroups { env } => d.log_groups(cfg, &env).await.map(Reply::LogGroups),
+        Command::LogsS3List(q) => d
+            .s3_list(cfg, &q)
+            .await
+            .map(|l| Reply::S3Listing(Box::new(l))),
+        Command::LogsS3Read(q) => d.s3_read(cfg, &q).await.map(|t| Reply::S3Text(Box::new(t))),
         Command::MetricsQuery(q) => metrics(config, secrets, &q, now).await.map(Reply::Metrics),
         Command::DevopsResources { kind, filter } => Ok(Reply::Resources(Box::new(
             d.resources(cfg, kind, &filter).await,
@@ -291,5 +317,41 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.message.contains("https"), "{}", e.message);
+    }
+
+    #[tokio::test]
+    async fn the_logs_commands_are_refused_while_the_logs_page_is_off() {
+        let mut config = Config::default();
+        config
+            .devops
+            .environments
+            .push(pabrica_config::Environment {
+                name: "integration".into(),
+                aws: pabrica_config::AwsTarget {
+                    profile: "dev".into(),
+                    region: "ap-southeast-2".into(),
+                },
+                ..Default::default()
+            });
+        let list = Command::LogsS3List(pabrica_core::S3List {
+            env: "integration".into(),
+            bucket: "logs".into(),
+            prefix: "cloudfront/".into(),
+            ..Default::default()
+        });
+        let d = Devops::demo();
+        let now = chrono::Utc::now();
+        let Ok(Reply::S3Listing(l)) = run(&d, list.clone(), &config, None, now).await else {
+            panic!("the demo bucket lists");
+        };
+        assert_eq!(l.objects.len(), 4);
+        config.features.logs = false;
+        let e = run(&d, list, &config, None, now).await.unwrap_err();
+        assert!(e.message.contains("features.logs"));
+        let view = Command::LogsSetView(Default::default());
+        assert!(logs_refused(&config, &view).is_some());
+        assert!(logs_refused(&config, &Command::DevopsLogGroups { env: "x".into() }).is_none());
+        config.features.logs = true;
+        assert!(logs_refused(&config, &view).is_none());
     }
 }

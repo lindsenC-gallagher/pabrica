@@ -192,7 +192,7 @@ impl LogsApi for DemoLogs {
 impl Devops {
     /// The demo profile's DevOps: canned answers, no kubeconfig, AWS or network.
     pub fn demo() -> Self {
-        Self::new(Arc::new(DemoKube), Arc::new(DemoLogs))
+        Self::new(Arc::new(DemoKube), Arc::new(DemoLogs)).with_s3(Arc::new(DemoS3))
     }
 }
 

@@ -10,7 +10,7 @@ mod manage;
 mod metrics;
 mod model;
 mod pd_web;
-mod time_range;
+pub(crate) mod time_range;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

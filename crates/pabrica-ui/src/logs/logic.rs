@@ -8,6 +8,8 @@ use pabrica_logs::filter::{Highlight, Op, Rule, RuleAction, Target};
 use pabrica_logs::parse::{Level, ParsedLine, TokenKind};
 use pabrica_logs::when::{self, Zone};
 
+use crate::devops::time_range::{TimeRange, Zone as RangeZone, parse_range};
+
 /// What a piece of a row is, so the view can colour it from the theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Paint {
@@ -393,6 +395,230 @@ impl CloudForm {
     }
 }
 
+/// `s` percent-encoded with `mark` in place of `%`; letters, digits and `keep` stay as they are.
+fn encode(s: &str, mark: char, keep: &str, upper: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || keep.as_bytes().contains(&b) {
+            out.push(b as char);
+        } else if upper {
+            out.push_str(&format!("{mark}{b:02X}"));
+        } else {
+            out.push_str(&format!("{mark}{b:02x}"));
+        }
+    }
+    out
+}
+
+/// The Logs Insights query a read stands for, as the console shows it.
+pub fn insights_query(filter: &str) -> String {
+    let mut q = String::from("fields @timestamp, @message, @logStream, @log");
+    let f = filter.trim();
+    if !f.is_empty() {
+        let mut re = String::new();
+        for c in f.chars() {
+            if "\\.+*?()|[]{}^$/".contains(c) {
+                re.push('\\');
+            }
+            re.push(c);
+        }
+        q.push_str(&format!("\n| filter @message like /{re}/"));
+    }
+    q.push_str("\n| sort @timestamp desc");
+    q
+}
+
+/// Logs Insights in the AWS console for `groups`, `query` and the range, in UTC. The console
+/// reads its state from the fragment, values `*`-encoded inside a `$`-encoded `queryDetail`.
+pub fn insights_url(
+    region: &str,
+    groups: &[String],
+    query: &str,
+    start: Timestamp,
+    end: Timestamp,
+) -> String {
+    let star = |s: &str| encode(s, '*', "-_.", false);
+    let iso = |t: Timestamp| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    let sources: String = groups.iter().map(|g| format!("~'{}", star(g))).collect();
+    let detail = format!(
+        "~(end~'{}~start~'{}~timeType~'ABSOLUTE~tz~'UTC~editorString~'{}~source~({sources}))",
+        star(&iso(end)),
+        star(&iso(start)),
+        star(query)
+    );
+    let fragment = encode(&format!("?queryDetail={detail}"), '$', "-_.!~*'()", true);
+    format!(
+        "{}#logsV2:logs-insights{fragment}",
+        console_home(region, "cloudwatch")
+    )
+}
+
+fn console_home(region: &str, service: &str) -> String {
+    match region.trim() {
+        "" => format!("https://console.aws.amazon.com/{service}/home"),
+        r => format!("https://{r}.console.aws.amazon.com/{service}/home?region={r}"),
+    }
+}
+
+/// The S3 console page of an object, or of a folder when `key` is empty or ends in `/`.
+pub fn s3_console_url(region: &str, bucket: &str, key: &str) -> String {
+    let page = if key.is_empty() || key.ends_with('/') {
+        "buckets"
+    } else {
+        "object"
+    };
+    let mut url = format!(
+        "https://s3.console.aws.amazon.com/s3/{page}/{}",
+        encode(bucket, '%', "-_.", true)
+    );
+    let mut query = Vec::new();
+    if !region.trim().is_empty() {
+        query.push(format!("region={}", region.trim()));
+    }
+    if !key.is_empty() {
+        query.push(format!("prefix={}", encode(key, '%', "-_./", true)));
+    }
+    if !query.is_empty() {
+        url.push('?');
+        url.push_str(&query.join("&"));
+    }
+    url
+}
+
+/// Longest read the range box asks for.
+const MAX_RANGE_MINUTES: u32 = 60 * 24 * 31;
+
+/// The range box as minutes back and an end (unset: now). Takes minutes (`60`), a duration
+/// (`45m`, `3d`) or `<from> to <to>` as the DevOps dashboards' picker does, read in `zone`.
+pub fn read_range(
+    text: &str,
+    now: i64,
+    zone: RangeZone,
+) -> Result<(u32, Option<Timestamp>), String> {
+    let t = text.trim();
+    if let Ok(n) = t.parse::<u32>() {
+        return Ok((n.clamp(1, MAX_RANGE_MINUTES), None));
+    }
+    let minutes = |secs: u64| {
+        u32::try_from(secs.div_ceil(60))
+            .unwrap_or(u32::MAX)
+            .clamp(1, MAX_RANGE_MINUTES)
+    };
+    match parse_range(t, now, zone)? {
+        TimeRange::Last(s) => Ok((minutes(s), None)),
+        TimeRange::Between(a, b) => Ok((
+            minutes(b.saturating_sub(a).unsigned_abs()),
+            chrono::DateTime::from_timestamp(b, 0),
+        )),
+    }
+}
+
+/// From and to for an S3 listing; a blank box lists every date.
+pub fn s3_range(
+    text: &str,
+    now: i64,
+    zone: RangeZone,
+) -> Result<(Option<Timestamp>, Option<Timestamp>), String> {
+    if text.trim().is_empty() {
+        return Ok((None, None));
+    }
+    let (minutes, end) = read_range(text, now, zone)?;
+    let to = end.unwrap_or_else(|| chrono::DateTime::from_timestamp(now, 0).unwrap_or_default());
+    Ok((
+        Some(to - chrono::Duration::minutes(i64::from(minutes))),
+        end,
+    ))
+}
+
+/// The range box's text for a form: `60`, or `2026-12-22 09:00 to 2026-12-22 12:30` in `zone`.
+pub fn range_text(minutes: u32, end: Option<Timestamp>, zone: RangeZone) -> String {
+    let Some(end) = end else {
+        return minutes.to_string();
+    };
+    let to = end.timestamp();
+    let from = to - i64::from(minutes) * 60;
+    let fmt = |s: i64| {
+        zone.wall(s)
+            .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_default()
+    };
+    format!("{} to {}", fmt(from), fmt(to))
+}
+
+/// A saved place, `bucket/prefix` (an `s3://` in front is dropped), as bucket and prefix.
+pub fn split_place(place: &str) -> (String, String) {
+    let p = place.trim().trim_start_matches("s3://");
+    match p.split_once('/') {
+        Some((b, rest)) => (b.to_owned(), rest.to_owned()),
+        None => (p.to_owned(), String::new()),
+    }
+}
+
+/// The folder above `prefix`: `a/b/` is under `a/`, and `a/` is under the bucket.
+pub fn parent_prefix(prefix: &str) -> String {
+    let p = prefix.trim_end_matches('/');
+    match p.rfind('/') {
+        Some(i) => p[..=i].to_owned(),
+        None => String::new(),
+    }
+}
+
+/// Lines Claude is shown at most, and characters.
+pub const ASK_LINES: usize = 300;
+pub const ASK_CHARS: usize = 24_000;
+
+/// Which of `total` shown lines Claude sees: all when they fit, else the first and last halves.
+pub fn ask_sample(total: usize, cap: usize) -> Vec<usize> {
+    if total <= cap {
+        return (0..total).collect();
+    }
+    let half = cap / 2;
+    (0..half).chain(total - (cap - half)..total).collect()
+}
+
+/// The read-only question for Claude about the lines shown: the local sentence counts, then
+/// the lines, each scrubbed of secrets, cut to [`ASK_CHARS`].
+pub fn claude_prompt(
+    title: &str,
+    shown: usize,
+    lines: &[(usize, &str)],
+    top: &[(u64, String)],
+) -> String {
+    let mut out = format!(
+        "Read only: do not change anything. Tell me what this log says, in a few short bullets: \
+         what happened, the errors and warnings and their likely cause, and anything unusual.\n\n\
+         Log: {title}. {shown} lines are shown on the Logs page"
+    );
+    if lines.len() < shown {
+        out.push_str(&format!("; you see {} of them", lines.len()));
+    }
+    out.push_str(".\n");
+    if !top.is_empty() {
+        out.push_str("\nMost common sentences (count, then the sentence with numbers as <n>):\n");
+        for (n, t) in top.iter().take(25) {
+            out.push_str(&format!("{n}  {}\n", pabrica_core::scrub_text(t)));
+        }
+    }
+    out.push_str("\nLines:\n```\n");
+    let mut last = None;
+    for (i, l) in lines {
+        if last.is_some_and(|p| p + 1 != *i) {
+            out.push_str("…\n");
+        }
+        last = Some(*i);
+        let line: String = l.chars().take(400).collect();
+        let line = pabrica_core::scrub_text(&line);
+        if out.len() + line.len() > ASK_CHARS {
+            out.push_str("… (cut to fit)\n");
+            break;
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out.push_str("```\n");
+    out
+}
+
 /// A stored size for people: "48.0 MB".
 pub fn size_text(bytes: Option<i64>) -> String {
     bytes
@@ -548,5 +774,124 @@ mod tests {
     fn the_other_zone_is_named() {
         assert!(other_zone(0, Zone::Utc, Zone::Local).ends_with("UTC"));
         assert!(other_zone(0, Zone::Utc, Zone::Utc).contains("local ("));
+    }
+
+    #[test]
+    fn the_insights_link_carries_the_groups_query_and_range() {
+        use chrono::TimeZone;
+        let start = chrono::Utc.with_ymd_and_hms(2026, 12, 22, 9, 0, 0).unwrap();
+        let end = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 22, 10, 0, 0)
+            .unwrap();
+        let q = insights_query("time out/1");
+        assert_eq!(
+            q,
+            "fields @timestamp, @message, @logStream, @log\n| filter @message like /time out\\/1/\n| sort @timestamp desc"
+        );
+        let url = insights_url(
+            "ap-southeast-2",
+            &["/ecs/doors-api".into(), "/ecs/web".into()],
+            "fields @message",
+            start,
+            end,
+        );
+        assert!(url.starts_with(
+            "https://ap-southeast-2.console.aws.amazon.com/cloudwatch/home?region=ap-southeast-2#logsV2:logs-insights$3FqueryDetail$3D~(end~'2026-12-22T10*3a00*3a00.000Z~start~'2026-12-22T09*3a00*3a00.000Z~timeType~'ABSOLUTE~tz~'UTC~editorString~'fields*20*40message~source~(~'*2fecs*2fdoors-api~'*2fecs*2fweb))"
+        ), "{url}");
+        assert!(
+            insights_url("", &[], "", start, end)
+                .starts_with("https://console.aws.amazon.com/cloudwatch/home#")
+        );
+    }
+
+    #[test]
+    fn the_s3_link_opens_an_object_or_a_folder() {
+        assert_eq!(
+            s3_console_url("us-east-1", "doors-logs", "cf/E2.2026-12-22-09.ab.gz"),
+            "https://s3.console.aws.amazon.com/s3/object/doors-logs?region=us-east-1&prefix=cf/E2.2026-12-22-09.ab.gz"
+        );
+        assert_eq!(
+            s3_console_url("", "doors-logs", "cf/a b/"),
+            "https://s3.console.aws.amazon.com/s3/buckets/doors-logs?prefix=cf/a%20b/"
+        );
+    }
+
+    #[test]
+    fn the_range_box_takes_minutes_durations_and_from_to() {
+        use chrono::TimeZone;
+        let z = RangeZone::Utc;
+        let now = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 22, 16, 0, 0)
+            .unwrap();
+        let n = now.timestamp();
+        assert_eq!(read_range("90", n, z), Ok((90, None)));
+        assert_eq!(read_range("0", n, z), Ok((1, None)));
+        assert_eq!(read_range("3d", n, z), Ok((3 * 24 * 60, None)));
+        let end = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 22, 12, 30, 0)
+            .single();
+        assert_eq!(
+            read_range("2026-12-22 09:00 to 12:30", n, z),
+            Ok((210, end))
+        );
+        assert_eq!(
+            range_text(210, end, z),
+            "2026-12-22 09:00 to 2026-12-22 12:30"
+        );
+        assert_eq!(range_text(60, None, z), "60");
+        assert!(read_range("soon", n, z).is_err());
+        assert_eq!(s3_range(" ", n, z), Ok((None, None)));
+        let (from, to) = s3_range("2026-12-22 09:00 to 12:30", n, z).unwrap();
+        assert_eq!(
+            (from, to),
+            (
+                chrono::Utc.with_ymd_and_hms(2026, 12, 22, 9, 0, 0).single(),
+                end
+            )
+        );
+        let (from, to) = s3_range("2h", n, z).unwrap();
+        assert_eq!(
+            (from, to),
+            (
+                chrono::Utc
+                    .with_ymd_and_hms(2026, 12, 22, 14, 0, 0)
+                    .single(),
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn places_split_into_bucket_and_prefix_and_go_up_a_folder() {
+        assert_eq!(
+            split_place("s3://logs/cf/2026/"),
+            ("logs".into(), "cf/2026/".into())
+        );
+        assert_eq!(split_place("logs"), ("logs".into(), String::new()));
+        assert_eq!(parent_prefix("cf/2026/"), "cf/");
+        assert_eq!(parent_prefix("cf/"), "");
+        assert_eq!(parent_prefix(""), "");
+    }
+
+    #[test]
+    fn claude_sees_a_capped_scrubbed_sample_and_the_sentence_counts() {
+        assert_eq!(ask_sample(3, 10), [0, 1, 2]);
+        assert_eq!(ask_sample(10, 4), [0, 1, 8, 9]);
+        let lines = [
+            (0, "09:00 INFO start"),
+            (1, "09:01 ERROR login failed password=hunter2"),
+            (8, "09:09 WARN slow"),
+        ];
+        let p = claude_prompt("app.log", 10, &lines, &[(7, "slow <n> ms".into())]);
+        assert!(p.starts_with("Read only: do not change anything."));
+        assert!(p.contains("10 lines are shown on the Logs page; you see 3 of them."));
+        assert!(p.contains("7  slow <n> ms"));
+        assert!(p.contains("password=(hidden)") && !p.contains("hunter2"));
+        assert!(p.contains("failed password=(hidden)\n…\n09:09 WARN slow"));
+        let long = "x".repeat(300);
+        let many: Vec<(usize, &str)> = (0..200).map(|i| (i, long.as_str())).collect();
+        let p = claude_prompt("big", 200, &many, &[]);
+        assert!(p.len() < ASK_CHARS + 500);
+        assert!(p.contains("(cut to fit)"));
     }
 }

@@ -149,6 +149,43 @@ impl LogsPage {
         cx.notify();
     }
 
+    /// Asks Claude what the shown lines say, in a new chat; the local count stays as it is.
+    fn ask_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else {
+            self.status = Some("Open a log first.".into());
+            return cx.notify();
+        };
+        let t = tab.read(cx);
+        let d = &t.doc;
+        let visible = d.filter.visible.clone();
+        let total = visible.as_ref().map_or(d.log.line_count(), |v| v.len());
+        let lines: Vec<(usize, &str)> = logic::ask_sample(total, logic::ASK_LINES)
+            .into_iter()
+            .filter_map(|i| {
+                let n = visible
+                    .as_ref()
+                    .map_or(Some(i), |v| v.get(i).map(|n| *n as usize))?;
+                Some((i, d.log.line(n)?))
+            })
+            .collect();
+        let top: Vec<(u64, String)> = self
+            .panels
+            .summary
+            .as_ref()
+            .and_then(|r| r.result.as_ref())
+            .map(|o| {
+                o.top
+                    .iter()
+                    .map(|c| (c.count as u64, c.template.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let prompt = logic::claude_prompt(&t.title, total, &lines, &top);
+        self.status = Some(format!("Asked Claude about {} lines.", lines.len()));
+        window.dispatch_action(Box::new(crate::chat::AskText { prompt }), cx);
+        cx.notify();
+    }
+
     fn edit_rules(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Vec<Rule>)) {
         self.with_active(cx, |t| f(&mut t.doc.rules.rules));
         self.rules_changed(cx);
@@ -451,6 +488,14 @@ impl LogsPage {
             .gap_1()
             .child(title("What this log says"))
             .child(div().flex_1())
+            .child(
+                Button::new("logs-ask-claude")
+                    .label("Ask Claude")
+                    .xsmall()
+                    .ghost()
+                    .tooltip("Claude reads the lines shown (capped, secrets hidden) and says what they mean. It only reads.")
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_claude(window, cx))),
+            )
             .child(
                 Button::new("logs-recount")
                     .label("Recount")

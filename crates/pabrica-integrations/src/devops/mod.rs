@@ -7,6 +7,9 @@ mod demo;
 #[cfg(feature = "devops")]
 mod kube_api;
 mod resources;
+mod s3;
+#[cfg(feature = "devops")]
+mod s3_aws;
 #[cfg(test)]
 mod tests;
 #[cfg(not(feature = "devops"))]
@@ -30,6 +33,9 @@ pub use cloudwatch::AwsLogs;
 #[cfg(feature = "devops")]
 pub use kube_api::KubeClients;
 pub use resources::KubeObjects;
+pub use s3::{DemoS3, S3Api, S3Page};
+#[cfg(feature = "devops")]
+pub use s3_aws::AwsS3;
 
 /// Read-only Kubernetes calls, one kubeconfig context at a time.
 #[async_trait]
@@ -130,6 +136,7 @@ pub trait LogsApi: Send + Sync {
 pub struct Devops {
     kube: Arc<dyn KubeApi>,
     logs: Arc<dyn LogsApi>,
+    s3: Arc<dyn S3Api>,
     /// Outcome of each cluster or source touched since the last [`Devops::take_checks`].
     checks: Arc<std::sync::Mutex<Vec<Check>>>,
 }
@@ -160,13 +167,30 @@ impl Default for Devops {
     }
 }
 
+#[cfg(feature = "devops")]
+fn default_s3() -> Arc<dyn S3Api> {
+    Arc::new(AwsS3::default())
+}
+
+#[cfg(not(feature = "devops"))]
+fn default_s3() -> Arc<dyn S3Api> {
+    Arc::new(unavailable::Unavailable)
+}
+
 impl Devops {
     pub fn new(kube: Arc<dyn KubeApi>, logs: Arc<dyn LogsApi>) -> Self {
         Self {
             kube,
             logs,
+            s3: default_s3(),
             checks: Default::default(),
         }
+    }
+
+    /// The same, reading S3 through `s3`.
+    pub fn with_s3(mut self, s3: Arc<dyn S3Api>) -> Self {
+        self.s3 = s3;
+        self
     }
 
     fn note(&self, id: String, error: Option<String>) {

@@ -2,7 +2,7 @@
 
 ## What it does
 
-The Logs page reads local log files and CloudWatch log groups in one viewer. It brings the features of `C:\Dev\timburr`, the user's own egui log viewer, into pabrica, rebuilt in GPUI. timburr's README "What it does" is the checklist. timburr itself is never edited.
+The Logs page reads local log files, CloudWatch log groups and S3 log objects in one viewer. It brings the features of `C:\Dev\timburr`, the user's own egui log viewer, into pabrica, rebuilt in GPUI. timburr's README "What it does" is the checklist. timburr itself is never edited.
 
 - **Open it** from the sidebar, `Alt+L`, `Space l` in vim style, or the palette.
 - **Switch it off** with `features.logs` (Settings → General). Off hides the page and its keys.
@@ -20,9 +20,42 @@ The Logs page reads local log files and CloudWatch log groups in one viewer. It 
 2. Pick an environment. Its log groups load through `devops.log_groups` (DescribeLogGroups), starred first, then by name.
 3. Click ☆ to star a group. Stars are saved per environment in `devops.log_stars`. A region target (`integration/US`) uses its environment's stars.
 4. Tick the groups to read. With none ticked, the starred groups are read; with no stars, the environment's configured `log_groups`.
-5. Set the minutes to look back, a filter, and **Filter** or **Insights**, then press **Read** (or Enter).
+5. Set the range, a filter, and **Filter** or **Insights**, then press **Read** (or Enter).
 
 The lines become a scratch file (`<time> [group] message`, ISO 8601 UTC) opened as a tab, so every viewer feature works on them. Each read goes into **Recent**.
+
+### Set the range
+
+The range box takes what the DevOps dashboards' time picker takes. Times are read in the zone the page shows (**UTC** or **Local**).
+
+| Type | Reads |
+|---|---|
+| `60` | The last 60 minutes. |
+| `45m`, `6h`, `3d` | The last 45 minutes, 6 hours or 3 days. |
+| `2026-12-22 09:00 to 12:30` | That span. The end may be a time on the same day, or `now`. |
+
+The calendar button next to the box offers Grafana's presets (last 5 minutes to last 30 days). `logs.set_view` with `end` fills the box in as a span.
+
+## Read logs from S3
+
+CloudWatch exports and CloudFront access logs sit in S3, gzipped. Press **S3** at the top of the cloud panel to read them.
+
+1. Pick an environment. Its AWS profile and region sign the calls. An environment with no profile makes no S3 calls.
+2. Type `bucket/prefix` (such as `doors-logs/cloudfront/`) and press Enter. One folder level is listed through `logs.s3_list`: sub-folders first, then objects, newest first.
+3. Click a folder to go in, or **↑ ..** to go up. Click ☆ to save the place for the environment; saved places show as buttons. They are kept in `devops.s3_logs`.
+4. To list only some dates, type a range in the second box (`1d`, `09:00 to 12:30`). Blank lists every date. It matches each object's last-changed time.
+5. Tick objects, or tick none to take every object listed. Press **Read**.
+
+`logs.s3_read` fetches the objects (8 at a time), unpacks gzip, and joins them in key order. A read takes at most 200 objects and 256 MB unpacked. The text opens as a tab. CloudFront logs read as W3C: the `#Fields:` header names the columns, the date and time columns make the timestamp, and the status sets the level (5xx error, 4xx warning). CloudWatch exports read as ISO 8601.
+
+## Go back to the AWS console
+
+A tab read from the cloud shows **AWS console** on the toolbar.
+
+- **CloudWatch read:** opens Logs Insights with the same groups, the time range (in UTC), and a query for the filter.
+- **S3 read:** opens the object in the S3 console, or the folder when several objects were read.
+
+The link opens in your browser through the app's link helper.
 
 ## The viewer
 
@@ -53,8 +86,17 @@ Settings (wrap, JSON, gap, zones, minimap, timeline, alert, recent files and rea
 
 The chat may call `logs.set_view` with any of `env`, `groups`, `minutes`, `end`, `filter`, `mode`, `find` and `trace`. The window goes to the Logs page, fills the CloudWatch panel in, reads at once (unless `fill_only`), and says "Set by Ask Claude" in the status bar. A field left out keeps what the page has.
 
-- **Access.** `logs.set_view` and `devops.log_groups` are `Read`: they only read AWS and change what the window shows. The chat runs them without a card.
-- **Summary.** The Summary panel counts sentences locally. Ask Claude about a log by opening the chat on the page: it does not read the open file yet.
+- **Access.** `logs.set_view`, `logs.s3_list`, `logs.s3_read` and `devops.log_groups` are `Read`: they only read AWS and change what the window shows. The chat runs them without a card.
+- **Switched off.** With `features.logs` off, the engine refuses `logs.set_view`, `logs.s3_list` and `logs.s3_read`.
+
+## Ask Claude what a log says
+
+The Summary panel counts sentences on its own, at once. **Ask Claude** on that panel asks Claude as well.
+
+1. The page takes the lines the filters show. When there are more than 300, it takes the first 150 and the last 150.
+2. Each line is cut to 400 characters and scrubbed by the action-log scrubber (`scrub_text`): tokens, keys, and the values of fields named like `password` or `api_key` become `(hidden)`. The question stays under 24,000 characters.
+3. The local sentence counts go with it, when they are ready.
+4. A new chat opens with the question. It asks Claude to only read and change nothing; a new chat has writes off.
 
 ## The engine (crate `pabrica-logs`)
 
@@ -83,12 +125,12 @@ The UI is in `crates/pabrica-ui/src/logs/`. It draws only the rows on screen and
 
 ## Not built yet
 
-- **S3** as a source.
-- **Claude reading the open log** for the summary: the panel counts sentences, but the chat does not see the file.
-- **Saving a CloudWatch read** other than by Export.
+- **Saving a cloud read** other than by Export. S3 reads are not in **Recent**.
+- **An S3 bucket in another region** than its environment's: S3 answers with a redirect error.
 - **A text minimap.** The minimap draws density bars, not shrunken text.
 
 ## Status
 
 - 2026-12-22: the engine copy, with timburr-core's tests passing.
 - 2026-12-22: the view layer, `devops.log_groups` with stars, `logs.set_view`, and the Logs page.
+- 2026-12-22: S3 sources (`logs.s3_list`, `logs.s3_read`, `aws-sdk-s3`, demo bucket), CloudFront joined-file test, the AWS console link, ranges as in the dashboards' picker, Ask Claude on the Summary panel, and the `features.logs` engine gate.

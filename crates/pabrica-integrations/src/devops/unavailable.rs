@@ -5,6 +5,7 @@ use k8s_openapi::api::core::v1::{Event as K8sEvent, Pod as K8sPod};
 use pabrica_config::CloudWatchSource;
 use pabrica_core::{KubeKind, Timestamp};
 
+use super::s3::{S3Api, S3Page};
 use super::{InsightsRequest, InsightsRow, KubeApi, KubeObjects, LogsApi, RawEvent};
 
 const OFF: &str = "this build of pabrica has no DevOps support (the devops feature is off)";
@@ -83,6 +84,16 @@ impl LogsApi for Unavailable {
         &self,
         _: &CloudWatchSource,
     ) -> Result<Vec<pabrica_core::LogGroupInfo>, String> {
+        off()
+    }
+}
+
+#[async_trait]
+impl S3Api for Unavailable {
+    async fn list(&self, _: &CloudWatchSource, _: &str, _: &str) -> Result<S3Page, String> {
+        off()
+    }
+    async fn get(&self, _: &CloudWatchSource, _: &str, _: &str, _: u64) -> Result<Vec<u8>, String> {
         off()
     }
 }

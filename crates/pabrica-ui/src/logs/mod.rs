@@ -5,8 +5,10 @@
 mod cloud;
 pub mod logic;
 mod panels;
+mod s3;
 mod viewer;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -142,6 +144,9 @@ pub struct LogsPage {
     /// The CloudWatch browser shows on the left.
     cloud_open: bool,
     cloud: cloud::Cloud,
+    s3: s3::S3Panel,
+    /// The AWS console page each cloud read came from, by its scratch file.
+    links: HashMap<PathBuf, String>,
     find: Entity<InputState>,
     find_regex: bool,
     find_case: bool,
@@ -182,6 +187,7 @@ impl LogsPage {
         alert.update(cx, |s, cx| s.set_value(settings.alert.clone(), window, cx));
         let mut cloud = cloud::Cloud::new(window, cx);
         cloud.set_engine(engine.clone());
+        let s3 = s3::S3Panel::new(window, cx);
         let panels = panels::Panels::new(window, cx);
         let mut subs = vec![
             cx.subscribe_in(
@@ -205,6 +211,7 @@ impl LogsPage {
             }),
         ];
         subs.extend(cloud::subscriptions(&cloud, window, cx));
+        subs.extend(s3::subscriptions(&s3, cx));
         subs.extend(panels::subscriptions(&panels, window, cx));
         let poll = cx.spawn(async move |this, cx| {
             loop {
@@ -229,6 +236,8 @@ impl LogsPage {
             side: None,
             cloud_open: false,
             cloud,
+            s3,
+            links: HashMap::new(),
             find,
             find_regex: false,
             find_case: false,
@@ -246,6 +255,11 @@ impl LogsPage {
         };
         page.set_alert(cx);
         page
+    }
+
+    /// The zone the range boxes read times in: the one the page shows.
+    fn range_zone(&self) -> crate::devops::time_range::Zone {
+        crate::devops::time_range::Zone::of(self.settings.zone == Zone::Utc)
     }
 
     fn opts(&self) -> ViewOpts {
@@ -509,7 +523,8 @@ impl LogsPage {
             return;
         }
         self.tabs[i].update(cx, |t, _| t.doc.set_tailing(false, 0));
-        self.tabs.remove(i);
+        let gone = self.tabs.remove(i);
+        self.links.remove(&gone.read(cx).doc.path);
         self.split = match self.split {
             Some(s) if s == i => None,
             Some(s) if s > i => Some(s - 1),
@@ -752,7 +767,9 @@ impl LogsPage {
     /// `logs.set_view` from the API or a chat: fill the CloudWatch form in and read.
     pub fn apply_view(&mut self, view: LogsView, window: &mut Window, cx: &mut Context<Self>) {
         self.cloud_open = true;
-        self.cloud.apply_view(&view, window, cx);
+        self.cloud.source = cloud::Source::CloudWatch;
+        let zone = self.range_zone();
+        self.cloud.apply_view(&view, zone, window, cx);
         if let Some(f) = &view.find {
             self.find_text(f, window, cx);
         }
@@ -875,6 +892,9 @@ impl LogsPage {
         let filters = self
             .active_tab()
             .map_or(0, |t| t.read(cx).doc.rules.rules.len());
+        let link = self
+            .active_tab()
+            .and_then(|t| self.links.get(&t.read(cx).doc.path).cloned());
         h_flex()
             .px_3()
             .py_1()
@@ -920,6 +940,14 @@ impl LogsPage {
                     .tooltip("Write the lines the filters show to a file")
                     .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
             )
+            .children(link.map(|url| {
+                Button::new("logs-console")
+                    .label("AWS console")
+                    .small()
+                    .ghost()
+                    .tooltip("Open this read in the AWS console: Logs Insights, or the S3 object")
+                    .on_click(move |_, _, cx| crate::webview::open_external(&url, cx))
+            }))
             .child(div().w(px(8.0)))
             .child(
                 toggle("logs-wrap", "Wrap", s.wrap, "Wrap long lines").on_click(cx.listener(
@@ -1244,7 +1272,7 @@ impl LogsPage {
             .gap_2()
             .text_color(theme.muted_foreground)
             .child("No log open.")
-            .child("Open a file with Open… (Ctrl+O), pick one under Recent, or read CloudWatch log groups with CloudWatch (Alt+C).")
+            .child("Open a file with Open… (Ctrl+O), pick one under Recent, or read CloudWatch log groups or S3 log objects with CloudWatch (Alt+C).")
             .child("Rotated parts beside a live file (app.log.1, app.log.2.gz) are joined into one tab.")
             .into_any_element()
     }

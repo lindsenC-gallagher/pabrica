@@ -426,6 +426,17 @@ pub fn examples() -> Vec<Command> {
             minutes: Some(5),
             ..Default::default()
         }),
+        LogsS3List(crate::devops::S3List {
+            env: "integration".into(),
+            bucket: "doors-logs".into(),
+            prefix: "cloudfront/".into(),
+            ..Default::default()
+        }),
+        LogsS3Read(crate::devops::S3Read {
+            env: "integration".into(),
+            bucket: "doors-logs".into(),
+            keys: vec!["cloudfront/E2ABC.2026-12-22-09.1a2b3c.gz".into()],
+        }),
         IncidentList,
         IncidentSetStatus {
             id: "Q1SAMPLE".into(),

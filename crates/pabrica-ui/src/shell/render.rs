@@ -180,6 +180,11 @@ impl Render for Workspace {
         root = root.on_action(
             cx.listener(|ws, a: &crate::chat::AskAbout, window, cx| ws.ask_about(a, window, cx)),
         );
+        root = root.on_action(cx.listener(|ws, a: &crate::chat::AskText, window, cx| {
+            ws.open_chat(window, cx);
+            let prompt = a.prompt.clone();
+            ws.chat_panel.update(cx, |c, cx| c.ask_new(prompt, cx));
+        }));
         // Vim keys reuse Back and Forward, which SHORTCUTS already routes.
         let vim = VIM_SHORTCUTS
             .iter()

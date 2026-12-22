@@ -44,6 +44,9 @@ pub struct DevopsConfig {
     /// searches them when none are ticked.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub log_stars: BTreeMap<String, Vec<String>>,
+    /// Saved S3 log places (`bucket/prefix`) per environment name, for the Logs page.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub s3_logs: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for DevopsConfig {
@@ -70,6 +73,7 @@ struct RawDevops {
     refresh_secs: u32,
     kube: KubeView,
     log_stars: BTreeMap<String, Vec<String>>,
+    s3_logs: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for RawDevops {
@@ -88,6 +92,7 @@ impl Default for RawDevops {
             refresh_secs: 15,
             kube: KubeView::default(),
             log_stars: BTreeMap::new(),
+            s3_logs: BTreeMap::new(),
         }
     }
 }
@@ -121,6 +126,7 @@ impl From<RawDevops> for DevopsConfig {
             refresh_secs: r.refresh_secs,
             kube: r.kube,
             log_stars: r.log_stars,
+            s3_logs: r.s3_logs,
         }
     }
 }
@@ -237,6 +243,13 @@ impl DevopsConfig {
     pub fn starred_groups(&self, env: &str) -> &[String] {
         let base = env.split('/').next().unwrap_or(env);
         self.log_stars.get(base).map_or(&[], Vec::as_slice)
+    }
+
+    /// The saved S3 log places (`bucket/prefix`) of environment `env`; a region target reads its
+    /// environment's.
+    pub fn s3_places(&self, env: &str) -> &[String] {
+        let base = env.split('/').next().unwrap_or(env);
+        self.s3_logs.get(base).map_or(&[], Vec::as_slice)
     }
 
     /// Every environment with regions split into one per region (`integration/US`), each with that
@@ -575,9 +588,11 @@ mod tests {
             serde_saphyr::from_str("log_stars:\n  integration: [/ecs/doors-api]\n").unwrap();
         assert_eq!(c.starred_groups("integration/US"), ["/ecs/doors-api"]);
         assert!(c.starred_groups("staging").is_empty());
-        let back: DevopsConfig =
-            serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+        let back: DevopsConfig = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
         assert_eq!(back.log_stars, c.log_stars);
+        let c: DevopsConfig =
+            serde_saphyr::from_str("s3_logs:\n  integration: [doors-logs/cloudfront/]\n").unwrap();
+        assert_eq!(c.s3_places("integration/US"), ["doors-logs/cloudfront/"]);
     }
 
     const YAML: &str = r#"

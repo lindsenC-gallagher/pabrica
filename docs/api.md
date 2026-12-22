@@ -1022,6 +1022,22 @@ Sets up the Logs page for the user to see: env, groups, minutes, end, filter, mo
 pabrica api logs.set_view '{"env":"integration","minutes":5}'
 ```
 
+#### `logs.s3_list`
+
+One folder level of an S3 bucket of logs (env, bucket, prefix), objects newest first; from and to keep those changed in that range. Read-only.
+
+```sh
+pabrica api logs.s3_list '{"bucket":"doors-logs","env":"integration","prefix":"cloudfront/"}'
+```
+
+#### `logs.s3_read`
+
+The text of S3 log objects (env, bucket, keys), gzipped ones unpacked, joined in key order. Read-only.
+
+```sh
+pabrica api logs.s3_read '{"bucket":"doors-logs","env":"integration","keys":["cloudfront/E2ABC.2026-12-22-09.1a2b3c.gz"]}'
+```
+
 ### incident
 
 #### `incident.list`

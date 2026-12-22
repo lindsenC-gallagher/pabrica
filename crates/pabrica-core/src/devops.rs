@@ -192,6 +192,65 @@ pub struct LogsView {
     pub fill_only: bool,
 }
 
+/// `logs.s3_list`: one folder level of an S3 bucket, read with an environment's AWS profile.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct S3List {
+    /// Environment from `devops.environments`; gives the AWS profile and region.
+    pub env: String,
+    pub bucket: String,
+    /// Folder or key start, such as `cloudfront/E2ABC.2026-12-22`.
+    pub prefix: String,
+    /// Only objects last changed at or after this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<Timestamp>,
+    /// Only objects last changed at or before this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<Timestamp>,
+}
+
+/// One S3 object in a listing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct S3Object {
+    pub key: String,
+    #[serde(default)]
+    pub size: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<Timestamp>,
+}
+
+/// What `logs.s3_list` found: the sub-folders, then the objects, newest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct S3Listing {
+    pub bucket: String,
+    pub prefix: String,
+    pub region: String,
+    pub folders: Vec<String>,
+    pub objects: Vec<S3Object>,
+    /// More objects than one listing reads; narrow the prefix.
+    pub truncated: bool,
+}
+
+/// `logs.s3_read`: objects to read and join, gzipped ones unpacked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct S3Read {
+    pub env: String,
+    pub bucket: String,
+    pub keys: Vec<String>,
+}
+
+/// The text of the objects read, in key order, and a line for each one that failed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct S3Text {
+    pub text: String,
+    pub region: String,
+    pub objects: u32,
+    pub errors: Vec<String>,
+}
+
 /// One trace id seen in a result, with where it showed up.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceSummary {

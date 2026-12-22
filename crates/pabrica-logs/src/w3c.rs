@@ -321,4 +321,31 @@ mod tests {
     fn the_status_column_is_found() {
         assert_eq!(layout().status(ROW), Some("200"));
     }
+
+    /// Two CloudFront standard log files joined, as the Logs page reads them from S3: each keeps
+    /// its own header lines, which are drawn as directives and never parsed as rows.
+    #[test]
+    fn joined_cloudfront_files_read_as_one_w3c_log() {
+        use crate::parse::{detect_format, parse_line, Level, LogFormat};
+        let header = "#Version: 1.0\n#Fields: date time x-edge-location sc-bytes c-ip cs-method cs(Host) cs-uri-stem sc-status cs(Referer) cs(User-Agent) cs-uri-query cs(Cookie) x-edge-result-type x-edge-request-id x-host-header cs-protocol cs-bytes time-taken";
+        let row = |t: &str, status: u16, id: &str| {
+            format!("2026-12-22\t{t}\tSYD1-C1\t512\t203.0.113.7\tGET\td111.cloudfront.net\t/api\t{status}\t-\tMozilla/5.0\t-\t-\tError\t{id}\tdoors.example.com\thttps\t220\t0.012")
+        };
+        let text = format!(
+            "{header}\n{}\n{header}\n{}\n",
+            row("09:00:05", 200, "id-a"),
+            row("10:00:05", 504, "id-b")
+        );
+        let lines: Vec<&str> = text.lines().collect();
+        let LogFormat::W3c(index) = detect_format(&lines) else {
+            panic!("CloudFront reads as W3C");
+        };
+        let format = LogFormat::W3c(index);
+        let late = parse_line(lines[5], format);
+        assert_eq!(late.level, Some(Level::Error));
+        assert!(late.timestamp > parse_line(lines[2], format).timestamp);
+        assert_eq!(parse_line(lines[3], format).timestamp, None);
+        let l = super::layout(index).expect("registered");
+        assert_eq!(l.id_value(lines[5]), Some("id-b"));
+    }
 }

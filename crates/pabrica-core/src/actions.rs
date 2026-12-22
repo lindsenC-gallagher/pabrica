@@ -317,6 +317,41 @@ pub fn scrub_payload(params: &serde_json::Value) -> serde_json::Value {
     }
 }
 
+/// A log line safe to show Claude: tokens, the word after `Bearer` or `Basic`, and the values of
+/// secret-named `key=value` or `"key": "value"` pairs become `(hidden)`.
+pub fn scrub_text(line: &str) -> String {
+    if !secret_value(line)
+        && !line
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|w| !w.is_empty() && secret_name(w) && w.len() > 2 && w != "value")
+    {
+        return line.to_owned();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut hide_next = false;
+    for (i, word) in line.split(' ').enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let bare = word.trim_matches(|c: char| "\"',;()[]{}".contains(c));
+        let pair = bare
+            .split_once(['=', ':'])
+            .filter(|(k, v)| secret_name(k.trim_matches('"')) && !v.trim_matches('"').is_empty());
+        if std::mem::take(&mut hide_next) && bare.len() >= 8 || secret_value(word) {
+            out.push_str(REDACTED);
+        } else if let Some((k, _)) = pair {
+            out.push_str(&word[..word.find(k).unwrap_or(0) + k.len() + 1]);
+            out.push_str(REDACTED);
+        } else {
+            out.push_str(word);
+        }
+        let key = bare.trim_end_matches(':').trim_matches('"');
+        hide_next = ["bearer", "basic", "token"].contains(&key.to_ascii_lowercase().as_str())
+            || (word.ends_with(':') && secret_name(key));
+    }
+    out
+}
+
 /// The dotted paths of every leaf in `patch`, for logging a config change without its values.
 pub fn changed_keys(patch: &serde_json::Value) -> Vec<String> {
     fn walk(prefix: &str, v: &serde_json::Value, out: &mut Vec<String>) {
@@ -345,6 +380,32 @@ pub fn changed_keys(patch: &serde_json::Value) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_log_line_keeps_its_words_and_loses_its_secrets() {
+        let plain = "2026-12-22T09:00:00Z INFO GET /api/doors 200 in 12ms";
+        assert_eq!(scrub_text(plain), plain);
+        assert_eq!(
+            scrub_text("call with Authorization: Bearer abcdefghijklmnopqrstuv ok"),
+            "call with Authorization: Bearer (hidden) ok"
+        );
+        assert_eq!(
+            scrub_text("login user=ann password=hunter2 done"),
+            "login user=ann password=(hidden) done"
+        );
+        assert_eq!(
+            scrub_text(r#"{"user":"ann", "api_key":"k-123"}"#),
+            r#"{"user":"ann", "api_key":(hidden)"#
+        );
+        assert_eq!(
+            scrub_text("key AKIAABCDEFGHIJKLMNOP used"),
+            "key (hidden) used"
+        );
+        assert_eq!(
+            scrub_text("token ghp_abcdefghijklmnop1234"),
+            "token (hidden)"
+        );
+    }
 
     #[test]
     fn scrub_hides_secrets_and_cuts_long_text() {

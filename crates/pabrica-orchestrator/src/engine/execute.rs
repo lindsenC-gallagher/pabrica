@@ -7,6 +7,9 @@ impl Core {
         use Command::*;
         let result: Result<Reply, EngineError> = match command {
             Demo(cmd) => self.demo(cmd, now),
+            LogsSetView(_) if !self.deps.config.current().features.logs => {
+                Err(crate::devops::logs_off())
+            }
             c @ (LspOpen { .. }
             | LspChange { .. }
             | LspClose { .. }

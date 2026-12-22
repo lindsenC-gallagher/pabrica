@@ -457,6 +457,12 @@ pub enum Command {
     /// Sets up the Logs page (environment, groups, time range, filter, find, trace) and reads.
     #[serde(rename = "logs.set_view")]
     LogsSetView(crate::devops::LogsView),
+    /// One folder level of an S3 bucket of logs (CloudWatch exports, CloudFront access logs).
+    #[serde(rename = "logs.s3_list")]
+    LogsS3List(crate::devops::S3List),
+    /// The text of S3 log objects, gzipped ones unpacked, joined in key order.
+    #[serde(rename = "logs.s3_read")]
+    LogsS3Read(crate::devops::S3Read),
     /// Sends one request from a REST collection; secrets fill in inside the engine.
     #[serde(rename = "rest.send")]
     RestSend(crate::rest::RestSend),
@@ -1220,6 +1226,16 @@ impl Command {
             Access::Read,
         ),
         m(
+            "logs.s3_list",
+            "One folder level of an S3 bucket of logs (env, bucket, prefix), objects newest first; from and to keep those changed in that range",
+            Access::Read,
+        ),
+        m(
+            "logs.s3_read",
+            "The text of S3 log objects (env, bucket, keys), gzipped ones unpacked, joined in key order",
+            Access::Read,
+        ),
+        m(
             "incident.list",
             "Open PagerDuty incidents from the last poll",
             Access::Read,
@@ -1502,6 +1518,8 @@ impl Command {
             MetricsQuery(_) => "metrics.query",
             DevopsLogGroups { .. } => "devops.log_groups",
             LogsSetView(_) => "logs.set_view",
+            LogsS3List(_) => "logs.s3_list",
+            LogsS3Read(_) => "logs.s3_read",
             DevopsResources { .. } => "devops.resources",
             DevopsPodLogs { .. } => "devops.pod_logs",
             RestSend(_) => "rest.send",
@@ -1741,6 +1759,8 @@ pub enum Reply {
     Resources(Box<ResourceList>),
     PodLogs(Box<PodLogs>),
     LogGroups(Vec<crate::devops::LogGroupInfo>),
+    S3Listing(Box<crate::devops::S3Listing>),
+    S3Text(Box<crate::devops::S3Text>),
     Rest(Box<crate::rest::RestResponse>),
     Incidents(Vec<Incident>),
     Terminal {

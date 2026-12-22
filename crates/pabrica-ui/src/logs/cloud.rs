@@ -1,5 +1,5 @@
-//! The CloudWatch side of the Logs page: pick an environment, browse and star its log groups,
-//! read a time range through `devops.logs`, and open the lines as a tab.
+//! The cloud side of the Logs page: pick an environment, browse and star its log groups, read a
+//! time range through `devops.logs` (or S3 objects, in `s3.rs`), and open the lines as a tab.
 
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -7,6 +7,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
 use pabrica_config::DevopsConfig;
 use pabrica_core::{
@@ -17,18 +18,29 @@ use pabrica_logs::view::scratch;
 
 use super::LogsPage;
 use super::logic::{self, CloudForm};
+use crate::devops::time_range::{RANGE_PRESETS, Zone as RangeZone};
 
 /// Lines a read asks CloudWatch for, per environment.
 const READ_LIMIT: u32 = 10_000;
 
+/// Where the panel reads from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    #[default]
+    CloudWatch,
+    S3,
+}
+
 pub struct Cloud {
     engine: Option<EngineHandle>,
     pub form: CloudForm,
-    cfg: DevopsConfig,
+    pub cfg: DevopsConfig,
     groups: Option<Result<Vec<LogGroupInfo>, String>>,
     groups_busy: bool,
+    pub source: Source,
     search: Entity<InputState>,
-    minutes: Entity<InputState>,
+    /// Minutes, a duration or `<from> to <to>`, as the DevOps dashboards' picker reads them.
+    range: Entity<InputState>,
     filter: Entity<InputState>,
     pub busy: bool,
     /// A `logs.set_view` came before the environments loaded: read once they have.
@@ -55,7 +67,7 @@ pub fn subscriptions(
                 this.read_cloud(cx);
             }
         }),
-        cx.subscribe(&c.minutes, |this, _, ev: &InputEvent, cx| {
+        cx.subscribe(&c.range, |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
                 this.read_cloud(cx);
             }
@@ -94,8 +106,10 @@ pub fn describe(v: &LogsView) -> String {
 impl Cloud {
     pub fn new(window: &mut Window, cx: &mut Context<LogsPage>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search log groups"));
-        let minutes = cx.new(|cx| InputState::new(window, cx).placeholder("Minutes"));
-        minutes.update(cx, |s, cx| s.set_value("60", window, cx));
+        let range = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("60, 45m, 3d or 2026-12-22 09:00 to 12:30")
+        });
+        range.update(cx, |s, cx| s.set_value("60", window, cx));
         let filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder("CloudWatch filter (empty reads every line)")
         });
@@ -105,8 +119,9 @@ impl Cloud {
             cfg: DevopsConfig::default(),
             groups: None,
             groups_busy: false,
+            source: Source::CloudWatch,
             search,
-            minutes,
+            range,
             filter,
             busy: false,
             read_when_loaded: false,
@@ -174,13 +189,20 @@ impl Cloud {
         !self.cfg.environments.is_empty()
     }
 
-    pub fn apply_view(&mut self, v: &LogsView, window: &mut Window, cx: &mut Context<LogsPage>) {
+    pub fn apply_view(
+        &mut self,
+        v: &LogsView,
+        zone: RangeZone,
+        window: &mut Window,
+        cx: &mut Context<LogsPage>,
+    ) {
         let env_before = self.form.env.clone();
         self.form.apply(v);
+        self.source = Source::CloudWatch;
         let f = &self.form;
-        let (minutes, filter) = (f.minutes.to_string(), f.filter.clone());
-        self.minutes
-            .update(cx, |s, cx| s.set_value(minutes, window, cx));
+        let (range, filter) = (logic::range_text(f.minutes, f.end, zone), f.filter.clone());
+        self.range
+            .update(cx, |s, cx| s.set_value(range, window, cx));
         self.filter
             .update(cx, |s, cx| s.set_value(filter, window, cx));
         if self.form.env != env_before || self.groups.is_none() {
@@ -214,15 +236,16 @@ impl Cloud {
 impl LogsPage {
     /// Reads the form's range from CloudWatch through `devops.logs`.
     pub fn read_cloud(&mut self, cx: &mut Context<Self>) {
+        let zone = self.range_zone();
         let c = &mut self.cloud;
-        c.form.minutes = c
-            .minutes
-            .read(cx)
-            .value()
-            .trim()
-            .parse()
-            .unwrap_or(60)
-            .max(1);
+        let now = chrono::Utc::now();
+        match logic::read_range(&c.range.read(cx).value(), now.timestamp(), zone) {
+            Ok((minutes, end)) => (c.form.minutes, c.form.end) = (minutes, end),
+            Err(e) => {
+                c.error = Some(e);
+                return cx.notify();
+            }
+        }
         c.form.filter = c.filter.read(cx).value().trim().to_owned();
         let Some(env) = c.form.env.clone() else {
             c.error = Some("Pick an environment first.".into());
@@ -257,14 +280,20 @@ impl LogsPage {
                     Err(e) => Err(e.message),
                 };
                 this.cloud.done = Some(got);
-                this.open_cloud_read(env, groups, cx);
+                this.open_cloud_read(env, groups, now, cx);
             });
         })
         .detach();
         cx.notify();
     }
 
-    fn open_cloud_read(&mut self, env: String, groups: Vec<String>, cx: &mut Context<Self>) {
+    fn open_cloud_read(
+        &mut self,
+        env: String,
+        groups: Vec<String>,
+        read_at: pabrica_core::Timestamp,
+        cx: &mut Context<Self>,
+    ) {
         let Some(got) = self.cloud.done.take() else {
             return;
         };
@@ -294,6 +323,16 @@ impl LogsPage {
             .env(&env)
             .map(|e| (e.aws.profile.clone(), e.aws.region.clone()))
             .unwrap_or_default();
+        let end = self.cloud.form.end.unwrap_or(read_at);
+        let start = end - chrono::Duration::minutes(i64::from(self.cloud.form.minutes));
+        let link = logic::insights_url(
+            &region,
+            &groups,
+            &logic::insights_query(&self.cloud.form.filter),
+            start,
+            end,
+        );
+        self.links.insert(path.clone(), link);
         let fetch = RecentFetch {
             group: if groups.len() == 1 {
                 groups[0].clone()
@@ -377,11 +416,45 @@ impl LogsPage {
                             fill_only: true,
                             ..LogsView::default()
                         };
-                        this.cloud.apply_view(&v, window, cx);
+                        let zone = this.range_zone();
+                        this.cloud.apply_view(&v, zone, window, cx);
+                        this.s3.reset();
                         cx.notify();
                     })),
             );
         }
+        let source = c.source;
+        let pick = |id: &'static str, label: &'static str, s: Source, cx: &mut Context<Self>| {
+            Button::new(id)
+                .label(label)
+                .small()
+                .ghost()
+                .selected(source == s)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.cloud.source = s;
+                    cx.notify();
+                }))
+        };
+        let head = h_flex()
+            .gap_1()
+            .child(pick("logs-src-cw", "CloudWatch", Source::CloudWatch, cx))
+            .child(pick("logs-src-s3", "S3", Source::S3, cx));
+        if source == Source::S3 {
+            let body = self.render_s3(cx);
+            return v_flex()
+                .w(px(340.0))
+                .flex_none()
+                .h_full()
+                .p_2()
+                .gap_2()
+                .border_r_1()
+                .border_color(theme.border)
+                .child(head)
+                .child(envs)
+                .child(body)
+                .into_any_element();
+        }
+        let c = &self.cloud;
         let query = c.search.read(cx).value().to_string();
         let starred = c.starred();
         let mut list = v_flex().gap_0p5();
@@ -482,12 +555,7 @@ impl LogsPage {
             .gap_2()
             .border_r_1()
             .border_color(theme.border)
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("CloudWatch"),
-            )
+            .child(head)
             .child(envs)
             .child(Input::new(&c.search).small())
             .child(
@@ -502,8 +570,12 @@ impl LogsPage {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(div().w(px(70.0)).child(Input::new(&c.minutes).small()))
-                    .child(muted("min back", &theme))
+                    .child(div().flex_1().child(Input::new(&c.range).small()))
+                    .child(presets_button("logs-range-presets", c.range.clone())),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
                     .child(
                         Button::new("logs-mode-filter")
                             .label("Filter")
@@ -548,7 +620,26 @@ impl LogsPage {
     }
 }
 
-fn muted(text: &str, theme: &gpui_component::Theme) -> gpui::Div {
+/// Grafana's presets for a range box, as the DevOps dashboards offer them.
+pub fn presets_button(id: &'static str, input: Entity<InputState>) -> impl IntoElement {
+    Button::new(id)
+        .icon(gpui_component::IconName::Calendar)
+        .small()
+        .ghost()
+        .tooltip("Presets; or type 45m, 3d, or 2026-12-22 09:00 to 12:30")
+        .dropdown_menu(move |mut menu, _, _| {
+            for (label, secs) in RANGE_PRESETS {
+                let input = input.clone();
+                let text = crate::devops::time_range::short_duration(secs);
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    input.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+                }));
+            }
+            menu
+        })
+}
+
+pub fn muted(text: &str, theme: &gpui_component::Theme) -> gpui::Div {
     div()
         .text_xs()
         .text_color(theme.muted_foreground)
