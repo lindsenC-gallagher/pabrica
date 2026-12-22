@@ -205,11 +205,11 @@ impl Core {
             PrFindings { pr } => Ok(self.pr_findings(&pr)),
             PrPage { pr } => self.pr_page(&pr),
             InboxGet => self.ghplus_view(false, now),
+            InboxRows { prs } => return self.inbox_rows(prs, now, reply),
             RobotJobs => self.ghplus_view(true, now),
             ImageGet { provider, url } => {
                 let Some(p) = self.provider(&provider) else {
                     let _ = reply.send(Err(EngineError::not_found(format!("provider {provider}"))));
-            InboxRows { prs } => return self.inbox_rows(prs, now, reply),
                     return;
                 };
                 tokio::spawn(async move {

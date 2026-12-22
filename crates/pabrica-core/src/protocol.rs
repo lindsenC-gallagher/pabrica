@@ -1099,11 +1099,11 @@ impl Command {
             Access::Read,
         ),
         m(
-        m(
             "inbox.rows",
             "What each of these PRs (100 at most) needs from me, with checks, review, base and work item; ones off the board are read in one batch and cached for 5 min",
             Access::Read,
         ),
+        m(
             "robot.jobs",
             "What pabrica works on now, what waits on me, and what finished lately",
             Access::Read,
@@ -1538,8 +1538,8 @@ impl Command {
             PrFindings { .. } => "pr.findings",
             PrPage { .. } => "pr.page",
             InboxGet => "inbox.get",
-            RobotJobs => "robot.jobs",
             InboxRows { .. } => "inbox.rows",
+            RobotJobs => "robot.jobs",
             ImageGet { .. } => "image.get",
             WebIcon { .. } => "web.icon",
             WebTitle { .. } => "web.title",
@@ -1827,9 +1827,9 @@ pub enum Reply {
         token: String,
     },
     Inbox(Vec<crate::ghplus::InboxPr>),
-    Jobs(Box<crate::ghplus::RobotJobs>),
     /// For `inbox.rows`, in the order asked.
     InboxRows(Vec<crate::ghplus::InboxRow>),
+    Jobs(Box<crate::ghplus::RobotJobs>),
     Usage(Box<UsageSummary>),
     Backups(Vec<BackupInfo>),
     /// For `backup.offer`: `None` when the database and config were sound at start.
