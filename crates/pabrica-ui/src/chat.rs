@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
 use gpui_component::text::TextView;
@@ -24,6 +24,10 @@ use pabrica_core::{
 };
 use serde_json::Value;
 
+/// What Copy puts on the clipboard for a message: its text, or none for notices and tool-only turns.
+fn copy_text(m: &ChatMessage) -> Option<String> {
+    (m.role != ChatRole::Notice && !m.text_md.trim().is_empty()).then(|| m.text_md.clone())
+}
 /// What the panel asks its host to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatPanelEvent {
@@ -1131,6 +1135,13 @@ impl ChatPanel {
                 )
                 .into_any_element();
         }
+        let group = SharedString::from(format!("chat-msg-{ix}"));
+        let copy = copy_text(m);
+        let copy_button = copy
+            .clone()
+            .map(|t| crate::copy::hover_button(("chat-copy", ix), group.clone(), t));
+        let copies: Vec<(&'static str, String)> =
+            copy.into_iter().map(|t| ("Copy message", t)).collect();
         if m.role == ChatRole::User {
             if let Some(label) = &m.context_label {
                 col = col.child(
@@ -1143,14 +1154,23 @@ impl ChatPanel {
             return col
                 .items_end()
                 .child(
-                    div()
-                        .max_w(px(300.0))
-                        .px_3()
-                        .py_2()
-                        .rounded_xl()
-                        .bg(theme.muted)
-                        .text_sm()
-                        .child(m.text_md.clone()),
+                    h_flex()
+                        .id(("chat-user-msg", ix))
+                        .group(group)
+                        .gap_1()
+                        .items_start()
+                        .children(copy_button)
+                        .child(
+                            div()
+                                .max_w(px(300.0))
+                                .px_3()
+                                .py_2()
+                                .rounded_xl()
+                                .bg(theme.muted)
+                                .text_sm()
+                                .child(m.text_md.clone()),
+                        )
+                        .context_menu(move |menu, _, _| crate::copy::menu(menu, &copies)),
                 )
                 .into_any_element();
         }
@@ -1162,17 +1182,27 @@ impl ChatPanel {
             let links = self.links.clone();
             // Answers sit on the page with no bubble, a size down from the default.
             col = col.child(
-                div().text_sm().child(
-                    TextView::markdown(
-                        SharedString::from(format!("chat-md-{ix}")),
-                        m.text_md.clone(),
+                h_flex()
+                    .id(("chat-answer", ix))
+                    .group(group)
+                    .gap_1()
+                    .items_start()
+                    .child(
+                        div().flex_1().min_w_0().text_sm().child(
+                            TextView::markdown(
+                                SharedString::from(format!("chat-md-{ix}")),
+                                m.text_md.clone(),
+                            )
+                            .style(crate::markdown::code_style())
+                            .selectable(true)
+                            .on_link_click(move |url, ev, _, _| {
+                                let _ = links
+                                    .send((url.to_string(), crate::webview::external_click(ev)));
+                            }),
+                        ),
                     )
-                    .style(crate::markdown::code_style())
-                    .selectable(true)
-                    .on_link_click(move |url, ev, _, _| {
-                        let _ = links.send((url.to_string(), crate::webview::external_click(ev)));
-                    }),
-                ),
+                    .children(copy_button)
+                    .context_menu(move |menu, _, _| crate::copy::menu(menu, &copies)),
             );
         }
         // The cursor on one of this answer's links: name it, since the markdown cannot frame it.
@@ -1948,6 +1978,29 @@ mod tests {
         assert_eq!(c.messages.last(), Some(&notice));
     }
 
+    #[test]
+    fn copy_takes_a_message_text_but_not_notices_or_tool_only_turns() {
+        let m = |role, text: &str| ChatMessage {
+            id: "m".into(),
+            chat: ChatId::from("c1"),
+            role,
+            text_md: text.into(),
+            tool_calls: vec![],
+            context_label: None,
+            at: chrono::Utc::now(),
+            proposals: vec![],
+        };
+        assert_eq!(
+            copy_text(&m(ChatRole::Assistant, "**Yes**, merged.")).as_deref(),
+            Some("**Yes**, merged.")
+        );
+        assert_eq!(
+            copy_text(&m(ChatRole::User, "is it merged?")).as_deref(),
+            Some("is it merged?")
+        );
+        assert_eq!(copy_text(&m(ChatRole::Notice, "This chat is long")), None);
+        assert_eq!(copy_text(&m(ChatRole::Assistant, "  ")), None);
+    }
     #[test]
     fn write_calls_wait_for_you() {
         let id = ChatId::from("c1");
