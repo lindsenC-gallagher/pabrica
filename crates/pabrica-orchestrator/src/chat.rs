@@ -470,9 +470,9 @@ impl Chats {
                 let command = summary
                     .strip_prefix(&format!("{name}: "))
                     .unwrap_or(&summary);
-                let (method, params) = match api_call(command) {
-                    Some(c) if name == "Bash" => c,
-                    _ => (name, json!({ "summary": command })),
+                let (method, params) = match shell_api_call(&name, command) {
+                    Some(c) => c,
+                    None => (name, json!({ "summary": command })),
                 };
                 let call_id = self.new_call_id(id);
                 self.push_call(
@@ -535,7 +535,7 @@ impl Chats {
     /// Reads run at once; changes wait for me unless the chat allows them.
     fn permission(&mut self, id: &ChatId, i: usize, request_id: String, tool: &str, input: Value) {
         let command = input.get("command").and_then(Value::as_str).unwrap_or("");
-        let call = (tool == "Bash").then(|| api_call(command)).flatten();
+        let call = shell_api_call(tool, command);
         let allow = match &call {
             Some((method, _)) => match Command::METHODS.iter().find(|m| m.name == method) {
                 Some(m) if !m.writes => true,
@@ -1171,6 +1171,17 @@ fn context_label(c: &ScreenContext) -> String {
     }
 }
 
+/// [`api_call`] from the Bash or PowerShell tool. PowerShell also ends a single-quoted string at a
+/// curly quote, so a command holding one is never read as a plain call.
+pub fn shell_api_call(tool: &str, command: &str) -> Option<(String, Value)> {
+    const CURLY: &[char] = &['\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+    match tool {
+        "Bash" => api_call(command),
+        "PowerShell" if !command.contains(CURLY) => api_call(command),
+        _ => None,
+    }
+}
+
 /// `pabrica api <method> ['<json>'] [--pretty]` as method and params, only when the command is exactly that.
 ///
 /// Approval depends on this, so it never parses shell: anything outside the plain form is `None`.
@@ -1311,12 +1322,29 @@ mod tests {
         };
         let id = c.chat.id.clone();
         let i = chats.index(&id).unwrap();
-        for (command, approved) in [
-            ("pabrica api board.get", true),
-            ("pabrica api board.get & calc.exe", false),
-            ("pabrica api board.get\ncalc.exe", false),
+        for (tool, command, approved) in [
+            ("Bash", "pabrica api board.get", true),
+            ("Bash", "pabrica api board.get & calc.exe", false),
+            ("Bash", "pabrica api board.get\ncalc.exe", false),
+            (
+                "PowerShell",
+                r#"pabrica api board.get '{"filter":{"blocked":true}}'"#,
+                true,
+            ),
+            ("PowerShell", "pabrica api board.get; calc.exe", false),
+            (
+                "PowerShell",
+                "pabrica api board.get '{\"q\":\"a\u{2019} calc \u{2019}b\"}'",
+                false,
+            ),
+            (
+                "Bash",
+                "pabrica api board.get '{\"q\":\"a\u{2019} calc \u{2019}b\"}'",
+                true,
+            ),
+            ("Read", "pabrica api board.get", false),
         ] {
-            chats.permission(&id, i, "r".into(), "Bash", json!({ "command": command }));
+            chats.permission(&id, i, "r".into(), tool, json!({ "command": command }));
             let approved_now = chats
                 .out
                 .controls
