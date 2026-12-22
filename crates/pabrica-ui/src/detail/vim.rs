@@ -1,4 +1,5 @@
-//! A small vim mode for the Files tab editor (E4 in DECISIONS), behind `ui.editor.vim`.
+//! A small vim mode for the app's code editors (E4 in DECISIONS), behind `ui.editor.vim`.
+//! `vim_editor` joins it to an editor.
 //! Pure: it reads the text and cursor and says what to change, so it tests without a window.
 //! Keys: counts, h j k l, w b, 0 $, gg G, i a o, x, dd, yy, p, u, dw cw diw ciw, v V, / n N, ., :w, Esc.
 
@@ -41,7 +42,7 @@ pub struct Out {
     pub ask: Option<Ask>,
 }
 
-/// `gd`, `gr` and `K`: asked of the language server by the Files tab.
+/// `gd`, `gr` and `K`: asked of the language server by the Files tab; other editors ignore them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ask {
     Definition,
@@ -636,7 +637,20 @@ impl Vim {
         }
     }
 
-    fn snapshot(&mut self, text: &str, cur: usize) {
+    /// The editor shows another text: undo, marks and half-typed commands belonged to the old one.
+    pub fn change_text(&mut self) {
+        *self = Self {
+            register: self.register.take(),
+            search: self.search.take(),
+            search_back: self.search_back,
+            whole: self.whole,
+            last: self.last.take(),
+            ..Self::default()
+        };
+    }
+
+    /// Keeps `text` for `u`. Call it before changing the text from outside.
+    pub fn snapshot(&mut self, text: &str, cur: usize) {
         if self.undo.len() == UNDO_LIMIT {
             self.undo.remove(0);
         }
@@ -1013,6 +1027,17 @@ fn word_back(text: &str, cur: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_text_keeps_the_register_but_not_the_undo_marks_or_mode() {
+        let mut v = Vim::default();
+        run(&mut v, "one\ntwo\n", 0, "m a d d i");
+        v.change_text();
+        assert_eq!(v.mode, Mode::Normal);
+        let (text, cur, _) = run(&mut v, "new\n", 2, "u ' a");
+        assert_eq!((text.as_str(), cur), ("new\n", 2));
+        assert_eq!(run(&mut v, "new\n", 0, "p").0, "new\none\n");
+    }
 
     /// Runs `keys` (space-separated) on `text` from `cursor`, applying edits like the editor.
     fn run(vim: &mut Vim, text: &str, cursor: usize, keys: &str) -> (String, usize, bool) {

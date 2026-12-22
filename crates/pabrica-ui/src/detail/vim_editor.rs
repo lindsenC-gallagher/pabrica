@@ -1,0 +1,103 @@
+//! Feeds a code editor's keys to the vim mode and carries out its answers, for every editor
+//! that has one: the Files tab and the REST page.
+
+use gpui::{App, Entity, Focusable as _, Keystroke, Window};
+use gpui_component::input::{EditorState, RopeExt as _};
+
+use super::vim::{Mode, Out, Vim};
+
+/// In normal mode the editor takes no typing (make it read only); vim edits it instead.
+pub fn holds_keys(vim: Option<&Vim>) -> bool {
+    vim.is_some_and(|v| v.mode != Mode::Insert)
+}
+
+/// One key from an interceptor, ahead of the editor's own bindings. None when it is not vim's: a
+/// Ctrl or Alt key, insert mode typing, or the editor has no focus. Pass the answer to [`carry_out`].
+pub fn press(
+    vim: &mut Vim,
+    editor: &Entity<EditorState>,
+    ks: &Keystroke,
+    place: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Out> {
+    let m = &ks.modifiers;
+    if m.control || m.alt || m.platform || !editor.focus_handle(cx).is_focused(window) {
+        return None;
+    }
+    let key = match (ks.key.as_str(), ks.key_char.as_deref()) {
+        (k @ ("escape" | "enter" | "backspace" | "tab"), _) => k,
+        (_, Some(c)) if !c.is_empty() => c,
+        (k, _) => k,
+    };
+    if vim.mode == Mode::Insert && key != "escape" {
+        return None;
+    }
+    let (text, cursor) = {
+        let e = editor.read(cx);
+        (e.value().to_string(), e.cursor())
+    };
+    let out = vim.key(key, &text, cursor);
+    if out.handled {
+        crate::telemetry::key(cx, place);
+        cx.stop_propagation();
+    }
+    show_search(vim, editor, cx);
+    Some(out)
+}
+
+/// The vim search's matches show as the editor's own search does.
+fn show_search(vim: &Vim, editor: &Entity<EditorState>, cx: &mut App) {
+    if let Some((p, whole)) = vim.pattern() {
+        let stale = {
+            let s = editor.read(cx).search_session();
+            !s.is_active() || s.query != p || s.is_whole_word() != whole
+        };
+        if stale {
+            let p = p.to_owned();
+            editor.update(cx, |e, cx| {
+                e.set_search_query(p, false, cx);
+                e.set_search_whole_word(whole, cx);
+            });
+        }
+    } else {
+        // `:noh` cleared it; the Ctrl+F panel, when open, keeps its own.
+        let s = editor.read(cx).search_session();
+        if s.is_active() && !s.open {
+            editor.update(cx, |e, cx| e.close_search(cx));
+        }
+    }
+}
+
+/// Applies the edit, cursor, selection and copy. True when the text changed.
+pub fn carry_out(
+    out: Out,
+    editor: &Entity<EditorState>,
+    editable: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let edits = editable && (out.restore.is_some() || out.edit.is_some());
+    editor.update(cx, |e, cx| {
+        if edits {
+            if let Some(t) = out.restore {
+                e.set_value(t, window, cx);
+            }
+            if let Some((range, t)) = out.edit {
+                e.set_selected_range(range, cx);
+                e.replace(t, window, cx);
+            }
+        }
+        if let Some(c) = out.cursor {
+            let at = e.text().offset_to_position(c);
+            e.set_cursor_position(at, window, cx);
+        }
+        if let Some((range, reversed)) = out.select {
+            e.set_selected_range_with_direction(range, reversed, cx);
+        }
+    });
+    if let Some(copy) = out.copy {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy));
+    }
+    edits
+}

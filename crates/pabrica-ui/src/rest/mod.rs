@@ -20,6 +20,7 @@ use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_fl
 use pabrica_core::rest::{RestResponse, RestSend};
 use pabrica_core::{Command, EngineHandle, Reply, SecretKey};
 
+use crate::detail::files::{vim::Vim, vim_editor};
 pub use logic::*;
 
 gpui::actions!(
@@ -134,6 +135,9 @@ pub struct RestPage {
     /// The open file's sends, newest first.
     pub(crate) history: Vec<Sent>,
     note: Option<String>,
+    /// Vim keys in the editor, when `ui.editor.vim` is on.
+    vim: Option<Vim>,
+    _vim_keys: Option<Subscription>,
     focus: FocusHandle,
 }
 
@@ -185,10 +189,46 @@ impl RestPage {
             }),
             history: Vec::new(),
             note: None,
+            vim: None,
+            _vim_keys: None,
             focus: cx.focus_handle(),
         };
         page.reload(window, cx);
         page
+    }
+
+    /// Follows `ui.editor.vim`; the editor starts in normal mode.
+    pub fn set_vim(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.vim.is_some() {
+            return;
+        }
+        self.vim = on.then(Vim::default);
+        let this = cx.entity().downgrade();
+        self._vim_keys = on.then(|| {
+            cx.intercept_keystrokes(move |ev, window, cx| {
+                let _ = this.update(cx, |p, cx| p.vim_key(&ev.keystroke, window, cx));
+            })
+        });
+        cx.notify();
+    }
+
+    fn vim_key(&mut self, ks: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(vim), Some(open)) = (self.vim.as_mut(), self.open.as_ref()) else {
+            return;
+        };
+        let editor = open.editor.clone();
+        let Some(out) = vim_editor::press(vim, &editor, ks, "REST > Vim", window, cx) else {
+            return;
+        };
+        let save = out.save;
+        // `u` sets the whole text, which sends no change event.
+        if vim_editor::carry_out(out, &editor, true, window, cx) {
+            self.parse(cx);
+        }
+        if save {
+            self.save(window, cx);
+        }
+        cx.notify();
     }
 
     /// Re-reads the folder and env names, keeping the open file when it is still there.
@@ -273,6 +313,9 @@ impl RestPage {
                 _ => {}
             },
         );
+        if let Some(v) = &mut self.vim {
+            v.change_text();
+        }
         self.open = Some(Open {
             name: name.to_owned(),
             editor,
@@ -449,6 +492,9 @@ impl RestPage {
             return;
         }
         let text = open.editor.read(cx).value().to_string();
+        if let Some(v) = &mut self.vim {
+            v.snapshot(&text, open.editor.read(cx).cursor());
+        }
         let (text, line) = add_request(&text, self.rows.len() + 1);
         open.editor.update(cx, |e, cx| {
             e.set_value(text, window, cx);
@@ -1231,7 +1277,11 @@ impl Render for RestPage {
         let toolbar = self.toolbar(cx);
         let files = self.file_list(window, cx);
         let editor: gpui::AnyElement = match &self.open {
-            Some(o) => Editor::new(&o.editor).bordered(false).h_full().into_any_element(),
+            Some(o) => Editor::new(&o.editor)
+                .readonly(vim_editor::holds_keys(self.vim.as_ref()))
+                .bordered(false)
+                .h_full()
+                .into_any_element(),
             None => div()
                 .p_4()
                 .text_sm()
@@ -1248,6 +1298,14 @@ impl Render for RestPage {
             .gap_3()
             .text_xs()
             .text_color(theme.muted_foreground);
+        if let Some(v) = self.vim.as_ref().filter(|_| self.open.is_some()) {
+            status = status.child(
+                div()
+                    .flex_none()
+                    .font_family(theme.mono_font_family.clone())
+                    .child(v.label()),
+            );
+        }
         if let Some(e) = &self.parse_error {
             status = status.child(div().text_color(theme.danger).child(e.clone()));
         }

@@ -257,3 +257,80 @@ fn a_double_click_renames_and_other_files_keep_their_unsaved_edits() {
         assert!(p.renaming.is_none());
     });
 }
+
+#[test]
+fn vim_keys_edit_the_file_and_the_pages_own_keys_still_work() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = folder();
+    std::fs::write(d.path().join("z.http"), "GET https://z\n").unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    page.update_in(cx, |p, window, cx| {
+        p.set_vim(true, cx);
+        p.focus_editor(window, cx);
+    });
+    let mode =
+        |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.vim.as_ref().map(|v| v.label()));
+    let text = |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.text(cx)).unwrap();
+    let line = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, cx| {
+            let open = p.open.as_ref().unwrap();
+            open.editor.read(cx).cursor_position().line
+        })
+    };
+    assert_eq!(mode(cx).as_deref(), Some("NORMAL"));
+    cx.simulate_keystrokes("j j j k l h z");
+    assert_eq!(line(cx), 2);
+    assert_eq!(text(cx), FILE, "normal mode types nothing");
+    cx.simulate_keystrokes("o");
+    assert_eq!(mode(cx).as_deref(), Some("INSERT"));
+    cx.simulate_input("# hjkl");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(mode(cx).as_deref(), Some("NORMAL"));
+    assert_eq!(text(cx), FILE.replace("### List\n", "### List\n# hjkl\n"));
+    cx.simulate_keystrokes("u");
+    assert_eq!(text(cx), FILE);
+
+    // The page's keys in normal mode: a new request, which `u` takes back alone, and send.
+    cx.simulate_keystrokes("alt-n");
+    page.read_with(cx, |p, _| assert_eq!(p.rows.len(), 3));
+    cx.simulate_keystrokes("u");
+    assert_eq!(text(cx), FILE);
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.rows.len(), 2, "the list follows an undo")
+    });
+    cx.simulate_keystrokes("ctrl-enter");
+    page.read_with(cx, |p, _| assert!(p.busy || p.response.is_some()));
+    assert_eq!(text(cx), FILE, "sending adds no line");
+    cx.simulate_keystrokes("alt-r alt-v");
+    page.read_with(cx, |p, _| assert!(p.raw && p.show_headers));
+
+    // `:w` and Ctrl+S both save.
+    cx.simulate_keystrokes("d d");
+    let cut = text(cx);
+    assert_ne!(cut, FILE);
+    cx.simulate_keystrokes(": w enter");
+    let disk = |name: &str| std::fs::read_to_string(d.path().join(name)).unwrap();
+    assert_eq!(disk("cc.http"), cut);
+    cx.simulate_keystrokes("u ctrl-s");
+    assert_eq!(disk("cc.http"), FILE);
+
+    // The rename box takes plain typing, then the editor is back in normal mode.
+    cx.simulate_keystrokes("f2");
+    cx.simulate_input("jj");
+    cx.simulate_keystrokes("enter");
+    page.read_with(cx, |p, _| assert_eq!(p.open_name(), Some("jj.http")));
+    assert_eq!(mode(cx).as_deref(), Some("NORMAL"));
+
+    // Another file: insert mode ends, and `u` never brings the last file's text into it.
+    cx.simulate_keystrokes("i alt-f u");
+    page.read_with(cx, |p, _| assert_eq!(p.open_name(), Some("z.http")));
+    assert_eq!(text(cx), "GET https://z\n");
+
+    // Drawn, normal mode is read only. Switched off, letters type again.
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    page.update(cx, |p, cx| p.set_vim(false, cx));
+    assert_eq!(mode(cx), None);
+    cx.simulate_input("j");
+    assert_eq!(text(cx), "jGET https://z\n");
+}

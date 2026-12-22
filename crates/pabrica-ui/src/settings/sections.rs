@@ -1187,8 +1187,8 @@ impl SettingsPage {
             .child(
                 self.row(
                     "ui.editor.vim",
-                    "Vim keys in the code editor",
-                    "Normal and insert mode in a row's Files tab. Esc goes back to normal mode.",
+                    "Vim keys in the code editors",
+                    "Normal and insert mode in a row's Files tab and on the REST page. Esc goes back to normal mode.",
                     Switch::new("switch-ui.editor.vim")
                         .checked(self.config.ui.editor.vim)
                         // Read from the config: `ui.editor` is left out of the file while default.

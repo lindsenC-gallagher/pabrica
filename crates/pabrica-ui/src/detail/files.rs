@@ -17,7 +17,9 @@ mod quick_open;
 #[path = "symbols.rs"]
 mod symbols;
 #[path = "vim.rs"]
-mod vim;
+pub(crate) mod vim;
+#[path = "vim_editor.rs"]
+pub(crate) mod vim_editor;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -1306,9 +1308,7 @@ impl FilesView {
 
     /// In normal mode the editor takes no typing; vim edits it instead.
     fn vim_holds_keys(&self) -> bool {
-        self.vim
-            .as_ref()
-            .is_some_and(|v| v.mode != vim::Mode::Insert)
+        vim_editor::holds_keys(self.vim.as_ref())
     }
 
     fn vim_key(&mut self, ks: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
@@ -1327,48 +1327,11 @@ impl FilesView {
             cx.stop_propagation();
             return self.jump(ks.key == "o", window, cx);
         }
-        if m.control || m.alt || m.platform || !focused {
+        let Some(out) = vim_editor::press(vim, &editor, ks, "Files > Vim", window, cx) else {
             return;
-        }
-        let key = match (ks.key.as_str(), ks.key_char.as_deref()) {
-            (k @ ("escape" | "enter" | "backspace" | "tab"), _) => k,
-            (_, Some(c)) if !c.is_empty() => c,
-            (k, _) => k,
         };
-        if vim.mode == vim::Mode::Insert && key != "escape" {
-            return;
-        }
-        let (text, cursor) = {
-            let e = editor.read(cx);
-            (e.value().to_string(), e.cursor())
-        };
-        let out = vim.key(key, &text, cursor);
-        let pattern = vim.pattern().map(|(p, w)| (p.to_owned(), w));
-        if out.handled {
-            crate::telemetry::key(cx, "Files > Vim");
-            cx.stop_propagation();
-        }
         if out.jump {
             self.remember(cx);
-        }
-        // The vim search's matches show as the editor's own search does, and on the scrollbar.
-        if let Some((p, whole)) = pattern {
-            let stale = {
-                let s = editor.read(cx).search_session();
-                !s.is_active() || s.query != p || s.is_whole_word() != whole
-            };
-            if stale {
-                editor.update(cx, |e, cx| {
-                    e.set_search_query(p, false, cx);
-                    e.set_search_whole_word(whole, cx);
-                });
-            }
-        } else {
-            // `:noh` cleared it; the Ctrl+F panel, when open, keeps its own.
-            let s = editor.read(cx).search_session();
-            if s.is_active() && !s.open {
-                editor.update(cx, |e, cx| e.close_search(cx));
-            }
         }
         match out.ask {
             Some(vim::Ask::Definition) => {
@@ -1379,32 +1342,12 @@ impl FilesView {
             Some(vim::Ask::Hover) => editor.update(cx, |e, cx| e.show_hover(window, cx)),
             None => {}
         }
-        let edits = !self.untrusted && (out.restore.is_some() || out.edit.is_some());
-        editor.update(cx, |e, cx| {
-            if edits {
-                if let Some(t) = out.restore {
-                    e.set_value(t, window, cx);
-                }
-                if let Some((range, t)) = out.edit {
-                    e.set_selected_range(range, cx);
-                    e.replace(t, window, cx);
-                }
-            }
-            if let Some(c) = out.cursor {
-                let at = e.text().offset_to_position(c);
-                e.set_cursor_position(at, window, cx);
-            }
-            if let Some((range, reversed)) = out.select {
-                e.set_selected_range_with_direction(range, reversed, cx);
-            }
-        });
-        if let Some(copy) = out.copy {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy));
-        }
+        let save = out.save;
+        let edits = vim_editor::carry_out(out, &editor, !self.untrusted, window, cx);
         if edits {
             self.changed(cx);
         }
-        if out.save {
+        if save {
             self.save(&SaveFile, window, cx);
         }
         cx.notify();
