@@ -180,7 +180,8 @@ impl LogsPage {
         let alert =
             cx.new(|cx| InputState::new(window, cx).placeholder("Alert when a new line matches…"));
         alert.update(cx, |s, cx| s.set_value(settings.alert.clone(), window, cx));
-        let cloud = cloud::Cloud::new(window, cx);
+        let mut cloud = cloud::Cloud::new(window, cx);
+        cloud.set_engine(engine.clone());
         let panels = panels::Panels::new(window, cx);
         let mut subs = vec![
             cx.subscribe_in(
@@ -756,8 +757,11 @@ impl LogsPage {
             self.find_text(f, window, cx);
         }
         self.status = Some(format!("Set by Ask Claude: {}", cloud::describe(&view)));
-        if !view.fill_only {
+        if !view.fill_only && self.cloud.loaded() {
             self.read_cloud(cx);
+        } else if !view.fill_only {
+            self.cloud.read_when_loaded = true;
+            self.cloud.load(cx);
         }
         cx.notify();
     }

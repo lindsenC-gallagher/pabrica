@@ -31,6 +31,8 @@ pub struct Cloud {
     minutes: Entity<InputState>,
     filter: Entity<InputState>,
     pub busy: bool,
+    /// A `logs.set_view` came before the environments loaded: read once they have.
+    pub read_when_loaded: bool,
     error: Option<String>,
     /// A read finished and waits to open as a tab.
     done: Option<Result<LogResult, String>>,
@@ -107,6 +109,7 @@ impl Cloud {
             minutes,
             filter,
             busy: false,
+            read_when_loaded: false,
             error: None,
             done: None,
         }
@@ -132,6 +135,9 @@ impl Cloud {
                             .map(|e| e.name.clone());
                     }
                     this.cloud.load_groups(cx);
+                    if std::mem::take(&mut this.cloud.read_when_loaded) {
+                        this.read_cloud(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -157,6 +163,15 @@ impl Cloud {
             });
         })
         .detach();
+    }
+
+    pub fn set_engine(&mut self, engine: EngineHandle) {
+        self.engine = Some(engine);
+    }
+
+    /// The environments have been read from the config.
+    pub fn loaded(&self) -> bool {
+        !self.cfg.environments.is_empty()
     }
 
     pub fn apply_view(&mut self, v: &LogsView, window: &mut Window, cx: &mut Context<LogsPage>) {
@@ -199,9 +214,6 @@ impl Cloud {
 impl LogsPage {
     /// Reads the form's range from CloudWatch through `devops.logs`.
     pub fn read_cloud(&mut self, cx: &mut Context<Self>) {
-        if self.cloud.engine.is_none() {
-            self.cloud.engine = Some(self.engine.clone());
-        }
         let c = &mut self.cloud;
         c.form.minutes = c
             .minutes
@@ -346,10 +358,6 @@ impl LogsPage {
     }
 
     pub(super) fn render_cloud(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if self.cloud.engine.is_none() {
-            self.cloud.engine = Some(self.engine.clone());
-            self.cloud.load(cx);
-        }
         let theme = cx.theme().clone();
         let c = &self.cloud;
         let mut envs = h_flex().gap_1().flex_wrap();
