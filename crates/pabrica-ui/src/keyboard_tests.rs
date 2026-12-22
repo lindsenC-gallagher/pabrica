@@ -255,6 +255,16 @@ fn settle(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
+/// Settles until `done` holds or 5 s pass: the engine runs on its own thread, slow under load.
+fn settle_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    settle(cx);
+    while !done(cx) && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+}
+
 #[test]
 fn a_web_page_is_reached_by_i_and_left_by_ctrl_backslash_ctrl_n() {
     big_stack(|| {
@@ -1050,7 +1060,7 @@ fn alt_shift_j_moves_the_selected_task_down_its_row() {
         };
         let before = order(cx);
         cx.simulate_keystrokes("alt-shift-j");
-        settle(cx);
+        settle_until(cx, |cx| order(cx) > before);
         assert!(order(cx) > before, "Alt+Shift+J moved it down");
     });
 }

@@ -154,6 +154,15 @@ pub enum ToastButton {
 /// How long an Info toast stays.
 const AUTOHIDE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Most toasts on screen at once; the oldest leaves first. The feed keeps them all.
+const MAX_TOASTS: usize = 4;
+
+/// A toast stays while its notification is listed, unread and unresolved.
+fn still_open(toast: &Notification, all: &[Notification]) -> bool {
+    all.iter()
+        .any(|n| n.id == toast.id && n.read_at.is_none() && n.resolved_at.is_none())
+}
+
 /// In-app toasts, bottom right, drawn by pabrica rather than the kit (U24): a hovered toast
 /// fades and lets clicks through to what is under it, except on its own buttons.
 pub struct ToastStack {
@@ -195,7 +204,32 @@ impl ToastStack {
             .detach();
         }
         self.items.push(n);
+        let over = self.items.len().saturating_sub(MAX_TOASTS);
+        self.items.drain(..over);
         cx.notify();
+    }
+
+    /// Drops toasts whose notification was handled elsewhere: resolved, read, dismissed or snoozed.
+    pub fn prune(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let r = engine
+                .call(Command::NotificationList {
+                    unread_only: false,
+                    limit: 500,
+                })
+                .await;
+            if let Ok(Reply::Notifications(all)) = r {
+                let _ = this.update(cx, |s, cx| {
+                    let before = s.items.len();
+                    s.items.retain(|t| still_open(t, &all));
+                    if s.items.len() != before {
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn dismiss(&mut self, id: &NotificationId, cx: &mut Context<Self>) {
@@ -860,6 +894,19 @@ mod tests {
             read_at: None,
             resolved_at: None,
         }
+    }
+
+    #[test]
+    fn a_toast_leaves_once_its_notification_is_handled() {
+        let toast = note(NotificationKind::MergeReady, vec![]);
+        assert!(still_open(&toast, std::slice::from_ref(&toast)));
+        assert!(!still_open(&toast, &[]), "gone from the store");
+        let mut resolved = toast.clone();
+        resolved.resolved_at = Some(chrono::Utc::now());
+        assert!(!still_open(&toast, &[resolved]), "resolved or dismissed");
+        let mut read = toast.clone();
+        read.read_at = Some(chrono::Utc::now());
+        assert!(!still_open(&toast, &[read]), "read or snoozed");
     }
 
     #[test]

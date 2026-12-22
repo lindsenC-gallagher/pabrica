@@ -474,6 +474,7 @@ impl State {
         let key = format!("integration:{}:{:?}", h.id, h.state);
         match h.state {
             HealthState::Connected => {
+                let mut any = false;
                 for n in self.notifications.iter_mut().filter(|n| {
                     n.kind == NotificationKind::IntegrationProblem
                         && n.resolved_at.is_none()
@@ -481,6 +482,10 @@ impl State {
                 }) {
                     n.resolved_at = Some(now);
                     self.out.changes.push(Change::Notification(n.clone()));
+                    any = true;
+                }
+                if any {
+                    self.out.events.push(Event::NotificationsChanged);
                 }
             }
             HealthState::AuthFailed | HealthState::RateLimited => {

@@ -83,8 +83,11 @@ impl Workspace {
                     self.feed.update(cx, |f, cx| f.refresh(cx));
                 }
             }
-            Event::NotificationsChanged if self.feed_open => {
-                self.feed.update(cx, |f, cx| f.refresh(cx));
+            Event::NotificationsChanged => {
+                self.toasts.update(cx, |t, cx| t.prune(cx));
+                if self.feed_open {
+                    self.feed.update(cx, |f, cx| f.refresh(cx));
+                }
             }
             Event::LogsView { view } => {
                 self.go(pabrica_core::Route::Logs, window, cx);
