@@ -24,6 +24,9 @@ pub struct MatchedEvent {
 pub fn match_subject(subject: &str, config: &Config) -> Match {
     let s = subject.trim().to_lowercase();
     for (i, rule) in config.rules.iter().enumerate() {
+        if rule.task.as_deref().is_some_and(|t| config.ignores(t)) {
+            continue;
+        }
         let hit = match (&rule.matcher, &rule.regex) {
             (MatchRule::Exact(v), _) => s == v.trim().to_lowercase(),
             (MatchRule::Contains(v), _) => s.contains(&v.trim().to_lowercase()),
@@ -99,6 +102,15 @@ mod tests {
             Match::Ignore { rule: 1 }
         );
         assert_eq!(match_subject("A seminar", &c), Match::Unmatched);
+    }
+
+    #[test]
+    fn a_rule_for_an_ignored_task_is_passed_over() {
+        let c = config(
+            "  - match: { type: contains, value: team }\n    task: meetings\n  - match: { type: contains, value: team day }\n    task: training\nignore_tasks: [meetings]\n",
+        );
+        assert_eq!(match_subject("Team day", &c), task("training", 1));
+        assert_eq!(match_subject("Team sync", &c), Match::Unmatched);
     }
 
     #[test]

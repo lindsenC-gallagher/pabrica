@@ -239,12 +239,14 @@ pub struct FillPlan {
     pub tick: Vec<String>,
 }
 
-/// Plans a fill of `hours` (task name, then date) for the week of `monday`.
+/// Plans a fill of `hours` (task name, then date) for the week of `monday`. Lines `ignored` names
+/// are left as they are: neither cleared nor filled.
 pub fn plan_fill(
     week: &OnePlanWeek,
     monday: Date,
     hours: &BTreeMap<String, BTreeMap<Date, f64>>,
     today: Date,
+    ignored: impl Fn(&str) -> bool,
 ) -> Result<FillPlan, String> {
     let class_id = regular_class_id(&week.initial)
         .ok_or("OnePlan returned no time class to book hours against.")?
@@ -264,6 +266,9 @@ pub fn plan_fill(
         })?;
         let (fillable, _) = lines_to_tasks(&lines.data, today);
         for line in all_named_lines(&lines.data) {
+            if ignored(&line.name) {
+                continue;
+            }
             let can_fill = fillable.iter().any(|t| t.line_id == line.line_id);
             for &date in dates {
                 clears.push(Cell {
@@ -346,7 +351,8 @@ pub fn slugify(name: &str) -> String {
 }
 
 /// Adds OnePlan's tasks to the config and puts its tasks in OnePlan's order. Tasks OnePlan
-/// lacks are reported, never removed here; reserved ones are never reported.
+/// lacks are reported, never removed here; reserved ones are never reported. Ignored tasks are
+/// not added.
 pub fn merge_tasks(file: &mut ConfigFile, web: &[WebTask]) -> SyncResult {
     let norm = |s: &str| s.trim().to_lowercase();
     let mut by_name: BTreeMap<String, String> = file
@@ -356,6 +362,9 @@ pub fn merge_tasks(file: &mut ConfigFile, web: &[WebTask]) -> SyncResult {
         .collect();
     let mut result = SyncResult::default();
     for t in web {
+        if file.ignores(&t.name) {
+            continue;
+        }
         if by_name.contains_key(&norm(&t.name)) {
             result.unchanged.push(t.name.clone());
             continue;

@@ -99,7 +99,9 @@ impl WeekState {
                 let mut event = m.event;
                 let matched = match o {
                     Some(o) if o.skip => Match::Ignore { rule: PICKED },
-                    Some(EventOverride { task: Some(t), .. }) if config.task(t).is_some() => {
+                    Some(EventOverride { task: Some(t), .. })
+                        if config.task(t).is_some() && !config.ignores(t) =>
+                    {
                         Match::Task {
                             task: t.clone(),
                             rule: PICKED,
@@ -289,6 +291,30 @@ events:
 
         w.set_override(&review, EventOverride::default());
         assert!(!w.overrides.contains_key(&review));
+    }
+
+    #[test]
+    fn an_ignored_task_takes_no_events_picks_or_manual_hours() {
+        let (c, mut w) = week();
+        let mon = date(2026, 12, 21);
+        let review = w.rows(&c).unwrap()[2].key.clone();
+        w.set_override(
+            &review,
+            EventOverride {
+                task: Some("admin".into()),
+                ..Default::default()
+            },
+        );
+        w.set_manual("admin", mon, 1.0);
+        let yaml = format!("{CONFIG}ignore_tasks: [General Admin]\n");
+        let c = parse_config(&yaml, "config.yml").unwrap();
+        let rows = w.rows(&c).unwrap();
+        assert_eq!(rows[0].matched, Match::Unmatched);
+        assert_eq!(rows[2].matched, Match::Unmatched);
+        let s = w.summary(&c, mon).unwrap();
+        assert!(s.matrix.iter().all(|r| r.task != "admin"));
+        assert_eq!(hours_by_name(&s).keys().collect::<Vec<_>>(), ["Labour"]);
+        assert_eq!(s.total_hours, 40.0);
     }
 
     #[test]

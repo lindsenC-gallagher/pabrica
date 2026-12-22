@@ -30,7 +30,21 @@ use crate::webview::bridge;
 
 pub use files::*;
 
+gpui::actions!(timesheet, [LeaveOut]);
+
 pub const CONTEXT: &str = "TimesheetPage";
+
+struct Bound;
+impl gpui::Global for Bound {}
+
+fn bind(cx: &mut App) {
+    if cx.has_global::<Bound>() {
+        return;
+    }
+    cx.set_global(Bound);
+    let c = Some("TimesheetPage && !Input");
+    cx.bind_keys([gpui::KeyBinding::new("x", LeaveOut, c)]);
+}
 
 /// A script running in a web tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +145,7 @@ fn long_date(d: Date) -> String {
 
 impl TimesheetPage {
     pub fn new(dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        bind(cx);
         let hours = cx.new(|cx| InputState::new(window, cx).placeholder("Hours, like 1.5 or 90m"));
         let sub = cx.subscribe(&hours, |this, _, ev, cx| {
             if let InputEvent::PressEnter { .. } = ev {
@@ -305,12 +320,59 @@ impl TimesheetPage {
         ));
     }
 
-    fn write_config(&mut self, file: pabrica_timesheet::ConfigFile, cx: &mut Context<Self>) {
-        match save_config(&self.dir, &file) {
-            Ok(c) => self.config = Some(c),
-            Err(e) => self.error = Some(e),
-        }
+    /// Saves the rules file; false, with the error shown, if it does not check out.
+    fn write_config(
+        &mut self,
+        file: pabrica_timesheet::ConfigFile,
+        cx: &mut Context<Self>,
+    ) -> bool {
         cx.notify();
+        match save_config(&self.dir, &file) {
+            Ok(c) => {
+                self.config = Some(c);
+                self.error = None;
+                true
+            }
+            Err(e) => {
+                self.error = Some(e);
+                false
+            }
+        }
+    }
+
+    /// Whether the page's task `id` is ignored; an ignored name with no task is its own id.
+    fn is_ignored(&self, id: &str) -> bool {
+        self.config
+            .as_ref()
+            .is_some_and(|c| c.file.ignores(&self.task_name(id)))
+    }
+
+    /// Ignores a task, or takes it back into use.
+    pub(crate) fn toggle_ignored(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(c) = &self.config else { return };
+        let name = self.task_name(id);
+        let mut file = c.file.clone();
+        let now = file.toggle_ignored(&name);
+        if self.write_config(file, cx) {
+            self.note = Some(if now {
+                format!(
+                    "Ignoring {name}: no rule gives it events and a fill leaves its line alone."
+                )
+            } else {
+                format!("Using {name} again.")
+            });
+        }
+    }
+
+    /// `x`: leaves the picked event out, or ignores the picked task; again puts it back.
+    pub(crate) fn leave_out(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.selected.clone() {
+            let mut o = self.current_override(&key);
+            o.skip = !o.skip;
+            self.set_override(&key, o, cx);
+        } else if let Some((task, _)) = self.cell.clone() {
+            self.toggle_ignored(&task, cx);
+        }
     }
 
     fn task_name(&self, id: &str) -> String {
@@ -488,10 +550,14 @@ impl TimesheetPage {
             return self.error = Some("OnePlan returned no current tasks for this period.".into());
         }
         let mut file = c.file.clone();
+        let ignored = tasks.iter().filter(|t| file.ignores(&t.name)).count();
         let mut r = oneplan::merge_tasks(&mut file, &tasks);
         r.excluded = excluded;
         self.write_config(file, cx);
-        let mut note = format!("Synced {} OnePlan tasks.", tasks.len());
+        let mut note = format!("Synced {} OnePlan tasks.", tasks.len() - ignored);
+        if ignored > 0 {
+            note.push_str(&format!(" Skipped {ignored} ignored."));
+        }
         if !r.added.is_empty() {
             note.push_str(&format!(" Added: {}.", r.added.join(", ")));
         }
@@ -523,9 +589,10 @@ impl TimesheetPage {
             Err(e) => return self.error = Some(e),
         };
         let today = today(self.config.as_ref());
-        let plan = self
-            .hours_to_fill()
-            .and_then(|h| oneplan::plan_fill(&week, self.monday, &h, today));
+        let plan = self.hours_to_fill().and_then(|h| {
+            let ignored = |name: &str| (self.config.iter()).any(|c| c.file.ignores(name));
+            oneplan::plan_fill(&week, self.monday, &h, today, ignored)
+        });
         self.oneplan = Some(week);
         let plan = match plan {
             Ok(p) => p,
@@ -567,7 +634,9 @@ impl TimesheetPage {
         crate::undo::push(
             format!("Removed task {} and its rules", crate::undo::quoted(id)),
             move |cx| {
-                let _ = this.update(cx, |this, cx| this.write_config(old, cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.write_config(old, cx);
+                });
             },
             cx,
         );
@@ -952,9 +1021,7 @@ impl TimesheetPage {
             let me = cx.entity().downgrade();
             let (rule, _) = match_label(&r.rule, self);
             let tasks: Vec<(String, String)> = c
-                .file
-                .tasks
-                .iter()
+                .active_tasks()
                 .map(|(id, t)| (id.clone(), t.name.clone()))
                 .collect();
             let picked = o.task.clone();
@@ -1058,20 +1125,91 @@ impl TimesheetPage {
             return Some(bar);
         }
         let (task, date) = self.cell.clone()?;
-        Some(
-            bar.child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
+        let ignored = self.is_ignored(&task);
+        let title = if ignored {
+            format!(
+                "{} is ignored: events, rules and the fill skip it",
+                self.task_name(&task)
+            )
+        } else {
+            format!(
                 "Manual hours for {} on {}",
                 self.task_name(&task),
                 long_date(date)
-            )))
-            .child(div().w(px(180.0)).child(Input::new(&self.hours).small()))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Enter adds them on top of the events; 0 clears them"),
-            ),
+            )
+        };
+        // The day filler and the holiday task are always needed.
+        let reserved = task == c.residual_task || task == c.holiday_task;
+        Some(
+            bar.child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                .when(!ignored, |bar| {
+                    bar.child(div().w(px(180.0)).child(Input::new(&self.hours).small()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("Enter adds them on top of the events; 0 clears them"),
+                        )
+                })
+                .when(!reserved, |bar| {
+                    bar.child(
+                    Button::new("ts-ignore")
+                        .label(if ignored { "Use it again" } else { "Ignore this task" })
+                        .tooltip(if ignored {
+                            "Match and fill this task again (x)"
+                        } else {
+                            "No rule gives it events, and a fill leaves its OnePlan line alone (x)"
+                        })
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(|this, _, _, cx| this.leave_out(cx))),
+                )
+                }),
         )
+    }
+
+    /// The ignored tasks as (id, name), as the matrix lists them under its total.
+    fn ignored_tasks(&self) -> Vec<(String, String)> {
+        let Some(c) = &self.config else {
+            return Vec::new();
+        };
+        let id_of = |name: &str| {
+            let same = |t: &str| t.trim().eq_ignore_ascii_case(name.trim());
+            (c.file.tasks.iter())
+                .find(|(_, t)| same(&t.name))
+                .map_or_else(|| name.to_owned(), |(id, _)| id.clone())
+        };
+        (c.file.ignore_tasks.iter())
+            .map(|n| (id_of(n), n.clone()))
+            .collect()
+    }
+
+    /// A task's name on the matrix; a click picks the task.
+    fn task_label(
+        &self,
+        i: usize,
+        id: &str,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let picked = self.cell.as_ref().is_some_and(|(t, _)| t == id);
+        let (bg, hover) = (theme.accent, theme.muted);
+        let task = id.to_owned();
+        div()
+            .id(("ts-task-name", i))
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .rounded_sm()
+            .cursor_pointer()
+            .when(picked, |d| d.bg(bg))
+            .hover(move |d| d.bg(hover))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let date = this.cell.as_ref().map_or(this.monday, |(_, d)| *d);
+                this.select_cell(task.clone(), date, window, cx)
+            }))
+            .child(name.to_owned())
     }
 
     fn matrix(&self, s: &Summary, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1091,13 +1229,7 @@ impl TimesheetPage {
             .text_sm()
             .child(head.child(cell("Total".into())));
         for (i, row) in s.matrix.iter().enumerate() {
-            let mut line = h_flex().child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(row.task_name.clone()),
-            );
+            let mut line = h_flex().child(self.task_label(i, &row.task, &row.task_name, cx));
             for (j, d) in s.days.iter().enumerate() {
                 let h = row.hours.get(&d.date).copied().unwrap_or(0.0);
                 let manual = self
@@ -1139,6 +1271,23 @@ impl TimesheetPage {
             foot = foot.child(cell(format_hours(d.total_hours)));
         }
         table = table.child(foot.child(cell(format_hours(s.total_hours))));
+        let ignored = self.ignored_tasks();
+        if !ignored.is_empty() {
+            table = table.child(
+                div()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Ignored"),
+            );
+        }
+        for (i, (id, name)) in ignored.iter().enumerate() {
+            table = table.child(
+                h_flex()
+                    .text_color(theme.muted_foreground)
+                    .child(self.task_label(s.matrix.len() + i, id, name, cx)),
+            );
+        }
         for w in &s.warnings {
             table = table.child(div().text_xs().text_color(theme.warning).child(w.clone()));
         }
@@ -1155,6 +1304,7 @@ impl Render for TimesheetPage {
             .size_full()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &LeaveOut, _, cx| this.leave_out(cx)))
             .child(toolbar)
             .child(status);
         if self.config.is_none() {

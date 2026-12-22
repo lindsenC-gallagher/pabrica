@@ -55,7 +55,7 @@ pub struct Summary {
     /// Monday to Friday.
     pub week: [Date; 5],
     pub days: Vec<Day>,
-    /// Every task, in config order.
+    /// Every task in use, in config order.
     pub matrix: Vec<MatrixRow>,
     pub total_hours: f64,
     pub warnings: Vec<String>,
@@ -177,7 +177,7 @@ pub fn summarise(
                     DAY_TARGET,
                 ));
             } else {
-                for (id, task) in &config.file.tasks {
+                for (id, task) in config.active_tasks() {
                     let Some(min) = task.min_daily_hours else {
                         continue;
                     };
@@ -198,7 +198,7 @@ pub fn summarise(
                     if *d != date || *hours <= 0.0 || id == residual || id == holiday {
                         continue;
                     }
-                    if let Some(task) = config.task(id) {
+                    if let Some(task) = config.task(id).filter(|_| !config.ignores(id)) {
                         items.push(item(
                             format!("{} (manual)", task.name),
                             id,
@@ -233,9 +233,7 @@ pub fn summarise(
         .collect();
 
     let matrix = config
-        .file
-        .tasks
-        .iter()
+        .active_tasks()
         .map(|(id, task)| {
             let hours: BTreeMap<Date, f64> = days
                 .iter()

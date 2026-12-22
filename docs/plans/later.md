@@ -20,7 +20,7 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Remind me to fill in the timesheet (2026-12-22).** "add setting to remind me to fill in timesheet. default it to every friday 4pm." Add a setting for a repeating reminder that opens the Timesheet page. It defaults to every Friday at 4 pm, local time.
 
-- **Timesheet config: ignore OnePlan tasks (2026-12-22).** "extend timesheet config to allow ignoring oneplan tasks". Add a list of OnePlan tasks to the timesheet config that matching and autofill skip. This fits with the timesheet rules moving into pabrica's own config (below).
+- **Timesheet config: ignore OnePlan tasks (2026-12-22).** "extend timesheet config to allow ignoring oneplan tasks". Add a list of OnePlan tasks to the timesheet config that matching and autofill skip. This fits with the timesheet rules moving into pabrica's own config (below). **Done (2026-12-23).** `ignore_tasks` in the timesheet config lists the names to skip. Pick a task in the hours matrix and press `x` to ignore it, and again to use it.
 
 - **Keyboard shortcuts don't work on the Timesheet page (2026-12-22).** "keyboard shortcuts doesn't work in timesheet page". Check where focus goes when the page shows. Its web pane (Outlook, OnePlan) may hold the keys, or the page may not track focus at all.
 

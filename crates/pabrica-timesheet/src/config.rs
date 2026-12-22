@@ -1,5 +1,5 @@
-//! The timesheet config: tasks and the rules that match calendar events to them. Same YAML
-//! format as timesheet-generator's `config.yml`, so one file works in both.
+//! The timesheet config: tasks and the rules that match calendar events to them. The YAML format
+//! grew out of timesheet-generator's `config.yml`, so that app's file still reads.
 
 use indexmap::IndexMap;
 use regex::{Regex, RegexBuilder};
@@ -66,6 +66,9 @@ pub struct ConfigFile {
     pub tasks: IndexMap<String, TaskConfig>,
     #[serde(default)]
     pub events: Vec<EventRule>,
+    /// OnePlan task names that matching, syncing and filling skip.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore_tasks: Vec<String>,
     /// A folder of weekly Outlook exports to pick from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub json_input_dir: Option<String>,
@@ -96,6 +99,19 @@ impl Config {
         self.file.tasks.get(id)
     }
 
+    /// Whether `ignore_tasks` names task `id`.
+    pub fn ignores(&self, id: &str) -> bool {
+        self.task(id).is_some_and(|t| self.file.ignores(&t.name))
+    }
+
+    /// The tasks in use, in file order.
+    pub fn active_tasks(&self) -> impl Iterator<Item = (&String, &TaskConfig)> {
+        self.file
+            .tasks
+            .iter()
+            .filter(|(_, t)| !self.file.ignores(&t.name))
+    }
+
     /// The file to write back; the derived fields are left out.
     pub fn to_yaml(&self) -> Result<String, TimesheetError> {
         self.file.to_yaml()
@@ -103,6 +119,26 @@ impl Config {
 }
 
 impl ConfigFile {
+    /// Whether `ignore_tasks` holds this OnePlan name, whatever its case.
+    pub fn ignores(&self, name: &str) -> bool {
+        let name = name.trim().to_lowercase();
+        self.ignore_tasks
+            .iter()
+            .any(|n| n.trim().to_lowercase() == name)
+    }
+
+    /// Ignores a task by name, or stops ignoring it. Returns whether it is ignored now.
+    pub fn toggle_ignored(&mut self, name: &str) -> bool {
+        if !self.ignores(name) {
+            self.ignore_tasks.push(name.trim().to_owned());
+            return true;
+        }
+        let name = name.trim().to_lowercase();
+        self.ignore_tasks
+            .retain(|n| n.trim().to_lowercase() != name);
+        false
+    }
+
     pub fn to_yaml(&self) -> Result<String, TimesheetError> {
         serde_saphyr::to_string(self).map_err(|e| TimesheetError::Config(e.to_string()))
     }
@@ -182,10 +218,18 @@ fn check(file: ConfigFile) -> Result<Config, String> {
     };
     let residual_task = only(|t| t.residual_fill, "residual_fill")?;
     let holiday_task = only(|t| t.is_public_holiday, "is_public_holiday")?;
+    for id in [&residual_task, &holiday_task] {
+        let name = &file.tasks[id].name;
+        if file.ignores(name) {
+            return Err(format!(
+                "ignore_tasks: \"{name}\" fills the day or marks holidays, so it cannot be ignored"
+            ));
+        }
+    }
     let whole_day_tasks = file
         .tasks
         .iter()
-        .filter(|(_, t)| t.is_public_holiday || t.whole_day)
+        .filter(|(_, t)| (t.is_public_holiday || t.whole_day) && !file.ignores(&t.name))
         .map(|(id, _)| id.clone())
         .collect();
     let mut rules = Vec::with_capacity(file.events.len());
@@ -340,6 +384,10 @@ events:
                 "YAML parse error",
             ),
             (
+                &format!("{head}{tasks}ignore_tasks: [\" l \"]\n"),
+                "ignore_tasks",
+            ),
+            (
                 &format!("{head}{tasks}json_input_dir: \"\"\n"),
                 "json_input_dir",
             ),
@@ -352,6 +400,19 @@ events:
             assert!(e.starts_with("config.yml: "), "{e}");
             assert!(e.contains(want), "{yaml:?} gave {e}");
         }
+    }
+
+    #[test]
+    fn ignored_tasks_toggle_by_name_and_are_kept() {
+        let mut file = parse_config(VALID, "config.yml").unwrap().file;
+        assert!(file.toggle_ignored("Leave"));
+        let c = parse_config(&file.to_yaml().unwrap(), "config.yml").unwrap();
+        assert!(c.ignores("leave") && !c.ignores("admin"));
+        assert_eq!(c.whole_day_tasks, ["holiday"]);
+        let ids: Vec<&String> = c.active_tasks().map(|(id, _)| id).collect();
+        assert_eq!(ids, ["labour", "admin", "holiday"]);
+        assert!(!file.toggle_ignored(" LEAVE "));
+        assert!(!file.to_yaml().unwrap().contains("ignore_tasks"));
     }
 
     #[test]

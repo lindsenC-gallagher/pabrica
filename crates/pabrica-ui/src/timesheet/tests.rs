@@ -217,6 +217,46 @@ fn a_task_sync_adds_oneplan_lines_and_offers_to_remove_gone_ones() {
 }
 
 #[test]
+fn x_ignores_the_picked_task_and_a_sync_skips_it_until_x_again() {
+    let mut app = gpui::TestAppContext::single();
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(config_path(d.path()), RULES).unwrap();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    let mon = date(2026, 12, 21);
+    let hours_of = |p: &TimesheetPage, id: &str| {
+        let s = p.summary().unwrap().unwrap();
+        (s.matrix.iter().find(|r| r.task == id)).map(|r| r.total_hours)
+    };
+    page.update_in(cx, |p, window, cx| {
+        p.go_week(mon, cx);
+        p.took_outlook(&outlook_answer());
+        assert_eq!(hours_of(p, "meetings"), Some(1.5));
+        window.focus(&p.focus_handle(cx), cx);
+        p.select_cell("meetings".into(), mon, window, cx);
+    });
+    cx.simulate_keystrokes("x");
+    page.update(cx, |p, _| {
+        assert_eq!(hours_of(p, "meetings"), None);
+        assert_eq!(p.rows()[0].matched, Match::Unmatched);
+        assert_eq!(
+            p.ignored_tasks(),
+            [("meetings".into(), "FoE Meetings".into())]
+        );
+    });
+    let saved = load_config(d.path()).unwrap().unwrap();
+    assert_eq!(saved.file.ignore_tasks, ["FoE Meetings"]);
+    cx.simulate_keystrokes("x");
+    page.update_in(cx, |p, window, cx| {
+        assert_eq!(hours_of(p, "meetings"), Some(1.5));
+        // The day filler cannot be ignored, and says so.
+        p.select_cell("labour".into(), mon, window, cx);
+        p.leave_out(cx);
+        assert!(p.error.as_ref().unwrap().contains("ignore_tasks"));
+        assert!(hours_of(p, "labour").is_some());
+    });
+}
+
+#[test]
 fn a_failed_read_shows_why() {
     let mut app = gpui::TestAppContext::single();
     let d = tempfile::tempdir().unwrap();

@@ -142,7 +142,7 @@ fn a_fill_clears_every_line_all_week_then_fills_only_live_lines() {
         ("Not On OnePlan".to_owned(), [(mon, 1.0)].into()),
     ]
     .into();
-    let plan = plan_fill(&w, mon, &hours, mon).unwrap();
+    let plan = plan_fill(&w, mon, &hours, mon, |_| false).unwrap();
     assert_eq!(plan.class_id, "c-reg");
     // Three lines times seven days, across both periods.
     assert_eq!(plan.clears.len(), 21);
@@ -159,18 +159,44 @@ fn a_fill_clears_every_line_all_week_then_fills_only_live_lines() {
 }
 
 #[test]
+fn a_fill_leaves_ignored_lines_alone() {
+    let mon = date(2026, 12, 21);
+    let hours = [("Labour".to_owned(), [(mon, 8.0)].into())].into();
+    let plan = plan_fill(&week(), mon, &hours, mon, |n| n == "General Admin").unwrap();
+    // The two other lines times seven days.
+    assert_eq!(plan.clears.len(), 14);
+    let all = plan.clears.iter().chain(&plan.fills);
+    assert!(all.into_iter().all(|c| c.task_name != "General Admin"));
+}
+
+#[test]
+fn a_sync_does_not_add_an_ignored_task() {
+    let mut file = parse_config(crate::DEFAULT_CONFIG_YAML, "config.yml")
+        .unwrap()
+        .file;
+    file.ignore_tasks.push("Old Project".into());
+    let web = [WebTask {
+        name: "old project".into(),
+        line_id: "x".into(),
+    }];
+    let r = merge_tasks(&mut file, &web);
+    assert!(r.added.is_empty());
+    assert!(!file.tasks.contains_key("old_project"));
+}
+
+#[test]
 fn a_fill_with_nothing_to_write_or_no_period_is_refused() {
     let w = week();
     let mon = date(2026, 12, 21);
     let none = [("Nope".to_owned(), [(mon, 1.0)].into())].into();
-    let e = plan_fill(&w, mon, &none, mon).unwrap_err();
+    let e = plan_fill(&w, mon, &none, mon, |_| false).unwrap_err();
     assert!(e.starts_with("Nothing to fill"), "{e}");
-    let e = plan_fill(&w, date(2027, 3, 1), &none, mon).unwrap_err();
+    let e = plan_fill(&w, date(2027, 3, 1), &none, mon, |_| false).unwrap_err();
     assert_eq!(e, "No OnePlan period covers this week.");
     let mut no_lines = w.clone();
     no_lines.lines.remove("p2");
     assert!(
-        plan_fill(&no_lines, mon, &none, mon)
+        plan_fill(&no_lines, mon, &none, mon, |_| false)
             .unwrap_err()
             .contains("2026-12-27")
     );
