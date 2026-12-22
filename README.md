@@ -20,7 +20,8 @@ On Linux, install the GPUI and WebKitGTK libraries first:
 ```sh
 sudo apt install build-essential pkg-config libfontconfig-dev libwayland-dev \
   libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 libdbus-1-dev \
-  libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+  libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
+  libasound2-dev libspeechd-dev libclang-dev
 ```
 
 On Windows the in-app web view uses the WebView2 runtime, which Windows 11 already has.
