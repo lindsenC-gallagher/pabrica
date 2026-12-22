@@ -1,6 +1,6 @@
 # Plan: pabrica serves gh-plus
 
-Status: replaced on 2026-12-19: pabrica rebuilds these features itself and does not serve the extension (see later.md). The feature table below is still the checklist; rows marked **Built** or **Left** say where each one stands. The bridge, proxy and extension sections are dead. Nothing in `C:\Dev\gh-plus` changes, ever: not the extension, not the bridge, not its scripts.
+Status: replaced on 2026-12-19: pabrica rebuilds these features itself (see later.md). Since 2026-12-22 pabrica also has its own browser extension in `extension/`: a plain API client that calls a local endpoint (`crates/pabrica-api/src/http.rs`), not gh-plus's bridge. The feature table below is still the checklist; rows marked **Built** or **Left** say where each one stands. The bridge and proxy sections are dead. Nothing in `C:\Dev\gh-plus` changes, ever.
 
 ## Recommendation
 
@@ -28,23 +28,23 @@ Read from `gh-plus/bridge/server.mjs`, `bridge/lib/config.mjs` and `extension/ba
 |---|---|---|---|
 | Ask Claude (PR, comment, diff) | `/chat`, `/chat/*`, `/chat/draft-reply`, `/chat/post-reply` | `orchestrator/src/chat.rs` `ChatStore::send`, `confirm`. Board-wide, no draft-and-post | **Built** (2026-12-20): a chat per PR and work item (`chat.for`), drafts as cards, Post via `chat.approve` (`chat.md`) |
 | Ask Claude on TFS, approve cards | `/tfs/chat*`, `/approve` | Same chat; `confirm` is the approve card | **Built** (2026-12-20): reply, resolve and description cards with Post and Reject |
-| Robot, task list | `/annotations`, `/tasks*` | Board, `Event::Activity` (U19) | Part |
+| Robot, task list | `/annotations`, `/tasks*` | Board, `Event::Activity` (U19) | **Built** (2026-12-22): `robot.jobs` lists what runs now, what waits on me and what finished lately, on the Inbox page and the extension's toolbar popup |
 | Fix failing CI | (tick) | `FixCi`, `FixTests` from `CiFailed` (`core/src/rules.rs` `tasks_for_event`) | Board |
 | Fix merge conflicts | (tick) | `ResolveConflict`, `UpdateBranch` | Board |
 | `@claude` on PRs | (tick) | `ClaudeMention`, `rules::claude_answer_for` | Board |
 | `@claude` on TFS items | `/wi/annotations` | ADO `Mention` task | **Built** (2026-12-20): the item's chat drafts the answer; posted on my Post, or by itself on a YOLO row |
 | Addressed threads | in `/annotations` | `AwaitAuthor`, `CheckReply`, `rules::check_reply_for` | Board |
-| Inbox colours, re-review | `/inbox*` | `ReReview`, rows | **Left** (2026-12-20): `ReReview` rows already put re-reviews on the board, coloured by phase. Inbox colours need a PR inbox page, which pabrica does not have |
+| Inbox colours, re-review | `/inbox*` | `ReReview`, rows | **Built** (2026-12-22): a new Inbox page (Alt+N) lists open PRs worst first, coloured by what they need (approval reset, answered, waiting, failing, conflict, changes, approved, ready); stacked PRs name their base. The extension colours github.com PR lists the same way (`inbox.get`) |
 | Activate on draft, Resolve on ready | `/clicked`, `/ready/resolve` | `MarkReady`, `CleanupReady`, `ProviderAction::MarkReady` | Board |
 | Merge cleanup | `/merge/cleanup` | `CleanupMerged`, `Provider::update_work_item` | Board |
-| Checks on my TFS items | `/tfsme*` | `FillTfs`, ADO poller | Part |
+| Checks on my TFS items | `/tfsme*` | `FillTfs`, ADO poller | **Built** (2026-12-22): `workitem.checks` finds my items with a ready PR to resolve, Feature Backlogs whose tasks are all closed, wrong states, unassigned tasks and missing sizes in a sprint. Each has a Fix (`workitem.fix`), which waits for OK in the window when the extension asks |
 | Claude resolve, auto-resolve | `/resolve/*`, `/autoresolve` | `AddressComment`, `TriageComment`, `task.triage`, `ProviderAction::ResolveThread` | Board, keep diff-before-push |
 | Verdict and author pills | in `/annotations` | `TriageComment` judges AI-written and agree | **Built** (2026-12-22): each review thread on the PR pane shows an author pill (AI account, AI disclaimer, or the triage's judgement) and a verdict pill (Claude agrees, disagrees, or is judging). The task keeps its `verdict` |
-| Skill buttons, review panel | `/skills*`, `/findings*`, `/page/<id>` | `PrSummary`, `CodeReview` tasks | Part: findings model is new |
-| Specs tab | `/specs` | row history | **Left** (2026-12-20): needs a rule for which spec files belong to a PR; the row Files tab already opens any spec in the clone |
+| Skill buttons, review panel | `/skills*`, `/findings*`, `/page/<id>` | `PrSummary`, `CodeReview` tasks | **Built** (2026-12-22): Summarise and Review on the PR pane (`pr.skill`). A code review ends with a JSON findings block; the pane lists the findings with Draft comment. Open summary page saves the newest summary as HTML (`pr.page`) |
+| Specs tab | `/specs` | row history | **Built** (2026-12-22): the PR pane lists the changed specs (docs, specs, ADR and decisions Markdown, OpenAPI, `.feature`) with their diffs |
 | Description check | `/describe/update` | none | **Built** (2026-12-20): Check description on the PR pane proposes a `pabrica-description` card; opt-out markers hide it and block the post |
 | Work item check | `/workitem/ask` | `AB#` linking | **Built** (2026-12-20): Check work item gives a verdict per acceptance criterion in the PR's chat |
-| Big PR, duplicates, team reviewers, translations | `/robot/ignore`, `/viewed` | none | **Built** (2026-12-20): warnings on the PR pane. **Built** (2026-12-22): the GitHub poll asks again for review from a team that vanished in the same poll as a new review of mine (`github/teams.rs`); not on drafts. Translations: see below |
+| Big PR, duplicates, team reviewers, translations | `/robot/ignore`, `/viewed` | none | **Built** (2026-12-20): warnings on the PR pane. **Built** (2026-12-22): the GitHub poll asks again for review from a team that vanished in the same poll as a new review of mine (`github/teams.rs`); not on drafts. Translations: **Built** (2026-12-22): the PR pane folds other-language `.po` files and pseudo-locales, naming their locales |
 | Standup follow-ups | `/standup/undo` | todo list (`core/src/todo.rs`) | Part |
 | Unslop | `/unslop` | none | **Built** (2026-12-20): Plain words on a card |
 | Guard refusals | `/guard/seen` | `agents/src/contain.rs`, C7, C8 | Part |

@@ -109,6 +109,7 @@ pub trait ProvidesContext {
 ## Status
 
 - **Microphone mode (2026-12-22):** hold Space to ask out loud. Turn it on in Settings → Microphone (`voice.enabled`, off by default). See "Microphone mode" below and `docs/plans/microphone.md`.
+- **gh-plus views and the browser extension (2026-12-22):** the PR pane has Summarise, Review, findings with Draft comment, a summary page, changed specs and folded translations. A new Inbox page shows coloured PRs, checks on my TFS items and the robot's jobs. pabrica's own extension (`extension/`) puts the same buttons on github.com and TFS. See "gh-plus views" below.
 - **Esc and typing keys (2026-12-21):** in vim style, Esc in the Ask Claude box leaves the box and keeps the panel open; a second Esc closes it. Default style still closes at once. With the panel focused, Enter (and `i` in vim style) goes back into the box.
 **Built (S13):** `ChatPanel::new(engine, window, cx)` in `pabrica-ui/src/chat.rs`. The shell mounts it in the side slot.
 
@@ -213,6 +214,36 @@ Tests: `detail::checks` tests (ids, prompts, warnings), `chat::plain_words_tests
 - **Model and effort by key (2026-12-21):** with the panel (not its box) focused, `m` picks the next model and `e` the next effort, as the pickers under the box do; their tooltips say so. Test: `m_and_e_pick_the_chat_model_and_effort`.
 - **Header tooltips and a named chip (2026-12-22):** the header buttons say what they do on hover: "Your chats", "New chat" with its shortcut, Big view with its shortcut, and "Close  Esc". The context chip names a row, task or todo by short ref and title ("Row R28 · Fix login", cut to fit) instead of its raw id: the shell fills the new `ScreenContext::focus_label` from the board or the Todo page. Test: `context_label` cases in `chat.rs`.
 - **Keyboard cursor by element (2026-12-22):** with the panel focused (not its box), `j`/`k` (and `g g`, `G`, `Ctrl+D`/`Ctrl+U`) step through the panel's parts instead of transcript lines. The order is the header buttons, the text box, then each message with its tool lines and links (`chat::stops`). `Enter` acts on the stop: it presses a header button (the chat list opens as a picker), types in the box, or opens the link. `i` in vim style still goes to the box. A tool line's Allow stays a click on purpose. Test: `the_chat_cursor_steps_buttons_box_then_messages_and_enter_types_in_the_box`.
+
+## gh-plus views (2026-12-22)
+
+These are gh-plus's features, rebuilt in pabrica. `docs/plans/gh-plus-in-pabrica.md` has the checklist.
+
+**On the PR pane**
+
+- **Summarise** and **Review** start a `PrSummary` or `CodeReview` task (`pr.skill`). The task goes on the PR's open row, or on a new PR review row.
+- **Findings**: a code review ends with a JSON block of findings (`ghplus::FINDINGS_NOTE`). `pr.findings` reads the newest one. Each finding has **Draft comment**, which asks the PR's chat for a comment card.
+- **Open summary page** saves the newest summary as HTML in `<data>/pages/<token>.html` (`pr.page`) and opens it.
+- **Specs** lists the changed docs, specs, ADRs, OpenAPI and `.feature` files. Click one to see its diff.
+- **Translations**: other-language `.po` files and pseudo-locales fold into one line that names their locales.
+
+**The Inbox page (Alt+N, Space I)**
+
+- **Pull requests** (`inbox.get`): open PR rows, worst first, coloured by what they need. Click one to open it.
+- **My TFS items** (`workitem.checks`): a ready PR to resolve, a Feature Backlog whose tasks are all closed, a wrong state, an unassigned task, or a missing size in a sprint. **Fix** runs `workitem.fix`.
+- **The robot** (`robot.jobs`): what runs now, what waits on me, and what finished lately.
+
+**The browser extension**
+
+1. `extension.enabled: true` in config starts a listener on `127.0.0.1:<extension.port>` (`pabrica-api/src/http.rs`).
+2. Each `POST /api` needs the right `Host`, an `Origin` listed in `extension.origins`, and the secret from `<data>/extension/secret.txt` in `x-pabrica-secret`.
+3. CORS names that one origin, never `*`.
+4. The caller is a plain socket client with no session (C7), so writes that need OK wait for it in the window.
+5. Only the methods in `EXTENSION_METHODS` pass. Window-only, `app.*` and `secret.*` methods never do.
+6. A write that names a PR is refused when an open row with that PR is a PR review row or runs on the host as untrusted.
+7. `GET /page/<token>` serves a summary page with a CSP that runs no script.
+
+Tests: `pabrica-api` `http::tests` (Host, Origin, secret, method list, untrusted PR, pages, body cap), `ghplus_tests` (engine), `ghplus` tests in core, and the PR pane's `file_groups`.
 
 ## Microphone mode (2026-12-22)
 
