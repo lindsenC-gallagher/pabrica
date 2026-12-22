@@ -282,7 +282,7 @@ pub struct Environment {
     pub aws: AwsTarget,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub log_groups: Vec<String>,
-    /// The Prometheus server for this environment's dashboards (`metrics.rs`); no token is sent yet.
+    /// The Prometheus server for this environment's dashboards (`metrics.rs`); keystore `prometheus:<env>` holds its token.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prometheus_url: Option<String>,
     /// The same environment in several AWS regions, each with its own cluster; the page shows one.

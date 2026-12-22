@@ -405,7 +405,8 @@ impl Core {
                     let _ = tx.send(Internal::DevopsChecked(h));
                 };
                 let cfg = self.deps.config.current();
-                crate::devops::spawn(devops, c, cfg, now, reply, checked);
+                let secrets = self.deps.secrets.clone();
+                crate::devops::spawn(devops, c, cfg, secrets, now, reply, checked);
                 return;
             }
             ActionsList(f) => {

@@ -122,7 +122,7 @@ Grafana-style dashboards read from Prometheus, on the Dashboards view next to th
 - **Per region:** a region may carry its own `prometheus_url`, for a cluster with a server of its own. The integration, staging and production servers each cover AU and US, so they sit on the environment. `metrics.query` gets the picked target (`production/AU`) and reads `by_region()`, falling back to the environment's address. `$environment` stays the bare name. A target with no address says so on each panel.
 - **PagerDuty** shows no environment or region chips: it is one account for all of them.
 
-- **Data source:** each environment's `prometheus_url`. No token is sent yet: the servers in use are open on the VPN. `prometheus_secret()` names the keystore entry (`prometheus:<environment name>`) for when one needs it.
+- **Data source:** each environment's `prometheus_url`. When the keystore holds `prometheus:<target>` (`prometheus:production/AU`) or else `prometheus:<environment>`, `metrics.query` sends it as a bearer token, and only to an `https` address or this machine. The servers in use today are open on the VPN, so most environments need none.
 - **Files:** one YAML file per dashboard in `<config>/dashboards/` (`Paths::dashboards_dir`), so they can be edited by hand, kept in git and backed up with chezmoi. `load_dashboards` reads them in name order; a broken file gives an error that starts with its name.
 - **Client:** `pabrica_integrations::prometheus::PromClient` runs instant and range PromQL queries through the crate's own transport, so `network.proxy` and private CAs apply. A token needs an `https` address, except on this machine.
 

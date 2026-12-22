@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use pabrica_config::Config;
+use pabrica_config::{Config, SecretStore, prometheus_secret};
 use pabrica_core::{
     Command, EngineError, ErrorCode, HealthState, IntegrationHealth, ProviderId, Reply, Timestamp,
 };
@@ -31,12 +31,13 @@ pub fn spawn(
     devops: Arc<Devops>,
     command: Command,
     config: Arc<Config>,
+    secrets: Option<Arc<dyn SecretStore>>,
     now: Timestamp,
     reply: ReplyTx,
     checked: impl FnOnce(Vec<IntegrationHealth>) + Send + 'static,
 ) {
     tokio::spawn(async move {
-        let _ = reply.send(run(&devops, command, &config, now).await);
+        let _ = reply.send(run(&devops, command, &config, secrets.as_deref(), now).await);
         let health = health_of(devops.take_checks(), now);
         if !health.is_empty() {
             checked(health);
@@ -77,6 +78,7 @@ pub async fn run(
     d: &Devops,
     command: Command,
     config: &Config,
+    secrets: Option<&dyn SecretStore>,
     now: Timestamp,
 ) -> Result<Reply, EngineError> {
     // Regions become targets of their own (`integration/US`), so lookups by name and the lights see each.
@@ -105,7 +107,7 @@ pub async fn run(
             .await
             .map(|r| Reply::Logs(Box::new(r))),
         Command::DevopsAws { env } => d.aws(cfg, &env).await.map(|s| Reply::Aws(Box::new(s))),
-        Command::MetricsQuery(q) => metrics(config, &q, now).await.map(Reply::Metrics),
+        Command::MetricsQuery(q) => metrics(config, secrets, &q, now).await.map(Reply::Metrics),
         Command::DevopsResources { kind, filter } => Ok(Reply::Resources(Box::new(
             d.resources(cfg, kind, &filter).await,
         ))),
@@ -137,6 +139,7 @@ pub async fn run(
 /// Runs a dashboard panel's PromQL against the environment's `prometheus_url`.
 async fn metrics(
     config: &Config,
+    secrets: Option<&dyn SecretStore>,
     q: &pabrica_core::devops::MetricsQuery,
     now: Timestamp,
 ) -> Result<Vec<pabrica_core::devops::MetricSeries>, EngineError> {
@@ -162,7 +165,12 @@ async fn metrics(
     let remote = |e: pabrica_integrations::prometheus::PromError| {
         EngineError::new(ErrorCode::Remote, e.to_string())
     };
-    let client = PromClient::connect(url, None, config.network.proxy.clone()).map_err(remote)?;
+    let client = PromClient::connect(
+        url,
+        prom_token(secrets, &q.env)?,
+        config.network.proxy.clone(),
+    )
+    .map_err(remote)?;
     let end = q.end.unwrap_or_else(|| now.timestamp());
     let series = if q.range_secs == 0 {
         client.instant(&q.query, end).await
@@ -191,6 +199,28 @@ async fn metrics(
         .collect())
 }
 
+/// The `prometheus:<target>` keystore token, else the environment's (`prometheus:production` for
+/// `production/AU`). None when nothing is saved.
+fn prom_token(
+    secrets: Option<&dyn SecretStore>,
+    target: &str,
+) -> Result<Option<String>, EngineError> {
+    let Some(s) = secrets else { return Ok(None) };
+    let env = target.split('/').next().unwrap_or(target);
+    for name in [target, env] {
+        let got = s.get(&prometheus_secret(name)).map_err(|e| {
+            EngineError::new(
+                ErrorCode::Internal,
+                format!("could not read the Prometheus token for {name}: {e}"),
+            )
+        })?;
+        if let Some(t) = got.filter(|t| !t.trim().is_empty()) {
+            return Ok(Some(t));
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +245,49 @@ mod tests {
         assert_eq!(h[0].message.as_deref(), Some("expired"));
         assert_eq!(h[1].state, HealthState::Connected);
         assert!(health_of(Vec::new(), now).is_empty());
+    }
+
+    #[test]
+    fn the_prometheus_token_comes_from_the_target_then_its_environment() {
+        use pabrica_config::MemorySecretStore;
+        let s = MemorySecretStore::new();
+        assert_eq!(prom_token(Some(&s), "production/AU"), Ok(None));
+        s.set(&prometheus_secret("production"), "env-tok").unwrap();
+        assert_eq!(
+            prom_token(Some(&s), "production/AU").unwrap().as_deref(),
+            Some("env-tok")
+        );
+        s.set(&prometheus_secret("production/AU"), "au-tok")
+            .unwrap();
+        assert_eq!(
+            prom_token(Some(&s), "production/AU").unwrap().as_deref(),
+            Some("au-tok")
+        );
+        assert_eq!(prom_token(None, "production"), Ok(None));
+    }
+
+    #[tokio::test]
+    async fn a_token_is_never_sent_over_plain_http() {
+        use pabrica_config::MemorySecretStore;
+        let mut config = Config::default();
+        config
+            .devops
+            .environments
+            .push(pabrica_config::Environment {
+                name: "staging".into(),
+                prometheus_url: Some("http://prom.example.com".into()),
+                ..Default::default()
+            });
+        let s = MemorySecretStore::new();
+        s.set(&prometheus_secret("staging"), "tok").unwrap();
+        let q = pabrica_core::devops::MetricsQuery {
+            env: "staging".into(),
+            query: "up".into(),
+            ..Default::default()
+        };
+        let e = metrics(&config, Some(&s), &q, chrono::Utc::now())
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("https"), "{}", e.message);
     }
 }
