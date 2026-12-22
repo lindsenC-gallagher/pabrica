@@ -4,8 +4,6 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **A removed config key still shows as "unknown key" (2026-12-22).** Settings shows "pagerduty.auto_investigate: unknown key; kept in the file but not used". That key was removed on purpose today, with the PagerDuty rules. The spec says it is "ignored and dropped at the next save", but the warning still shows until something saves. Treat keys we removed (`pagerduty.auto_investigate`, `pagerduty.rules`) as known and gone: drop them on load with no warning, or say "removed in 2026-12-22, safe to delete" instead.
 
-- **Mic mode: bundle the speech model with the app (2026-12-22).** "mic mode can you bundle the model to the app instead? i want small.en". Today the model downloads on first use (`voice.rs`, `download_model`). Ship Whisper `small.en` (about 466 MB as ggml) with the app instead, and drop the download step. Check what that does to the installer size and to CI.
-
 - **Timesheet tasks in a custom order (2026-12-22).** "timesheet task custom ordering". Let me set the order the timesheet's tasks show in. Keep the order in the timesheet config.
 
 - **Remind me to fill in the timesheet (2026-12-22).** "add setting to remind me to fill in timesheet. default it to every friday 4pm." Add a setting for a repeating reminder that opens the Timesheet page. It defaults to every Friday at 4 pm, local time.
