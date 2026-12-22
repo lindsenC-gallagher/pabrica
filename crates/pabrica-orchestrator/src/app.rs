@@ -130,7 +130,12 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
         themes: Some(Arc::new(themes)),
         ptys: Arc::new(OsPtys),
         connector: Arc::new(HttpConnector),
-        devops: Default::default(),
+        // The demo profile never reads the real kubeconfig or AWS profile.
+        devops: if demo {
+            Arc::new(pabrica_integrations::devops::Devops::demo())
+        } else {
+            Default::default()
+        },
         usage: Some(usage_rx),
         limits: Some(limits_rx),
         options: EngineOptions {

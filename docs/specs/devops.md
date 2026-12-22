@@ -174,6 +174,7 @@ All seven are read-only, so agents may call them through `pabrica api`. A failin
 - **CloudWatch**: the official AWS SDK for Rust (`aws-config` with SSO, `aws-sdk-cloudwatchlogs`). Insights polls each second for up to 60 s.
 - **Trace ids**: the configured `trace_field`, else `traceId`, `trace_id`, `@xrayTraceId`, `X-Amzn-Trace-Id`, read from Insights fields or a JSON message. Failing that, any X-Ray id (`1-xxxxxxxx-…`) in the text. `Root=…;Parent=…` headers reduce to the root id, so ALB and Lambda lines join.
 - **No secrets in config**: `devops.*` holds names only. Credentials stay in the kubeconfig and `~/.aws`.
+- **Demo profile (2026-12-22)**: `Devops::demo` (`devops/demo.rs`) answers from the test fixtures, with log lines placed in the asked window and two sharing a trace id. The demo config seeds one `demo` environment for it. The demo never reads the real kubeconfig or `~/.aws`. Test: `the_demo_backends_answer_without_a_cluster_or_aws`.
 
 ## Tests
 

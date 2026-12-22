@@ -80,6 +80,13 @@ pub fn demo_config_patch() -> serde_json::Value {
     serde_json::json!({
         "orchestrator": { "auto_start": false },
         "agents": { "chat_model": DEMO_MODEL, "models": models },
+        // Answered by `Devops::demo`, never a real cluster or AWS account.
+        "devops": { "environments": [{
+            "name": "demo",
+            "kube": { "context": "demo" },
+            "aws": { "profile": "demo", "region": "ap-southeast-2" },
+            "log_groups": ["/ecs/doors-api", "/ecs/alarms-api"],
+        }]},
     })
 }
 
@@ -183,6 +190,7 @@ mod tests {
         assert!(!cfg.orchestrator.auto_start);
         assert!(cfg.integrations.ids().is_empty());
         assert_eq!(cfg.agents.chat_model, DEMO_MODEL);
+        assert_eq!(cfg.devops.environments[0].kube.context, "demo");
         for k in
             NON_OPUS_KINDS
                 .into_iter()

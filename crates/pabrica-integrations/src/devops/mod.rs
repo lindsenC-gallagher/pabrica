@@ -5,6 +5,7 @@
 mod cloudwatch;
 #[cfg(feature = "devops")]
 mod kube_api;
+mod demo;
 mod resources;
 #[cfg(test)]
 mod tests;
