@@ -366,6 +366,7 @@ static CHAT: &[Entry] = &[
     named("m", "Next model", "chat::NextModel"),
     named("e", "Next effort", "chat::NextEffort"),
     named("g", "Links in the chat", "chat::PickLink"),
+    named("/", "Search your chats", "chat::SearchChats"),
     named("s", "Stop the answer", "chat::StopAnswer"),
 ];
 

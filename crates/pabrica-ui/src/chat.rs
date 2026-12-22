@@ -59,7 +59,8 @@ gpui::actions!(
         PickLink,
         OpenLinkOutside,
         NextModel,
-        NextEffort
+        NextEffort,
+        SearchChats
     ]
 );
 
@@ -545,23 +546,7 @@ impl ChatPanel {
     /// Enter on the stop: press the button, type in the box, or open the link.
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.at() {
-            Some(Stop::Chats) => {
-                let this = cx.entity().downgrade();
-                let items = self
-                    .chats
-                    .iter()
-                    .map(|c| {
-                        let (this, id) = (this.clone(), c.id.clone());
-                        crate::link_picker::Item {
-                            label: c.title.clone(),
-                            does: std::rc::Rc::new(move |_, cx| {
-                                let _ = this.update(cx, |p, cx| p.open_chat(id.clone(), cx));
-                            }),
-                        }
-                    })
-                    .collect();
-                crate::link_picker::open(items, window, cx);
-            }
+            Some(Stop::Chats) => self.pick_chat(false, window, cx),
             Some(Stop::New) => self.new_chat(cx),
             Some(Stop::Big) => crate::panel::toggle_modal(window, cx),
             Some(Stop::Close) => cx.emit(ChatPanelEvent::Close),
@@ -572,6 +557,30 @@ impl ChatPanel {
             Some(Stop::Message(_) | Stop::Tool(..)) => {}
             Some(Stop::Input) | None => self.start_typing(window, cx),
         }
+    }
+
+    /// Your past chats in a list to pick from by key; `search` starts in its filter box (`/`).
+    fn pick_chat(&mut self, search: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chats.is_empty() {
+            gpui_component::WindowExt::push_notification(window, "No chats yet.", cx);
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let items = self
+            .chats
+            .iter()
+            .map(|c| {
+                let (this, id) = (this.clone(), c.id.clone());
+                crate::link_picker::Item {
+                    label: c.title.clone(),
+                    does: std::rc::Rc::new(move |_, cx| {
+                        let _ = this.update(cx, |p, cx| p.open_chat(id.clone(), cx));
+                    }),
+                }
+            })
+            .collect();
+        let title = "Your chats  (j k move · Enter opens · / filters · Esc closes)";
+        crate::link_picker::open_titled(title, items, search, window, cx);
     }
 
     /// Ctrl+Enter on a link stop: the system browser, as Ctrl+click does.
@@ -602,6 +611,7 @@ impl ChatPanel {
                 gpui::KeyBinding::new("ctrl-enter", OpenLinkOutside, Some("ChatPanel && !Input")),
                 gpui::KeyBinding::new("m", NextModel, Some("ChatPanel && !Input")),
                 gpui::KeyBinding::new("e", NextEffort, Some("ChatPanel && !Input")),
+                gpui::KeyBinding::new("/", SearchChats, Some("ChatPanel && !Input")),
             ]);
             cx.bind_keys(crate::reading_cursor::bindings("ChatPanel && !Input"));
             cx.bind_keys(crate::reading_cursor::page_bindings("ChatPanel && !Input"));
@@ -1616,6 +1626,7 @@ impl Render for ChatPanel {
                 .map_or(0, |i| (i + 1) % picks.len());
             p.set_model(None, Some(picks[at].clone()), cx);
         }))
+        .on_action(cx.listener(|p, _: &SearchChats, w, cx| p.pick_chat(true, w, cx)))
         .on_action(cx.listener(|p, _: &PickLink, window, cx| {
             // Through the same channel a click uses, so pabrica links open in the app.
             let links = p
