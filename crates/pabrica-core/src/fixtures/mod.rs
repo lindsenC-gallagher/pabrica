@@ -854,6 +854,12 @@ impl FakeState {
                 )
             }
             AppNavigate { route } => (Reply::Ok, vec![Event::Navigate { route }]),
+            LogsSetView(view) => (
+                Reply::Ok,
+                vec![Event::LogsView {
+                    view: Box::new(view),
+                }],
+            ),
             AppAction { name } => (Reply::Ok, vec![Event::Action { name }]),
             AppFocus => (Reply::Ok, vec![Event::Focus]),
             AppScreen => (

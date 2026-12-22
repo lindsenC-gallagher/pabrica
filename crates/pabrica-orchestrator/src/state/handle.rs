@@ -562,6 +562,12 @@ impl State {
                 self.out.events.push(Event::Navigate { route });
                 Reply::Ok
             }
+            LogsSetView(view) => {
+                self.out.events.push(Event::LogsView {
+                    view: Box::new(view),
+                });
+                Reply::Ok
+            }
             AppAction { name }
                 if self
                     .action_names

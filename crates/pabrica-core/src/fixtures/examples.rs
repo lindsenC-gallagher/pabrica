@@ -383,6 +383,9 @@ pub fn examples() -> Vec<Command> {
         DevopsAws {
             env: "staging".into(),
         },
+        DevopsLogGroups {
+            env: "integration".into(),
+        },
         MetricsQuery(crate::devops::MetricsQuery {
             env: "integration".into(),
             query: "count(up)".into(),
@@ -405,6 +408,11 @@ pub fn examples() -> Vec<Command> {
             since: None,
             tail: 100,
         },
+        LogsSetView(crate::devops::LogsView {
+            env: Some("integration".into()),
+            minutes: Some(5),
+            ..Default::default()
+        }),
         IncidentList,
         IncidentSetStatus {
             id: "Q1SAMPLE".into(),

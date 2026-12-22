@@ -916,6 +916,14 @@ An environment's AWS sign-in and when each log group last got an event. Read-onl
 pabrica api devops.aws '{"env":"staging"}'
 ```
 
+#### `devops.log_groups`
+
+An environment's CloudWatch log groups (DescribeLogGroups), starred ones first. Read-only.
+
+```sh
+pabrica api devops.log_groups '{"env":"integration"}'
+```
+
 ### metrics
 
 #### `metrics.query`
@@ -944,6 +952,16 @@ A pod's log lines with times; since gives only newer ones, for a live tail. Read
 pabrica api devops.pod_logs '{"context":"dev","name":"doors-api-1","namespace":"doors"}'
 ```
 
+### logs
+
+#### `logs.set_view`
+
+Sets up the Logs page for the user to see: env, groups, minutes, end, filter, mode, find, trace; it reads at once unless fill_only. Read-only.
+
+```sh
+pabrica api logs.set_view '{"env":"integration","minutes":5}'
+```
+
 ### incident
 
 #### `incident.list`
@@ -952,16 +970,6 @@ Open PagerDuty incidents from the last poll. Read-only.
 
 ```sh
 pabrica api incident.list
-### rest
-
-#### `rest.send`
-
-Sends one request from a REST collection in <config>/rest, filled in from an environment; keystore secrets never leave the engine. Changes state. Not from an agent session; an API client without a session waits for your OK in the window.
-
-```sh
-pabrica api rest.send '{"env":"dev","file":"cc.http","name":"List cardholders"}'
-```
-
 ```
 
 #### `incident.set_status`
@@ -970,6 +978,16 @@ App window only: acknowledge or resolve a PagerDuty incident. Changes state.
 
 ```sh
 pabrica api incident.set_status '{"id":"Q1SAMPLE","status":"acknowledged"}'
+```
+
+### rest
+
+#### `rest.send`
+
+Sends one request from a REST collection in <config>/rest, filled in from an environment; keystore secrets never leave the engine. Changes state. Not from an agent session; an API client without a session waits for your OK in the window.
+
+```sh
+pabrica api rest.send '{"env":"dev","file":"cc.http","name":"List cardholders"}'
 ```
 
 ### pagerduty
