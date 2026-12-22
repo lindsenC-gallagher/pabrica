@@ -49,7 +49,7 @@ $ pabrica api theme.set '{"name":"Harbour Night"}'
 
 ## Methods
 
-Method names are the serde names of `core::protocol::Command` variants, so the API and the UI can never drift apart.
+Method names are the serde names of `core::protocol::Command` variants, so the API and the UI can never drift apart. **Protocol 2 (2026-12-22):** the old names `devops.logs.query`, `app.screen_set`, `id` on `chat.get` / `chat.delete` and `row_id` on `artifact.add` are no longer read; `app.info` reports `protocol: 2`. Test: `old_method_and_param_names_are_refused_since_protocol_2`.
 
 | Group | Methods |
 |---|---|

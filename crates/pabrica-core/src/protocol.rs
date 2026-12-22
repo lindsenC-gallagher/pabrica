@@ -407,7 +407,7 @@ pub enum Command {
         #[serde(default = "hundred")]
         tail: u32,
     },
-    #[serde(rename = "devops.logs", alias = "devops.logs.query")]
+    #[serde(rename = "devops.logs")]
     DevopsLogsQuery(LogQuery),
     /// Every line carrying trace `id`, over the query's sources and time range.
     #[serde(rename = "devops.trace")]
@@ -422,6 +422,9 @@ pub enum Command {
     /// A PromQL query against an environment's Prometheus, for a metrics dashboard panel.
     #[serde(rename = "metrics.query")]
     MetricsQuery(crate::devops::MetricsQuery),
+    /// Sends one request from a REST collection; secrets fill in inside the engine.
+    #[serde(rename = "rest.send")]
+    RestSend(crate::rest::RestSend),
     /// Deployments, services, ingresses, cron jobs or jobs, scoped like `devops.pods`.
     #[serde(rename = "devops.resources")]
     DevopsResources {
@@ -429,9 +432,6 @@ pub enum Command {
         #[serde(default)]
         filter: PodFilter,
     },
-    /// Sends one request from a REST collection; secrets fill in inside the engine.
-    #[serde(rename = "rest.send")]
-    RestSend(crate::rest::RestSend),
     /// A pod's log lines, oldest first; `since` returns only lines after it, for a live tail.
     #[serde(rename = "devops.pod_logs")]
     DevopsPodLogs {
@@ -509,7 +509,7 @@ pub enum Command {
     ChatCreate,
     #[serde(rename = "chat.get")]
     ChatGet {
-        #[serde(rename = "chat", alias = "id")]
+        #[serde(rename = "chat")]
         id: ChatId,
     },
     #[serde(rename = "chat.send")]
@@ -529,7 +529,7 @@ pub enum Command {
     ChatStop { chat: ChatId },
     #[serde(rename = "chat.delete")]
     ChatDelete {
-        #[serde(rename = "chat", alias = "id")]
+        #[serde(rename = "chat")]
         id: ChatId,
     },
     #[serde(rename = "chat.set_allow_writes")]
@@ -576,7 +576,7 @@ pub enum Command {
     #[serde(rename = "app.set_actions")]
     AppSetActions { names: Vec<String> },
     /// The GUI reports what is on screen, so `app.screen` can answer.
-    #[serde(rename = "app.set_screen", alias = "app.screen_set")]
+    #[serde(rename = "app.set_screen")]
     AppScreenSet { context: ScreenContext },
     /// The board filter saved for the next start.
     #[serde(rename = "app.board_filter")]
@@ -1118,12 +1118,12 @@ impl Command {
             Access::WindowOnly,
         ),
         m(
-            "pagerduty.test",
-        m(
             "rest.send",
             "Sends one request from a REST collection in <config>/rest, filled in from an environment; keystore secrets never leave the engine",
             Access::Confirm,
         ),
+        m(
+            "pagerduty.test",
             "Check a PagerDuty token and say whose it is",
             Access::Read,
         ),
@@ -1358,6 +1358,7 @@ impl Command {
             MetricsQuery(_) => "metrics.query",
             DevopsResources { .. } => "devops.resources",
             DevopsPodLogs { .. } => "devops.pod_logs",
+            RestSend(_) => "rest.send",
             IncidentList => "incident.list",
             IncidentSetStatus { .. } => "incident.set_status",
             PagerdutyTest { .. } => "pagerduty.test",
@@ -1371,7 +1372,6 @@ impl Command {
             Notify { .. } => "notify",
             DndSet { .. } => "dnd.set",
             ChatList => "chat.list",
-            RestSend(_) => "rest.send",
             ChatCreate => "chat.create",
             ChatGet { .. } => "chat.get",
             ChatSend { .. } => "chat.send",
@@ -1578,6 +1578,7 @@ pub enum Reply {
     Metrics(Vec<crate::devops::MetricSeries>),
     Resources(Box<ResourceList>),
     PodLogs(Box<PodLogs>),
+    Rest(Box<crate::rest::RestResponse>),
     Incidents(Vec<Incident>),
     Terminal {
         id: TerminalId,
@@ -1591,7 +1592,6 @@ impl Reply {
     /// The payload as the API's `result`: `null` for `Ok`, else the variant's content.
     pub fn to_result_value(&self) -> serde_json::Value {
         match serde_json::to_value(self) {
-    Rest(Box<crate::rest::RestResponse>),
             Ok(serde_json::Value::Object(mut o)) if o.len() == 1 => o
                 .values_mut()
                 .next()
@@ -1676,7 +1676,7 @@ pub struct VersionInfo {
 }
 
 /// Bump when the wire format changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PtySize {
@@ -2121,22 +2121,21 @@ mod access_tests {
     use super::*;
 
     #[test]
-    fn old_method_and_param_names_still_parse() {
+    fn old_method_and_param_names_are_refused_since_protocol_2() {
         use serde_json::json;
-        let parse = |v: serde_json::Value| serde_json::from_value::<Command>(v).unwrap();
-        let old = parse(json!({"method": "devops.logs.query", "params": {}}));
-        assert_eq!(old.method(), "devops.logs");
-        let old =
-            parse(json!({"method": "app.screen_set", "params": {"context": {"page": "todo"}}}));
-        assert_eq!(old.method(), "app.set_screen");
-        let by_id = parse(json!({"method": "chat.get", "params": {"id": "chat_1"}}));
-        let by_chat = parse(json!({"method": "chat.get", "params": {"chat": "chat_1"}}));
-        assert_eq!(by_id, by_chat);
+        let parse = |v: serde_json::Value| serde_json::from_value::<Command>(v);
+        assert!(parse(json!({"method": "devops.logs.query", "params": {}})).is_err());
+        let old = json!({"method": "app.screen_set", "params": {"context": {"page": "todo"}}});
+        assert!(parse(old).is_err());
+        assert!(parse(json!({"method": "chat.get", "params": {"id": "chat_1"}})).is_err());
+        assert!(parse(json!({"method": "chat.get", "params": {"chat": "chat_1"}})).is_ok());
         let add = |key: &str| {
             parse(json!({"method": "artifact.add",
                 "params": {key: "row_1", "kind": "link", "title": "t", "content_md": "x"}}))
+            .unwrap()
         };
-        assert_eq!(add("row_id"), add("row"));
+        assert_ne!(add("row_id"), add("row"), "row_id is no longer read");
+        assert_eq!(PROTOCOL_VERSION, 2);
     }
 
     #[test]
