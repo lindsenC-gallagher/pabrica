@@ -1,0 +1,298 @@
+//! What the window had open, saved every few seconds and opened again at start, so a crash or a
+//! reboot brings back the tabs and terminals, as herdr does with its `session.json`.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gpui::{Context, Global, Window};
+use pabrica_core::{Command, Reply, RowId, Session, SessionState};
+use serde_json::{Value, json};
+
+use crate::detail::DetailTarget;
+
+use super::{Tab, Workspace};
+
+const SAVE_EVERY: Duration = Duration::from_secs(3);
+
+/// The window's restorable parts. Pages and the board come back on their own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct WindowState {
+    pub tabs: Vec<SavedTab>,
+    pub active_tab: Option<usize>,
+    /// The AWS sign-in terminal: profile and folder.
+    pub sign_in: Option<(String, Option<String>)>,
+    /// A row shell (`Ctrl+T`) open in the detail pane.
+    pub shell: Option<RowId>,
+    pub chat_open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum SavedTab {
+    Web(String),
+    Files { row: RowId, title: String },
+}
+
+/// The sign-in the temp terminal runs, kept for the save; the tab itself holds only a title.
+struct SignIn(String, Option<String>);
+impl Global for SignIn {}
+
+pub(super) fn note_sign_in(profile: &str, dir: Option<String>, cx: &mut gpui::App) {
+    cx.set_global(SignIn(profile.to_owned(), dir));
+}
+
+impl WindowState {
+    pub fn to_json(&self) -> Value {
+        let tabs: Vec<Value> = (self.tabs.iter())
+            .map(|t| match t {
+                SavedTab::Web(url) => json!({ "web": url }),
+                SavedTab::Files { row, title } => json!({ "files": row.0, "title": title }),
+            })
+            .collect();
+        json!({
+            "version": 1,
+            "tabs": tabs,
+            "active_tab": self.active_tab,
+            "sign_in": self.sign_in.as_ref().map(|(p, d)| json!({ "profile": p, "dir": d })),
+            "shell": self.shell.as_ref().map(|r| r.0.clone()),
+            "chat_open": self.chat_open,
+        })
+    }
+
+    /// Anything it cannot read is left out rather than failing the start.
+    pub fn from_json(v: &Value) -> Self {
+        let s = |v: &Value| v.as_str().map(str::to_owned);
+        let tabs: Vec<SavedTab> = (v["tabs"].as_array().into_iter().flatten())
+            .filter_map(|t| match (s(&t["web"]), s(&t["files"])) {
+                (Some(url), _) => Some(SavedTab::Web(url)),
+                (_, Some(row)) => Some(SavedTab::Files {
+                    row: RowId(row),
+                    title: s(&t["title"]).unwrap_or_default(),
+                }),
+                _ => None,
+            })
+            .collect();
+        let active_tab = (v["active_tab"].as_u64())
+            .map(|i| i as usize)
+            .filter(|i| *i < tabs.len());
+        Self {
+            tabs,
+            active_tab,
+            sign_in: s(&v["sign_in"]["profile"]).map(|p| (p, s(&v["sign_in"]["dir"]))),
+            shell: s(&v["shell"]).map(RowId),
+            chat_open: v["chat_open"].as_bool().unwrap_or(false),
+        }
+    }
+}
+
+/// The session to open in a terminal again: the newest one still held by me when pabrica stopped.
+pub(super) fn taken_over(sessions: &[Session]) -> Option<&Session> {
+    (sessions.iter())
+        .filter(|s| s.state == SessionState::Interactive && s.task_id.is_some())
+        .max_by_key(|s| s.updated_at)
+}
+
+fn file() -> PathBuf {
+    pabrica_config::Paths::from_system()
+        .data_dir
+        .join("window.json")
+}
+
+fn read(path: &Path) -> WindowState {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .map(|v| WindowState::from_json(&v))
+        .unwrap_or_default()
+}
+
+/// Written beside, then renamed over, so a crash mid-write never leaves half a file.
+fn write(path: &Path, state: &WindowState) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&state.to_json())?)?;
+    std::fs::rename(tmp, path)
+}
+
+impl Workspace {
+    fn window_state(&self, cx: &gpui::App) -> WindowState {
+        let tabs = (self.tabs.iter())
+            .filter_map(|t| match t {
+                Tab::Web(pane, _) => Some(SavedTab::Web(pane.read(cx).url().to_owned())),
+                Tab::Files { row, title, .. } => Some(SavedTab::Files {
+                    row: row.clone(),
+                    title: title.clone(),
+                }),
+                Tab::Pod(_) => None,
+            })
+            .collect::<Vec<_>>();
+        // The pod tab is not saved, so count only the tabs that are.
+        let pod = |t: &Tab| matches!(t, Tab::Pod(_));
+        let active_tab = (self.active_tab)
+            .filter(|i| self.tabs.get(*i).is_some_and(|t| !pod(t)))
+            .map(|i| self.tabs[..i].iter().filter(|t| !pod(t)).count());
+        let sign_in = (self.term.is_some())
+            .then(|| cx.try_global::<SignIn>())
+            .flatten()
+            .map(|s| (s.0.clone(), s.1.clone()));
+        let panes = [
+            self.board.read(cx).detail_pane(),
+            self.detail.as_ref().map(|(p, _)| p.clone()),
+        ];
+        let shell = panes.into_iter().flatten().find_map(|p| {
+            let p = p.read(cx);
+            match (p.shell() && p.terminal().is_some(), p.target()) {
+                (true, DetailTarget::Row(row)) => Some(row.clone()),
+                _ => None,
+            }
+        });
+        WindowState {
+            tabs,
+            active_tab,
+            sign_in,
+            shell,
+            chat_open: self.chat_open,
+        }
+    }
+
+    /// Opens what the last run had open, then saves every few seconds from here on.
+    pub(super) fn start_window_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Tests build the window too, and must never touch the real file.
+        if cfg!(test) {
+            return;
+        }
+        let path = file();
+        let saved = read(&path);
+        self.restore_window(saved.clone(), window, cx);
+        cx.spawn(async move |this, cx| {
+            let mut last = saved;
+            loop {
+                cx.background_executor().timer(SAVE_EVERY).await;
+                let Ok(now) = this.update(cx, |ws, cx| ws.window_state(cx)) else {
+                    break;
+                };
+                if now != last {
+                    if let Err(e) = write(&path, &now) {
+                        eprintln!("pabrica: could not save the open tabs: {e}");
+                    }
+                    last = now;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn restore_window(&mut self, s: WindowState, window: &mut Window, cx: &mut Context<Self>) {
+        for t in &s.tabs {
+            match t {
+                SavedTab::Web(url) => self.open_web(url.clone(), window, cx),
+                SavedTab::Files { row, title } => {
+                    self.open_files(row.clone(), title.clone(), window, cx)
+                }
+            }
+        }
+        self.switch_tab(s.active_tab.filter(|i| *i < self.tabs.len()), cx);
+        if s.chat_open {
+            self.chat_open = true;
+        }
+        if let Some((profile, dir)) = &s.sign_in {
+            self.open_sign_in(profile, dir.clone(), window, cx);
+        }
+        // A taken-over session wins the one detail pane over a plain shell.
+        let engine = self.engine.clone();
+        let shell = s.shell;
+        cx.spawn_in(window, async move |this, cx| {
+            let sessions = match engine.call(Command::SessionList { task: None }).await {
+                Ok(Reply::Sessions(s)) => s,
+                _ => Vec::new(),
+            };
+            let held = taken_over(&sessions).and_then(|s| Some((s.id.clone(), s.task_id.clone()?)));
+            let _ = this.update_in(cx, |ws, window, cx| {
+                let (target, session) = match (held, shell) {
+                    (Some((id, task)), _) => (DetailTarget::Task(task), Some(id)),
+                    (None, Some(row)) => (DetailTarget::Row(row), None),
+                    (None, None) => return,
+                };
+                ws.board.update(cx, |b, cx| b.open_detail(target, None, cx));
+                let Some(pane) = ws.board.read(cx).detail_pane() else {
+                    return;
+                };
+                pane.update(cx, |p, cx| match session {
+                    Some(id) => p.take_over_session(id, window, cx),
+                    None => p.open_shell(window, cx),
+                });
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+    use pabrica_core::{AgentId, SessionId, TaskId};
+
+    #[test]
+    fn the_open_tabs_round_trip_through_the_file() {
+        let state = WindowState {
+            tabs: vec![
+                SavedTab::Web("https://github.com/o/r/pull/7".into()),
+                SavedTab::Files {
+                    row: RowId("r1".into()),
+                    title: "Login".into(),
+                },
+            ],
+            active_tab: Some(1),
+            sign_in: Some(("dev".into(), Some("C:/infra".into()))),
+            shell: Some(RowId("r2".into())),
+            chat_open: true,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("window.json");
+        write(&path, &state).unwrap();
+        assert_eq!(read(&path), state);
+        assert_eq!(
+            read(&dir.path().join("missing.json")),
+            WindowState::default()
+        );
+    }
+
+    #[test]
+    fn a_damaged_or_old_file_opens_what_it_can() {
+        let v = json!({ "tabs": [{ "web": "https://a" }, { "pod": 1 }, 7], "active_tab": 5 });
+        let s = WindowState::from_json(&v);
+        assert_eq!(s.tabs, [SavedTab::Web("https://a".into())]);
+        assert_eq!(s.active_tab, None, "past the end");
+        assert!(!s.chat_open && s.shell.is_none() && s.sign_in.is_none());
+    }
+
+    #[test]
+    fn the_newest_taken_over_session_opens_again() {
+        let session = |state, mins, task: Option<&str>| Session {
+            id: SessionId::new(),
+            claude_session_id: Some("c".into()),
+            task_id: task.map(|t| TaskId(t.into())),
+            agent_id: AgentId("a1".into()),
+            cwd: Default::default(),
+            model: "opus".into(),
+            effort: None,
+            state,
+            context_tokens: 0,
+            context_limit: 0,
+            cost_usd: 0.0,
+            last_action: None,
+            updated_at: Utc.with_ymd_and_hms(2026, 12, 22, 9, mins, 0).unwrap(),
+        };
+        let list = [
+            session(SessionState::Interactive, 1, Some("old")),
+            session(SessionState::Interactive, 5, Some("new")),
+            session(SessionState::Running, 9, Some("agent")),
+            session(SessionState::Interactive, 9, None),
+        ];
+        let got = taken_over(&list).and_then(|s| s.task_id.clone());
+        assert_eq!(got, Some(TaskId("new".into())));
+        assert!(taken_over(&list[2..3]).is_none());
+    }
+}

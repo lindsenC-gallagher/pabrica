@@ -127,6 +127,9 @@ impl Vim {
                     }
                     "enter" => {
                         let save = matches!(cmd.trim(), "w" | "write" | "wq" | "x");
+                        if matches!(cmd.trim(), "noh" | "nohlsearch") {
+                            self.search = None;
+                        }
                         self.mode = Mode::Normal;
                         return Out {
                             handled: true,
@@ -1233,6 +1236,8 @@ mod tests {
         v.key("escape", t, 0);
         assert_eq!(v.mode, Mode::Normal);
         assert_eq!(run(&mut v, t, 0, "/ z z enter").1, 0, "no match stays put");
+        run(&mut v, t, 0, ": n o h enter");
+        assert_eq!(v.pattern(), None, ":noh clears the search");
     }
 
     #[test]

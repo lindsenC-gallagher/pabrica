@@ -1369,6 +1369,12 @@ impl FilesView {
                     e.set_search_whole_word(whole, cx);
                 });
             }
+        } else {
+            // `:noh` cleared it; the Ctrl+F panel, when open, keeps its own.
+            let s = editor.read(cx).search_session();
+            if s.is_active() && !s.open {
+                editor.update(cx, |e, cx| e.close_search(cx));
+            }
         }
         match out.ask {
             Some(vim::Ask::Definition) => {
@@ -1701,7 +1707,7 @@ impl FilesView {
             LspState::Off(why) | LspState::Failed(why) => why.clone(),
             LspState::Starting => "Starting the TypeScript server…".into(),
             LspState::Ready(_) => {
-                "F12 or Ctrl+click: go to definition. Shift+F12: find references. Ctrl+P: open a file. Ctrl+F: find in file. Ctrl+Shift+F: find in all files.".into()
+                "F12 or Ctrl+click: go to definition. Shift+F12: find references. Alt+F12: peek. F8: next problem. Ctrl+P: open a file. Ctrl+F: find in file. Ctrl+Shift+F: find in all files.".into()
             }
         })
     }
@@ -1970,7 +1976,7 @@ impl Render for FilesView {
             }
             (None, Some(n)) => muted(n.clone()).into_any_element(),
             (None, None) => {
-                muted("Pick a file on the left, press Ctrl+P to open one by name, or Ctrl+Shift+F to find text in every file.".into())
+                muted("Pick a file on the left, press Ctrl+P to open one by name, Ctrl+Shift+F to find text in every file, or Ctrl+T to go to a symbol.".into())
                     .into_any_element()
             }
         };

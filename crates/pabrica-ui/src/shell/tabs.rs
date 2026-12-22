@@ -221,6 +221,7 @@ impl Workspace {
     ) {
         use crate::terminal::{TerminalEvent, TerminalView};
         let engine = self.engine.clone();
+        window_state::note_sign_in(profile, dir.clone(), cx);
         let target = pabrica_core::TerminalTarget::Local { cwd: dir };
         let command = format!("aws sso login --profile {profile}");
         let view = cx.new(|cx| {

@@ -478,6 +478,7 @@ impl Workspace {
             cx,
         );
         ws.load_config(true, window, cx);
+        ws.start_window_state(window, cx);
         ws.load_theme(cx);
         ws.report_screen(cx);
         #[cfg(all(debug_assertions, feature = "demo"))]
@@ -663,6 +664,7 @@ mod panels;
 mod render;
 use render::feed_group;
 mod tabs;
+mod window_state;
 #[cfg(test)]
 mod tests;
 

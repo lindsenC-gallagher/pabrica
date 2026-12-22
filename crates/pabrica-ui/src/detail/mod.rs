@@ -739,6 +739,16 @@ impl DetailPane {
             cx.notify();
             return;
         };
+        self.take_over_session(id, window, cx);
+    }
+
+    /// Opens `claude --resume` on session `id` before the task has loaded, as the start-up restore does.
+    pub fn take_over_session(
+        &mut self,
+        id: pabrica_core::SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.tab = TASK_TAB_TERMINAL;
         if self.terminal.is_none() || self.shell {
             self.start_terminal(TerminalTarget::Session { id }, cx);
