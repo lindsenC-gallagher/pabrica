@@ -776,6 +776,12 @@ impl LogsPage {
 
     /// `logs.set_view` from the API or a chat: fill the CloudWatch form in and read.
     pub fn apply_view(&mut self, view: LogsView, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(file) = view.file.as_deref().filter(|f| !f.trim().is_empty()) {
+            self.cloud_open = false;
+            self.open_path(Path::new(file.trim()), cx);
+            self.status = Some(format!("Opened by Ask Claude or the API: {file}"));
+            return cx.notify();
+        }
         self.cloud_open = true;
         self.cloud.source = cloud::Source::CloudWatch;
         let zone = self.range_zone();

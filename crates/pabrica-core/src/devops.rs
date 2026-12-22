@@ -190,6 +190,9 @@ pub struct LogsView {
     /// Only fill the boxes in; by default the page reads at once.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub fill_only: bool,
+    /// A local log file to open in a tab instead, as Open… does; the other fields are then unused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 /// `logs.s3_list`: one folder level of an S3 bucket, read with an environment's AWS profile.

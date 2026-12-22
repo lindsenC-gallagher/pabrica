@@ -96,6 +96,16 @@ impl Workspace {
                         .update(cx, |l, cx| l.apply_view(*view, window, cx));
                 }
             }
+            Event::ShowPod {
+                context,
+                namespace,
+                name,
+            } => {
+                let kube = Some(pabrica_core::DevopsView::Kubernetes);
+                self.go(pabrica_core::Route::Devops(kube), window, cx);
+                let key = (context, namespace, name);
+                self.devops.update(cx, |d, cx| d.show_pod(key, cx));
+            }
             Event::Navigate { route } => self.go(route, window, cx),
             Event::Action { name } => self.run_named(&name, window, cx),
             Event::Focus => window.activate_window(),

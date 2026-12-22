@@ -502,6 +502,13 @@ pub enum Command {
         #[serde(default = "hundred")]
         tail: u32,
     },
+    /// Opens a pod's log pane in the window, on the DevOps page's Kubernetes view.
+    #[serde(rename = "devops.show_pod")]
+    DevopsShowPod {
+        context: String,
+        namespace: String,
+        name: String,
+    },
 
     // ---- PagerDuty incidents ----
     /// Open incidents from the last poll.
@@ -1250,8 +1257,13 @@ impl Command {
             Access::Read,
         ),
         m(
+            "devops.show_pod",
+            "Opens a pod's log pane in the window (context, namespace, name) on DevOps, Kubernetes",
+            Access::Read,
+        ),
+        m(
             "logs.set_view",
-            "Sets up the Logs page for the user to see: env, groups, minutes, end, filter, mode, find, trace; it reads at once unless fill_only",
+            "Sets up the Logs page for the user to see: env, groups, minutes, end, filter, mode, find, trace; it reads at once unless fill_only. file opens a local log file instead",
             Access::Read,
         ),
         m(
@@ -1558,6 +1570,7 @@ impl Command {
             LogsS3Read(_) => "logs.s3_read",
             DevopsResources { .. } => "devops.resources",
             DevopsPodLogs { .. } => "devops.pod_logs",
+            DevopsShowPod { .. } => "devops.show_pod",
             RestSend(_) => "rest.send",
             IncidentList => "incident.list",
             IncidentSetStatus { .. } => "incident.set_status",
@@ -1999,6 +2012,12 @@ pub enum Event {
     LogsView {
         view: Box<crate::devops::LogsView>,
     },
+    /// `devops.show_pod`: the GUI opens this pod's log pane.
+    ShowPod {
+        context: String,
+        namespace: String,
+        name: String,
+    },
     /// `app.action`: the GUI runs this action, e.g. `board::CloseRow`.
     Action {
         name: String,
@@ -2051,6 +2070,7 @@ impl Event {
             }
             Event::Navigate { .. }
             | Event::LogsView { .. }
+            | Event::ShowPod { .. }
             | Event::Action { .. }
             | Event::Focus
             | Event::ConfirmRequest { .. } => Topic::App,

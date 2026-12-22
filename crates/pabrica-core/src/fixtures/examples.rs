@@ -433,6 +433,11 @@ pub fn examples() -> Vec<Command> {
             since: None,
             tail: 100,
         },
+        DevopsShowPod {
+            context: "dev".into(),
+            namespace: "doors".into(),
+            name: "doors-api-1".into(),
+        },
         LogsSetView(crate::devops::LogsView {
             env: Some("integration".into()),
             minutes: Some(5),

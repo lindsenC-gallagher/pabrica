@@ -1211,6 +1211,12 @@ impl DevopsPage {
         self.open_pod.clone()
     }
 
+    /// `devops.show_pod`: opens the pod's log pane on the Kubernetes view, as a click on its row does.
+    pub fn show_pod(&mut self, key: (String, String, String), cx: &mut Context<Self>) {
+        self.open_pod(key, cx);
+        cx.notify();
+    }
+
     /// Opens `key` straight into its app tab, as the last run left it; the shell adds the tab.
     pub fn restore_pod_tab(&mut self, key: (String, String, String), cx: &mut Context<Self>) {
         self.pod_in_tab = true;

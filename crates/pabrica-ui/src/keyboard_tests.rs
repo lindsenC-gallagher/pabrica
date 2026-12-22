@@ -1391,3 +1391,29 @@ fn a_devops_show_action_from_another_page_opens_the_view_it_names() {
         assert_eq!(super::actions::devops_view_of("devops::ShowNothing"), None);
     });
 }
+
+#[test]
+fn devops_show_pod_from_the_api_opens_the_pods_log_pane() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let engine = ws.read_with(cx, |w, _| w.engine.clone());
+        let show = pabrica_core::Command::DevopsShowPod {
+            context: "dev".into(),
+            namespace: "doors".into(),
+            name: "doors-api-1".into(),
+        };
+        engine.call_blocking(show).unwrap();
+        let key = ("dev".into(), "doors".into(), "doors-api-1".into());
+        settle_until(cx, |cx| {
+            ws.read_with(cx, |w, cx| w.devops.read(cx).open_pod_key()) == Some(key.clone())
+        });
+        let (page, view, pod) = ws.read_with(cx, |w, cx| {
+            let d = w.devops.read(cx);
+            (w.page, d.view(), d.open_pod_key())
+        });
+        assert_eq!(page, pabrica_core::Page::Devops);
+        assert_eq!(view, pabrica_core::DevopsView::Kubernetes);
+        assert_eq!(pod, Some(key));
+    });
+}

@@ -280,6 +280,15 @@ pub(crate) fn event(ev: &Event, at: Timestamp) -> Logged {
         ),
         Event::Navigate { route } => line("event.navigate", None, json!({ "route": route })),
         Event::LogsView { view } => line("event.logs_view", None, json!({ "view": view })),
+        Event::ShowPod {
+            context,
+            namespace,
+            name,
+        } => line(
+            "event.show_pod",
+            Some(format!("{context}/{namespace}/{name}")),
+            Value::Null,
+        ),
         Event::Action { name } => line("event.action", Some(name.clone()), Value::Null),
         Event::Focus => line("event.focus", None, Value::Null),
         Event::ConfirmRequest {

@@ -867,6 +867,18 @@ impl FakeState {
                     view: Box::new(view),
                 }],
             ),
+            DevopsShowPod {
+                context,
+                namespace,
+                name,
+            } => (
+                Reply::Ok,
+                vec![Event::ShowPod {
+                    context,
+                    namespace,
+                    name,
+                }],
+            ),
             AppAction { name } => (Reply::Ok, vec![Event::Action { name }]),
             AppFocus => (Reply::Ok, vec![Event::Focus]),
             AppScreen => (

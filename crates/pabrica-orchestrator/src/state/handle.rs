@@ -614,6 +614,18 @@ impl State {
                 });
                 Reply::Ok
             }
+            DevopsShowPod {
+                context,
+                namespace,
+                name,
+            } => {
+                self.out.events.push(Event::ShowPod {
+                    context,
+                    namespace,
+                    name,
+                });
+                Reply::Ok
+            }
             AppAction { name }
                 if self
                     .action_names

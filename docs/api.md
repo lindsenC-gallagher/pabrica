@@ -1040,11 +1040,19 @@ A pod's log lines with times; since gives only newer ones, for a live tail. Read
 pabrica api devops.pod_logs '{"context":"dev","name":"doors-api-1","namespace":"doors"}'
 ```
 
+#### `devops.show_pod`
+
+Opens a pod's log pane in the window (context, namespace, name) on DevOps, Kubernetes. Read-only.
+
+```sh
+pabrica api devops.show_pod '{"context":"dev","name":"doors-api-1","namespace":"doors"}'
+```
+
 ### logs
 
 #### `logs.set_view`
 
-Sets up the Logs page for the user to see: env, groups, minutes, end, filter, mode, find, trace; it reads at once unless fill_only. Read-only.
+Sets up the Logs page for the user to see: env, groups, minutes, end, filter, mode, find, trace; it reads at once unless fill_only. file opens a local log file instead. Read-only.
 
 ```sh
 pabrica api logs.set_view '{"env":"integration","minutes":5}'
