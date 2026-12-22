@@ -7,6 +7,7 @@ use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use serde_json::Value;
 
 pub mod bridge;
+pub mod cover;
 pub mod keys;
 mod pane;
 

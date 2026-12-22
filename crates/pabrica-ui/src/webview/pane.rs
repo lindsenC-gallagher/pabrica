@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    AppContext as _, Bounds, Context, Entity, EventEmitter, Focusable as _, InteractiveElement,
-    IntoElement, ParentElement, Render, Styled, Window, canvas, div, prelude::FluentBuilder, px,
+    AppContext as _, Bounds, Context, Entity, EventEmitter, Focusable as _, HitboxBehavior,
+    InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, canvas, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
@@ -20,6 +21,8 @@ use gpui_component::{ActiveTheme, IconName, Placement, Sizable, h_flex, v_flex};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
+
+use super::cover;
 
 /// What the web view reports back to the pane.
 enum Report {
@@ -52,7 +55,9 @@ pub struct WebPane {
     view: Rc<RefCell<Option<WebView>>>,
     /// Whether the native view is showing; tracked so each frame does not call the platform.
     shown: Cell<bool>,
-    /// The keys menu is open: the native view hides, since it draws over any GPUI popup.
+    /// The page's place and the holes popups cut in it, as last given to the platform.
+    cut: Rc<RefCell<Cut>>,
+    /// The keys menu is open: the page hides under it where the platform cannot cut holes.
     menu_open: Rc<Cell<bool>>,
     /// The web view could not start; the page went to the browser instead.
     failed: bool,
@@ -66,6 +71,8 @@ pub struct WebPane {
     /// Set on the PRs page: links leave the inbox for app tabs, and rows get pabrica's line.
     inbox: Option<crate::prs::InboxMode>,
 }
+
+type Cut = (Bounds<gpui::Pixels>, Vec<Bounds<gpui::Pixels>>);
 
 impl EventEmitter<NewTab> for WebPane {}
 impl EventEmitter<CloseTab> for WebPane {}
@@ -200,6 +207,7 @@ impl WebPane {
             _typed: typed,
             view,
             shown: Cell::new(true),
+            cut: Default::default(),
             menu_open: Rc::new(Cell::new(false)),
             failed: false,
             _context: None,
@@ -263,6 +271,8 @@ impl WebPane {
                     let _ = v.set_visible(false);
                 }
                 *self.view.borrow_mut() = Some(v);
+                // Popups already open have cut nothing yet.
+                self.cut.take();
                 self._context = Some(context);
             }
             Err(e) => {
@@ -435,9 +445,14 @@ impl WebPane {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn holes(&self) -> Vec<Bounds<gpui::Pixels>> {
+        self.cut.borrow().1.clone()
+    }
+
     /// Shown by the shell and not covered by the keys menu.
     fn visible(&self) -> bool {
-        self.shown.get() && !self.menu_open.get()
+        self.shown.get() && (cover::CUTS || !self.menu_open.get())
     }
 
     fn sync_visible(&self) {
@@ -645,13 +660,28 @@ impl WebPane {
 
 impl Render for WebPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = self.view.clone();
+        let (view, cut) = (self.view.clone(), self.cut.clone());
         // Keeps the native view over this area as the window and panels resize.
         let body = canvas(
-            move |bounds, _, _| {
+            move |bounds, window, cx| {
                 if let Some(v) = view.borrow().as_ref() {
                     let _ = v.set_bounds(rect(bounds));
                 }
+                cover::start_frame(window, cx);
+                let page = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                // Once this frame is drawn: popups are laid out after the page.
+                window.defer(cx, move |window, cx| {
+                    let holes =
+                        cover::holes(bounds, window, cx, |p| !page.is_hovered_at(p, window));
+                    let now = (bounds, holes);
+                    if *cut.borrow() == now {
+                        return;
+                    }
+                    if let Some(v) = view.borrow().as_ref() {
+                        cover::cut(v, now.0, &now.1, window.scale_factor());
+                    }
+                    cut.replace(now);
+                });
             },
             |_, _, _, _| {},
         )
