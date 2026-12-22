@@ -115,6 +115,26 @@ fn settings_controls_are_reached_worked_and_left_by_key() {
     });
 }
 
+#[test]
+fn settings_l_stays_on_a_one_control_row_and_h_goes_back_to_the_list() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let settings = ws.read_with(cx, |w, _| w.settings.clone());
+        let page = cx.update(|_, cx| settings.focus_handle(cx));
+        cx.simulate_keystrokes("space s / k e y b escape l");
+        let first = focused(cx);
+        cx.simulate_keystrokes("l");
+        assert_eq!(focused(cx), first, "the style row has one control");
+        cx.simulate_keystrokes("j");
+        assert_ne!(focused(cx), first, "j goes down a row");
+        cx.simulate_keystrokes("k");
+        assert_eq!(focused(cx), first, "k comes back");
+        cx.simulate_keystrokes("h");
+        assert_eq!(focused(cx), Some(page), "h off the row goes to the list");
+    });
+}
+
 /// A key down and up: buttons and switches click on the release, as on a real keyboard.
 fn press(cx: &mut VisualTestContext, key: &'static str) {
     let keystroke = gpui::Keystroke::parse(key).ok().unwrap();

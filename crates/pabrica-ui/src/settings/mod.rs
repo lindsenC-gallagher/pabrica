@@ -870,6 +870,50 @@ impl SettingsPage {
         window.focus(&self.focus, cx);
     }
 
+    /// `h` `j` `k` `l` on a control in the body: rows down and up, controls along a row, and
+    /// `h` on a row's first control back to the section list ([`pane_step`]).
+    fn pane_move(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        let was = window.focused(cx);
+        // Walk the window's tab order once round to learn the body's controls and their rows.
+        let mut lap: Vec<(FocusHandle, Option<Option<usize>>)> = Vec::new();
+        for _ in 0..2000 {
+            window.focus_next(cx);
+            let Some(f) = window.focused(cx) else { break };
+            if lap.first().is_some_and(|(c, _)| *c == f) {
+                break;
+            }
+            let inside = self.body.contains_focused(window, cx) && !self.body.is_focused(window);
+            let rows = self.rows.borrow();
+            let row = rows
+                .iter()
+                .position(|(_, h)| h.contains_focused(window, cx));
+            lap.push((f, inside.then_some(row)));
+        }
+        // The lap starts mid-body; rotate it to start where the body does.
+        let start = (0..lap.len())
+            .find(|&i| lap[i].1.is_some() && lap[(i + lap.len() - 1) % lap.len()].1.is_none())
+            .unwrap_or(0);
+        lap.rotate_left(start);
+        let controls: Vec<(FocusHandle, Option<usize>)> = lap
+            .into_iter()
+            .filter_map(|(f, row)| Some((f, row?)))
+            .collect();
+        let at = was
+            .as_ref()
+            .and_then(|w| controls.iter().position(|(c, _)| c == w));
+        let rows: Vec<_> = controls.iter().map(|c| c.1).collect();
+        match pane_step(&rows, at, dir) {
+            PaneStep::To(i) => window.focus(&controls[i].0, cx),
+            PaneStep::Leave => window.focus(&self.focus, cx),
+            PaneStep::Stay => match &was {
+                Some(w) => window.focus(w, cx),
+                None => window.focus(&self.focus, cx),
+            },
+        }
+        self.reveal.set(true);
+        cx.notify();
+    }
+
     /// A focus handle kept per `key`; a tab stop when `tab`.
     pub(super) fn stop(&self, key: &str, tab: bool, cx: &gpui::App) -> FocusHandle {
         self.stops
@@ -982,9 +1026,10 @@ impl SettingsPage {
                 self.scroll.set_offset(off);
             }
             _ if typing || !plain => return,
-            "j" | "down" if in_body => self.step_control(true, window, cx),
-            "k" | "up" if in_body => self.step_control(false, window, cx),
-            "h" | "left" if in_body => window.focus(&self.focus, cx),
+            "j" | "down" if in_body => self.pane_move(Dir::Down, window, cx),
+            "k" | "up" if in_body => self.pane_move(Dir::Up, window, cx),
+            "h" | "left" if in_body => self.pane_move(Dir::Left, window, cx),
+            "l" | "right" if in_body => self.pane_move(Dir::Right, window, cx),
             // A text box takes these as text, so the `}` binding never fires there.
             _ if matches!(k.key_char.as_deref(), Some("}" | "{")) => {
                 self.jump_group(k.key_char.as_deref() == Some("}"), window, cx)
@@ -1191,6 +1236,56 @@ impl Render for SettingsPage {
     }
 }
 
+/// A vim move between a pane's controls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum PaneStep {
+    To(usize),
+    /// Off the row's left edge: back to the pane on the left.
+    Leave,
+    Stay,
+}
+
+/// Where `dir` goes from control `at`. `rows` are the pane's controls in tab order (top to
+/// bottom, then left to right) with the row each sits in; `None` is a row of its own.
+/// `j`/`k` go to the first control of the next or previous row, `l`/`h` along the row.
+pub fn pane_step(rows: &[Option<usize>], at: Option<usize>, dir: Dir) -> PaneStep {
+    let same = |a: usize, b: usize| rows[a].is_some() && rows[a] == rows[b];
+    let Some(at) = at else {
+        return match dir {
+            Dir::Left => PaneStep::Leave,
+            _ if rows.is_empty() => PaneStep::Stay,
+            _ => PaneStep::To(0),
+        };
+    };
+    let first_of = |mut i: usize| {
+        while i > 0 && same(i - 1, i) {
+            i -= 1;
+        }
+        i
+    };
+    match dir {
+        Dir::Down => (at + 1..rows.len())
+            .find(|&i| !same(i, at))
+            .map_or(PaneStep::Stay, PaneStep::To),
+        Dir::Up => (0..at)
+            .rev()
+            .find(|&i| !same(i, at))
+            .map_or(PaneStep::Stay, |i| PaneStep::To(first_of(i))),
+        Dir::Right if at + 1 < rows.len() && same(at + 1, at) => PaneStep::To(at + 1),
+        Dir::Right => PaneStep::Stay,
+        Dir::Left if at > 0 && same(at - 1, at) => PaneStep::To(at - 1),
+        Dir::Left => PaneStep::Leave,
+    }
+}
+
 /// The provider whose accounts a section lists, for `t` (test every account there).
 fn account_section(s: Section) -> Option<Provider> {
     match s {
@@ -1238,6 +1333,27 @@ mod tests {
         let gh = screen_context(Section::Github, &v).detail.unwrap();
         assert_eq!(gh["integrations.github"][0]["host"], "github.com");
         assert!(!gh.to_string().contains("token"));
+    }
+
+    #[test]
+    fn hjkl_go_down_rows_and_along_them() {
+        use PaneStep::*;
+        // Row 0 has three controls, then a loose button, then row 1 with two.
+        let rows = [Some(0), Some(0), Some(0), None, Some(1), Some(1)];
+        let go = |at, d| pane_step(&rows, Some(at), d);
+        assert_eq!(go(1, Dir::Down), To(3), "j leaves the row");
+        assert_eq!(go(3, Dir::Down), To(4));
+        assert_eq!(go(5, Dir::Down), Stay, "the last row");
+        assert_eq!(go(5, Dir::Up), To(3));
+        assert_eq!(go(3, Dir::Up), To(0), "k lands on the row's first control");
+        assert_eq!(go(0, Dir::Up), Stay);
+        assert_eq!(go(0, Dir::Right), To(1));
+        assert_eq!(go(2, Dir::Right), Stay, "l stops at the row's end");
+        assert_eq!(go(2, Dir::Left), To(1));
+        assert_eq!(go(0, Dir::Left), Leave, "h off the edge leaves the pane");
+        assert_eq!(go(3, Dir::Left), Leave);
+        assert_eq!(pane_step(&rows, None, Dir::Down), To(0));
+        assert_eq!(pane_step(&[], None, Dir::Down), Stay);
     }
 
     impl SettingsPage {

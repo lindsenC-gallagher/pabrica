@@ -121,6 +121,42 @@ The board is the main page. It shows every open row as a lane and every task as 
 
 Opening any detail records a history entry.
 
+**The same chords on every page (2026-12-22)**
+
+Every page answers the same filter and search chords. The `/` key works in both key styles, because it never fires while a text box has the keys.
+
+| Chord | Does | Where |
+|---|---|---|
+| `/` | Focus the page's own filter or search box | Board, Todo, History, DevOps, Settings, the feed, Ask Claude (your chats), link lists |
+| `Esc` in the box | Leave the box and keep the text | Every box above |
+| `Space f` | Open **Filter by**: what this page filters on | Board, Todo, History, DevOps, Settings |
+| `Space f /` | The text box, as `/` does | Every page with `Space f` |
+| `Space f 0` | Clear every filter | Board, Todo, History |
+| `Space /` | Search everything (the palette) | Everywhere |
+
+- **Filter by** is a chained leader menu (`leader::FILTER`). Each entry belongs to one page, and the menu shows only this page's entries. A group with nothing for the page hides, so REST shows no `f`.
+- **Board:** `m` assigned to me, `b` blocked on me, `p` has PR, `d` draft PR, `s` has session, `r` reviewing, `a` Claude answered, `x` closed tasks, `g` graveyard. **Todo:** `x` done todos. **History:** `r` rows, `t` tasks, `p` PRs, `w` work items, `d` todos. **DevOps:** `f` favourite pods or all.
+- An entry run from another pane (the sidebar, say) goes to its page first (`leader::home`). The palette lists each one as "Board: Filter by Has PR" with its keys.
+- **Search your chats:** `/` on the Ask Claude panel (not its box), or `Space w /` there, opens your chats with a filter box. The `g x` link list has the same box: `/` focuses it, typing keeps the lines with every word, `Enter` opens the top match, `Esc` goes back to the list. `link_picker::matching`.
+- Tests: `space_f_opens_filter_by_and_every_page_answers_slash_and_0`, `keys_are_unique_in_each_menu_on_each_page`, `space_f_filters_by_on_the_board_and_f_slash_reaches_settings_text_box`, `slash_filters_the_list_and_enter_opens_the_first_match`.
+
+**Copy on Todo, History and Settings (2026-12-22)**
+
+- **Right-click Copy:** a todo copies its title, notes and links. A history entry copies its title, subtitle and link (or its ref). A setting copies its title, help, config key and value.
+- **Hover copy button:** Todo and History lines show a copy button while the pointer is over them. It copies the todo's title or the entry's link.
+- **Selectable text:** setting titles and help text can be selected with the mouse; `Ctrl+C` copies.
+- Helpers in `copy.rs`. Tests: `a_todo_copies_its_title_and_only_the_notes_and_links_it_has`, `an_entry_copies_its_title_and_its_link_or_ref`, `a_setting_copies_its_text_key_and_value`.
+
+**hjkl between controls in a pane (2026-12-22)**
+
+With the keys on a control (not typing in a box), vim keys move between the pane's controls:
+
+- **Order rule:** controls are taken in tab order, which runs top to bottom, then left to right. A row is one setting line. A control outside a setting line is a row of its own.
+- **`j` / `k`:** go to the first control of the next or previous row. At the last or first row they stay.
+- **`l` / `h`:** go to the next or previous control in the same row. `l` stays at the row's end. `h` on a row's first control leaves the pane, to the pane on its left.
+- **Built in Settings**, the one pane made of plain controls. There, `h` off a row goes back to the section list. The other panes already give `hjkl` their own meaning: the board moves cards, the detail pane moves its text cursor, Ask Claude steps its stops, Todo chips step with `h`/`l`.
+- `settings::pane_step` is the rule. Tests: `hjkl_go_down_rows_and_along_them`, `settings_l_stays_on_a_one_control_row_and_h_goes_back_to_the_list`.
+
 ## Key types and interfaces
 
 ```rust
