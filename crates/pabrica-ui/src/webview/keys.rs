@@ -17,7 +17,16 @@ pub const KEYS: &[(&str, &str)] = &[
     ("/", "Find on the page"),
     ("yy", "Copy the page's URL"),
     ("x", "Close the tab"),
+    ("ctrl-d", "Half a page down"),
+    ("ctrl-u", "Half a page up"),
+    ("ctrl-f", "A page down"),
+    ("ctrl-b", "A page up"),
 ];
+
+/// Scrolls the page by `pages` screens, for the app's Ctrl+F, B, D and U while it has the keys.
+pub fn scroll_script(pages: f32) -> String {
+    format!("window.__pabricaKeys && window.__pabricaKeys.scroll({pages});")
+}
 
 /// Whether `host` is `site` or one of its subdomains.
 pub fn on_site(host: &str, site: &str) -> bool {
@@ -152,6 +161,7 @@ const SCRIPT: &str = r#"(() => {
     }
     return document.scrollingElement || document.documentElement;
   };
+  const scroll = pages => scroller().scrollBy({ top: pages * innerHeight });
   let hints = null;
   const endHints = () => { if (hints) hints.box.remove(); hints = null; };
   const labels = n => {
@@ -239,6 +249,10 @@ const SCRIPT: &str = r#"(() => {
       case '/': return showFind();
       case 'yy': return post({ kind: 'copy', text: location.href });
       case 'x': return post({ kind: 'close' });
+      case 'ctrl-d': return scroll(0.5);
+      case 'ctrl-u': return scroll(-0.5);
+      case 'ctrl-f': return scroll(0.9);
+      case 'ctrl-b': return scroll(-0.9);
     }
   };
   let pending = '';
@@ -250,6 +264,11 @@ const SCRIPT: &str = r#"(() => {
     if (!['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) release = ctrlOnly && e.code === 'Backslash';
     if (release) return stop(e);
     if (hints) return onHintKey(e);
+    // Ctrl+D, U, F and B scroll as in vim, outside a text box.
+    if (ctrlOnly && !e.isComposing && !typing(deepActive()) && !typing(e.composedPath()[0])) {
+      const seq = 'ctrl-' + e.key.toLowerCase();
+      if (keysHere().includes(seq)) { pending = ''; stop(e); return run(seq); }
+    }
     if (e.ctrlKey || e.altKey || e.metaKey || e.isComposing) { pending = ''; return; }
     if (e.key === 'Escape' || typing(deepActive()) || typing(e.composedPath()[0])) { pending = ''; return; }
     if (e.key.length !== 1) return;
@@ -260,7 +279,7 @@ const SCRIPT: &str = r#"(() => {
     }
     pending = '';
   }, true);
-  window.__pabricaKeys = { set: c => { cfg = c; pending = ''; } };
+  window.__pabricaKeys = { set: c => { cfg = c; pending = ''; }, scroll };
 })();"#;
 
 #[cfg(test)]

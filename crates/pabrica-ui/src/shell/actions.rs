@@ -188,6 +188,17 @@ impl Workspace {
             self.go(Route::Prs, window, cx);
         } else if is(&ShowSettings) {
             self.go(Route::Settings(None), window, cx);
+        } else if let Some(pages) = web_scroll(a) {
+            match self.shown_web(cx) {
+                Some(p) => {
+                    p.read(cx)
+                        .run_script(&crate::webview::keys::scroll_script(pages));
+                }
+                // Off a web tab Ctrl+F and Ctrl+B keep vim's forward and back.
+                None if is(&keymap::WebPageUp) => self.run_action(&GoBack, window, cx),
+                None if is(&keymap::WebPageDown) => self.run_action(&GoForward, window, cx),
+                None => cx.propagate(),
+            }
         } else if is(&GoBack)
             && let Some(p) = self.shown_web(cx)
         {
@@ -514,4 +525,17 @@ pub(super) fn devops_view_of(name: &str) -> Option<pabrica_core::DevopsView> {
         "Pagerduty" => V::Pagerduty,
         _ => return None,
     })
+}
+
+/// How many screens a web scroll action moves the page.
+pub(super) fn web_scroll(a: &dyn gpui::Action) -> Option<f32> {
+    let is = |b: &dyn gpui::Action| a.partial_eq(b);
+    [
+        (&keymap::WebPageDown as &dyn gpui::Action, 0.9),
+        (&keymap::WebPageUp, -0.9),
+        (&keymap::WebHalfDown, 0.5),
+        (&keymap::WebHalfUp, -0.5),
+    ]
+    .into_iter()
+    .find_map(|(b, n)| is(b).then_some(n))
 }

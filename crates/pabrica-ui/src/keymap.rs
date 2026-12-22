@@ -64,6 +64,10 @@ gpui::actions!(
         NextAppTab,
         PrevAppTab,
         CloseAppTab,
+        WebPageDown,
+        WebPageUp,
+        WebHalfDown,
+        WebHalfUp,
         ReloadPage,
         OpenPageInBrowser,
         FocusWebPage,
@@ -1457,17 +1461,33 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
     s(
         "ctrl-b",
         Some(NOT_PAGING),
-        || Box::new(GoBack),
+        || Box::new(WebPageUp),
         VIM_GROUP,
-        "Back (in a web tab, the page's back)",
+        "In a web tab, a page up; else Back",
         false,
     ),
     s(
         "ctrl-f",
         Some(NOT_PAGING),
-        || Box::new(GoForward),
+        || Box::new(WebPageDown),
         VIM_GROUP,
-        "Forward (in a web tab, the page's forward)",
+        "In a web tab, a page down; else Forward",
+        false,
+    ),
+    s(
+        "ctrl-d",
+        Some(NOT_PAGING),
+        || Box::new(WebHalfDown),
+        VIM_GROUP,
+        "Web tab: half a page down",
+        false,
+    ),
+    s(
+        "ctrl-u",
+        Some(NOT_PAGING),
+        || Box::new(WebHalfUp),
+        VIM_GROUP,
+        "Web tab: half a page up",
         false,
     ),
     s(
@@ -1863,8 +1883,8 @@ mod tests {
         let (vim, _) = ActiveKeys::resolve(&none, KeymapStyle::Vim);
         assert_eq!(vim.label(&ToggleSidebar).as_deref(), Some("Space e"));
         assert_eq!(vim.label(&ShowBoard).as_deref(), Some("Space b"));
-        assert_eq!(vim.label(&GoBack).as_deref(), Some("Ctrl+B"));
-        assert_eq!(vim.label(&GoForward).as_deref(), Some("Ctrl+F"));
+        assert_eq!(vim.label(&GoBack).as_deref(), Some("Space ["));
+        assert_eq!(vim.label(&GoForward).as_deref(), Some("Space ]"));
         assert_eq!(vim.label(&Quit).as_deref(), Some("Ctrl+Q"));
         let (plain, _) = ActiveKeys::resolve(&none, KeymapStyle::Default);
         assert_eq!(plain.label(&ToggleSidebar).as_deref(), Some("Ctrl+B"));

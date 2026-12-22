@@ -194,7 +194,7 @@ impl Render for Workspace {
             let prompt = a.prompt.clone();
             ws.chat_panel.update(cx, |c, cx| c.ask_new(prompt, cx));
         }));
-        // Vim keys reuse Back and Forward, which SHORTCUTS already routes.
+        // Vim-only actions (web scrolling, the leader) are routed here too.
         let vim = VIM_SHORTCUTS
             .iter()
             .filter(|s| keymap::shortcut_for((s.action)().as_ref()).is_none());

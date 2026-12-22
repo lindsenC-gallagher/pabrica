@@ -1465,3 +1465,19 @@ fn a_page_change_from_the_api_closes_the_palette() {
         assert!(!cx.update(|w, cx| w.has_active_dialog(cx)), "it closed");
     });
 }
+
+#[test]
+fn web_tabs_scroll_by_ctrl_keys_in_vim_style() {
+    use super::actions::web_scroll;
+    assert_eq!(web_scroll(&keymap::WebPageDown), Some(0.9));
+    assert_eq!(web_scroll(&keymap::WebPageUp), Some(-0.9));
+    assert_eq!(web_scroll(&keymap::WebHalfDown), Some(0.5));
+    assert_eq!(web_scroll(&keymap::WebHalfUp), Some(-0.5));
+    assert_eq!(web_scroll(&keymap::GoBack), None);
+    assert!(crate::webview::keys::scroll_script(0.5).contains("scroll(0.5)"));
+    // With the keys in the page, its own script scrolls on the same keys.
+    let js = crate::webview::keys::script(&Default::default());
+    for k in ["ctrl-d", "ctrl-u", "ctrl-f", "ctrl-b"] {
+        assert!(js.contains(&format!("case '{k}'")), "{k}");
+    }
+}
