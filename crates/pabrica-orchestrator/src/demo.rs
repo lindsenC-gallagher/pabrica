@@ -81,12 +81,15 @@ pub fn demo_config_patch() -> serde_json::Value {
         "orchestrator": { "auto_start": false },
         "agents": { "chat_model": DEMO_MODEL, "models": models },
         // Answered by `Devops::demo`, never a real cluster or AWS account.
-        "devops": { "environments": [{
-            "name": "demo",
-            "kube": { "context": "demo" },
-            "aws": { "profile": "demo", "region": "ap-southeast-2" },
-            "log_groups": ["/ecs/doors-api", "/ecs/alarms-api"],
-        }]},
+        "devops": {
+            "environments": [{
+                "name": "demo",
+                "kube": { "context": "demo" },
+                "aws": { "profile": "demo", "region": "ap-southeast-2" },
+                "log_groups": ["/ecs/doors-api", "/ecs/alarms-api"],
+            }],
+            "s3_logs": { "demo": ["demo-logs/cloudfront/", "demo-logs/exports/doors-api/"] },
+        },
     })
 }
 
