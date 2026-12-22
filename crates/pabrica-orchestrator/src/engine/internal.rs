@@ -232,6 +232,11 @@ impl Core {
                     .posted(&chat, &message, &proposal, action, result);
             }
             Internal::Incidents(polled) => self.state.on_pagerduty(polled, now),
+            Internal::Shifts(polled) => {
+                self.state.on_shifts(polled, now);
+                self.state
+                    .check_shifts(&self.deps.config.current().pagerduty, now);
+            }
             Internal::PollPagerDuty => {
                 self.pagerduty.soon();
                 self.poll_pagerduty(now);

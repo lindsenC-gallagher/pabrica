@@ -156,6 +156,17 @@ pub(super) fn internal_record(m: &Internal, at: Timestamp) -> Option<ActionRecor
             a.error = r.as_ref().err().cloned();
             Some(a)
         }
+        Internal::Shifts(r) => {
+            let mut a = crate::actions::system(
+                Poll,
+                "pagerduty.oncalls",
+                Some("pagerduty".into()),
+                json!({ "shifts": r.as_ref().map(Vec::len).ok() }),
+                at,
+            );
+            a.error = r.as_ref().err().cloned();
+            Some(a)
+        }
         Internal::PollPagerDuty => {
             line(Poll, "pagerduty.poll_now", "pagerduty".into(), Value::Null)
         }

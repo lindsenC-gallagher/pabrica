@@ -157,3 +157,57 @@ fn the_token_goes_only_over_https_or_to_this_machine() {
         assert!(PagerDutyClient::connect(bad, "tok", None).is_err(), "{bad}");
     }
 }
+
+#[tokio::test]
+async fn on_calls_reads_shifts_and_skips_always_on_ones() {
+    let fake = FakeTransport::new();
+    let since: DateTime<Utc> = "2026-12-22T00:00:00Z".parse().unwrap();
+    let until: DateTime<Utc> = "2026-12-22T12:00:00Z".parse().unwrap();
+    let url = format!(
+        "{BASE}/oncalls?user_ids%5B%5D=PUSR1&since=2026-12-22T00%3A00%3A00%2B00%3A00&until=2026-12-22T12%3A00%3A00%2B00%3A00&limit=100&offset=0"
+    );
+    let body = serde_json::json!({"oncalls": [
+        {
+            "escalation_policy": {"id": "PEP1", "summary": "Checkout"},
+            "escalation_level": 1,
+            "schedule": {"id": "PSCH1", "summary": "Checkout primary", "html_url": "https://acme.pagerduty.com/schedules/PSCH1"},
+            "start": "2026-12-22T09:00:00Z",
+            "end": "2026-12-22T17:00:00Z"
+        },
+        {
+            "escalation_policy": {"id": "PEP2", "summary": "Payments", "html_url": "https://acme.pagerduty.com/escalation_policies/PEP2"},
+            "escalation_level": 2,
+            "schedule": null,
+            "start": null,
+            "end": null
+        }
+    ], "more": false});
+    fake.on(Method::Get, &url, json(200, &body.to_string()));
+    let got = client(&fake).on_calls("PUSR1", since, until).await.unwrap();
+    assert_eq!(got.len(), 1);
+    let s = &got[0];
+    assert_eq!(s.schedule_id, "PSCH1");
+    assert_eq!(s.name, "Checkout primary");
+    assert_eq!(s.escalation_level, 1);
+    assert_eq!(s.start.to_rfc3339(), "2026-12-22T09:00:00+00:00");
+    assert_eq!(s.url, "https://acme.pagerduty.com/schedules/PSCH1");
+}
+
+#[tokio::test]
+async fn user_by_email_keeps_only_the_exact_match() {
+    let fake = FakeTransport::new();
+    let body = r#"{"users":[
+        {"id":"PUSR2","name":"Sam Leeds","email":"sam.leeds@acme.test"},
+        {"id":"PUSR1","name":"Sam Lee","email":"Sam@acme.test"}
+    ]}"#;
+    fake.on(
+        Method::Get,
+        &format!("{BASE}/users?query=sam%40acme.test"),
+        json(200, body),
+    );
+    let got = client(&fake)
+        .user_by_email(" sam@acme.test ")
+        .await
+        .unwrap();
+    assert_eq!(got.map(|u| u.id).as_deref(), Some("PUSR1"));
+}

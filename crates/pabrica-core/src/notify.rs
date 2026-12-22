@@ -54,13 +54,16 @@ pub enum NotificationKind {
     ClaudeAnswered,
     /// A new PagerDuty incident.
     Incident,
+    /// One of my PagerDuty on-call shifts starts soon, or has started.
+    OnCallShift,
     Custom,
 }
 
 impl NotificationKind {
     /// Every kind, in the order Settings lists them.
-    pub const ALL: [NotificationKind; 13] = [
+    pub const ALL: [NotificationKind; 14] = [
         NotificationKind::Incident,
+        NotificationKind::OnCallShift,
         NotificationKind::Mention,
         NotificationKind::ClaudeAnswered,
         NotificationKind::AgentQuestion,
@@ -82,7 +85,9 @@ impl NotificationKind {
             Mention | ClaudeAnswered => NotifyGroup::Mentions,
             AgentQuestion | AgentPermission | AgentFailed | Incident => NotifyGroup::WaitingOnMe,
             MergeReady | HumanReviewReady | RowClosed => NotifyGroup::Prs,
-            Reminder | IntegrationProblem | WorkItemChanged | Custom => NotifyGroup::Other,
+            Reminder | OnCallShift | IntegrationProblem | WorkItemChanged | Custom => {
+                NotifyGroup::Other
+            }
         }
     }
 
@@ -91,6 +96,7 @@ impl NotificationKind {
         use NotificationKind::*;
         match self {
             Incident => "New PagerDuty incident",
+            OnCallShift => "PagerDuty on-call shift starting",
             Mention => "@mention on GitHub, Azure DevOps or GitLab",
             ClaudeAnswered => "Claude answered an @claude comment",
             AgentQuestion => "An agent asks you a question",

@@ -196,6 +196,30 @@ pub(crate) async fn poll_once(
 struct Session {
     client: Option<(String, Arc<dyn IncidentSource>)>,
     me: Option<String>,
+    /// Whose on-call shifts to watch, with the `from_email` it was found by.
+    watched: Option<(String, String)>,
+}
+
+impl Session {
+    /// The cached client, rebuilt (and the cached users dropped) when the token, address or
+    /// proxy change.
+    fn client(&mut self, deps: &PdDeps) -> Result<Arc<dyn IncidentSource>, String> {
+        let token = saved_token(deps.secrets.as_deref())
+            .ok()
+            .flatten()
+            .ok_or_else(|| "no PagerDuty token saved".to_owned())?;
+        let pd = &deps.config.pagerduty;
+        let key = format!("{}\n{token}\n{:?}", pd.api_url, deps.config.network.proxy);
+        if self.client.as_ref().is_none_or(|(k, _)| *k != key) {
+            self.me = None;
+            self.watched = None;
+            self.client = connect(deps, Some(token)).ok().map(|c| (key, c));
+        }
+        self.client
+            .as_ref()
+            .map(|(_, c)| c.clone())
+            .ok_or_else(|| "could not set up the PagerDuty client".to_owned())
+    }
 }
 
 /// Polls PagerDuty while `pagerduty.enabled` is on. The engine tick calls [`Poller::tick`], so
@@ -206,6 +230,10 @@ pub struct Poller {
     next: Option<Timestamp>,
     /// Held while a poll runs, so polls never overlap.
     session: Arc<tokio::sync::Mutex<Session>>,
+    /// When the next on-call shift read is due.
+    next_shifts: Option<Timestamp>,
+    /// Its own session, so a shift read never delays an incident poll.
+    shift_session: Arc<tokio::sync::Mutex<Session>>,
 }
 
 impl Poller {
@@ -232,23 +260,40 @@ impl Poller {
         let every = chrono::Duration::from_std(pd.poll_every()).unwrap_or(chrono::Duration::MAX);
         self.next = now.checked_add_signed(every);
         tokio::spawn(async move {
-            let pd = &deps.config.pagerduty;
-            let result = match saved_token(deps.secrets.as_deref()).ok().flatten() {
-                None => Err("no PagerDuty token saved".to_owned()),
-                Some(token) => {
-                    let key = format!("{}\n{token}\n{:?}", pd.api_url, deps.config.network.proxy);
-                    let s = &mut *session;
-                    if s.client.as_ref().is_none_or(|(k, _)| *k != key) {
-                        s.me = None;
-                        s.client = connect(&deps, Some(token)).ok().map(|c| (key, c));
-                    }
-                    match &s.client {
-                        Some((_, c)) => poll_once(&**c, pd, &mut s.me)
-                            .await
-                            .map_err(|e| e.to_string()),
-                        None => Err("could not set up the PagerDuty client".to_owned()),
-                    }
-                }
+            let s = &mut *session;
+            let result = match s.client(&deps) {
+                Ok(c) => poll_once(&*c, &deps.config.pagerduty, &mut s.me)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            };
+            send(result);
+        });
+    }
+
+    /// Reads my on-call shifts every [`oncall::SHIFT_POLL`] while PagerDuty is on.
+    pub fn tick_shifts(
+        &mut self,
+        deps: PdDeps,
+        now: Timestamp,
+        send: impl FnOnce(ShiftsPolled) + Send + 'static,
+    ) {
+        let pd = &deps.config.pagerduty;
+        if !pd.enabled || !deps.config.features.devops || self.next_shifts.is_some_and(|t| now < t)
+        {
+            return;
+        }
+        let Ok(mut session) = self.shift_session.clone().try_lock_owned() else {
+            return;
+        };
+        self.next_shifts = now.checked_add_signed(oncall::SHIFT_POLL);
+        tokio::spawn(async move {
+            let s = &mut *session;
+            let result = match s.client(&deps) {
+                Ok(c) => oncall::poll_shifts(&*c, &deps.config.pagerduty, &mut s.watched, now)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e),
             };
             send(result);
         });
@@ -331,6 +376,10 @@ impl State {
         }
     }
 }
+
+#[path = "pagerduty_oncall.rs"]
+pub(crate) mod oncall;
+pub use oncall::ShiftsPolled;
 
 #[cfg(test)]
 #[path = "pagerduty_tests.rs"]

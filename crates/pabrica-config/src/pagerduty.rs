@@ -31,6 +31,18 @@ pub struct PagerDutyConfig {
     /// The `From` email PagerDuty needs to acknowledge or resolve with an account token.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_email: Option<String>,
+    /// The PagerDuty user whose on-call shifts to watch. Blank: the token's user, else the
+    /// user with `from_email` (an account key has no user of its own).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    /// Minutes before a shift starts to warn; 0 warns only at the start.
+    pub shift_lead_mins: u32,
+    /// The runbook a shift start will open, once runbooks exist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shift_runbook: Option<String>,
+    /// The PagerDuty web app, e.g. `https://acme.pagerduty.com/incidents`, for the DevOps view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_url: Option<String>,
 }
 
 impl Default for PagerDutyConfig {
@@ -43,6 +55,10 @@ impl Default for PagerDutyConfig {
             assigned_to_me: false,
             poll_secs: 60,
             from_email: None,
+            user_id: None,
+            shift_lead_mins: 15,
+            shift_runbook: None,
+            web_url: None,
         }
     }
 }
@@ -66,6 +82,8 @@ mod tests {
         .unwrap();
         assert!(c.enabled && !c.assigned_to_me);
         assert_eq!(c.poll_secs, 60);
+        assert_eq!(c.shift_lead_mins, 15);
+        assert!(c.web_url.is_none() && c.user_id.is_none() && c.shift_runbook.is_none());
         assert_eq!(c.services, ["PABC"]);
         let low = PagerDutyConfig {
             poll_secs: 1,

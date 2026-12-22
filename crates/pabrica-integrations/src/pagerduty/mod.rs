@@ -40,6 +40,20 @@ pub struct PdUser {
     pub email: String,
 }
 
+/// One stretch of time a user is on call, from `/oncalls`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnCallShift {
+    /// The schedule's id, else the escalation policy's for a direct (unscheduled) on-call.
+    pub schedule_id: String,
+    /// The schedule's name, else the escalation policy's.
+    pub name: String,
+    pub escalation_level: u32,
+    pub start: DateTime<Utc>,
+    pub end: Option<DateTime<Utc>>,
+    /// The schedule's (or policy's) PagerDuty page.
+    pub url: String,
+}
+
 /// Who a token belongs to: a user, or the whole account for an account-level key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TokenOwner {
@@ -87,6 +101,19 @@ pub trait IncidentSource: Send + Sync {
         from: Option<&str>,
     ) -> Result<Incident, PdError>;
     async fn owner(&self) -> Result<TokenOwner, PdError>;
+    /// `user`'s on-call shifts that overlap `since..until`. Fakes default to none.
+    async fn on_calls(
+        &self,
+        _user: &str,
+        _since: DateTime<Utc>,
+        _until: DateTime<Utc>,
+    ) -> Result<Vec<OnCallShift>, PdError> {
+        Ok(Vec::new())
+    }
+    /// The user with exactly this email, for an account key. Fakes default to none.
+    async fn user_by_email(&self, _email: &str) -> Result<Option<PdUser>, PdError> {
+        Ok(None)
+    }
 }
 
 /// `https`, or `http` to a loopback host.
@@ -299,6 +326,44 @@ impl PdIncident {
 }
 
 #[derive(Deserialize)]
+struct PdOnCall {
+    escalation_policy: PdLink,
+    #[serde(default)]
+    escalation_level: u32,
+    #[serde(default)]
+    schedule: Option<PdLink>,
+    #[serde(default)]
+    start: Option<DateTime<Utc>>,
+    #[serde(default)]
+    end: Option<DateTime<Utc>>,
+}
+
+#[derive(Deserialize)]
+struct PdLink {
+    id: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    html_url: String,
+}
+
+impl PdOnCall {
+    /// `None` for an always-on direct assignment: it has no start to warn about.
+    fn into_shift(self) -> Option<OnCallShift> {
+        let start = self.start?;
+        let link = self.schedule.unwrap_or(self.escalation_policy);
+        Some(OnCallShift {
+            schedule_id: link.id,
+            name: link.summary,
+            escalation_level: self.escalation_level,
+            start,
+            end: self.end,
+            url: link.html_url,
+        })
+    }
+}
+
+#[derive(Deserialize)]
 struct OneIncident {
     incident: PdIncident,
 }
@@ -371,6 +436,57 @@ impl IncidentSource for PagerDutyClient {
             }
             Err(e) => Err(e),
         }
+    }
+
+    async fn on_calls(
+        &self,
+        user: &str,
+        since: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> Result<Vec<OnCallShift>, PdError> {
+        #[derive(Deserialize)]
+        struct Page {
+            oncalls: Vec<PdOnCall>,
+            #[serde(default)]
+            more: bool,
+        }
+        let mut out = Vec::new();
+        for page in 0..MAX_PAGES {
+            let mut url = url::Url::parse(&format!("{}/oncalls", self.base))
+                .map_err(|e| PdError::Other(format!("bad PagerDuty address: {e}")))?;
+            url.query_pairs_mut()
+                .append_pair("user_ids[]", user)
+                .append_pair("since", &since.to_rfc3339())
+                .append_pair("until", &until.to_rfc3339())
+                .append_pair("limit", "100")
+                .append_pair("offset", &(page * 100).to_string());
+            let p: Page = self
+                .call(self.request(Method::Get, url.into(), None))
+                .await?;
+            out.extend(p.oncalls.into_iter().filter_map(PdOnCall::into_shift));
+            if !p.more {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    async fn user_by_email(&self, email: &str) -> Result<Option<PdUser>, PdError> {
+        #[derive(Deserialize)]
+        struct Users {
+            users: Vec<PdUser>,
+        }
+        let mut url = url::Url::parse(&format!("{}/users", self.base))
+            .map_err(|e| PdError::Other(format!("bad PagerDuty address: {e}")))?;
+        url.query_pairs_mut().append_pair("query", email.trim());
+        let found: Users = self
+            .call(self.request(Method::Get, url.into(), None))
+            .await?;
+        // `query` matches names and emails by prefix, so keep only the exact email.
+        Ok(found
+            .users
+            .into_iter()
+            .find(|u| u.email.eq_ignore_ascii_case(email.trim())))
     }
 }
 

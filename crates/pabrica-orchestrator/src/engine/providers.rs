@@ -24,6 +24,22 @@ impl Core {
             self.prune(now);
         }
         self.poll_pagerduty(now);
+        self.on_shift_tick(now);
+    }
+
+    /// Raises due on-call shift alerts, and reads shifts again when due. PagerDuty off (or the
+    /// DevOps page off) forgets the shifts, so no alert comes from an old read.
+    pub(super) fn on_shift_tick(&mut self, now: Timestamp) {
+        let cfg = self.deps.config.current();
+        if !cfg.pagerduty.enabled || !cfg.features.devops {
+            self.state.shifts.clear();
+            return;
+        }
+        self.state.check_shifts(&cfg.pagerduty, now);
+        let tx = self.tx.clone();
+        self.pagerduty.tick_shifts(self.pd_deps(), now, move |r| {
+            let _ = tx.send(Internal::Shifts(r));
+        });
     }
 
     pub(super) fn poll_pagerduty(&mut self, now: Timestamp) {

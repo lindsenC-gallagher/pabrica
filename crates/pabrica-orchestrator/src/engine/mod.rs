@@ -220,6 +220,8 @@ enum Internal {
     },
     /// A PagerDuty poll finished.
     Incidents(crate::pagerduty::Polled),
+    /// A PagerDuty on-call shift read finished.
+    Shifts(crate::pagerduty::ShiftsPolled),
     /// An acknowledge or resolve went through: poll PagerDuty now.
     PollPagerDuty,
     /// A `devops.*` call reached these clusters and sources (status bar lights).
