@@ -911,6 +911,14 @@ impl FakeState {
                 vec![],
             ),
             ImageGet { url, .. } => return Err(EngineError::not_found(url)),
+            LspOpen { .. } => (
+                Reply::LspStatus(LspStatus {
+                    server: None,
+                    note: Some("The sample board runs no language servers.".into()),
+                }),
+                vec![],
+            ),
+            LspChange { .. } | LspClose { .. } | LspStop { .. } => (Reply::Ok, vec![]),
             Version => (
                 Reply::Version(VersionInfo {
                     version: env!("CARGO_PKG_VERSION").into(),

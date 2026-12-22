@@ -7,6 +7,14 @@ impl Core {
         use Command::*;
         let result: Result<Reply, EngineError> = match command {
             Demo(cmd) => self.demo(cmd, now),
+            c @ (LspOpen { .. }
+            | LspChange { .. }
+            | LspClose { .. }
+            | LspRequest { .. }
+            | LspStop { .. }) => {
+                self.lsp(c, reply);
+                return;
+            }
             Search(q) => {
                 let mut hits: Vec<SearchHit> =
                     short_ref_hit(&q, &self.state.rows, &self.state.tasks)

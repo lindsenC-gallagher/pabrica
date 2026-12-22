@@ -517,6 +517,31 @@ pub fn examples() -> Vec<Command> {
         EventsSubscribe {
             topics: Topics::of(&[Topic::Board]),
         },
+        LspOpen {
+            row: row(),
+            path: "C:/Dev/shop/src/cart.ts".into(),
+            text: "export const total = 1;".into(),
+        },
+        LspChange {
+            row: row(),
+            path: "C:/Dev/shop/src/cart.ts".into(),
+            version: 2,
+            text: "export const total = 2;".into(),
+        },
+        LspClose {
+            row: row(),
+            path: "C:/Dev/shop/src/cart.ts".into(),
+        },
+        LspRequest {
+            row: row(),
+            path: "C:/Dev/shop/src/cart.ts".into(),
+            method: "textDocument/hover".into(),
+            params: serde_json::json!({
+                "textDocument": {"uri": "file:///C:/Dev/shop/src/cart.ts"},
+                "position": {"line": 0, "character": 14}
+            }),
+        },
+        LspStop { row: row() },
         Version,
         Demo(crate::demo::DemoCommand::Event {
             row: RowId::from("row_feature"),

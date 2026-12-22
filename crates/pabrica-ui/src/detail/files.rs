@@ -1,5 +1,5 @@
 //! The row's Files tab: a file tree over the row's folder and the picked file, with syntax
-//! highlighting, TypeScript code navigation from `typescript-language-server`, and editing on
+//! highlighting, code navigation from the language servers the engine runs (`lsp.*`), and editing on
 //! trusted rows (later.md, E1-E6 in DECISIONS). Reading aids: file tabs, breadcrumbs, sticky
 //! scroll, the outline and go to symbol (`files_outline.rs`), diagnostics and peek, and the PR's
 //! changes as a diff (`files_changes.rs`).
@@ -39,7 +39,9 @@ use gpui_component::input::{
 use gpui_component::{ActiveTheme, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use lsp::LspClient;
 use lsp_types as lt;
-use pabrica_core::{ActionKind, Command, EngineHandle, ErrorCode, Reply, RowId};
+use pabrica_core::{
+    ActionKind, Command, EngineHandle, ErrorCode, Event, LspStatus, Reply, RowId, Topic, Topics,
+};
 use serde_json::{Value, json};
 
 gpui::actions!(
@@ -146,8 +148,6 @@ const SKIP: [&str; 7] = [
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// The tree stops listing after this many lines.
 const MAX_ROWS: usize = 5000;
-/// A language server nobody asked anything for this long is stopped.
-const LSP_IDLE: Duration = Duration::from_secs(15 * 60);
 const UNTRUSTED_NOTE: &str = "Code navigation is off: this is someone else's code, and a language server can run code from the repo.";
 
 /// One line of the tree.
@@ -377,6 +377,8 @@ struct KeysBound;
 impl gpui::Global for KeysBound {}
 
 pub struct FilesView {
+    engine: EngineHandle,
+    row: RowId,
     root: Option<PathBuf>,
     untrusted: bool,
     error: Option<String>,
@@ -482,6 +484,7 @@ impl FilesView {
                 KeyBinding::new("/", FindHere, Some(TREE)),
             ]);
         }
+        let (engine_kept, row_kept) = (engine.clone(), row.clone());
         cx.spawn(async move |this, cx| {
             let vim = match engine.call(Command::ConfigGet).await {
                 Ok(Reply::Config(c)) => c.pointer("/ui/editor/vim") == Some(&Value::Bool(true)),
@@ -496,6 +499,7 @@ impl FilesView {
                     Ok(Reply::Folder { path, untrusted }) => {
                         v.root = Some(path);
                         v.untrusted = untrusted;
+                        v.listen_diagnostics(cx);
                         v.rebuild_tree(cx);
                         v.load_changes(cx);
                     }
@@ -516,7 +520,6 @@ impl FilesView {
                     .await;
                 // Also picks up files that appeared since.
                 let tick = |v: &mut Self, cx: &mut Context<Self>| {
-                    v.stop_if_idle(cx);
                     v.rebuild_tree(cx);
                     v.load_changes(cx);
                 };
@@ -527,12 +530,20 @@ impl FilesView {
         });
         // Unsaved edits outlive the tab as drafts; nothing is written without Ctrl+S.
         let release = cx.on_release(|v: &mut Self, cx| {
+            // The engine stops the row's language servers.
+            let (engine, row) = (v.engine.clone(), v.row.clone());
+            cx.background_spawn(async move {
+                let _ = engine.call(Command::LspStop { row }).await;
+            })
+            .detach();
             if let (true, Some(path), Some(editor)) = (v.dirty, &v.selected, &v.editor) {
                 let text = editor.read(cx).value().to_string();
                 cx.default_global::<Drafts>().0.insert(path.clone(), text);
             }
         });
         Self {
+            engine: engine_kept,
+            row: row_kept,
             root: None,
             untrusted: false,
             error: None,
@@ -655,7 +666,7 @@ impl FilesView {
                 self.open_at(path, None, window, cx);
             }
             None => {
-                self.close_doc();
+                self.close_doc(cx);
                 self.selected = None;
                 self.editor = None;
                 self._editor_sub = None;
@@ -812,7 +823,7 @@ impl FilesView {
         }
         let active = self.active_tab();
         place_tab(&mut self.tabs, active, path, false);
-        self.close_doc();
+        self.close_doc(cx);
         self.selected = Some(path.to_path_buf());
         self._editor_sub = None;
         self.editor = None;
@@ -902,12 +913,13 @@ impl FilesView {
             cx.notify();
         }
         self.refresh_symbols_soon(cx);
-        if let (LspState::Ready(client), Some(uri), Some(editor)) =
+        if let (LspState::Ready(client), Some(_), Some(editor)) =
             (&self.lsp, &self.doc, &self.editor)
         {
             self.version += 1;
             let text = editor.read(cx).value().to_string();
-            client.did_change(uri.clone(), self.version, text);
+            cx.background_spawn(client.did_change(self.version, text))
+                .detach();
         }
     }
 
@@ -1021,82 +1033,74 @@ impl FilesView {
         });
     }
 
-    /// Tells the server about the open file and hooks the editor up to it, starting it if needed.
+    /// Opens the file on its language server through the engine, which starts the server if
+    /// needed, then hooks the editor up to it.
     fn attach_lsp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(path), Some(editor)) = (self.selected.clone(), self.editor.clone()) else {
-            return;
-        };
-        let Some(language_id) = lsp::ts_language_id(&path) else {
             return;
         };
         if let Err(why) = lsp_allowed(self.untrusted) {
             self.lsp = LspState::Off(why.into());
             return;
         }
-        match &self.lsp {
-            LspState::Ready(client) => {
-                let Ok(uri) = lsp::file_uri(&path) else {
-                    return;
-                };
-                let text = editor.read(cx).value().to_string();
-                client.did_open(uri.clone(), language_id, text);
-                self.doc = Some(uri.clone());
-                let hooks = Rc::new(ServerHooks {
-                    client: client.clone(),
-                    uri,
-                });
-                let show = self.show_document_hook(path, cx);
-                editor.update(cx, |e, _| {
-                    let l = e.lsp_mut();
-                    l.definition_provider = Some(hooks.clone());
-                    l.hover_provider = Some(hooks);
-                    l.show_document = Some(show);
-                });
-            }
-            LspState::NotStarted => self.start_lsp(window, cx),
-            LspState::Off(_) | LspState::Starting | LspState::Failed(_) => {}
+        if self.root.is_none() {
+            return;
         }
-    }
-
-    fn start_lsp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        let exts = lsp::program_exts();
-        let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
-        let path = std::env::var_os("PATH");
-        let Some(program) = lsp::find_on_path(lsp::TS_SERVER, path.as_deref(), &exts) else {
-            self.lsp = LspState::Off(format!(
-                "Code navigation needs the TypeScript language server. Install it with: {}",
-                lsp::TS_INSTALL_HINT
-            ));
-            return;
-        };
         self.lsp = LspState::Starting;
+        let text = editor.read(cx).value().to_string();
+        let (engine, row) = (self.engine.clone(), self.row.clone());
+        let open = Command::LspOpen {
+            row: row.clone(),
+            path: path.clone(),
+            text,
+        };
         cx.spawn_in(window, async move |this, cx| {
-            let started = cx
-                .background_spawn(async move {
-                    let client = LspClient::spawn(&program, &["--stdio"], &root)
-                        .map_err(|e| e.to_string())?;
-                    let client = Arc::new(client);
-                    client.clone().initialize(root).await?;
-                    Ok::<_, String>(client)
-                })
-                .await;
-            let _ = this.update_in(cx, |v, window, cx| {
-                v.lsp = match started {
-                    Ok(c) => {
-                        v.listen_diagnostics(&c, cx);
-                        LspState::Ready(c)
-                    }
-                    Err(e) => LspState::Failed(e),
+            let reply = engine.call(open).await;
+            let _ = this.update_in(cx, |v, _, cx| {
+                let client = LspClient::new(engine, row, path.clone(), String::new());
+                if v.selected.as_ref() != Some(&path) {
+                    // Another file opened meanwhile: close this one on its server.
+                    cx.background_spawn(client.did_close()).detach();
+                    return;
+                }
+                v.lsp = match reply {
+                    Ok(Reply::LspStatus(LspStatus {
+                        server: Some(name), ..
+                    })) => LspState::Ready(Arc::new(client.named(name))),
+                    Ok(Reply::LspStatus(LspStatus { note: Some(n), .. })) => LspState::Off(n),
+                    Ok(_) => LspState::NotStarted,
+                    Err(e) => LspState::Failed(e.message),
                 };
-                v.attach_lsp(window, cx);
+                v.hook_lsp(cx);
                 v.refresh_symbols(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Points the editor's go to definition and hover at the file's server.
+    fn hook_lsp(&mut self, cx: &mut Context<Self>) {
+        let (LspState::Ready(client), Some(path), Some(editor)) =
+            (&self.lsp, self.selected.clone(), self.editor.clone())
+        else {
+            return;
+        };
+        let Ok(uri) = lsp::file_uri(&path) else {
+            return;
+        };
+        self.doc = Some(uri.clone());
+        let hooks = Rc::new(ServerHooks {
+            client: client.clone(),
+            uri,
+        });
+        let show = self.show_document_hook(path, cx);
+        editor.update(cx, |e, _| {
+            let l = e.lsp_mut();
+            l.definition_provider = Some(hooks.clone());
+            l.hover_provider = Some(hooks);
+            l.show_document = Some(show);
+        });
     }
 
     /// Opens a definition in another file here; the editor jumps within its own file itself.
@@ -1129,23 +1133,34 @@ impl FilesView {
         })
     }
 
-    /// Keeps the server's diagnostics by file as they come, and shows the open file's.
-    fn listen_diagnostics(&mut self, client: &LspClient, cx: &mut Context<Self>) {
-        let rx = client.diagnostics();
+    /// Keeps the row's diagnostics by file as the engine sends them, and shows the open file's.
+    fn listen_diagnostics(&mut self, cx: &mut Context<Self>) {
+        let rx = self.engine.subscribe(Topics::of(&[Topic::Lsp]));
+        let row = self.row.clone();
         self._diag_task = Some(cx.spawn(async move |this, cx| {
-            while let Ok(p) = rx.recv_async().await {
-                let Some(path) = lsp::uri_path(&p.uri) else {
+            while let Ok(ev) = rx.recv_async().await {
+                let Event::LspDiagnostics {
+                    row: r,
+                    path,
+                    diagnostics,
+                } = ev
+                else {
                     continue;
                 };
+                if r != row {
+                    continue;
+                }
+                let list: Vec<lt::Diagnostic> =
+                    serde_json::from_value(diagnostics).unwrap_or_default();
                 let kept = this.update(cx, |v, cx| {
                     let path = match &v.root {
                         Some(root) => under_root(root, path),
                         None => path,
                     };
-                    if p.diagnostics.is_empty() {
+                    if list.is_empty() {
                         v.diags.remove(&path);
                     } else {
-                        v.diags.insert(path, p.diagnostics);
+                        v.diags.insert(path, list);
                     }
                     v.apply_diagnostics(cx);
                     cx.notify();
@@ -1242,31 +1257,10 @@ impl FilesView {
         });
     }
 
-    fn close_doc(&mut self) {
-        if let (LspState::Ready(client), Some(uri)) = (&self.lsp, self.doc.take()) {
-            client.did_close(uri);
+    fn close_doc(&mut self, cx: &mut Context<Self>) {
+        if let (LspState::Ready(client), Some(_)) = (&self.lsp, self.doc.take()) {
+            cx.background_spawn(client.did_close()).detach();
         }
-    }
-
-    fn stop_if_idle(&mut self, cx: &mut Context<Self>) {
-        let LspState::Ready(client) = &self.lsp else {
-            return;
-        };
-        if client.idle() < LSP_IDLE {
-            return;
-        }
-        client.shutdown();
-        self.doc = None;
-        self.lsp = LspState::NotStarted;
-        if let Some(editor) = &self.editor {
-            editor.update(cx, |e, _| {
-                let l = e.lsp_mut();
-                l.definition_provider = None;
-                l.hover_provider = None;
-                l.show_document = None;
-            });
-        }
-        cx.notify();
     }
 
     fn find_references(&mut self, _: &FindReferences, _: &mut Window, cx: &mut Context<Self>) {
@@ -1700,14 +1694,16 @@ impl FilesView {
     }
 
     fn lsp_status(&self) -> Option<String> {
-        let path = self.selected.as_ref()?;
-        lsp::ts_language_id(path)?;
+        self.selected.as_ref()?;
         Some(match &self.lsp {
             LspState::NotStarted => return None,
             LspState::Off(why) | LspState::Failed(why) => why.clone(),
-            LspState::Starting => "Starting the TypeScript server…".into(),
-            LspState::Ready(_) => {
-                "F12 or Ctrl+click: go to definition. Shift+F12: find references. Alt+F12: peek. F8: next problem. Ctrl+P: open a file. Ctrl+F: find in file. Ctrl+Shift+F: find in all files.".into()
+            LspState::Starting => "Starting the language server…".into(),
+            LspState::Ready(c) => {
+                format!(
+                    "{}: F12 or Ctrl+click: go to definition. Shift+F12: find references. Alt+F12: peek. F8: next problem. Ctrl+P: open a file. Ctrl+F: find in file. Ctrl+Shift+F: find in all files.",
+                    c.name
+                )
             }
         })
     }
@@ -1818,14 +1814,6 @@ fn ref_hits(locs: &[lt::Location]) -> Vec<RefHit> {
             })
         })
         .collect()
-}
-
-impl Drop for FilesView {
-    fn drop(&mut self) {
-        if let LspState::Ready(client) = &self.lsp {
-            client.shutdown();
-        }
-    }
 }
 
 /// How a file's icon is tinted.

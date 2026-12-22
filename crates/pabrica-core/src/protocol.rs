@@ -608,6 +608,38 @@ pub enum Command {
         #[serde(default)]
         topics: Topics,
     },
+
+    // ---- lsp: the Files tab's language servers, run by the engine ----
+    /// Opens a file with its language server, starting the server for the row first.
+    #[serde(rename = "lsp.open")]
+    LspOpen {
+        row: RowId,
+        path: PathBuf,
+        text: String,
+    },
+    /// The whole text after an edit; a version older than the last one is dropped.
+    #[serde(rename = "lsp.change")]
+    LspChange {
+        row: RowId,
+        path: PathBuf,
+        version: i32,
+        text: String,
+    },
+    #[serde(rename = "lsp.close")]
+    LspClose { row: RowId, path: PathBuf },
+    /// One read-only request to the server that has `path`, e.g. `textDocument/hover`.
+    #[serde(rename = "lsp.request")]
+    LspRequest {
+        row: RowId,
+        path: PathBuf,
+        method: String,
+        #[serde(default)]
+        params: serde_json::Value,
+    },
+    /// Stops the row's language servers.
+    #[serde(rename = "lsp.stop")]
+    LspStop { row: RowId },
+
     #[serde(rename = "version")]
     Version,
 
@@ -1269,6 +1301,31 @@ impl Command {
             "Stream events, one JSON object per line",
             Access::Read,
         ),
+        m(
+            "lsp.open",
+            "App window only: open a file of a row with its language server, starting the server; never on someone else's code",
+            Access::WindowOnly,
+        ),
+        m(
+            "lsp.change",
+            "App window only: the open file's whole text after an edit",
+            Access::WindowOnly,
+        ),
+        m(
+            "lsp.close",
+            "App window only: close a file with its language server",
+            Access::WindowOnly,
+        ),
+        m(
+            "lsp.request",
+            "App window only: one read-only language server request (definition, references, hover, symbols, rename edits)",
+            Access::WindowOnly,
+        ),
+        m(
+            "lsp.stop",
+            "App window only: stop a row's language servers",
+            Access::WindowOnly,
+        ),
         m("version", "pabrica's version", Access::UntrustedRead),
         m(
             "demo",
@@ -1414,6 +1471,11 @@ impl Command {
             AppRepoRanking => "app.repo_ranking",
             AppConfirm { .. } => "app.confirm",
             EventsSubscribe { .. } => "events.subscribe",
+            LspOpen { .. } => "lsp.open",
+            LspChange { .. } => "lsp.change",
+            LspClose { .. } => "lsp.close",
+            LspRequest { .. } => "lsp.request",
+            LspStop { .. } => "lsp.stop",
             Version => "version",
             Demo(_) => "demo",
         }
@@ -1605,6 +1667,22 @@ pub enum Reply {
     Screen(Box<ScreenContext>),
     Version(VersionInfo),
     Demo(Box<DemoStatus>),
+    /// For `lsp.open`: which server has the file, or why none does.
+    LspStatus(LspStatus),
+    /// For `lsp.request`: the server's result, as it sent it.
+    LspResult(serde_json::Value),
+}
+
+/// Whether a file has a language server, for the Files tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspStatus {
+    /// The running server's name, e.g. "tsgo"; `None` when there is none.
+    #[serde(default)]
+    pub server: Option<String>,
+    /// Why there is none, said plainly (missing and how to install it, or someone else's code).
+    /// `None` with no server: the file's language has no server.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 impl Reply {
@@ -1762,7 +1840,9 @@ pub enum Event {
         route: Route,
     },
     /// `logs.set_view`: the Logs page shows this.
-    LogsView { view: Box<crate::devops::LogsView> },
+    LogsView {
+        view: Box<crate::devops::LogsView>,
+    },
     /// `app.action`: the GUI runs this action, e.g. `board::CloseRow`.
     Action {
         name: String,
@@ -1784,6 +1864,12 @@ pub enum Event {
     /// Background work in flight now, all of it; empty when idle. For the board's busy line.
     Activity {
         activities: Vec<Activity>,
+    },
+    /// A language server's diagnostics for one file of a row (LSP `Diagnostic` list).
+    LspDiagnostics {
+        row: RowId,
+        path: PathBuf,
+        diagnostics: serde_json::Value,
     },
 }
 
@@ -1814,6 +1900,7 @@ impl Event {
             | Event::ConfirmRequest { .. } => Topic::App,
             Event::OrchestratorChanged { .. } => Topic::Orchestrator,
             Event::Activity { .. } => Topic::Board,
+            Event::LspDiagnostics { .. } => Topic::Lsp,
         }
     }
 
@@ -1823,7 +1910,10 @@ impl Event {
 
     /// Events only the app window may see: a confirm id lets its holder say yes.
     pub fn ui_only(&self) -> bool {
-        matches!(self, Event::ConfirmRequest { .. })
+        matches!(
+            self,
+            Event::ConfirmRequest { .. } | Event::LspDiagnostics { .. }
+        )
     }
 }
 
@@ -1845,10 +1935,12 @@ pub enum Topic {
     Usage,
     /// Only that terminal's bytes.
     Terminal(TerminalId),
+    /// Language server diagnostics, for the window's Files tab.
+    Lsp,
 }
 
 impl Topic {
-    /// Every topic except per-terminal ones.
+    /// Every topic except per-terminal ones and `Lsp`.
     pub const SHARED: [Topic; 12] = [
         Topic::Board,
         Topic::Sessions,

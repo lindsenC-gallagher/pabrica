@@ -547,6 +547,94 @@ async fn row_folder_readies_the_workspace_and_names_it() {
     }
 }
 
+/// The engine runs language servers (lsp.*), and never on someone else's code (E5).
+#[tokio::test]
+async fn language_servers_run_in_the_engine_and_never_on_someone_elses_code() {
+    let h = H::new();
+    let mine = h.feature("files").await;
+    let folder = match h.call(Command::RowFolder { id: mine.clone() }).await {
+        Reply::Folder { path, .. } => path,
+        r => panic!("{r:?}"),
+    };
+    // A file of no known language: no server, nothing to say, and nothing started.
+    let open = Command::LspOpen {
+        row: mine.clone(),
+        path: folder.join("README.md"),
+        text: "# hi".into(),
+    };
+    assert_eq!(h.call(open).await, Reply::LspStatus(LspStatus::default()));
+    let e = h
+        .engine
+        .call(Command::LspRequest {
+            row: mine.clone(),
+            path: folder.join("README.md"),
+            method: "workspace/executeCommand".into(),
+            params: serde_json::Value::Null,
+        })
+        .await
+        .unwrap_err();
+    assert!(e.message.contains("not a request"), "{}", e.message);
+    assert_eq!(h.call(Command::LspStop { row: mine }).await, Reply::Ok);
+
+    h.provider
+        .details
+        .lock()
+        .unwrap()
+        .insert(pr_ref(), detail(PrState::Open, "feat", ""));
+    h.integrate(EventKind::ReviewRequested);
+    h.until(|| async {
+        h.board()
+            .await
+            .rows
+            .iter()
+            .any(|r| r.row.kind == RowKind::PrReview)
+    })
+    .await;
+    let theirs = h
+        .board()
+        .await
+        .rows
+        .into_iter()
+        .find(|r| r.row.kind == RowKind::PrReview)
+        .unwrap()
+        .row
+        .id;
+    match h
+        .call(Command::LspOpen {
+            row: theirs.clone(),
+            path: folder.join("a.ts"),
+            text: String::new(),
+        })
+        .await
+    {
+        Reply::LspStatus(LspStatus {
+            server: None,
+            note: Some(n),
+        }) => {
+            assert!(n.contains("someone else's code"), "{n}")
+        }
+        r => panic!("{r:?}"),
+    }
+    let e = h
+        .engine
+        .call(Command::LspRequest {
+            row: theirs,
+            path: folder.join("a.ts"),
+            method: "textDocument/hover".into(),
+            params: serde_json::Value::Null,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Rule);
+    // Only the window may call them.
+    assert!(
+        Command::LspStop {
+            row: RowId::from("r")
+        }
+        .ui_only()
+    );
+}
+
 #[tokio::test]
 async fn update_branch_merges_and_pushes_and_a_conflict_makes_a_resolve_task() {
     let h = H::new();

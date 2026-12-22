@@ -49,4 +49,5 @@ jobs:
           path: |
             target/release/pabrica
             target/release/pabrica.exe
+            target/release/tsgo
           if-no-files-found: ignore

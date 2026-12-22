@@ -26,6 +26,7 @@ mod commands;
 mod effects;
 mod execute;
 mod internal;
+mod language;
 mod providers;
 mod record;
 mod terminals;
@@ -307,6 +308,8 @@ struct Core {
     seen: crate::actions::Seen,
     /// Why each ready task did not start last pass, so a reason is logged once, not every pass.
     last_skips: HashMap<TaskId, &'static str>,
+    /// The Files tab's language servers (`lsp.*`).
+    lsp: Arc<crate::lsp::Hub>,
 }
 
 /// How long a cached PR detail is served without asking the host: one hot poll interval.
@@ -478,6 +481,12 @@ async fn run(
         log: log.clone(),
         seen: Default::default(),
         last_skips: HashMap::new(),
+        lsp: crate::lsp::Hub::new(
+            Arc::new(crate::lsp::SystemLaunch {
+                places: crate::lsp::servers::Places::system(&deps.options.data_dir),
+            }),
+            inbox.bus.clone(),
+        ),
     };
     core.state.evidence_root = deps.options.data_dir.join("evidence");
     for l in core.state.recover(now) {
@@ -542,6 +551,7 @@ async fn run(
                 let a = crate::actions::system(ActionKind::Timer, "engine.tick", None, serde_json::Value::Null, now);
                 core.log.count(a, 0, std::time::Duration::from_secs(60));
                 core.on_tick(now);
+                core.lsp.stop_idle(crate::lsp::IDLE);
             }
         }
         core.after().await;

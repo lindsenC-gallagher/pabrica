@@ -1,3 +1,6 @@
+#[path = "scripts/tsgo.rs"]
+mod tsgo;
+
 fn main() {
     // The commit in the window title; rerun when HEAD moves (a commit or a checkout).
     println!("cargo:rerun-if-changed=.git/HEAD");
@@ -12,6 +15,7 @@ fn main() {
     println!("cargo:rustc-env=PABRICA_GIT_SHA={sha}");
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rustc-env=PABRICA_VERSION={}", version());
+    bundle_tsgo();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=assets/pabrica.ico");
         embed_resource::compile("assets/pabrica.rc", embed_resource::NONE)
@@ -48,5 +52,32 @@ fn version() -> String {
             format!("{major}.{minor}.{}", patch + n)
         }
         _ => base.to_owned(),
+    }
+}
+
+/// Puts tsgo next to the binary for the Files tab (later.md "Built-in TypeScript language
+/// server"). Fails soft: without it the tab falls back to `typescript-language-server`.
+fn bundle_tsgo() {
+    println!("cargo:rerun-if-changed=scripts/tsgo.rs");
+    println!("cargo:rerun-if-env-changed=PABRICA_NO_TSGO");
+    if std::env::var_os("PABRICA_NO_TSGO").is_some() {
+        return;
+    }
+    let var = |k: &str| std::env::var(k).unwrap_or_default();
+    // OUT_DIR is <target>/<profile>/build/pabrica-<hash>/out.
+    let out = std::path::PathBuf::from(var("OUT_DIR"));
+    let (Some(bin), Some(target)) = (out.ancestors().nth(3), out.ancestors().nth(4)) else {
+        return;
+    };
+    // Missing, it makes the script run again, so a deleted bundle comes back.
+    println!(
+        "cargo:rerun-if-changed={}",
+        bin.join("tsgo").join("VERSION").display()
+    );
+    let (os, arch) = (var("CARGO_CFG_TARGET_OS"), var("CARGO_CFG_TARGET_ARCH"));
+    if let Err(e) = tsgo::bundle(bin, &target.join("tsgo-cache"), &os, &arch) {
+        println!(
+            "cargo:warning=tsgo is not bundled ({e}); the Files tab falls back to typescript-language-server"
+        );
     }
 }

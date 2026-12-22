@@ -27,16 +27,14 @@ alacritty_terminal = { version = "0.26", default-features = false }
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 pabrica-core.workspace = true
 pabrica-config.workspace = true
-pabrica-contain.workspace = true
 # The REST page reads its .http collections and env file names.
 pabrica-http = { path = "../pabrica-http" }
 # The Timesheet page: rules, hours and the Outlook and OnePlan scripts.
 pabrica-timesheet = { path = "../pabrica-timesheet" }
 # In-app web view for GitHub, GitLab and Azure DevOps pages (U7): WebView2, WKWebView or WebKitGTK.
 wry = "0.58.2"
-# Files tab LSP client (E2 in DECISIONS): the same lsp-types as gpui-component, and rust-analyzer's framing.
+# Files tab LSP types (E2 in DECISIONS): the same lsp-types as gpui-component; the engine runs the servers.
 lsp-types = "0.97"
-lsp-server = "0.10"
 # Files tab: .gitignore-aware walks for quick open, find in files and the tree (already built, through globwalk).
 ignore = "0.4.35"
 

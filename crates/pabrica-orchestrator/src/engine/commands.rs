@@ -288,6 +288,7 @@ impl Core {
         if crate::actions::COUNTED.contains(&draft.name.as_str()) {
             let bytes = match &env.command {
                 Command::TerminalInput { bytes, .. } => bytes.len() as u64,
+                Command::LspChange { text, .. } => text.len() as u64,
                 _ => 0,
             };
             self.log

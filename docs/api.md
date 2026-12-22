@@ -1288,6 +1288,48 @@ Stream events, one JSON object per line. Read-only.
 pabrica api events.subscribe '{"topics":["board"]}'
 ```
 
+### lsp
+
+#### `lsp.open`
+
+App window only: open a file of a row with its language server, starting the server; never on someone else's code. Changes state.
+
+```sh
+pabrica api lsp.open '{"path":"C:/Dev/shop/src/cart.ts","row":"row_feature","text":"export const total = 1;"}'
+```
+
+#### `lsp.change`
+
+App window only: the open file's whole text after an edit. Changes state.
+
+```sh
+pabrica api lsp.change '{"path":"C:/Dev/shop/src/cart.ts","row":"row_feature","text":"export const total = 2;","version":2}'
+```
+
+#### `lsp.close`
+
+App window only: close a file with its language server. Changes state.
+
+```sh
+pabrica api lsp.close '{"path":"C:/Dev/shop/src/cart.ts","row":"row_feature"}'
+```
+
+#### `lsp.request`
+
+App window only: one read-only language server request (definition, references, hover, symbols, rename edits). Changes state.
+
+```sh
+pabrica api lsp.request '{"method":"textDocument/hover","params":{"position":{"character":14,"line":0},"textDocument":{"uri":"file:///C:/Dev/shop/src/cart.ts"}},"path":"C:/Dev/shop/src/cart.ts","row":"row_feature"}'
+```
+
+#### `lsp.stop`
+
+App window only: stop a row's language servers. Changes state.
+
+```sh
+pabrica api lsp.stop '{"row":"row_feature"}'
+```
+
 ### version
 
 #### `version`

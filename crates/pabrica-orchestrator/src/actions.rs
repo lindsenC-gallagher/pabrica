@@ -13,7 +13,8 @@ pub(crate) const SKIPPED: [(&str, &str); 1] = [(
 
 /// Methods summed per second instead of one line a call: keystrokes may hold passwords, so only
 /// their count and size are kept, and resizes come in bursts while a window is dragged.
-pub(crate) const COUNTED: [&str; 2] = ["terminal.input", "terminal.resize"];
+/// `lsp.change` carries the open file's whole text on every keystroke.
+pub(crate) const COUNTED: [&str; 3] = ["terminal.input", "terminal.resize", "lsp.change"];
 
 /// The log line for `command`, before its outcome is known; `None` only for `SKIPPED`.
 /// Every read is kept too, the window's board refreshes included.
@@ -67,6 +68,16 @@ pub(crate) fn draft(command: &Command, actor: Actor, at: Timestamp) -> Option<Ac
         Command::TerminalInput { id, .. } | Command::TerminalResize { id, .. } => {
             (Some(id.0.to_string()), Value::Null)
         }
+        // Never a file's text: the path and the request are enough.
+        Command::LspOpen { row, path, .. }
+        | Command::LspChange { row, path, .. }
+        | Command::LspClose { row, path } => (Some(row.to_string()), json!({ "path": path })),
+        Command::LspRequest {
+            row, path, method, ..
+        } => (
+            Some(row.to_string()),
+            json!({ "path": path, "method": method }),
+        ),
         _ => (target_of(&params), scrub_payload(&params)),
     };
     Some(ActionRecord {
@@ -240,6 +251,17 @@ pub(crate) fn event(ev: &Event, at: Timestamp) -> Logged {
                 bytes,
             )
         }
+        // Diagnostics come in bursts while typing: counted, never kept.
+        Event::LspDiagnostics { row, .. } => Logged::Count(
+            system(
+                ActionKind::Event,
+                "event.lsp_diagnostics",
+                Some(row.to_string()),
+                Value::Null,
+                at,
+            ),
+            0,
+        ),
         // Terminal output may hold anything the shell printed: only its size is kept.
         Event::TerminalOutput { id, bytes } => Logged::Count(
             system(

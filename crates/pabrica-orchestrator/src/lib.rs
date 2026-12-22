@@ -14,6 +14,7 @@ pub mod demo;
 mod devops;
 mod engine;
 mod events;
+pub mod lsp;
 mod notifications;
 mod notifier;
 mod outside;
