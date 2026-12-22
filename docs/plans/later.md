@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **PRs page: our own GitHub inbox styling, rebuilt from scratch (2026-12-22).** "prs page implement extension for github like in ghplus but completely reimplement it which styles the rows in the inbox page and shows more information". Write a new script of our own, not a port of gh-plus or `extension/content/github.js`. pabrica injects it into the PRs page's web view. It styles each PR row in GitHub's inbox and adds more on the row: what the PR needs from me, checks, review state, behind base, the linked work item. It gets its data from the engine (`inbox.get` and friends) through the page's IPC (inter-process communication) channel. Today the page only gets the extension's colours (`prs::inbox_script`).
+
 - **Tooltips go under the web view (2026-12-22).** "fix tooltip appearing below webview". A screenshot shows the sidebar's PRs tooltip ("GitHub's PR inbox. Your open PRs: 1 in review / Space g") cut off where the PRs page's web view starts. The native web view draws over every GPUI popup. The keys menu already hides the view while it is open (`menu_open` in `webview/pane.rs`). Tooltips need a fix of their own: place them so they don't overlap the web view's rectangle, or clip the native view while one shows.
 
 - **Build with mic support on (2026-12-22).** "build with --feature on for mic support". Build pabrica with `--features voice` (whisper.cpp), both the everyday debug rebuild and the release build, so mic mode works. That feature needs CMake, a C++ compiler and LLVM's libclang. This PC has neither CMake nor LLVM on its PATH, so install them first: `winget install Kitware.CMake LLVM.LLVM`, then set `LIBCLANG_PATH`. Or make `voice` a default feature once the tools are in place.
