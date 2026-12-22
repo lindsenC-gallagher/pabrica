@@ -2,6 +2,14 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Export the config, secrets included (2026-12-23).** "add a way to export the config, even secrets. need to think of some way to validate this and not callable via api". Proposed, waiting for the user's OK on how to validate:
+  - **What it writes:** one file with `config.yaml`, themes, dashboards, REST files and timesheet rules. Secrets are a separate tick box, off by default, and the dialog lists their names first.
+  - **Proving it is me:** Windows Hello (face, fingerprint or PIN), asked every time secrets are included, with the Windows password when Hello is not set up. If neither can be checked, secrets are not exported.
+  - **Protecting the file:** with secrets in it, the whole file is encrypted with a passphrase I type twice. pabrica never stores the passphrase and never writes secrets in plain text, not even to a temporary file.
+  - **Not callable via the API:** no API method, no `app.action` name, no CLI command. Only a click or key in Settings starts it. The debug switches `PABRICA_E2E_SOCKET_AS_UI` and `PABRICA_UI_DEMO` must not reach it either (see item 4 of "Security review: API" below). Agents and Ask Claude cannot start it, and the action log records only that an export happened and which names were in it.
+  - **Import:** the other half. It checks the file is whole and unchanged, shows what would change, and backs up the current config first. It replaces an existing secret only when I tick it.
+  - **Limit:** this stops agents and scripts that go through pabrica. A program running as me on this PC can already read the Windows keystore directly.
+
 - **REST: keep secrets secure within the environments (2026-12-23).** "i also want it to keep secrets secure within the environments". Already there: an environment names a keystore entry, `{ "keystore": "rest:dev" }`, the value is read only as the request is sent, and the page shows only set or missing. To add:
   - **Make secret:** a key and a menu entry on a variable in the environments file. It moves the value to the keystore under that environment's name and leaves the reference in the file.
   - **Warn on plain text:** mark a value that looks like a secret (named token, password, key or secret, or looking like a known token format) in the environments file or a `.http` file, and offer Make secret.
