@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Global search finds GitHub PRs in History by number (2026-12-22).** "allow searching for github prs in global search by id in history". Typing a PR number in the global search (`Space /`), such as `123` or `#123`, lists the matching PRs from History. Opening one opens the PR.
+
 - **REST editor: vim keys (2026-12-22).** "REST editor should be like vim. insert mode to type. hjkl to go up and down." The REST page's `.http` editor starts in normal mode: `h j k l` move, and `i` (or `a`, `o`) enters insert mode to type. Reuse the Files tab's vim mode (`detail/vim.rs`, behind `ui.editor.vim`) rather than writing a second one.
 
 - **REST: rename an .http file (2026-12-22).** "REST allow renaming .http file". On the REST page, let me rename a `.http` file in place: from its right-click menu, from a key, and by double-clicking its name. Keep it open and selected after the rename.
