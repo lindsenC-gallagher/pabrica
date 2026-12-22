@@ -12,7 +12,9 @@ use pabrica_core::{
     WorkItemLink, WorkItemRef,
 };
 
+use super::avatar::{avatar, avatar_url};
 use super::checks;
+use super::pr_page;
 use super::views::{chip, markdown_with, muted, section};
 use super::{DetailPane, DetailTarget};
 use crate::markdown::RemoteImages;
@@ -67,6 +69,8 @@ pub(super) fn pr_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEle
     pr_view(pane, cx).into_any_element()
 }
 
+pub(super) use super::wi_form::wi_view;
+
 pub(super) fn wi_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement {
     wi_view(pane, cx).into_any_element()
 }
@@ -85,7 +89,7 @@ pub(super) fn cache_note(fetched_at: Option<Timestamp>, now: Timestamp) -> Strin
 }
 
 /// `cached` is `Some(fetched_at)` when the detail came from cache.
-fn refresh_bar(
+pub(super) fn refresh_bar(
     pane: &DetailPane,
     cached: Option<Option<Timestamp>>,
     cx: &mut Context<DetailPane>,
@@ -119,7 +123,7 @@ fn refresh_bar(
 }
 
 /// A button that opens the chat about `target` in the side panel, asking `prompt` when given.
-fn ask_button(
+pub(super) fn ask_button(
     id: impl Into<gpui::ElementId>,
     label: &'static str,
     target: EntityRef,
@@ -199,30 +203,14 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
         return body.child(not_loaded(pane, "Loading the pull request...", cx));
     };
     let pr = EntityRef::Pr(snap.pr.clone());
-    body = body.child(h_flex().gap_1().flex_wrap().child(ask_button(
-        "pr-ask",
-        "Ask Claude",
-        pr.clone(),
-        None,
-    )));
-    body = body.child(div().text_lg().child(snap.title.clone())).child(
-        h_flex()
-            .gap_2()
-            .flex_wrap()
-            .child(pr_chip(snap, cx))
-            .child(chip(
-                format!("{:?}", snap.mergeable),
-                theme.muted_foreground,
-            ))
-            .child(chip(
-                format!("{} → {}", snap.head_branch, snap.base_branch),
-                theme.muted_foreground,
-            ))
-            .child(chip(
-                format!("{} open threads", snap.open_threads),
-                theme.muted_foreground,
-            )),
-    );
+    body = body
+        .child(pr_page::header(snap, pane.pr.as_ref(), cx))
+        .child(h_flex().gap_1().flex_wrap().child(ask_button(
+            "pr-ask",
+            "Ask Claude",
+            pr.clone(),
+            None,
+        )));
     let Some(d) = &pane.pr else {
         return body;
     };
@@ -264,44 +252,11 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
         }
         body = body.child(list);
     }
-    let mut labels = h_flex().gap_1().flex_wrap().child(
-        div()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(format!("by {}", d.author)),
-    );
-    for l in &d.labels {
-        labels = labels.child(chip(l.clone(), theme.info));
-    }
     body = body
-        .child(labels)
-        .child(section("Description", cx))
-        .child(markdown_with(
-            pane,
-            "pr-body",
-            &d.body_md,
-            Some(&images),
-            cx,
-        ))
-        .child(section("Checks", cx));
-    if d.checks.is_empty() {
-        body = body.child(muted("No checks.", cx));
-    }
-    for c in &d.checks {
-        let color = check_color(c.state, cx);
-        body = body.child(
-            h_flex()
-                .gap_2()
-                .child(div().w_2().h_2().rounded_full().bg(color))
-                .child(div().text_sm().child(c.name.clone()))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(c.summary.clone().unwrap_or_default()),
-                ),
-        );
-    }
+        .child(section("Conversation", cx))
+        .child(pr_page::timeline(pane, d, &images, cx))
+        .child(section("Checks", cx))
+        .child(pr_page::merge_box(d, cx));
     body = body.child(section("Review threads", cx));
     if d.threads.is_empty() {
         body = body.child(muted("No review threads.", cx));
@@ -349,13 +304,6 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
                     })),
             ),
         );
-    }
-    body = body.child(section("Comments", cx));
-    if d.comments.is_empty() {
-        body = body.child(muted("No comments.", cx));
-    }
-    for (i, c) in d.comments.iter().enumerate() {
-        body = body.child(comment(c, format!("pr-c-{i}"), pane, &images, cx));
     }
     body
 }
@@ -411,6 +359,14 @@ pub fn open_thread_lines(
         .collect()
 }
 
+/// The host of a PR reference, for avatar pictures.
+fn pr_provider(pr: &EntityRef) -> String {
+    match pr {
+        EntityRef::Pr(p) => p.provider.0.clone(),
+        _ => String::new(),
+    }
+}
+
 fn review_thread(
     i: usize,
     t: &pabrica_core::ReviewThreadView,
@@ -456,7 +412,17 @@ fn review_thread(
                     })),
             );
     for (j, c) in t.comments.iter().enumerate() {
-        thread = thread.child(comment(c, format!("pr-th-{i}-{j}"), pane, images, cx));
+        thread = thread.child(comment(
+            c,
+            format!("pr-th-{i}-{j}"),
+            &pr_provider(pr),
+            pane,
+            images,
+            cx,
+        ));
+    }
+    if !t.resolved {
+        thread = thread.child(super::thread_reply::reply_area(i, t, pane, cx));
     }
     // An open thread marks its place, as section headings do, for n, p and the jump list.
     if !t.resolved {
@@ -474,9 +440,12 @@ fn review_thread(
     thread.into_any_element()
 }
 
-fn comment(
+/// A comment card as GitHub draws one: a header bar (avatar, author, time), then the body.
+/// `provider` names the host, for the author's picture.
+pub(super) fn comment(
     c: &Comment,
     id: String,
+    provider: &str,
     pane: &DetailPane,
     images: &RemoteImages,
     cx: &Context<DetailPane>,
@@ -484,14 +453,17 @@ fn comment(
     let theme = cx.theme();
     let card = v_flex()
         .id(gpui::SharedString::from(format!("{id}-card")))
-        .gap_1()
-        .p_2()
         .border_1()
         .border_color(theme.border)
         .rounded(theme.radius);
+    let picture = avatar_url(provider, &c.author, c.is_bot);
     let head = h_flex()
         .gap_2()
+        .px_2()
+        .py_1()
+        .items_center()
         .text_xs()
+        .child(avatar(pane, &c.author, picture, 20., cx))
         .child(
             div()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -528,15 +500,19 @@ fn comment(
             )
             .into_any_element();
     }
-    card.child(head)
-        .child(markdown_with(
-            pane,
-            id,
-            &emojify(&c.body_md),
-            Some(images),
-            cx,
-        ))
-        .into_any_element()
+    card.child(
+        head.bg(theme.secondary)
+            .border_b_1()
+            .border_color(theme.border),
+    )
+    .child(div().p_2().child(markdown_with(
+        pane,
+        id,
+        &emojify(&c.body_md),
+        Some(images),
+        cx,
+    )))
+    .into_any_element()
 }
 
 /// The colour TFS gives a work item type, as `0xRRGGBB`; grey for a type it has no colour for.
@@ -576,160 +552,6 @@ pub fn link_group(l: &WorkItemLink) -> LinkGroup {
     }
 }
 
-/// `Label value` in the header line, label muted.
-fn meta_field(label: &'static str, value: String, cx: &Context<DetailPane>) -> Div {
-    h_flex()
-        .gap_1()
-        .min_w_0()
-        .text_xs()
-        .child(div().text_color(cx.theme().muted_foreground).child(label))
-        .child(div().truncate().child(value))
-}
-
-/// The work item laid out like the TFS form: header, main and side columns, then Discussion.
-pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoElement {
-    let theme = cx.theme().clone();
-    let cached = pane
-        .wi
-        .as_ref()
-        .filter(|w| w.from_cache)
-        .map(|w| w.fetched_at);
-    let mut body = v_flex().gap_1().child(refresh_bar(pane, cached, cx));
-    let Some(snap) = &pane.wi_snap else {
-        return body.child(not_loaded(pane, "Loading the work item...", cx));
-    };
-    body = body.child(h_flex().gap_1().child(ask_button(
-        "wi-ask",
-        "Ask Claude",
-        EntityRef::WorkItem(snap.wi.clone()),
-        None,
-    )));
-    let d = pane.wi.as_ref();
-    let color: Hsla = gpui::rgb(type_color(&snap.kind)).into();
-    let mut meta = h_flex()
-        .gap_x_3()
-        .gap_y_1()
-        .flex_wrap()
-        .child(chip(snap.state.clone(), theme.info));
-    for (label, value) in [
-        ("Assigned to", snap.assigned_to.as_ref()),
-        ("Reason", d.and_then(|d| d.reason.as_ref())),
-        ("Area", d.and_then(|d| d.area.as_ref())),
-        ("Iteration", snap.iteration.as_ref()),
-    ] {
-        if let Some(v) = value {
-            meta = meta.child(meta_field(label, v.clone(), cx));
-        }
-    }
-    body = body.child(
-        v_flex()
-            .gap_1()
-            .pl_2()
-            .border_l_4()
-            .border_color(color)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().w_2p5().h_2p5().rounded_sm().bg(color))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{} {}", snap.kind.to_uppercase(), snap.wi.id)),
-                    ),
-            )
-            .child(div().text_lg().child(snap.title.clone()))
-            .child(meta),
-    );
-    let Some(d) = d else {
-        return body;
-    };
-    let images = RemoteImages::new(pane.engine.clone(), d.snapshot.wi.provider.clone());
-
-    let mut main = v_flex().flex_grow(2.).flex_basis(px(300.)).min_w_0();
-    let texts: [(&'static str, &'static str, &str); 4] = [
-        ("Description", "wi-desc", &d.description_md),
-        ("Repro Steps", "wi-repro", &d.repro_md),
-        ("System Info", "wi-sysinfo", &d.system_info_md),
-        ("Acceptance Criteria", "wi-ac", &d.acceptance_md),
-    ];
-    let mut any_text = false;
-    for (title, id, text) in texts {
-        if !text.trim().is_empty() {
-            any_text = true;
-            main = main.child(section(title, cx)).child(markdown_with(
-                pane,
-                id,
-                text,
-                Some(&images),
-                cx,
-            ));
-        }
-    }
-    if !any_text {
-        main = main
-            .child(section("Description", cx))
-            .child(muted("Nothing written yet.", cx));
-    }
-
-    let mut side = v_flex().flex_grow(1.).flex_basis(px(200.)).min_w_0();
-    if !d.details.is_empty() {
-        side = side.child(section("Details", cx));
-        for f in &d.details {
-            side = side.child(
-                h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .child(
-                        div()
-                            .w(px(110.))
-                            .flex_shrink_0()
-                            .text_color(theme.muted_foreground)
-                            .child(f.label.clone()),
-                    )
-                    .child(div().min_w_0().child(f.value.clone())),
-            );
-        }
-    }
-    for (group, title) in [
-        (LinkGroup::Development, "Development"),
-        (LinkGroup::Related, "Related Work"),
-        (LinkGroup::Other, "Links"),
-    ] {
-        let links: Vec<(usize, &WorkItemLink)> = d
-            .links
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| link_group(l) == group)
-            .collect();
-        if links.is_empty() {
-            continue;
-        }
-        side = side.child(section(title, cx));
-        for (i, l) in links {
-            side = side.child(link_line(i, l, cx));
-        }
-    }
-
-    body = body.child(
-        h_flex()
-            .flex_wrap()
-            .items_start()
-            .gap_x_4()
-            .child(main)
-            .child(side),
-    );
-    body = body.child(section("Discussion", cx));
-    if d.comments.is_empty() {
-        body = body.child(muted("No comments.", cx));
-    }
-    for (i, c) in d.comments.iter().enumerate() {
-        body = body.child(comment(c, format!("wi-c-{i}"), pane, &images, cx));
-    }
-    body
-}
-
 /// Where a work item link goes: a PR or work item opens in this pane, anything else in the browser.
 pub fn link_target(l: &WorkItemLink) -> Option<DetailTarget> {
     match &l.target {
@@ -739,7 +561,11 @@ pub fn link_target(l: &WorkItemLink) -> Option<DetailTarget> {
     }
 }
 
-fn link_line(i: usize, l: &WorkItemLink, cx: &mut Context<DetailPane>) -> impl IntoElement {
+pub(super) fn link_line(
+    i: usize,
+    l: &WorkItemLink,
+    cx: &mut Context<DetailPane>,
+) -> impl IntoElement {
     let theme = cx.theme().clone();
     let target = link_target(l);
     let url = l.url.clone();
@@ -774,7 +600,11 @@ fn link_line(i: usize, l: &WorkItemLink, cx: &mut Context<DetailPane>) -> impl I
 }
 
 /// The line in place of a PR or work item that has not loaded: `loading`, or why it never will.
-fn not_loaded(pane: &DetailPane, loading: &'static str, cx: &Context<DetailPane>) -> Div {
+pub(super) fn not_loaded(
+    pane: &DetailPane,
+    loading: &'static str,
+    cx: &Context<DetailPane>,
+) -> Div {
     match pane.remote_note {
         Some(_) => muted(
             "Could not load it, and nothing is cached. Check Settings → Integrations, then Refresh.",

@@ -1,0 +1,310 @@
+//! The reply box on each open review thread. What I type to a person waits as a draft with
+//! Post reply and Discard (the reply rule, security review 2.2); only a thread of bots alone
+//! posts on Post. Posting goes through `pr.reply`, which only the app window may send.
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use pabrica_core::{Command, ReviewThreadView};
+
+use super::DetailPane;
+use super::views::markdown;
+
+/// The one reply being written, on the thread `thread`.
+pub(crate) struct ThreadReply {
+    thread: String,
+    input: Entity<TextareaState>,
+    /// The text waiting for Post reply or Discard.
+    draft: Option<String>,
+    sending: bool,
+    error: Option<String>,
+}
+
+/// What Post does with the box's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PostStep {
+    Nothing,
+    /// Show it as a draft first: the thread has a person in it.
+    Draft(String),
+    /// Send now: every comment is a bot's.
+    Send(String),
+}
+
+/// A thread with any person's comment gets the draft step.
+pub fn needs_draft(t: &ReviewThreadView) -> bool {
+    t.comments.iter().any(|c| !c.is_bot)
+}
+
+pub fn on_post(text: &str, t: &ReviewThreadView) -> PostStep {
+    let text = text.trim();
+    match (text.is_empty(), needs_draft(t)) {
+        (true, _) => PostStep::Nothing,
+        (false, true) => PostStep::Draft(text.to_owned()),
+        (false, false) => PostStep::Send(text.to_owned()),
+    }
+}
+
+impl DetailPane {
+    fn thread(&self, id: &str) -> Option<&ReviewThreadView> {
+        self.pr.as_ref()?.threads.iter().find(|t| t.id == id)
+    }
+
+    pub(super) fn open_thread_reply(
+        &mut self,
+        thread: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("Write a reply"));
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter {
+                secondary: true, ..
+            } = ev
+            {
+                this.post_thread_reply(window, cx);
+            }
+        });
+        self._subs.push(sub);
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.thread_reply = Some(ThreadReply {
+            thread,
+            input,
+            draft: None,
+            sending: false,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    /// Post: a draft to check for a person's thread, straight out for a bot's.
+    pub(super) fn post_thread_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = &self.thread_reply else { return };
+        let text = r.input.read(cx).value().to_string();
+        let step = match self.thread(&r.thread) {
+            Some(t) => on_post(&text, t),
+            None => PostStep::Nothing,
+        };
+        match step {
+            PostStep::Nothing => {}
+            PostStep::Draft(body) => {
+                if let Some(r) = &mut self.thread_reply {
+                    r.draft = Some(body);
+                }
+                window.focus(&self.focus, cx);
+            }
+            PostStep::Send(body) => {
+                if let Some(r) = &mut self.thread_reply {
+                    r.draft = Some(body);
+                }
+                self.send_thread_reply(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Post reply on the draft: `pr.reply`, then a fresh fetch so it shows in the thread.
+    pub(super) fn send_thread_reply(&mut self, cx: &mut Context<Self>) {
+        let pr = self.pr.as_ref().map(|d| d.snapshot.pr.clone());
+        let Some(r) = &mut self.thread_reply else {
+            return;
+        };
+        let (Some(pr), Some(body)) = (pr, r.draft.clone()) else {
+            return;
+        };
+        r.sending = true;
+        r.error = None;
+        let cmd = Command::PrReply {
+            pr,
+            thread_id: r.thread.clone(),
+            body,
+        };
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let result = engine.call(cmd).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(_) => {
+                        this.thread_reply = None;
+                        this.status = Some("Reply posted".into());
+                        this.refresh_remote(cx);
+                    }
+                    Err(e) => {
+                        if let Some(r) = &mut this.thread_reply {
+                            r.sending = false;
+                            r.error = Some(e.to_string());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Back from the draft to the box, text kept.
+    fn edit_thread_reply(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = &mut self.thread_reply {
+            r.draft = None;
+            r.error = None;
+        }
+        cx.notify();
+    }
+
+    /// Discard or Cancel: nothing is posted.
+    fn discard_thread_reply(&mut self, cx: &mut Context<Self>) {
+        self.thread_reply = None;
+        cx.notify();
+    }
+}
+
+/// Under thread `i`'s comments: a Reply line, the box, or the draft with Post reply / Discard.
+pub(super) fn reply_area(
+    i: usize,
+    t: &ReviewThreadView,
+    pane: &DetailPane,
+    cx: &Context<DetailPane>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let Some(r) = pane.thread_reply.as_ref().filter(|r| r.thread == t.id) else {
+        let id = t.id.clone();
+        return div()
+            .id(("th-reply-open", i))
+            .px_2()
+            .py_1()
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.radius)
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .cursor_text()
+            .hover(|s| s.border_color(theme.ring))
+            .on_click(cx.listener(move |p, _, w, cx| p.open_thread_reply(id.clone(), w, cx)))
+            .child("Reply...")
+            .into_any_element();
+    };
+    let error = r.error.clone().map(|e| {
+        div()
+            .text_xs()
+            .text_color(theme.danger)
+            .child(format!("Could not post: {e}"))
+    });
+    if let Some(draft) = &r.draft {
+        return v_flex()
+            .gap_1()
+            .p_2()
+            .border_1()
+            .border_color(theme.warning)
+            .rounded(theme.radius)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Your reply, not posted yet. It posts as you."),
+            )
+            .child(markdown(pane, format!("th-reply-draft-{i}"), draft, cx))
+            .children(error)
+            .child(
+                h_flex()
+                    .gap_1()
+                    .justify_end()
+                    .child(
+                        Button::new(("th-reply-discard", i))
+                            .label("Discard")
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|p, _, _, cx| p.discard_thread_reply(cx))),
+                    )
+                    .child(
+                        Button::new(("th-reply-edit", i))
+                            .label("Edit")
+                            .small()
+                            .ghost()
+                            .disabled(r.sending)
+                            .on_click(cx.listener(|p, _, _, cx| p.edit_thread_reply(cx))),
+                    )
+                    .child(
+                        Button::new(("th-reply-post", i))
+                            .label(if r.sending {
+                                "Posting..."
+                            } else {
+                                "Post reply"
+                            })
+                            .small()
+                            .primary()
+                            .disabled(r.sending)
+                            .on_click(cx.listener(|p, _, _, cx| p.send_thread_reply(cx))),
+                    ),
+            )
+            .into_any_element();
+    }
+    v_flex()
+        .gap_1()
+        .child(Textarea::new(&r.input).h(px(72.)))
+        .children(error)
+        .child(
+            h_flex()
+                .gap_1()
+                .justify_end()
+                .child(
+                    Button::new(("th-reply-cancel", i))
+                        .label("Cancel")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|p, _, _, cx| p.discard_thread_reply(cx))),
+                )
+                .child(
+                    Button::new(("th-reply-send", i))
+                        .label("Post")
+                        .small()
+                        .primary()
+                        .child(crate::keymap::key_hint("Ctrl+Enter"))
+                        .on_click(cx.listener(|p, _, w, cx| p.post_thread_reply(w, cx))),
+                ),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pabrica_core::Comment;
+
+    fn thread(bots: &[bool]) -> ReviewThreadView {
+        ReviewThreadView {
+            id: "t".into(),
+            path: None,
+            line: None,
+            resolved: false,
+            comments: bots
+                .iter()
+                .enumerate()
+                .map(|(i, &is_bot)| Comment {
+                    id: i.to_string(),
+                    author: "x".into(),
+                    is_bot,
+                    body_md: String::new(),
+                    created_at: chrono::Utc::now(),
+                    url: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_reply_to_a_person_waits_as_a_draft_and_only_a_bot_thread_sends_at_once() {
+        let person = thread(&[true, false]);
+        assert!(needs_draft(&person));
+        assert_eq!(
+            on_post("  Fixed, thanks. ", &person),
+            PostStep::Draft("Fixed, thanks.".into())
+        );
+        let bots = thread(&[true, true]);
+        assert_eq!(on_post("ok", &bots), PostStep::Send("ok".into()));
+        assert_eq!(on_post("  \n", &person), PostStep::Nothing);
+    }
+}

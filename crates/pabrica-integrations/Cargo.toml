@@ -28,8 +28,8 @@ markdown = "1.0.0"
 # The proxy rules reqwest uses (env, then the OS settings), to route off-host image hops.
 http = "1.4"
 hyper-util = { version = "0.1.22", default-features = false, features = ["client-proxy", "client-proxy-system"] }
-# Web icons: ICO to PNG for gpui (web.icon).
-image = { version = "0.25", default-features = false, features = ["ico", "png"] }
+# Web icons and avatars: ICO and JPEG to PNG for gpui (web.icon).
+image = { version = "0.25", default-features = false, features = ["ico", "png", "jpeg"] }
 regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true

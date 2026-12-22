@@ -137,4 +137,14 @@ mod tests {
         assert_eq!(title_from_html("<title> </title>"), None);
         assert_eq!(title_from_html("<p>no title</p>"), None);
     }
+
+    #[test]
+    fn a_jpeg_avatar_becomes_png() {
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(2, 2)
+            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+            .unwrap();
+        let got = icon_bytes(jpeg.into_inner()).unwrap();
+        assert_eq!(got.content_type, "image/png");
+    }
 }

@@ -1,16 +1,20 @@
 //! Row and task detail panes, with native PR and work item panes. Owned by stream S11.
 
+mod avatar;
 pub(crate) mod caret;
 mod checks;
 pub(crate) mod files;
+mod pr_page;
 mod questions;
 mod remote;
 mod session;
 mod signoff;
 mod snooze;
+mod thread_reply;
 mod timeline;
 mod verify;
 mod views;
+mod wi_form;
 pub(crate) use views::assign_choices;
 
 use std::time::Duration;
@@ -114,6 +118,8 @@ pub struct DetailPane {
     pub(crate) open_bot_comments: std::collections::HashSet<String>,
     /// The PR tab shows resolved review threads, not just a line counting them.
     pub(crate) show_resolved_threads: bool,
+    /// The reply being written on one review thread.
+    thread_reply: Option<thread_reply::ThreadReply>,
     /// The body's scroll, and the vim reading cursor in it.
     body_scroll: gpui::ScrollHandle,
     cursor: crate::reading_cursor::ReadingCursor,
@@ -196,6 +202,7 @@ impl DetailPane {
             other_prs: Vec::new(),
             open_bot_comments: Default::default(),
             show_resolved_threads: false,
+            thread_reply: None,
             body_scroll: gpui::ScrollHandle::new(),
             cursor: Default::default(),
             docs: Default::default(),
@@ -244,6 +251,7 @@ impl DetailPane {
             self.pr_snap = None;
             self.wi = None;
             self.wi_snap = None;
+            self.thread_reply = None;
             self.remote_note = None;
             self.status = None;
             self.tab = 0;
