@@ -24,7 +24,7 @@ A control reached by key scrolls into view.
 | Section | What you set |
 |---|---|
 | **General** | Launch at login. Start the queue on launch (`auto_start`). Default page. |
-| **Agents** | How many agents. Max active rows. Context thresholds. Permission mode. Path to the `claude` executable. |
+| **Agents** | How many agents. Max active rows. Context thresholds. Permission mode. Path to the `claude` executable. Minutes before an idle dev container agent's container stops. |
 | **Pipeline** | Each task kind a Claude agent runs, in pipeline order: model (fable, opus, sonnet, haiku), effort (Claude default, low to max) and Clean session. Plus the Ask Claude model. The order itself is fixed by pabrica. |
 | **Usage** | Claude tokens and cost of the sessions pabrica ran, for today, 7 days, 30 days or all time: totals, cost per day, and tables by model, operation and row. |
 | **Repositories** | Local repos agents may work in: path, default branch, isolation mode, clone pool. "Scan C:\Dev" adds every clone in that folder (in place) and groups sibling clones into one entry with a pool (see `config-and-secrets.md`). |
@@ -210,3 +210,4 @@ pub trait Autostart: Send + Sync {
 - **Editor vim keys (2026-12-20):** Settings → Keyboard has a switch for `ui.editor.vim` (vim keys in a row's Files tab, off by default). It reads `config.ui.editor.vim`, since `ui.editor` is left out of the file while default.
 - **PagerDuty rules removed (2026-12-22):** incidents no longer become rows, so the Rules cards and "Start the investigation by itself" are gone. Old `pagerduty.rules` and `pagerduty.auto_investigate` keys in `config.yaml` are ignored and dropped at the next save. Test: `every_pagerduty_key_has_a_control`.
 - **Leader `w` follows the focused panel (2026-12-22):** with the notification feed, the detail pane or Ask Claude focused, `Space` lists that panel's keys under `w` ("Notifications: press w, then": open, mark read, snooze, dismiss, mark all read, next and previous tab, filter), and `w` opens them. Only with no panel focused does `w` fall back to the page's menu (`leader::w_menu`, `Workspace::focused_panel`). Tests: `w_takes_the_focused_panel_s_menu_before_the_page_s`, `brackets_step_the_feed_tabs_and_s_asks_how_long_to_snooze`.
+- **Idle dev container minutes (2026-12-22):** Settings → Agents has "Stop idle dev containers after" (`agents.devcontainer_idle_mins`, `FieldKind::Count { min: 0 }`; 0 never stops one).

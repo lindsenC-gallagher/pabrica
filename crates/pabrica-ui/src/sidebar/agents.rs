@@ -248,3 +248,27 @@ pub fn hover_list(head: &str, titles: Option<&Vec<String>>) -> String {
     }
     lines.join("\n")
 }
+
+/// "stopped (idle) 14:32" for a dev container agent whose container pabrica stopped for idling.
+pub fn idle_note(
+    stopped: Option<&pabrica_core::Timestamp>,
+    tz: chrono::FixedOffset,
+) -> Option<String> {
+    stopped.map(|at| format!("stopped (idle) {}", at.with_timezone(&tz).format("%H:%M")))
+}
+
+#[cfg(test)]
+mod idle_tests {
+    #[test]
+    fn a_stopped_agent_says_so_with_the_local_time() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-12-22T01:05:00Z")
+            .unwrap()
+            .to_utc();
+        let nz = chrono::FixedOffset::east_opt(13 * 3600).unwrap();
+        assert_eq!(
+            super::idle_note(Some(&at), nz).as_deref(),
+            Some("stopped (idle) 14:05")
+        );
+        assert_eq!(super::idle_note(None, nz), None);
+    }
+}

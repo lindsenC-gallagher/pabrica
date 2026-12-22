@@ -423,6 +423,14 @@ impl SettingsPage {
                 FieldKind::List,
                 window,
                 cx,
+            ))
+            .child(self.text_row(
+                "agents.devcontainer_idle_mins",
+                "Stop idle dev containers after",
+                "Minutes a dev container agent sits with no task before pabrica stops the container it started. Its next task starts it again. 0 never stops it.",
+                FieldKind::Count { min: 0 },
+                window,
+                cx,
             ));
         col
     }

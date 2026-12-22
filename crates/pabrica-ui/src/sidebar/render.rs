@@ -418,7 +418,14 @@ impl Sidebar {
                 agents = agents.child(
                     line.text_color(muted)
                         .child(agent_icon(self.container_up(name), Look::Asleep, cx))
-                        .child(div().flex_none().pl_2().child(name.to_owned())),
+                        .child(div().flex_none().pl_2().child(name.to_owned()))
+                        .children(
+                            idle_note(
+                                self.queue.as_ref().and_then(|q| q.idle_stopped.get(name)),
+                                crate::history::local_tz(),
+                            )
+                            .map(|t| div().truncate().child(t)),
+                        ),
                 );
                 continue;
             };

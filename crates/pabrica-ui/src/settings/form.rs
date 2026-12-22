@@ -656,6 +656,7 @@ pub const CONTROLLED: &[&str] = &[
     "ui.pins.*.url",
     "ui.pins.*.icon",
     "agents.allowed_tools",
+    "agents.devcontainer_idle_mins",
     "notifications.**",
     "repos.*.id",
     "repos.*.path",
