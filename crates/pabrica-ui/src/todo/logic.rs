@@ -260,6 +260,19 @@ pub fn reorder(items: &[&TodoView], id: &TodoId, up: bool) -> Option<[(TodoId, i
     Some([(a.id.clone(), oa), (b.id.clone(), ob)])
 }
 
+/// Right-click Copy on a todo: its title, notes and links, each only when it has them.
+pub fn copy_items(t: &Todo) -> Vec<(&'static str, String)> {
+    let mut out = vec![("Copy title", t.title.clone())];
+    if !t.body_md.trim().is_empty() {
+        out.push(("Copy notes", t.body_md.clone()));
+    }
+    if !t.links.is_empty() {
+        let links: Vec<String> = t.links.iter().map(EntityRef::key).collect();
+        out.push(("Copy links", links.join("\n")));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +306,20 @@ mod tests {
             },
             reminders: vec![],
         }
+    }
+
+    #[test]
+    fn a_todo_copies_its_title_and_only_the_notes_and_links_it_has() {
+        let mut t = tv("todo_a", "Send KPIs", None, false, 1).todo;
+        assert_eq!(copy_items(&t), [("Copy title", "Send KPIs".to_owned())]);
+        t.body_md = "Ask Sam".into();
+        t.links = vec![
+            EntityRef::Url("https://a.dev".into()),
+            EntityRef::Row(RowId::from("row_1")),
+        ];
+        let got = copy_items(&t);
+        assert_eq!(got[1], ("Copy notes", "Ask Sam".to_owned()));
+        assert_eq!(got[2], ("Copy links", "https://a.dev\nrow_1".to_owned()));
     }
 
     fn sample() -> Vec<TodoView> {

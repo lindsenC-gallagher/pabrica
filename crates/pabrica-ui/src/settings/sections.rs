@@ -5,11 +5,12 @@ use gpui::{
     AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
+use gpui_base::SelectableText;
 use gpui_component::Disableable as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, Textarea};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt as _, DropdownMenu, PopupMenuItem};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use pabrica_config::{Isolation, ThemeChoice};
@@ -88,18 +89,24 @@ impl SettingsPage {
         let theme = cx.theme();
         // min_w_0 lets long help wrap instead of pushing the control off the page.
         let mut left = v_flex()
+            .id(SharedString::from(format!("{path}-text")))
             .flex_1()
             .min_w_0()
             .gap_0p5()
-            .child(div().text_sm().child(title.to_owned()));
+            .child(div().text_sm().child(SelectableText::new(
+                format!("{path}-title"),
+                title.to_owned(),
+            )));
         if !help.is_empty() {
             left = left.child(
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(help.to_owned()),
+                    .child(SelectableText::new(format!("{path}-help"), help.to_owned())),
             );
         }
+        let copies = copy_items(path, title, help, pabrica_config::lookup(&self.value, path));
+        let left = left.context_menu(move |menu, _, _| crate::copy::menu(menu, &copies));
         let mut col = v_flex().gap_1().py_2().child(
             h_flex()
                 .gap_4()
@@ -1644,5 +1651,44 @@ mod size_tests {
         assert_eq!(super::size_label(0), "0 KB");
         assert_eq!(super::size_label(1500), "2 KB");
         assert_eq!(super::size_label(5 * 1024 * 1024 + 512 * 1024), "5.5 MB");
+    }
+}
+
+/// Right-click Copy on a setting: its title, help, config key and value, each when it has one.
+fn copy_items(
+    path: &str,
+    title: &str,
+    help: &str,
+    value: Option<&Value>,
+) -> Vec<(&'static str, String)> {
+    let mut out = vec![("Copy title", title.to_owned())];
+    if !help.is_empty() {
+        out.push(("Copy help", help.to_owned()));
+    }
+    out.push(("Copy setting key", path.to_owned()));
+    match value {
+        Some(Value::String(s)) => out.push(("Copy value", s.clone())),
+        Some(v @ (Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_))) => {
+            out.push(("Copy value", v.to_string()))
+        }
+        _ => {}
+    }
+    out
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_setting_copies_its_text_key_and_value() {
+        let got = super::copy_items("app.theme", "Theme", "", Some(&json!("dark")));
+        let labels: Vec<_> = got.iter().map(|c| c.0).collect();
+        assert_eq!(labels, ["Copy title", "Copy setting key", "Copy value"]);
+        assert_eq!(got[2].1, "dark");
+        let got = super::copy_items("ui.n", "N", "How many", Some(&json!(3)));
+        assert_eq!(got[1], ("Copy help", "How many".to_owned()));
+        assert_eq!(got[3].1, "3");
+        assert_eq!(super::copy_items("x.y", "X", "", None).len(), 2);
     }
 }

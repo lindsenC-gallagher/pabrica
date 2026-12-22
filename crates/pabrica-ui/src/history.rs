@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use pabrica_core::{
@@ -88,6 +89,19 @@ pub fn filter_for(kinds: &[EntityKind], text: &str, before: Option<Timestamp>) -
         before,
         limit: PAGE,
     }
+}
+
+/// Right-click Copy on an entry: its title, and its link or its ref.
+pub fn copy_items(e: &HistoryEntry) -> Vec<(&'static str, String)> {
+    let mut out = vec![("Copy title", e.title.clone())];
+    if let Some(s) = &e.subtitle {
+        out.push(("Copy subtitle", s.clone()));
+    }
+    out.push(match &e.target {
+        EntityRef::Url(u) => ("Copy link", u.clone()),
+        other => ("Copy ref", other.key()),
+    });
+    out
 }
 
 /// Turns a chip on or off, keeping [`KINDS`] order.
@@ -483,9 +497,13 @@ impl Render for HistoryPage {
             for e in items {
                 let selected = self.sel.as_ref() == Some(&e.id);
                 let id = e.id.clone();
+                let group = SharedString::from(e.id.0.clone());
+                let copies = copy_items(e);
+                let link = copies.last().map(|c| c.1.clone()).unwrap_or_default();
                 list = list.child(
                     h_flex()
-                        .id(SharedString::from(e.id.0.clone()))
+                        .id(group.clone())
+                        .group(group.clone())
                         .gap_3()
                         .px_2()
                         .py_1()
@@ -518,7 +536,13 @@ impl Render for HistoryPage {
                             e.subtitle.clone().map(|s| {
                                 div().text_xs().text_color(theme.muted_foreground).child(s)
                             }),
-                        ),
+                        )
+                        .child(crate::copy::hover_button(
+                            SharedString::from(format!("copy-{}", e.id.0)),
+                            group,
+                            link,
+                        ))
+                        .context_menu(move |menu, _, _| crate::copy::menu(menu, &copies)),
                 );
             }
         }
@@ -628,6 +652,27 @@ mod tests {
             subtitle: None,
             visited_at: visited,
         }
+    }
+
+    #[test]
+    fn an_entry_copies_its_title_and_its_link_or_ref() {
+        let mut e = entry(
+            "PR 12",
+            EntityRef::Url("https://a.dev".into()),
+            at(2026, 1, 1, 1),
+        );
+        assert_eq!(
+            copy_items(&e),
+            [
+                ("Copy title", "PR 12".to_owned()),
+                ("Copy link", "https://a.dev".to_owned())
+            ]
+        );
+        e.target = EntityRef::Row(pabrica_core::RowId::from("row_7"));
+        e.subtitle = Some("Board".into());
+        let got = copy_items(&e);
+        assert_eq!(got[1], ("Copy subtitle", "Board".to_owned()));
+        assert_eq!(got[2], ("Copy ref", "row_7".to_owned()));
     }
 
     #[test]

@@ -15,6 +15,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Paste, Textarea, TextareaState};
+use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use pabrica_core::{
@@ -1111,8 +1112,11 @@ impl TodoPage {
             );
         }
         let (click_id, done_id) = (id.clone(), id.clone());
+        let group = SharedString::from(format!("todo-line-{}", id.as_str()));
+        let copies = logic::copy_items(&t.todo);
         h_flex()
-            .id(SharedString::from(format!("todo-line-{}", id.as_str())))
+            .id(group.clone())
+            .group(group.clone())
             .gap_2()
             .px_2()
             .py_1()
@@ -1147,6 +1151,11 @@ impl TodoPage {
                     })
                     .child(t.todo.title.clone()),
             )
+            .child(crate::copy::hover_button(
+                SharedString::from(format!("todo-copy-{}", id.as_str())),
+                group,
+                t.todo.title.clone(),
+            ))
             .child(chips)
             .when(!t.reminders.is_empty(), |d| {
                 d.child(
@@ -1157,6 +1166,7 @@ impl TodoPage {
                 )
             })
             .children(due)
+            .context_menu(move |menu, _, _| crate::copy::menu(menu, &copies))
     }
 
     fn render_list(&self, keyed: bool, cx: &Context<Self>) -> impl IntoElement {

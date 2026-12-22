@@ -7,6 +7,7 @@ mod app;
 mod assets;
 mod board;
 mod chat;
+mod copy;
 mod detail;
 mod devops;
 mod history;
