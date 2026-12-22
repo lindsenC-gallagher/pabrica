@@ -1,0 +1,18 @@
+[package]
+name = "pabrica-logs"
+version.workspace = true
+# Copied from timburr-core (2026-12-22), which is 2021 edition; kept so the copy builds unchanged.
+edition = "2021"
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+# rust_backend, not zlib-sys: a C backend would pull in the Visual C++ redistributable.
+flate2 = { version = "1.1.5", default-features = false, features = ["rust_backend"] }
+memchr = "2.8.3"
+memmap2 = "0.9.11"
+parking_lot = "0.12.5"
+rayon = "1.12.0"
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true

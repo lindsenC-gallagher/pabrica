@@ -6234,6 +6234,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pabrica-logs"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "memchr",
+ "memmap2",
+ "parking_lot",
+ "rayon",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pabrica-orchestrator"
 version = "0.1.0"
 dependencies = [
