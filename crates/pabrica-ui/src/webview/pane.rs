@@ -51,6 +51,8 @@ pub struct WebPane {
     view: Rc<RefCell<Option<WebView>>>,
     /// Whether the native view is showing; tracked so each frame does not call the platform.
     shown: Cell<bool>,
+    /// The keys menu is open: the native view hides, since it draws over any GPUI popup.
+    menu_open: Rc<Cell<bool>>,
     /// The web view could not start; the page went to the browser instead.
     failed: bool,
     /// Kept alive as long as the web view; it names the profile folder.
@@ -151,6 +153,7 @@ impl WebPane {
             _typed: typed,
             view,
             shown: Cell::new(true),
+            menu_open: Rc::new(Cell::new(false)),
             failed: false,
             _context: None,
             _build: build_task,
@@ -208,7 +211,7 @@ impl WebPane {
     ) {
         match built {
             Ok(v) => {
-                if !self.shown.get() {
+                if !self.visible() {
                     let _ = v.set_visible(false);
                 }
                 *self.view.borrow_mut() = Some(v);
@@ -339,18 +342,39 @@ impl WebPane {
 
     /// Shows or hides the native view.
     pub fn set_shown(&self, on: bool) {
+        // A menu left open on a tab that hides would keep the page hidden when it comes back.
+        if !on {
+            self.menu_open.set(false);
+        }
         if self.shown.replace(on) != on {
-            self.with_view(|v| v.set_visible(on));
-            // A hidden WebView2 keeps Windows keyboard focus, so pabrica's inputs got no keys.
-            if !on {
-                self.with_view(|v| v.focus_parent());
-            }
+            self.sync_visible();
+        }
+    }
+
+    /// Shown by the shell and not covered by the keys menu.
+    fn visible(&self) -> bool {
+        self.shown.get() && !self.menu_open.get()
+    }
+
+    fn sync_visible(&self) {
+        let on = self.visible();
+        self.with_view(|v| v.set_visible(on));
+        // A hidden WebView2 keeps Windows keyboard focus, so pabrica's inputs got no keys.
+        if !on {
+            self.with_view(|v| v.focus_parent());
+        }
+    }
+
+    /// The keys menu opened or closed: the page hides under it, so the menu is never covered.
+    fn set_menu_open(&self, open: bool) {
+        if self.menu_open.replace(open) != open {
+            self.sync_visible();
         }
     }
 
     /// The vim-style keys for this site, like an extension's icon: a menu to turn them on or off
     /// here, key by key; hidden when they are off everywhere.
-    fn keys_button(&self) -> Option<impl IntoElement> {
+    fn keys_button(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let host = super::host_of(&self.url)?;
         if !self.keys.enabled {
             return None;
@@ -362,6 +386,7 @@ impl WebPane {
         } else {
             "Vim keys are off on this site. Click to turn them on."
         };
+        let pane = cx.entity().downgrade();
         let icon = if on {
             gpui_kit_assets::IconName::Keyboard
         } else {
@@ -391,6 +416,9 @@ impl WebPane {
                         menu = menu.item(item);
                     }
                     menu
+                })
+                .on_open_change(move |open, _, cx| {
+                    let _ = pane.update(cx, |p, _| p.set_menu_open(*open));
                 }),
         )
     }
@@ -460,7 +488,7 @@ impl WebPane {
                     )
                     .child(Input::new(&self.address).small().aria_label("Address")),
             )
-            .children(self.keys_button())
+            .children(self.keys_button(cx))
             .child(
                 Button::new("web-browser")
                     .icon(IconName::ExternalLink)
@@ -701,6 +729,21 @@ mod tests {
                     || lines[i + 1].contains(".tooltip_placement(Placement::Right)"),
                 "line {}: a tooltip without a side placement",
                 i + 1
+            );
+        }
+    }
+
+    /// A menu drawn by GPUI sits under the native page, so each one hides the page while open.
+    #[test]
+    fn every_toolbar_menu_hides_the_page_while_open() {
+        let src = include_str!("pane.rs");
+        let menus: Vec<&str> = src.split(".dropdown_menu(").skip(1).collect();
+        assert!(!menus.is_empty());
+        for m in menus {
+            let next = m.find("Button::new(\"").unwrap_or(m.len());
+            assert!(
+                m[..next].contains(".on_open_change(") && m[..next].contains("set_menu_open"),
+                "a dropdown that does not hide the page"
             );
         }
     }
