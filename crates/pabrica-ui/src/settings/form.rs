@@ -722,7 +722,8 @@ pub const CONTROLLED: &[&str] = &[
 /// Keys deliberately left to the file and the API for now.
 #[cfg(test)]
 // The DevOps page keeps its environment pick and view.
-pub const NOT_ON_PAGE: &[&str] = &["ui.**", "devops.environment", "devops.view"];
+// extension.** is set by hand in config.yaml (extension/README.md).
+pub const NOT_ON_PAGE: &[&str] = &["ui.**", "devops.environment", "devops.view", "extension.**"];
 
 /// Whether `path` (with `*` indexes) matches a pattern from [`CONTROLLED`] or [`NOT_ON_PAGE`].
 #[cfg(test)]

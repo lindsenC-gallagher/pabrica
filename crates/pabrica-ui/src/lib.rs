@@ -12,6 +12,7 @@ mod detail;
 mod devops;
 mod history;
 mod hover_scroll;
+pub mod inbox;
 mod key_sheet;
 mod keymap;
 mod leader;

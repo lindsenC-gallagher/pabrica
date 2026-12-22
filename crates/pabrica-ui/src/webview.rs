@@ -122,6 +122,23 @@ pub fn open_external(url: &str, cx: &mut App) {
     }
 }
 
+/// Opens a summary page pabrica saved (`pr.page`): only `<data>/pages/<32 hex>.html`.
+pub fn open_summary_page(path: &std::path::Path, cx: &mut App) {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let in_pages = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .is_some_and(|d| d == "pages");
+    let token = name.strip_suffix(".html").unwrap_or_default();
+    if in_pages && token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let p = path.to_string_lossy().replace('\\', "/");
+        cx.open_url(&format!("file:///{}", p.trim_start_matches('/')));
+    }
+}
+
 /// Opens an agent-reported screenshot with the system viewer, only if it is an image file.
 pub fn open_image(path: &std::path::Path, cx: &mut App) {
     let image = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {

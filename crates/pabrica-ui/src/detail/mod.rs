@@ -3,6 +3,7 @@
 mod avatar;
 pub(crate) mod caret;
 mod checks;
+mod ghplus;
 pub(crate) mod files;
 mod pr_page;
 mod questions;
@@ -138,6 +139,8 @@ pub struct DetailPane {
     /// The first ADO integration (id, project), so a PR's `AB#` names a work item.
     ado: Option<(String, String)>,
     pub(crate) wi: Option<WorkItemDetail>,
+    /// Findings, specs and folded translations for the PR shown.
+    pub(crate) ghplus: ghplus::GhPlus,
     wi_snap: Option<WorkItemSnapshot>,
     remote_note: Option<String>,
     error: Option<String>,
@@ -213,6 +216,7 @@ impl DetailPane {
             thread_marks: Vec::new(),
             ado: None,
             wi: None,
+            ghplus: Default::default(),
             wi_snap: None,
             remote_note: None,
             error: None,
@@ -606,6 +610,7 @@ impl DetailPane {
                 match result {
                     Ok(Reply::Pr(p)) => {
                         this.pr_snap = Some(p.snapshot.clone());
+                        this.load_ghplus(p.snapshot.pr.clone(), cx);
                         this.pr = Some(*p);
                         this.remote_note = None;
                     }

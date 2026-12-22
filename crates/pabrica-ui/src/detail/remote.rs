@@ -216,6 +216,7 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
     };
     let images = RemoteImages::new(pane.engine.clone(), d.snapshot.pr.provider.clone());
     body = body.child(check_bar(pane, d, &pr, cx));
+    body = body.child(super::ghplus::ghplus_view(pane, &pr, cx));
     let jumps = open_thread_lines(&d.threads);
     if !jumps.is_empty() {
         let mut list = v_flex().child(muted("Open threads (n next, p previous)", cx));

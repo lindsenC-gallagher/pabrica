@@ -21,11 +21,14 @@ pub enum Page {
     Logs,
     /// The Timesheet page: the week's calendar matched to OnePlan tasks.
     Timesheet,
+    /// The Inbox page: PRs coloured by what they need, my TFS item checks, the robot.s jobs.
+    Inbox,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 9] = [
         Page::Board,
+        Page::Inbox,
         Page::Todo,
         Page::Devops,
         Page::Logs,
@@ -45,6 +48,7 @@ impl Page {
             Page::Rest => "REST",
             Page::Logs => "Logs",
             Page::Timesheet => "Timesheet",
+            Page::Inbox => "Inbox",
         }
     }
 }
@@ -61,6 +65,7 @@ pub enum Route {
     Rest,
     Logs,
     Timesheet,
+    Inbox,
     Settings(Option<String>),
     Entity(EntityRef),
 }

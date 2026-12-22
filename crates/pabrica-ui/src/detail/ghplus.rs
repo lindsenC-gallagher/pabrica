@@ -1,0 +1,329 @@
+//! gh-plus on the PR pane: the skill buttons, the review's findings, the summary page, the
+//! changed specs, and other-language translation files folded away.
+
+use gpui::{
+    Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use pabrica_core::ghplus::{self, DiffFile, PrFindings, PrSkillKind};
+use pabrica_core::{Command, EntityRef, PrRef, Reply};
+
+use super::DetailPane;
+use super::remote::ask_button;
+use super::views::{chip, muted, section};
+
+/// What the pane loaded for one PR.
+#[derive(Default)]
+pub(crate) struct GhPlus {
+    pr: Option<PrRef>,
+    findings: Option<PrFindings>,
+    files: Vec<DiffFile>,
+    /// The spec whose diff is open.
+    open_spec: Option<usize>,
+    show_translations: bool,
+    note: Option<String>,
+}
+
+/// The changed files split three ways: specs, the rest, and other-language translations.
+pub fn file_groups(files: &[DiffFile]) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+    let (mut specs, mut rest, mut foreign) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, f) in files.iter().enumerate() {
+        match () {
+            _ if ghplus::is_foreign_po(&f.path) => foreign.push(i),
+            _ if ghplus::is_spec_file(&f.path) => specs.push(i),
+            _ => rest.push(i),
+        }
+    }
+    (specs, rest, foreign)
+}
+
+/// "de, fr, ja": the locales of the folded translation files, each once.
+pub fn locales(files: &[DiffFile], foreign: &[usize]) -> String {
+    let mut out: Vec<String> = foreign
+        .iter()
+        .filter_map(|&i| ghplus::po_locale(&files[i].path))
+        .collect();
+    out.sort();
+    out.dedup();
+    out.join(", ")
+}
+
+impl DetailPane {
+    /// Loads the findings and the diff for the PR the pane shows.
+    pub(super) fn load_ghplus(&mut self, pr: PrRef, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let findings = engine.call(Command::PrFindings { pr: pr.clone() }).await;
+            let diff = engine.call(Command::PrDiff { pr: pr.clone() }).await;
+            let _ = this.update(cx, |this, cx| {
+                let g = &mut this.ghplus;
+                if g.pr.as_ref() != Some(&pr) {
+                    *g = GhPlus {
+                        pr: Some(pr),
+                        ..Default::default()
+                    };
+                }
+                if let Ok(Reply::Findings(f)) = findings {
+                    g.findings = f.map(|f| *f);
+                }
+                if let Ok(Reply::Diff(d)) = diff {
+                    g.files = ghplus::diff_files(&d.text);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_skill(&mut self, skill: PrSkillKind, cx: &mut Context<Self>) {
+        let Some(pr) = self.ghplus.pr.clone() else {
+            return;
+        };
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let r = engine.call(Command::PrSkill { pr, skill }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.ghplus.note = Some(match r {
+                    Ok(_) => match skill {
+                        PrSkillKind::Summary => "pabrica started a summary.".into(),
+                        PrSkillKind::Review => "pabrica started a code review.".into(),
+                    },
+                    Err(e) => e.message,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_summary_page(&mut self, cx: &mut Context<Self>) {
+        let Some(pr) = self.ghplus.pr.clone() else {
+            return;
+        };
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let r = engine.call(Command::PrPage { pr }).await;
+            let _ = this.update(cx, |this, cx| {
+                match r {
+                    Ok(Reply::Page { path, .. }) => {
+                        crate::webview::open_summary_page(&path, cx);
+                        this.ghplus.note = None;
+                    }
+                    Ok(_) => {}
+                    Err(e) => this.ghplus.note = Some(e.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// The skill bar, findings, specs and folded translations, under the check bar.
+pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<DetailPane>) -> Div {
+    let g = &pane.ghplus;
+    let theme = cx.theme().clone();
+    let bar = h_flex()
+        .gap_1()
+        .flex_wrap()
+        .child(
+            Button::new("pr-skill-summary")
+                .label("Summarise")
+                .small()
+                .ghost()
+                .on_click(cx.listener(|p, _, _, cx| p.run_skill(PrSkillKind::Summary, cx))),
+        )
+        .child(
+            Button::new("pr-skill-review")
+                .label("Review")
+                .small()
+                .ghost()
+                .on_click(cx.listener(|p, _, _, cx| p.run_skill(PrSkillKind::Review, cx))),
+        )
+        .child(
+            Button::new("pr-summary-page")
+                .label("Open summary page")
+                .small()
+                .ghost()
+                .on_click(cx.listener(|p, _, _, cx| p.open_summary_page(cx))),
+        );
+    let mut out = v_flex().gap_1().child(bar);
+    if let Some(note) = &g.note {
+        out = out.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(note.clone()),
+        );
+    }
+
+    if let Some(f) = g.findings.as_ref().filter(|f| !f.items.is_empty()) {
+        out = out.child(section("Findings", cx));
+        for (i, it) in f.items.iter().enumerate() {
+            let colour = match it.severity.as_str() {
+                "Critical" | "High" => theme.danger,
+                "Medium" => theme.warning,
+                _ => theme.muted_foreground,
+            };
+            let mut head = h_flex()
+                .gap_1()
+                .child(chip(it.severity.clone(), colour))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(it.title.clone()),
+                );
+            if !it.location.is_empty() {
+                head = head.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.link)
+                        .child(it.location.clone()),
+                );
+            }
+            out = out.child(
+                v_flex()
+                    .id(("pr-finding", i))
+                    .gap_0p5()
+                    .child(head)
+                    .child(div().text_sm().child(it.problem.clone()))
+                    .child(h_flex().child(ask_button(
+                        ("pr-finding-draft", i),
+                        "Draft comment",
+                        pr.clone(),
+                        Some(it.comment_prompt()),
+                    ))),
+            );
+        }
+    }
+
+    let (specs, _, foreign) = file_groups(&g.files);
+    if !specs.is_empty() {
+        out = out.child(section("Specs", cx));
+        for i in specs {
+            let f = &g.files[i];
+            let open = g.open_spec == Some(i);
+            out = out.child(
+                h_flex()
+                    .id(("pr-spec", i))
+                    .gap_2()
+                    .text_sm()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.list_hover))
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        p.ghplus.open_spec = if p.ghplus.open_spec == Some(i) {
+                            None
+                        } else {
+                            Some(i)
+                        };
+                        cx.notify();
+                    }))
+                    .child(div().text_color(theme.link).child(f.path.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.success)
+                            .child(format!("+{}", f.added)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.danger)
+                            .child(format!("-{}", f.removed)),
+                    ),
+            );
+            if open {
+                out = out.child(
+                    div()
+                        .p_1()
+                        .rounded_sm()
+                        .bg(theme.muted)
+                        .text_xs()
+                        .font_family("monospace")
+                        .whitespace_normal()
+                        .children(f.text.lines().map(|l| {
+                            let c = match l.as_bytes().first() {
+                                Some(b'+') => theme.success,
+                                Some(b'-') => theme.danger,
+                                _ => theme.foreground,
+                            };
+                            div().text_color(c).child(l.to_owned())
+                        })),
+                );
+            }
+        }
+    }
+
+    if !foreign.is_empty() {
+        let label = match g.show_translations {
+            true => "Hide other-language translation files".to_owned(),
+            false => format!(
+                "{} other-language translation file{} folded ({})",
+                foreign.len(),
+                if foreign.len() == 1 { "" } else { "s" },
+                locales(&g.files, &foreign)
+            ),
+        };
+        out = out.child(
+            h_flex().child(
+                Button::new("pr-translations")
+                    .ghost()
+                    .xsmall()
+                    .label(label)
+                    .on_click(cx.listener(|p, _, _, cx| {
+                        p.ghplus.show_translations = !p.ghplus.show_translations;
+                        cx.notify();
+                    })),
+            ),
+        );
+        if g.show_translations {
+            for i in foreign {
+                out = out.child(muted_line(&g.files[i].path, cx));
+            }
+        }
+    }
+    if g.files.is_empty() && g.findings.is_none() {
+        out = out.child(muted("No review findings yet.", cx));
+    }
+    out
+}
+
+fn muted_line(text: &str, cx: &Context<DetailPane>) -> Div {
+    div()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f(path: &str) -> DiffFile {
+        DiffFile {
+            path: path.into(),
+            added: 1,
+            removed: 0,
+            text: String::new(),
+        }
+    }
+
+    #[test]
+    fn specs_are_picked_out_and_other_languages_fold() {
+        let files = vec![
+            f("src/a.rs"),
+            f("docs/specs/chat.md"),
+            f("po/de.po"),
+            f("po/en.po"),
+            f("locales/fr/messages.po"),
+            f("po/de_DE.po"),
+        ];
+        let (specs, rest, foreign) = file_groups(&files);
+        assert_eq!(specs, [1]);
+        assert_eq!(rest, [0, 3], "English translations stay in view");
+        assert_eq!(foreign, [2, 4, 5]);
+        assert_eq!(locales(&files, &foreign), "de, de_DE, fr");
+    }
+}
