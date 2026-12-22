@@ -23,6 +23,7 @@ fragment Poll on PullRequest {
   comments(last: 50) { nodes { id author { login __typename } body url createdAt } }
   reviews(last: 20) { nodes { id author { login __typename } body url createdAt } }
   latestReviews(first: 20) { nodes { author { login __typename } state } }
+  reviewRequests(first: 30) { nodes { requestedReviewer { __typename ... on Team { slug } } } }
 }
 "#;
 

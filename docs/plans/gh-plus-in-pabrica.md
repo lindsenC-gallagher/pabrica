@@ -44,7 +44,7 @@ Read from `gh-plus/bridge/server.mjs`, `bridge/lib/config.mjs` and `extension/ba
 | Specs tab | `/specs` | row history | **Left** (2026-12-20): needs a rule for which spec files belong to a PR; the row Files tab already opens any spec in the clone |
 | Description check | `/describe/update` | none | **Built** (2026-12-20): Check description on the PR pane proposes a `pabrica-description` card; opt-out markers hide it and block the post |
 | Work item check | `/workitem/ask` | `AB#` linking | **Built** (2026-12-20): Check work item gives a verdict per acceptance criterion in the PR's chat |
-| Big PR, duplicates, team reviewers, translations | `/robot/ignore`, `/viewed` | none | **Built** (2026-12-20) except translations: warnings on the PR pane. **Left**: translations, and re-requesting dropped teams (a provider write with no click) |
+| Big PR, duplicates, team reviewers, translations | `/robot/ignore`, `/viewed` | none | **Built** (2026-12-20): warnings on the PR pane. **Built** (2026-12-22): the GitHub poll asks again for review from a team that vanished in the same poll as a new review of mine (`github/teams.rs`); not on drafts. Translations: see below |
 | Standup follow-ups | `/standup/undo` | todo list (`core/src/todo.rs`) | Part |
 | Unslop | `/unslop` | none | **Built** (2026-12-20): Plain words on a card |
 | Guard refusals | `/guard/seen` | `agents/src/contain.rs`, C7, C8 | Part |

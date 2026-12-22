@@ -5,6 +5,7 @@
 
 mod graphql;
 mod rest;
+mod teams;
 #[cfg(test)]
 mod tests;
 
@@ -121,6 +122,8 @@ struct State {
     issues_seen: crate::provider::SeenKeys,
     /// Each searched issue's `updated_at`; an unchanged issue's comments are not fetched again.
     issue_updates: HashMap<String, pabrica_core::Timestamp>,
+    /// Teams each open PR asked to review at the last poll, to put back the ones my review drops.
+    teams: HashMap<PrRef, teams::TeamsSeen>,
 }
 
 pub struct GithubProvider {
@@ -261,6 +264,7 @@ impl GithubProvider {
                     return Err(e);
                 }
                 out.extend(self.observe(pr, &node, me)?);
+                self.keep_teams(pr, &node, me).await?;
             }
         }
         Ok(out)
@@ -294,6 +298,47 @@ impl GithubProvider {
                     break;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Asks again for review from teams GitHub dropped when I reviewed. A failed request is
+    /// logged and not retried, so it never fails the round.
+    async fn keep_teams(
+        &self,
+        pr: &PrRef,
+        node: &PrNode,
+        me: &Identity,
+    ) -> Result<(), ProviderError> {
+        if node.state != "OPEN" || me.login.is_empty() {
+            state!(self).teams.remove(pr);
+            return Ok(());
+        }
+        let mine: Vec<_> = node
+            .reviews
+            .iter()
+            .filter(|r| me.is(&r.author_login()))
+            .map(|r| r.created_at)
+            .collect();
+        let now = node.team_reviewers();
+        let restore = {
+            let mut st = state!(self);
+            let (restore, seen) =
+                teams::teams_to_restore(st.teams.get(pr), &now, &mine, node.is_draft);
+            st.teams.insert(pr.clone(), seen);
+            restore
+        };
+        if restore.is_empty() {
+            return Ok(());
+        }
+        let url = self.api(&format!(
+            "/repos/{}/pulls/{}/requested_reviewers",
+            pr.repo, pr.number
+        ));
+        let body = serde_json::json!({ "team_reviewers": restore });
+        match self.client.send(Method::Post, &url, Some(&body)).await {
+            Ok(_) => tracing::info!(%pr, teams = ?restore, "re-requested teams my review dropped"),
+            Err(e) => tracing::warn!(%pr, error = %e, "could not re-request teams"),
         }
         Ok(())
     }

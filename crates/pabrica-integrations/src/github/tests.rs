@@ -1358,3 +1358,37 @@ async fn replies_comments_descriptions_and_diffs_go_to_the_right_routes() {
         1
     );
 }
+
+#[tokio::test]
+async fn a_team_my_review_dropped_is_asked_again() {
+    let fake = FakeTransport::new();
+    quiet(&fake);
+    let team = serde_json::json!({"nodes": [{"requestedReviewer": {"__typename": "Team", "slug": "web"}}]});
+    let review = serde_json::json!({"nodes": [{"id": "R1", "author": {"login": "octo-me", "__typename": "User"},
+        "body": "", "url": "https://github.com/acme/web/pull/12#r1", "createdAt": "2026-12-01T09:05:00Z"}]});
+    let (t1, r2) = (team.clone(), review.clone());
+    fake.on(Method::Post, GQL, p0_with(|p| p["reviewRequests"] = t1))
+        .on(Method::Post, GQL, p0_with(|p| p["reviews"] = r2))
+        .on(Method::Post, GQL, p0_with(|p| p["reviews"] = review));
+    let teams_url = format!("{API}/repos/acme/web/pulls/12/requested_reviewers");
+    fake.on(Method::Post, &teams_url, json(201, "{}"));
+    let gh = provider(&fake);
+    let t = Tracked {
+        hot_prs: vec![pr("acme/web", 12)],
+        ..Default::default()
+    };
+    for _ in 0..3 {
+        gh.poll(&t).await.unwrap();
+    }
+    let asked: Vec<_> = fake
+        .requests()
+        .into_iter()
+        .filter(|r| r.url == teams_url)
+        .map(|r| String::from_utf8_lossy(r.body.as_deref().unwrap_or_default()).into_owned())
+        .collect();
+    assert_eq!(
+        asked,
+        vec![r#"{"team_reviewers":["web"]}"#],
+        "once, for my new review"
+    );
+}
