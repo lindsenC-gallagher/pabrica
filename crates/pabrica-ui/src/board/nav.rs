@@ -920,6 +920,11 @@ mod tests {
         assert!(!can_update_branch(&v));
         v.pr.as_mut().unwrap().mergeable = Mergeable::Behind;
         assert!(can_update_branch(&v), "behind: Update branch shows");
+        assert_eq!(
+            merge_text(v.pr.as_ref().unwrap()).0,
+            "behind",
+            "the Merge line says so"
+        );
         v.pr.as_mut().unwrap().mergeable = Mergeable::Mergeable;
         v.row.kind = RowKind::PrReview;
         assert!(!ready_to_merge(&v), "someone else's PR");
@@ -1477,6 +1482,9 @@ pub fn merge_text(pr: &pabrica_core::PrSnapshot) -> (&'static str, crate::detail
     }
     if pr.checks == C::Failure {
         return ("ci fail", Bad);
+    }
+    if pr.mergeable == M::Behind {
+        return ("behind", Busy);
     }
     let review_ok = matches!(pr.review, R::Approved | R::None);
     let checks_ok = matches!(pr.checks, C::Success | C::None);

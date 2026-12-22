@@ -9,6 +9,9 @@ use pabrica_integrations::ProviderAction;
 use crate::persist::Change;
 use crate::state::{Effect, IntegrationPrefs, State, open_action};
 
+/// Dedupe key prefix of the "Behind main" notification.
+const BEHIND: &str = "behind:";
+
 impl State {
     pub(crate) fn me_on(&self, provider: &ProviderId) -> Identity {
         self.identities
@@ -221,6 +224,9 @@ impl State {
                 }
             }
             EventKind::MergeQueueLeft => self.on_merge_queue_left(row_id, now),
+            EventKind::BranchBehind { head_sha } if row.kind != RowKind::PrReview => {
+                self.notify_behind(&row, &ev.target, head_sha, now)
+            }
             EventKind::CiPassed { .. } => {
                 for kind in [TaskKind::FixCi, TaskKind::FixTests] {
                     self.supersede_waiting(row_id, kind, now);
@@ -262,6 +268,46 @@ impl State {
             _ => {}
         }
         self.check_close(row_id, now);
+    }
+
+    /// My PR fell behind its base: no task (updating can reset approvals), but I hear of it.
+    fn notify_behind(&mut self, row: &Row, target: &EntityRef, head_sha: &str, now: Timestamp) {
+        let EntityRef::Pr(pr) = target else { return };
+        let base = self
+            .pr_snapshot(pr)
+            .map_or_else(|| "its base".to_owned(), |s| s.base_branch.clone());
+        let open = open_action(EntityRef::Row(row.id.clone()));
+        let update = NotificationAction {
+            label: "Update branch".into(),
+            command: Command::RowUpdateBranch { id: row.id.clone() },
+        };
+        self.notify(
+            NotificationKind::Custom,
+            format!("Behind {base}: {} #{}", row.title, pr.number),
+            "Update branch merges the base in and pushes. Approvals may reset.".into(),
+            Some(EntityRef::Row(row.id.clone())),
+            vec![open, update],
+            format!("{BEHIND}{pr}@{head_sha}"),
+            now,
+        );
+    }
+
+    /// The PR caught up with its base: its "Behind" notifications are done.
+    fn resolve_behind(&mut self, pr: &PrRef, now: Timestamp) {
+        let key = format!("{BEHIND}{pr}@");
+        let mut any = false;
+        for n in self
+            .notifications
+            .iter_mut()
+            .filter(|n| n.resolved_at.is_none() && n.dedupe_key.starts_with(&key))
+        {
+            n.resolved_at = Some(now);
+            self.out.changes.push(Change::Notification(n.clone()));
+            any = true;
+        }
+        if any {
+            self.out.events.push(Event::NotificationsChanged);
+        }
     }
 
     fn close_kind(&mut self, row: &RowId, kind: TaskKind, res: Resolution, now: Timestamp) {
@@ -311,6 +357,10 @@ impl State {
             EventKind::PrDraft => s.draft = true,
             EventKind::PrReady => s.draft = false,
             EventKind::MergeQueueLeft => s.in_merge_queue = false,
+            // Only the poll says when it is no longer behind; till then the card offers Update branch.
+            EventKind::BranchBehind { .. } if s.state == PrState::Open => {
+                s.mergeable = Mergeable::Behind
+            }
             _ => return,
         }
         s.updated_at = now;
@@ -336,6 +386,9 @@ impl State {
         }
         self.out.changes.push(Change::Pr(d.snapshot.clone()));
         self.board_changed(EntityRef::Pr(pr.clone()));
+        if d.snapshot.mergeable != Mergeable::Behind {
+            self.resolve_behind(&pr, now);
+        }
         self.infer_titles();
         self.auto_start_from_pr(&d.snapshot, now);
         // New commits since merge-ready: that Merge task no longer matches what I would merge.
@@ -1362,5 +1415,69 @@ mod tests {
         ] {
             assert!(!may(c), "{c}");
         }
+    }
+}
+
+#[cfg(test)]
+mod behind_tests {
+    use chrono::{TimeZone, Utc};
+    use pabrica_config::Config;
+
+    use super::*;
+
+    #[test]
+    fn a_branch_behind_shows_on_the_card_and_notifies_with_update_branch() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 22, 8, 0, 0).unwrap();
+        let mut s = State::new(Default::default(), &Config::default(), now);
+        let row = s.create_row(NewRow::new(RowKind::Feature, "Export"), now);
+        let pr = PrRef {
+            provider: "github:github.com".into(),
+            repo: "o/r".into(),
+            number: 42,
+        };
+        let i = s.row_index(&row).unwrap();
+        s.rows[i].pr = Some(pr.clone());
+        s.prs.push(PrSnapshot {
+            pr: pr.clone(),
+            title: "Export".into(),
+            state: PrState::Open,
+            draft: false,
+            mergeable: Mergeable::Mergeable,
+            review: ReviewDecision::Approved,
+            checks: CheckRollup::Success,
+            head_sha: "abc".into(),
+            head_branch: "export".into(),
+            base_branch: "main".into(),
+            open_threads: 0,
+            updated_at: now,
+            url: String::new(),
+            my_review: None,
+            in_merge_queue: false,
+            approvers: vec![],
+        });
+        let kind = EventKind::BranchBehind {
+            head_sha: "abc".into(),
+        };
+        s.on_integration(
+            IntegrationEvent::new(EntityRef::Pr(pr.clone()), kind, now),
+            now,
+        );
+        assert_eq!(s.pr_snapshot(&pr).unwrap().mergeable, Mergeable::Behind);
+        let n = s.notifications.last().unwrap().clone();
+        assert_eq!(n.title, "Behind main: Export #42");
+        assert!(
+            n.actions
+                .iter()
+                .any(|a| a.command == Command::RowUpdateBranch { id: row.clone() })
+        );
+        assert!(
+            !s.tasks.iter().any(|t| t.kind == TaskKind::UpdateBranch),
+            "I start the update myself"
+        );
+        s.resolve_behind(&pr, now);
+        assert!(
+            s.notifications.last().unwrap().resolved_at.is_some(),
+            "caught up"
+        );
     }
 }

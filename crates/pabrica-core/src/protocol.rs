@@ -149,6 +149,14 @@ pub enum Command {
         #[serde(default)]
         note: Option<String>,
     },
+    /// Approves a plan waiting on me (`task.triage` with `fix`), so scripts and Claude can find it.
+    /// `note` is kept as a decision. To send a plan back, reply on it or `task.triage` with `fix: false`.
+    #[serde(rename = "plan.approve")]
+    PlanApprove {
+        id: TaskId,
+        #[serde(default)]
+        note: Option<String>,
+    },
 
     // ---- agent / session ----
     #[serde(rename = "agent.list")]
@@ -918,7 +926,12 @@ impl Command {
         ),
         m(
             "task.triage",
-            "Decide a triaged review comment: fix it (an agent applies the verdict) or dismiss it",
+            "Decide a blocked task: a triaged review comment (fix or dismiss), a plan (approve, or send back with a note) or a Fill in TFS draft (write or discard)",
+            Access::AgentDenied,
+        ),
+        m(
+            "plan.approve",
+            "Approve a plan waiting on you, so the row goes on to Develop; note is kept as a decision",
             Access::AgentDenied,
         ),
         m("agent.list", "The agent roster", Access::Read),
@@ -1361,7 +1374,11 @@ impl Command {
             "Run a named UI action in the window, as its key would, such as pabrica::ShowTodo or board::CloseRow",
             Access::NoSession,
         ),
-        m("app.screen", "What is on screen now", Access::Read),
+        m(
+            "app.screen",
+            "What is on screen now; `tab` names a tab in front of the page, which is then the page behind it",
+            Access::Read,
+        ),
         m(
             "app.set_actions",
             "App window only: the UI action names app.action accepts",
@@ -1457,6 +1474,7 @@ impl Command {
             TaskAssign { .. } => "task.assign",
             TaskMove { .. } => "task.move",
             TaskTriage { .. } => "task.triage",
+            PlanApprove { .. } => "plan.approve",
             TaskStart { .. } => "task.start",
             AgentList => "agent.list",
             SessionList { .. } => "session.list",

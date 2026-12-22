@@ -394,6 +394,13 @@ impl FakeState {
                 }
                 (Reply::Ok, board(vec![EntityRef::Task(id)]))
             }
+            PlanApprove { id, note } => {
+                return self.handle(TaskTriage {
+                    id,
+                    fix: true,
+                    note,
+                });
+            }
             TaskTriage { id, fix, .. } => {
                 // A plan or work item draft: approve or apply closes it, else it is dropped.
                 let kind = self.tasks[self.task_index(&id)?].kind;

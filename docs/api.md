@@ -332,10 +332,20 @@ pabrica api task.move '{"id":"task_3","to":"waiting"}'
 
 #### `task.triage`
 
-Decide a triaged review comment: fix it (an agent applies the verdict) or dismiss it. Changes state. Not from an agent session; a chat always asks first.
+Decide a blocked task: a triaged review comment (fix or dismiss), a plan (approve, or send back with a note) or a Fill in TFS draft (write or discard). Changes state. Not from an agent session; a chat always asks first.
 
 ```sh
 pabrica api task.triage '{"fix":true,"id":"task_3","note":"Keep the 404"}'
+```
+
+### plan
+
+#### `plan.approve`
+
+Approve a plan waiting on you, so the row goes on to Develop; note is kept as a decision. Changes state. Not from an agent session; a chat always asks first.
+
+```sh
+pabrica api plan.approve '{"id":"task_3","note":"Ship it behind the flag"}'
 ```
 
 ### agent
@@ -1318,8 +1328,7 @@ pabrica api app.action '{"name":"pabrica::ShowTodo"}'
 
 #### `app.screen`
 
-What is on screen now. Read-only.
-When a tab is in front (a web, Files, pod log or terminal tab), `tab` names it, such as `"Web tab: https://example.com"`, and `page` is the page behind it.
+What is on screen now; `tab` names a tab in front of the page, which is then the page behind it. Read-only.
 
 ```sh
 pabrica api app.screen

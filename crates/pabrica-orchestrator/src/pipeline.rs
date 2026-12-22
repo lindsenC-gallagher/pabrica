@@ -472,12 +472,22 @@ impl State {
             _ => "Work item changes ready for your review",
         };
         let target = EntityRef::Task(id.clone());
+        let mut actions = vec![open_action(target.clone())];
+        if self.tasks[i].kind == TaskKind::Plan {
+            actions.push(NotificationAction {
+                label: "Approve plan".into(),
+                command: Command::PlanApprove {
+                    id: id.clone(),
+                    note: None,
+                },
+            });
+        }
         self.notify(
             NotificationKind::HumanReviewReady,
             format!("{what}: {row}"),
             String::new(),
             Some(target.clone()),
-            vec![open_action(target)],
+            actions,
             format!("review:{id}:{}", now.timestamp_micros()),
             now,
         );
@@ -783,6 +793,44 @@ mod skip_tests {
             n.body.contains("did not run: No repo on this row."),
             "{}",
             n.body
+        );
+    }
+
+    #[test]
+    fn plan_approve_approves_a_plan_waiting_on_me_and_its_toast_offers_it() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 22, 8, 0, 0).unwrap();
+        let mut s = State::new(Default::default(), &Config::default(), now);
+        let row = s.create_row(NewRow::new(RowKind::Feature, "Export"), now);
+        let id = |s: &State, k: TaskKind| {
+            let t = s.tasks.iter().find(|t| t.row_id == row && t.kind == k);
+            t.unwrap().id.clone()
+        };
+        let plan = id(&s, TaskKind::Plan);
+        let research = id(&s, TaskKind::Research);
+        s.handle(Command::TaskStart { id: plan.clone() }, now)
+            .unwrap();
+        s.hold_for_me(&plan, BlockReason::PlanReview, now).unwrap();
+        let approve = Command::PlanApprove {
+            id: plan.clone(),
+            note: None,
+        };
+        let n = s.notifications.last().unwrap();
+        assert!(
+            n.actions.iter().any(|a| a.command == approve),
+            "{:?}",
+            n.actions
+        );
+
+        let not_a_plan = Command::PlanApprove {
+            id: research,
+            note: None,
+        };
+        assert!(s.handle(not_a_plan, now).is_err());
+        s.handle(approve, now).unwrap();
+        let t = s.task(&plan).unwrap();
+        assert_eq!(
+            (t.status, t.resolution),
+            (TaskStatus::Closed, Some(Resolution::Done))
         );
     }
 }

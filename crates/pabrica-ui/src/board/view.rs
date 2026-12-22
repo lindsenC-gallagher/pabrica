@@ -889,6 +889,11 @@ fn row_header(
             let open = p.state == pabrica_core::PrState::Open;
             let (a, at) = super::nav::approved_text(p);
             let (m, mt) = super::nav::merge_text(p);
+            // "behind main": hosts give no count, so the base it is behind is what it says.
+            let m = match m {
+                "behind" => format!("behind {}", p.base_branch),
+                m => m.to_owned(),
+            };
             let who = if p.approvers.is_empty() {
                 "No approvals yet".to_owned()
             } else {
@@ -921,7 +926,7 @@ fn row_header(
                 .into_iter()
                 .chain([line()
                     .child(label("Merge:".into()))
-                    .child(value(m.into()).text_color(tone(mt)))
+                    .child(value(m).text_color(tone(mt)))
                     .children(behind)])
                 .collect()
         })

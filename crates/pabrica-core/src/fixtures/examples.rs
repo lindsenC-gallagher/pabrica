@@ -132,6 +132,10 @@ pub fn examples() -> Vec<Command> {
             fix: true,
             note: Some("Keep the 404".into()),
         },
+        PlanApprove {
+            id: task(),
+            note: Some("Ship it behind the flag".into()),
+        },
         AgentList,
         SessionList { task: Some(task()) },
         SessionTranscript {

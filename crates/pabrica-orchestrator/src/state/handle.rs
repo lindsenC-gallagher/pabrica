@@ -279,6 +279,17 @@ impl State {
                 self.settle_all(now);
                 Reply::Ok
             }
+            PlanApprove { id, note } => {
+                if self.task(&id)?.kind != TaskKind::Plan {
+                    return Err(EngineError::new(
+                        ErrorCode::Rule,
+                        "only a plan can be approved",
+                    ));
+                }
+                self.triage(&id, true, note, now)?;
+                self.settle_all(now);
+                Reply::Ok
+            }
             TaskStart { id } => {
                 self.move_task(
                     &id,
