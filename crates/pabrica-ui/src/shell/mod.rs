@@ -82,6 +82,7 @@ pub fn page_of(route: &Route) -> Page {
         Route::Logs => Page::Logs,
         Route::Timesheet => Page::Timesheet,
         Route::Inbox => Page::Inbox,
+        Route::Prs => Page::Prs,
         Route::Settings(_) => Page::Settings,
         Route::Entity(_) => Page::Board,
     }
@@ -194,6 +195,8 @@ pub struct Workspace {
     logs: Entity<crate::logs::LogsPage>,
     timesheet: Entity<crate::timesheet::TimesheetPage>,
     inbox: Entity<crate::inbox::InboxPage>,
+    /// GitHub's PR inbox; its web view is made on the first visit and kept.
+    prs: Entity<crate::prs::PrsPage>,
     settings: Entity<SettingsPage>,
     /// Detail of the entity opened from search, history or a toast.
     detail: Option<(Entity<DetailPane>, Subscription)>,
@@ -274,6 +277,7 @@ impl Workspace {
                 .join("timesheet");
             crate::timesheet::TimesheetPage::new(dir, window, cx)
         });
+        let prs = cx.new(crate::prs::PrsPage::new);
         let settings = cx.new(|cx| SettingsPage::new(engine.clone(), window, cx));
         let chat_panel = cx.new(|cx| ChatPanel::new(engine.clone(), window, cx));
         let voice = crate::voice::Voice::install(engine.clone(), cx);
@@ -513,6 +517,7 @@ impl Workspace {
             logs,
             timesheet,
             inbox,
+            prs,
             settings,
             detail: None,
             tabs: Vec::new(),

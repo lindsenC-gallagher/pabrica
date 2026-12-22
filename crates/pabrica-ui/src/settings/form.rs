@@ -616,6 +616,7 @@ pub const CONTROLLED: &[&str] = &[
     "features.rest",
     "features.logs",
     "features.timesheet",
+    "features.prs",
     "voice.enabled",
     "voice.model",
     "voice.speak_answers",

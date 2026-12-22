@@ -342,6 +342,12 @@ impl SettingsPage {
                 "Fill in your OnePlan timesheet from your Outlook calendar. Off hides the page and its keys.",
                 cx,
             ))
+            .child(self.switch_row(
+                "features.prs",
+                "PRs page",
+                "GitHub's PR inbox in a web view, below Board. Off hides the page and its keys.",
+                cx,
+            ))
             .child(self.row(
                 "app.default_page",
                 "Default page",
@@ -1561,6 +1567,7 @@ fn page_slug(p: Page) -> &'static str {
         Page::Logs => "logs",
         Page::Timesheet => "timesheet",
         Page::Inbox => "inbox",
+        Page::Prs => "prs",
         Page::Settings => "settings",
     }
 }

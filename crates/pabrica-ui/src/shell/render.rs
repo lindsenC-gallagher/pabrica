@@ -165,6 +165,10 @@ impl Render for Workspace {
                     && !covered,
             );
         }
+        if let Some(pane) = self.prs.read(cx).pane() {
+            pane.read(cx)
+                .set_shown(!in_tab && self.page == Page::Prs && !covered);
+        }
         let main = div()
             .relative()
             .flex_1()

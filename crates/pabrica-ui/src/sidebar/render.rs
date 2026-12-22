@@ -37,6 +37,22 @@ pub(super) fn badge(n: u32, bg: Hsla, fg: Hsla) -> impl IntoElement {
         .child(n.to_string())
 }
 
+/// The PRs entry's tooltip: my PR numbers, then its keys.
+fn prs_tip(mine: crate::prs::MyPrs, cx: &App) -> String {
+    let keys: Vec<String> = [
+        keys_of(&crate::keymap::ShowPrs, cx),
+        keys_of(&crate::keymap::Leader, cx).map(|k| format!("{k} g")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    format!(
+        "GitHub's PR inbox. Your open PRs: {}\n{}",
+        mine.label(),
+        keys.join(", ")
+    )
+}
+
 /// The header button that collapses the sidebar to icons, or expands it again.
 pub(super) fn collapse_button(collapsed: bool, cx: &App) -> Button {
     let keys = keys_of(&keymap::ToggleSidebar, cx).unwrap_or_default();
@@ -85,6 +101,15 @@ impl Render for Sidebar {
             if page == Page::Board && self.answered > 0 {
                 right = right.child(badge(self.answered, answered_green, success_fg));
             }
+            if page == Page::Prs {
+                let t = cx.theme();
+                if self.my_prs.draft > 0 {
+                    right = right.child(badge(self.my_prs.draft, t.muted, t.muted_foreground));
+                }
+                if self.my_prs.review > 0 {
+                    right = right.child(badge(self.my_prs.review, t.info, t.info_foreground));
+                }
+            }
             if let Some(keys) = keys_of(page_action(page).as_ref(), cx) {
                 right = right.child(div().text_xs().text_color(muted).child(keys));
             }
@@ -92,9 +117,22 @@ impl Render for Sidebar {
             // Collapsed, the badge has no room, so the icon takes its colour.
             if collapsed && count.0 > 0 {
                 icon = icon.text_color(count.1);
+            } else if collapsed && page == Page::Prs && self.my_prs.review > 0 {
+                icon = icon.text_color(cx.theme().info);
             }
             let icon = icon.into_any_element();
-            let mut row = self.row(i, focused, icon, page.label().into(), right, cx);
+            let label: SharedString = match page {
+                // Collapsed, the tooltip is the label, so it carries the numbers.
+                Page::Prs if collapsed => format!("PRs: {}", self.my_prs.label()).into(),
+                _ => page.label().into(),
+            };
+            let mut row = self.row(i, focused, icon, label, right, cx);
+            if page == Page::Prs && !collapsed {
+                let tip = prs_tip(self.my_prs, cx);
+                row = row.tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                });
+            }
             if page == self.page {
                 let t = cx.theme();
                 row = row

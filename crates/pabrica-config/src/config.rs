@@ -58,6 +58,8 @@ pub struct FeaturesConfig {
     pub logs: bool,
     /// The Timesheet page: the week's Outlook calendar matched to OnePlan tasks.
     pub timesheet: bool,
+    /// The PRs page: GitHub's PR inbox in a web view, below Board in the sidebar.
+    pub prs: bool,
 }
 
 impl Default for FeaturesConfig {
@@ -67,6 +69,7 @@ impl Default for FeaturesConfig {
             rest: true,
             logs: true,
             timesheet: true,
+            prs: true,
         }
     }
 }
@@ -774,6 +777,17 @@ mod tests {
         assert!(Config::default().features.rest);
         assert!(Config::default().features.logs);
         assert!(Config::default().features.timesheet);
+        assert!(Config::default().features.prs);
+        assert!(
+            Config::default().ui.pr_inbox_url.is_empty(),
+            "empty picks GitHub's inbox"
+        );
+        assert!(
+            serde_json::to_value(Config::default().ui)
+                .unwrap()
+                .get("pr_inbox_url")
+                .is_none()
+        );
         let c: Config = serde_saphyr::from_str("features:\n  devops: false\n").unwrap();
         assert!(!c.features.devops);
     }
@@ -1057,6 +1071,9 @@ pub struct UiConfig {
     /// The row Files tab editor.
     #[serde(skip_serializing_if = "EditorUiConfig::is_default")]
     pub editor: EditorUiConfig,
+    /// The page the PRs page shows. Empty means GitHub's PR inbox on the first GitHub account's host.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pr_inbox_url: String,
 }
 
 /// The row Files tab editor.
@@ -1127,6 +1144,7 @@ impl Default for UiConfig {
             pins: Vec::new(),
             web_keys: WebKeysConfig::default(),
             editor: EditorUiConfig::default(),
+            pr_inbox_url: String::new(),
         }
     }
 }

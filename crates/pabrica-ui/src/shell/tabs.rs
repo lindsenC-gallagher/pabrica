@@ -163,8 +163,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The web tab or pinned page on show, if any.
-    pub(super) fn shown_web(&self) -> Option<Entity<WebPane>> {
+    /// The web tab, pinned page or PRs page on show, if any.
+    pub(super) fn shown_web(&self, cx: &gpui::App) -> Option<Entity<WebPane>> {
         if self.preview.is_some() || self.term_active {
             return None;
         }
@@ -176,7 +176,11 @@ impl Workspace {
             .active_pin
             .and_then(|i| self.pinned.get(i))
             .map(|(p, _)| p);
-        tab.or(pin).cloned()
+        let prs =
+            (self.page == Page::Prs && self.active_tab.is_none() && self.active_pin.is_none())
+                .then(|| self.prs.read(cx).pane())
+                .flatten();
+        tab.or(pin).or(prs).cloned()
     }
 
     /// Ctrl+Tab: the next of the app and its web tabs, wrapping round.

@@ -47,12 +47,21 @@
     }
   }
 
-  // PR lists: colour each PR pabrica has on its board, as gh-plus did.
+  // PR lists: colour each PR pabrica has on its board, as gh-plus did. The list is asked for
+  // at most every 30 seconds; rows are recoloured as GitHub draws them.
+  let inbox = null;
+  let asked = 0;
   async function colourList() {
-    const inbox = await P.ask('inbox.get').catch(() => null);
+    if (Date.now() - asked > 30000) {
+      asked = Date.now();
+      inbox = await P.ask('inbox.get').catch(() => null);
+    }
     if (!inbox) return;
     const byUrl = new Map(inbox.map((p) => [p.url.replace(/\/$/, '').toLowerCase(), p]));
-    for (const row of document.querySelectorAll('[id^="issue_"], .js-issue-row')) {
+    // Classic lists have issue rows; the pulls inbox has a list item per PR.
+    const rows = new Set(document.querySelectorAll('[id^="issue_"], .js-issue-row'));
+    for (const a of document.querySelectorAll('li a[href*="/pull/"]')) rows.add(a.closest('li'));
+    for (const row of rows) {
       const link = row.querySelector('a[href*="/pull/"]');
       const hit = link && byUrl.get(new URL(link.href).href.split(/[?#]/)[0].replace(/\/$/, '').toLowerCase());
       row.classList.forEach((c) => c.startsWith('pabrica-c-') && row.classList.remove(c));
@@ -64,12 +73,13 @@
 
   let last = '';
   const run = () => {
-    if (location.href === last) return;
-    last = location.href;
-    const pr = prOf(location.pathname);
-    if (pr) prPanel(pr).catch(() => {});
-    else document.getElementById('pabrica-pr')?.remove();
-    if (/\/pulls\b|\/pulls$/.test(location.pathname)) colourList();
+    if (location.href !== last) {
+      last = location.href;
+      const pr = prOf(location.pathname);
+      if (pr) prPanel(pr).catch(() => {});
+      else document.getElementById('pabrica-pr')?.remove();
+    }
+    if (/\/pulls\b/.test(location.pathname)) colourList();
   };
   run();
   // GitHub swaps pages without a reload.

@@ -280,6 +280,7 @@ impl Workspace {
                     cx,
                 );
                 crate::webview::init(&config, ws.engine.clone(), cx);
+                ws.prs.update(cx, |p, cx| p.set_config(&config, cx));
                 if starting {
                     panel::init(ws.engine.clone(), Panels::from_config(&config), cx);
                     window.refresh();
@@ -462,6 +463,7 @@ impl Workspace {
             Page::Logs => self.logs.clone().into_any_element(),
             Page::Timesheet => self.timesheet.clone().into_any_element(),
             Page::Inbox => self.inbox.clone().into_any_element(),
+            Page::Prs => self.prs.clone().into_any_element(),
             Page::Settings => self.settings.clone().into_any_element(),
         }
     }

@@ -23,6 +23,7 @@ mod link_picker;
 mod markdown;
 mod palette;
 mod panel;
+mod prs;
 mod reading_cursor;
 mod rest;
 mod restore;

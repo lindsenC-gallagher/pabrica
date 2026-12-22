@@ -202,6 +202,14 @@ pub struct Sidebar {
     blocked: u32,
     answered: u32,
     todo_due: u32,
+    /// My open GitHub PRs, for the PRs entry's numbers.
+    pub(crate) my_prs: crate::prs::MyPrs,
+    /// The same from my board rows, the fallback when the search fails.
+    board_prs: crate::prs::MyPrs,
+    /// The last `author:@me` search's hits, the poll it followed, and when it ran.
+    pr_hits: Option<Vec<pabrica_core::RemoteHit>>,
+    pr_seen: Option<pabrica_core::Timestamp>,
+    pr_at: Option<std::time::Instant>,
     unread: BTreeMap<NotifyGroup, u32>,
     /// Unread titles per group, newest first, for the icons' hover list.
     unread_titles: BTreeMap<NotifyGroup, Vec<String>>,
@@ -270,6 +278,11 @@ impl Sidebar {
             blocked: 0,
             answered: 0,
             todo_due: 0,
+            my_prs: Default::default(),
+            board_prs: Default::default(),
+            pr_hits: None,
+            pr_seen: None,
+            pr_at: None,
             unread: BTreeMap::new(),
             unread_titles: BTreeMap::new(),
             manual_kinds: BTreeSet::new(),
@@ -321,6 +334,7 @@ impl Sidebar {
                     s.blocked = b.counts.blocked;
                     s.answered = b.counts.answered;
                     s.active = active_agents(&b);
+                    s.board_prs = crate::prs::mine_on_board(&b.rows);
                 }
                 if let Ok(Reply::Agents(a)) = roster {
                     s.roster = a
@@ -343,6 +357,10 @@ impl Sidebar {
                 if let Ok(Reply::Integrations(h)) = health {
                     s.health = h;
                 }
+                let github = match &config {
+                    Ok(Reply::Config(c)) => Some(crate::prs::github_ids(c)),
+                    _ => None,
+                };
                 if let Ok(Reply::Config(c)) = config {
                     s.set_pins(&c, cx);
                     s.container_agents = container_agents(&c);
@@ -360,7 +378,40 @@ impl Sidebar {
                 if let Ok(Reply::Orchestrator(q)) = queue {
                     s.queue = Some(q);
                 }
+                if let Some(ids) = github {
+                    s.search_my_prs(ids, cx);
+                }
+                s.my_prs = crate::prs::pick(s.pr_hits.as_deref(), s.board_prs);
                 s.cursor = s.cursor.min(s.len().saturating_sub(1));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Searches GitHub for my open PRs after a new poll, at most every half minute and only
+    /// with quota to spare; the board's rows count meanwhile.
+    fn search_my_prs(&mut self, ids: Vec<pabrica_core::ProviderId>, cx: &mut Context<Self>) {
+        let poll = crate::prs::newest_poll(&self.health, &ids, chrono::Utc::now());
+        let since = self.pr_at.map(|t| t.elapsed());
+        if !crate::prs::search_due(poll, self.pr_seen, since) {
+            return;
+        }
+        (self.pr_seen, self.pr_at) = (poll, Some(std::time::Instant::now()));
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let reply = engine
+                .call(Command::SearchRemote {
+                    text: crate::prs::MINE_QUERY.into(),
+                    providers: ids,
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.pr_hits = match reply {
+                    Ok(Reply::RemoteHits(h)) => Some(h),
+                    _ => None,
+                };
+                s.my_prs = crate::prs::pick(s.pr_hits.as_deref(), s.board_prs);
                 cx.notify();
             });
         })
@@ -851,6 +902,7 @@ pub fn page_route(p: Page) -> Route {
         Page::Logs => Route::Logs,
         Page::Timesheet => Route::Timesheet,
         Page::Inbox => Route::Inbox,
+        Page::Prs => Route::Prs,
         Page::Settings => Route::Settings(None),
     }
 }
@@ -865,6 +917,7 @@ fn page_icon(p: Page) -> IconName {
         Page::Logs => IconName::FileText,
         Page::Timesheet => IconName::Calendar,
         Page::Inbox => IconName::Inbox,
+        Page::Prs => IconName::Github,
         Page::Settings => IconName::Settings,
     }
 }
@@ -879,6 +932,7 @@ fn page_action(p: Page) -> Box<dyn Action> {
         Page::Logs => Box::new(crate::keymap::ShowLogs),
         Page::Timesheet => Box::new(ShowTimesheet),
         Page::Inbox => Box::new(ShowInbox),
+        Page::Prs => Box::new(crate::keymap::ShowPrs),
         Page::Settings => Box::new(ShowSettings),
     }
 }

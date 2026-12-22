@@ -111,6 +111,7 @@ pub static ROOT: &[Entry] = &[
     run("l", "pabrica::ShowLogs"),
     run("T", "pabrica::ShowTimesheet"),
     run("I", "pabrica::ShowInbox"),
+    run("g", "pabrica::ShowPrs"),
     run("s", "pabrica::ShowSettings"),
     group("n", "Notifications", FEED),
     run("q", "pabrica::ToggleQueue"),

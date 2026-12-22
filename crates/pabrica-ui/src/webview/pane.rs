@@ -62,6 +62,8 @@ pub struct WebPane {
     /// The key settings the page last got, so only a change is sent.
     keys: pabrica_config::WebKeysConfig,
     _keys: gpui::Subscription,
+    /// Set on the PRs page: links leave the inbox for app tabs, and the extension's scripts run.
+    inbox: Option<crate::prs::InboxMode>,
 }
 
 impl EventEmitter<NewTab> for WebPane {}
@@ -77,17 +79,36 @@ fn data_dir() -> PathBuf {
 impl WebPane {
     /// Creates the web view as a child of `window`, once the current update is over.
     pub fn new(url: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_mode(url, None, window, cx)
+    }
+
+    /// The PRs page's pane: GitHub's inbox, with its own small toolbar.
+    pub fn new_inbox(
+        url: String,
+        mode: crate::prs::InboxMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_mode(url, Some(mode), window, cx)
+    }
+
+    fn with_mode(
+        url: String,
+        inbox: Option<crate::prs::InboxMode>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (tx, rx) = flume::unbounded::<Report>();
         // gpui's own `Window::window_handle` shadows the trait method.
         let parent = HasWindowHandle::window_handle(window).map(|h| Parent(h.as_raw()));
-        let (policy, home) = (super::policy(cx), url.clone());
+        let (policy, home, mode) = (super::policy(cx), url.clone(), inbox.clone());
         // WebView2 runs its own message loop while it starts. Inside an update, a window
         // message in that loop found the app borrowed and crashed it (the Mentoring pin).
         let build_task = cx.spawn(async move |this, cx| {
             let mut context = WebContext::new(Some(data_dir()));
             let built = parent
                 .map_err(|e| anyhow::anyhow!("no window handle: {e}"))
-                .and_then(|p| build(&home, &p, &mut context, tx, &policy));
+                .and_then(|p| build(&home, &p, &mut context, tx, &policy, mode.as_ref()));
             let _ = this.update(cx, |this, cx| this.started_with(built, context, cx));
         });
         let view = Rc::new(RefCell::new(None));
@@ -164,6 +185,7 @@ impl WebPane {
             _pump: pump,
             keys: super::policy(cx).keys,
             _keys: keys,
+            inbox,
         }
     }
 
@@ -276,6 +298,24 @@ impl WebPane {
                     self.load_icon(url, cx);
                 }
             }
+            super::PageMessage::Open { url, external } if self.inbox.is_some() => {
+                let p = serde_json::json!({ "external": external });
+                crate::telemetry::ui(cx, "prs.open", Some(url.clone()), p);
+                super::open_with(&url, external, cx);
+            }
+            super::PageMessage::Ext { id, method, params } if self.inbox.is_some() => {
+                let Some(engine) = super::engine(cx) else {
+                    return;
+                };
+                cx.spawn(async move |this, cx| {
+                    let result = crate::prs::ext_call(&engine, &method, params).await;
+                    let js = crate::prs::reply_script(&id, result);
+                    let _ = this.update(cx, |p, _| p.run_script(&js));
+                })
+                .detach();
+            }
+            // Only the PRs page acts on these.
+            super::PageMessage::Open { .. } | super::PageMessage::Ext { .. } => {}
         }
     }
 
@@ -308,6 +348,20 @@ impl WebPane {
     /// The URL it opened with.
     pub fn home(&self) -> &str {
         &self.home
+    }
+
+    /// Makes `url` the page it opened with, and goes there.
+    pub fn set_home(&mut self, url: String, cx: &mut Context<Self>) {
+        self.home = url;
+        self.go_home(cx);
+    }
+
+    /// Back to the page it opened with, such as the PR inbox.
+    pub fn go_home(&mut self, cx: &mut Context<Self>) {
+        self.url = self.home.clone();
+        let home = self.home.clone();
+        self.with_view(|v| v.load_url(&home));
+        cx.notify();
     }
 
     /// False once the platform web view failed to start; it then opened the browser itself.
@@ -431,7 +485,63 @@ impl WebPane {
         )
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The PRs page's toolbar: Reload, Back to inbox and Open in browser, around the title.
+    fn inbox_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let url = self.url.clone();
+        h_flex()
+            .h(px(44.0))
+            .flex_none()
+            .px_2()
+            .gap_1()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.title_bar_border)
+            .bg(theme.title_bar)
+            .child(
+                Button::new("prs-reload")
+                    .icon(IconName::RefreshCw)
+                    .tooltip("Reload  F5")
+                    .tooltip_placement(Placement::Right)
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, _, _| this.reload())),
+            )
+            .child(
+                Button::new("prs-home")
+                    .icon(IconName::Inbox)
+                    .label("Back to inbox")
+                    .tooltip("Back to the PR inbox")
+                    .tooltip_placement(Placement::Right)
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(self.title.clone()),
+            )
+            .child(
+                Button::new("prs-browser")
+                    .icon(IconName::ExternalLink)
+                    .label("Open in browser")
+                    .tooltip("Open in your browser  Ctrl+O")
+                    .tooltip_placement(Placement::Left)
+                    .ghost()
+                    .small()
+                    .on_click(move |_, _, cx| super::open_external(&url, cx)),
+            )
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.inbox.is_some() {
+            return self.inbox_toolbar(cx).into_any_element();
+        }
         let keys = crate::keymap::ActiveKeys::get(cx);
         let tip = |name: &str, a: &dyn gpui::Action| match keys.label(a) {
             Some(k) => format!("{name}  {k}"),
@@ -507,6 +617,7 @@ impl WebPane {
                     .small()
                     .on_click(move |_, _, cx| super::open_external(&url, cx)),
             )
+            .into_any_element()
     }
 }
 
@@ -563,21 +674,40 @@ fn build(
     context: &mut WebContext,
     tx: flume::Sender<Report>,
     policy: &super::LinkPolicy,
+    inbox: Option<&crate::prs::InboxMode>,
 ) -> anyhow::Result<WebView> {
     platform::init()?;
-    let (title, nav, open, page) = (tx.clone(), tx.clone(), tx.clone(), tx);
+    let (title, nav, open, page, pr) = (tx.clone(), tx.clone(), tx.clone(), tx.clone(), tx);
     let code = policy.clone();
+    let (github, pr_hosts) = (
+        inbox.map(|m| m.hosts.clone()),
+        inbox.map(|m| m.hosts.clone()),
+    );
     let builder = WebViewBuilder::new_with_web_context(context)
         .with_url(url)
         .with_initialization_script(super::ICON_SCRIPT)
         .with_initialization_script(super::keys::script(&policy.keys))
         // Outlook and OnePlan helpers for the Timesheet page; inert on every other site.
         .with_initialization_script(pabrica_timesheet::script::init_script())
+        .with_initialization_script(
+            inbox
+                .map(|_| crate::prs::inbox_script())
+                .unwrap_or_default(),
+        )
         .with_ipc_handler(move |req| {
             let from = req.uri().to_string();
             match super::PageMessage::parse(req.body()) {
                 Some(super::PageMessage::Script { id, body }) => {
                     let _ = page.send(Report::Script(from, id, body));
+                }
+                // The PRs page's own messages, only from a GitHub page in it.
+                Some(m @ (super::PageMessage::Open { .. } | super::PageMessage::Ext { .. })) => {
+                    if github
+                        .as_ref()
+                        .is_some_and(|h| crate::prs::on_github(&from, h))
+                    {
+                        let _ = page.send(Report::Page(m));
+                    }
                 }
                 Some(m) if super::page_may_send(&code, &from, &m) => {
                     let _ = page.send(Report::Page(m));
@@ -585,7 +715,17 @@ fn build(
                 _ => {}
             }
         })
-        .with_navigation_handler(|url| super::may_navigate(&url))
+        .with_navigation_handler(move |url| {
+            // On the PRs page a PR that loads the whole page goes to an app tab instead.
+            if pr_hosts
+                .as_ref()
+                .is_some_and(|h| crate::prs::is_pr_url(&url, h))
+            {
+                let _ = pr.send(Report::Open(url));
+                return false;
+            }
+            super::may_navigate(&url)
+        })
         .with_bounds(rect(Bounds::default()))
         .with_document_title_changed_handler(move |t| {
             let _ = title.send(Report::Title(t));

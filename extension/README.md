@@ -9,6 +9,8 @@ Adds pabrica's buttons to GitHub and TFS pages. It does no work itself: every bu
 - **TFS pages:** the checks on your own work items, each with a Fix button. pabrica asks you in its window before it writes.
 - **Toolbar button:** what pabrica works on now, what waits on you, and what finished lately.
 
+pabrica's own **PRs** page runs the GitHub page scripts itself, with no install and no secret. There they may only read the PR list colours (`inbox.get`).
+
 ## Set it up
 
 1. In pabrica's `config.yaml`, turn the endpoint on:

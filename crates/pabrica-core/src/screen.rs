@@ -23,11 +23,14 @@ pub enum Page {
     Timesheet,
     /// The Inbox page: PRs coloured by what they need, my TFS item checks, the robot.s jobs.
     Inbox,
+    /// The PRs page: GitHub's own PR inbox in a web view, with the extension's colours.
+    Prs,
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::Board,
+        Page::Prs,
         Page::Inbox,
         Page::Todo,
         Page::Devops,
@@ -49,6 +52,7 @@ impl Page {
             Page::Logs => "Logs",
             Page::Timesheet => "Timesheet",
             Page::Inbox => "Inbox",
+            Page::Prs => "PRs",
         }
     }
 }
@@ -66,6 +70,7 @@ pub enum Route {
     Logs,
     Timesheet,
     Inbox,
+    Prs,
     Settings(Option<String>),
     Entity(EntityRef),
 }

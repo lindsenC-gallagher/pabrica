@@ -216,3 +216,18 @@ fn every_page_has_a_route_and_keys() {
         assert!(!matches!(r, Route::Entity(_)));
     }
 }
+
+#[test]
+fn prs_sits_right_below_board() {
+    assert_eq!(Page::ALL[..2], [Page::Board, Page::Prs]);
+    assert_eq!(page_route(Page::Prs), Route::Prs);
+    assert_eq!(
+        ActiveKeys::default()
+            .label(page_action(Page::Prs).as_ref())
+            .as_deref(),
+        Some("Alt+G")
+    );
+    // Switched off, it leaves the sidebar like the other optional pages.
+    let off = pages_off(&serde_json::json!({ "features": { "prs": false } }));
+    assert_eq!(off, [Page::Prs]);
+}

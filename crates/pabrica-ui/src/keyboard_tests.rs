@@ -289,7 +289,7 @@ fn a_web_page_is_reached_by_i_and_left_by_ctrl_backslash_ctrl_n() {
         let before = focused(cx);
         cx.simulate_keystrokes("i");
         assert_eq!(focused(cx), before);
-        let shown = ws.read_with(cx, |w, _| w.shown_web().is_none());
+        let shown = ws.read_with(cx, |w, cx| w.shown_web(cx).is_none());
         assert!(shown, "no web tab took over");
     });
 }

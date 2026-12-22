@@ -25,6 +25,7 @@ gpui::actions!(
         ShowLogs,
         ShowTimesheet,
         ShowInbox,
+        ShowPrs,
         ShowSettings,
         OpenPalette,
         ToggleKeyHints,
@@ -334,6 +335,15 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(ShowInbox),
         PAGES,
         "Go to Inbox",
+        true,
+    ),
+    s(
+        "alt-g",
+        // G for GitHub: Alt+P is the REST page.
+        Some("!Terminal"),
+        || Box::new(ShowPrs),
+        PAGES,
+        "Go to PRs",
         true,
     ),
     s(
@@ -1781,6 +1791,7 @@ mod tests {
             Box::new(ShowLogs),
             Box::new(ShowTimesheet),
             Box::new(ShowInbox),
+            Box::new(ShowPrs),
             Box::new(ShowSettings),
             Box::new(OpenPalette),
             Box::new(AskClaude),

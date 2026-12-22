@@ -184,6 +184,14 @@ pub enum PageMessage {
     Release,
     /// A script pabrica ran in the page reports back; `bridge` checks its id and site.
     Script { id: String, body: Value },
+    /// The PRs page's script: a click on a link that leaves the inbox; `external` is Ctrl held.
+    Open { url: String, external: bool },
+    /// The PRs page's copy of the extension asks pabrica (`crate::prs::ext_call` checks it).
+    Ext {
+        id: String,
+        method: String,
+        params: Value,
+    },
 }
 
 impl PageMessage {
@@ -204,6 +212,15 @@ impl PageMessage {
             "pabrica.script" => Some(PageMessage::Script {
                 id: v.get("id")?.as_str()?.to_owned(),
                 body: v.clone(),
+            }),
+            "pabrica.open" => Some(PageMessage::Open {
+                url: v.get("url")?.as_str()?.to_owned(),
+                external: v.get("external").and_then(Value::as_bool).unwrap_or(false),
+            }),
+            "pabrica.ext" => Some(PageMessage::Ext {
+                id: v.get("id")?.as_str()?.to_owned(),
+                method: v.get("method")?.as_str()?.to_owned(),
+                params: v.get("params").cloned().unwrap_or(Value::Null),
             }),
             "key" => {
                 let k = v.get("key")?.as_str()?;
@@ -796,6 +813,42 @@ mod tests {
             &p,
             "https://evil.example.org/",
             &PageMessage::Close
+        ));
+    }
+
+    #[test]
+    fn the_prs_page_messages_parse_and_come_only_from_code_hosts() {
+        let open = PageMessage::parse(
+            r#"{"kind":"pabrica.open","url":"https://github.com/o/r/pull/1","external":true}"#,
+        );
+        assert_eq!(
+            open,
+            Some(PageMessage::Open {
+                url: "https://github.com/o/r/pull/1".into(),
+                external: true
+            })
+        );
+        let ext = PageMessage::parse(r#"{"kind":"pabrica.ext","id":"x1","method":"inbox.get"}"#);
+        assert_eq!(
+            ext,
+            Some(PageMessage::Ext {
+                id: "x1".into(),
+                method: "inbox.get".into(),
+                params: Value::Null
+            })
+        );
+        assert_eq!(
+            PageMessage::parse(r#"{"kind":"pabrica.ext","id":"x1"}"#),
+            None
+        );
+        let p = LinkPolicy::from_config(&config());
+        let ext = ext.unwrap();
+        assert!(page_may_send(&p, "https://github.com/pulls/inbox", &ext));
+        assert!(!page_may_send(&p, "https://evil.example.org/", &ext));
+        assert!(!page_may_send(
+            &p,
+            "https://evil.example.org/",
+            &open.unwrap()
         ));
     }
 }

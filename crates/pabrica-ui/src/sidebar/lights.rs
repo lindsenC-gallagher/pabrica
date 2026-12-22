@@ -82,6 +82,7 @@ pub fn pages_off(config: &serde_json::Value) -> Vec<Page> {
         ("rest", Page::Rest),
         ("logs", Page::Logs),
         ("timesheet", Page::Timesheet),
+        ("prs", Page::Prs),
     ]
     .into_iter()
     .filter_map(|(k, p)| off(k).then_some(p))

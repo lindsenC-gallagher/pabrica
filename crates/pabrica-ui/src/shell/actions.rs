@@ -54,6 +54,9 @@ impl Workspace {
         if route == Route::Inbox {
             self.inbox.update(cx, |i, cx| i.refresh(cx));
         }
+        if route == Route::Prs {
+            self.prs.update(cx, |p, cx| p.show(window, cx));
+        }
         self.detail = detail_target(self.open.as_ref()).map(|target| {
             let pane = cx.new(|cx| DetailPane::new(self.engine.clone(), target, cx));
             let sub = cx.subscribe_in(&pane, window, |this, _, ev: &DetailEvent, window, cx| {
@@ -90,6 +93,7 @@ impl Workspace {
             (_, Page::Logs) => window.focus(&self.logs.focus_handle(cx), cx),
             (_, Page::Timesheet) => window.focus(&self.timesheet.focus_handle(cx), cx),
             (_, Page::Inbox) => window.focus(&self.inbox.focus_handle(cx), cx),
+            (_, Page::Prs) => window.focus(&self.prs.focus_handle(cx), cx),
             (_, Page::Settings) => window.focus(&self.settings.focus_handle(cx), cx),
             // An opened item's pane keeps the keys it was given above.
             (_, Page::Board) if self.active_tab.is_none() && self.detail.is_none() => {
@@ -158,6 +162,7 @@ impl Workspace {
             Page::Logs => window.focus(&self.logs.focus_handle(cx), cx),
             Page::Timesheet => window.focus(&self.timesheet.focus_handle(cx), cx),
             Page::Inbox => window.focus(&self.inbox.focus_handle(cx), cx),
+            Page::Prs => window.focus(&self.prs.focus_handle(cx), cx),
             Page::Settings => window.focus(&self.settings.focus_handle(cx), cx),
         }
     }
@@ -182,22 +187,24 @@ impl Workspace {
             self.go(Route::Timesheet, window, cx);
         } else if is(&ShowInbox) {
             self.go(Route::Inbox, window, cx);
+        } else if is(&keymap::ShowPrs) {
+            self.go(Route::Prs, window, cx);
         } else if is(&ShowSettings) {
             self.go(Route::Settings(None), window, cx);
         } else if is(&GoBack)
-            && let Some(p) = self.shown_web()
+            && let Some(p) = self.shown_web(cx)
         {
             p.read(cx).back();
         } else if is(&GoForward)
-            && let Some(p) = self.shown_web()
+            && let Some(p) = self.shown_web(cx)
         {
             p.read(cx).forward();
         } else if is(&keymap::ReloadPage) {
-            if let Some(p) = self.shown_web() {
+            if let Some(p) = self.shown_web(cx) {
                 p.read(cx).reload();
             }
         } else if is(&keymap::FocusWebPage) {
-            match self.shown_web() {
+            match self.shown_web(cx) {
                 Some(p) => p.read(cx).focus_page(),
                 // `i` means nothing here; let the page have it.
                 None => cx.propagate(),
@@ -205,7 +212,7 @@ impl Workspace {
         } else if is(&keymap::ReleaseKeys) {
             self.focus_page(window, cx);
         } else if is(&keymap::OpenPageInBrowser) {
-            if let Some(url) = self.shown_web().map(|p| p.read(cx).url().to_owned()) {
+            if let Some(url) = self.shown_web(cx).map(|p| p.read(cx).url().to_owned()) {
                 crate::webview::open_external(&url, cx);
             }
         } else if is(&GoBack) {
@@ -486,6 +493,7 @@ impl Workspace {
                     Page::Logs => self.logs.focus_handle(cx),
                     Page::Timesheet => self.timesheet.focus_handle(cx),
                     Page::Inbox => self.inbox.focus_handle(cx),
+                    Page::Prs => self.prs.focus_handle(cx),
                     Page::Settings => self.settings.focus_handle(cx),
                 },
             }),
