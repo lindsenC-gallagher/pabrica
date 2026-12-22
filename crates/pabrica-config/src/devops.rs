@@ -29,6 +29,12 @@ pub struct DevopsConfig {
     pub cloudwatch: CloudWatchConfig,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dashboards: Vec<Dashboard>,
+    /// Dashboards show times in UTC rather than local time.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub utc: bool,
+    /// Dashboard file names in the order their tabs show; files not named follow by name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dashboard_order: Vec<String>,
     /// Seconds between pod refreshes while the page shows; 0 turns it off.
     pub refresh_secs: u32,
     /// What the Kubernetes view remembers: kind, favourites, columns and pane width.
@@ -55,6 +61,8 @@ struct RawDevops {
     kube_contexts: Vec<KubeContext>,
     cloudwatch: RawCloudWatch,
     dashboards: Vec<Dashboard>,
+    utc: bool,
+    dashboard_order: Vec<String>,
     refresh_secs: u32,
     kube: KubeView,
 }
@@ -70,6 +78,8 @@ impl Default for RawDevops {
             kube_contexts: Vec::new(),
             cloudwatch: RawCloudWatch::default(),
             dashboards: Vec::new(),
+            utc: false,
+            dashboard_order: Vec::new(),
             refresh_secs: 15,
             kube: KubeView::default(),
         }
@@ -100,6 +110,8 @@ impl From<RawDevops> for DevopsConfig {
                 trace_field: r.cloudwatch.trace_field,
             },
             dashboards: r.dashboards,
+            utc: r.utc,
+            dashboard_order: r.dashboard_order,
             refresh_secs: r.refresh_secs,
             kube: r.kube,
         }
