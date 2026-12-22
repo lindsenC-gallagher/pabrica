@@ -131,6 +131,8 @@ pub fn open(window: &mut Window, cx: &mut App) -> gpui::Entity<KeySheet> {
             KeyBinding::new("u", HalfUp, c),
             KeyBinding::new("ctrl-f", PageDown, c),
             KeyBinding::new("ctrl-b", PageUp, c),
+            KeyBinding::new("pagedown", PageDown, c),
+            KeyBinding::new("pageup", PageUp, c),
             KeyBinding::new("g g", Top, c),
             KeyBinding::new("shift-g", Bottom, c),
         ]);

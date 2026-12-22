@@ -26,7 +26,9 @@ use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_component::table::{DataTable, TableEvent, TableState};
-use gpui_component::{ActiveTheme, Selectable, Sizable, WindowExt as _, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme, Disableable, Selectable, Sizable, WindowExt as _, h_flex, v_flex,
+};
 use pabrica_config::{DevopsConfig, Panel};
 use pabrica_core::{
     AwsStatus, Command, DevopsView, EngineHandle, Incident, IncidentStatus, KubeKind, LogLine,
@@ -561,17 +563,24 @@ impl DevopsPage {
             return muted("No environments yet. Add them in Settings → DevOps.", theme)
                 .into_any_element();
         }
+        // PagerDuty is one account for every environment.
+        if this.view == DevopsView::Pagerduty {
+            return div().into_any_element();
+        }
         let env = this.cfg.current_env().map(|e| e.name.clone());
         let mut bar = h_flex().gap_1();
         for (i, e) in this.cfg.environments.iter().enumerate() {
             let (name, page) = (e.name.clone(), page.clone());
-            bar = bar.child(
-                Button::new(SharedString::from(format!("devops-env-{i}")))
-                    .label(e.name.clone())
-                    .small()
-                    .selected(env.as_deref() == Some(e.name.as_str()))
-                    .on_click(move |_, _, cx| page.update(cx, |p, cx| p.set_env(name.clone(), cx))),
-            );
+            let mut chip = Button::new(SharedString::from(format!("devops-env-{i}")))
+                .label(e.name.clone())
+                .small()
+                .selected(env.as_deref() == Some(e.name.as_str()))
+                .disabled(!this.env_usable(e))
+                .on_click(move |_, _, cx| page.update(cx, |p, cx| p.set_env(name.clone(), cx)));
+            if !this.env_usable(e) {
+                chip = chip.tooltip("Prometheus dashboards only: pick it on Dashboards");
+            }
+            bar = bar.child(chip);
         }
         if this.cfg.environments.len() > 1 {
             bar = bar.child(hint(ENV_KEYS));
@@ -680,6 +689,13 @@ impl DevopsPage {
     fn fetch(&mut self, cx: &mut Context<Self>) {
         if !self.loaded {
             return;
+        }
+        // Leaving Dashboards on a Prometheus-only environment moves to one this view can use.
+        if self.cfg.current_env().is_some_and(|e| !self.env_usable(e)) {
+            let next = self.cfg.environments.iter().find(|e| self.env_usable(e));
+            if let Some(name) = next.map(|e| e.name.clone()) {
+                return self.set_env(name, cx);
+            }
         }
         match self.view {
             DevopsView::Kubernetes => self.refresh_pods(cx),
@@ -1122,11 +1138,17 @@ impl DevopsPage {
         self.sync_table(cx);
     }
 
+    /// A Prometheus-only environment (production) is offered on Dashboards alone.
+    fn env_usable(&self, e: &pabrica_config::Environment) -> bool {
+        self.view == DevopsView::Dashboards || !e.prometheus_only()
+    }
+
     fn cycle_env(&mut self, forward: bool, cx: &mut Context<Self>) {
         let names: Vec<String> = self
             .cfg
             .environments
             .iter()
+            .filter(|e| self.env_usable(e))
             .map(|e| e.name.clone())
             .collect();
         if names.is_empty() {

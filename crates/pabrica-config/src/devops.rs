@@ -236,6 +236,9 @@ impl DevopsConfig {
                         if !r.context.is_empty() {
                             one.kube.context = r.context.clone();
                         }
+                        if r.prometheus_url.is_some() {
+                            one.prometheus_url = r.prometheus_url.clone();
+                        }
                         one
                     })
                     .collect()
@@ -297,9 +300,21 @@ pub struct Region {
     pub region: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub context: String,
+    /// This region's Prometheus, for when each region's cluster has its own; unset uses the environment's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prometheus_url: Option<String>,
 }
 
 impl Environment {
+    /// Only a Prometheus server: no cluster, AWS profile or log groups. The DevOps page offers it on
+    /// Dashboards alone.
+    pub fn prometheus_only(&self) -> bool {
+        self.kube.context.is_empty()
+            && self.regions.iter().all(|r| r.context.is_empty())
+            && self.aws.profile.is_empty()
+            && self.log_groups.is_empty()
+    }
+
     /// The environment's log groups as a CloudWatch source named after it.
     pub fn source(&self) -> CloudWatchSource {
         CloudWatchSource {
@@ -599,6 +614,22 @@ cloudwatch:
     }
 
     #[test]
+    fn an_environment_with_no_cluster_profile_or_logs_is_prometheus_only() {
+        let mut e = Environment {
+            name: "production".into(),
+            prometheus_url: Some("https://prom".into()),
+            ..Default::default()
+        };
+        assert!(e.prometheus_only());
+        e.regions.push(Region {
+            name: "US".into(),
+            context: "pus".into(),
+            ..Default::default()
+        });
+        assert!(!e.prometheus_only(), "a region's cluster counts");
+    }
+
+    #[test]
     fn a_forgotten_environment_falls_back_to_the_first() {
         let mut c: DevopsConfig = serde_saphyr::from_str(YAML).unwrap();
         c.environment = Some("gone".into());
@@ -610,9 +641,9 @@ cloudwatch:
     fn regions_split_into_one_target_each_and_the_picked_one_is_remembered() {
         let v = serde_json::json!({"environment": "integration", "region": "US", "environments": [
             {"name": "integration", "kube": {"namespaces": ["ns"]}, "aws": {"profile": "integration"},
-             "log_groups": ["/app"], "regions": [
+             "log_groups": ["/app"], "prometheus_url": "https://prom", "regions": [
                 {"name": "AU", "region": "ap-southeast-2", "context": "iau"},
-                {"name": "US", "region": "us-east-1", "context": "ius"}]},
+                {"name": "US", "region": "us-east-1", "context": "ius", "prometheus_url": "https://prom-us"}]},
             {"name": "staging", "kube": {"context": "sau"}}]});
         let c: DevopsConfig = serde_json::from_value(v).unwrap();
         assert_eq!(c.current_target().as_deref(), Some("integration/US"));
@@ -620,6 +651,17 @@ cloudwatch:
         let names: Vec<_> = split.environments.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["integration/AU", "integration/US", "staging"]);
         let us = split.env("integration/US").unwrap();
+        let au = split.env("integration/AU").unwrap();
+        assert_eq!(
+            us.prometheus_url.as_deref(),
+            Some("https://prom-us"),
+            "the region's own"
+        );
+        assert_eq!(
+            au.prometheus_url.as_deref(),
+            Some("https://prom"),
+            "else the environment's"
+        );
         assert_eq!(
             (us.aws.region.as_str(), us.kube.context.as_str()),
             ("us-east-1", "ius")

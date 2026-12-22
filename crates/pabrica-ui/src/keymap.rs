@@ -1182,6 +1182,22 @@ pub static SHORTCUTS: &[Shortcut] = &[
         false,
     ),
     s(
+        "pagedown",
+        Some(DETAIL),
+        || Box::new(crate::reading_cursor::PageDown),
+        DETAIL_GROUP,
+        "A page down",
+        false,
+    ),
+    s(
+        "pageup",
+        Some(DETAIL),
+        || Box::new(crate::reading_cursor::PageUp),
+        DETAIL_GROUP,
+        "A page up",
+        false,
+    ),
+    s(
         "g g",
         Some(DETAIL),
         || Box::new(crate::reading_cursor::Top),

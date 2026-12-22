@@ -113,11 +113,10 @@ impl DevopsPage {
         }
     }
 
-    /// The environment a dashboard reads: its own, else the one picked on the page.
+    /// The target a dashboard reads (`production/AU`): its own environment, else the one and
+    /// region picked on the page.
     fn metrics_env(&self, d: &MetricsDashboard) -> Option<String> {
-        d.environment
-            .clone()
-            .or_else(|| self.cfg.current_env().map(|e| e.name.clone()))
+        d.environment.clone().or_else(|| self.cfg.current_target())
     }
 
     /// Runs every panel's query of the picked dashboard again.
@@ -136,7 +135,7 @@ impl DevopsPage {
         for (p, panel) in d.panels.iter().enumerate() {
             let q = MetricsQuery {
                 env: env.clone(),
-                query: with_environment(&panel.query, &env),
+                query: with_environment(&panel.query, env.split('/').next().unwrap_or_default()),
                 range_secs: match panel.kind {
                     PanelKind::Timeseries => secs,
                     _ => 0,

@@ -1148,6 +1148,7 @@ impl ChatPanel {
                         SharedString::from(format!("chat-md-{ix}")),
                         m.text_md.clone(),
                     )
+                    .style(crate::markdown::code_style())
                     .selectable(true)
                     .on_link_click(move |url, ev, _, _| {
                         let _ = links.send((url.to_string(), crate::webview::external_click(ev)));

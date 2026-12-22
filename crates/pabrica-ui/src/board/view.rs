@@ -627,6 +627,32 @@ fn lane(this: &BoardView, index: usize, view: &RowView, cx: &mut Context<BoardVi
                 let c = card(this, view, task, cx).into_any_element();
                 cell = cell.child(slide_in(this, &task.task.id, c, cx));
             }
+            // As on the TFS task board: a green + under the first column's cards adds a task.
+            if i == 0 && view.row.is_open() {
+                let rid = id.clone();
+                cell = cell.child(
+                    div()
+                        .id(("add-task", index))
+                        .size(px(22.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_sm()
+                        .bg(theme.success)
+                        .hover(|s| s.opacity(0.85))
+                        .cursor_pointer()
+                        .child(
+                            gpui_component::Icon::new(gpui_component::IconName::Plus)
+                                .size_4()
+                                .text_color(theme.success_foreground),
+                        )
+                        .tooltip(|w, cx| Tooltip::new("Add a task to this row (t)").build(w, cx))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_new_task(rid.clone(), window, cx)
+                        })),
+                );
+            }
             if col == Column::Closed && !tasks.is_empty() {
                 let rid = id.clone();
                 cell = cell.child(
@@ -1007,17 +1033,6 @@ fn row_header(
             cx.stop_propagation();
             this.toggle_hold(Some(rid.clone()), cx)
         })),
-    );
-    let rid = id.clone();
-    chips = chips.child(
-        chip("+ Task", theme.muted_foreground)
-            .id(("add-task", index))
-            .cursor_pointer()
-            .tooltip(|w, cx| Tooltip::new("Add a task to this row (t)").build(w, cx))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.open_new_task(rid.clone(), window, cx)
-            })),
     );
     if view.row.kind.takes_yolo() {
         let rid = id.clone();

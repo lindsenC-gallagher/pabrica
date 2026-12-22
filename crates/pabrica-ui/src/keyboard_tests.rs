@@ -1202,6 +1202,10 @@ fn d_u_and_ctrl_f_b_page_the_detail_pane() {
         assert!(y(cx) > half, "Ctrl+F goes a whole page: {}", y(cx));
         cx.simulate_keystrokes("ctrl-b");
         assert_eq!(y(cx), 0.0, "Ctrl+B comes back up");
+        cx.simulate_keystrokes("pagedown");
+        assert!(y(cx) > half, "PageDown goes a whole page: {}", y(cx));
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(y(cx), 0.0, "PageUp comes back up");
     });
 }
 

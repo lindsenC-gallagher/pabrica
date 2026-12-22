@@ -147,11 +147,16 @@ async fn metrics(
             "the query is empty",
         ));
     }
-    let env = config.devops.environments.iter().find(|e| e.name == q.env);
+    // A target such as `production/US` uses that region's Prometheus when it has its own.
+    let split = config.devops.by_region();
+    let env = split.env(&q.env).or_else(|| config.devops.env(&q.env));
     let Some(url) = env.and_then(|e| e.prometheus_url.as_deref()) else {
         return Err(EngineError::new(
             ErrorCode::NotFound,
-            format!("environment {} has no prometheus_url", q.env),
+            format!(
+                "{} has no Prometheus address. Set prometheus_url on it, or on its region, in config.yaml",
+                q.env
+            ),
         ));
     };
     let remote = |e: pabrica_integrations::prometheus::PromError| {

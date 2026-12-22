@@ -307,13 +307,16 @@ impl RenderOnce for MarkdownPane {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let dark = cx.theme().is_dark();
         let mut col = v_flex().w_full().gap_2();
-        for (i, block) in split_blocks(&self.source).into_iter().enumerate() {
+        // CRLF bodies (GitHub, ADO) would otherwise show a blank line between code lines.
+        let source = self.source.replace("\r\n", "\n");
+        for (i, block) in split_blocks(&source).into_iter().enumerate() {
             let id = SharedString::from(format!("{}-{i}", self.id));
             col = col.child(match block {
                 Block::Markdown(md) => {
                     let dir = self.attachments.clone();
                     let owner = self.owner.clone();
                     TextView::markdown(ElementId::Name(id), md)
+                        .style(code_style())
                         .selectable(true)
                         .on_link_click(|url, ev, _, cx| crate::webview::open_click(url, ev, cx))
                         .image_source(move |uri: &SharedUri| {
@@ -339,6 +342,14 @@ type Rendered = Result<(Arc<Image>, String), MermaidError>;
 thread_local! {
     static DIAGRAMS: RefCell<HashMap<u64, Rendered>> =
         RefCell::new(HashMap::new());
+}
+
+/// Code blocks set tighter than the 1.6 default, so a JSON or log sample reads as one block.
+pub(crate) fn code_style() -> gpui_component::text::TextViewStyle {
+    gpui_component::text::TextViewStyle {
+        code_block: gpui::StyleRefinement::default().line_height(gpui::relative(1.3)),
+        ..Default::default()
+    }
 }
 
 fn key(src: &str, dark: bool) -> u64 {

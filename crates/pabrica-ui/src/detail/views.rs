@@ -106,11 +106,14 @@ pub(super) fn markdown_with(
             .into_any_element();
     }
     let id: SharedString = id.into();
+    // CRLF bodies (GitHub, ADO) would otherwise show a blank line between code lines.
+    let text = &text.replace("\r\n", "\n");
     // A block with a state of its own: the character cursor reads where its text painted.
     let view = match pane.docs.borrow_mut().view_for(id.clone(), text) {
         Some(state) => TextView::new(&state).selectable(true),
-        None => TextView::markdown(id, text.to_owned()).selectable(true),
-    };
+        None => TextView::markdown(id, text.clone()).selectable(true),
+    }
+    .style(crate::markdown::code_style());
     // Without a handler gpui opens any scheme with ShellExecute (file://, ms-*): route through the policy.
     let view = view.on_link_click(|url, ev, _, cx| crate::webview::open_click(url, ev, cx));
     match images {

@@ -23,12 +23,14 @@ gpui::actions!(
     ]
 );
 
-/// Ctrl+F and Ctrl+B, for a pane that does not use them for anything else.
+/// Ctrl+F and Ctrl+B, and PageDown and PageUp, for a pane that does not use them for anything else.
 pub fn page_bindings(context: &'static str) -> Vec<KeyBinding> {
     let c = Some(context);
     vec![
         KeyBinding::new("ctrl-f", PageDown, c),
         KeyBinding::new("ctrl-b", PageUp, c),
+        KeyBinding::new("pagedown", PageDown, c),
+        KeyBinding::new("pageup", PageUp, c),
     ]
 }
 
