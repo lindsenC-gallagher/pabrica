@@ -135,7 +135,7 @@ pub struct RestPage {
     /// The open file's sends, newest first.
     pub(crate) history: Vec<Sent>,
     note: Option<String>,
-    /// Vim keys in the editor, when `ui.editor.vim` is on.
+    /// Vim keys in the editor, when `Config::editor_vim` says so.
     vim: Option<Vim>,
     _vim_keys: Option<Subscription>,
     focus: FocusHandle,
@@ -197,7 +197,7 @@ impl RestPage {
         page
     }
 
-    /// Follows `ui.editor.vim`; the editor starts in normal mode.
+    /// Follows `Config::editor_vim`; the editor starts in normal mode.
     pub fn set_vim(&mut self, on: bool, cx: &mut Context<Self>) {
         if on == self.vim.is_some() {
             return;

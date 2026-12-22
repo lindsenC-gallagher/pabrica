@@ -410,7 +410,7 @@ pub struct FilesView {
     _editor_sub: Option<Subscription>,
     _idle: Task<()>,
     _release: Subscription,
-    /// Vim keys, when `ui.editor.vim` is on.
+    /// Vim keys, when `Config::editor_vim` says so.
     vim: Option<vim::Vim>,
     _vim_keys: Option<Subscription>,
     quick: Option<Quick>,
@@ -489,7 +489,7 @@ impl FilesView {
         let (engine_kept, row_kept) = (engine.clone(), row.clone());
         cx.spawn(async move |this, cx| {
             let vim = match engine.call(Command::ConfigGet).await {
-                Ok(Reply::Config(c)) => c.pointer("/ui/editor/vim") == Some(&Value::Bool(true)),
+                Ok(Reply::Config(c)) => crate::keymap::editor_vim_from_config(&c),
                 _ => false,
             };
             let reply = engine.call(Command::RowFolder { id: row }).await;

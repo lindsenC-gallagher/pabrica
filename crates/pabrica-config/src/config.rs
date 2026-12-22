@@ -1042,7 +1042,7 @@ mod tests {
         assert_eq!(ui.sidebar.width, Some(300.0));
         assert_eq!(ui.sidebar.collapsed_sections, ["agents"]);
         assert_eq!(ui.detail.pinned, None);
-        assert!(!ui.editor.vim, "vim keys are off unless asked for");
+        assert_eq!(ui.editor.vim, None, "no choice made");
         // Unset fields stay out of the file.
         assert_eq!(
             serde_json::to_value(&ui.detail).unwrap(),
@@ -1068,7 +1068,7 @@ pub struct UiConfig {
     /// Vim-style keys in the web view, like the Vimium extension.
     #[serde(skip_serializing_if = "WebKeysConfig::is_default")]
     pub web_keys: WebKeysConfig,
-    /// The row Files tab editor.
+    /// The code editors: a row's Files tab and the REST page.
     #[serde(skip_serializing_if = "EditorUiConfig::is_default")]
     pub editor: EditorUiConfig,
     /// Seconds an undo toast stays after a delete; hovering it pauses the count.
@@ -1078,17 +1078,28 @@ pub struct UiConfig {
     pub pr_inbox_url: String,
 }
 
-/// The row Files tab editor.
+/// The code editors: a row's Files tab and the REST page.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditorUiConfig {
-    /// Vim keys (normal and insert mode); off by default.
-    pub vim: bool,
+    /// Vim keys (normal and insert mode). Unset follows `app.keymap_style`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vim: Option<bool>,
 }
 
 impl EditorUiConfig {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+impl Config {
+    /// Whether the code editors use vim keys: the choice made, else the keyboard style.
+    pub fn editor_vim(&self) -> bool {
+        self.ui
+            .editor
+            .vim
+            .unwrap_or(self.app.keymap_style == KeymapStyle::Vim)
     }
 }
 

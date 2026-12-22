@@ -322,7 +322,7 @@ impl Workspace {
                 );
                 crate::webview::init(&config, ws.engine.clone(), cx);
                 ws.prs.update(cx, |p, cx| p.set_config(&config, cx));
-                let vim = config.pointer("/ui/editor/vim") == Some(&serde_json::Value::Bool(true));
+                let vim = keymap::editor_vim_from_config(&config);
                 ws.rest.update(cx, |r, cx| r.set_vim(vim, cx));
                 if starting {
                     panel::init(ws.engine.clone(), Panels::from_config(&config), cx);

@@ -78,7 +78,7 @@ fn settings_controls_are_reached_worked_and_left_by_key() {
         cx.simulate_keystrokes("escape");
         assert_eq!(focused(cx), Some(page.clone()), "Esc leaves the filter");
         assert_eq!(settings.read_with(cx, |s, _| s.section_slug()), "keyboard");
-        // l enters the body: the style picker, then j to the vim-editor switch.
+        // l enters the body: the style picker, then j to the vim-editor choice.
         cx.simulate_keystrokes("l");
         let first = focused(cx);
         assert_ne!(
@@ -89,10 +89,13 @@ fn settings_controls_are_reached_worked_and_left_by_key() {
         cx.simulate_keystrokes("j");
         assert_ne!(focused(cx), first.clone(), "j moves to the next control");
         press(cx, "enter");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("down down enter");
+        settle(cx);
         let sent = settings.read_with(cx, |s, _| s.error_paths());
         assert!(
             sent.contains(&"ui.editor.vim".to_owned()),
-            "Enter flips the switch: {sent:?}"
+            "Enter opens the menu and picks On: {sent:?}"
         );
         cx.simulate_keystrokes("k");
         assert_eq!(focused(cx), first.clone(), "k moves back");

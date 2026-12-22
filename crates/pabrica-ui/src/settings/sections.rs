@@ -210,6 +210,32 @@ impl SettingsPage {
     }
 
     /// A button showing the current value that opens a menu of `choices`.
+    /// Unset, on or off, so a choice can be taken back.
+    fn editor_vim_choice(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        let chosen = self.config.ui.editor.vim;
+        let label = |v: Option<bool>| match v {
+            None => "Same as keyboard style",
+            Some(true) => "On",
+            Some(false) => "Off",
+        };
+        Button::new(id("choice", "ui.editor.vim"))
+            .label(label(chosen))
+            .outline()
+            .small()
+            .dropdown_menu(move |mut menu, _, _| {
+                for v in [None, Some(true), Some(false)] {
+                    let this = this.clone();
+                    menu = menu.item(PopupMenuItem::new(label(v)).checked(v == chosen).on_click(
+                        move |_, _, cx| {
+                            let _ = this.update(cx, |p, cx| p.set("ui.editor.vim", json!(v), cx));
+                        },
+                    ));
+                }
+                menu
+            })
+    }
+
     pub(super) fn choice(
         &self,
         path: &str,
@@ -1188,13 +1214,8 @@ impl SettingsPage {
                 self.row(
                     "ui.editor.vim",
                     "Vim keys in the code editors",
-                    "Normal and insert mode in a row's Files tab and on the REST page. Esc goes back to normal mode.",
-                    Switch::new("switch-ui.editor.vim")
-                        .checked(self.config.ui.editor.vim)
-                        // Read from the config: `ui.editor` is left out of the file while default.
-                        .on_click(cx.listener(|p, on: &bool, _, cx| {
-                            p.set("ui.editor.vim", Value::Bool(*on), cx)
-                        })),
+                    "Normal and insert mode in a row's Files tab and on the REST page. Esc goes back to normal mode. Until you pick On or Off it follows the keyboard style.",
+                    self.editor_vim_choice(cx),
                     cx,
                 ),
             )

@@ -1568,6 +1568,15 @@ pub fn style_from_config(config: &serde_json::Value) -> KeymapStyle {
         .unwrap_or_default()
 }
 
+/// Whether the code editors use vim keys, from a `config.get` reply: `ui.editor.vim`, and when
+/// that is unset the keyboard style (as `Config::editor_vim`).
+pub fn editor_vim_from_config(config: &serde_json::Value) -> bool {
+    config
+        .pointer("/ui/editor/vim")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or_else(|| style_from_config(config) == KeymapStyle::Vim)
+}
+
 impl ActiveKeys {
     pub fn vim(&self) -> bool {
         self.style == KeymapStyle::Vim
@@ -1877,6 +1886,18 @@ mod tests {
             style_from_config(&serde_json::json!({})),
             KeymapStyle::Default
         );
+    }
+
+    #[test]
+    fn editor_vim_follows_the_style_unless_set() {
+        let cfg = |style: &str, vim: serde_json::Value| {
+            let c = serde_json::json!({ "app": { "keymap_style": style }, "ui": { "editor": { "vim": vim } } });
+            editor_vim_from_config(&c)
+        };
+        assert!(cfg("vim", serde_json::Value::Null));
+        assert!(!cfg("default", serde_json::Value::Null));
+        assert!(!cfg("vim", false.into()) && cfg("default", true.into()));
+        assert!(!editor_vim_from_config(&serde_json::json!({})));
     }
 
     #[test]

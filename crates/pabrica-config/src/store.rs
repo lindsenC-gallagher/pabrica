@@ -822,6 +822,25 @@ mod tests {
     }
 
     #[test]
+    fn editor_vim_follows_the_keyboard_style_until_it_is_chosen() {
+        let (_dir, s) = store();
+        let patch = |p| block_on(s.patch(p)).unwrap();
+        let file = || std::fs::read_to_string(s.path()).unwrap();
+        assert!(!patch(json!({ "ui": { "undo_secs": 9 } })).editor_vim());
+        assert!(patch(json!({ "app": { "keymap_style": "vim" } })).editor_vim());
+        assert!(!file().contains("editor:"), "saving never writes a choice");
+        let off = json!({ "ui": { "editor": { "vim": false } } });
+        assert!(!patch(off).editor_vim(), "an explicit false wins");
+        patch(json!({ "ui": { "undo_secs": 8 } }));
+        assert!(file().contains("vim: false"), "{}", file());
+        let unset = patch(json!({ "ui": { "editor": { "vim": null } } }));
+        assert!(unset.editor_vim() && !file().contains("editor:"));
+        patch(json!({ "ui": { "editor": { "vim": true } } }));
+        let on = patch(json!({ "app": { "keymap_style": "default" } }));
+        assert!(on.editor_vim(), "and so does an explicit true");
+    }
+
+    #[test]
     fn each_rewrite_keeps_a_copy_of_the_file_before_it() {
         let (dir, s) = store();
         let copies = dir.path().join("backups/config");
