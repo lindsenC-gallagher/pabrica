@@ -1,0 +1,31 @@
+[package]
+name = "pabrica-voice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Speech to text with whisper.cpp. Building it needs CMake, a C++ compiler and libclang.
+whisper = ["dep:whisper-rs"]
+
+[dependencies]
+async-trait.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+# The model download goes through pabrica's own transport: proxy and CA settings apply.
+pabrica-integrations.workspace = true
+# Microphone capture: WASAPI on Windows, ALSA or PulseAudio on Linux (Apache-2.0).
+cpal = "0.18"
+sha2 = "0.11"
+whisper-rs = { version = "0.16", optional = true }
+
+# Reads answers aloud: WinRT voices on Windows (MIT). Off by default so Windows skips speech-dispatcher.
+[target.'cfg(windows)'.dependencies]
+tts = { version = "0.26", default-features = false }
+
+[target.'cfg(not(windows))'.dependencies]
+tts = "0.26"
+
+[dev-dependencies]
+tempfile.workspace = true
