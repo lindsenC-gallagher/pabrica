@@ -81,6 +81,21 @@ pub fn parse_http(text: &str) -> Result<HttpFile, ParseError> {
     Ok(file)
 }
 
+/// The request in the `###` block holding 1-based `line`, as an index into `file.requests`.
+/// `file` must be `text` parsed. `None` when that block has no request.
+pub fn request_at(text: &str, file: &HttpFile, line: usize) -> Option<usize> {
+    let starts: Vec<usize> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("###"))
+        .map(|(i, _)| i + 1)
+        .collect();
+    let block = |n: usize| starts.iter().filter(|s| **s <= n).count();
+    file.requests
+        .iter()
+        .position(|r| block(r.line) == block(line))
+}
+
 fn variable(line: &str) -> Option<(String, String)> {
     let (name, value) = line.strip_prefix('@')?.split_once('=')?;
     let name = name.trim();
@@ -255,6 +270,18 @@ Content-Type: image/png
         let lower = parse_http("post https://example.com/x\r\nA: b\r\n\r\nhi\r\n").unwrap();
         assert_eq!(lower.requests[0].method, "POST");
         assert_eq!(lower.requests[0].body, Some(Body::Text("hi".into())));
+    }
+
+    #[test]
+    fn the_cursor_picks_the_request_of_its_block() {
+        let f = parse_http(SAMPLE).unwrap();
+        let at = |line| request_at(SAMPLE, &f, line);
+        // Lines 1-3 are the variables before any `###`: no request there.
+        assert_eq!(at(1), None);
+        assert_eq!((at(4), at(9), at(10)), (Some(0), Some(0), Some(0)));
+        assert_eq!((at(11), at(19)), (Some(1), Some(1)));
+        assert_eq!(at(21), Some(2));
+        assert_eq!(at(27), None);
     }
 
     #[test]

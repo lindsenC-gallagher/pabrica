@@ -13,7 +13,7 @@ use crate::detail::{DetailEvent, DetailPane};
 use crate::keymap::{
     self, AskClaude, Dismiss, FocusPaneLeft, FocusPaneNext, FocusPanePrev, FocusPaneRight,
     FocusSidebar, GoBack, GoForward, Leader, NewChat, OpenFeed, OpenPalette, Quit, ShowBoard,
-    ShowDevops, ShowHistory, ShowSettings, ShowTodo, ToggleKeyHints, ToggleModalDetail,
+    ShowDevops, ShowHistory, ShowRest, ShowSettings, ShowTodo, ToggleKeyHints, ToggleModalDetail,
     TogglePinDetail, ToggleQueue, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset, display_keys,
 };
 use crate::leader::{self, Step};
@@ -41,6 +41,9 @@ impl Workspace {
         }
         if let Route::Devops(view) = route {
             self.devops.update(cx, |d, cx| d.set_view(view, cx));
+        }
+        if route == Route::Rest {
+            self.rest.update(cx, |r, cx| r.reload(window, cx));
         }
         self.detail = detail_target(self.open.as_ref()).map(|target| {
             let pane = cx.new(|cx| DetailPane::new(self.engine.clone(), target, cx));
@@ -74,6 +77,7 @@ impl Workspace {
             (_, Page::Todo) => window.focus(&self.todo.focus_handle(cx), cx),
             (_, Page::History) => window.focus(&self.history.focus_handle(cx), cx),
             (_, Page::Devops) => window.focus(&self.devops.focus_handle(cx), cx),
+            (_, Page::Rest) => window.focus(&self.rest.focus_handle(cx), cx),
             (_, Page::Settings) => window.focus(&self.settings.focus_handle(cx), cx),
             // An opened item's pane keeps the keys it was given above.
             (_, Page::Board) if self.active_tab.is_none() && self.detail.is_none() => {
@@ -140,6 +144,7 @@ impl Workspace {
             Page::Todo => window.focus(&self.todo.focus_handle(cx), cx),
             Page::History => window.focus(&self.history.focus_handle(cx), cx),
             Page::Devops => window.focus(&self.devops.focus_handle(cx), cx),
+            Page::Rest => window.focus(&self.rest.focus_handle(cx), cx),
             Page::Settings => window.focus(&self.settings.focus_handle(cx), cx),
         }
     }
@@ -156,6 +161,8 @@ impl Workspace {
             self.go(Route::History, window, cx);
         } else if is(&ShowDevops) {
             self.go(Route::Devops(None), window, cx);
+        } else if is(&ShowRest) {
+            self.go(Route::Rest, window, cx);
         } else if is(&ShowSettings) {
             self.go(Route::Settings(None), window, cx);
         } else if is(&GoBack)
@@ -456,6 +463,7 @@ impl Workspace {
                     Page::Todo => self.todo.focus_handle(cx),
                     Page::History => self.history.focus_handle(cx),
                     Page::Devops => self.devops.focus_handle(cx),
+                    Page::Rest => self.rest.focus_handle(cx),
                     Page::Settings => self.settings.focus_handle(cx),
                 },
             }),

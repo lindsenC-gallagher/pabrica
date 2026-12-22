@@ -1,0 +1,973 @@
+//! The REST page, like Postman: `.http` collections in `<config>/rest/`, an environment from
+//! `http-client.env.json`, an editor for the file and the response below. Sending goes through
+//! `rest.send`, so keystore secrets fill in inside the engine. See `docs/specs/rest.md`.
+
+mod logic;
+
+use std::path::PathBuf;
+
+use gpui::{
+    App, AppContext, Context, Entity, FocusHandle, Focusable, Global, InteractiveElement,
+    IntoElement, KeyBinding, ParentElement, Render, Styled, Subscription, Window, div, prelude::*,
+    px,
+};
+use gpui_base::SelectableText;
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use pabrica_core::rest::{RestResponse, RestSend};
+use pabrica_core::{Command, EngineHandle, Reply, SecretKey};
+
+pub use logic::*;
+
+gpui::actions!(
+    rest,
+    [
+        Send,
+        Save,
+        NewRequest,
+        NewFile,
+        NextEnv,
+        NextFile,
+        ToggleRaw,
+        ToggleHeaders,
+        CancelInput,
+    ]
+);
+
+pub const CONTEXT: &str = "RestPage";
+/// The new file name and secret boxes: Esc closes them.
+const INPUT_CONTEXT: &str = "RestInput";
+// Every key has a modifier, so typing in the editor is never taken.
+const SEND_KEYS: &str = "ctrl-enter";
+const SAVE_KEYS: &str = "ctrl-s";
+const NEW_REQUEST_KEYS: &str = "alt-n";
+const NEW_FILE_KEYS: &str = "ctrl-alt-n";
+const ENV_KEYS: &str = "alt-e";
+const FILE_KEYS: &str = "alt-f";
+const RAW_KEYS: &str = "alt-r";
+const HEADERS_KEYS: &str = "alt-v";
+
+struct Bound;
+impl Global for Bound {}
+
+fn bind(cx: &mut App) {
+    if cx.has_global::<Bound>() {
+        return;
+    }
+    cx.set_global(Bound);
+    let c = Some(CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new(SEND_KEYS, Send, c),
+        KeyBinding::new(SAVE_KEYS, Save, c),
+        KeyBinding::new(NEW_REQUEST_KEYS, NewRequest, c),
+        KeyBinding::new(NEW_FILE_KEYS, NewFile, c),
+        KeyBinding::new(ENV_KEYS, NextEnv, c),
+        KeyBinding::new(FILE_KEYS, NextFile, c),
+        KeyBinding::new(RAW_KEYS, ToggleRaw, c),
+        KeyBinding::new(HEADERS_KEYS, ToggleHeaders, c),
+        KeyBinding::new("escape", CancelInput, Some(INPUT_CONTEXT)),
+    ]);
+}
+
+fn hint(keys: &str) -> impl IntoElement + use<> {
+    crate::keymap::key_hint(&crate::keymap::display_keys(keys))
+}
+
+/// The file open in the editor.
+struct Open {
+    name: String,
+    editor: Entity<EditorState>,
+    /// The text on disk, to tell unsaved edits.
+    saved: String,
+    _sub: Subscription,
+}
+
+pub struct RestPage {
+    engine: EngineHandle,
+    pub(crate) dir: PathBuf,
+    pub(crate) files: Vec<String>,
+    pub(crate) envs: Vec<String>,
+    env_error: Option<String>,
+    pub(crate) env: Option<String>,
+    open: Option<Open>,
+    pub(crate) rows: Vec<RequestRow>,
+    parse_error: Option<String>,
+    pub(crate) busy: bool,
+    pub(crate) response: Option<RestResponse>,
+    pub(crate) error: Option<String>,
+    body_view: Option<Entity<EditorState>>,
+    pub(crate) raw: bool,
+    pub(crate) show_headers: bool,
+    new_file: Option<(Entity<InputState>, Subscription)>,
+    /// The environment's keystore keys and whether each is set.
+    pub(crate) secrets: Vec<(String, bool)>,
+    /// The key being set and its masked box.
+    secret_input: Option<(String, Entity<InputState>, Subscription)>,
+    note: Option<String>,
+    focus: FocusHandle,
+}
+
+impl Focusable for RestPage {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match &self.open {
+            Some(o) => o.editor.read(cx).focus_handle(cx),
+            None => self.focus.clone(),
+        }
+    }
+}
+
+impl RestPage {
+    pub fn new(
+        engine: EngineHandle,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        bind(cx);
+        let mut page = Self {
+            engine,
+            dir,
+            files: Vec::new(),
+            envs: Vec::new(),
+            env_error: None,
+            env: None,
+            open: None,
+            rows: Vec::new(),
+            parse_error: None,
+            busy: false,
+            response: None,
+            error: None,
+            body_view: None,
+            raw: false,
+            show_headers: false,
+            new_file: None,
+            secrets: Vec::new(),
+            secret_input: None,
+            note: None,
+            focus: cx.focus_handle(),
+        };
+        page.reload(window, cx);
+        page
+    }
+
+    /// Re-reads the folder and env names, keeping the open file when it is still there.
+    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files = list_files(&self.dir);
+        match env_names(&self.dir) {
+            Ok(names) => {
+                self.env_error = None;
+                if !self.env.as_ref().is_some_and(|e| names.contains(e)) {
+                    self.env = names.first().cloned();
+                }
+                self.envs = names;
+            }
+            Err(e) => self.env_error = Some(e),
+        }
+        let keep = self.open.as_ref().map(|o| o.name.clone());
+        match keep.filter(|n| n == ENV_FILE || self.files.contains(n)) {
+            Some(_) => {}
+            None => match self.files.first().cloned() {
+                Some(f) => self.open_file(&f, window, cx),
+                None => self.open = None,
+            },
+        }
+        self.refresh_secrets(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_name(&self) -> Option<&str> {
+        self.open.as_ref().map(|o| o.name.as_str())
+    }
+
+    pub(crate) fn text(&self, cx: &App) -> Option<String> {
+        self.open
+            .as_ref()
+            .map(|o| o.editor.read(cx).value().to_string())
+    }
+
+    fn dirty(&self, cx: &App) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|o| o.editor.read(cx).value().as_ref() != o.saved.as_str())
+    }
+
+    /// Opens `name` from the folder; the env file opens with a template when it is missing.
+    pub(crate) fn open_file(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.dir.join(name);
+        let (text, saved) = match std::fs::read_to_string(&path) {
+            Ok(t) => (t.clone(), t),
+            Err(_) if name == ENV_FILE => (NEW_ENV.to_owned(), String::new()),
+            Err(e) => {
+                self.note = Some(format!("{}: {e}", path.display()));
+                return;
+            }
+        };
+        let lang = if name == ENV_FILE { "json" } else { "text" };
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(lang)
+                .soft_wrap(false)
+                .default_value(text)
+        });
+        let sub = cx.subscribe(
+            &editor,
+            |this: &mut Self, _, ev: &InputEvent, cx| match ev {
+                InputEvent::Change => {
+                    this.parse(cx);
+                    cx.notify();
+                }
+                // Ctrl+Enter in the editor: it does not insert a line, it sends.
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } => this.send(cx),
+                _ => {}
+            },
+        );
+        self.open = Some(Open {
+            name: name.to_owned(),
+            editor,
+            saved,
+            _sub: sub,
+        });
+        self.note = None;
+        self.parse(cx);
+        cx.notify();
+    }
+
+    fn parse(&mut self, cx: &App) {
+        let Some(text) = self.text(cx) else {
+            self.rows.clear();
+            return;
+        };
+        if self.open_name() == Some(ENV_FILE) {
+            self.rows.clear();
+            self.parse_error = pabrica_http::parse_env(&text).err().map(|e| e.to_string());
+            return;
+        }
+        match requests(&text) {
+            Ok((_, rows)) => {
+                self.rows = rows;
+                self.parse_error = None;
+            }
+            Err(e) => self.parse_error = Some(e),
+        }
+    }
+
+    /// Ctrl+Enter: the request under the cursor, with the editor's text as it stands.
+    pub(crate) fn send(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(open) = &self.open else {
+            return;
+        };
+        if open.name == ENV_FILE {
+            self.note = Some("Pick a .http file to send a request.".into());
+            cx.notify();
+            return;
+        }
+        let text = open.editor.read(cx).value().to_string();
+        let line = open.editor.read(cx).cursor_position().line as usize;
+        let file = match pabrica_http::parse_http(&text) {
+            Ok(f) => f,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let Some(request) = request_for_cursor(&text, &file, line) else {
+            self.error = Some("This file has no request to send.".into());
+            cx.notify();
+            return;
+        };
+        let cmd = Command::RestSend(RestSend {
+            file: open.name.clone(),
+            text: Some(text),
+            request,
+            name: None,
+            env: self.env.clone(),
+        });
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let got = engine.call(cmd).await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match got {
+                    Ok(Reply::Rest(r)) => {
+                        this.response = Some(*r);
+                        this.body_view = None;
+                    }
+                    Ok(other) => this.error = Some(format!("Unexpected reply: {other:?}")),
+                    Err(e) => this.error = Some(e.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Ctrl+S: writes the editor's text back to its file, making the folder if needed.
+    pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let text = open.editor.read(cx).value().to_string();
+        let path = self.dir.join(&open.name);
+        let wrote = std::fs::create_dir_all(&self.dir).and_then(|_| std::fs::write(&path, &text));
+        match wrote {
+            Ok(()) => {
+                open.saved = text;
+                self.note = Some(format!("Saved {}", path.display()));
+                // The env file may have new environments.
+                self.reload(window, cx);
+            }
+            Err(e) => self.note = Some(format!("Could not save {}: {e}", path.display())),
+        }
+        cx.notify();
+    }
+
+    /// Alt+N: a new request at the end of the open file, with the cursor on it.
+    pub(crate) fn new_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        if open.name == ENV_FILE {
+            return;
+        }
+        let text = open.editor.read(cx).value().to_string();
+        let (text, line) = add_request(&text, self.rows.len() + 1);
+        open.editor.update(cx, |e, cx| {
+            e.set_value(text, window, cx);
+            e.set_cursor_position(
+                gpui_component::input::Position::new(line as u32, 4),
+                window,
+                cx,
+            );
+        });
+        self.parse(cx);
+        cx.notify();
+    }
+
+    fn start_new_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("File name, such as cc api"));
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, input, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    let typed = input.read(cx).value().to_string();
+                    this.create_file(&typed, window, cx);
+                }
+            },
+        );
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.new_file = Some((input, sub));
+        cx.notify();
+    }
+
+    /// Makes `<typed>.http` with a sample request and opens it.
+    pub(crate) fn create_file(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = match file_name(typed) {
+            Ok(n) => n,
+            Err(e) => {
+                self.note = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let path = self.dir.join(&name);
+        if path.exists() {
+            self.note = Some(format!("{name} already exists."));
+            cx.notify();
+            return;
+        }
+        let made = std::fs::create_dir_all(&self.dir).and_then(|_| std::fs::write(&path, NEW_FILE));
+        if let Err(e) = made {
+            self.note = Some(format!("Could not make {}: {e}", path.display()));
+            cx.notify();
+            return;
+        }
+        self.new_file = None;
+        self.files = list_files(&self.dir);
+        self.open_file(&name, window, cx);
+        if let Some(o) = &self.open {
+            o.editor.update(cx, |e, cx| e.focus(window, cx));
+        }
+    }
+
+    fn next_env(&mut self, cx: &mut Context<Self>) {
+        if self.envs.is_empty() {
+            return;
+        }
+        let at = self
+            .env
+            .as_ref()
+            .and_then(|e| self.envs.iter().position(|n| n == e));
+        let next = self.envs[at.map_or(0, |i| (i + 1) % self.envs.len())].clone();
+        self.set_env(next, cx);
+    }
+
+    fn set_env(&mut self, env: String, cx: &mut Context<Self>) {
+        self.env = Some(env);
+        self.secret_input = None;
+        self.refresh_secrets(cx);
+        cx.notify();
+    }
+
+    /// Asks the keystore which of the environment's secrets are set; never their values.
+    fn refresh_secrets(&mut self, cx: &mut Context<Self>) {
+        let keys = self
+            .env
+            .as_deref()
+            .map(|e| secret_keys(&self.dir, e))
+            .unwrap_or_default();
+        // Shown once the keystore answers, so a guess is never on screen.
+        self.secrets.clear();
+        if keys.is_empty() {
+            return;
+        }
+        let cmd = Command::SecretStatus {
+            keys: keys.into_iter().map(SecretKey).collect(),
+        };
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(Reply::Secrets(states)) = engine.call(cmd).await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.secrets = states.into_iter().map(|s| (s.key.0, s.set)).collect();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_secret(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(format!("Value for {key}"))
+        });
+        let k = key.clone();
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            move |this, input, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    let value = input.read(cx).value().to_string();
+                    this.set_secret(k.clone(), value, window, cx);
+                }
+            },
+        );
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.secret_input = Some((key, input, sub));
+        cx.notify();
+    }
+
+    /// Stores a secret through `secret.set`; the page keeps no copy.
+    fn set_secret(
+        &mut self,
+        key: String,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.secret_input = None;
+        self.focus_editor(window, cx);
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let got = engine
+                .call(Command::SecretSet {
+                    key: SecretKey(key.clone()),
+                    value,
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.note = Some(match got {
+                    Ok(_) => format!("Stored {key} in the keystore."),
+                    Err(e) => format!("Could not store {key}: {}", e.message),
+                });
+                this.refresh_secrets(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Alt+F: the next file, the env file last.
+    fn next_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut all = self.files.clone();
+        all.push(ENV_FILE.to_owned());
+        let at = self
+            .open_name()
+            .and_then(|n| all.iter().position(|f| f == n));
+        let next = all[at.map_or(0, |i| (i + 1) % all.len())].clone();
+        self.open_file(&next, window, cx);
+        self.focus_editor(window, cx);
+    }
+
+    fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(o) = &self.open {
+            o.editor.update(cx, |e, cx| e.focus(window, cx));
+        }
+    }
+
+    fn jump_to(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(o) = &self.open {
+            o.editor.update(cx, |e, cx| {
+                e.set_cursor_position(
+                    gpui_component::input::Position::new(line as u32, 0),
+                    window,
+                    cx,
+                )
+            });
+        }
+    }
+
+    fn file_list(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let cursor_line = self
+            .open
+            .as_ref()
+            .map(|o| o.editor.read(cx).cursor_position().line as usize);
+        let current = self.text(cx).and_then(|t| {
+            let f = pabrica_http::parse_http(&t).ok()?;
+            request_for_cursor(&t, &f, cursor_line?)
+        });
+        let mut list = v_flex()
+            .id("rest-files")
+            .w(px(240.0))
+            .h_full()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(theme.border)
+            .p_2()
+            .gap_0p5();
+        let mut names = self.files.clone();
+        names.push(ENV_FILE.to_owned());
+        for (i, name) in names.into_iter().enumerate() {
+            let open = self.open_name() == Some(name.as_str());
+            let n = name.clone();
+            list = list.child(
+                div()
+                    .id(("rest-file", i))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .text_sm()
+                    .truncate()
+                    .when(name == ENV_FILE, |d| {
+                        d.mt_2().text_color(theme.muted_foreground)
+                    })
+                    .when(open, |d| {
+                        d.bg(theme.secondary)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
+                    .hover(|d| d.bg(theme.secondary))
+                    .child(if name == ENV_FILE {
+                        "Environments".to_owned()
+                    } else {
+                        name.clone()
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_file(&n, window, cx);
+                        this.focus_editor(window, cx);
+                    })),
+            );
+            if open {
+                for (j, r) in self.rows.iter().enumerate() {
+                    let line = r.line;
+                    list = list.child(
+                        h_flex()
+                            .id(("rest-request", j))
+                            .pl_5()
+                            .pr_2()
+                            .py_0p5()
+                            .gap_2()
+                            .rounded_md()
+                            .text_xs()
+                            .when(current == Some(j), |d| d.bg(theme.secondary))
+                            .hover(|d| d.bg(theme.secondary))
+                            .child(
+                                div()
+                                    .w(px(52.0))
+                                    .flex_none()
+                                    .text_color(theme.muted_foreground)
+                                    .child(r.method.clone()),
+                            )
+                            .child(div().min_w_0().truncate().child(r.label.clone()))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.jump_to(line, window, cx)
+                            })),
+                    );
+                }
+            }
+        }
+        let _ = window;
+        list
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let dirty = self.dirty(cx);
+        let mut bar =
+            h_flex()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("REST"))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                    SelectableText::new("rest-dir", self.dir.display().to_string()),
+                ))
+                .child(div().flex_1());
+        if self.envs.is_empty() {
+            bar = bar.child(div().text_xs().text_color(theme.muted_foreground).child(
+                match &self.env_error {
+                    Some(e) => e.clone(),
+                    None => "No environments: open Environments to add some".into(),
+                },
+            ));
+        } else {
+            bar = bar.child(hint(ENV_KEYS));
+            for (i, name) in self.envs.iter().enumerate() {
+                let n = name.clone();
+                bar = bar.child(
+                    Button::new(("rest-env", i))
+                        .label(name.clone())
+                        .small()
+                        .selected(self.env.as_ref() == Some(name))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_env(n.clone(), cx))),
+                );
+            }
+        }
+        bar.child(
+            Button::new("rest-new-file")
+                .label("New file")
+                .small()
+                .ghost()
+                .child(hint(NEW_FILE_KEYS))
+                .on_click(cx.listener(|this, _, window, cx| this.start_new_file(window, cx))),
+        )
+        .child(
+            Button::new("rest-new-request")
+                .label("New request")
+                .small()
+                .ghost()
+                .child(hint(NEW_REQUEST_KEYS))
+                .on_click(cx.listener(|this, _, window, cx| this.new_request(window, cx))),
+        )
+        .child(
+            Button::new("rest-save")
+                .label(if dirty { "Save *" } else { "Save" })
+                .small()
+                .ghost()
+                .child(hint(SAVE_KEYS))
+                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+        )
+        .child(
+            Button::new("rest-send")
+                .label(if self.busy { "Sending..." } else { "Send" })
+                .small()
+                .primary()
+                .child(hint(SEND_KEYS))
+                .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+        )
+    }
+
+    fn response_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = cx.theme().clone();
+        if let Some(e) = &self.error {
+            return div()
+                .p_3()
+                .text_sm()
+                .text_color(theme.danger)
+                .child(e.clone())
+                .into_any_element();
+        }
+        let Some(r) = &self.response else {
+            return div()
+                .p_3()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("Put the cursor in a request and press Ctrl+Enter to send it.")
+                .into_any_element();
+        };
+        let ok = (200..300).contains(&r.status);
+        let summary = h_flex()
+            .px_3()
+            .py_1()
+            .gap_3()
+            .text_sm()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(if ok { theme.success } else { theme.danger })
+                    .child(status_label(r.status)),
+            )
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{} ms", r.elapsed_ms)),
+            )
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(size_label(r.size)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(r.request.clone()),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("rest-headers")
+                    .label(format!("Headers ({})", r.headers.len()))
+                    .small()
+                    .ghost()
+                    .selected(self.show_headers)
+                    .child(hint(HEADERS_KEYS))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_headers = !this.show_headers;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("rest-raw")
+                    .label("Raw")
+                    .small()
+                    .ghost()
+                    .selected(self.raw)
+                    .child(hint(RAW_KEYS))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.raw = !this.raw;
+                        this.body_view = None;
+                        cx.notify();
+                    })),
+            );
+        let body: gpui::AnyElement = if self.show_headers {
+            let mut list = v_flex()
+                .id("rest-resp-headers")
+                .p_3()
+                .gap_1()
+                .overflow_y_scroll()
+                .text_sm();
+            for (i, (k, v)) in r.headers.iter().enumerate() {
+                list = list.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{k}:")),
+                        )
+                        .child(SelectableText::new(("rest-h", i), v.clone())),
+                );
+            }
+            list.into_any_element()
+        } else {
+            let (text, lang) = shown_body(&r.body, self.raw);
+            let view = self.body_view.get_or_insert_with(|| {
+                cx.new(|cx| {
+                    EditorState::new(window, cx)
+                        .language(lang)
+                        .soft_wrap(true)
+                        .default_value(text)
+                })
+            });
+            Editor::new(view)
+                .readonly(true)
+                .bordered(false)
+                .h_full()
+                .into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .child(summary)
+            .when(r.binary, |d| {
+                d.child(
+                    div()
+                        .px_3()
+                        .text_xs()
+                        .text_color(theme.warning)
+                        .child("The body is not text; shown as best it can be."),
+                )
+            })
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+}
+
+impl RestPage {
+    /// The environment's keystore keys: set ones muted, missing ones with a Set button.
+    fn secrets_row(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.secrets.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let mut row = h_flex()
+            .key_context(INPUT_CONTEXT)
+            .on_action(cx.listener(|this, _: &CancelInput, window, cx| {
+                this.secret_input = None;
+                this.focus_editor(window, cx);
+                cx.notify();
+            }))
+            .px_3()
+            .py_1()
+            .gap_2()
+            .text_xs()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().text_color(theme.muted_foreground).child("Keystore:"));
+        for (i, (key, set)) in self.secrets.iter().enumerate() {
+            if let Some((k, input, _)) = &self.secret_input
+                && k == key
+            {
+                row = row
+                    .child(div().w(px(260.0)).child(Input::new(input).small()))
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child("Enter stores it, Esc cancels"),
+                    );
+                continue;
+            }
+            row = row.child(
+                div()
+                    .text_color(if *set {
+                        theme.muted_foreground
+                    } else {
+                        theme.warning
+                    })
+                    .child(if *set {
+                        format!("{key} set")
+                    } else {
+                        format!("{key} missing")
+                    }),
+            );
+            let k = key.clone();
+            row = row.child(
+                Button::new(("rest-secret", i))
+                    .label(if *set { "Replace" } else { "Set" })
+                    .xsmall()
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_secret(k.clone(), window, cx)
+                    })),
+            );
+        }
+        Some(row)
+    }
+}
+
+impl Render for RestPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let toolbar = self.toolbar(cx);
+        let files = self.file_list(window, cx);
+        let editor: gpui::AnyElement = match &self.open {
+            Some(o) => Editor::new(&o.editor).bordered(false).h_full().into_any_element(),
+            None => div()
+                .p_4()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(format!(
+                    "No collections yet. Press Ctrl+Alt+N for a new .http file in {}. Secrets go in the keystore: write {{ \"keystore\": \"rest:dev\" }} in Environments, then set its value in the Keystore row.",
+                    self.dir.display()
+                ))
+                .into_any_element(),
+        };
+        let mut status = h_flex()
+            .px_3()
+            .py_1()
+            .gap_3()
+            .text_xs()
+            .text_color(theme.muted_foreground);
+        if let Some(e) = &self.parse_error {
+            status = status.child(div().text_color(theme.danger).child(e.clone()));
+        }
+        if let Some(n) = &self.note {
+            status = status.child(n.clone());
+        }
+        let response = self.response_pane(window, cx);
+        let new_file = self.new_file.as_ref().map(|(input, _)| {
+            h_flex()
+                .key_context(INPUT_CONTEXT)
+                .on_action(cx.listener(|this, _: &CancelInput, window, cx| {
+                    this.new_file = None;
+                    this.focus_editor(window, cx);
+                    cx.notify();
+                }))
+                .px_3()
+                .py_2()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(div().text_sm().child("New file"))
+                .child(div().w(px(320.0)).child(Input::new(input).small()))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Enter makes it, Esc cancels"),
+                )
+        });
+        let secrets = self.secrets_row(cx);
+        v_flex()
+            .size_full()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
+            .on_action(cx.listener(|this, _: &NewRequest, window, cx| this.new_request(window, cx)))
+            .on_action(cx.listener(|this, _: &NewFile, window, cx| this.start_new_file(window, cx)))
+            .on_action(cx.listener(|this, _: &NextEnv, _, cx| this.next_env(cx)))
+            .on_action(cx.listener(|this, _: &NextFile, window, cx| this.next_file(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleRaw, _, cx| {
+                this.raw = !this.raw;
+                this.body_view = None;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleHeaders, _, cx| {
+                this.show_headers = !this.show_headers;
+                cx.notify();
+            }))
+            .child(toolbar)
+            .children(new_file)
+            .children(secrets)
+            .child(
+                h_flex().flex_1().min_h_0().child(files).child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(div().flex_1().min_h_0().child(editor))
+                        .child(status)
+                        .child(
+                            div()
+                                .h(gpui::relative(0.45))
+                                .min_h_0()
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .child(response),
+                        ),
+                ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests;

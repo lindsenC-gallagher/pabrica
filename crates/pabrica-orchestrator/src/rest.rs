@@ -1,0 +1,342 @@
+//! `rest.send`: one request from a `.http` collection in `<config>/rest/`. Variables and keystore
+//! secrets fill in here, so a secret never travels to the window or an API client.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use pabrica_config::{Config, SecretStore};
+use pabrica_core::rest::{RestResponse, RestSend};
+use pabrica_core::{Command, EngineError, ErrorCode, Reply, SecretKey};
+use pabrica_http::{Body, EnvVars, parse_env, parse_http, resolve};
+use pabrica_integrations::{
+    HttpRequest, HttpTransport, Method, ReqwestTransport, TransportOptions,
+};
+
+type ReplyTx = flume::Sender<Result<Reply, EngineError>>;
+
+/// The env file beside the collections, as VS Code REST Client and JetBrains name it.
+pub const ENV_FILE: &str = "http-client.env.json";
+/// Bigger bodies are refused rather than held in memory.
+const MAX_BODY: usize = 32 * 1024 * 1024;
+
+pub fn handles(c: &Command) -> bool {
+    matches!(c, Command::RestSend(_))
+}
+
+/// Sends off the engine loop: a slow server must not stall the board.
+pub fn spawn(
+    command: Command,
+    config: Arc<Config>,
+    dir: PathBuf,
+    secrets: Option<Arc<dyn SecretStore>>,
+    reply: ReplyTx,
+) {
+    tokio::spawn(async move {
+        let _ = reply.send(run(command, &config, &dir, secrets.as_deref()).await);
+    });
+}
+
+async fn run(
+    command: Command,
+    config: &Config,
+    dir: &Path,
+    secrets: Option<&dyn SecretStore>,
+) -> Result<Reply, EngineError> {
+    let Command::RestSend(q) = command else {
+        return Err(EngineError::unsupported(command.method()));
+    };
+    if !config.features.rest {
+        return Err(EngineError::new(
+            ErrorCode::Unsupported,
+            "the REST page is switched off (features.rest)",
+        ));
+    }
+    let http = ReqwestTransport::new(&TransportOptions {
+        proxy: config.network.proxy.clone(),
+        ..Default::default()
+    })
+    .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))?;
+    send(&q, dir, secrets, &http)
+        .await
+        .map(|r| Reply::Rest(Box::new(r)))
+}
+
+fn invalid(m: impl Into<String>) -> EngineError {
+    EngineError::new(ErrorCode::InvalidParams, m)
+}
+
+/// A path inside `dir` for `name`, refusing anything that climbs out of it or is absolute.
+fn inside(dir: &Path, name: &str) -> Result<PathBuf, EngineError> {
+    let p = Path::new(name);
+    if name.is_empty()
+        || !p
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(invalid(format!("{name} is not inside the rest folder")));
+    }
+    Ok(dir.join(p))
+}
+
+fn method(m: &str) -> Result<Method, EngineError> {
+    Ok(match m {
+        "GET" => Method::Get,
+        "POST" => Method::Post,
+        "PUT" => Method::Put,
+        "PATCH" => Method::Patch,
+        "DELETE" => Method::Delete,
+        "HEAD" => Method::Head,
+        "OPTIONS" => Method::Options,
+        other => {
+            return Err(EngineError::new(
+                ErrorCode::Unsupported,
+                format!("{other} requests are not supported"),
+            ));
+        }
+    })
+}
+
+/// The environment's variables over `$shared`; none when no environment is picked.
+fn env_vars(dir: &Path, env: Option<&str>) -> Result<EnvVars, EngineError> {
+    let Some(name) = env else {
+        return Ok(EnvVars::new());
+    };
+    let path = dir.join(ENV_FILE);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| EngineError::new(ErrorCode::NotFound, format!("{}: {e}", path.display())))?;
+    let envs = parse_env(&text).map_err(|e| invalid(e.to_string()))?;
+    envs.vars(name).ok_or_else(|| {
+        EngineError::new(
+            ErrorCode::NotFound,
+            format!("{ENV_FILE} has no environment {name}"),
+        )
+    })
+}
+
+/// Parses, fills in and sends one request. Redirects are not followed, so a token only reaches the host it names.
+pub async fn send(
+    q: &RestSend,
+    dir: &Path,
+    secrets: Option<&dyn SecretStore>,
+    http: &dyn HttpTransport,
+) -> Result<RestResponse, EngineError> {
+    if !q.file.ends_with(".http") || q.file.contains(['/', '\\']) {
+        return Err(invalid(format!("{} is not a .http file name", q.file)));
+    }
+    let text = match &q.text {
+        Some(t) => t.clone(),
+        None => {
+            let path = inside(dir, &q.file)?;
+            std::fs::read_to_string(&path).map_err(|e| {
+                EngineError::new(ErrorCode::NotFound, format!("{}: {e}", path.display()))
+            })?
+        }
+    };
+    let file = parse_http(&text).map_err(|e| invalid(format!("{}: {e}", q.file)))?;
+    let req = match &q.name {
+        Some(n) => file
+            .requests
+            .iter()
+            .find(|r| r.name.as_deref() == Some(n.as_str()) || r.label() == *n),
+        None => file.requests.get(q.request),
+    }
+    .ok_or_else(|| {
+        let which = q
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("request {}", q.request));
+        EngineError::new(ErrorCode::NotFound, format!("{} has no {which}", q.file))
+    })?;
+    let env = env_vars(dir, q.env.as_deref())?;
+    let secret = |key: &str| {
+        secrets
+            .and_then(|s| s.get(&SecretKey(key.to_owned())).ok())
+            .flatten()
+    };
+    let r = resolve(req, &file.variables, &env, &secret).map_err(|e| invalid(e.to_string()))?;
+    let body = match r.body {
+        Some(Body::Text(t)) => Some(t.into_bytes()),
+        Some(Body::File(p)) => {
+            let path = inside(dir, &p)?;
+            Some(std::fs::read(&path).map_err(|e| {
+                EngineError::new(ErrorCode::NotFound, format!("{}: {e}", path.display()))
+            })?)
+        }
+        None => None,
+    };
+    let start = Instant::now();
+    let resp = http
+        .send_raw(
+            HttpRequest {
+                method: method(&r.method)?,
+                url: r.url,
+                headers: r.headers,
+                body,
+            },
+            MAX_BODY,
+        )
+        .await
+        .map_err(|e| EngineError::new(ErrorCode::Remote, e.to_string()))?;
+    let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let size = resp.body.len() as u64;
+    let (body, binary) = match String::from_utf8(resp.body) {
+        Ok(s) => (s, false),
+        Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
+    };
+    Ok(RestResponse {
+        status: resp.status,
+        headers: resp.headers,
+        body,
+        binary,
+        size,
+        elapsed_ms,
+        request: req.label(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use pabrica_config::MemorySecretStore;
+    use pabrica_integrations::{HttpError, HttpResponse};
+
+    use super::*;
+
+    /// Records what was sent and answers with a fixed JSON body.
+    #[derive(Default)]
+    struct Fake {
+        sent: Mutex<Vec<HttpRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl HttpTransport for Fake {
+        async fn send(&self, req: HttpRequest) -> Result<HttpResponse, HttpError> {
+            self.sent.lock().unwrap().push(req);
+            Ok(HttpResponse {
+                status: 201,
+                headers: vec![("content-type".into(), "application/json".into())],
+                body: br#"{"id":7}"#.to_vec(),
+            })
+        }
+    }
+
+    const FILE: &str = "@api = {{host}}/api
+
+### List cardholders
+GET {{api}}/cardholders
+Authorization: GGL-API-KEY {{token}}
+
+###
+# @name create
+POST {{api}}/cardholders
+Content-Type: application/json
+
+< ./body.json
+";
+
+    fn folder() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("cc.http"), FILE).unwrap();
+        std::fs::write(d.path().join("body.json"), r#"{"firstName":"Sam"}"#).unwrap();
+        std::fs::write(
+            d.path().join(ENV_FILE),
+            r#"{ "dev": { "host": "https://cc.local", "token": { "keystore": "rest:dev" } } }"#,
+        )
+        .unwrap();
+        d
+    }
+
+    fn keystore() -> MemorySecretStore {
+        let s = MemorySecretStore::new();
+        s.set(&SecretKey("rest:dev".into()), "s3cret").unwrap();
+        s
+    }
+
+    fn q(name: &str) -> RestSend {
+        RestSend {
+            file: "cc.http".into(),
+            name: Some(name.into()),
+            env: Some("dev".into()),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_fills_in_the_keystore_secret_and_reports_what_came_back() {
+        let d = folder();
+        let fake = Fake::default();
+        let r = send(&q("List cardholders"), d.path(), Some(&keystore()), &fake)
+            .await
+            .unwrap();
+        let sent = fake.sent.lock().unwrap().remove(0);
+        assert_eq!(sent.method, Method::Get);
+        assert_eq!(sent.url, "https://cc.local/api/cardholders");
+        assert_eq!(sent.header("Authorization"), Some("GGL-API-KEY s3cret"));
+        assert_eq!((r.status, r.size, r.binary), (201, 8, false));
+        assert_eq!(r.body, r#"{"id":7}"#);
+        assert_eq!(r.request, "List cardholders");
+        // The reply never carries the filled-in request, so the secret stays in the engine.
+        assert!(!serde_json::to_string(&r).unwrap().contains("s3cret"));
+    }
+
+    #[tokio::test]
+    async fn unsaved_text_and_a_file_body_from_the_rest_folder_are_sent() {
+        let d = folder();
+        let fake = Fake::default();
+        let mut cmd = q("create");
+        cmd.text = Some(FILE.replace("/cardholders\nContent", "/people\nContent"));
+        send(&cmd, d.path(), Some(&keystore()), &fake)
+            .await
+            .unwrap();
+        let sent = fake.sent.lock().unwrap().remove(0);
+        assert_eq!(sent.url, "https://cc.local/api/people");
+        assert_eq!(sent.body.as_deref(), Some(&br#"{"firstName":"Sam"}"#[..]));
+    }
+
+    #[tokio::test]
+    async fn missing_secrets_bad_names_and_paths_outside_the_folder_are_refused() {
+        let d = folder();
+        let fake = Fake::default();
+        let none = MemorySecretStore::new();
+        let e = send(&q("List cardholders"), d.path(), Some(&none), &fake)
+            .await
+            .unwrap_err();
+        assert_eq!(e.message, "the secret rest:dev is not in the keystore");
+        let e = send(&q("nope"), d.path(), None, &fake).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotFound);
+        let mut up = q("create");
+        up.file = "../cc.http".into();
+        assert!(send(&up, d.path(), None, &fake).await.is_err());
+        let mut escape = q("create");
+        escape.text = Some(FILE.replace("./body.json", "../../secret.txt"));
+        let e = send(&escape, d.path(), Some(&keystore()), &fake)
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("not inside the rest folder"), "{e}");
+        let mut no_env = q("List cardholders");
+        no_env.env = Some("prod".into());
+        let e = send(&no_env, d.path(), None, &fake).await.unwrap_err();
+        assert_eq!(e.message, "http-client.env.json has no environment prod");
+        assert!(fake.sent.lock().unwrap().is_empty(), "nothing went out");
+    }
+
+    #[test]
+    fn an_agent_never_sends_and_an_api_client_waits_for_my_ok() {
+        // C7: a plain client could read a secret by sending it to its own server.
+        let c = Command::RestSend(q("create"));
+        assert_eq!(c.access(), pabrica_core::Access::Confirm);
+    }
+
+    #[tokio::test]
+    async fn the_feature_switch_refuses_the_command() {
+        let mut config = Config::default();
+        config.features.rest = false;
+        let d = folder();
+        let e = run(Command::RestSend(q("create")), &config, d.path(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unsupported);
+    }
+}

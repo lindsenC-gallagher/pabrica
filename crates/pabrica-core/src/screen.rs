@@ -15,13 +15,16 @@ pub enum Page {
     History,
     Devops,
     Settings,
+    /// The REST page: send requests from `.http` collections.
+    Rest,
 }
 
 impl Page {
-    pub const ALL: [Page; 5] = [
+    pub const ALL: [Page; 6] = [
         Page::Board,
         Page::Todo,
         Page::Devops,
+        Page::Rest,
         Page::History,
         Page::Settings,
     ];
@@ -33,6 +36,7 @@ impl Page {
             Page::History => "History",
             Page::Devops => "DevOps",
             Page::Settings => "Settings",
+            Page::Rest => "REST",
         }
     }
 }
@@ -46,6 +50,7 @@ pub enum Route {
     History,
     /// The DevOps page, at one view; `None` reopens the last one.
     Devops(#[serde(default)] Option<crate::devops::DevopsView>),
+    Rest,
     Settings(Option<String>),
     Entity(EntityRef),
 }

@@ -912,6 +912,22 @@ impl FakeState {
                 }),
                 vec![],
             ),
+            // Sends nothing: answers with what it was asked, so the REST page has something to show.
+            RestSend(q) => {
+                let body =
+                    serde_json::json!({ "file": q.file, "request": q.request, "env": q.env })
+                        .to_string();
+                let r = crate::rest::RestResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "application/json".into())],
+                    size: body.len() as u64,
+                    body,
+                    binary: false,
+                    elapsed_ms: 12,
+                    request: format!("request {}", q.request),
+                };
+                (Reply::Rest(Box::new(r)), vec![])
+            }
             other => return Err(EngineError::unsupported(other.method())),
         })
     }

@@ -1,7 +1,7 @@
 //! Where config, data and the socket live; XDG rules on every OS. Owned by stream S2.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::profile::{Profile, profile};
 
@@ -89,9 +89,19 @@ impl Paths {
         self.config_dir.join("dashboards")
     }
 
+    /// REST page collections (`*.http`) and their `http-client.env.json`.
+    pub fn rest_dir(&self) -> PathBuf {
+        rest_dir(&self.config_dir)
+    }
+
     pub fn themes_dir(&self) -> PathBuf {
         self.config_dir.join("themes")
     }
+}
+
+/// `<config>/rest`: the engine has only the config folder, the UI has [`Paths`].
+pub fn rest_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join("rest")
 }
 
 /// An override folder as is for the normal profile; a sibling with `-demo` on its name for the demo.

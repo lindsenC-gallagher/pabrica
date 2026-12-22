@@ -62,6 +62,7 @@ Method names are the serde names of `core::protocol::Command` variants, so the A
 | **search / history** | `search`, `search.remote`, `history.list` |
 | **integration** | `pr.get`, `pr.refresh`, `pr.refresh_all`, `row.update_branch`, `pr.mark_ready`, `pr.merge`, `workitem.get`, `image.get`, `integration.status` |
 | **config / theme** | `config.get`, `config.patch`, `secret.set`, `secret.status`, `theme.list`, `theme.get`, `theme.set`, `theme.save` |
+| **rest** | `rest.send` |
 | **orchestrator** | `orchestrator.status`, `orchestrator.pause`, `orchestrator.resume` |
 | **actions** | `actions.list`, `actions.record` (and the CLI-only `actions.export`) |
 | **app** | `app.focus`, `app.navigate`, `app.screen`, `notify`, `events.subscribe`, `version` |
@@ -85,6 +86,7 @@ Method names are the serde names of `core::protocol::Command` variants, so the A
   `app.action` is `NoSession`; `app.navigate`, chat writes, `task.reply`, `notification.*` writes and `dnd.set` are `AgentDenied`; `chat.confirm` and `chat.set_allow_writes` are `WindowOnly` (security review, 2026-12-20).
 - **Only the app window merges.** `pr.merge`, `pr.mark_ready`, `app.confirm`, `session.permission`, `chat.confirm` and `chat.set_allow_writes` are refused on the socket with `forbidden`. So are `task.close`, `task.complete` and `task.update` on a Human review or Merge task. Each request carries its origin (`Origin::Ui` in process, `Origin::Socket` for the API server), and the engine checks it. Socket subscribers never get `confirm_request` events (review finding 3, decision D11).
 - **`secret.get` does not exist.**
+- **`rest.send` is `Confirm` (2026-12-22).** It fills keystore secrets into a request inside the engine, so a client could read one by sending it to its own server. A plain client waits for my OK, an agent session is refused, and the reply never carries the filled-in request.
 
 ## Key types
 

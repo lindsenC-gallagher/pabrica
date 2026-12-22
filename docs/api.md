@@ -944,6 +944,16 @@ Open PagerDuty incidents from the last poll. Read-only.
 
 ```sh
 pabrica api incident.list
+### rest
+
+#### `rest.send`
+
+Sends one request from a REST collection in <config>/rest, filled in from an environment; keystore secrets never leave the engine. Changes state. Not from an agent session; an API client without a session waits for your OK in the window.
+
+```sh
+pabrica api rest.send '{"env":"dev","file":"cc.http","name":"List cardholders"}'
+```
+
 ```
 
 #### `incident.set_status`

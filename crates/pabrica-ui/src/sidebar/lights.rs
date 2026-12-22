@@ -77,7 +77,7 @@ pub fn pages_off(config: &serde_json::Value) -> Vec<Page> {
     let off = |k: &str| {
         config.pointer(&format!("/features/{k}")) == Some(&serde_json::Value::Bool(false))
     };
-    [("devops", Page::Devops)]
+    [("devops", Page::Devops), ("rest", Page::Rest)]
         .into_iter()
         .filter_map(|(k, p)| off(k).then_some(p))
         .collect()

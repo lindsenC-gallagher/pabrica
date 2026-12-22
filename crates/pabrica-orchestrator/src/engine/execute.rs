@@ -425,6 +425,12 @@ impl Core {
                     Err(EngineError::new(ErrorCode::Rule, "The row has no PR."))
                 }
                 Ok(r) if self.state.untrusted(r) => Err(EngineError::new(
+            c if crate::rest::handles(&c) => {
+                let dir = pabrica_config::rest_dir(&self.deps.options.config_dir);
+                let cfg = self.deps.config.current();
+                crate::rest::spawn(c, cfg, dir, self.deps.secrets.clone(), reply);
+                return;
+            }
                     ErrorCode::Rule,
                     "This is someone else's PR: pabrica does not push to it.",
                 )),

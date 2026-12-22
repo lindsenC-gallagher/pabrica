@@ -78,6 +78,7 @@ pub fn page_of(route: &Route) -> Page {
         Route::Todo | Route::Entity(EntityRef::Todo(_)) => Page::Todo,
         Route::History => Page::History,
         Route::Devops(_) => Page::Devops,
+        Route::Rest => Page::Rest,
         Route::Settings(_) => Page::Settings,
         Route::Entity(_) => Page::Board,
     }
@@ -186,6 +187,7 @@ pub struct Workspace {
     todo: Entity<TodoPage>,
     history: Entity<HistoryPage>,
     devops: Entity<DevopsPage>,
+    rest: Entity<crate::rest::RestPage>,
     settings: Entity<SettingsPage>,
     /// Detail of the entity opened from search, history or a toast.
     detail: Option<(Entity<DetailPane>, Subscription)>,
@@ -244,6 +246,10 @@ impl Workspace {
         let todo = cx.new(|cx| TodoPage::new(engine.clone(), window, cx));
         let history = cx.new(|cx| HistoryPage::new(engine.clone(), window, cx));
         let devops = cx.new(|cx| DevopsPage::new(engine.clone(), window, cx));
+        let rest = cx.new(|cx| {
+            let dir = pabrica_config::Paths::from_system().rest_dir();
+            crate::rest::RestPage::new(engine.clone(), dir, window, cx)
+        });
         let settings = cx.new(|cx| SettingsPage::new(engine.clone(), window, cx));
         let chat_panel = cx.new(|cx| ChatPanel::new(engine.clone(), window, cx));
         let limits = cx.new(|cx| crate::limits::LimitsBanner::new(engine.clone(), cx));
@@ -440,6 +446,7 @@ impl Workspace {
             todo,
             history,
             devops,
+            rest,
             settings,
             detail: None,
             tabs: Vec::new(),

@@ -48,11 +48,16 @@ pub struct Config {
 pub struct FeaturesConfig {
     /// The DevOps page: Kubernetes, CloudWatch logs, dashboards and PagerDuty.
     pub devops: bool,
+    /// The REST page: `.http` collections, environments and sending requests.
+    pub rest: bool,
 }
 
 impl Default for FeaturesConfig {
     fn default() -> Self {
-        Self { devops: true }
+        Self {
+            devops: true,
+            rest: true,
+        }
     }
 }
 
@@ -732,6 +737,7 @@ mod tests {
     #[test]
     fn features_default_on_and_one_can_be_turned_off() {
         assert!(Config::default().features.devops);
+        assert!(Config::default().features.rest);
         let c: Config = serde_saphyr::from_str("features:\n  devops: false\n").unwrap();
         assert!(!c.features.devops);
     }

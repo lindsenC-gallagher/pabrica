@@ -422,6 +422,9 @@ pub enum Command {
         #[serde(default)]
         filter: PodFilter,
     },
+    /// Sends one request from a REST collection; secrets fill in inside the engine.
+    #[serde(rename = "rest.send")]
+    RestSend(crate::rest::RestSend),
     /// A pod's log lines, oldest first; `since` returns only lines after it, for a live tail.
     #[serde(rename = "devops.pod_logs")]
     DevopsPodLogs {
@@ -1104,6 +1107,11 @@ impl Command {
         ),
         m(
             "pagerduty.test",
+        m(
+            "rest.send",
+            "Sends one request from a REST collection in <config>/rest, filled in from an environment; keystore secrets never leave the engine",
+            Access::Confirm,
+        ),
             "Check a PagerDuty token and say whose it is",
             Access::Read,
         ),
@@ -1350,6 +1358,7 @@ impl Command {
             Notify { .. } => "notify",
             DndSet { .. } => "dnd.set",
             ChatList => "chat.list",
+            RestSend(_) => "rest.send",
             ChatCreate => "chat.create",
             ChatGet { .. } => "chat.get",
             ChatSend { .. } => "chat.send",
@@ -1569,6 +1578,7 @@ impl Reply {
     /// The payload as the API's `result`: `null` for `Ok`, else the variant's content.
     pub fn to_result_value(&self) -> serde_json::Value {
         match serde_json::to_value(self) {
+    Rest(Box<crate::rest::RestResponse>),
             Ok(serde_json::Value::Object(mut o)) if o.len() == 1 => o
                 .values_mut()
                 .next()

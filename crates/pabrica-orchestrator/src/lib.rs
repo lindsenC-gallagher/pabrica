@@ -22,6 +22,7 @@ mod persist;
 mod pipeline;
 mod providers;
 mod raise;
+mod rest;
 mod scheduler;
 mod shell;
 mod short_refs;

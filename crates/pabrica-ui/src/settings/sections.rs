@@ -286,6 +286,12 @@ impl SettingsPage {
                 "Kubernetes, logs, dashboards and PagerDuty. Off hides the page, its menu, keys and status lights.",
                 cx,
             ))
+            .child(self.switch_row(
+                "features.rest",
+                "REST page",
+                "Send requests from .http collections, like Postman. Off hides the page and its keys, and refuses rest.send.",
+                cx,
+            ))
             .child(self.row(
                 "app.default_page",
                 "Default page",
@@ -1493,6 +1499,7 @@ fn page_slug(p: Page) -> &'static str {
         Page::Todo => "todo",
         Page::History => "history",
         Page::Devops => "devops",
+        Page::Rest => "rest",
         Page::Settings => "settings",
     }
 }

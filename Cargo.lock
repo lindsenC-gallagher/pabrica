@@ -6271,6 +6271,7 @@ dependencies = [
  "pabrica-agents",
  "pabrica-config",
  "pabrica-core",
+ "pabrica-http",
  "pabrica-integrations",
  "pabrica-store",
  "regex",
@@ -6335,7 +6336,9 @@ dependencies = [
  "pabrica-config",
  "pabrica-contain",
  "pabrica-core",
+ "pabrica-http",
  "serde_json",
+ "tempfile",
  "wry",
 ]
 

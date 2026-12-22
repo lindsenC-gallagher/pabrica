@@ -70,13 +70,54 @@ A broken line is an error naming its line number, such as `line 7: expected a he
 
 - **Own parser (2026-12-22).** No maintained Rust crate reads `.http` files: `httpfile` 0.1 is a one-release codegen tool, and `dothttp` adds its own scripting language. The format is small, so pabrica reads it itself.
 - **Secret references in the env file (2026-12-22).** JetBrains keeps secrets in a second, private env file. pabrica keeps none on disk: `{ "keystore": key }` points at the OS keystore. Other tools show the reference as an object they cannot use, which is safe.
+- **The whole file in one editor (2026-12-22).** As in VS Code REST Client and JetBrains, the cursor picks the request to send. Editing one request in its own box would need splicing it back and would hide the file variables.
+- **The page reads and writes the folder itself (2026-12-22),** as the DevOps page does with dashboard files. Only sending goes through the engine, because only sending needs secrets.
+
+## The page
+
+Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Settings → General → **REST page** (`features.rest`, on by default) hides it and makes `rest.send` refuse.
+
+- **Where the files are:** `<config>/rest/`, such as `~/.config/pabrica/rest/`. The page shows the path at the top, and you can select and copy it.
+- **Left:** each `.http` file, the requests of the open one, then **Environments** (`http-client.env.json`). Clicking a request puts the cursor on it.
+- **Middle:** the whole file in an editor. Send uses the request in the cursor's `###` block, and the text as it stands, saved or not.
+- **Keystore row:** the picked environment's `{ "keystore": key }` names, each set or missing (`secret.status`). **Set** or **Replace** opens a masked box that stores the value with `secret.set`. The page never shows or keeps a value.
+- **Bottom:** status, time, size and the request's name. The body is pretty JSON with colours; **Raw** shows it as sent. **Headers** lists the response headers.
+
+| Key | Does |
+|---|---|
+| Ctrl+Enter | Send the request under the cursor |
+| Ctrl+S | Save the file (makes the folder if needed) |
+| Alt+N | New request at the end of the file |
+| Ctrl+Alt+N | New `.http` file |
+| Alt+E | Next environment |
+| Alt+F | Next file |
+| Alt+R | Raw body on or off |
+| Alt+V | Headers or body |
+
+## Sending (`rest.send`)
+
+```sh
+pabrica api rest.send '{"file":"cc.http","name":"List cardholders","env":"dev"}'
+```
+
+1. The engine reads the file (or the `text` the window sends), picks the request by `name` or index `request`, and reads `http-client.env.json`.
+2. It fills in the variables. A `{ "keystore": key }` value is read from the keystore here, and only here.
+3. It sends through pabrica's own HTTP client, so `network.proxy` applies and the OS certificate store is trusted (private CAs included).
+4. The reply holds status, headers, body, size, time and the request's label. It never holds the filled-in URL or headers.
+
+Rules:
+
+- **Who may call it:** `Confirm` (DECISIONS C7). The window sends freely. A plain API client waits for my OK, and an agent session is refused, since sending a secret to its own server would read it.
+- **Files stay in the folder:** the file name and a `< ./body.json` body must be inside `<config>/rest/`.
+- **No redirects:** a 3xx comes back as it is, so a token only reaches the host the request names.
+- **Limits:** 30 seconds, 32 MB body. GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS.
+- **Secrets:** set one on the page, or with `pabrica api secret.set '{"key":"rest:dev","value":"..."}'`.
 
 ## Not built yet
 
-- **The page:** the sidebar menu, the collection tree, the request editor and the response view.
-- **Sending:** through the app's own HTTP client, so `network.proxy` applies, with status, headers, timing and a pretty body.
-- **Dynamic variables** and saving responses.
+- **Dynamic variables** such as `{{$uuid}}`, and saving responses.
+- **Request history** and following redirects on request.
 
 ## Status
 
-Done (2026-12-22): the file engine, with 9 tests.
+Done (2026-12-22): the file engine, with 10 tests. The page and `rest.send` (2026-12-22): engine command with 5 tests, page logic with 3 tests and the page with 3 gpui tests.

@@ -27,6 +27,8 @@ pub enum Method {
     Put,
     Patch,
     Delete,
+    Head,
+    Options,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -244,6 +246,8 @@ impl ReqwestTransport {
             Method::Put => reqwest::Method::PUT,
             Method::Patch => reqwest::Method::PATCH,
             Method::Delete => reqwest::Method::DELETE,
+            Method::Head => reqwest::Method::HEAD,
+            Method::Options => reqwest::Method::OPTIONS,
         };
         let mut rb = client.request(method, &req.url);
         for (k, v) in &req.headers {

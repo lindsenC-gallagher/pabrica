@@ -21,6 +21,7 @@ mod markdown;
 mod palette;
 mod panel;
 mod reading_cursor;
+mod rest;
 mod restore;
 mod settings;
 mod shell;

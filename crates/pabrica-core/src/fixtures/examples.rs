@@ -405,6 +405,12 @@ pub fn examples() -> Vec<Command> {
             id: "Q1SAMPLE".into(),
             status: crate::incident::IncidentStatus::Acknowledged,
         },
+        RestSend(crate::rest::RestSend {
+            file: "cc.http".into(),
+            name: Some("List cardholders".into()),
+            env: Some("dev".into()),
+            ..Default::default()
+        }),
         PagerdutyTest { token: None },
         OrchestratorStatus,
         OrchestratorPause,

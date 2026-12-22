@@ -21,6 +21,7 @@ gpui::actions!(
         ShowTodo,
         ShowHistory,
         ShowDevops,
+        ShowRest,
         ShowSettings,
         OpenPalette,
         ToggleKeyHints,
@@ -295,6 +296,15 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(ShowDevops),
         PAGES,
         "Go to DevOps",
+        true,
+    ),
+    s(
+        "alt-p",
+        // P for Postman: Alt+R is the DevOps page's region key.
+        Some("!Terminal"),
+        || Box::new(ShowRest),
+        PAGES,
+        "Go to REST",
         true,
     ),
     s(
@@ -1738,6 +1748,7 @@ mod tests {
             Box::new(ShowTodo),
             Box::new(ShowHistory),
             Box::new(ShowDevops),
+            Box::new(ShowRest),
             Box::new(ShowSettings),
             Box::new(OpenPalette),
             Box::new(AskClaude),
