@@ -1236,9 +1236,14 @@ where
 /// A pool clone's agent name: the repo id's first word, the first letter of each word after,
 /// then the clone's folder, so `cc-workspaces` clone `C:\Dev\cc-workspaces\3` is `ccw-3`.
 pub fn clone_agent_name(repo: &str, prefix: Option<&str>, clone: &std::path::Path) -> String {
-    let folder = clone
-        .file_name()
-        .map_or_else(|| "?".into(), |f| f.to_string_lossy());
+    // Both separators on every OS: `file_name` takes a whole Windows path as one name on Linux.
+    let path = clone.to_string_lossy();
+    let folder = path
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|f| !f.is_empty())
+        .unwrap_or("?");
     if let Some(p) = prefix.filter(|p| !p.is_empty()) {
         return format!("{p}-{folder}");
     }
