@@ -6,7 +6,7 @@ The Logs page reads local log files, CloudWatch log groups and S3 log objects in
 
 - **Open it** from the sidebar, `Alt+L`, `Space l` in vim style, or the palette.
 - **Switch it off** with `features.logs` (Settings → General). Off hides the page and its keys.
-- **DevOps keeps a link.** The DevOps menu's Logs entry, and `Ctrl+2` on the DevOps page, open this page while it is on. With it off they open the old DevOps Logs view.
+- **DevOps > Logs is separate.** The DevOps page keeps its own Logs view, which searches the environment's log groups. It does not open this page.
 
 ## Open a log
 

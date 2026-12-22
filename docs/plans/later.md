@@ -24,7 +24,7 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Keyboard shortcuts don't work on the Timesheet page (2026-12-22).** "keyboard shortcuts doesn't work in timesheet page". Check where focus goes when the page shows. Its web pane (Outlook, OnePlan) may hold the keys, or the page may not track focus at all.
 
-- **DevOps > Logs opens the Logs page's menu (2026-12-22).** "devops > logs opens the logs menu. keep it separate." The DevOps page's Logs view and the Logs page are two things. Picking Logs under DevOps should stay on DevOps and not open the Logs page's menu.
+- **DevOps > Logs opens the Logs page's menu (2026-12-22).** "devops > logs opens the logs menu. keep it separate." The DevOps page's Logs view and the Logs page are two things. Picking Logs under DevOps should stay on DevOps and not open the Logs page's menu. **Done (2026-12-23).** DevOps > Logs and `Ctrl+2` stay on DevOps and show its own Logs view, whether the Logs page is on or off.
 
 - **Logs page: the empty-state text runs off the right edge (2026-12-22).** In a screenshot of "No log open.", the line "…read CloudWatch log groups or S3 lo…" is cut off at the pane's right edge instead of wrapping. Other text at the top right is clipped too ("(e", "ms"). Wrap the text to the pane's width.
 

@@ -568,12 +568,6 @@ impl Workspace {
                 }
                 return;
             }
-            // The DevOps menu's Logs entry is a link to the Logs page while that is on.
-            Route::Devops(Some(pabrica_core::DevopsView::Logs))
-                if !self.sidebar.read(cx).off.contains(&Page::Logs) =>
-            {
-                Route::Logs
-            }
             r => r,
         };
         if self.sidebar.read(cx).off.contains(&page_of(&route)) {

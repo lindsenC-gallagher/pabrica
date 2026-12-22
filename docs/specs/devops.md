@@ -8,7 +8,7 @@ The DevOps page reads your environments (such as integration and staging): their
 
 While the page is open, the sidebar shows a submenu under DevOps, styled like Board's: **Dashboards**, **Logs**, **AWS**, **Kubernetes**, **PagerDuty**. Each is a route (`{"type":"devops","target":"logs"}`), so the sidebar, the palette ("DevOps: Logs"), `Space w l` on the page, back and forward, and `app.navigate` all reach it. The page remembers the last view in `devops.view`; a route with no view reopens it.
 
-The **Logs** entry is now a link to the top-level Logs page (`docs/specs/logs.md`) while `features.logs` is on, and so is `Ctrl+2`. With it off, the old Logs view below still opens here.
+The **Logs** entry and `Ctrl+2` show DevOps's own Logs view, below. The top-level Logs page (`docs/specs/logs.md`) is a separate place; neither opens the other.
 
 **Environment switcher.** The top bar shows `DevOps / <view>`, then the environments as buttons, on every view. The one picked is saved in `devops.environment`; a name that no longer exists falls back to the first. Switching clears what the old environment showed and fetches the view again.
 
@@ -56,7 +56,7 @@ The **Logs** entry is now a link to the top-level Logs page (`docs/specs/logs.md
 - With no environment that names a context, it reads kubectl's current context.
 - Kubernetes no longer saves to a dashboard. Pods panels saved before still run on the Dashboards view.
 
-**Logs** (only while `features.logs` is off)
+**Logs**
 
 1. Type text or a trace id, set the minutes to look back, and tick log groups of the environment (none ticked means all).
 2. Pick **Insights** (one Logs Insights query) or **Filter** (`FilterLogEvents` per log group, plain phrase match).

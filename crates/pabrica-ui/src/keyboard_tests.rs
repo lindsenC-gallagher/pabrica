@@ -1481,3 +1481,19 @@ fn web_tabs_scroll_by_ctrl_keys_in_vim_style() {
         assert!(js.contains(&format!("case '{k}'")), "{k}");
     }
 }
+
+#[test]
+fn devops_logs_stays_on_devops() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        cx.simulate_keystrokes("space d");
+        settle(cx);
+        cx.simulate_keystrokes("ctrl-2");
+        settle(cx);
+        ws.read_with(cx, |w, cx| {
+            assert_eq!(w.page, pabrica_core::Page::Devops);
+            assert_eq!(w.devops.read(cx).view(), pabrica_core::DevopsView::Logs);
+        });
+    });
+}
