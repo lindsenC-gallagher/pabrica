@@ -380,6 +380,21 @@ fn review_thread(
     let line = t
         .line
         .map_or_else(|| "File".to_owned(), |l| format!("Line {l}"));
+    let tasks: Vec<pabrica_core::Task> = pane
+        .row
+        .as_ref()
+        .map(|r| r.view.tasks.iter().map(|t| t.task.clone()).collect())
+        .unwrap_or_default();
+    let pills = checks::thread_pills(t, &tasks);
+    let tone = |t: checks::Tone| match t {
+        checks::Tone::Good => theme.success,
+        checks::Tone::Bad => theme.danger,
+        checks::Tone::Muted => theme.muted_foreground,
+    };
+    let pill_row = h_flex()
+        .gap_1()
+        .children(pills.author.map(|(l, t)| chip(l, tone(t))))
+        .children(pills.verdict.map(|(l, t)| chip(l, tone(t))));
     let mut thread = v_flex()
             .p_2()
             .gap_1()
@@ -394,13 +409,18 @@ fn review_thread(
                 h_flex()
                     .justify_between()
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "{line}{}",
-                                if t.resolved { " · resolved" } else { "" }
-                            )),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!(
+                                        "{line}{}",
+                                        if t.resolved { " · resolved" } else { "" }
+                                    )),
+                            )
+                            .child(pill_row),
                     )
                     .children((!t.resolved).then(|| {
                         let prompt = format!(

@@ -171,6 +171,7 @@ pub fn build_tasks(
             url: n.url,
             created_at: now,
             answer: None,
+            verdict: None,
             seq: first_seq + i as u64 - 1,
         });
     }

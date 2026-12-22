@@ -39,7 +39,7 @@ Read from `gh-plus/bridge/server.mjs`, `bridge/lib/config.mjs` and `extension/ba
 | Merge cleanup | `/merge/cleanup` | `CleanupMerged`, `Provider::update_work_item` | Board |
 | Checks on my TFS items | `/tfsme*` | `FillTfs`, ADO poller | Part |
 | Claude resolve, auto-resolve | `/resolve/*`, `/autoresolve` | `AddressComment`, `TriageComment`, `task.triage`, `ProviderAction::ResolveThread` | Board, keep diff-before-push |
-| Verdict and author pills | in `/annotations` | `TriageComment` judges AI-written and agree | Part |
+| Verdict and author pills | in `/annotations` | `TriageComment` judges AI-written and agree | **Built** (2026-12-22): each review thread on the PR pane shows an author pill (AI account, AI disclaimer, or the triage's judgement) and a verdict pill (Claude agrees, disagrees, or is judging). The task keeps its `verdict` |
 | Skill buttons, review panel | `/skills*`, `/findings*`, `/page/<id>` | `PrSummary`, `CodeReview` tasks | Part: findings model is new |
 | Specs tab | `/specs` | row history | **Left** (2026-12-20): needs a rule for which spec files belong to a PR; the row Files tab already opens any spec in the clone |
 | Description check | `/describe/update` | none | **Built** (2026-12-20): Check description on the PR pane proposes a `pabrica-description` card; opt-out markers hide it and block the post |

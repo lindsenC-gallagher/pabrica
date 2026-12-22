@@ -119,6 +119,7 @@ impl Builder {
             url: None,
             created_at: self.now - Duration::hours(48) + Duration::minutes(n),
             answer: None,
+            verdict: None,
             seq: self.tasks.len() as u64 + 1,
         });
         id

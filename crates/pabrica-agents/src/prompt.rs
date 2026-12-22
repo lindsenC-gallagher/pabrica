@@ -468,6 +468,7 @@ mod tests {
             url: None,
             created_at: now(),
             answer: None,
+            verdict: None,
             seq: 42,
         }
     }

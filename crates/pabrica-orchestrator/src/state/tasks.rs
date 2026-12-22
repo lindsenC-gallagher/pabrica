@@ -201,6 +201,11 @@ impl State {
         verdict: Option<CommentVerdict>,
         now: Timestamp,
     ) -> Result<bool, EngineError> {
+        if verdict.is_some() {
+            let i = self.task_index(&task.id)?;
+            self.tasks[i].verdict = verdict;
+            self.save_task(i);
+        }
         let ai = verdict.is_some_and(|v| v.ai_written);
         let agree = verdict.is_none_or(|v| v.agree);
         match task.kind {

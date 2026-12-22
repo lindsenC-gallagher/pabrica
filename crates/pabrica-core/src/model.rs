@@ -135,6 +135,9 @@ pub struct Task {
     /// The Claude bot's reply to a Claude mention task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<ClaudeAnswer>,
+    /// A review comment task's judgement, kept for the verdict and author pills on the PR pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<CommentVerdict>,
     /// The number in the task's short ref `T<seq>`; never reused. 0 until the engine numbers it.
     #[serde(default)]
     pub seq: u64,

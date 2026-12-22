@@ -410,6 +410,7 @@ mod tests {
                 url: None,
                 created_at: t0() + Duration::seconds(n),
                 answer: None,
+                verdict: None,
                 seq: 0,
             });
         }

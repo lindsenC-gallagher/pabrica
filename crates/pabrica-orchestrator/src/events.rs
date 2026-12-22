@@ -1171,6 +1171,7 @@ mod tests {
             url: None,
             created_at: chrono::Utc::now(),
             answer: None,
+            verdict: None,
             seq: 0,
         };
         assert_eq!(issue_url_of(&task), Some(URL));
@@ -1239,6 +1240,7 @@ mod tests {
             url: None,
             created_at: chrono::Utc::now(),
             answer: None,
+            verdict: None,
             seq: 0,
         };
         let (rs, rt) = review_state();

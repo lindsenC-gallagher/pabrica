@@ -433,6 +433,14 @@ async fn a_persons_comment_reported_with_a_verdict_still_waits_for_me() {
     let (_, id) = judged(&h, false, true, "Agree: drop the second redirect.").await;
     let t = h.task(&id).await;
     assert_eq!(
+        t.verdict,
+        Some(CommentVerdict {
+            ai_written: false,
+            agree: true
+        }),
+        "kept for the PR pane's pills"
+    );
+    assert_eq!(
         (t.kind, t.status),
         (TaskKind::TriageComment, TaskStatus::Blocked)
     );
