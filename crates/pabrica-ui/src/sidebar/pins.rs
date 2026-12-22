@@ -41,7 +41,9 @@ impl Render for PinGhost {
             .text_color(theme.sidebar_accent_foreground)
             .text_sm()
             .shadow_md()
+            .relative()
             .child(self.0.clone())
+            .child(crate::webview::cover::mark())
     }
 }
 
