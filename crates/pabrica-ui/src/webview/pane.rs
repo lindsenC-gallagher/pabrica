@@ -28,6 +28,8 @@ enum Report {
     Open(String),
     /// A message the page's injected script posted.
     Page(super::PageMessage),
+    /// A script pabrica ran posted this (page URL, script id, message).
+    Script(String, String, serde_json::Value),
 }
 
 /// A link in the page asked for a new window: the shell opens it in a new tab.
@@ -115,6 +117,7 @@ impl WebPane {
                         cx.emit(NewTab(u))
                     }
                     Report::Page(m) => this.on_page(m, cx),
+                    Report::Script(from, id, body) => super::bridge::deliver(&from, &id, body, cx),
                 });
                 if done.is_err() {
                     break;
@@ -122,6 +125,7 @@ impl WebPane {
             }
         });
         platform::start_pump(cx);
+        super::bridge::register(cx.entity().downgrade(), cx);
         let keys = cx.observe_global::<super::LinkPolicy>(|this, cx| {
             let keys = super::policy(cx).keys;
             if keys != this.keys {
@@ -249,6 +253,8 @@ impl WebPane {
                 crate::telemetry::ui(cx, "web.key", Some(self.url.clone()), p);
             }
             super::PageMessage::Release => self.with_view(|v| v.focus_parent()),
+            // Script messages go to the bridge before they reach here.
+            super::PageMessage::Script { .. } => {}
             super::PageMessage::Close => {
                 crate::telemetry::ui(
                     cx,
@@ -309,6 +315,13 @@ impl WebPane {
 
     pub fn reload(&self) {
         self.with_view(|v| v.reload());
+    }
+
+    /// Runs `js` in the page; false when the page has not started yet.
+    pub fn run_script(&self, js: &str) -> bool {
+        let ready = self.view.borrow().is_some();
+        self.with_view(|v| v.evaluate_script(js));
+        ready
     }
 
     fn with_view(&self, f: impl FnOnce(&WebView) -> wry::Result<()>) {
@@ -522,11 +535,18 @@ fn build(
         .with_url(url)
         .with_initialization_script(super::ICON_SCRIPT)
         .with_initialization_script(super::keys::script(&policy.keys))
+        // Outlook and OnePlan helpers for the Timesheet page; inert on every other site.
+        .with_initialization_script(pabrica_timesheet::script::init_script())
         .with_ipc_handler(move |req| {
-            if let Some(m) = super::PageMessage::parse(req.body())
-                .filter(|m| super::page_may_send(&code, &req.uri().to_string(), m))
-            {
-                let _ = page.send(Report::Page(m));
+            let from = req.uri().to_string();
+            match super::PageMessage::parse(req.body()) {
+                Some(super::PageMessage::Script { id, body }) => {
+                    let _ = page.send(Report::Script(from, id, body));
+                }
+                Some(m) if super::page_may_send(&code, &from, &m) => {
+                    let _ = page.send(Report::Page(m));
+                }
+                _ => {}
             }
         })
         .with_navigation_handler(|url| super::may_navigate(&url))

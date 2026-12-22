@@ -6,6 +6,7 @@ use gpui::{App, ClipboardItem, Global, InteractiveElement, ParentElement, Styled
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use serde_json::Value;
 
+pub mod bridge;
 pub mod keys;
 mod pane;
 
@@ -164,6 +165,8 @@ pub enum PageMessage {
     Key(String),
     /// Ctrl+\ Ctrl+N: give the keys back to the app, as in the terminal.
     Release,
+    /// A script pabrica ran in the page reports back; `bridge` checks its id and site.
+    Script { id: String, body: Value },
 }
 
 impl PageMessage {
@@ -181,6 +184,10 @@ impl PageMessage {
             "copy" => Some(PageMessage::Copy(v.get("text")?.as_str()?.to_owned())),
             "close" => Some(PageMessage::Close),
             "release" => Some(PageMessage::Release),
+            "pabrica.script" => Some(PageMessage::Script {
+                id: v.get("id")?.as_str()?.to_owned(),
+                body: v.clone(),
+            }),
             "key" => {
                 let k = v.get("key")?.as_str()?;
                 WEB_KEYS
@@ -224,7 +231,10 @@ pub fn address_url(text: &str) -> Option<String> {
 pub fn page_may_send(policy: &LinkPolicy, from: &str, message: &PageMessage) -> bool {
     matches!(
         message,
-        PageMessage::Close | PageMessage::Key(_) | PageMessage::Release
+        PageMessage::Close
+            | PageMessage::Key(_)
+            | PageMessage::Release
+            | PageMessage::Script { .. }
     ) || policy.is_code_link(from)
 }
 
@@ -663,6 +673,12 @@ mod tests {
             PageMessage::parse(r#"{"kind":"key","key":"hunter2"}"#),
             None
         );
+        let script =
+            PageMessage::parse(r#"{"kind":"pabrica.script","id":"t1","progress":"Reading"}"#);
+        assert!(
+            matches!(script, Some(PageMessage::Script { id, body }) if id == "t1" && body["progress"] == "Reading")
+        );
+        assert_eq!(PageMessage::parse(r#"{"kind":"pabrica.script"}"#), None);
         assert_eq!(PageMessage::parse(r#"{"kind":"nope"}"#), None);
         assert_eq!(PageMessage::parse("not json"), None);
     }

@@ -6337,6 +6337,7 @@ dependencies = [
  "pabrica-contain",
  "pabrica-core",
  "pabrica-http",
+ "pabrica-timesheet",
  "serde_json",
  "tempfile",
  "wry",

@@ -22,6 +22,7 @@ gpui::actions!(
         ShowHistory,
         ShowDevops,
         ShowRest,
+        ShowTimesheet,
         ShowSettings,
         OpenPalette,
         ToggleKeyHints,
@@ -305,6 +306,15 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(ShowRest),
         PAGES,
         "Go to REST",
+        true,
+    ),
+    s(
+        "alt-w",
+        // W for week.
+        Some("!Terminal"),
+        || Box::new(ShowTimesheet),
+        PAGES,
+        "Go to Timesheet",
         true,
     ),
     s(
@@ -1749,6 +1759,7 @@ mod tests {
             Box::new(ShowHistory),
             Box::new(ShowDevops),
             Box::new(ShowRest),
+            Box::new(ShowTimesheet),
             Box::new(ShowSettings),
             Box::new(OpenPalette),
             Box::new(AskClaude),

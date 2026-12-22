@@ -1,0 +1,227 @@
+//! The Timesheet page on a temp folder, fed the answers the Outlook and OnePlan scripts post.
+//! Nothing here opens a web tab: the scripts' results are handed to the page directly.
+
+use gpui::{Entity, VisualTestContext};
+use pabrica_timesheet::jiff::civil::date;
+use serde_json::json;
+
+use super::*;
+
+fn open(
+    app: &mut gpui::TestAppContext,
+    dir: PathBuf,
+) -> (Entity<TimesheetPage>, &mut VisualTestContext) {
+    app.update(gpui_component::init);
+    let mut page = None;
+    let (_, cx) = app.add_window_view(|window, cx| {
+        let p = cx.new(|cx| TimesheetPage::new(dir, window, cx));
+        page = Some(p.clone());
+        gpui_component::Root::new(p, window, cx)
+    });
+    cx.run_until_parked();
+    (page.unwrap(), cx)
+}
+
+/// What the Outlook script brings back for the week of 21 Dec 2026.
+fn outlook_answer() -> Value {
+    json!({ "attempts": [
+        { "via": "GetCalendarView", "status": 440, "body": null },
+        { "via": "FindItem", "status": 200, "body": { "Body": { "ResponseMessages": { "Items": [ { "RootFolder": { "Items": [
+            { "Subject": "Sprint planning", "Start": "2026-12-20T21:00:00Z", "End": "2026-12-20T22:30:00Z" },
+            { "Subject": "Lunch", "Start": "2026-12-20T23:00:00Z", "End": "2026-12-21T00:00:00Z" },
+            { "Subject": "Customer call", "Start": "2026-12-21T22:00:00Z", "End": "2026-12-21T23:00:00Z" },
+            { "Subject": "Christmas Day", "Start": "2026-12-24T11:00:00Z", "End": "2026-12-25T11:00:00Z", "IsAllDayEvent": true }
+        ] } } ] } } } }
+    ] })
+}
+
+const RULES: &str = "version: 1
+timezone: Pacific/Auckland
+tasks:
+  labour: { name: Labour, residual_fill: true }
+  meetings: { name: FoE Meetings }
+  holiday: { name: Statutory Holiday, is_public_holiday: true }
+events:
+  - match: { type: contains, value: lunch }
+    ignore: true
+  - match: { type: contains, value: sprint }
+    task: meetings
+";
+
+#[test]
+fn a_first_visit_offers_a_new_rules_file() {
+    let mut app = gpui::TestAppContext::single();
+    let d = tempfile::tempdir().unwrap();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    page.update(cx, |p, cx| {
+        assert!(p.config.is_none());
+        p.create_config(cx);
+        assert!(p.config.as_ref().unwrap().task("labour").is_some());
+    });
+    assert!(config_path(d.path()).is_file());
+
+    let src = d.path().join("theirs.yml");
+    std::fs::write(&src, RULES).unwrap();
+    page.update(cx, |p, cx| {
+        p.import_config(src, cx);
+        assert!(p.config.as_ref().unwrap().task("meetings").is_some());
+    });
+    std::fs::write(config_path(d.path()), "version: 2").unwrap();
+    page.update(cx, |p, cx| {
+        p.reload(cx);
+        assert!(p.config.is_none());
+        assert!(p.config_error.as_ref().unwrap().starts_with("config.yml: "));
+    });
+}
+
+#[test]
+fn an_outlook_read_fills_the_week_and_overrides_change_the_hours() {
+    let mut app = gpui::TestAppContext::single();
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path()).unwrap();
+    std::fs::write(config_path(d.path()), RULES).unwrap();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    let mon = date(2026, 12, 21);
+    page.update(cx, |p, cx| {
+        p.go_week(date(2026, 12, 23), cx);
+        assert_eq!(p.monday, mon);
+        p.took_outlook(&outlook_answer());
+        assert_eq!(p.week.read_via.as_deref(), Some("FindItem"));
+        assert_eq!(p.week.all_day, ["Christmas Day"]);
+        let rows = p.rows();
+        let subjects: Vec<&str> = rows.iter().map(|r| r.event.subject.as_str()).collect();
+        assert_eq!(subjects, ["Sprint planning", "Lunch", "Customer call"]);
+        assert_eq!(rows[2].matched, Match::Unmatched);
+
+        let s = p.summary().unwrap().unwrap();
+        let meetings = s.matrix.iter().find(|r| r.task == "meetings").unwrap();
+        assert_eq!(meetings.hours[&mon], 1.5);
+
+        // Give the call to meetings with 2 hours, and put Christmas down as a holiday.
+        let call = rows[2].key.clone();
+        p.set_override(
+            &call,
+            EventOverride {
+                task: Some("meetings".into()),
+                hours: Some(2.0),
+                skip: false,
+            },
+            cx,
+        );
+        p.set_day_type(date(2026, 12, 25), Some("holiday".into()), cx);
+        let s = p.summary().unwrap().unwrap();
+        let meetings = s.matrix.iter().find(|r| r.task == "meetings").unwrap();
+        assert_eq!(meetings.hours[&date(2026, 12, 22)], 2.0);
+        let holiday = s.matrix.iter().find(|r| r.task == "holiday").unwrap();
+        assert_eq!(holiday.hours[&date(2026, 12, 25)], 8.0);
+        assert_eq!(s.total_hours, 40.0);
+
+        // A rule from the override: the next read matches it by itself.
+        p.add_rule("Customer call", "meetings", cx);
+        assert!(
+            p.note.as_ref().unwrap().contains("customer call")
+                || p.note.as_ref().unwrap().contains("Customer call")
+        );
+        p.set_override(&call, EventOverride::default(), cx);
+        assert!(matches!(&p.rows()[2].matched, Match::Task { task, .. } if task == "meetings"));
+    });
+    assert!(d.path().join("config.yml.bak").is_file());
+    assert!(week_path(d.path(), mon).is_file());
+
+    // Another week starts blank; coming back finds the saved one.
+    page.update(cx, |p, cx| {
+        p.go_week(date(2026, 12, 28), cx);
+        assert!(p.rows().is_empty());
+        p.go_week(mon, cx);
+        assert_eq!(p.rows().len(), 3);
+        assert_eq!(p.week.day_types.len(), 1);
+    });
+}
+
+#[test]
+fn matrix_cells_take_manual_hours_and_events_take_typed_hours() {
+    let mut app = gpui::TestAppContext::single();
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(config_path(d.path()), RULES).unwrap();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    page.update_in(cx, |p, window, cx| {
+        p.go_week(date(2026, 12, 21), cx);
+        p.took_outlook(&outlook_answer());
+        p.select_cell("meetings".into(), date(2026, 12, 23), window, cx);
+        p.hours.update(cx, |s, cx| s.set_value("90m", window, cx));
+        p.apply_hours(cx);
+        assert_eq!(p.week.manual["meetings"][&date(2026, 12, 23)], 1.5);
+
+        let key = p.rows()[0].key.clone();
+        p.select_event(Some(key.clone()), window, cx);
+        assert!(p.cell.is_none());
+        p.hours.update(cx, |s, cx| s.set_value("3", window, cx));
+        p.apply_hours(cx);
+        assert_eq!(p.week.overrides[&key].hours, Some(3.0));
+        p.hours.update(cx, |s, cx| s.set_value("lots", window, cx));
+        p.apply_hours(cx);
+        assert!(p.error.as_ref().unwrap().contains("lots"));
+    });
+}
+
+#[test]
+fn a_task_sync_adds_oneplan_lines_and_offers_to_remove_gone_ones() {
+    let mut app = gpui::TestAppContext::single();
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(config_path(d.path()), RULES).unwrap();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    let answer = json!({
+        "initial": { "Classes": [{ "ClassId": "c", "ClassName": "Regular" }],
+            "Periods": [{ "PeriodId": "p", "PeriodStart": "2026-12-20T00:00:00", "PeriodEnd": "2026-12-26T00:00:00", "CurrentPeriod": 1 }] },
+        "lines": { "p": { "TimesheetId": "t", "Data": [
+            { "TimesheetLineId": "1", "Name": "Labour" },
+            { "TimesheetLineId": "2", "Name": "Training & Development" },
+            { "TimesheetLineId": "3", "Name": "Done Project", "Task": "{\"EndDate\":\"2020-01-01T00:00:00\"}" }
+        ] } }
+    });
+    page.update(cx, |p, cx| {
+        p.finish(Job::Sync, &answer, cx);
+        let c = p.config.as_ref().unwrap();
+        let ids: Vec<&str> = c.file.tasks.keys().map(String::as_str).collect();
+        assert_eq!(
+            ids,
+            ["labour", "training_and_development", "meetings", "holiday"]
+        );
+        let note = p.note.clone().unwrap();
+        assert!(note.contains("Added: Training & Development."), "{note}");
+        assert!(note.contains("Done Project (due 2020-01-01)"), "{note}");
+        let sync = p.sync.clone().unwrap();
+        assert_eq!(
+            sync.removable,
+            [("meetings".into(), "FoE Meetings".into(), 1)]
+        );
+        p.remove_task("meetings", cx);
+        assert!(p.config.as_ref().unwrap().task("meetings").is_none());
+        assert!(p.sync.as_ref().unwrap().removable.is_empty());
+    });
+    let saved = std::fs::read_to_string(config_path(d.path())).unwrap();
+    assert!(saved.contains("Training & Development"));
+}
+
+#[test]
+fn a_failed_read_shows_why() {
+    let mut app = gpui::TestAppContext::single();
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(config_path(d.path()), RULES).unwrap();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    page.update(cx, |p, cx| {
+        p.finish(
+            Job::Outlook,
+            &json!({ "attempts": [{ "via": "FindItem", "status": 401 }] }),
+            cx,
+        );
+        assert!(
+            p.error
+                .as_ref()
+                .unwrap()
+                .contains("FindItem: not signed in")
+        );
+        p.finish(Job::Sync, &json!({ "initial": {} }), cx);
+        assert!(p.error.as_ref().unwrap().contains("not understood"));
+    });
+}

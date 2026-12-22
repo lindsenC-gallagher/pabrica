@@ -98,7 +98,13 @@ impl Config {
 
     /// The file to write back; the derived fields are left out.
     pub fn to_yaml(&self) -> Result<String, TimesheetError> {
-        serde_saphyr::to_string(&self.file).map_err(|e| TimesheetError::Config(e.to_string()))
+        self.file.to_yaml()
+    }
+}
+
+impl ConfigFile {
+    pub fn to_yaml(&self) -> Result<String, TimesheetError> {
+        serde_saphyr::to_string(self).map_err(|e| TimesheetError::Config(e.to_string()))
     }
 }
 

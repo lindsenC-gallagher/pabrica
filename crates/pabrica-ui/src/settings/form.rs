@@ -607,6 +607,7 @@ pub const CONTROLLED: &[&str] = &[
     "app.start_minimised",
     "features.devops",
     "features.rest",
+    "features.timesheet",
     "app.theme",
     "app.theme.light",
     "app.theme.dark",

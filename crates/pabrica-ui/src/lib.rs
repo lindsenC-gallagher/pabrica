@@ -31,6 +31,7 @@ mod snooze_picker;
 mod telemetry;
 mod terminal;
 mod theme;
+mod timesheet;
 mod toast;
 mod todo;
 mod webview;

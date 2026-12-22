@@ -77,10 +77,14 @@ pub fn pages_off(config: &serde_json::Value) -> Vec<Page> {
     let off = |k: &str| {
         config.pointer(&format!("/features/{k}")) == Some(&serde_json::Value::Bool(false))
     };
-    [("devops", Page::Devops), ("rest", Page::Rest)]
-        .into_iter()
-        .filter_map(|(k, p)| off(k).then_some(p))
-        .collect()
+    [
+        ("devops", Page::Devops),
+        ("rest", Page::Rest),
+        ("timesheet", Page::Timesheet),
+    ]
+    .into_iter()
+    .filter_map(|(k, p)| off(k).then_some(p))
+    .collect()
 }
 
 /// The connectors with something set up in a `config.get` reply: an Azure DevOps or GitHub

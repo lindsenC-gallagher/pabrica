@@ -79,6 +79,7 @@ pub fn page_of(route: &Route) -> Page {
         Route::History => Page::History,
         Route::Devops(_) => Page::Devops,
         Route::Rest => Page::Rest,
+        Route::Timesheet => Page::Timesheet,
         Route::Settings(_) => Page::Settings,
         Route::Entity(_) => Page::Board,
     }
@@ -188,6 +189,7 @@ pub struct Workspace {
     history: Entity<HistoryPage>,
     devops: Entity<DevopsPage>,
     rest: Entity<crate::rest::RestPage>,
+    timesheet: Entity<crate::timesheet::TimesheetPage>,
     settings: Entity<SettingsPage>,
     /// Detail of the entity opened from search, history or a toast.
     detail: Option<(Entity<DetailPane>, Subscription)>,
@@ -249,6 +251,12 @@ impl Workspace {
         let rest = cx.new(|cx| {
             let dir = pabrica_config::Paths::from_system().rest_dir();
             crate::rest::RestPage::new(engine.clone(), dir, window, cx)
+        });
+        let timesheet = cx.new(|cx| {
+            let dir = pabrica_config::Paths::from_system()
+                .config_dir
+                .join("timesheet");
+            crate::timesheet::TimesheetPage::new(dir, window, cx)
         });
         let settings = cx.new(|cx| SettingsPage::new(engine.clone(), window, cx));
         let chat_panel = cx.new(|cx| ChatPanel::new(engine.clone(), window, cx));
@@ -447,6 +455,7 @@ impl Workspace {
             history,
             devops,
             rest,
+            timesheet,
             settings,
             detail: None,
             tabs: Vec::new(),

@@ -30,6 +30,8 @@ pabrica-config.workspace = true
 pabrica-contain.workspace = true
 # The REST page reads its .http collections and env file names.
 pabrica-http = { path = "../pabrica-http" }
+# The Timesheet page: rules, hours and the Outlook and OnePlan scripts.
+pabrica-timesheet = { path = "../pabrica-timesheet" }
 # In-app web view for GitHub, GitLab and Azure DevOps pages (U7): WebView2, WKWebView or WebKitGTK.
 wry = "0.58.2"
 # Files tab LSP client (E2 in DECISIONS): the same lsp-types as gpui-component, and rust-analyzer's framing.

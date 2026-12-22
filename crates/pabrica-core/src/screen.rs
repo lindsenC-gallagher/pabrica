@@ -17,14 +17,17 @@ pub enum Page {
     Settings,
     /// The REST page: send requests from `.http` collections.
     Rest,
+    /// The Timesheet page: the week's calendar matched to OnePlan tasks.
+    Timesheet,
 }
 
 impl Page {
-    pub const ALL: [Page; 6] = [
+    pub const ALL: [Page; 7] = [
         Page::Board,
         Page::Todo,
         Page::Devops,
         Page::Rest,
+        Page::Timesheet,
         Page::History,
         Page::Settings,
     ];
@@ -37,6 +40,7 @@ impl Page {
             Page::Devops => "DevOps",
             Page::Settings => "Settings",
             Page::Rest => "REST",
+            Page::Timesheet => "Timesheet",
         }
     }
 }
@@ -51,6 +55,7 @@ pub enum Route {
     /// The DevOps page, at one view; `None` reopens the last one.
     Devops(#[serde(default)] Option<crate::devops::DevopsView>),
     Rest,
+    Timesheet,
     Settings(Option<String>),
     Entity(EntityRef),
 }

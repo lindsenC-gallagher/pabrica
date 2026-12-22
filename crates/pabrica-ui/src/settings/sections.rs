@@ -299,6 +299,12 @@ impl SettingsPage {
                 "Send requests from .http collections, like Postman. Off hides the page and its keys, and refuses rest.send.",
                 cx,
             ))
+            .child(self.switch_row(
+                "features.timesheet",
+                "Timesheet page",
+                "Fill in your OnePlan timesheet from your Outlook calendar. Off hides the page and its keys.",
+                cx,
+            ))
             .child(self.row(
                 "app.default_page",
                 "Default page",
@@ -1507,6 +1513,7 @@ fn page_slug(p: Page) -> &'static str {
         Page::History => "history",
         Page::Devops => "devops",
         Page::Rest => "rest",
+        Page::Timesheet => "timesheet",
         Page::Settings => "settings",
     }
 }

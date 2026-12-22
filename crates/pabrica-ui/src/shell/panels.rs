@@ -449,6 +449,7 @@ impl Workspace {
             Page::History => self.history.clone().into_any_element(),
             Page::Devops => self.devops.clone().into_any_element(),
             Page::Rest => self.rest.clone().into_any_element(),
+            Page::Timesheet => self.timesheet.clone().into_any_element(),
             Page::Settings => self.settings.clone().into_any_element(),
         }
     }

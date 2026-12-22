@@ -2,7 +2,7 @@
 
 ## What it does
 
-The Timesheet page fills in the week's OnePlan timesheet from your calendar. Each calendar event is matched to a OnePlan task by your rules. Then every weekday is filled to 8 hours. You check the week, then type the hours into OnePlan in pabrica's web view. pabrica never submits the timesheet.
+The Timesheet page fills in the week's OnePlan timesheet from your calendar. Each calendar event is matched to a OnePlan task by your rules. Then every weekday is filled to 8 hours. You check the week, then the page saves the hours into OnePlan inside pabrica's web view. You submit it yourself; pabrica never does.
 
 It is a Rust rewrite of the user's own Electron app, `C:\Dev\timesheet-generator`. That repo is only read, never edited.
 
@@ -60,12 +60,51 @@ json_input_dir: outlook-exports                  # optional
 
 The week is Monday to Friday around the first weekday event. With no events it comes from the first manual entry or whole day, else today.
 
-## Not built yet
+## The page
 
-- **The page itself:** the sidebar menu, the week grid with per-event overrides and the hours matrix.
-- **Calendar events** from your signed-in Outlook web session in the web view (decided 2026-12-21).
-- **OnePlan:** the task sync, and filling the timesheet in the web view.
+The **Timesheet** page sits in the sidebar (Alt+W, or Space T). `features.timesheet` turns it off; it is on by default.
+
+- **Rules file:** `<config>/timesheet/config.yml`. On a first visit the page offers to copy timesheet-generator's `config.yml` (from `TIMESHEET_CONFIG_PATH`, else `C:\Dev\timesheet-generator\config.yml`) or to start a new one. Each rewrite keeps the old file as `config.yml.bak`, as rewriting drops comments.
+- **Week picker:** week before, week after, this week.
+- **Week grid:** Monday to Friday, one card per event with its time, subject and task. Unmatched events show in amber.
+- **Per-event changes:** click a card. Pick another task or "Leave it out", type hours, or undo. For an unmatched event given a task, one button adds a `contains` rule at the top of the rules file.
+- **Whole days:** each column head picks a normal day, the holiday task or a `whole_day` task.
+- **Hours matrix:** task by day, in config order, with totals and warnings. Click a cell to type manual hours.
+- **Saved weeks:** each week's events and changes live in `<config>/timesheet/weeks/<monday>.json`.
+
+## Reading Outlook
+
+1. Press **Read this week from Outlook**. With no Outlook tab open, the page opens `outlook.office.com/calendar` in a web tab and asks you to sign in, come back, and press again.
+2. The page runs a script inside that signed-in tab. It calls Outlook's own JSON endpoint, `/owa/service.svc`, with action `GetCalendarView`, then `FindItem` (a calendar view). If both fail and Outlook's page has used a bearer token, it tries the REST calendar view `/api/v2.0/me/calendarview`.
+3. Every call is same-origin from the page, so the user's own session applies. An init script on Outlook pages remembers the bearer token Outlook's own calls carry. It stays inside the page; pabrica never sees it.
+4. Times come in UTC. Cancelled events and events shown as Free are dropped. All-day events are listed apart, so you can mark the day instead.
+
+No DOM scraping is used. These endpoints are not public APIs, so a change at Microsoft can break the read; the error names each endpoint and its answer.
+
+## OnePlan
+
+The calls are the ones timesheet-generator makes (its `docs/specs/oneplan-timesheet-api.md`), run inside the signed-in `au.oneplan.ai` tab.
+
+- **Sync tasks:** reads `/api/ts/initial` and the current period's lines. New lines are added to the rules file, and tasks follow OnePlan's order. Past-due lines are left out and listed. A task OnePlan no longer has gets a "Remove it and its rules" button.
+- **Fill OnePlan:** asks first. Then it reads the periods holding Monday to Sunday and plans every write in Rust: clear every named line all week, then save each matrix cell on a live line with that name. It saves four at a time and retries deadlocks. It reloads the page and ticks the filled rows, like timesheet-generator does. It never submits.
+
+## How the scripts talk back
+
+- **`webview::bridge`** runs a script in a web tab and listens for its messages.
+- **Messages** are `{kind: "pabrica.script", id, progress}` or `{..., done, ok, result | error}`, posted with `window.ipc`.
+- **Trust:** a message counts only with the id of a script still waiting, and only from the site the script ran on.
+- **Time limit:** a read waits 60 seconds, a fill 5 minutes.
 
 ## Status
 
-Done (2026-12-22): the rules engine, with tests ported from timesheet-generator's `matchService`, `calcService`, `configService` and `inputService` tests. Both of the user's config files (`config.yml` and `config.example.yml`) parse. 25 tests.
+Done (2026-12-22):
+
+- **Rules engine,** with tests ported from timesheet-generator's `matchService`, `calcService`, `configService` and `inputService` tests.
+- **Page:** week picker, grid, per-event changes, whole days, manual hours, matrix and saved weeks.
+- **Outlook read, task sync and fill,** with the OnePlan tests ported from `oneplanApi`, `autofillService` and `taskSyncService`.
+- **Tests:** 46 in the crate, 5 page tests and a bridge test, none on the network.
+
+Left:
+
+- **Check by hand:** the Outlook read and the OnePlan fill have never run against the live sites. Sign in to both in pabrica's web view and try one week.
+- **Not built:** moving an event's time or date, and migrating a removed task's rules to another task.
