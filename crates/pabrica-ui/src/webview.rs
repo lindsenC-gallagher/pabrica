@@ -217,7 +217,8 @@ pub fn address_url(text: &str) -> Option<String> {
     // `localhost:3000` is a host and port, `mailto:x` a scheme.
     let scheme = text.split_once(':').filter(|(s, rest)| {
         s.starts_with(|c: char| c.is_ascii_alphabetic())
-            && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
             && !rest.starts_with(|c: char| c.is_ascii_digit())
     });
     let url = match scheme {
@@ -266,6 +267,14 @@ pub fn pick_icon(page: &str, hrefs: &[String]) -> Option<String> {
         .find(['/', '?', '#'])
         .map_or(page.len(), |e| start + e);
     Some(format!("{}/favicon.ico", &page[..end]))
+}
+
+/// The favicon to fetch for a page off the code hosts, from its own address: such pages may not
+/// post icon links (S11, C15), so it is `/favicon.ico` on the site the tab went to.
+pub fn site_icon(policy: &LinkPolicy, page: &str) -> Option<String> {
+    (!policy.is_code_link(page))
+        .then(|| pick_icon(page, &[]))
+        .flatten()
 }
 
 /// Fetches an icon through the engine (`web.icon`, so `network.proxy` applies): PNG or SVG.
@@ -611,6 +620,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pages_off_the_code_hosts_get_their_site_favicon() {
+        let p = LinkPolicy::from_config(&config());
+        assert_eq!(
+            site_icon(&p, "https://wiki.example.com/doors?x=1").as_deref(),
+            Some("https://wiki.example.com/favicon.ico")
+        );
+        // Code hosts post their own icon links, so the page's address is not used.
+        assert_eq!(site_icon(&p, "https://github.com/o/r"), None);
+        assert_eq!(site_icon(&p, "about:blank"), None);
+    }
     #[test]
     fn a_page_icon_is_its_link_or_the_site_favicon() {
         let hrefs = |h: &[&str]| h.iter().map(|s| s.to_string()).collect::<Vec<_>>();

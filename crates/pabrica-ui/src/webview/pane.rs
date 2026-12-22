@@ -106,6 +106,10 @@ impl WebPane {
                             serde_json::Value::Null,
                         );
                         this.url = u;
+                        // Pages off the code hosts post no icon links, so use their site's favicon.
+                        if let Some(icon) = super::site_icon(&super::policy(cx), &this.url) {
+                            this.load_icon(icon, cx);
+                        }
                         this.show_url(window, cx);
                         cx.notify();
                     }
@@ -268,33 +272,37 @@ impl WebPane {
                 cx.emit(CloseTab)
             }
             super::PageMessage::Icons(hrefs) => {
-                let Some(url) = super::pick_icon(&self.url, &hrefs) else {
-                    return;
-                };
-                if self.icon.as_ref().is_some_and(|(u, _)| *u == url) {
-                    return;
+                if let Some(url) = super::pick_icon(&self.url, &hrefs) {
+                    self.load_icon(url, cx);
                 }
-                let Some(engine) = super::engine(cx) else {
-                    return;
-                };
-                self.icon = Some((url.clone(), None));
-                cx.spawn(async move |this, cx| {
-                    let image = super::fetch_icon(engine, url.clone())
-                        .await
-                        .map(|(format, bytes)| Arc::new(gpui::Image::from_bytes(format, bytes)));
-                    let _ = this.update(cx, |this, cx| {
-                        // Only if the page has not moved on to another icon meanwhile.
-                        if let Some((u, slot)) = this.icon.as_mut()
-                            && *u == url
-                        {
-                            *slot = image;
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
             }
         }
+    }
+
+    /// Fetches the tab's icon through the engine, unless it already has that one.
+    fn load_icon(&mut self, url: String, cx: &mut Context<Self>) {
+        if self.icon.as_ref().is_some_and(|(u, _)| *u == url) {
+            return;
+        }
+        let Some(engine) = super::engine(cx) else {
+            return;
+        };
+        self.icon = Some((url.clone(), None));
+        cx.spawn(async move |this, cx| {
+            let image = super::fetch_icon(engine, url.clone())
+                .await
+                .map(|(format, bytes)| Arc::new(gpui::Image::from_bytes(format, bytes)));
+            let _ = this.update(cx, |this, cx| {
+                // Only if the page has not moved on to another icon meanwhile.
+                if let Some((u, slot)) = this.icon.as_mut()
+                    && *u == url
+                {
+                    *slot = image;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// The URL it opened with.
