@@ -1,11 +1,21 @@
 //! The row's Files tab: a file tree over the row's folder and the picked file, with syntax
 //! highlighting, TypeScript code navigation from `typescript-language-server`, and editing on
-//! trusted rows (later.md, E1-E6 in DECISIONS).
+//! trusted rows (later.md, E1-E6 in DECISIONS). Reading aids: file tabs, breadcrumbs, sticky
+//! scroll, the outline and go to symbol (`files_outline.rs`), diagnostics and peek, and the PR's
+//! changes as a diff (`files_changes.rs`).
 
+#[path = "diff.rs"]
+mod diff;
+#[path = "files_changes.rs"]
+mod files_changes;
+#[path = "files_outline.rs"]
+mod files_outline;
 #[path = "lsp.rs"]
 mod lsp;
 #[path = "quick_open.rs"]
 mod quick_open;
+#[path = "symbols.rs"]
+mod symbols;
 #[path = "vim.rs"]
 mod vim;
 
@@ -47,9 +57,68 @@ gpui::actions!(
         QuickNext,
         QuickPrev,
         QuickPick,
-        QuickClose
+        QuickClose,
+        ToggleWrap,
+        SymbolInFile,
+        SymbolInRepo,
+        ToggleOutline,
+        NextTab,
+        PrevTab,
+        NextProblem,
+        PrevProblem,
+        ToggleProblems,
+        PeekDefinition,
+        ToggleChanges,
+        FindHere
     ]
 );
+
+/// Where the cursor goes in a file being opened: in the editor's character columns, or in a
+/// language server's UTF-16 ones, turned into characters once the text is there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum At {
+    Char(lt::Position),
+    Lsp(lt::Position),
+}
+
+impl At {
+    fn resolve(self, text: &Rope) -> lt::Position {
+        match self {
+            At::Char(p) => p,
+            At::Lsp(p) => lsp::from_lsp(text, p),
+        }
+    }
+}
+
+/// One file tab. A preview tab (from a single click) is replaced by the next file opened.
+#[derive(Clone, Debug, PartialEq)]
+struct FileTab {
+    path: PathBuf,
+    preview: bool,
+    /// Where the cursor was when the tab was left.
+    at: Option<lt::Position>,
+}
+
+/// Puts `path` in the tabs and returns its index: an open tab is reused (and kept for good when
+/// `keep`); otherwise it takes the preview tab's place, or goes after the active tab.
+fn place_tab(tabs: &mut Vec<FileTab>, active: Option<usize>, path: &Path, keep: bool) -> usize {
+    if let Some(i) = tabs.iter().position(|t| t.path == path) {
+        tabs[i].preview &= !keep;
+        return i;
+    }
+    let tab = FileTab {
+        path: path.to_path_buf(),
+        preview: !keep,
+        at: None,
+    };
+    if let Some(i) = tabs.iter().position(|t| t.preview) {
+        tabs[i] = tab;
+        return i;
+    }
+    let i = active.map_or(tabs.len(), |a| (a + 1).min(tabs.len()));
+    tabs.insert(i, tab);
+    i
+}
 /// The quick open box; its keys run ahead of the text box's own.
 const QUICK: &str = "QuickOpen > Input";
 /// The file tree with the keys.
@@ -223,10 +292,19 @@ impl DefinitionProvider for ServerHooks {
             Some(self.uri.to_string()),
             Value::Null,
         );
-        let f = self
-            .client
-            .definition(self.uri.clone(), text.offset_to_position(offset));
-        cx.background_spawn(async move { f.await.map_err(anyhow::Error::msg) })
+        let at = lsp::to_lsp(text, text.offset_to_position(offset));
+        let f = self.client.definition(self.uri.clone(), at);
+        let (uri, text) = (self.uri.clone(), text.clone());
+        cx.background_spawn(async move {
+            let mut links = f.await.map_err(anyhow::Error::msg)?;
+            // The editor jumps within its own file itself, in character columns.
+            for l in links.iter_mut().filter(|l| l.target_uri == uri) {
+                for r in [&mut l.target_range, &mut l.target_selection_range] {
+                    *r = lt::Range::new(lsp::from_lsp(&text, r.start), lsp::from_lsp(&text, r.end));
+                }
+            }
+            Ok(links)
+        })
     }
 }
 
@@ -239,10 +317,16 @@ impl HoverProvider for ServerHooks {
         cx: &mut App,
     ) -> Task<anyhow::Result<Option<lt::Hover>>> {
         crate::telemetry::ui(cx, "lsp.hover", Some(self.uri.to_string()), Value::Null);
-        let f = self
-            .client
-            .hover(self.uri.clone(), text.offset_to_position(offset));
-        cx.background_spawn(async move { f.await.map_err(anyhow::Error::msg) })
+        let at = lsp::to_lsp(text, text.offset_to_position(offset));
+        let f = self.client.hover(self.uri.clone(), at);
+        let text = text.clone();
+        cx.background_spawn(async move {
+            let mut hover = f.await.map_err(anyhow::Error::msg)?;
+            if let Some(r) = hover.as_mut().and_then(|h| h.range.as_mut()) {
+                *r = lt::Range::new(lsp::from_lsp(&text, r.start), lsp::from_lsp(&text, r.end));
+            }
+            Ok(hover)
+        })
     }
 }
 
@@ -262,6 +346,8 @@ struct Quick {
     /// Where the keys go back to on Esc.
     back: Option<gpui::FocusHandle>,
     scroll: ScrollHandle,
+    /// Go to symbol (in the file, or the repo): the box ranks symbols instead.
+    sym: Option<files_outline::SymQuick>,
     _sub: Subscription,
     _list: Task<()>,
     _rank: Option<Task<()>>,
@@ -326,6 +412,40 @@ pub struct FilesView {
     quick: Option<Quick>,
     /// The next file shown takes the keys (after quick open).
     focus_editor: bool,
+    tabs: Vec<FileTab>,
+    /// Long lines wrap (Alt+Z), for every file in this tab.
+    wrap: bool,
+    /// Raised on every edit, so work done on older text can tell.
+    edits: u64,
+    /// The open file's symbols, from the server or the line scanner.
+    symbols: Vec<symbols::Symbol>,
+    /// The symbols came from the language server.
+    symbols_lsp: bool,
+    _symbols_task: Option<Task<()>>,
+    outline: bool,
+    outline_scroll: ScrollHandle,
+    /// Marks on the editor's scrollbar: search hits, diagnostics and changed lines.
+    ruler: Option<gpui_component::input::OverviewRulerDecorationCollection>,
+    /// The search matches the ruler last showed, to notice new ones.
+    ruler_hits: Option<Rc<Vec<std::ops::Range<usize>>>>,
+    /// The server's diagnostics by file, as it sent them (UTF-16 columns).
+    diags: HashMap<PathBuf, Vec<lt::Diagnostic>>,
+    problems: bool,
+    problems_scroll: ScrollHandle,
+    _diag_task: Option<Task<()>>,
+    peek: Option<Peek>,
+    /// Ctrl+O and Ctrl+I in vim style: places left by jumps.
+    jumps: vim::Jumps<(PathBuf, lt::Position)>,
+    /// Moving through the jump list, which must not add to it.
+    jumping: bool,
+    changes: files_changes::Changes,
+}
+
+/// Peek definition (Alt+F12): the definition's file, read only, under the editor.
+struct Peek {
+    path: PathBuf,
+    at: lt::Position,
+    editor: Entity<EditorState>,
 }
 
 impl FilesView {
@@ -349,6 +469,17 @@ impl FilesView {
                 KeyBinding::new("up", QuickPrev, Some(QUICK)),
                 KeyBinding::new("enter", QuickPick, Some(QUICK)),
                 KeyBinding::new("escape", QuickClose, Some(QUICK)),
+                KeyBinding::new("alt-z", ToggleWrap, Some(CONTEXT)),
+                KeyBinding::new("ctrl-shift-o", SymbolInFile, Some(CONTEXT)),
+                KeyBinding::new("ctrl-t", SymbolInRepo, Some(CONTEXT)),
+                KeyBinding::new("alt-o", ToggleOutline, Some(CONTEXT)),
+                KeyBinding::new("ctrl-pagedown", NextTab, Some(CONTEXT)),
+                KeyBinding::new("ctrl-pageup", PrevTab, Some(CONTEXT)),
+                KeyBinding::new("f8", NextProblem, Some(CONTEXT)),
+                KeyBinding::new("shift-f8", PrevProblem, Some(CONTEXT)),
+                KeyBinding::new("alt-f12", PeekDefinition, Some(CONTEXT)),
+                KeyBinding::new("ctrl-shift-g", ToggleChanges, Some(CONTEXT)),
+                KeyBinding::new("/", FindHere, Some(TREE)),
             ]);
         }
         cx.spawn(async move |this, cx| {
@@ -366,6 +497,7 @@ impl FilesView {
                         v.root = Some(path);
                         v.untrusted = untrusted;
                         v.rebuild_tree(cx);
+                        v.load_changes(cx);
                     }
                     Ok(_) => v.error = Some("The engine sent no folder.".into()),
                     Err(e) if e.code == ErrorCode::NotFound => v.error = Some(e.message),
@@ -386,6 +518,7 @@ impl FilesView {
                 let tick = |v: &mut Self, cx: &mut Context<Self>| {
                     v.stop_if_idle(cx);
                     v.rebuild_tree(cx);
+                    v.load_changes(cx);
                 };
                 if this.update(cx, tick).is_err() {
                     break;
@@ -427,6 +560,24 @@ impl FilesView {
             _vim_keys: None,
             quick: None,
             focus_editor: false,
+            tabs: Vec::new(),
+            wrap: false,
+            edits: 0,
+            symbols: Vec::new(),
+            symbols_lsp: false,
+            _symbols_task: None,
+            outline: false,
+            outline_scroll: ScrollHandle::new(),
+            ruler: None,
+            ruler_hits: None,
+            diags: HashMap::new(),
+            problems: false,
+            problems_scroll: ScrollHandle::new(),
+            _diag_task: None,
+            peek: None,
+            jumps: vim::Jumps::default(),
+            jumping: false,
+            changes: files_changes::Changes::default(),
         }
     }
 
@@ -439,15 +590,110 @@ impl FilesView {
         self.open_at(root.join(rel), None, window, cx);
     }
 
-    fn click(&mut self, row: &TreeRow, window: &mut Window, cx: &mut Context<Self>) {
+    /// A click on a tree row; a double click on a file keeps its tab (single clicks preview).
+    fn click(&mut self, row: &TreeRow, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
         if row.dir {
+            if keep {
+                return;
+            }
             if !self.open.remove(&row.path) {
                 self.open.insert(row.path.clone());
             }
             self.rebuild_tree(cx);
             cx.notify();
+        } else if keep {
+            self.keep_tab(&row.path, cx);
         } else {
             self.open_at(row.path.clone(), None, window, cx);
+        }
+    }
+
+    fn keep_tab(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.path == path) {
+            t.preview = false;
+            cx.notify();
+        }
+    }
+
+    fn active_tab(&self) -> Option<usize> {
+        let sel = self.selected.as_ref()?;
+        self.tabs.iter().position(|t| &t.path == sel)
+    }
+
+    /// Switches to the tab `by` places along, wrapping round.
+    fn step_tab(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.tabs.len() as isize;
+        let Some(i) = self.active_tab().filter(|_| n > 1) else {
+            return;
+        };
+        let to = (i as isize + by).rem_euclid(n) as usize;
+        let path = self.tabs[to].path.clone();
+        self.open_at(path, None, window, cx);
+    }
+
+    /// Closes tab `i`. Unsaved edits in it stay as a draft, as when the row detail closes (E6).
+    fn close_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        let active = self.active_tab() == Some(i);
+        if active
+            && self.dirty
+            && let (Some(path), Some(editor)) = (&self.selected, &self.editor)
+        {
+            let text = editor.read(cx).value().to_string();
+            cx.default_global::<Drafts>().0.insert(path.clone(), text);
+            self.dirty = false;
+        }
+        self.tabs.remove(i);
+        if !active {
+            return cx.notify();
+        }
+        match self.tabs.get(i.min(self.tabs.len().saturating_sub(1))) {
+            Some(t) => {
+                let path = t.path.clone();
+                self.open_at(path, None, window, cx);
+            }
+            None => {
+                self.close_doc();
+                self.selected = None;
+                self.editor = None;
+                self._editor_sub = None;
+                self.symbols.clear();
+                self.ruler = None;
+                self.peek = None;
+                self.changes.view = None;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Remembers where the cursor is, before a jump away from it.
+    fn remember(&mut self, cx: &App) {
+        if self.jumping {
+            return;
+        }
+        if let (Some(path), Some(e)) = (&self.selected, &self.editor) {
+            self.jumps
+                .push((path.clone(), e.read(cx).cursor_position()));
+        }
+    }
+
+    /// Ctrl+O (`back`) or Ctrl+I: moves along the jump list.
+    fn jump(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let here = match (&self.selected, &self.editor) {
+            (Some(p), Some(e)) => (p.clone(), e.read(cx).cursor_position()),
+            _ => return,
+        };
+        let to = if back {
+            self.jumps.back(here)
+        } else {
+            self.jumps.forward()
+        };
+        if let Some((path, at)) = to {
+            self.jumping = true;
+            self.open_at(path, Some(At::Char(at)), window, cx);
+            self.jumping = false;
         }
     }
 
@@ -471,7 +717,7 @@ impl FilesView {
             return;
         };
         if !(row.dir && self.open.contains(&row.path)) {
-            self.click(&row, window, cx);
+            self.click(&row, false, window, cx);
         }
     }
 
@@ -494,7 +740,7 @@ impl FilesView {
     fn open_at(
         &mut self,
         path: PathBuf,
-        at: Option<lt::Position>,
+        at: Option<At>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -502,14 +748,26 @@ impl FilesView {
             Some(root) => under_root(root, path),
             None => path,
         };
-        if self.selected.as_ref() != Some(&path) || self.editor.is_none() {
+        let other = self.selected.as_ref() != Some(&path) || self.editor.is_none();
+        if other || at.is_some() {
+            self.remember(cx);
+        }
+        if other {
             if self.dirty {
                 return self.confirm_leave(path, at, window, cx);
             }
+            // Back to a tab: where its cursor was.
+            let at = at.or_else(|| {
+                let t = self.tabs.iter().find(|t| t.path == path)?;
+                t.at.map(At::Char)
+            });
             return self.load(&path, at, window, cx);
         }
         if let (Some(at), Some(editor)) = (at, &self.editor) {
-            editor.update(cx, |e, cx| e.set_cursor_position(at, window, cx));
+            editor.update(cx, |e, cx| {
+                let at = at.resolve(e.text());
+                e.set_cursor_position(at, window, cx)
+            });
         }
         cx.notify();
     }
@@ -532,13 +790,7 @@ impl FilesView {
     }
 
     /// Opens `path`: a draft straight away, else read on the background executor.
-    fn load(
-        &mut self,
-        path: &Path,
-        at: Option<lt::Position>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn load(&mut self, path: &Path, at: Option<At>, window: &mut Window, cx: &mut Context<Self>) {
         crate::telemetry::ui(
             cx,
             "files.open",
@@ -554,11 +806,23 @@ impl FilesView {
             );
             self.rebuild_tree(cx);
         }
+        // The tab being left keeps its cursor.
+        if let (Some(i), Some(e)) = (self.active_tab(), &self.editor) {
+            self.tabs[i].at = Some(e.read(cx).cursor_position());
+        }
+        let active = self.active_tab();
+        place_tab(&mut self.tabs, active, path, false);
         self.close_doc();
         self.selected = Some(path.to_path_buf());
         self._editor_sub = None;
         self.editor = None;
         self.note = None;
+        self.symbols.clear();
+        self.ruler = None;
+        self.ruler_hits = None;
+        self.changes.view = None;
+        self.changes.file = None;
+        self.changes.gutter = None;
         let draft = cx.default_global::<Drafts>().0.remove(path);
         self.dirty = draft.is_some();
         if let Some(text) = draft {
@@ -586,15 +850,16 @@ impl FilesView {
         &mut self,
         path: &Path,
         text: String,
-        at: Option<lt::Position>,
+        at: Option<At>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let lang = language_for(path);
+        let wrap = self.wrap;
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(lang)
-                .soft_wrap(false)
+                .soft_wrap(wrap)
                 .default_value(text)
         });
         self._editor_sub = Some(cx.subscribe(&editor, |v, _, ev: &InputEvent, cx| {
@@ -603,25 +868,40 @@ impl FilesView {
             }
         }));
         if let Some(at) = at {
-            editor.update(cx, |e, cx| e.set_cursor_position(at, window, cx));
+            editor.update(cx, |e, cx| {
+                let at = at.resolve(e.text());
+                e.set_cursor_position(at, window, cx)
+            });
         }
         if std::mem::take(&mut self.focus_editor) {
             editor.update(cx, |e, cx| e.focus(window, cx));
         }
+        self.ruler = Some(editor.update(cx, |e, cx| {
+            e.create_overview_ruler_decorations_collection(Vec::new(), cx)
+        }));
         self.editor = Some(editor);
         self.note = self
             .dirty
             .then(|| "Unsaved changes from before; Ctrl+S saves them.".into());
         self.version = 1;
         self.attach_lsp(window, cx);
+        self.apply_diagnostics(cx);
+        self.refresh_symbols(cx);
+        self.load_file_changes(window, cx);
     }
 
     /// After an edit: mark the file unsaved and send the new text to the server.
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.edits += 1;
         if !self.dirty {
             self.dirty = true;
+            // An edited file keeps its tab.
+            if let Some(i) = self.active_tab() {
+                self.tabs[i].preview = false;
+            }
             cx.notify();
         }
+        self.refresh_symbols_soon(cx);
         if let (LspState::Ready(client), Some(uri), Some(editor)) =
             (&self.lsp, &self.doc, &self.editor)
         {
@@ -638,7 +918,7 @@ impl FilesView {
     /// Saves the open file on the background executor, then opens `then` if it saved.
     fn write(
         &mut self,
-        then: Option<(PathBuf, Option<lt::Position>)>,
+        then: Option<(PathBuf, Option<At>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -688,7 +968,7 @@ impl FilesView {
     fn confirm_leave(
         &mut self,
         to: PathBuf,
-        at: Option<lt::Position>,
+        at: Option<At>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -805,10 +1085,14 @@ impl FilesView {
                 .await;
             let _ = this.update_in(cx, |v, window, cx| {
                 v.lsp = match started {
-                    Ok(c) => LspState::Ready(c),
+                    Ok(c) => {
+                        v.listen_diagnostics(&c, cx);
+                        LspState::Ready(c)
+                    }
                     Err(e) => LspState::Failed(e),
                 };
                 v.attach_lsp(window, cx);
+                v.refresh_symbols(cx);
                 cx.notify();
             });
         })
@@ -837,12 +1121,125 @@ impl FilesView {
                 Some(target.display().to_string()),
                 Value::Null,
             );
-            let (this, at) = (this.clone(), params.selection.map(|r| r.start));
+            let (this, at) = (this.clone(), params.selection.map(|r| At::Lsp(r.start)));
             window.defer(cx, move |window, cx| {
                 let _ = this.update(cx, |v, cx| v.open_at(target, at, window, cx));
             });
             true
         })
+    }
+
+    /// Keeps the server's diagnostics by file as they come, and shows the open file's.
+    fn listen_diagnostics(&mut self, client: &LspClient, cx: &mut Context<Self>) {
+        let rx = client.diagnostics();
+        self._diag_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(p) = rx.recv_async().await {
+                let Some(path) = lsp::uri_path(&p.uri) else {
+                    continue;
+                };
+                let kept = this.update(cx, |v, cx| {
+                    let path = match &v.root {
+                        Some(root) => under_root(root, path),
+                        None => path,
+                    };
+                    if p.diagnostics.is_empty() {
+                        v.diags.remove(&path);
+                    } else {
+                        v.diags.insert(path, p.diagnostics);
+                    }
+                    v.apply_diagnostics(cx);
+                    cx.notify();
+                });
+                if kept.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Shows the open file's diagnostics as squiggles (with their message on hover).
+    fn apply_diagnostics(&mut self, cx: &mut Context<Self>) {
+        let (Some(path), Some(editor)) = (&self.selected, &self.editor) else {
+            return;
+        };
+        let list = self.diags.get(path).cloned().unwrap_or_default();
+        editor.update(cx, |e, cx| {
+            let text = e.text().clone();
+            let list = list.into_iter().map(|mut d| {
+                let r = d.range;
+                d.range =
+                    lt::Range::new(lsp::from_lsp(&text, r.start), lsp::from_lsp(&text, r.end));
+                gpui_base::input::Diagnostic::from(d)
+            });
+            if let Some(set) = e.diagnostics_mut() {
+                set.reset(&text);
+                set.extend(list);
+            }
+            cx.notify();
+        });
+        self.refresh_ruler(cx);
+    }
+
+    /// Marks on the scrollbar: search hits (middle), changed lines (left), diagnostics (right).
+    fn refresh_ruler(&mut self, cx: &mut Context<Self>) {
+        use gpui_base::input::DiagnosticSeverity as S;
+        use gpui_component::input::{OverviewRulerDecoration as D, OverviewRulerLane as L};
+        let (Some(editor), Some(ruler)) = (&self.editor, &self.ruler) else {
+            return;
+        };
+        let theme = cx.theme().clone();
+        let e = editor.read(cx);
+        let mut marks: Vec<D> = Vec::new();
+        let search = e.search_session();
+        if search.is_active() {
+            let hits = search.matcher.matched_ranges();
+            marks.extend(hits.iter().take(5000).map(|r| {
+                D::new(r.clone())
+                    .with_lane(L::Center)
+                    .with_color(theme.warning)
+            }));
+        }
+        for (range, color) in self.changes.ruler(e.text(), &theme) {
+            marks.push(D::new(range).with_lane(L::Left).with_color(color));
+        }
+        if let Some(diags) = e.diagnostics() {
+            marks.extend(diags.iter().map(|d| {
+                let color = match d.severity {
+                    S::Error => theme.danger,
+                    S::Warning => theme.warning,
+                    S::Info | S::Hint => theme.info,
+                };
+                D::new(d.range.clone())
+                    .with_lane(L::Right)
+                    .with_color(color)
+            }));
+        }
+        ruler.set(marks, cx);
+    }
+
+    /// Moves to the next (or previous) diagnostic in the file, wrapping round.
+    fn step_problem(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        editor.update(cx, |e, cx| {
+            let cur = e.cursor();
+            let mut starts: Vec<usize> = e
+                .diagnostics()
+                .map(|d| d.iter().map(|d| d.range.start).collect())
+                .unwrap_or_default();
+            starts.sort_unstable();
+            let to = if forward {
+                starts.iter().find(|s| **s > cur).or(starts.first())
+            } else {
+                starts.iter().rev().find(|s| **s < cur).or(starts.last())
+            };
+            if let Some(&to) = to {
+                let at = e.text().offset_to_position(to);
+                e.set_cursor_position(at, window, cx);
+                e.focus(window, cx);
+            }
+        });
     }
 
     fn close_doc(&mut self) {
@@ -879,7 +1276,7 @@ impl FilesView {
             return;
         };
         let e = editor.read(cx);
-        let at = e.text().offset_to_position(e.cursor());
+        let at = lsp::to_lsp(e.text(), e.text().offset_to_position(e.cursor()));
         crate::telemetry::ui(cx, "lsp.references", Some(uri.to_string()), Value::Null);
         let f = client.references(uri.clone(), at);
         self.refs = Some(Refs::Loading);
@@ -925,7 +1322,18 @@ impl FilesView {
             return;
         };
         let m = &ks.modifiers;
-        if m.control || m.alt || m.platform || !editor.focus_handle(cx).is_focused(window) {
+        let focused = editor.focus_handle(cx).is_focused(window);
+        // Ctrl+O and Ctrl+I walk the jump list, ahead of the app's own Ctrl+O.
+        if m.control
+            && !(m.alt || m.shift || m.platform)
+            && focused
+            && vim.mode != vim::Mode::Insert
+            && matches!(ks.key.as_str(), "o" | "i")
+        {
+            cx.stop_propagation();
+            return self.jump(ks.key == "o", window, cx);
+        }
+        if m.control || m.alt || m.platform || !focused {
             return;
         }
         let key = match (ks.key.as_str(), ks.key_char.as_deref()) {
@@ -941,9 +1349,35 @@ impl FilesView {
             (e.value().to_string(), e.cursor())
         };
         let out = vim.key(key, &text, cursor);
+        let pattern = vim.pattern().map(|(p, w)| (p.to_owned(), w));
         if out.handled {
             crate::telemetry::key(cx, "Files > Vim");
             cx.stop_propagation();
+        }
+        if out.jump {
+            self.remember(cx);
+        }
+        // The vim search's matches show as the editor's own search does, and on the scrollbar.
+        if let Some((p, whole)) = pattern {
+            let stale = {
+                let s = editor.read(cx).search_session();
+                !s.is_active() || s.query != p || s.is_whole_word() != whole
+            };
+            if stale {
+                editor.update(cx, |e, cx| {
+                    e.set_search_query(p, false, cx);
+                    e.set_search_whole_word(whole, cx);
+                });
+            }
+        }
+        match out.ask {
+            Some(vim::Ask::Definition) => {
+                self.remember(cx);
+                window.dispatch_action(Box::new(GoToDefinition), cx);
+            }
+            Some(vim::Ask::References) => self.find_references(&FindReferences, window, cx),
+            Some(vim::Ask::Hover) => editor.update(cx, |e, cx| e.show_hover(window, cx)),
+            None => {}
         }
         let edits = !self.untrusted && (out.restore.is_some() || out.edit.is_some());
         editor.update(cx, |e, cx| {
@@ -991,7 +1425,9 @@ impl FilesView {
             return;
         };
         match &self.quick {
-            Some(q) if q.text == text => return q.input.update(cx, |i, cx| i.focus(window, cx)),
+            Some(q) if q.text == text && q.sym.is_none() => {
+                return q.input.update(cx, |i, cx| i.focus(window, cx));
+            }
             // The other mode: start again, but keep where Esc goes back to.
             Some(_) => {
                 let back = self.quick.take().and_then(|q| q.back);
@@ -1036,6 +1472,7 @@ impl FilesView {
             scroll: ScrollHandle::new(),
             _sub: sub,
             _list: list,
+            sym: None,
             _rank: None,
         });
         cx.notify();
@@ -1043,6 +1480,9 @@ impl FilesView {
 
     /// Ranks the files against the box's text off the UI thread; a newer query drops an older one.
     fn quick_rank(&mut self, cx: &mut Context<Self>) {
+        if self.quick.as_ref().is_some_and(|q| q.sym.is_some()) {
+            return self.sym_rank(cx);
+        }
         let Some(q) = &mut self.quick else {
             return;
         };
@@ -1098,7 +1538,11 @@ impl FilesView {
 
     fn quick_step(&mut self, by: isize, cx: &mut Context<Self>) {
         if let Some(q) = &mut self.quick {
-            let shown = if q.text { q.found.len() } else { q.hits.len() };
+            let shown = match &q.sym {
+                Some(s) => s.picks.len(),
+                None if q.text => q.found.len(),
+                None => q.hits.len(),
+            };
             let last = shown.saturating_sub(1);
             q.cursor = q.cursor.saturating_add_signed(by).min(last);
             q.scroll.scroll_to_item(q.cursor);
@@ -1108,6 +1552,9 @@ impl FilesView {
 
     /// Opens match `i` (the highlighted one when `None`) in the editor and gives it the keys.
     fn quick_pick(&mut self, i: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick.as_ref().is_some_and(|q| q.sym.is_some()) {
+            return self.sym_pick(i, window, cx);
+        }
         let (Some(q), Some(root)) = (&self.quick, self.root.clone()) else {
             return;
         };
@@ -1116,7 +1563,7 @@ impl FilesView {
             let Some(f) = q.found.get(i) else {
                 return;
             };
-            (&f.rel, Some(lt::Position::new(f.line, f.col)))
+            (&f.rel, Some(At::Char(lt::Position::new(f.line, f.col))))
         } else {
             let Some(hit) = q.hits.get(i) else {
                 return;
@@ -1142,6 +1589,9 @@ impl FilesView {
 
     fn render_quick(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let q = self.quick.as_ref()?;
+        if q.sym.is_some() {
+            return self.render_sym_quick(cx);
+        }
         let theme = cx.theme().clone();
         let strong = gpui::HighlightStyle {
             font_weight: Some(gpui::FontWeight::BOLD),
@@ -1294,7 +1744,7 @@ impl FilesView {
                                 .child(hit.line.trim().to_string()),
                         )
                         .on_click(cx.listener(move |v, _, window, cx| {
-                            v.open_at(h.path.clone(), Some(h.at), window, cx)
+                            v.open_at(h.path.clone(), Some(At::Lsp(h.at)), window, cx)
                         })),
                 );
             }
@@ -1449,6 +1899,9 @@ impl Render for FilesView {
             };
             let picked = self.selected.as_ref() == Some(&row.path);
             let here = self.tree_cursor == i;
+            let mark =
+                self.changes
+                    .tree_mark(&self.rel(&row.path).replace('\\', "/"), row.dir, &theme);
             let r = row.clone();
             list = list.child(
                 h_flex()
@@ -1469,40 +1922,120 @@ impl Render for FilesView {
                     ))
                     .child(Icon::new(icon).small().text_color(tint))
                     .when(row.ignored, |d| d.text_color(theme.muted_foreground))
-                    .child(div().min_w_0().truncate().child(SharedString::from(name)))
-                    .on_click(cx.listener(move |v, _, window, cx| v.click(&r, window, cx))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when_some(mark.as_ref(), |d, (_, c)| d.text_color(*c))
+                            .child(SharedString::from(name)),
+                    )
+                    .children(mark.map(|(m, c)| div().flex_none().text_xs().text_color(c).child(m)))
+                    .on_click(cx.listener(move |v, ev: &gpui::ClickEvent, window, cx| {
+                        v.click(&r, ev.click_count() > 1, window, cx)
+                    })),
             );
         }
         let body = match (&self.editor, &self.note) {
-            (Some(state), _) => div()
-                .flex_1()
-                .min_h_0()
-                .child(
+            (Some(state), _) => {
+                let main = self.render_diff(cx).unwrap_or_else(|| {
                     Editor::new(state)
                         .readonly(self.untrusted || self.vim_holds_keys())
                         .bordered(false)
-                        .h_full(),
-                )
-                .into_any_element(),
+                        .h_full()
+                        .into_any_element()
+                });
+                let sticky = self
+                    .changes
+                    .view
+                    .is_none()
+                    .then(|| self.render_sticky(cx))
+                    .flatten();
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .items_start()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .relative()
+                            .child(main)
+                            .children(sticky),
+                    )
+                    .children(self.render_outline(cx))
+                    .into_any_element()
+            }
             (None, Some(n)) => muted(n.clone()).into_any_element(),
             (None, None) => {
                 muted("Pick a file on the left, press Ctrl+P to open one by name, or Ctrl+Shift+F to find text in every file.".into())
                     .into_any_element()
             }
         };
+        // New search matches: the scrollbar marks follow, after this frame.
+        if let Some(e) = &self.editor {
+            let s = e.read(cx).search_session();
+            let hits = s.is_active().then(|| s.matcher.matched_ranges());
+            let same = match (&hits, &self.ruler_hits) {
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            if !same {
+                self.ruler_hits = hits;
+                cx.defer_in(window, |v, _, cx| v.refresh_ruler(cx));
+            }
+        }
+        self.sync_diff_scroll(cx);
         let status = self
             .selected
-            .as_ref()
+            .clone()
             .filter(|_| self.editor.is_some())
             .map(|path| {
-                let name = format!("{}{}", self.rel(path), if self.dirty { " ●" } else { "" });
                 let msg = self.note.clone().or_else(|| self.lsp_status());
+                let button = |id: &'static str, label: String, on: bool| {
+                    div()
+                        .id(id)
+                        .flex_none()
+                        .px_1()
+                        .rounded(theme.radius)
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(theme.accent))
+                        .hover(|s| s.bg(theme.secondary_hover))
+                        .child(label)
+                };
+                let problems = self.diags.values().map(Vec::len).sum::<usize>();
                 let line = h_flex()
-                    .gap_3()
-                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .gap_2()
+                    .child(self.render_breadcrumbs(&path, cx))
                     .when(self.untrusted, |d| {
                         d.child(div().text_color(theme.muted_foreground).child("Read only"))
                     })
+                    .when(self.changes.files.contains_key(&self.rel(&path).replace('\\', "/")), |d| {
+                        d.child(
+                            button("files-diff", self.changes.mode_label().into(), self.changes.mode.is_some())
+                                .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Show the PR's changes to this file: inline, side by side, or off (Ctrl+Shift+G)").build(w, cx))
+                                .on_click(cx.listener(|v, _, w, cx| v.toggle_changes(w, cx))),
+                        )
+                    })
+                    .when(problems > 0 || matches!(self.lsp, LspState::Ready(_)), |d| {
+                        d.child(
+                            button("files-problems", format!("Problems {problems}"), self.problems)
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.problems = !v.problems;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        button("files-outline", "Outline".into(), self.outline)
+                            .on_click(cx.listener(|v, _, _, cx| v.toggle_outline(cx))),
+                    )
+                    .child(
+                        button("files-wrap", "Wrap".into(), self.wrap)
+                            .on_click(cx.listener(|v, _, w, cx| v.toggle_wrap(w, cx))),
+                    )
                     .children(self.vim.as_ref().map(|v| {
                         div()
                             .flex_none()
@@ -1520,8 +2053,12 @@ impl Render for FilesView {
                     .child(line)
                     .children(msg.map(|m| div().text_color(theme.muted_foreground).child(m)))
             });
+        let tabs = self.render_tabs(cx);
+        let peek = self.render_peek(cx);
         let refs = self.render_refs(cx);
+        let problems = self.render_problems(cx);
         let quick = self.render_quick(cx);
+        let changed = self.render_changed_list(cx);
         h_flex()
             .size_full()
             .items_start()
@@ -1543,6 +2080,21 @@ impl Render for FilesView {
                     w.focus(&back, cx);
                 }
             }))
+            .on_action(cx.listener(|v, _: &ToggleWrap, w, cx| v.toggle_wrap(w, cx)))
+            .on_action(cx.listener(|v, _: &SymbolInFile, w, cx| v.open_symbols(false, w, cx)))
+            .on_action(cx.listener(|v, _: &SymbolInRepo, w, cx| v.open_symbols(true, w, cx)))
+            .on_action(cx.listener(|v, _: &ToggleOutline, _, cx| v.toggle_outline(cx)))
+            .on_action(cx.listener(|v, _: &NextTab, w, cx| v.step_tab(1, w, cx)))
+            .on_action(cx.listener(|v, _: &PrevTab, w, cx| v.step_tab(-1, w, cx)))
+            .on_action(cx.listener(|v, _: &NextProblem, w, cx| v.step_problem(true, w, cx)))
+            .on_action(cx.listener(|v, _: &PrevProblem, w, cx| v.step_problem(false, w, cx)))
+            .on_action(cx.listener(|v, _: &ToggleProblems, _, cx| {
+                v.problems = !v.problems;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|v, _: &PeekDefinition, w, cx| v.peek_definition(w, cx)))
+            .on_action(cx.listener(|v, _: &ToggleChanges, w, cx| v.toggle_changes(w, cx)))
+            .on_action(cx.listener(|v, _: &FindHere, w, cx| v.find_here(w, cx)))
             .child(
                 v_flex()
                     .track_focus(&self.tree_focus)
@@ -1552,6 +2104,7 @@ impl Render for FilesView {
                     .flex_none()
                     .border_r_1()
                     .border_color(theme.border)
+                    .children(changed)
                     .child(crate::hover_scroll::hover_scroll_list(
                         "files-tree",
                         &self.tree_scroll,
@@ -1564,9 +2117,12 @@ impl Render for FilesView {
                     .min_w_0()
                     .h_full()
                     .relative()
+                    .children(tabs)
                     .children(status)
                     .child(body)
+                    .children(peek)
                     .children(refs)
+                    .children(problems)
                     .children(quick),
             )
             .into_any_element()
@@ -1624,6 +2180,53 @@ mod tests {
             "dimmed, with what is inside"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_file_takes_the_preview_tab_or_goes_after_the_active_one() {
+        let tab = |p: &str, preview| FileTab {
+            path: PathBuf::from(p),
+            preview,
+            at: None,
+        };
+        let mut tabs = vec![tab("a", false), tab("b", true), tab("c", false)];
+        assert_eq!(place_tab(&mut tabs, Some(0), Path::new("d"), false), 1);
+        assert_eq!(tabs[1], tab("d", true), "the preview tab is reused");
+        assert_eq!(place_tab(&mut tabs, Some(0), Path::new("e"), true), 1);
+        assert_eq!(tabs.len(), 3, "a kept file takes the preview's place too");
+        assert!(!tabs[1].preview);
+        assert_eq!(place_tab(&mut tabs, Some(0), Path::new("f"), false), 1);
+        assert_eq!(tabs.len(), 4, "no preview: after the active tab");
+        assert_eq!(
+            place_tab(&mut tabs, None, Path::new("c"), true),
+            3,
+            "an open file is reused"
+        );
+        assert_eq!(place_tab(&mut tabs, None, Path::new("f"), true), 1);
+        assert!(!tabs[1].preview, "and kept");
+    }
+
+    #[test]
+    fn lsp_columns_count_utf16_units_and_the_editor_counts_characters() {
+        let line = "a😀b";
+        assert_eq!(lsp::utf16_col(line, 2), 3, "the emoji is two units");
+        assert_eq!(lsp::char_col(line, 3), 2);
+        assert_eq!(lsp::char_col(line, 2), 1, "inside the emoji: before it");
+        assert_eq!(lsp::char_col(line, 99), 3, "past the end: the end");
+        let text = Rope::from("x\n😀😀 y\n");
+        assert_eq!(
+            lsp::to_lsp(&text, lt::Position::new(1, 3)),
+            lt::Position::new(1, 5)
+        );
+        assert_eq!(
+            lsp::from_lsp(&text, lt::Position::new(1, 5)),
+            lt::Position::new(1, 3)
+        );
+        assert_eq!(At::Lsp(lt::Position::new(1, 5)).resolve(&text).character, 3);
+        assert_eq!(
+            At::Char(lt::Position::new(1, 5)).resolve(&text).character,
+            5
+        );
     }
 
     #[test]
@@ -1856,6 +2459,169 @@ mod files_key_tests {
                 let editor = files.read_with(cx, |f, _| f.editor.clone()).unwrap();
                 let at = editor.read_with(cx, |e, _| e.cursor_position());
                 assert_eq!((at.line, at.character), (found[0].line, found[0].col));
+            })
+            .unwrap();
+        run.join().unwrap();
+    }
+
+    /// A Files tab on the fake row (this crate), with the tree holding the keys.
+    fn files_tab(
+        app: &mut gpui::TestAppContext,
+    ) -> (Entity<FilesView>, &mut gpui::VisualTestContext) {
+        let state = pabrica_core::fixtures::FakeState::sample();
+        let id = state.rows[0].id.clone();
+        let engine = pabrica_core::fixtures::FakeEngine::start_with(state);
+        app.update(|cx| {
+            gpui_component::init(cx);
+            crate::keymap::bind(cx);
+        });
+        let (files, cx) = app.add_window_view(|_, cx| FilesView::new(engine, id, cx));
+        let back = cx.update(|_, cx| cx.focus_handle());
+        settle(cx);
+        cx.update(|w, cx| files.update(cx, |f, cx| f.focus_tree(back, w, cx)));
+        (files, cx)
+    }
+
+    fn open(files: &Entity<FilesView>, rel: &str, cx: &mut gpui::VisualTestContext) {
+        let path = files.read_with(cx, |f, _| f.root.clone().unwrap().join(rel));
+        cx.update(|w, cx| files.update(cx, |f, cx| f.open_at(path, None, w, cx)));
+        settle(cx);
+    }
+
+    fn cursor(files: &Entity<FilesView>, cx: &mut gpui::VisualTestContext) -> lt::Position {
+        let editor = files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+        editor.read_with(cx, |e, _| e.cursor_position())
+    }
+
+    #[test]
+    fn single_clicks_preview_one_tab_and_double_clicks_keep_it() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (files, cx) = files_tab(&mut app);
+                let tabs = |cx: &mut gpui::VisualTestContext| {
+                    files.read_with(cx, |f, _| {
+                        f.tabs
+                            .iter()
+                            .map(|t| {
+                                (
+                                    t.path.file_name().unwrap().to_string_lossy().into_owned(),
+                                    t.preview,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                };
+                open(&files, "src/detail/vim.rs", cx);
+                open(&files, "src/detail/diff.rs", cx);
+                assert_eq!(
+                    tabs(cx),
+                    [("diff.rs".to_string(), true)],
+                    "a preview replaces a preview"
+                );
+                let diff = files.read_with(cx, |f, _| f.selected.clone().unwrap());
+                files.update(cx, |f, cx| f.keep_tab(&diff, cx));
+                open(&files, "src/detail/vim.rs", cx);
+                assert_eq!(
+                    tabs(cx),
+                    [("diff.rs".to_string(), false), ("vim.rs".to_string(), true)]
+                );
+                cx.simulate_keystrokes("ctrl-pageup");
+                settle(cx);
+                let open_now = files.read_with(cx, |f, _| f.selected.clone().unwrap());
+                assert!(
+                    open_now.ends_with("diff.rs"),
+                    "Ctrl+PageUp goes to the tab before"
+                );
+                cx.update(|w, cx| files.update(cx, |f, cx| f.close_tab(0, w, cx)));
+                settle(cx);
+                assert_eq!(tabs(cx), [("vim.rs".to_string(), true)]);
+                let open_now = files.read_with(cx, |f, _| f.selected.clone().unwrap());
+                assert!(
+                    open_now.ends_with("vim.rs"),
+                    "closing the open tab opens its neighbour"
+                );
+            })
+            .unwrap();
+        run.join().unwrap();
+    }
+
+    #[test]
+    fn ctrl_shift_o_goes_to_a_symbol_and_the_view_keys_toggle() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (files, cx) = files_tab(&mut app);
+                open(&files, "src/detail/diff.rs", cx);
+                let symbols = files.read_with(cx, |f, _| f.symbols.clone());
+                let target = symbols
+                    .iter()
+                    .find(|s| s.name == "parse_hunks")
+                    .expect("the scanner found the function")
+                    .clone();
+                cx.simulate_keystrokes("ctrl-shift-o");
+                settle(cx);
+                assert!(
+                    files.read_with(cx, |f, _| f.quick.as_ref().is_some_and(|q| q.sym.is_some()))
+                );
+                cx.simulate_input("parse_hunks");
+                settle(cx);
+                cx.simulate_keystrokes("enter");
+                settle(cx);
+                assert_eq!(
+                    cursor(&files, cx),
+                    lt::Position::new(target.line, target.col)
+                );
+                let crumbs = cx.update(|_, cx| {
+                    files
+                        .read(cx)
+                        .cursor_symbols(cx)
+                        .iter()
+                        .map(|s| s.name.clone())
+                        .collect::<Vec<_>>()
+                });
+                assert_eq!(crumbs, ["parse_hunks"], "the breadcrumbs name the symbol");
+                cx.simulate_keystrokes("alt-z alt-o");
+                assert!(
+                    files.read_with(cx, |f, _| f.wrap && f.outline),
+                    "Alt+Z wraps, Alt+O outlines"
+                );
+                cx.update(|w, cx| files.update(cx, |f, cx| f.tree_focus.focus(w, cx)));
+                cx.simulate_keystrokes("/");
+                settle(cx);
+                let editor = files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+                assert!(
+                    editor.read_with(cx, |e, _| e.search_session().open),
+                    "/ in the tree finds in the open file"
+                );
+            })
+            .unwrap();
+        run.join().unwrap();
+    }
+
+    #[test]
+    fn vim_jumps_go_back_with_ctrl_o_and_forward_with_ctrl_i() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (files, cx) = files_tab(&mut app);
+                files.update(cx, |f, cx| f.start_vim(cx));
+                open(&files, "src/detail/diff.rs", cx);
+                let editor = files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+                cx.update(|w, cx| editor.update(cx, |e, cx| e.focus(w, cx)));
+                cx.simulate_keystrokes("j j shift-g");
+                settle(cx);
+                let bottom = cursor(&files, cx).line;
+                assert!(bottom > 100, "G goes to the end");
+                cx.simulate_keystrokes("ctrl-o");
+                settle(cx);
+                assert_eq!(cursor(&files, cx).line, 2, "Ctrl+O comes back");
+                cx.simulate_keystrokes("ctrl-i");
+                settle(cx);
+                assert_eq!(cursor(&files, cx).line, bottom, "Ctrl+I goes again");
             })
             .unwrap();
         run.join().unwrap();

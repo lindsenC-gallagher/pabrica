@@ -80,6 +80,24 @@ pub struct Rule {
     pub op: Op,
 }
 
+impl Rule {
+    /// An enabled rule with the default highlight colour, case blind, matching `pattern` by `op`.
+    pub fn simple(action: RuleAction, target: Target, op: Op, pattern: &str) -> Self {
+        Self {
+            name: String::new(),
+            pattern: pattern.to_string(),
+            is_regex: op == Op::Matches,
+            case_sensitive: false,
+            action,
+            colour: [255, 200, 0],
+            whole_line: false,
+            enabled: true,
+            target,
+            op,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RuleSet {
     pub rules: Vec<Rule>,

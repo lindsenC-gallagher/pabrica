@@ -17,6 +17,7 @@ pub mod seek;
 pub mod tail;
 pub mod trace;
 mod util;
+pub mod view;
 pub mod w3c;
 pub mod when;
 pub mod wrap;

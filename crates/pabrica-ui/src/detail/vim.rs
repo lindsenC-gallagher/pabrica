@@ -35,6 +35,18 @@ pub struct Out {
     /// Put this on the system clipboard.
     pub copy: Option<String>,
     pub save: bool,
+    /// The move is a jump (`G`, `n`, `%`, a mark…): the place it left goes on the jump list.
+    pub jump: bool,
+    /// Something only the language server can answer.
+    pub ask: Option<Ask>,
+}
+
+/// `gd`, `gr` and `K`: asked of the language server by the Files tab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ask {
+    Definition,
+    References,
+    Hover,
 }
 
 #[derive(Clone, Debug)]
@@ -62,6 +74,12 @@ pub struct Vim {
     anchor: usize,
     head: usize,
     search: Option<String>,
+    /// The last search went backwards (`?`, `#`), so `n` goes backwards too.
+    search_back: bool,
+    /// The last search was `*` or `#`: whole words only.
+    whole: bool,
+    /// `m{a-z}` marks, as byte offsets.
+    marks: std::collections::HashMap<String, usize>,
     /// Keys of the normal-mode command being typed.
     keys: Vec<String>,
     last: Option<Change>,
@@ -134,8 +152,10 @@ impl Vim {
                         self.mode = Mode::Normal;
                         if !pat.is_empty() {
                             self.search = Some(pat);
+                            self.whole = false;
                         }
-                        return Out::moved(self.find(text, cursor, true, 1).unwrap_or(cursor));
+                        let to = self.find(text, cursor, !self.search_back, 1);
+                        return Out::jumped(to.unwrap_or(cursor));
                     }
                     k if k.chars().count() == 1 => pat.push_str(k),
                     _ => {}
@@ -206,13 +226,15 @@ impl Vim {
             "k" => vertical(text, cur, false, n),
             "w" => times(&|at| word_forward(text, at)),
             "b" => times(&|at| word_back(text, at)),
+            "e" => times(&|at| word_end(text, at)),
             "0" => line_start(text, cur),
             "$" => last_char(text, cur),
             "G" => count.map_or_else(
                 || line_start(text, last_line_end(text)),
                 |n| line_n(text, n),
             ),
-            "n" | "N" => self.find(text, cur, key == "n", n)?,
+            "n" | "N" => self.find(text, cur, (key == "n") != self.search_back, n)?,
+            "%" => match_bracket(text, cur)?,
             _ => return None,
         })
     }
@@ -220,17 +242,23 @@ impl Vim {
     /// The `n`th match of the last search after (or before) `cur`, wrapping round the text.
     fn find(&self, text: &str, cur: usize, forward: bool, n: usize) -> Option<usize> {
         let p = self.search.as_deref()?;
+        let whole = self.whole;
+        let ok = |i: &usize| !whole || is_whole(text, *i, p.len());
+        let after = |from: usize| text[from..].match_indices(p).map(move |(i, _)| from + i);
         (0..n).try_fold(cur, |at, _| {
             if forward {
                 let from = next(text, at);
-                text[from..]
-                    .find(p)
-                    .map(|i| from + i)
-                    .or_else(|| text.find(p))
+                after(from).find(ok).or_else(|| after(0).find(ok))
             } else {
-                text[..at].rfind(p).or_else(|| text.rfind(p))
+                let before = |to: usize| text[..to].rmatch_indices(p).map(|(i, _)| i);
+                before(at).find(ok).or_else(|| before(text.len()).find(ok))
             }
         })
+    }
+
+    /// The search pattern and whether it is whole words, for highlighting its matches.
+    pub fn pattern(&self) -> Option<(&str, bool)> {
+        self.search.as_deref().map(|p| (p, self.whole))
     }
 
     fn normal(&mut self, key: &str, text: &str, cur: usize) -> Out {
@@ -244,7 +272,47 @@ impl Vim {
         let le = line_end(text, cur);
         match (pending.as_str(), key) {
             (_, "escape") => Out::handled(),
-            ("g", "g") => Out::moved(line_n(text, n)),
+            ("g", "g") => Out::jumped(line_n(text, n)),
+            ("g", "d") => Out::ask(Ask::Definition),
+            ("g", "r") => Out::ask(Ask::References),
+            ("m", k) if is_mark(k) => {
+                self.marks.insert(k.into(), cur);
+                Out::handled()
+            }
+            ("'" | "`", k) if is_mark(k) => match self.marks.get(k) {
+                Some(&at) if pending == "`" => Out::jumped(at.min(text.len())),
+                Some(&at) => Out::jumped(first_non_blank(text, at.min(text.len()))),
+                None => Out::handled(),
+            },
+            ("m" | "'" | "`", _) => Out::handled(),
+            ("", "m" | "'" | "`") => {
+                self.pending = key.into();
+                Out::handled()
+            }
+            (_, "K") => Out::ask(Ask::Hover),
+            (_, "*" | "#") => {
+                let (ls, le) = (line_start(text, cur), line_end(text, cur));
+                let Some(start) = text[cur..le]
+                    .char_indices()
+                    .find(|(_, c)| class(*c) == Class::Word)
+                    .map(|(i, _)| cur + i)
+                else {
+                    return Out::handled();
+                };
+                let start = text[ls..start]
+                    .char_indices()
+                    .rev()
+                    .take_while(|(_, c)| class(*c) == Class::Word)
+                    .last()
+                    .map_or(start, |(i, _)| ls + i);
+                self.search = Some(text[start..run_end(text, start, le)].into());
+                (self.whole, self.search_back) = (true, key == "#");
+                Out::jumped(self.find(text, start, key == "*", n).unwrap_or(cur))
+            }
+            (_, "G" | "n" | "N" | "%") => match self.motion(key, text, cur, count) {
+                Some(to) => Out::jumped(to),
+                None => Out::handled(),
+            },
             ("d", "d") => self.delete_lines(text, cur, ls, lines_end(text, cur, n)),
             ("y", "y") => {
                 self.yank_lines(text, ls, lines_end(text, cur, n));
@@ -262,8 +330,9 @@ impl Vim {
                 (self.anchor, self.head) = (cur, cur);
                 self.selection(text)
             }
-            (_, "/") => {
+            (_, "/" | "?") => {
                 self.mode = Mode::Search(String::new());
+                self.search_back = key == "?";
                 Out::handled()
             }
             (_, ".") => self.repeat(text, cur),
@@ -579,6 +648,7 @@ impl Vim {
             Mode::Visual { line: true } => "VISUAL LINE",
             Mode::Insert => return "INSERT".into(),
             Mode::Command(c) => return format!(":{c}"),
+            Mode::Search(s) if self.search_back => return format!("?{s}"),
             Mode::Search(s) => return format!("/{s}"),
         };
         let count = self.count.map(|c| c.to_string()).unwrap_or_default();
@@ -605,6 +675,21 @@ impl Out {
         }
     }
 
+    fn jumped(to: usize) -> Self {
+        Self {
+            jump: true,
+            ..Self::moved(to)
+        }
+    }
+
+    fn ask(ask: Ask) -> Self {
+        Self {
+            handled: true,
+            ask: Some(ask),
+            ..Self::default()
+        }
+    }
+
     fn edit(range: Range<usize>, text: String, cursor: usize) -> Self {
         Self {
             handled: true,
@@ -612,6 +697,58 @@ impl Out {
             cursor: Some(cursor),
             ..Self::default()
         }
+    }
+}
+
+/// The jump list behind `Ctrl+O` and `Ctrl+I`: places left by a jump, across files.
+pub struct Jumps<T> {
+    list: Vec<T>,
+    at: usize,
+}
+
+impl<T> Default for Jumps<T> {
+    fn default() -> Self {
+        Self {
+            list: Vec::new(),
+            at: 0,
+        }
+    }
+}
+
+const JUMPS_KEPT: usize = 100;
+
+impl<T: Clone + PartialEq> Jumps<T> {
+    /// Before a jump away from `here`: drops the places ahead, then keeps `here`.
+    pub fn push(&mut self, here: T) {
+        self.list.truncate(self.at);
+        if self.list.last() != Some(&here) {
+            self.list.push(here);
+        }
+        if self.list.len() > JUMPS_KEPT {
+            self.list.remove(0);
+        }
+        self.at = self.list.len();
+    }
+
+    /// `Ctrl+O` from `here`: the place before it; `here` is kept so `Ctrl+I` comes back.
+    pub fn back(&mut self, here: T) -> Option<T> {
+        if self.at == 0 {
+            return None;
+        }
+        if self.at == self.list.len() {
+            self.list.push(here);
+        }
+        self.at -= 1;
+        self.list.get(self.at).cloned()
+    }
+
+    /// `Ctrl+I`: the place `Ctrl+O` left.
+    pub fn forward(&mut self) -> Option<T> {
+        if self.at + 1 >= self.list.len() {
+            return None;
+        }
+        self.at += 1;
+        self.list.get(self.at).cloned()
     }
 }
 
@@ -754,6 +891,70 @@ fn class(c: char) -> Class {
         Class::Word
     } else {
         Class::Punct
+    }
+}
+
+fn is_mark(k: &str) -> bool {
+    k.len() == 1 && k.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+fn first_non_blank(text: &str, at: usize) -> usize {
+    let (ls, le) = (line_start(text, at), line_end(text, at));
+    text[ls..le]
+        .find(|c: char| !c.is_whitespace())
+        .map_or(ls, |i| ls + i)
+}
+
+/// A match of `len` bytes at `i` with no word character either side.
+fn is_whole(text: &str, i: usize, len: usize) -> bool {
+    let before = text[..i].chars().next_back();
+    let after = text[i + len..].chars().next();
+    !before.is_some_and(|c| class(c) == Class::Word)
+        && !after.is_some_and(|c| class(c) == Class::Word)
+}
+
+/// `e`: the last character of this word, or of the next one when already there.
+fn word_end(text: &str, cur: usize) -> usize {
+    let mut at = next(text, cur);
+    while at < text.len() && text[at..].starts_with(char::is_whitespace) {
+        at = next(text, at);
+    }
+    if at >= text.len() {
+        return cur;
+    }
+    prev(text, run_end(text, at, line_end(text, at))).max(at)
+}
+
+/// `%`: the bracket matching the first one at or after the cursor on its line.
+fn match_bracket(text: &str, cur: usize) -> Option<usize> {
+    const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+    let le = line_end(text, cur);
+    let (at, c) = text[cur..le]
+        .char_indices()
+        .find(|(_, c)| PAIRS.iter().any(|(o, s)| c == o || c == s))
+        .map(|(i, c)| (cur + i, c))?;
+    let (open, shut, forward) = PAIRS.iter().find_map(|&(o, s)| {
+        (c == o)
+            .then_some((o, s, true))
+            .or((c == s).then_some((o, s, false)))
+    })?;
+    let mut depth = 0i32;
+    let step = |(i, ch): (usize, char)| -> Option<usize> {
+        if ch == open {
+            depth += 1;
+        } else if ch == shut {
+            depth -= 1;
+        }
+        (depth == 0).then_some(i)
+    };
+    if forward {
+        text[at..]
+            .char_indices()
+            .map(|(i, c)| (at + i, c))
+            .find_map(step)
+    } else {
+        let end = next(text, at);
+        text[..end].char_indices().rev().find_map(step)
     }
 }
 
@@ -1032,6 +1233,83 @@ mod tests {
         v.key("escape", t, 0);
         assert_eq!(v.mode, Mode::Normal);
         assert_eq!(run(&mut v, t, 0, "/ z z enter").1, 0, "no match stays put");
+    }
+
+    #[test]
+    fn question_mark_star_e_and_percent_move_like_vim() {
+        let mut v = Vim::default();
+        let t = "foo bar\nfoo baz\nfoo";
+        assert_eq!(run(&mut v, t, 16, "? b a enter").1, 12, "? searches back");
+        assert_eq!(v.label(), "NORMAL");
+        assert_eq!(run(&mut v, t, 12, "n").1, 4, "n keeps going back");
+        assert_eq!(run(&mut v, t, 4, "N").1, 12, "N goes the other way");
+        v.key("?", t, 0);
+        assert_eq!(v.label(), "?");
+        v.key("escape", t, 0);
+
+        let t = "ab abc ab\nab";
+        assert_eq!(run(&mut v, t, 0, "*").1, 7, "* skips abc: whole words");
+        assert_eq!(run(&mut v, t, 7, "n").1, 10);
+        assert_eq!(v.pattern(), Some(("ab", true)));
+        assert_eq!(run(&mut v, t, 7, "#").1, 0, "# goes back");
+
+        assert_eq!(run(&mut v, "one two  three", 0, "e").1, 2);
+        assert_eq!(run(&mut v, "one two  three", 2, "e").1, 6);
+        assert_eq!(run(&mut v, "one two  three", 0, "3 e").1, 13);
+        let t = "f(a[1], {b}) x";
+        assert_eq!(run(&mut v, t, 0, "%").1, 11, "from before the bracket");
+        assert_eq!(run(&mut v, t, 11, "%").1, 1, "and back");
+        assert_eq!(run(&mut v, t, 3, "%").1, 5);
+        assert_eq!(run(&mut v, t, 12, "%").1, 12, "none after: stays");
+        assert!(v.key("G", t, 0).jump, "G is a jump");
+        assert!(!v.key("j", t, 0).jump, "j is not");
+    }
+
+    #[test]
+    fn marks_go_back_to_their_line_or_place() {
+        let mut v = Vim::default();
+        let t = "a\n  bc d\ne\n";
+        assert_eq!(run(&mut v, t, 6, "m a G").1, 9);
+        let out = v.key("'", t, 9);
+        assert!(out.cursor.is_none());
+        let out = v.key("a", t, 9);
+        assert_eq!(
+            (out.cursor, out.jump),
+            (Some(4), true),
+            "' goes to the first non-blank"
+        );
+        assert_eq!(run(&mut v, t, 9, "` a").1, 6, "` goes to the exact place");
+        assert_eq!(run(&mut v, t, 9, "' z").1, 9, "an unset mark stays");
+        assert_eq!(v.label(), "NORMAL");
+    }
+
+    #[test]
+    fn gd_gr_and_k_ask_the_language_server() {
+        let mut v = Vim::default();
+        v.key("g", "x", 0);
+        assert_eq!(v.key("d", "x", 0).ask, Some(Ask::Definition));
+        v.key("g", "x", 0);
+        assert_eq!(v.key("r", "x", 0).ask, Some(Ask::References));
+        assert_eq!(v.key("K", "x", 0).ask, Some(Ask::Hover));
+        assert_eq!(run(&mut v, "abc", 0, "g d x").0, "bc", "gd changes nothing");
+    }
+
+    #[test]
+    fn the_jump_list_goes_back_and_forward() {
+        let mut j = Jumps::default();
+        assert_eq!(j.back(1), None);
+        j.push(1);
+        j.push(2);
+        assert_eq!(j.back(3), Some(2));
+        assert_eq!(j.back(2), Some(1));
+        assert_eq!(j.back(1), None);
+        assert_eq!(j.forward(), Some(2));
+        assert_eq!(j.forward(), Some(3), "back to where Ctrl+O started");
+        assert_eq!(j.forward(), None);
+        j.back(3);
+        j.push(9);
+        assert_eq!(j.forward(), None, "a new jump drops the places ahead");
+        assert_eq!(j.back(10), Some(9));
     }
 
     #[test]

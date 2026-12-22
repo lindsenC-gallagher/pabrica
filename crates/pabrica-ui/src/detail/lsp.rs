@@ -32,6 +32,7 @@ pub struct LspClient {
     next_id: AtomicI32,
     last_used: Mutex<Instant>,
     process: Mutex<Option<Process>>,
+    diagnostics: flume::Receiver<lt::PublishDiagnosticsParams>,
 }
 
 impl LspClient {
@@ -40,9 +41,10 @@ impl LspClient {
         let writer: Writer = Arc::new(Mutex::new(Box::new(write)));
         let pending: Pending = Arc::default();
         let (w, p) = (writer.clone(), pending.clone());
+        let (diag_tx, diagnostics) = flume::unbounded();
         std::thread::Builder::new()
             .name("lsp-reader".into())
-            .spawn(move || read_loop(BufReader::new(read), &w, &p))
+            .spawn(move || read_loop(BufReader::new(read), &w, &p, &diag_tx))
             .ok();
         Self {
             writer,
@@ -50,7 +52,39 @@ impl LspClient {
             next_id: AtomicI32::new(1),
             last_used: Mutex::new(Instant::now()),
             process: Mutex::new(None),
+            diagnostics,
         }
+    }
+
+    /// The server's `publishDiagnostics` notifications, in the order they came.
+    pub fn diagnostics(&self) -> flume::Receiver<lt::PublishDiagnosticsParams> {
+        self.diagnostics.clone()
+    }
+
+    /// The symbols of one file (`textDocument/documentSymbol`).
+    pub fn document_symbols(
+        &self,
+        uri: lt::Uri,
+    ) -> impl Future<Output = Result<Option<lt::DocumentSymbolResponse>, String>> + Send + 'static
+    {
+        self.request::<lt::request::DocumentSymbolRequest>(lt::DocumentSymbolParams {
+            text_document: lt::TextDocumentIdentifier::new(uri),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+    }
+
+    /// Symbols across the workspace matching `query` (`workspace/symbol`).
+    pub fn workspace_symbols(
+        &self,
+        query: String,
+    ) -> impl Future<Output = Result<Vec<WorkspaceHit>, String>> + Send + 'static {
+        let f = self.request::<lt::request::WorkspaceSymbolRequest>(lt::WorkspaceSymbolParams {
+            query,
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+        async move { Ok(workspace_hits(f.await?)) }
     }
 
     /// Starts `program args` in `cwd`, in a process group so its children go with it.
@@ -229,7 +263,12 @@ fn write(writer: &Writer, msg: impl Into<Message>) -> io::Result<()> {
     w.flush()
 }
 
-fn read_loop(mut read: impl BufRead, writer: &Writer, pending: &Pending) {
+fn read_loop(
+    mut read: impl BufRead,
+    writer: &Writer,
+    pending: &Pending,
+    diagnostics: &flume::Sender<lt::PublishDiagnosticsParams>,
+) {
     while let Ok(Some(msg)) = Message::read(&mut read) {
         match msg {
             Message::Response(r) => {
@@ -240,6 +279,11 @@ fn read_loop(mut read: impl BufRead, writer: &Writer, pending: &Pending) {
             // We offer no client features, so a plain null answers anything the server asks.
             Message::Request(r) => {
                 let _ = write(writer, Response::new_ok(r.id, Value::Null));
+            }
+            Message::Notification(n) if n.method == "textDocument/publishDiagnostics" => {
+                if let Ok(p) = serde_json::from_value(n.params) {
+                    let _ = diagnostics.send(p);
+                }
             }
             Message::Notification(_) => {}
         }
@@ -268,10 +312,95 @@ fn client_capabilities() -> lt::ClientCapabilities {
             }),
             references: Some(Default::default()),
             synchronization: Some(Default::default()),
+            document_symbol: Some(lt::DocumentSymbolClientCapabilities {
+                hierarchical_document_symbol_support: Some(true),
+                ..Default::default()
+            }),
+            publish_diagnostics: Some(Default::default()),
+            ..Default::default()
+        }),
+        workspace: Some(lt::WorkspaceClientCapabilities {
+            symbol: Some(Default::default()),
             ..Default::default()
         }),
         ..Default::default()
     }
+}
+
+/// One `workspace/symbol` answer: its name, kind, file, place (UTF-16) and container.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceHit {
+    pub name: String,
+    pub kind: lt::SymbolKind,
+    pub uri: lt::Uri,
+    pub at: lt::Position,
+    pub container: Option<String>,
+}
+
+/// Both shapes of a `workspace/symbol` reply, flattened.
+pub fn workspace_hits(r: Option<lt::WorkspaceSymbolResponse>) -> Vec<WorkspaceHit> {
+    match r {
+        None => vec![],
+        Some(lt::WorkspaceSymbolResponse::Flat(v)) => v
+            .into_iter()
+            .map(|s| WorkspaceHit {
+                name: s.name,
+                kind: s.kind,
+                uri: s.location.uri,
+                at: s.location.range.start,
+                container: s.container_name,
+            })
+            .collect(),
+        Some(lt::WorkspaceSymbolResponse::Nested(v)) => v
+            .into_iter()
+            .map(|s| {
+                let (uri, at) = match s.location {
+                    lt::OneOf::Left(l) => (l.uri, l.range.start),
+                    lt::OneOf::Right(w) => (w.uri, lt::Position::default()),
+                };
+                WorkspaceHit {
+                    name: s.name,
+                    kind: s.kind,
+                    uri,
+                    at,
+                    container: s.container_name,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// The UTF-16 column (LSP's unit) of character column `chars` on `line`.
+pub fn utf16_col(line: &str, chars: u32) -> u32 {
+    line.chars()
+        .take(chars as usize)
+        .map(|c| c.len_utf16() as u32)
+        .sum()
+}
+
+/// The character column (the editor's unit) of UTF-16 column `units` on `line`.
+pub fn char_col(line: &str, units: u32) -> u32 {
+    let mut used = 0;
+    line.chars()
+        .take_while(|c| {
+            used += c.len_utf16() as u32;
+            used <= units
+        })
+        .count() as u32
+}
+
+/// An editor position (character column) as an LSP one (UTF-16 column).
+pub fn to_lsp(text: &gpui_component::input::Rope, at: lt::Position) -> lt::Position {
+    use gpui_component::input::RopeExt as _;
+    let line = text.slice_line(at.line as usize).to_string();
+    lt::Position::new(at.line, utf16_col(&line, at.character))
+}
+
+/// An LSP position (UTF-16 column) as an editor one (character column).
+pub fn from_lsp(text: &gpui_component::input::Rope, at: lt::Position) -> lt::Position {
+    use gpui_component::input::RopeExt as _;
+    let line = text.slice_line(at.line as usize).to_string();
+    lt::Position::new(at.line, char_col(&line, at.character))
 }
 
 /// Every shape a definition reply can take, as links (what the editor's hook wants).
@@ -508,6 +637,59 @@ mod tests {
         drop(sw);
         drop(r);
         assert!(block(pending).is_err());
+    }
+
+    #[test]
+    fn published_diagnostics_reach_the_client_and_symbols_come_in_both_shapes() {
+        let (s2c_r, mut s2c_w) = io::pipe().unwrap();
+        let (_c2s_r, c2s_w) = io::pipe().unwrap();
+        let client = LspClient::over(s2c_r, c2s_w);
+        let params = serde_json::json!({
+            "uri": "file:///C:/r/a.ts",
+            "diagnostics": [{"range": {"start": {"line": 1, "character": 2}, "end": {"line": 1, "character": 4}}, "message": "nope", "severity": 1}]
+        });
+        Message::Notification(Notification::new(
+            "textDocument/publishDiagnostics".into(),
+            params,
+        ))
+        .write(&mut s2c_w)
+        .unwrap();
+        let got = client
+            .diagnostics()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(got.uri.as_str(), "file:///C:/r/a.ts");
+        assert_eq!(got.diagnostics[0].message, "nope");
+
+        let loc = lt::Location::new(
+            uri("file:///a.ts"),
+            lt::Range::new(lt::Position::new(4, 2), lt::Position::new(4, 3)),
+        );
+        #[allow(deprecated)]
+        let flat = lt::SymbolInformation {
+            name: "go".into(),
+            kind: lt::SymbolKind::FUNCTION,
+            tags: None,
+            deprecated: None,
+            location: loc.clone(),
+            container_name: Some("Door".into()),
+        };
+        let hits = workspace_hits(Some(lt::WorkspaceSymbolResponse::Flat(vec![flat])));
+        assert_eq!(
+            (hits[0].name.as_str(), hits[0].at),
+            ("go", lt::Position::new(4, 2))
+        );
+        let nested = lt::WorkspaceSymbol {
+            name: "open".into(),
+            kind: lt::SymbolKind::METHOD,
+            tags: None,
+            container_name: None,
+            location: lt::OneOf::Left(loc),
+            data: None,
+        };
+        let hits = workspace_hits(Some(lt::WorkspaceSymbolResponse::Nested(vec![nested])));
+        assert_eq!(hits[0].kind, lt::SymbolKind::METHOD);
+        assert!(workspace_hits(None).is_empty());
     }
 
     #[test]
