@@ -1,6 +1,6 @@
 //! Prometheus dashboards, one YAML file each under `<config>/dashboards/`, so they can be edited
 //! by hand, reviewed in git and backed up with chezmoi. Each DevOps environment's
-//! `prometheus_url` is the data source; its token, if any, is keystore entry `prometheus:<env>`.
+//! `prometheus_url` is the data source; `prometheus:<env>` names a token entry, not read yet.
 
 use std::path::{Path, PathBuf};
 

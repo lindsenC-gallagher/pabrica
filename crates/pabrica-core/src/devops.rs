@@ -355,6 +355,26 @@ impl DevopsView {
     }
 }
 
+/// A PromQL query for a dashboard panel, against one environment's `prometheus_url`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetricsQuery {
+    pub env: String,
+    pub query: String,
+    /// How far back to look, in seconds; 0 asks for the latest value only.
+    #[serde(default)]
+    pub range_secs: u64,
+    /// Seconds between points; 0 picks about 200 points over the range.
+    #[serde(default)]
+    pub step_secs: u32,
+}
+
+/// One Prometheus series: its legend and `(unix ms, value)` points. `NaN` and infinite points are left out.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MetricSeries {
+    pub legend: String,
+    pub points: Vec<(i64, f64)>,
+}
+
 /// An environment's AWS sign-in and log groups, for the AWS view.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AwsStatus {

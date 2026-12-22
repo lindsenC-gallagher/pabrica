@@ -6,6 +6,7 @@ mod copy;
 mod highlight;
 mod kube;
 mod kube_table;
+mod metrics;
 mod model;
 
 use std::collections::HashMap;
@@ -317,6 +318,11 @@ pub struct DevopsPage {
     dash_name: Entity<InputState>,
     /// The dashboard shown, which "Save to dashboard" also adds to.
     last_dashboard: Option<usize>,
+    /// Prometheus dashboard files; a picked one is shown in place of a log dashboard.
+    metric_files: Vec<metrics::MetricFile>,
+    metrics_pick: Option<usize>,
+    metrics_data: HashMap<usize, metrics::PanelResult>,
+    metrics_at: Option<Instant>,
     panels: HashMap<(usize, usize), PanelData>,
     error: Option<String>,
     /// The Columns menu while open, so Alt+C can open it as a click does.
@@ -400,6 +406,9 @@ impl DevopsPage {
                     if kube && this.open_pod.is_some() && logs_due {
                         this.poll_logs(cx);
                     }
+                    if this.shown && this.view == DevopsView::Dashboards {
+                        this.tick_metrics(cx);
+                    }
                 });
                 if ok.is_err() {
                     break;
@@ -447,6 +456,10 @@ impl DevopsPage {
             pd_cursor: 0,
             dash_name,
             last_dashboard: None,
+            metric_files: Vec::new(),
+            metrics_pick: None,
+            metrics_data: HashMap::new(),
+            metrics_at: None,
             panels: HashMap::new(),
             error: None,
             columns_menu: None,
@@ -456,6 +469,7 @@ impl DevopsPage {
             _subs: subs,
             _poll: poll,
         };
+        page.reload_metric_files();
         page.load_config(false, cx);
         page
     }
@@ -1123,9 +1137,22 @@ impl DevopsPage {
                 let i = all.iter().position(|k| *k == self.kind());
                 self.set_kind(all[step(i, all.len(), forward)], cx);
             }
-            DevopsView::Dashboards if !self.cfg.dashboards.is_empty() => {
-                let n = self.cfg.dashboards.len();
-                self.show_dashboard(step(self.last_dashboard, n, forward), cx);
+            // Log dashboards first, then the Prometheus ones.
+            DevopsView::Dashboards
+                if !self.cfg.dashboards.is_empty() || !self.metric_files.is_empty() =>
+            {
+                let logs = self.cfg.dashboards.len();
+                let at = match self.metrics_pick {
+                    Some(m) => Some(logs + m),
+                    None => self.last_dashboard,
+                };
+                let next = step(at, logs + self.metric_files.len(), forward);
+                if next < logs {
+                    self.show_dashboard(next, cx);
+                } else {
+                    self.metrics_data.clear();
+                    self.show_metrics(next - logs, cx);
+                }
             }
             _ => {}
         }
@@ -1452,6 +1479,7 @@ impl DevopsPage {
             return;
         }
         self.last_dashboard = Some(ix);
+        self.metrics_pick = None;
         self.load_panels(ix, cx);
     }
 
@@ -1538,13 +1566,14 @@ impl DevopsPage {
                 Button::new(SharedString::from(format!("devops-dash-{i}")))
                     .label(d.name.clone())
                     .small()
-                    .selected(self.last_dashboard == Some(i))
+                    .selected(self.last_dashboard == Some(i) && self.metrics_pick.is_none())
                     .on_click(cx.listener(move |this, _, _, cx| this.show_dashboard(i, cx))),
             );
         }
-        if self.cfg.dashboards.len() > 1 {
+        if self.cfg.dashboards.len() + self.metric_files.len() > 1 {
             tabs = tabs.child(crate::keymap::key_hint(TAB_HINT));
         }
+        tabs = tabs.children(self.metric_tabs(cx));
         tabs = tabs.child(
             Button::new("devops-new-dash")
                 .child(hint(NEW_DASH_KEYS))
@@ -1554,6 +1583,9 @@ impl DevopsPage {
                 .on_click(cx.listener(|this, _, _, cx| this.new_dashboard(cx))),
         );
         let body = match self.last_dashboard {
+            _ if self.metrics_pick.is_some() => {
+                self.render_metrics(self.metrics_pick.unwrap_or_default(), cx)
+            }
             Some(ix) if ix < self.cfg.dashboards.len() => {
                 let name = self.cfg.dashboards[ix].name.clone();
                 if self.dash_name.read(cx).value().as_ref() != name.as_str()
@@ -1568,7 +1600,7 @@ impl DevopsPage {
                 .px_3()
                 .py_2()
                 .child(muted(
-                    "No dashboards yet. Press New dashboard, or Save to a dashboard on Logs.",
+                    "No dashboards yet. Press New dashboard, Save to a dashboard on Logs, or add a Prometheus dashboard file to the dashboards folder.",
                     cx.theme(),
                 ))
                 .into_any_element(),

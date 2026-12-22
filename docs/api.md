@@ -908,6 +908,18 @@ An environment's AWS sign-in and when each log group last got an event. Read-onl
 pabrica api devops.aws '{"env":"staging"}'
 ```
 
+### metrics
+
+#### `metrics.query`
+
+A PromQL query against an environment's Prometheus, as a dashboard panel runs it. Read-only.
+
+```sh
+pabrica api metrics.query '{"env":"integration","query":"count(up)","range_secs":3600}'
+```
+
+### devops
+
 #### `devops.resources`
 
 Kubernetes deployments, services, ingresses, cron jobs or jobs for one environment. Read-only.

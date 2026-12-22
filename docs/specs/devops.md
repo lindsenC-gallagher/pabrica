@@ -108,11 +108,16 @@ devops:
 
 **Old configs.** `devops.kube_contexts` and `devops.cloudwatch.sources` still load. Each source becomes an environment of its name; a context joins the environment of the same name (or the only one, when there is one context and one source), else becomes its own. The config shows a note, and the next save writes `environments` in their place (`migrate_raw` in `pabrica-config`).
 
-## Prometheus dashboards (engine only, 2026-12-22)
+## Prometheus dashboards (2026-12-22)
 
-Grafana-style dashboards read from Prometheus. The page is not built yet. What exists:
+Grafana-style dashboards read from Prometheus, on the Dashboards view next to the log dashboards.
 
-- **Data source:** each environment's `prometheus_url`. An optional token sits in the keystore as `prometheus:<environment name>`.
+- **Tabs:** one per file, with a chart icon, after the log dashboard tabs. Ctrl+PgUp/PgDn cycles through both kinds. A broken file's tab shows its error.
+- **Panels:** a 12-column grid. A `timeseries` panel draws up to 10 series on one shared scale, with a legend; a `stat` shows the first series' latest value; a `table` lists each series' latest value. Values are shortened (`1.23k`, `753.52M`).
+- **Refresh:** the Refresh button runs every query again, and `refresh_secs` repeats that while the view shows. Reload files reads the folder again after an edit.
+- **Environment:** the file's `environment`, else the one picked in the page header.
+
+- **Data source:** each environment's `prometheus_url`. No token is sent yet: the servers in use are open on the VPN. `prometheus_secret()` names the keystore entry (`prometheus:<environment name>`) for when one needs it.
 - **Files:** one YAML file per dashboard in `<config>/dashboards/` (`Paths::dashboards_dir`), so they can be edited by hand, kept in git and backed up with chezmoi. `load_dashboards` reads them in name order; a broken file gives an error that starts with its name.
 - **Client:** `pabrica_integrations::prometheus::PromClient` runs instant and range PromQL queries through the crate's own transport, so `network.proxy` and private CAs apply. A token needs an `https` address, except on this machine.
 
@@ -137,7 +142,9 @@ panels:
 - **No Grafana import for now.** Grafana's JSON model carries layout, plugins and templating that the three panel kinds do not use. A copy of each panel's `expr` into a file is quick by hand.
 - **The old `devops.dashboards` list stays** until the page replaces it.
 
-Left: the engine commands, the page (grid, time series, stat and table panels, shared range and refresh), and moving the old list over.
+- **Engine command:** `metrics.query {env, query, range_secs, step_secs}` runs one panel's query off the engine loop and returns `MetricSeries` (legend and `(ms, value)` points, `NaN` and infinities left out). `range_secs` 0 is an instant query.
+
+Left: reading a token from the keystore, a range picker on the page, and moving the old `devops.dashboards` list over.
 
 ## Engine and API
 
@@ -148,6 +155,7 @@ Left: the engine commands, the page (grid, time series, stat and table panels, s
 | `devops.logs {sources, groups, filter, minutes, end, mode, limit}` | Merged timeline plus trace groups. `sources` names environments, `groups` narrows their log groups |
 | `devops.trace {id, query}` | Every line for one trace id |
 | `devops.aws {env}` | The environment's sign-in state and each log group's last event |
+| `metrics.query {env, query, range_secs, step_secs}` | One Prometheus dashboard panel's series |
 | `devops.resources {kind, filter}` | Deployments, services, ingresses, cronjobs or jobs, scoped like `devops.pods`, each with the selector that picks its pods |
 | `devops.pod_logs {context, namespace, name, container, since, tail}` | A pod's log lines with times, oldest first; with `since`, only newer lines. The context must belong to an environment |
 

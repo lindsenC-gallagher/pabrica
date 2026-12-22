@@ -27,7 +27,7 @@ pub struct Series {
 }
 
 impl Series {
-    /// `{job="api", instance="a:9100"}`, without `__name__`; the name alone when there is nothing else.
+    /// `up{job="api", instance="a:9100"}`; the name alone with no labels, the value alone with one label and no name.
     pub fn legend(&self) -> String {
         let name = self.labels.get("__name__").cloned().unwrap_or_default();
         let rest: Vec<String> = self
@@ -38,6 +38,9 @@ impl Series {
             .collect();
         if rest.is_empty() {
             name
+        } else if name.is_empty() && rest.len() == 1 {
+            // `by (job)` gives one label: its value alone reads best.
+            self.labels.values().next().cloned().unwrap_or_default()
         } else {
             format!("{name}{{{}}}", rest.join(", "))
         }
@@ -241,6 +244,7 @@ mod tests {
             .unwrap();
         assert_eq!(s.len(), 2);
         assert_eq!(s[0].legend(), "up{job=\"api\"}");
+        assert_eq!(s[1].legend(), "db");
         assert_eq!(
             s[0].points,
             [

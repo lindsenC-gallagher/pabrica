@@ -412,6 +412,9 @@ pub enum Command {
     /// An environment's AWS sign-in state and its log groups' last event times.
     #[serde(rename = "devops.aws")]
     DevopsAws { env: String },
+    /// A PromQL query against an environment's Prometheus, for a metrics dashboard panel.
+    #[serde(rename = "metrics.query")]
+    MetricsQuery(crate::devops::MetricsQuery),
     /// Deployments, services, ingresses, cron jobs or jobs, scoped like `devops.pods`.
     #[serde(rename = "devops.resources")]
     DevopsResources {
@@ -1075,6 +1078,11 @@ impl Command {
             Access::Read,
         ),
         m(
+            "metrics.query",
+            "A PromQL query against an environment's Prometheus, as a dashboard panel runs it",
+            Access::Read,
+        ),
+        m(
             "devops.resources",
             "Kubernetes deployments, services, ingresses, cron jobs or jobs for one environment",
             Access::Read,
@@ -1326,6 +1334,7 @@ impl Command {
             DevopsLogsQuery(_) => "devops.logs",
             DevopsTrace { .. } => "devops.trace",
             DevopsAws { .. } => "devops.aws",
+            MetricsQuery(_) => "metrics.query",
             DevopsResources { .. } => "devops.resources",
             DevopsPodLogs { .. } => "devops.pod_logs",
             IncidentList => "incident.list",
@@ -1544,6 +1553,7 @@ pub enum Reply {
     Pod(Box<PodDetail>),
     Logs(Box<LogResult>),
     Aws(Box<AwsStatus>),
+    Metrics(Vec<crate::devops::MetricSeries>),
     Resources(Box<ResourceList>),
     PodLogs(Box<PodLogs>),
     Incidents(Vec<Incident>),

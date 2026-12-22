@@ -21,6 +21,7 @@ pub fn handles(c: &Command) -> bool {
             | Command::DevopsAws { .. }
             | Command::DevopsResources { .. }
             | Command::DevopsPodLogs { .. }
+            | Command::MetricsQuery(_)
     )
 }
 
@@ -104,6 +105,7 @@ pub async fn run(
             .await
             .map(|r| Reply::Logs(Box::new(r))),
         Command::DevopsAws { env } => d.aws(cfg, &env).await.map(|s| Reply::Aws(Box::new(s))),
+        Command::MetricsQuery(q) => metrics(config, &q, now).await.map(Reply::Metrics),
         Command::DevopsResources { kind, filter } => Ok(Reply::Resources(Box::new(
             d.resources(cfg, kind, &filter).await,
         ))),
@@ -130,6 +132,58 @@ pub async fn run(
         }
         other => Err(EngineError::unsupported(other.method())),
     }
+}
+
+/// Runs a dashboard panel's PromQL against the environment's `prometheus_url`.
+async fn metrics(
+    config: &Config,
+    q: &pabrica_core::devops::MetricsQuery,
+    now: Timestamp,
+) -> Result<Vec<pabrica_core::devops::MetricSeries>, EngineError> {
+    use pabrica_integrations::prometheus::{PromClient, Series};
+    if q.query.trim().is_empty() {
+        return Err(EngineError::new(
+            ErrorCode::InvalidParams,
+            "the query is empty",
+        ));
+    }
+    let env = config.devops.environments.iter().find(|e| e.name == q.env);
+    let Some(url) = env.and_then(|e| e.prometheus_url.as_deref()) else {
+        return Err(EngineError::new(
+            ErrorCode::NotFound,
+            format!("environment {} has no prometheus_url", q.env),
+        ));
+    };
+    let remote = |e: pabrica_integrations::prometheus::PromError| {
+        EngineError::new(ErrorCode::Remote, e.to_string())
+    };
+    let client = PromClient::connect(url, None, config.network.proxy.clone()).map_err(remote)?;
+    let end = now.timestamp();
+    let series = if q.range_secs == 0 {
+        client.instant(&q.query, end).await
+    } else {
+        let range = i64::try_from(q.range_secs).unwrap_or(i64::MAX);
+        let step = match q.step_secs {
+            0 => u32::try_from((q.range_secs / 200).max(15)).unwrap_or(u32::MAX),
+            s => s,
+        };
+        client
+            .range(&q.query, end.saturating_sub(range), end, step)
+            .await
+    }
+    .map_err(remote)?;
+    Ok(series
+        .iter()
+        .map(|s: &Series| pabrica_core::devops::MetricSeries {
+            legend: s.legend(),
+            points: s
+                .points
+                .iter()
+                .filter(|p| p.value.is_finite())
+                .map(|p| (p.at_ms, p.value))
+                .collect(),
+        })
+        .collect())
 }
 
 #[cfg(test)]

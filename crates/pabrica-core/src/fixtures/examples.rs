@@ -378,6 +378,12 @@ pub fn examples() -> Vec<Command> {
         DevopsAws {
             env: "staging".into(),
         },
+        MetricsQuery(crate::devops::MetricsQuery {
+            env: "integration".into(),
+            query: "count(up)".into(),
+            range_secs: 3600,
+            step_secs: 0,
+        }),
         DevopsResources {
             kind: crate::devops::KubeKind::Services,
             filter: crate::devops::PodFilter {
