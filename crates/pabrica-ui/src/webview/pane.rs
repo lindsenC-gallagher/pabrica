@@ -5,7 +5,8 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gpui::{
     AppContext as _, Bounds, Context, Entity, EventEmitter, Focusable as _, InteractiveElement,
@@ -101,14 +102,35 @@ impl WebPane {
         let (tx, rx) = flume::unbounded::<Report>();
         // gpui's own `Window::window_handle` shadows the trait method.
         let parent = HasWindowHandle::window_handle(window).map(|h| Parent(h.as_raw()));
-        let (policy, home, mode) = (super::policy(cx), url.clone(), inbox.clone());
+        let (home, mode) = (url.clone(), inbox.clone());
         // WebView2 runs its own message loop while it starts. Inside an update, a window
         // message in that loop found the app borrowed and crashed it (the Mentoring pin).
         let build_task = cx.spawn(async move |this, cx| {
             let mut context = WebContext::new(Some(data_dir()));
-            let built = parent
-                .map_err(|e| anyhow::anyhow!("no window handle: {e}"))
-                .and_then(|p| build(&home, &p, &mut context, tx, &policy, mode.as_ref()));
+            let built = match parent {
+                Err(e) => Err(anyhow::anyhow!("no window handle: {e}")),
+                Ok(p) => {
+                    let executor = cx.background_executor().clone();
+                    // A tab restored at start-up comes before the config, which names the sign-in hosts.
+                    for _ in 0..100 {
+                        if cx.update(|cx| cx.has_global::<super::LinkPolicy>()) {
+                            break;
+                        }
+                        executor.timer(Duration::from_millis(50)).await;
+                    }
+                    let policy = cx.update(|cx| super::policy(cx));
+                    start(
+                        platform::browser_args(&policy.ado_hosts),
+                        &IN_USE,
+                        |args| {
+                            let tx = tx.clone();
+                            build(&home, &p, &mut context, tx, &policy, args, mode.as_ref())
+                        },
+                        async || executor.timer(Duration::from_millis(500)).await,
+                    )
+                    .await
+                }
+            };
             let _ = this.update(cx, |this, cx| this.started_with(built, context, cx));
         });
         let view = Rc::new(RefCell::new(None));
@@ -667,6 +689,48 @@ impl HasWindowHandle for Parent {
     }
 }
 
+/// The browser flags of the last web view that started.
+static IN_USE: Mutex<Option<String>> = Mutex::new(None);
+
+/// WebView2 refuses a view whose flags differ from those of the views open on the same profile.
+const FLAGS_DIFFER: &str = "0x8007139F";
+
+/// Builds with the `wanted` flags, else with those in use. A closed app's browser can hold the
+/// profile a moment longer, so it tries for a few seconds before it gives up.
+async fn start<T>(
+    wanted: String,
+    in_use: &Mutex<Option<String>>,
+    mut build: impl FnMut(&str) -> anyhow::Result<T>,
+    pause: impl AsyncFn(),
+) -> anyhow::Result<T> {
+    let mut tries = 0;
+    loop {
+        let mut flags = vec![wanted.clone()];
+        flags.extend(in_use.lock().ok().and_then(|f| f.clone()));
+        flags.dedup();
+        let mut refused = None;
+        for f in flags {
+            match build(&f) {
+                Ok(view) => {
+                    if let Ok(mut u) = in_use.lock() {
+                        *u = Some(f);
+                    }
+                    return Ok(view);
+                }
+                Err(e) if e.to_string().contains(FLAGS_DIFFER) => refused = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        tries += 1;
+        if let Some(e) = refused
+            && tries >= 6
+        {
+            return Err(e);
+        }
+        pause().await;
+    }
+}
+
 /// Creates the platform web view as a child of `parent`; the first paint sizes it.
 fn build(
     url: &str,
@@ -674,6 +738,7 @@ fn build(
     context: &mut WebContext,
     tx: flume::Sender<Report>,
     policy: &super::LinkPolicy,
+    args: &str,
     inbox: Option<&crate::prs::InboxMode>,
 ) -> anyhow::Result<WebView> {
     platform::init()?;
@@ -739,7 +804,7 @@ fn build(
             let _ = open.send(Report::Open(url));
             NewWindowResponse::Deny
         });
-    let builder = platform::configure(builder, &policy.ado_hosts);
+    let builder = platform::configure(builder, args);
     Ok(platform::build_child(builder, parent)?)
 }
 
@@ -751,12 +816,12 @@ mod platform {
         Ok(())
     }
 
-    /// wry's own default flags, plus Windows sign-in for the Azure DevOps hosts so on-prem
-    /// TFS signs in without a prompt. Intranet hosts already get it from the zone rules.
-    pub fn configure<'a>(builder: WebViewBuilder<'a>, ado_hosts: &[String]) -> WebViewBuilder<'a> {
-        builder.with_additional_browser_args(browser_args(ado_hosts))
+    pub fn configure<'a>(builder: WebViewBuilder<'a>, args: &str) -> WebViewBuilder<'a> {
+        builder.with_additional_browser_args(args)
     }
 
+    /// wry's own default flags, plus Windows sign-in for the Azure DevOps hosts so on-prem
+    /// TFS signs in without a prompt. Intranet hosts already get it from the zone rules.
     pub fn browser_args(ado_hosts: &[String]) -> String {
         let mut args = "--disable-features=msWebOOUI,msPdfOOUI".to_owned();
         if !ado_hosts.is_empty() {
@@ -783,8 +848,12 @@ mod platform {
         Ok(())
     }
 
-    pub fn configure<'a>(builder: WebViewBuilder<'a>, _: &[String]) -> WebViewBuilder<'a> {
+    pub fn configure<'a>(builder: WebViewBuilder<'a>, _: &str) -> WebViewBuilder<'a> {
         builder
+    }
+
+    pub fn browser_args(_: &[String]) -> String {
+        String::new()
     }
 
     pub fn build_child(
@@ -810,8 +879,12 @@ mod platform {
         gtk::init().map_err(|e| anyhow::anyhow!("gtk: {e}"))
     }
 
-    pub fn configure<'a>(builder: WebViewBuilder<'a>, _: &[String]) -> WebViewBuilder<'a> {
+    pub fn configure<'a>(builder: WebViewBuilder<'a>, _: &str) -> WebViewBuilder<'a> {
         builder
+    }
+
+    pub fn browser_args(_: &[String]) -> String {
+        String::new()
     }
 
     /// GPUI hands out an XCB handle; WebKitGTK wants Xlib, and the window id is the same.
@@ -894,6 +967,66 @@ mod tests {
                 "a dropdown that does not hide the page"
             );
         }
+    }
+
+    /// WebView2 as it behaves: every open view on the profile must share one set of flags.
+    fn profile(open: Option<&str>, wanted: &str, in_use: Option<&str>) -> (bool, usize) {
+        let in_use = super::Mutex::new(in_use.map(str::to_owned));
+        let pauses = std::cell::Cell::new(0);
+        let built = block(super::start(
+            wanted.to_owned(),
+            &in_use,
+            |f| match open {
+                Some(o) if o != f && pauses.get() < 2 => {
+                    anyhow::bail!("Error {{ code: HRESULT(0x8007139F) }}")
+                }
+                _ => Ok(()),
+            },
+            async || pauses.set(pauses.get() + 1),
+        ));
+        (built.is_ok(), pauses.get())
+    }
+
+    fn block<T>(f: impl Future<Output = T>) -> T {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match std::pin::pin!(f).poll(&mut cx) {
+            std::task::Poll::Ready(v) => v,
+            std::task::Poll::Pending => panic!("nothing here waits"),
+        }
+    }
+
+    /// A tab restored before the config had other flags, so every later link went to the browser
+    /// until it closed (later.md 2026-12-22).
+    #[test]
+    fn a_page_opens_beside_one_with_other_flags() {
+        // The open view's flags are known: the new page uses them, with no wait.
+        assert_eq!(profile(Some("old"), "new", Some("old")), (true, 0));
+        assert_eq!(profile(None, "new", None), (true, 0));
+        // A closing app's browser still holds the profile: wait for it.
+        assert_eq!(profile(Some("old"), "new", None), (true, 2));
+    }
+
+    #[test]
+    fn a_page_that_cannot_start_gives_up() {
+        let tries = std::cell::Cell::new(0);
+        let run = |error: &'static str| {
+            tries.set(0);
+            let in_use = super::Mutex::new(None);
+            let built: anyhow::Result<()> = block(super::start(
+                "a".into(),
+                &in_use,
+                |_| {
+                    tries.set(tries.get() + 1);
+                    anyhow::bail!(error)
+                },
+                async || {},
+            ));
+            assert!(built.is_err());
+            tries.get()
+        };
+        assert_eq!(run("0x8007139F"), 6);
+        // Any other fault, such as no WebView2 on this PC, goes to the browser at once.
+        assert_eq!(run("not installed"), 1);
     }
 
     /// The test window has no native handle, so the page never starts; the toolbar still draws.
