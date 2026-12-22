@@ -128,6 +128,8 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Logs gets its own sidebar menu (2026-12-20).** Logs are not only CloudWatch (local files, S3, rotated and gzipped parts), so move Logs out of the DevOps submenu into a top-level page of its own. CloudWatch becomes one source among several; it can still use the DevOps environments for profile, region and log groups. Pairs with the timburr rewrite and the Ask Claude log entries below.
 
+- **Manage dashboards inside the Dashboards view (2026-12-22).** The gear next to "DevOps / Dashboards" should not jump to Settings → DevOps. It should open a manage panel inside the Dashboards view itself: list every log and Prometheus dashboard, rename, reorder, delete (files still move to `backups/deleted-dashboards/`), make a new Prometheus dashboard, and edit its panels (title, type, query, unit, width) and its default range and refresh, saving back to the YAML file. Settings → DevOps can keep its list or drop it once this lands.
+
 - **Prometheus chart legends filter on click (2026-12-22).** Clicking a series in a timeseries panel's legend shows only that line, as in Grafana; clicking it again (or Esc) shows them all. Ctrl+click could add or remove one line from the shown set.
 
 - **Logs submenu lists CloudWatch log groups, with favourites (2026-12-22).** The Logs submenu shows the CloudWatch logs and log groups for the picked environment, so you can browse them, not only the ones typed into `log_groups`. Any of them can be starred; starred ones sit at the top and are the ones searched by default. Pairs with "Logs gets its own sidebar menu" above.
