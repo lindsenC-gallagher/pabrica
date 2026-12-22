@@ -109,7 +109,7 @@ pub trait ProvidesContext {
 ## Status
 
 - **Microphone mode (2026-12-22):** hold Space to ask out loud. Turn it on in Settings → Microphone (`voice.enabled`, off by default). See "Microphone mode" below and `docs/plans/microphone.md`.
-- **gh-plus views and the browser extension (2026-12-22):** the PR pane has Summarise, Review, findings with Draft comment, a summary page, changed specs and folded translations. A new Inbox page shows coloured PRs, checks on my TFS items and the robot's jobs. pabrica's own extension (`extension/`) puts the same buttons on github.com and TFS. See "gh-plus views" below.
+- **gh-plus views and the browser extension (2026-12-22):** the PR pane has Summarise, Review, findings with Draft comment, a summary page, changed specs and folded translations. The Inbox page that showed coloured PRs, TFS item checks and robot jobs was removed on 2026-12-22; the engine calls stay for the extension. pabrica's own extension (`extension/`) puts the same buttons on github.com and TFS. See "gh-plus views" below.
 - **Esc and typing keys (2026-12-21):** in vim style, Esc in the Ask Claude box leaves the box and keeps the panel open; a second Esc closes it. Default style still closes at once. With the panel focused, Enter (and `i` in vim style) goes back into the box.
 **Built (S13):** `ChatPanel::new(engine, window, cx)` in `pabrica-ui/src/chat.rs`. The shell mounts it in the side slot.
 
@@ -226,12 +226,6 @@ These are gh-plus's features, rebuilt in pabrica. `docs/plans/gh-plus-in-pabrica
 - **Open summary page** saves the newest summary as HTML in `<data>/pages/<token>.html` (`pr.page`) and opens it.
 - **Specs** lists the changed docs, specs, ADRs, OpenAPI and `.feature` files. Click one to see its diff.
 - **Translations**: other-language `.po` files and pseudo-locales fold into one line that names their locales.
-
-**The Inbox page (Alt+N, Space I)**
-
-- **Pull requests** (`inbox.get`): open PR rows, worst first, coloured by what they need. Click one to open it.
-- **My TFS items** (`workitem.checks`): a ready PR to resolve, a Feature Backlog whose tasks are all closed, a wrong state, an unassigned task, or a missing size in a sprint. **Fix** runs `workitem.fix`.
-- **The robot** (`robot.jobs`): what runs now, what waits on me, and what finished lately.
 
 **The browser extension**
 

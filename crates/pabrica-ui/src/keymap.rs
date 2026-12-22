@@ -24,7 +24,6 @@ gpui::actions!(
         ShowRest,
         ShowLogs,
         ShowTimesheet,
-        ShowInbox,
         ShowPrs,
         ShowSettings,
         OpenPalette,
@@ -327,15 +326,6 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(ShowTimesheet),
         PAGES,
         "Go to Timesheet",
-        true,
-    ),
-    s(
-        "alt-n",
-        // N for iNbox: Alt+I is taken.
-        Some("!Terminal"),
-        || Box::new(ShowInbox),
-        PAGES,
-        "Go to Inbox",
         true,
     ),
     s(
@@ -1803,7 +1793,6 @@ mod tests {
             Box::new(ShowRest),
             Box::new(ShowLogs),
             Box::new(ShowTimesheet),
-            Box::new(ShowInbox),
             Box::new(ShowPrs),
             Box::new(ShowSettings),
             Box::new(OpenPalette),

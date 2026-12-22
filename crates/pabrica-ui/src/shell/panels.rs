@@ -503,7 +503,6 @@ impl Workspace {
             Page::Rest => self.rest.clone().into_any_element(),
             Page::Logs => self.logs.clone().into_any_element(),
             Page::Timesheet => self.timesheet.clone().into_any_element(),
-            Page::Inbox => self.inbox.clone().into_any_element(),
             Page::Prs => self.prs.clone().into_any_element(),
             Page::Settings => self.settings.clone().into_any_element(),
         }

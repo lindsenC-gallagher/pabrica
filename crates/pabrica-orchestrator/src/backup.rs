@@ -343,7 +343,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (data, config) = (dir.path().join("data"), dir.path().join("config"));
         std::fs::create_dir_all(&config).unwrap();
-        assert!(recover_unopenable(&data, "t1", "x").unwrap().is_none(), "no backup yet");
+        assert!(
+            recover_unopenable(&data, "t1", "x").unwrap().is_none(),
+            "no backup yet"
+        );
         let db = data.join("pabrica.db");
         {
             let store = Store::open(&db).unwrap();
@@ -360,7 +363,10 @@ mod tests {
         assert!(offer.restored && !offer.config_only);
         assert!(offer.problem.contains("broken-t1"), "{}", offer.problem);
         let store = Store::open(&db).unwrap();
-        assert_eq!(store.kv_get::<String>("k").unwrap().as_deref(), Some("good"));
+        assert_eq!(
+            store.kv_get::<String>("k").unwrap().as_deref(),
+            Some("good")
+        );
         assert_eq!(
             std::fs::read(data.join("backups/broken-t1/pabrica.db")).unwrap(),
             b"not a database at all"

@@ -28,13 +28,13 @@ Read from `gh-plus/bridge/server.mjs`, `bridge/lib/config.mjs` and `extension/ba
 |---|---|---|---|
 | Ask Claude (PR, comment, diff) | `/chat`, `/chat/*`, `/chat/draft-reply`, `/chat/post-reply` | `orchestrator/src/chat.rs` `ChatStore::send`, `confirm`. Board-wide, no draft-and-post | **Built** (2026-12-20): a chat per PR and work item (`chat.for`), drafts as cards, Post via `chat.approve` (`chat.md`) |
 | Ask Claude on TFS, approve cards | `/tfs/chat*`, `/approve` | Same chat; `confirm` is the approve card | **Built** (2026-12-20): reply, resolve and description cards with Post and Reject |
-| Robot, task list | `/annotations`, `/tasks*` | Board, `Event::Activity` (U19) | **Built** (2026-12-22): `robot.jobs` lists what runs now, what waits on me and what finished lately, on the Inbox page and the extension's toolbar popup |
+| Robot, task list | `/annotations`, `/tasks*` | Board, `Event::Activity` (U19) | **Built** (2026-12-22): `robot.jobs` lists what runs now, what waits on me and what finished lately, on the extension's toolbar popup |
 | Fix failing CI | (tick) | `FixCi`, `FixTests` from `CiFailed` (`core/src/rules.rs` `tasks_for_event`) | Board |
 | Fix merge conflicts | (tick) | `ResolveConflict`, `UpdateBranch` | Board |
 | `@claude` on PRs | (tick) | `ClaudeMention`, `rules::claude_answer_for` | Board |
 | `@claude` on TFS items | `/wi/annotations` | ADO `Mention` task | **Built** (2026-12-20): the item's chat drafts the answer; posted on my Post, or by itself on a YOLO row |
 | Addressed threads | in `/annotations` | `AwaitAuthor`, `CheckReply`, `rules::check_reply_for` | Board |
-| Inbox colours, re-review | `/inbox*` | `ReReview`, rows | **Built** (2026-12-22): a new Inbox page (Alt+N) lists open PRs worst first, coloured by what they need (approval reset, answered, waiting, failing, conflict, changes, approved, ready); stacked PRs name their base. The extension colours github.com PR lists the same way (`inbox.get`) |
+| Inbox colours, re-review | `/inbox*` | `ReReview`, rows | **Built** (2026-12-22): the Inbox page (removed 2026-12-22) listed open PRs worst first, coloured by what they need (approval reset, answered, waiting, failing, conflict, changes, approved, ready); stacked PRs name their base. The extension colours github.com PR lists the same way (`inbox.get`) |
 | Activate on draft, Resolve on ready | `/clicked`, `/ready/resolve` | `MarkReady`, `CleanupReady`, `ProviderAction::MarkReady` | Board |
 | Merge cleanup | `/merge/cleanup` | `CleanupMerged`, `Provider::update_work_item` | Board |
 | Checks on my TFS items | `/tfsme*` | `FillTfs`, ADO poller | **Built** (2026-12-22): `workitem.checks` finds my items with a ready PR to resolve, Feature Backlogs whose tasks are all closed, wrong states, unassigned tasks and missing sizes in a sprint. Each has a Fix (`workitem.fix`), which waits for OK in the window when the extension asks |

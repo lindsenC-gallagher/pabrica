@@ -428,6 +428,31 @@ fn the_pod_pane_moves_to_a_tab_and_docks_again_when_it_closes() {
 }
 
 #[test]
+fn space_x_closes_the_app_tab() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let devops = ws.read_with(cx, |w, _| w.devops.clone());
+        devops.update(cx, |d, cx| {
+            d.pod_in_tab = true;
+            cx.emit(crate::devops::DevopsEvent::PodTab);
+        });
+        cx.run_until_parked();
+        assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 1);
+        // The pod pane focuses its filter box, where Space types; take the keys out of it first.
+        cx.update(|window, cx| {
+            let side = ws.read(cx).sidebar.focus_handle(cx);
+            window.focus(&side, cx);
+        });
+        cx.simulate_keystrokes("space x");
+        assert!(
+            ws.read_with(cx, |w, _| w.tabs.is_empty()),
+            "Space x closed it"
+        );
+    });
+}
+
+#[test]
 fn opening_an_item_from_search_gives_its_pane_the_keys() {
     big_stack(|| {
         let id = FakeState::sample().tasks[0].id.clone();

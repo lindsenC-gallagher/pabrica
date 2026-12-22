@@ -1716,14 +1716,22 @@ fn param_error(e: &serde_path_to_error::Error<serde_json::Error>) -> String {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Trashed {
     /// A todo with its reminders, back under the same id.
-    Todo { id: TodoId },
-    Reminder { id: ReminderId },
+    Todo {
+        id: TodoId,
+    },
+    Reminder {
+        id: ReminderId,
+    },
     /// The entries the last `history.clear` removed.
     History,
     /// A dismissed notification, unread and unresolved again as it was.
-    Notification { id: NotificationId },
+    Notification {
+        id: NotificationId,
+    },
     /// A keystore token; its value stays in memory only, for two minutes at most.
-    Secret { key: SecretKey },
+    Secret {
+        key: SecretKey,
+    },
 }
 
 /// What the engine answers. The API puts the payload, without the variant tag, in `result`.

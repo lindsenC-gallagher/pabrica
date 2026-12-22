@@ -2,8 +2,8 @@
 //! newest good backup back.
 
 use gpui::{
-    Context, IntoElement, prelude::FluentBuilder as _, ParentElement, Render, SharedString, Styled, Window,
-    div,
+    Context, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
+    prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, h_flex};

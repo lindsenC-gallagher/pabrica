@@ -1116,11 +1116,9 @@ fn copy_menu(
 ) -> gpui_component::menu::PopupMenu {
     for (label, text) in items {
         let text = text.clone();
-        menu = menu.item(
-            gpui_component::menu::PopupMenuItem::new(*label).on_click(move |_, _, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))
-            }),
-        );
+        menu = menu.item(gpui_component::menu::PopupMenuItem::new(*label).on_click(
+            move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone())),
+        ));
     }
     menu
 }

@@ -81,7 +81,6 @@ pub fn page_of(route: &Route) -> Page {
         Route::Rest => Page::Rest,
         Route::Logs => Page::Logs,
         Route::Timesheet => Page::Timesheet,
-        Route::Inbox => Page::Inbox,
         Route::Prs => Page::Prs,
         Route::Settings(_) => Page::Settings,
         Route::Entity(_) => Page::Board,
@@ -194,7 +193,6 @@ pub struct Workspace {
     rest: Entity<crate::rest::RestPage>,
     logs: Entity<crate::logs::LogsPage>,
     timesheet: Entity<crate::timesheet::TimesheetPage>,
-    inbox: Entity<crate::inbox::InboxPage>,
     /// GitHub's PR inbox; its web view is made on the first visit and kept.
     prs: Entity<crate::prs::PrsPage>,
     settings: Entity<SettingsPage>,
@@ -262,15 +260,6 @@ impl Workspace {
             crate::rest::RestPage::new(engine.clone(), dir, window, cx)
         });
         let logs = cx.new(|cx| crate::logs::LogsPage::new(engine.clone(), window, cx));
-        let inbox = cx.new(|cx| crate::inbox::InboxPage::new(engine.clone(), window, cx));
-        let inbox_sub = cx.subscribe_in(
-            &inbox,
-            window,
-            |this, _, ev: &crate::inbox::InboxEvent, window, cx| {
-                let crate::inbox::InboxEvent::Go(route) = ev;
-                this.go(route.clone(), window, cx);
-            },
-        );
         let timesheet = cx.new(|cx| {
             let dir = pabrica_config::Paths::from_system()
                 .config_dir
@@ -285,7 +274,6 @@ impl Workspace {
         let limits = cx.new(|cx| crate::limits::LimitsBanner::new(engine.clone(), cx));
         let restore = cx.new(|cx| crate::restore::RestoreBanner::new(engine.clone(), cx));
         let mut subs = vec![
-            inbox_sub,
             // The board opening or closing its detail pane changes how side panels fit.
             cx.observe(&board, |ws, board, cx| {
                 // The sidebar ticks the kind the board shows, however it changed.
@@ -517,7 +505,6 @@ impl Workspace {
             rest,
             logs,
             timesheet,
-            inbox,
             prs,
             settings,
             detail: None,

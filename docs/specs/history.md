@@ -30,6 +30,7 @@ Vim style keeps every default key and adds these. None of them fire in a text bo
 | Key | Does |
 |---|---|
 | `Shift+H` / `Shift+L` | Previous / next app tab (the browser-style tab strip). `[` and `]` still switch the tabs inside a pane. |
+| `Space x` | Close the app tab, as NvChad closes a buffer. `Ctrl+W` does the same in either style. Test: `space_x_closes_the_app_tab`. |
 | `Ctrl+H` / `Ctrl+L` | Focus the pane to the left / right. Panes run sidebar, page, then the open right-side panel (detail, chat or notifications). Stops at the ends. |
 | `Ctrl+J` / `Ctrl+K` | Focus the next / previous pane, wrapping round. |
 | `}` / `{` | Next section in the pane with the keys, or back to the start of this one (K8): detail pane headings, Settings groups, Todo groups, History days and the `?` sheet. Panes without sections ignore them; text boxes and the terminal keep them. `]` / `[` stay on tabs. |
@@ -38,7 +39,7 @@ Vim style keeps every default key and adds these. None of them fire in a text bo
 | `?` | Every key: the app's, vim's, the leader's, and each page's (Board, Todo, History, DevOps, Ask Claude, Terminal, Files, Search, the diagram lightbox and a web page). `j`/`k` and `Ctrl+D`/`Ctrl+U` scroll it, `g g` and `G` go to the ends, `}` and `{` bring the next or previous row of columns to the top, `Esc` closes it. The page lists are read from the bindings in force (`key_sheet::page_lines`), so they never drift from the code. Test: `the_key_sheet_lists_every_page_and_scrolls_by_key`. |
 | `Space` | Leader: a which-key menu in the bottom-right corner. Press a listed key to run it. `+` entries open a group. `Esc` or any other key closes it. It lists only what fits the page on show: `N` (new row) on the board only, and `w` only on a page with its own menu. Inside a group a label drops the group name ("mentions", not "Notifications: mentions"). Tests: `board_keys_show_and_work_only_on_the_board`, `a_group_s_entries_do_not_repeat_its_name`. |
 
-- **Leader menu**: `/` search, `a` Ask Claude, `c` new chat, `b` `t` `h` `s` pages, `n` notifications, `q` pause or resume the queue, `e` collapse the sidebar, `p` pin the detail pane, `?` all shortcuts, `r` +Recent (1 to 9), `w` +Board (hold, new row, split, closed tasks, graveyard), `z` +Zoom. It is built from the shortcut table (`leader::ROOT`), so labels match.
+- **Leader menu**: `/` search, `a` Ask Claude, `c` new chat, `b` `t` `h` `s` pages, `n` notifications, `q` pause or resume the queue, `e` collapse the sidebar, `p` pin the detail pane, `?` all shortcuts, `x` close the tab, `r` +Recent (1 to 9), `w` +Board (hold, new row, split, closed tasks, graveyard), `z` +Zoom. It is built from the shortcut table (`leader::ROOT`), so labels match.
 - **Moved keys**: `Ctrl+B` is Back, so the sidebar collapses with `Space E`. `Shift+H` is pane left, so the board's hold toggle is `Space W H`. `Shift+K` is the previous pane, so board row info is `Shift+I` or `Space W I`.
 - **Space on the Todo list** opens the leader. `x` still marks a todo done.
 

@@ -1574,7 +1574,6 @@ fn page_slug(p: Page) -> &'static str {
         Page::Rest => "rest",
         Page::Logs => "logs",
         Page::Timesheet => "timesheet",
-        Page::Inbox => "inbox",
         Page::Prs => "prs",
         Page::Settings => "settings",
     }

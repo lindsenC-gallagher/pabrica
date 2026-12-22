@@ -25,8 +25,7 @@ use pabrica_core::{
 };
 
 use crate::keymap::{
-    ActiveKeys, ShowBoard, ShowDevops, ShowHistory, ShowInbox, ShowRest, ShowSettings,
-    ShowTimesheet, ShowTodo,
+    ActiveKeys, ShowBoard, ShowDevops, ShowHistory, ShowRest, ShowSettings, ShowTimesheet, ShowTodo,
 };
 use crate::panel::{self, Side};
 use crate::todo::logic::badge_count;
@@ -928,7 +927,6 @@ pub fn page_route(p: Page) -> Route {
         Page::Rest => Route::Rest,
         Page::Logs => Route::Logs,
         Page::Timesheet => Route::Timesheet,
-        Page::Inbox => Route::Inbox,
         Page::Prs => Route::Prs,
         Page::Settings => Route::Settings(None),
     }
@@ -943,7 +941,6 @@ fn page_icon(p: Page) -> IconName {
         Page::Rest => IconName::Globe,
         Page::Logs => IconName::FileText,
         Page::Timesheet => IconName::Calendar,
-        Page::Inbox => IconName::Inbox,
         Page::Prs => IconName::Github,
         Page::Settings => IconName::Settings,
     }
@@ -958,7 +955,6 @@ fn page_action(p: Page) -> Box<dyn Action> {
         Page::Rest => Box::new(ShowRest),
         Page::Logs => Box::new(crate::keymap::ShowLogs),
         Page::Timesheet => Box::new(ShowTimesheet),
-        Page::Inbox => Box::new(ShowInbox),
         Page::Prs => Box::new(crate::keymap::ShowPrs),
         Page::Settings => Box::new(ShowSettings),
     }

@@ -110,7 +110,6 @@ pub static ROOT: &[Entry] = &[
     run("R", "pabrica::ShowRest"),
     run("l", "pabrica::ShowLogs"),
     run("T", "pabrica::ShowTimesheet"),
-    run("I", "pabrica::ShowInbox"),
     run("g", "pabrica::ShowPrs"),
     run("s", "pabrica::ShowSettings"),
     group("n", "Notifications", FEED),
@@ -125,6 +124,8 @@ pub static ROOT: &[Entry] = &[
     run("Q", "pabrica::Quit"),
     run("i", "pabrica::FocusWebPage"),
     run("u", "pabrica::UndoDelete"),
+    // As NvChad closes a buffer; `b` is the board.
+    run("x", "pabrica::CloseAppTab"),
     on(Page::Board, named("N", "New row", "board::NewRow")),
     group("r", "Recent", RECENT),
     group("f", "Filter by", FILTER),
