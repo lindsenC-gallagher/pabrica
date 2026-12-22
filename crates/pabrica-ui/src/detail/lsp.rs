@@ -61,10 +61,10 @@ impl LspClient {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
-        pabrica_agents::contain::prepare_contained(&mut cmd);
+        pabrica_contain::prepare_contained(&mut cmd);
         let mut child = cmd.spawn()?;
-        let group = match pabrica_agents::contain::contain(child.id())
-            .and_then(|g| pabrica_agents::contain::resume(child.id()).map(|_| g))
+        let group = match pabrica_contain::contain(child.id())
+            .and_then(|g| pabrica_contain::resume(child.id()).map(|_| g))
         {
             Ok(g) => g,
             Err(e) => {

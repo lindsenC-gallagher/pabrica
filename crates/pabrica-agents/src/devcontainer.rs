@@ -108,11 +108,7 @@ pub fn parse_configuration(json: &str) -> Option<(String, String)> {
     Some((workdir, user))
 }
 
-/// Whether `label` (the `devcontainer.local_folder` label) names `folder`: Windows paths differ in case and slashes.
-pub fn same_folder(label: &str, folder: &Path) -> bool {
-    let norm = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_lowercase();
-    norm(label) == norm(&folder.to_string_lossy())
-}
+pub use pabrica_core::same_folder;
 
 async fn find_container(folder: &Path) -> Result<Option<String>, AgentError> {
     let out = run(

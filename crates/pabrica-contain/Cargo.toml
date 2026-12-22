@@ -1,0 +1,16 @@
+[package]
+name = "pabrica-contain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Process groups for agents and language servers, shared by pabrica-agents and pabrica-ui (review A2).
+[dependencies]
+pabrica-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+tracing.workspace = true

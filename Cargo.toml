@@ -66,6 +66,7 @@ pabrica-agents = { path = "crates/pabrica-agents" }
 pabrica-orchestrator = { path = "crates/pabrica-orchestrator", default-features = false }
 pabrica-api = { path = "crates/pabrica-api" }
 pabrica-ui = { path = "crates/pabrica-ui", default-features = false }
+pabrica-contain = { path = "crates/pabrica-contain" }
 
 [package]
 name = "pabrica"

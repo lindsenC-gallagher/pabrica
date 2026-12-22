@@ -442,7 +442,7 @@ pub fn pipeline_path(kind: RowKind) -> String {
 
 /// Every task kind a pipeline can hold: the agent kinds, then those only built-in lists use.
 pub fn step_kinds() -> Vec<TaskKind> {
-    let mut out: Vec<TaskKind> = pabrica_agents::CLAUDE_KINDS.to_vec();
+    let mut out: Vec<TaskKind> = pabrica_core::CLAUDE_KINDS.to_vec();
     for steps in pabrica_core::default_pipelines().0.values() {
         for s in steps {
             if !out.contains(&s.kind) {

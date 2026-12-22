@@ -6128,7 +6128,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "flume",
- "libc",
+ "pabrica-contain",
  "pabrica-core",
  "portable-pty",
  "serde",
@@ -6138,7 +6138,6 @@ dependencies = [
  "tokio",
  "tracing",
  "which",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6177,6 +6176,16 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "pabrica-contain"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "pabrica-core",
+ "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6323,8 +6332,8 @@ dependencies = [
  "lsp-server",
  "lsp-types",
  "mermaid-rs-renderer",
- "pabrica-agents",
  "pabrica-config",
+ "pabrica-contain",
  "pabrica-core",
  "serde_json",
  "wry",

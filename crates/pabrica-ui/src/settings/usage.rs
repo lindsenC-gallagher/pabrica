@@ -10,8 +10,8 @@ use gpui_component::chart::BarChart;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
-use pabrica_agents::CLAUDE_KINDS;
 use pabrica_config::{Effort, lookup};
+use pabrica_core::CLAUDE_KINDS;
 use pabrica_core::{
     EntityRef, RowId, RowKind, TaskKind, UsageGroup, UsageRange, UsageSummary, UsageTotals,
 };

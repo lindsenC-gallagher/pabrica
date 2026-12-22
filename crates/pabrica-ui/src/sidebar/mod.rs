@@ -467,11 +467,7 @@ impl Sidebar {
                     s.containers_up = s
                         .container_agents
                         .iter()
-                        .filter(|(_, p)| {
-                            labels
-                                .iter()
-                                .any(|l| pabrica_agents::devcontainer::same_folder(l, p))
-                        })
+                        .filter(|(_, p)| labels.iter().any(|l| pabrica_core::same_folder(l, p)))
                         .map(|(n, _)| n.clone())
                         .collect();
                     cx.notify();

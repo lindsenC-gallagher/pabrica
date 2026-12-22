@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+pub use pabrica_core::CLAUDE_KINDS;
 use pabrica_core::{Agent, ModelPolicy, TaskKind, default_model};
 use serde::{Deserialize, Serialize};
 
@@ -29,32 +30,6 @@ pub fn pick_model(agent: &Agent, kind: TaskKind, table: &ModelTable) -> String {
         (None, ModelPolicy::Dynamic) => default_model(kind).to_owned(),
     }
 }
-
-/// Task kinds a local Claude session works on, in pipeline order. Human and remote kinds
-/// are left out.
-pub const CLAUDE_KINDS: [TaskKind; 21] = [
-    TaskKind::Research,
-    TaskKind::Plan,
-    TaskKind::Develop,
-    TaskKind::Review,
-    TaskKind::Test,
-    TaskKind::Evidence,
-    TaskKind::VerifyMatrix,
-    TaskKind::Investigate,
-    TaskKind::Fix,
-    TaskKind::Split,
-    TaskKind::PrSummary,
-    TaskKind::CodeReview,
-    TaskKind::AddressComment,
-    TaskKind::TriageComment,
-    TaskKind::FixCi,
-    TaskKind::FixTests,
-    TaskKind::ResolveConflict,
-    TaskKind::UpdateBranch,
-    TaskKind::CleanupReady,
-    TaskKind::CleanupMerged,
-    TaskKind::Manual,
-];
 
 #[cfg(test)]
 mod tests {

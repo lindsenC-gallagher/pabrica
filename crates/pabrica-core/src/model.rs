@@ -261,6 +261,32 @@ pub enum TaskKind {
     VerifyMatrix,
 }
 
+/// Task kinds a local Claude session works on, in pipeline order. Human and remote kinds
+/// are left out.
+pub const CLAUDE_KINDS: [TaskKind; 21] = [
+    TaskKind::Research,
+    TaskKind::Plan,
+    TaskKind::Develop,
+    TaskKind::Review,
+    TaskKind::Test,
+    TaskKind::Evidence,
+    TaskKind::VerifyMatrix,
+    TaskKind::Investigate,
+    TaskKind::Fix,
+    TaskKind::Split,
+    TaskKind::PrSummary,
+    TaskKind::CodeReview,
+    TaskKind::AddressComment,
+    TaskKind::TriageComment,
+    TaskKind::FixCi,
+    TaskKind::FixTests,
+    TaskKind::ResolveConflict,
+    TaskKind::UpdateBranch,
+    TaskKind::CleanupReady,
+    TaskKind::CleanupMerged,
+    TaskKind::Manual,
+];
+
 impl TaskKind {
     pub fn label(self) -> &'static str {
         match self {

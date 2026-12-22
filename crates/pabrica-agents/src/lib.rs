@@ -3,7 +3,8 @@
 //! `pty.rs` belongs to stream S7; every other file to S6. See `docs/specs/agents-claude.md`
 //! and `docs/specs/terminal.md`.
 
-pub mod contain;
+/// Process groups now live in their own crate, so the UI need not depend on this one (review A2).
+pub use pabrica_contain as contain;
 mod context;
 pub mod devcontainer;
 mod driver;
