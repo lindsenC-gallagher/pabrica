@@ -1367,3 +1367,27 @@ fn a_files_tab_in_front_is_what_app_screen_reports_and_no_page_is_lit() {
         );
     });
 }
+
+#[test]
+fn a_devops_show_action_from_another_page_opens_the_view_it_names() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        for (name, view) in [
+            (
+                "devops::ShowDashboards",
+                pabrica_core::DevopsView::Dashboards,
+            ),
+            ("devops::ShowPagerduty", pabrica_core::DevopsView::Pagerduty),
+        ] {
+            ws.update_in(cx, |w, window, cx| {
+                w.go(pabrica_core::Route::Logs, window, cx);
+                w.run_named(name, window, cx);
+            });
+            settle(cx);
+            let (page, shown) = ws.read_with(cx, |w, cx| (w.page, w.devops.read(cx).view()));
+            assert_eq!((page, shown), (pabrica_core::Page::Devops, view), "{name}");
+        }
+        assert_eq!(super::actions::devops_view_of("devops::ShowNothing"), None);
+    });
+}

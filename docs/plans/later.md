@@ -20,7 +20,7 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Ask Claude asks before a read-only call (2026-12-22, from the demo walkthrough).** Asked "What is blocked on me?", the chat ran `pabrica api board.get` through the PowerShell tool and waited for a confirm. Every read question needs a click, and the card was hidden under the toasts. The read allow-list likely only parses the Bash form. Allow known read methods in PowerShell calls too. The answer itself was right, within 5 s of allowing. **Done (2026-12-22).** Plain `pabrica api` read calls now run at once from the PowerShell tool too. A PowerShell command with a curly quote is never read as a plain call, since PowerShell ends a quoted string there.
 
-- **`devops::Show…` from another page opens the wrong view (2026-12-22, from the demo walkthrough).** From the Logs page, `devops::ShowDashboards` opened DevOps on Kubernetes, the last view. Sent again from DevOps, it worked. The action switches page but drops the view it names.
+- **`devops::Show…` from another page opens the wrong view (2026-12-22, from the demo walkthrough).** From the Logs page, `devops::ShowDashboards` opened DevOps on Kubernetes, the last view. Sent again from DevOps, it worked. The action switches page but drops the view it names. **Done (2026-12-22).** A `devops::Show…` action now goes by route to the view it names, from any page.
 
 - **Nothing says the branch is behind (2026-12-22, from the demo walkthrough).** A `branch_behind` event makes no task by design (`rules.rs`: I start the update). But it also raises no notification and adds nothing to the card or the PR chip, so I never learn it happened. Show "Behind main" on the card with Update branch.
 

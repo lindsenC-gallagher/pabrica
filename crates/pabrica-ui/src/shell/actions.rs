@@ -134,6 +134,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The DevOps page is not drawn yet when sent from another page, so it goes by route.
+        if let Some(view) = devops_view_of(name) {
+            return self.go(Route::Devops(Some(view)), window, cx);
+        }
         let home = leader::home(name);
         if let Some(page) = home.filter(|p| *p != self.page) {
             self.go(sidebar::page_route(page), window, cx);
@@ -505,4 +509,17 @@ impl Workspace {
             cx.notify();
         }
     }
+}
+
+/// The DevOps view a `devops::Show…` action names.
+pub(super) fn devops_view_of(name: &str) -> Option<pabrica_core::DevopsView> {
+    use pabrica_core::DevopsView as V;
+    Some(match name.strip_prefix("devops::Show")? {
+        "Dashboards" => V::Dashboards,
+        "Logs" => V::Logs,
+        "Aws" => V::Aws,
+        "Kubernetes" => V::Kubernetes,
+        "Pagerduty" => V::Pagerduty,
+        _ => return None,
+    })
 }
