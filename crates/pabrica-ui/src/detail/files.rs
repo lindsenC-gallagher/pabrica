@@ -892,6 +892,9 @@ impl FilesView {
         self.ruler = Some(editor.update(cx, |e, cx| {
             e.create_overview_ruler_decorations_collection(Vec::new(), cx)
         }));
+        if let Some(v) = &mut self.vim {
+            v.change_text();
+        }
         self.editor = Some(editor);
         self.note = self
             .dirty
@@ -2559,6 +2562,61 @@ mod files_key_tests {
                 cx.simulate_keystrokes("ctrl-i");
                 settle(cx);
                 assert_eq!(cursor(&files, cx).line, bottom, "Ctrl+I goes again");
+            })
+            .unwrap();
+        run.join().unwrap();
+    }
+
+    #[test]
+    fn vim_undo_and_mode_stay_with_the_file_they_belong_to() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (files, cx) = files_tab(&mut app);
+                files.update(cx, |f, cx| f.start_vim(cx));
+                let text = |cx: &mut gpui::VisualTestContext| {
+                    files.read_with(cx, |f, cx| {
+                        f.editor.as_ref().unwrap().read(cx).value().to_string()
+                    })
+                };
+                let focus = |cx: &mut gpui::VisualTestContext| {
+                    let editor = files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+                    cx.update(|w, cx| editor.update(cx, |e, cx| e.focus(w, cx)));
+                };
+                open(&files, "src/detail/diff.rs", cx);
+                let diff = text(cx);
+                focus(cx);
+                cx.simulate_keystrokes("d d");
+                assert_ne!(text(cx), diff);
+                // Dropped edits, as "Don't save" does, then the next file.
+                let drop_edits =
+                    |cx: &mut gpui::VisualTestContext| files.update(cx, |f, _| f.dirty = false);
+                files.update(cx, |f, cx| {
+                    let path = f.selected.clone().unwrap();
+                    f.keep_tab(&path, cx);
+                });
+                drop_edits(cx);
+                cx.simulate_keystrokes("i");
+                open(&files, "src/detail/vim.rs", cx);
+                let vim = text(cx);
+                assert!(
+                    files.read_with(cx, |f, _| f.vim_holds_keys()),
+                    "normal mode"
+                );
+                focus(cx);
+                cx.simulate_keystrokes("u");
+                assert_eq!(text(cx), vim, "u does not bring in diff.rs");
+                assert!(!files.read_with(cx, |f, _| f.dirty), "nothing to save");
+                // Back to the first tab, which is read from disk again.
+                cx.simulate_keystrokes("x");
+                drop_edits(cx);
+                cx.simulate_keystrokes("ctrl-pageup");
+                settle(cx);
+                assert_eq!(text(cx), diff);
+                focus(cx);
+                cx.simulate_keystrokes("u");
+                assert_eq!(text(cx), diff, "nor vim.rs, nor its own dropped edit");
             })
             .unwrap();
         run.join().unwrap();
