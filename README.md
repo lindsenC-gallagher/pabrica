@@ -27,6 +27,13 @@ On Windows the in-app web view uses the WebView2 runtime, which Windows 11 alrea
 
 **Watch mode (Windows, for working on pabrica):** `pwsh scripts/watch.ps1` rebuilds the debug app after you save a file under `crates/` or `src/` and starts it again. It checks the build first, so a broken build leaves the running app alone. A burst of saves is one rebuild. Ctrl+C stops it.
 
+**Build features:** both are on by default.
+
+- **`demo`:** the sample board for `--demo` and `--fake`, and the debug build's `PABRICA_UI_DEMO` steps. Off: `--fake` refuses to start and a new demo profile starts empty.
+- **`devops`:** the Kubernetes and AWS clients behind the DevOps page. Off: every DevOps read says the build has no DevOps support.
+
+`cargo build --release --no-default-features` builds without either.
+
 ## Try it safely
 
 Two modes leave your real board, config and tokens alone:

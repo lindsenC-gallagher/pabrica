@@ -431,7 +431,7 @@ impl FilesView {
     }
 
     /// Demo steps only: opens the folders on the way to `rel`, then the file.
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "demo"))]
     pub fn open_rel(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;

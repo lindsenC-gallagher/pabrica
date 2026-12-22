@@ -280,7 +280,7 @@ impl Render for Lightbox {
 }
 
 /// Debug builds: `PABRICA_UI_DEMO=lightbox:<mermaid>` opens a diagram for screenshots.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "demo"))]
 pub fn demo(src: &str, window: &mut Window, cx: &mut App) {
     let dark = cx.theme().is_dark();
     if let Ok(svg) = crate::markdown::default_renderer().render_svg(src, dark) {

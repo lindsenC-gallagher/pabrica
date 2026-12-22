@@ -6,7 +6,9 @@ use anyhow::Context;
 use pabrica_config::{
     ConfigApi, ConfigStore, Env, OsKeyring, Paths, Profile, SecretStore, SystemEnv, secret_key_for,
 };
-use pabrica_core::{AgentId, TaskKind, TaskStatus};
+use pabrica_core::TaskKind;
+#[cfg(feature = "demo")]
+use pabrica_core::{AgentId, TaskStatus};
 use pabrica_store::Store;
 
 /// The only model demo agents use.
@@ -81,7 +83,15 @@ pub fn demo_config_patch() -> serde_json::Value {
     })
 }
 
+/// Without the `demo` feature there is no sample board: the demo profile starts empty and paused.
+#[cfg(not(feature = "demo"))]
+fn seed_board(store: &Store) -> anyhow::Result<()> {
+    store.kv_set("orchestrator.paused", &true)?;
+    Ok(())
+}
+
 /// The sample board, minus live sessions: nothing looks like it is running until you un-pause.
+#[cfg(feature = "demo")]
 fn seed_board(store: &Store) -> anyhow::Result<()> {
     let s = pabrica_core::fixtures::FakeState::sample();
     let me = AgentId::from("me");

@@ -4,9 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["demo", "devops"]
+# Seeds the demo profile with the sample board from core's fixtures.
+demo = ["pabrica-core/fixtures"]
+devops = ["pabrica-integrations/devops"]
+
 [dependencies]
 anyhow.workspace = true
-pabrica-core = { workspace = true, features = ["fixtures"] }
+pabrica-core.workspace = true
 pabrica-store.workspace = true
 pabrica-config.workspace = true
 pabrica-integrations.workspace = true

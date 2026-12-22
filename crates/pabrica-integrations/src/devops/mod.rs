@@ -1,11 +1,15 @@
 //! The DevOps page's reads: Kubernetes pods through kube-rs and CloudWatch logs through the
 //! AWS SDK. Read-only calls only. See `docs/specs/devops.md`.
 
+#[cfg(feature = "devops")]
 mod cloudwatch;
+#[cfg(feature = "devops")]
 mod kube_api;
 mod resources;
 #[cfg(test)]
 mod tests;
+#[cfg(not(feature = "devops"))]
+mod unavailable;
 
 use std::sync::Arc;
 
@@ -20,7 +24,9 @@ use pabrica_core::{
     ResourceList, Timestamp,
 };
 
+#[cfg(feature = "devops")]
 pub use cloudwatch::AwsLogs;
+#[cfg(feature = "devops")]
 pub use kube_api::KubeClients;
 pub use resources::KubeObjects;
 
@@ -134,10 +140,19 @@ pub struct Check {
 }
 
 impl Default for Devops {
+    #[cfg(feature = "devops")]
     fn default() -> Self {
         Self::new(
             Arc::new(KubeClients::default()),
             Arc::new(AwsLogs::default()),
+        )
+    }
+
+    #[cfg(not(feature = "devops"))]
+    fn default() -> Self {
+        Self::new(
+            Arc::new(unavailable::Unavailable),
+            Arc::new(unavailable::Unavailable),
         )
     }
 }

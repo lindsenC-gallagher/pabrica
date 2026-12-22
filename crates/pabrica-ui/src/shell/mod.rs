@@ -480,7 +480,7 @@ impl Workspace {
         ws.load_config(true, window, cx);
         ws.load_theme(cx);
         ws.report_screen(cx);
-        #[cfg(debug_assertions)]
+        #[cfg(all(debug_assertions, feature = "demo"))]
         ws.run_demo(window, cx);
         ws
     }
@@ -657,7 +657,7 @@ fn send(engine: &EngineHandle, cmd: Command, cx: &mut gpui::App) {
 }
 
 mod actions;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "demo"))]
 mod demo;
 mod panels;
 mod render;

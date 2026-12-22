@@ -668,14 +668,14 @@ impl Palette {
     }
 
     /// Types `text` into the search box, as if from the keyboard (demo steps only).
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "demo"))]
     pub fn type_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_owned();
         self.state.update(cx, |s, cx| s.set_query(text, window, cx));
     }
 
     /// Confirms the highlighted row, as Enter does (demo steps only).
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "demo"))]
     pub fn confirm_selected(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.state.read(cx).selected_index() {
             self.confirm(path, cx);

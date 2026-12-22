@@ -42,6 +42,17 @@ enum Command {
     },
 }
 
+#[cfg(feature = "demo")]
+fn run_fake() -> anyhow::Result<()> {
+    pabrica_ui::run(pabrica_core::fixtures::FakeEngine::start());
+    Ok(())
+}
+
+#[cfg(not(feature = "demo"))]
+fn run_fake() -> anyhow::Result<()> {
+    anyhow::bail!("this build has no --fake: build it with the demo feature")
+}
+
 fn main() -> anyhow::Result<()> {
     // kube-rs hides the console of a kubeconfig sign-in command (`aws eks get-token`) only when
     // asked; without it every token refresh flashes a window over the app.
@@ -84,8 +95,7 @@ fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             if cli.fake {
-                pabrica_ui::run(pabrica_core::fixtures::FakeEngine::start());
-                return Ok(());
+                return run_fake();
             }
             // Keep `app` alive until the UI exits: dropping it stops the engine.
             let app = pabrica_orchestrator::start_app(&paths)?;

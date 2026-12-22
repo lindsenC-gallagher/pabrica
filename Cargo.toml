@@ -61,11 +61,11 @@ wiremock = "0.6.5"
 pabrica-core = { path = "crates/pabrica-core" }
 pabrica-store = { path = "crates/pabrica-store" }
 pabrica-config = { path = "crates/pabrica-config" }
-pabrica-integrations = { path = "crates/pabrica-integrations" }
+pabrica-integrations = { path = "crates/pabrica-integrations", default-features = false }
 pabrica-agents = { path = "crates/pabrica-agents" }
-pabrica-orchestrator = { path = "crates/pabrica-orchestrator" }
+pabrica-orchestrator = { path = "crates/pabrica-orchestrator", default-features = false }
 pabrica-api = { path = "crates/pabrica-api" }
-pabrica-ui = { path = "crates/pabrica-ui" }
+pabrica-ui = { path = "crates/pabrica-ui", default-features = false }
 
 [package]
 name = "pabrica"
@@ -82,10 +82,17 @@ path = "src/main.rs"
 [build-dependencies]
 embed-resource = "3.0"
 
+[features]
+default = ["demo", "devops"]
+# The demo profile (`--demo`) and the sample-data engine (`--fake`), with core's test fakes.
+demo = ["pabrica-core/fixtures", "pabrica-orchestrator/demo", "pabrica-ui/demo"]
+# The Kubernetes and AWS clients behind the DevOps page.
+devops = ["pabrica-orchestrator/devops"]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-pabrica-core = { workspace = true, features = ["fixtures"] }
+pabrica-core.workspace = true
 pabrica-api.workspace = true
 pabrica-config.workspace = true
 pabrica-ui.workspace = true
