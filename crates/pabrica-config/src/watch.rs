@@ -63,6 +63,9 @@ pub fn write_atomic_if(
     still: impl FnOnce() -> bool,
 ) -> std::io::Result<bool> {
     use std::io::Write;
+    // Through a link, so the link stays and its target does not keep the old text.
+    let target = path.is_symlink().then(|| path.canonicalize()).transpose()?;
+    let path = target.as_deref().unwrap_or(path);
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let name = path
@@ -108,6 +111,25 @@ mod tests {
         assert!(!write_atomic_if(&p, "two", || false).unwrap());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "one");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_link_is_kept_and_its_target_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, link) = (dir.path().join("target.yaml"), dir.path().join("a.yaml"));
+        std::fs::write(&target, "old secret").unwrap();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&target, &link);
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&target, &link);
+        // Windows lets only some accounts make links.
+        if made.is_err() {
+            eprintln!("skipped: this account cannot make links");
+            return;
+        }
+        write_atomic(&link, "new").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
     }
 
     #[test]

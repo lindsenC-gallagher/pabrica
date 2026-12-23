@@ -1372,3 +1372,34 @@ fn the_page_watches_again_when_the_folder_comes_back() {
         assert_eq!(p.open_name(), Some("a.http"));
     });
 }
+
+#[test]
+fn make_secret_warns_when_the_file_has_another_name_on_disk() {
+    for file in [ENV_FILE, "a.http"] {
+        let mut app = gpui::TestAppContext::single();
+        let app = &mut app;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(ENV_FILE), PLAIN_ENV).unwrap();
+        let http = "@api_key = marker-dev\nGET https://a\n";
+        std::fs::write(d.path().join("a.http"), http).unwrap();
+        let other = d.path().join("other.txt");
+        std::fs::hard_link(d.path().join(file), &other).unwrap();
+        let (engine, _) = keystore(d.path().into(), Keystore::default());
+        let (page, cx) = open_with(app, d.path().to_path_buf(), engine);
+        page.update_in(cx, |p, window, cx| {
+            p.open_file(file, window, cx);
+            p.focus_editor(window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let note = make_secret_at(&page, cx, "marker-dev");
+        assert!(
+            !note.contains("Moved") && note.contains("hard link"),
+            "{note}"
+        );
+        assert!(
+            std::fs::read_to_string(&other)
+                .unwrap()
+                .contains("marker-dev")
+        );
+    }
+}

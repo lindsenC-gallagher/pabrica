@@ -245,6 +245,7 @@ impl RestPage {
 
     /// Takes the value out of the files. Returns what to tell the user.
     fn finish_moving(&mut self, m: &Moving, window: &mut Window, cx: &mut Context<Self>) -> String {
+        let only = disk::only_name(&self.dir.join(&m.file));
         let named = if m.file == ENV_FILE {
             self.edit_file(
                 ENV_FILE,
@@ -293,6 +294,12 @@ impl RestPage {
                 m.key,
                 m.file,
                 crate::keymap::display_keys(SAVE_KEYS)
+            );
+        }
+        if !only {
+            return format!(
+                "The keystore has {} as {}, and {} no longer has the value. But that file has another name on disk (a hard link), or pabrica could not tell, and the old value is still under that name. Delete it there, or change the secret where it was issued.",
+                m.name, m.key, m.file
             );
         }
         let mut note = format!(

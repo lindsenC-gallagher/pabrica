@@ -30,6 +30,30 @@ pub(super) fn read(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+/// Whether the file surely has no other name (hard link), which would keep the old text.
+pub(super) fn only_name(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).is_ok_and(|m| m.nlink() == 1)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        std::fs::File::open(path).is_ok_and(|f| {
+            // SAFETY: the handle is open while `f` lives, and an all-zero struct is valid.
+            unsafe {
+                let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+                GetFileInformationByHandle(f.as_raw_handle(), &mut info) != 0
+                    && info.nNumberOfLinks == 1
+            }
+        })
+    }
+}
+
 impl RestPage {
     /// Reads the folder again whenever a file in it changes.
     pub(super) fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
