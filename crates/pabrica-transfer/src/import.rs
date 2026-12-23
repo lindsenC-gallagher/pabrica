@@ -187,9 +187,11 @@ impl Transfer {
         let had = preview::destinations(&old, &http, env.as_deref())?;
         let will = preview::destinations(&new, &new_http, new_env.map(String::as_str))?;
         let mut out = Vec::new();
-        for (held, to) in will.difference(&had) {
+        for (held, by, to) in will.difference(&had) {
             let what = match held {
-                Held::Gh(user) => format!("The token of your gh login {}", safe_text(user)),
+                Held::Gh(user) => {
+                    format!("The token of your gh login {}", preview::name_text(user))
+                }
                 Held::Secret(name) => {
                     let key = SecretKey(name.clone());
                     // pabrica also uses one from an environment variable.
@@ -197,10 +199,10 @@ impl Transfer {
                     if var.is_none_or(|v| v.is_empty()) && !self.vault.is_set(&key)? {
                         continue;
                     }
-                    format!("Your stored {}", safe_text(name))
+                    format!("Your stored {}", preview::name_text(name))
                 }
             };
-            out.push(format!("{what} will be sent to {to}"));
+            out.push(format!("{what} will be sent to {to} by {by}"));
         }
         if let Some(p) = preview::new_proxy(&old, &new) {
             out.push(format!(

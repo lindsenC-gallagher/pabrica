@@ -19,7 +19,8 @@ const MAX_TEXT: usize = 2_000_000;
 /// Requests times environments worked through for [`Preview::sends`].
 const MAX_SENDS: usize = 20_000;
 
-/// One setting that would change, with its value now and after. `None`: not set.
+/// One setting that would change, with its value now and after, ready to show: text is in quotes.
+/// `None`: not set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyChange {
     pub key: String,
@@ -63,23 +64,75 @@ fn refuse<T>(why: &str) -> Result<T, TransferError> {
     Err(TransferError::Refused(why.into()))
 }
 
-/// Text from the file made safe to show: no control or direction marks that could disguise it.
+/// A character that shows as nothing, as a plain space, or changes how the text around it shows.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || matches!(c,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{2800}'
+            | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{e0000}'..='\u{e007f}')
+}
+
+/// Text from the file made safe to show: nothing in it can disguise it.
 pub(crate) fn safe_text(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             '\n' | '\t' => ' ',
-            '\u{ad}'
-            | '\u{61c}'
-            | '\u{180e}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{feff}'
-            | '\u{e0000}'..='\u{e007f}' => '\u{fffd}',
-            c if c.is_control() => '\u{fffd}',
+            c if hidden(c) => '\u{fffd}',
             c => c,
         })
         .collect()
+}
+
+/// Stands for each space in a run, so padding cannot push text to where another row would be.
+const SPACE: char = '\u{2423}';
+
+fn show_spaces(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let space = |i: usize| c.get(i) == Some(&' ');
+    (0..c.len())
+        .map(|i| match c[i] {
+            ' ' if space(i + 1) || (i > 0 && space(i - 1)) => SPACE,
+            c => c,
+        })
+        .collect()
+}
+
+/// A line of a file. Its indent is kept, unless it is long enough to hide the rest.
+fn line_text(s: &str) -> String {
+    let s = safe_text(s);
+    let indent = s.len() - s.trim_start_matches(' ').len();
+    let (start, rest) = s.split_at(if indent <= 40 { indent } else { 0 });
+    format!("{start}{}", show_spaces(rest))
+}
+
+/// `s` in quotes, with everything that could end the quotes or hide escaped.
+fn quoted(s: &str) -> String {
+    let inner: String = s
+        .chars()
+        .map(|c| match c {
+            '\n' => "\\n".into(),
+            '\t' => "\\t".into(),
+            '"' | '\\' => format!("\\{c}"),
+            c if hidden(c) || c == SPACE => c.escape_unicode().to_string(),
+            c => c.into(),
+        })
+        .collect();
+    format!("\"{}\"", show_spaces(&inner))
+}
+
+/// A name from the file as it is, or in quotes when it could be taken for the text around it.
+pub fn name_text(s: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._-:/$".contains(c);
+    if !s.is_empty() && s.chars().all(plain) {
+        s.into()
+    } else {
+        quoted(s)
+    }
 }
 
 /// A config file as pabrica reads it, and as written.
@@ -131,17 +184,9 @@ fn unused(raw: &Value, typed: &Value, path: &mut Vec<String>, out: &mut Leaves) 
 }
 
 fn key_text(path: &[String]) -> String {
-    let plain = |s: &str| {
-        !s.is_empty()
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_-:/$".contains(c))
-    };
-    let part = |s: &String| {
-        if plain(s) {
-            s.clone()
-        } else {
-            format!("\"{}\"", safe_text(s).replace('"', "\\\""))
-        }
+    let part = |s: &String| match s.contains('.') {
+        true => quoted(s),
+        false => name_text(s),
     };
     path.iter().map(part).collect::<Vec<_>>().join(".")
 }
@@ -153,7 +198,7 @@ fn changes(
     unused: bool,
 ) -> Vec<KeyChange> {
     let text = |v: &Value| match v {
-        Value::String(s) => safe_text(s),
+        Value::String(s) => quoted(s),
         v => v.to_string(),
     };
     let paths: BTreeSet<_> = old.keys().chain(new.keys()).collect();
@@ -290,7 +335,7 @@ pub(crate) fn file_change(
                 ChangeTag::Insert => '+',
                 ChangeTag::Equal => return None,
             };
-            Some((sign, safe_text(c.value())))
+            Some((sign, line_text(c.value())))
         })
         .collect();
     Ok(out)
@@ -311,16 +356,19 @@ fn origin(url: &str) -> String {
             let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
             format!("{}://{}{port}", u.scheme(), u.host_str().unwrap_or(""))
         }
-        _ => safe_text(url),
+        _ => quoted(url),
     }
 }
+
+/// A secret, what uses it and the host it goes to. A new use of a known host is new too.
+pub(crate) type Use = (Held, &'static str, String);
 
 /// Where each secret would go, with the config, `.http` files and environments given.
 pub(crate) fn destinations(
     config: &Config,
     http: &BTreeMap<String, String>,
     env: Option<&str>,
-) -> Result<BTreeSet<(Held, String)>, TransferError> {
+) -> Result<BTreeSet<Use>, TransferError> {
     let mut out = BTreeSet::new();
     let secret = |k: SecretKey| Held::Secret(k.0);
     // Another certificate authority lets someone else answer for the same host.
@@ -328,7 +376,7 @@ pub(crate) fn destinations(
         Some(p) => format!(
             "{} (trusting {})",
             origin(url),
-            safe_text(&p.to_string_lossy())
+            name_text(&p.to_string_lossy())
         ),
         None => origin(url),
     };
@@ -341,29 +389,50 @@ pub(crate) fn destinations(
             h => origin(&format!("https://{h}")),
         };
         out.insert(match &a.gh_user {
-            Some(u) => (Held::Gh(u.clone()), to),
-            None => (secret(secret_key_for(&pabrica_core::ProviderId(id))), to),
+            Some(u) => (Held::Gh(u.clone()), "a GitHub account", to),
+            None => (
+                secret(secret_key_for(&pabrica_core::ProviderId(id))),
+                "a GitHub account",
+                to,
+            ),
         });
     }
-    let ado = (i.ado.iter()).map(|a| (a.id.clone(), trusting(&a.base_url, &a.tls_ca_file)));
-    let gitlab = (i.gitlab.iter()).map(|a| (a.id.clone(), trusting(&a.base_url, &a.tls_ca_file)));
-    for (id, to) in ado.chain(gitlab) {
-        out.insert((secret(secret_key_for(&pabrica_core::ProviderId(id))), to));
+    let ado = (i.ado.iter()).map(|a| {
+        (
+            a.id.clone(),
+            "an Azure DevOps account",
+            trusting(&a.base_url, &a.tls_ca_file),
+        )
+    });
+    let gitlab = (i.gitlab.iter()).map(|a| {
+        (
+            a.id.clone(),
+            "a GitLab account",
+            trusting(&a.base_url, &a.tls_ca_file),
+        )
+    });
+    for (id, by, to) in ado.chain(gitlab) {
+        out.insert((
+            secret(secret_key_for(&pabrica_core::ProviderId(id))),
+            by,
+            to,
+        ));
     }
     out.insert((
         secret(pagerduty_secret()),
+        "PagerDuty",
         origin(&config.pagerduty.api_url),
     ));
     for e in &config.devops.environments {
         if let Some(u) = &e.prometheus_url {
-            out.insert((secret(prometheus_secret(&e.name)), origin(u)));
+            out.insert((secret(prometheus_secret(&e.name)), "Prometheus", origin(u)));
         }
         for r in &e.regions {
             if let Some(u) = r.prometheus_url.as_ref().or(e.prometheus_url.as_ref()) {
                 let target = format!("{}/{}", e.name, r.name);
                 // The region's own token, else the environment's.
-                out.insert((secret(prometheus_secret(&target)), origin(u)));
-                out.insert((secret(prometheus_secret(&e.name)), origin(u)));
+                out.insert((secret(prometheus_secret(&target)), "Prometheus", origin(u)));
+                out.insert((secret(prometheus_secret(&e.name)), "Prometheus", origin(u)));
             }
         }
     }
@@ -373,7 +442,11 @@ pub(crate) fn destinations(
         .iter()
         .filter(|e| !e.url.is_empty())
     {
-        out.insert((secret(verify_secret_key(&e.name)), origin(&e.url)));
+        out.insert((
+            secret(verify_secret_key(&e.name)),
+            "a verification run",
+            origin(&e.url),
+        ));
     }
 
     // REST: each request filled in with each environment, by the code that sends it.
@@ -397,13 +470,13 @@ pub(crate) fn destinations(
                     used.borrow_mut().insert(name.to_owned());
                     Some("secret".to_owned())
                 };
-                // One that cannot be filled in cannot be sent either.
+                // One that cannot be filled in, or has a secret in its host, is never sent either.
                 if let Ok(sent) = resolve(r, &f.variables, &vars, &note, &dynamic) {
                     let to = origin(&sent.url);
                     out.extend(
                         used.take()
                             .into_iter()
-                            .map(|n| (Held::Secret(n), to.clone())),
+                            .map(|n| (Held::Secret(n), "a REST request", to.clone())),
                     );
                 }
             }
@@ -431,7 +504,8 @@ pub(crate) fn check_size(p: &Preview) -> Result<(), TransferError> {
                 .map(|(_, l)| l.len() + 1),
         )
         .sum();
-    if keys().count() + p.files.len() + p.secrets.len() + p.sends.len() > MAX_ROWS
+    let lines: usize = p.files.iter().map(|f| f.lines.len()).sum();
+    if keys().count() + lines + p.files.len() + p.secrets.len() + p.sends.len() > MAX_ROWS
         || text > MAX_TEXT
     {
         return refuse("It would change more than pabrica can show you, so it is not imported.");

@@ -12,7 +12,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use pabrica_core::ActionKind;
-use pabrica_transfer::{Cancel, Import, KeyChange, Preview, Transfer, TransferError};
+use pabrica_transfer::{Cancel, Import, KeyChange, Preview, Transfer, TransferError, name_text};
 use serde_json::json;
 
 use super::transfer::{Transfers, letter, off_thread};
@@ -239,14 +239,8 @@ impl ImportForm {
             );
         }
         let key_row = |c: &KeyChange| {
-            let was = c
-                .old
-                .as_ref()
-                .map_or("not set".into(), |v| format!("\"{v}\""));
-            let now = c
-                .new
-                .as_ref()
-                .map_or("not set".into(), |v| format!("\"{v}\""));
+            let was = c.old.as_deref().unwrap_or("not set");
+            let now = c.new.as_deref().unwrap_or("not set");
             let why = c.care.map(|why| {
                 let why = format!("Changes {why}");
                 div().pl_3().text_color(theme.warning).child(why)
@@ -278,7 +272,7 @@ impl ImportForm {
         }
         for f in &p.files {
             let what = if f.new { "new" } else { "replaces yours" };
-            col = col.child(head(&format!("{}  ({what})", f.path)));
+            col = col.child(head(&format!("{}  ({what})", name_text(&f.path))));
             col = f.keys.iter().fold(col, |col, c| col.child(key_row(c)));
             // One block per run of lines, so a long file stays quick to draw.
             for run in f.lines.chunk_by(|a, b| a.0 == b.0) {
@@ -307,10 +301,10 @@ impl ImportForm {
             let label = if s.exists {
                 format!(
                     "{}  (replaces the one you have, which is not backed up)",
-                    s.name
+                    name_text(&s.name)
                 )
             } else {
-                format!("{}  (new)", s.name)
+                format!("{}  (new)", name_text(&s.name))
             };
             let name = s.name.clone();
             col = col.child(

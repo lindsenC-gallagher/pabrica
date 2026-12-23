@@ -20,6 +20,10 @@ pub enum ResolveError {
     MissingSecret(String),
     #[error("variables refer to each other in a loop: {0}")]
     Loop(String),
+    #[error(
+        "a keystore secret cannot be part of the address before the path: write the host as text"
+    )]
+    SecretInHost,
 }
 
 /// How deep variables may refer to variables.
@@ -120,6 +124,34 @@ impl<'a> Scope<'a> {
     }
 }
 
+/// Whether the host ends before the first secret in the URL, so a secret such as `evil.example/`
+/// in `https://{{secret}}@host/` cannot send the request somewhere the file does not show.
+fn host_is_plain(
+    req: &Request,
+    file_vars: &[(String, String)],
+    env: &EnvVars,
+    dynamic: &Dynamic,
+) -> Result<bool, ResolveError> {
+    // A private-use character: one already in the URL only makes this stricter.
+    const MARK: char = '\u{f8ff}';
+    let mark = |_: &str| Some(MARK.to_string());
+    let url = Scope::new(file_vars, env, &mark, dynamic).fill(&req.url, 0)?;
+    let Some((before, _)) = url.split_once(MARK) else {
+        return Ok(true);
+    };
+    let Some((scheme, rest)) = before.split_once("://") else {
+        return Ok(false);
+    };
+    let host = rest.find(['/', '\\', '?', '#']).map(|end| &rest[..end]);
+    // Tabs and line ends are dropped from a URL, so they would move where the host ends.
+    let plain =
+        |h: &str| !h.is_empty() && !h.contains(|c: char| c.is_whitespace() || c.is_control());
+    let web = ["http", "https"]
+        .iter()
+        .any(|s| scheme.eq_ignore_ascii_case(s));
+    Ok(web && host.is_some_and(plain))
+}
+
 /// Fills every `{{name}}` in the URL, headers and inline body. `secret` reads a keystore key;
 /// `dynamic` makes `{{$uuid}}` and the other `$` names.
 pub fn resolve(
@@ -131,6 +163,9 @@ pub fn resolve(
 ) -> Result<Resolved, ResolveError> {
     let mut s = Scope::new(file_vars, env, secret, dynamic);
     let url = s.fill(&req.url, 0)?;
+    if !host_is_plain(req, file_vars, env, dynamic)? {
+        return Err(ResolveError::SecretInHost);
+    }
     let mut headers = Vec::with_capacity(req.headers.len());
     for (k, v) in &req.headers {
         headers.push((s.fill(k, 0)?, s.fill(v, 0)?));
@@ -269,6 +304,36 @@ Authorization: Bearer {{token}}
             &dy(),
         );
         assert!(matches!(e, Err(ResolveError::Loop(_))));
+    }
+
+    #[test]
+    fn a_secret_fills_the_path_and_query_but_never_the_host() {
+        let go = |url: &str| {
+            let f = parse_http(&format!("GET {url}\n")).unwrap();
+            resolve(&f.requests[0], &f.variables, &env(), &keystore, &dy())
+        };
+        for ok in [
+            "https://x.example/{{token}}",
+            "HTTPS://x.example?t={{token}}",
+            "{{host}}/{{token}}",
+            "https://me@x.example:8443/{{token}}",
+        ] {
+            assert!(go(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "{{token}}",
+            "{{token}}://x.example/",
+            "https://{{token}}/",
+            "https://{{token}}@x.example/",
+            "https://me:{{token}}@x.example/",
+            "https://x.example{{token}}",
+            "https://x.example:{{token}}/",
+            "https:{{token}}//x.example/",
+            "https:///{{token}}",
+            "x.example/{{token}}",
+        ] {
+            assert_eq!(go(bad), Err(ResolveError::SecretInHost), "{bad}");
+        }
     }
 
     #[test]

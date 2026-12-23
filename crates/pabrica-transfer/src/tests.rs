@@ -341,3 +341,18 @@ fn a_dialog_closed_while_hello_is_up_exports_nothing_even_after_a_yes() {
     assert!(matches!(r, Err(TransferError::Cancelled)));
     assert_eq!((store.reads(), h.left_in_out()), (0, 0));
 }
+
+#[test]
+fn a_regions_prometheus_token_is_exported_too() {
+    let h = Home::new();
+    h.put(
+        "config.yaml",
+        "devops: { environments: [{ name: prod, regions: [{ name: AU }] }] }\n",
+    );
+    let store = Store::with(&[("prometheus:prod/AU", MARKER)]);
+    let t = h.with_vault(MapEnv::default(), store, FakeHello::default());
+    assert_eq!(t.stored_secrets().unwrap(), ["prometheus:prod/AU"]);
+    let request = h.request(&["prometheus:prod/AU"]);
+    t.export(request, None, &Cancel::default()).unwrap();
+    assert!(std::fs::read_to_string(h.out()).unwrap().contains(MARKER));
+}

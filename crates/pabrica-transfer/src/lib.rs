@@ -23,7 +23,7 @@ use bundle::{Body, Secrets};
 
 pub use hello::{Hello, Presence, SystemHello};
 pub use import::{Import, Imported};
-pub use preview::{FileChange, KeyChange, Preview, SecretChange};
+pub use preview::{FileChange, KeyChange, Preview, SecretChange, name_text};
 pub use vault::Vault;
 
 #[derive(Debug, thiserror::Error)]

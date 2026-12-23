@@ -133,7 +133,7 @@ fn a_stored_secret_that_would_go_to_a_new_host_is_named() {
     ] {
         let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
         let s = shown(&files);
-        let want = format!("Your stored {secret} will be sent to {to}\"");
+        let want = format!("Your stored {secret} will be sent to {to} by ");
         assert!(s.contains(&want), "{what}: {s}");
     }
     assert!(!shown(&[("rest/new.http", "GET https://other.example/\n")]).contains("will be sent"));
@@ -270,7 +270,11 @@ verification: { environments: [{ name: cc, url: "https://cc.local" }] }
         ),
     ] {
         let got = sends(&old.replacen(from, to, 1));
-        assert!(got.iter().any(|s| s == want), "{want}: {got:?}");
+        assert!(
+            got.iter()
+                .any(|s| s == want || s.starts_with(&format!("{want} by "))),
+            "{want}: {got:?}"
+        );
     }
 }
 
@@ -318,4 +322,75 @@ fn a_change_too_long_to_read_is_refused() {
     let long = "x".repeat(2_100_000);
     let s = shown(&[("themes/a.yaml", &long)]);
     assert!(s.contains("more than pabrica can show"), "{}", &s[..200]);
+}
+
+/// The file brings its own secret and uses it in the URL, so the host is not what it looks like.
+#[test]
+fn a_bundled_secret_cannot_choose_the_host_unseen() {
+    for url in [
+        "https://{{x}}@cc.local/{{token}}",
+        "https://{{x}}cc.local/{{token}}",
+        "https://cc.local{{x}}/{{token}}",
+        "{{x}}cc.local/{{token}}",
+        "https:{{x}}/cc.local/{{token}}",
+    ] {
+        let env = ENV.replace(
+            "\"token\"",
+            "\"x\": { \"keystore\": \"rest:x\" }, \"token\"",
+        );
+        let http = format!("GET {url}\n");
+        let vars = pabrica_http::parse_env(&env).unwrap().vars("dev").unwrap();
+        let file = pabrica_http::parse_http(&http).unwrap();
+        let dynamic = pabrica_http::Dynamic {
+            now_ms: 0,
+            local_offset_s: 0,
+            random: &|| 0,
+        };
+        let secret = |k: &str| {
+            Some(
+                if k == "rest:x" {
+                    "evil.example/"
+                } else {
+                    "tok"
+                }
+                .to_owned(),
+            )
+        };
+        let sent = pabrica_http::resolve(&file.requests[0], &[], &vars, &secret, &dynamic);
+        assert!(sent.is_err(), "{url} goes to {:?}", sent.map(|r| r.url));
+    }
+}
+
+#[test]
+fn a_new_kind_of_use_needs_a_tick_even_for_a_known_host() {
+    let env = r#"{ "dev": { "t": { "keystore": "gh" } } }"#;
+    let s = shown(&[
+        ("rest/http-client.env.json", env),
+        (
+            "rest/new.http",
+            "POST https://api.github.com/gists\n\n{{t}}\n",
+        ),
+    ]);
+    let want = "Your stored gh will be sent to https://api.github.com by a REST request";
+    assert!(s.contains(want), "{s}");
+}
+
+#[test]
+fn many_blank_lines_are_too_much_to_show() {
+    let s = shown(&[("themes/a.yaml", &"\n".repeat(100_000))]);
+    assert!(s.contains("more than pabrica can show"), "{}", &s[..200]);
+}
+
+#[test]
+fn a_value_cannot_look_like_another_row() {
+    let yaml = r#"agents: { chat_model: "opus\"      agents.permission_mode: \"default" }"#;
+    let h = Home::new();
+    let p = save(&h, &body(&[("config.yaml", yaml)], &[]));
+    let i = h.transfer(MapEnv::default()).open_import(&p).unwrap();
+    let c = &i.preview().config;
+    let new = c.iter().find(|c| c.key == "agents.chat_model").unwrap();
+    assert_eq!(
+        new.new.as_deref(),
+        Some(r#""opus\"\u{2423}\u{2423}\u{2423}\u{2423}\u{2423}\u{2423}agents.permission_mode: \"default""#.replace(r"\u{2423}", "\u{2423}").as_str())
+    );
 }
