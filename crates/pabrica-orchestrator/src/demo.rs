@@ -314,10 +314,18 @@ impl crate::Workspaces for DemoWorkspaces {
         &self,
         row: &pabrica_core::Row,
         repo: Option<&pabrica_config::RepoConfig>,
-        merged: bool,
+        pr_head: Option<&str>,
         untrusted: bool,
     ) -> Result<(), crate::WorkspaceError> {
-        self.0.remove(row, repo, merged, untrusted).await
+        self.0.remove(row, repo, pr_head, untrusted).await
+    }
+    async fn delete_removed(
+        &self,
+        row: &pabrica_core::Row,
+        repo: Option<&pabrica_config::RepoConfig>,
+        untrusted: bool,
+    ) -> Result<(), crate::WorkspaceError> {
+        self.0.delete_removed(row, repo, untrusted).await
     }
     async fn push(
         &self,

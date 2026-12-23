@@ -113,6 +113,9 @@ pub(super) fn internal_record(m: &Internal, at: Timestamp) -> Option<ActionRecor
             result.as_ref().err(),
         ),
         Internal::WorkspaceLeft(row) => line(State, "workspace.left", row.to_string(), Value::Null),
+        Internal::WorkspaceStuck { row, why } => {
+            failed(State, "workspace.stuck", row.id.to_string(), Some(why))
+        }
         Internal::WorkspaceKept { row, .. } => {
             line(State, "workspace.kept", row.id.to_string(), Value::Null)
         }

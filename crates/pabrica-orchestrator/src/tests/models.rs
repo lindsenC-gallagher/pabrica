@@ -602,7 +602,8 @@ async fn the_agent_count_sets_how_many_general_agents_run_rows_at_once() {
         let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
         h.feature("a").await;
         h.feature("b").await;
-        h.sessions(1).await;
+        h.sessions(count as usize).await;
+        // Time for one too many to start.
         tokio::time::sleep(Duration::from_millis(50)).await;
         let n = h.driver.count();
         let agents = match h.call(Command::AgentList).await {

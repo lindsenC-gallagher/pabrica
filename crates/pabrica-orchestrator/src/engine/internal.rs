@@ -156,9 +156,11 @@ impl Core {
             }
             Internal::Pushed { row, result } => self.state.on_push(&row, result, now),
             Internal::WorkspaceLeft(row) => {
-                self.state.removing.remove(&row);
+                self.state.workspace_left(&row);
             }
+            Internal::WorkspaceStuck { row, why } => self.state.workspace_stuck(&row, why, now),
             Internal::WorkspaceKept { row, path, why } => {
+                self.state.workspace_left(&row.id);
                 self.state.notify(
                     NotificationKind::RowClosed,
                     format!("Kept the folder of {}: {why}", row.title),

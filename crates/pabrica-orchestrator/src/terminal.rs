@@ -7,6 +7,9 @@ use pabrica_core::*;
 
 use crate::state::{Effect, State};
 
+/// How long a folder that could not be removed is left before the next try.
+const REMOVE_AGAIN_AFTER: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
+
 /// Starts PTYs; behind a trait so tests never spawn a process.
 pub trait Ptys: Send + Sync {
     fn spawn(&self, spec: PtySpec) -> Result<PtyHandle, String>;
@@ -205,6 +208,14 @@ impl State {
         rows
     }
 
+    /// Rows whose folder something of mine or of an agent still works in, also an agent that ends.
+    fn rows_in_use(&self) -> std::collections::HashSet<RowId> {
+        let agents = self.live.iter().chain(&self.finishing);
+        let mut rows = self.rows_i_am_in();
+        rows.extend(agents.filter_map(|s| self.row_of_session(s)));
+        rows
+    }
+
     /// Rows no agent may start on: I am there with Claude, or the folder is being given up.
     pub fn rows_closed_to_agents(&self) -> std::collections::HashSet<RowId> {
         let mut rows = self.rows_with_my_claude();
@@ -226,12 +237,18 @@ impl State {
         self.in_place.contains(repo).then_some(repo)
     }
 
-    /// Before a terminal opens on `row`. Its folder is then kept until [`Self::terminal_opened`].
-    pub(crate) fn terminal_opens(&mut self, row: &RowId) -> Result<(), EngineError> {
+    /// Nothing may use, or make, a folder that is being removed.
+    pub(crate) fn not_while_removing(&self, row: &RowId) -> Result<(), EngineError> {
         if self.removing.contains(row) {
             let why = "The folder of this row is being removed. Try again in a moment.";
             return Err(EngineError::new(ErrorCode::Conflict, why));
         }
+        Ok(())
+    }
+
+    /// Before a terminal opens on `row`. Its folder is then kept until [`Self::terminal_opened`].
+    pub(crate) fn terminal_opens(&mut self, row: &RowId) -> Result<(), EngineError> {
+        self.not_while_removing(row)?;
         self.opening.push(row.clone());
         Ok(())
     }
@@ -243,15 +260,41 @@ impl State {
         }
     }
 
-    /// Every removal of a row's folder goes through here: it waits until I am out of it, and
-    /// until it has ended no terminal opens there.
+    /// Every removal of a row's folder goes through here. It waits in `remove_later` until
+    /// nobody works there, and is on that list until the folder is gone.
     pub(crate) fn free_workspace(&mut self, row: &Row) {
-        if self.rows_i_am_in().contains(&row.id) {
+        if !self.remove_later.contains(&row.id) {
             self.remove_later.push(row.id.clone());
             self.save_remove_later();
-        } else if self.removing.insert(row.id.clone()) {
-            (self.out.effects).push(Effect::RemoveWorkspace(row.clone()));
         }
+    }
+
+    /// The removal of a row's folder has ended.
+    pub(crate) fn workspace_left(&mut self, row: &RowId) {
+        self.removing.remove(row);
+        self.remove_again_at.remove(row);
+        self.remove_later.retain(|r| r != row);
+        self.save_remove_later();
+    }
+
+    /// A removal failed: it is tried again later, and I hear of it once.
+    pub(crate) fn workspace_stuck(&mut self, row: &Row, why: String, now: Timestamp) {
+        self.removing.remove(&row.id);
+        self.remove_again_at
+            .insert(row.id.clone(), now + REMOVE_AGAIN_AFTER);
+        let target = EntityRef::Row(row.id.clone());
+        self.notify(
+            NotificationKind::RowClosed,
+            format!("The folder of {} is still there", row.title),
+            format!(
+                "{why}. pabrica tries again every {} minutes.",
+                REMOVE_AGAIN_AFTER.num_minutes()
+            ),
+            Some(target.clone()),
+            vec![crate::state::open_action(target)],
+            format!("stuck:{}", row.id),
+            now,
+        );
     }
 
     fn save_remove_later(&mut self) {
@@ -259,21 +302,27 @@ impl State {
         self.kv(crate::state::kv::REMOVE_LATER, v);
     }
 
-    /// Removes the folders that waited for me. A row that opened again keeps its folder.
-    pub fn free_left_workspaces(&mut self) {
-        let mine = self.rows_i_am_in();
-        let closed = |s: &Self, id: &RowId| s.row(id).is_ok_and(|r| !r.is_open());
-        let (wait, done): (Vec<_>, Vec<_>) = std::mem::take(&mut self.remove_later)
-            .into_iter()
-            .partition(|id| mine.contains(id) && closed(self, id));
-        self.remove_later = wait;
-        if done.is_empty() {
+    /// Starts the removals that wait. A row that opened again keeps its folder.
+    pub fn free_left_workspaces(&mut self, now: Timestamp) {
+        if self.remove_later.is_empty() {
             return;
         }
-        self.save_remove_later();
-        for id in done {
-            if let Some(r) = self.row(&id).ok().filter(|r| !r.is_open()).cloned() {
-                self.free_workspace(&r);
+        let used = self.rows_in_use();
+        for id in self.remove_later.clone() {
+            if self.removing.contains(&id) {
+                continue;
+            }
+            let Some(row) = self.row(&id).ok().filter(|r| !r.is_open()).cloned() else {
+                self.workspace_left(&id);
+                continue;
+            };
+            let later = self.remove_again_at.get(&id).is_some_and(|at| *at > now);
+            // A pool clone is only freed, so the setting is not about it.
+            let off = !self.remove_folders
+                && !(row.repo.as_ref()).is_some_and(|r| self.pooled.contains(r));
+            if !(used.contains(&id) || later || off) {
+                self.removing.insert(id);
+                (self.out.effects).push(Effect::RemoveWorkspace(row));
             }
         }
     }

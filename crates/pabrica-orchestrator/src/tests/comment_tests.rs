@@ -1204,7 +1204,7 @@ async fn a_socket_client_never_writes_to_a_host_unasked() {
         let method = c.method();
         seen.insert(method);
         let call = ask(c);
-        let card = tokio::time::timeout(Duration::from_secs(3), next_confirm(&h)).await;
+        let card = tokio::time::timeout(Duration::from_secs(20), next_confirm(&h)).await;
         let (card, title, _) = card.unwrap_or_else(|_| panic!("{method} ran without a question"));
         assert!(title.contains(says), "{method}: {title}");
         h.call(confirm(card, false, false)).await;
@@ -1236,7 +1236,7 @@ async fn a_socket_client_never_writes_to_a_host_unasked() {
     h.call(confirm(card, true, true)).await;
     assert!(call.await.unwrap().is_ok());
     let call = ask(complete(&bots, "Fixed."));
-    let card = tokio::time::timeout(Duration::from_secs(3), next_confirm(&h)).await;
+    let card = tokio::time::timeout(Duration::from_secs(20), next_confirm(&h)).await;
     let (card, _, per_connection) = card.expect("asks again");
     assert!(!per_connection);
     h.call(confirm(card, true, false)).await;

@@ -399,6 +399,8 @@ pub struct OrchestratorConfig {
     /// Task kinds that integration events no longer make, e.g. `merge` to merge by hand.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub event_tasks_off: BTreeSet<pabrica_core::TaskKind>,
+    /// Remove the worktree or clone of a row that closed. One with work in it is always kept.
+    pub remove_folders: bool,
 }
 
 impl Default for OrchestratorConfig {
@@ -409,6 +411,7 @@ impl Default for OrchestratorConfig {
             max_active_rows: 2,
             manual_kinds: BTreeSet::new(),
             event_tasks_off: BTreeSet::new(),
+            remove_folders: true,
         }
     }
 }

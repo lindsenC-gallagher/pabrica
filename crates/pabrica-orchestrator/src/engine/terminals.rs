@@ -19,6 +19,10 @@ impl Core {
     /// Replies with the row's folder once its workspace is ready, as the row shell gets it.
     /// `row.update_branch`: merge the base in and push, in Rust; a conflict goes to a Resolve conflict task.
     pub(super) fn update_branch(&self, row: Row, reply: ReplyTx) {
+        if let Err(e) = self.state.not_while_removing(&row.id) {
+            let _ = reply.send(Err(e));
+            return;
+        }
         let (deps, tx, lock) = (self.deps.clone(), self.tx.clone(), self.setup_lock.clone());
         tokio::spawn(async move {
             let cfg = deps.config.current();
@@ -62,6 +66,10 @@ impl Core {
     }
 
     pub(super) fn row_folder(&self, row: Row, reply: ReplyTx) {
+        if let Err(e) = self.state.not_while_removing(&row.id) {
+            let _ = reply.send(Err(e));
+            return;
+        }
         let untrusted = self.state.untrusted(&row);
         let (deps, lock) = (self.deps.clone(), self.setup_lock.clone());
         tokio::spawn(async move {

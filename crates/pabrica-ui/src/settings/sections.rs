@@ -345,6 +345,12 @@ impl SettingsPage {
                 cx,
             ))
             .child(self.switch_row(
+                "orchestrator.remove_folders",
+                "Remove folders of closed rows",
+                "Deletes the worktree or clone pabrica made for a row once the row is done and nobody works in it. A folder with work that is not pushed is always kept. Off keeps every folder.",
+                cx,
+            ))
+            .child(self.switch_row(
                 "features.devops",
                 "DevOps page",
                 "Kubernetes, logs, dashboards and PagerDuty. Off hides the page, its menu, keys and status lights.",

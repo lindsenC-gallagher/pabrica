@@ -140,6 +140,12 @@ struct FakeWorkspaces {
     removed: Mutex<Vec<RowId>>,
     /// How long `remove` takes, like `git worktree remove` on a big folder.
     remove_delay: Mutex<Duration>,
+    /// Makes the next `remove` fail with this error, once.
+    remove_error: Mutex<Option<WorkspaceError>>,
+    /// The PR head each `remove` was given.
+    pr_heads: Mutex<Vec<Option<String>>>,
+    /// The rows whose clone was not free, at each look at the pool.
+    pool_open: Mutex<Vec<std::collections::HashSet<RowId>>>,
     /// How long `ensure` takes, like a `git fetch` over a slow VPN.
     delay: Mutex<Duration>,
     pushed: Mutex<Vec<RowId>>,
@@ -230,11 +236,15 @@ impl Workspaces for Arc<FakeWorkspaces> {
         &self,
         row: &Row,
         _repo: Option<&RepoConfig>,
-        _merged: bool,
+        pr_head: Option<&str>,
         _untrusted: bool,
     ) -> Result<(), WorkspaceError> {
         let delay = *self.remove_delay.lock().unwrap();
         tokio::time::sleep(delay).await;
+        self.pr_heads.lock().unwrap().push(pr_head.map(Into::into));
+        if let Some(e) = self.remove_error.lock().unwrap().take() {
+            return Err(e);
+        }
         self.removed.lock().unwrap().push(row.id.clone());
         Ok(())
     }
@@ -274,8 +284,9 @@ impl Workspaces for Arc<FakeWorkspaces> {
     fn pool(
         &self,
         repo: &RepoConfig,
-        _open: &std::collections::HashSet<RowId>,
+        open: &std::collections::HashSet<RowId>,
     ) -> Option<PoolSlots> {
+        self.pool_open.lock().unwrap().push(open.clone());
         (!repo.pool.is_empty()).then(|| PoolSlots {
             free: repo.pool.clone(),
             held: Default::default(),
@@ -912,7 +923,9 @@ impl H {
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = bool>,
     {
-        for _ in 0..300 {
+        // Long, as a full run keeps every core busy. Only a failing test waits for all of it.
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < end {
             if f().await {
                 return;
             }
@@ -985,6 +998,7 @@ mod chat_tests;
 mod comment_tests;
 mod demo_tests;
 mod flows;
+mod folder_tests;
 mod ghplus_tests;
 mod idle_tests;
 mod merge_tests;

@@ -654,6 +654,7 @@ pub const CONTROLLED: &[&str] = &[
     "app.keymap_style",
     "app.default_repo",
     "orchestrator.auto_start",
+    "orchestrator.remove_folders",
     "orchestrator.max_parallel_agents",
     "orchestrator.max_active_rows",
     "agents.context.compact_at",

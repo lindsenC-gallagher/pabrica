@@ -23,7 +23,7 @@ A control reached by key scrolls into view.
 
 | Section | What you set |
 |---|---|
-| **General** | Launch at login. Start the queue on launch (`auto_start`). Default page. |
+| **General** | Launch at login. Start the queue on launch (`auto_start`). Remove folders of closed rows (`remove_folders`, on by default). Default page. |
 | **Agents** | How many agents. Max active rows. Context thresholds. Permission mode. Path to the `claude` executable. Minutes before an idle dev container agent's container stops. |
 | **Pipeline** | Each task kind a Claude agent runs, in pipeline order: model (fable, opus, sonnet, haiku), effort (Claude default, low to max) and Clean session. Plus the Ask Claude model. The order itself is fixed by pabrica. |
 | **Usage** | Claude tokens and cost of the sessions pabrica ran, for today, 7 days, 30 days or all time: totals, cost per day, and tables by model, operation and row. |

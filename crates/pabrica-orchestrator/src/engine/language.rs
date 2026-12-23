@@ -56,6 +56,10 @@ impl Core {
                 let _ = reply.send(Ok(Reply::Ok));
             }
             LspOpen { path, text, .. } => {
+                if let Err(e) = self.state.not_while_removing(&row_id) {
+                    let _ = reply.send(Err(e));
+                    return;
+                }
                 let (deps, lock) = (self.deps.clone(), self.setup_lock.clone());
                 tokio::spawn(async move {
                     if hub.root(&row_id).is_none() {

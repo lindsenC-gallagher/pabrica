@@ -59,7 +59,21 @@ pub trait Workspaces: Send + Sync {
 | `worktree` (default) | `git worktree add <data>/worktrees/<repo>/<row-slug> -b pabrica/<row-slug>` from the default branch |
 | `clone` | A full clone in the same place |
 | `in_place` | Uses the repo path as is; only one row per repo may be in flight |
- `remove` never deletes a folder with uncommitted changes, or with commits that are on no remote and not on the base branch (unless the PR merged). It keeps the folder and raises a notification instead.
+
+**Removing a row's folder (2026-12-23, `removal.rs`).** pabrica never deletes the only copy of anything git knows, whether the PR merged or not.
+
+1. A closed row waits in `rows.remove_later` (saved) until no terminal, session or ending agent works there. It is on that list until the folder is gone, so a quit in the middle loses nothing. Nothing opens or makes the folder meanwhile, and the removal takes the same lock as making one.
+2. The check. The folder is kept when it has uncommitted or untracked files, a rebase that is not finished, a `git worktree lock`, or commits that are not saved elsewhere. In a worktree that means the checkout itself, also a detached HEAD and a PR review. In a clone it means every branch and tag, and any stash. Commits up to the head of the row's PR count as saved, so a squash merge is no obstacle. Git repos inside the folder are checked too. Files that git ignores are not looked at.
+3. The folder is renamed to `~<id>` beside it. On Windows that fails with no harm while a program uses it. The check then runs once more, and the folder gets its name back if it finds something.
+4. Only then does git drop its worktree entry, and the files go, outside the lock.
+
+- **Work found:** a notification names the folder and what is in it, and it is yours to look at.
+- **Any other failure,** also a check that fails: the row is left on the list and tried again every 10 minutes. You hear of it once.
+- **`orchestrator.remove_folders`** (default on) switches the removal off. Rows then wait on the list. Pool clones are still freed, as they are never deleted. One that goes back with commits on a detached HEAD gets a branch `pabrica/kept-<sha>` for them first.
+- **`ensure` refuses a folder that git does not know,** which an older removal may have left half deleted.
+- **Time limits:** git gets 5 minutes, or 20 for calls that fetch, push or check out. Docker gets 3, `devcontainer up` 45.
+- Tests: `removal_tests.rs` (temporary git repos), `tests/folder_tests.rs` (engine).
+
 PR review rows check out the PR head in a detached worktree. Rows with no repo run in a scratch folder. The `CleanupMerged` task ends with `remove`.
 
 **Branch push.** When a Develop or Fix task completes, the engine pushes the row's branch to `origin` with `git push -u origin refs/heads/<b>:refs/heads/<b>`. It never forces, never pushes the default branch, and skips a repo with no `origin`, a PR review row, or a branch with no new commits. The result is one "Branch push" artifact on the row, replaced on each push. A failure also raises an `IntegrationProblem` notification. Git runs with `GIT_TERMINAL_PROMPT=0`, so a credential prompt fails instead of hanging.

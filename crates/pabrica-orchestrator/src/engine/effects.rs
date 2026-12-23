@@ -216,7 +216,7 @@ impl Core {
         if !self.bus.is_stopping() {
             self.state.hand_back_gone(now);
             self.state.stop_waiting_for_push(now);
-            self.state.free_left_workspaces();
+            self.state.free_left_workspaces(now);
         }
         self.expire_confirms(now);
         self.refresh_pools();
@@ -367,29 +367,35 @@ impl Core {
             Effect::RemoveWorkspace(row) => {
                 let (deps, tx) = (self.deps.clone(), self.tx.clone());
                 let untrusted = self.state.untrusted(&row);
-                let merged = row
-                    .pr
-                    .as_ref()
-                    .and_then(|p| self.state.pr_snapshot(p))
-                    .is_some_and(|s| s.state == PrState::Merged);
+                let pr = row.pr.as_ref().and_then(|p| self.state.pr_snapshot(p));
+                let pr_head = pr.map(|s| s.head_sha.clone()).filter(|s| !s.is_empty());
+                let lock = self.setup_lock.clone();
+                // A language server works in the folder.
+                self.lsp.stop(&row.id);
                 tokio::spawn(async move {
                     let cfg = deps.config.current();
                     let repo = row.repo.as_ref().and_then(|r| cfg.repo(r)).cloned();
-                    let removed = deps
-                        .workspaces
-                        .remove(&row, repo.as_ref(), merged, untrusted)
-                        .await;
-                    let _ = tx.send(Internal::WorkspaceLeft(row.id.clone()));
-                    match removed {
-                        Ok(()) => {}
+                    let (ws, repo) = (&deps.workspaces, repo.as_ref());
+                    let mut removed = {
+                        let _g = lock.lock().await;
+                        ws.remove(&row, repo, pr_head.as_deref(), untrusted).await
+                    };
+                    if removed.is_ok() {
+                        // Outside the lock: deleting a big folder must not stop agents from starting.
+                        removed = ws.delete_removed(&row, repo, untrusted).await;
+                    }
+                    let row = Box::new(row);
+                    let _ = tx.send(match removed {
+                        Ok(()) => Internal::WorkspaceLeft(row.id),
                         Err(crate::WorkspaceError::Kept { path, why }) => {
-                            let row = Box::new(row);
-                            let _ = tx.send(Internal::WorkspaceKept { row, path, why });
+                            Internal::WorkspaceKept { row, path, why }
                         }
                         Err(e) => {
-                            tracing::warn!("could not remove the workspace of {}: {e}", row.id)
+                            let why = e.to_string();
+                            tracing::warn!("the folder of {}: {why}", row.id);
+                            Internal::WorkspaceStuck { row, why }
                         }
-                    }
+                    });
                 });
             }
             Effect::PushBranch(row) => {

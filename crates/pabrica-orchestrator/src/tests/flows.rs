@@ -1079,6 +1079,10 @@ async fn merge_waits_for_confirm_then_cleanup_closes_the_row() {
     h.finish(n).await;
     h.until(|| async { !h.board().await.rows[0].row.is_open() })
         .await;
+    // The folder goes once every agent of the row has ended.
+    for n in 0..h.driver.count() {
+        h.driver.emit(n, AgentEvent::Exited { code: Some(0) });
+    }
     h.until(|| async { h.ws.removed.lock().unwrap().contains(&row) })
         .await;
     assert!(

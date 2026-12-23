@@ -185,11 +185,17 @@ enum Internal {
         row: RowId,
         result: Result<crate::PushOutcome, String>,
     },
-    /// The removal of a closed row's folder has ended, whether it went or not.
+    /// A closed row's folder is gone, or its clone is free.
     WorkspaceLeft(RowId),
+    /// Its folder has work in it, so it is mine to look at.
     WorkspaceKept {
         row: Box<Row>,
         path: String,
+        why: String,
+    },
+    /// Its folder is still there, and the removal is tried again later.
+    WorkspaceStuck {
+        row: Box<Row>,
         why: String,
     },
     /// Clears the "already asked" mark so a retry can try again.

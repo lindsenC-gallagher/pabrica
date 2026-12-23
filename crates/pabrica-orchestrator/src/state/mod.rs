@@ -141,8 +141,15 @@ pub struct State {
     pub end_later: HashSet<SessionId>,
     /// Set while a window command runs that asked me before it closes my Claude.
     pub may_close: bool,
-    /// Closed rows whose folder goes once I am out of it. Saved: no other folder goes at start.
+    /// Closed rows whose folder goes once nobody works in it, until it is gone. Saved: no other
+    /// folder goes at start.
     pub remove_later: Vec<RowId>,
+    /// When a folder that could not be removed is tried again.
+    pub remove_again_at: HashMap<RowId, Timestamp>,
+    /// `orchestrator.remove_folders`.
+    pub remove_folders: bool,
+    /// Repos whose rows borrow a clone of mine.
+    pub pooled: HashSet<RepoId>,
     /// Rows a terminal of mine is opening on, once for each terminal.
     pub opening: Vec<RowId>,
     /// Rows whose folder or clone is being given up right now.
@@ -312,6 +319,9 @@ impl State {
                 .get(kv::REMOVE_LATER)
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default(),
+            remove_again_at: HashMap::new(),
+            remove_folders: true,
+            pooled: HashSet::new(),
             opening: Vec::new(),
             removing: HashSet::new(),
             gone_at: HashMap::new(),
@@ -404,6 +414,11 @@ impl State {
             .repos
             .iter()
             .filter(|r| r.isolation == pabrica_config::Isolation::InPlace)
+            .map(|r| r.id.clone())
+            .collect();
+        self.remove_folders = c.orchestrator.remove_folders;
+        self.pooled = (c.repos.iter())
+            .filter(|r| !r.pool.is_empty())
             .map(|r| r.id.clone())
             .collect();
         self.devcontainer_repos = c

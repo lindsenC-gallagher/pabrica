@@ -24,6 +24,7 @@ mod persist;
 mod pipeline;
 mod providers;
 mod raise;
+mod removal;
 mod rest;
 mod scheduler;
 mod shell;

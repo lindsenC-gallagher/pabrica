@@ -103,7 +103,7 @@ Everything below works from a Claude session in a terminal.
 2. Send only the keys you want to change, as a JSON merge patch: `pabrica api config.patch '{"patch":{"orchestrator":{"max_parallel_agents":2}}}'`.
 3. Check for problems: `pabrica api config.problems`.
 
-The same settings live in `~/.config/pabrica/config.yaml` (or `$XDG_CONFIG_HOME/pabrica/config.yaml`). You can edit that file instead. The app reloads it within a second, and a broken file never crashes it. Main sections: `app` (theme, launch at login), `orchestrator` (`auto_start`, `max_parallel_agents`, `max_active_rows`), `agents` (roster, models, context limits), `repos`, `integrations` (`github`, `ado`, `gitlab`), `pipelines`, `keymap`.
+The same settings live in `~/.config/pabrica/config.yaml` (or `$XDG_CONFIG_HOME/pabrica/config.yaml`). You can edit that file instead. The app reloads it within a second, and a broken file never crashes it. Main sections: `app` (theme, launch at login), `orchestrator` (`auto_start`, `max_parallel_agents`, `max_active_rows`, `remove_folders`), `agents` (roster, models, context limits), `repos`, `integrations` (`github`, `ado`, `gitlab`), `pipelines`, `keymap`.
 
 Tokens never go in the config. Store them with `secret.set`. `secret.status` tells you which are set, never their values. If a server sends one back, `rest.send` puts `••••••` in its place and sets `hidden`.
 

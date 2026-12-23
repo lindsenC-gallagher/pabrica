@@ -89,7 +89,7 @@ pub async fn attach(folder: &Path) -> Result<Container, AgentError> {
         }
     };
     let c = Container { id, user, workdir };
-    install_cli(&c).await?;
+    within(LIMIT, "docker", install_cli(&c)).await??;
     Ok(c)
 }
 
@@ -257,13 +257,38 @@ async fn devcontainer(args: &[&str]) -> Result<String, AgentError> {
     run(&exe.to_string_lossy(), args).await
 }
 
+/// The longest `docker` and `devcontainer` may take.
+const LIMIT: std::time::Duration = std::time::Duration::from_secs(3 * 60);
+/// `devcontainer up` may build an image first.
+const UP_LIMIT: std::time::Duration = std::time::Duration::from_secs(45 * 60);
+
+fn run_limit(args: &[&str]) -> std::time::Duration {
+    match args.first() {
+        Some(&"up") => UP_LIMIT,
+        _ => LIMIT,
+    }
+}
+
+async fn within<T>(
+    limit: std::time::Duration,
+    program: &str,
+    run: impl Future<Output = T>,
+) -> Result<T, AgentError> {
+    let late = |_| {
+        let secs = limit.as_secs();
+        AgentError::Other(format!("{program} was stopped after {secs} seconds"))
+    };
+    tokio::time::timeout(limit, run).await.map_err(late)
+}
+
 async fn run(program: &str, args: &[&str]) -> Result<String, AgentError> {
-    let out = no_window(tokio::process::Command::new(program))
+    let run = no_window(tokio::process::Command::new(program))
         .args(args)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
-        .output()
-        .await
+        .output();
+    let out = within(run_limit(args), program, run)
+        .await?
         .map_err(|e| AgentError::Other(format!("{program}: {e}")))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
