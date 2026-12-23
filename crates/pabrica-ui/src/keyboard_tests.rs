@@ -1671,6 +1671,58 @@ fn toasts_keep_clear_of_the_open_pane_and_chat() {
     });
 }
 
+/// Opens the feed on Mentions and pushes two waiting toasts, which fold into one line.
+fn feed_on_mentions_with_two_toasts(ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    ws.update_in(cx, |w, window, cx| {
+        w.open_feed(Some(pabrica_core::NotifyGroup::Mentions), window, cx)
+    });
+    settle(cx);
+    let toasts = ws.read_with(cx, |w, _| w.toasts.clone());
+    for id in ["a", "b"] {
+        let mut n = many_notifications().notifications.remove(0);
+        (n.id, n.level) = (id.into(), pabrica_core::Level::Action);
+        toasts.update(cx, |t, cx| t.push(n, cx));
+    }
+    settle(cx);
+}
+
+#[test]
+fn a_click_on_the_folded_toasts_shows_every_notification() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        feed_on_mentions_with_two_toasts(&ws, cx);
+        cx.simulate_keystrokes("/ z z z escape");
+        settle(cx);
+        let line = cx.debug_bounds("toast-line").expect("folded");
+        cx.simulate_click(line.center(), gpui::Modifiers::none());
+        settle(cx);
+        ws.read_with(cx, |w, cx| {
+            assert!(w.feed_open);
+            assert_eq!(w.feed.read(cx).group, None, "all groups");
+            assert!(!w.feed.read(cx).items.is_empty(), "the filter is cleared");
+        });
+    });
+}
+
+#[test]
+fn a_press_on_a_toast_keeps_a_floating_feed_open_and_x_hides_one_toast() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        cx.update(crate::panel::toggle_feed_pin);
+        feed_on_mentions_with_two_toasts(&ws, cx);
+        let x = cx.debug_bounds("toast-line-close").expect("folded");
+        cx.simulate_click(x.center(), gpui::Modifiers::none());
+        settle(cx);
+        assert!(ws.read_with(cx, |w, _| w.feed_open), "the feed stays");
+        assert!(
+            cx.debug_bounds("toast-card").is_some(),
+            "the next takes its place"
+        );
+    });
+}
+
 #[test]
 fn a_pinned_feed_docks_and_a_floating_one_closes_on_a_click_outside() {
     smallest_with_a_row_open(|ws, cx| {

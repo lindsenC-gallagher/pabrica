@@ -165,8 +165,12 @@ impl Render for Workspace {
                 overlay = overlay.child(panel.shadow_lg().occlude().when(floats, |p| {
                     p.on_mouse_down_out(cx.listener(
                         move |ws, ev: &gpui::MouseDownEvent, window, cx| {
-                            // The sidebar's own buttons open and close it; a dialog is the feed's.
-                            if ev.position.x < px(sidebar_w) || window.has_active_dialog(cx) {
+                            // The sidebar's own buttons open and close it; a dialog is the feed's,
+                            // and a toast needs its own click.
+                            if ev.position.x < px(sidebar_w)
+                                || window.has_active_dialog(cx)
+                                || ws.toasts.read(cx).covers(ev.position)
+                            {
                                 return;
                             }
                             ws.feed_open = false;

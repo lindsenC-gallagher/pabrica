@@ -258,6 +258,7 @@ impl Workspace {
                     if !ws.feed_open {
                         ws.open_feed(None, window, cx);
                     }
+                    ws.feed.update(cx, |f, cx| f.show_all(window, cx));
                 });
             });
             cx.new(|_| ToastStack::new(engine.clone(), open, feed))

@@ -25,10 +25,10 @@ pabrica tells you when something needs you, so you do not have to watch the boar
 **Where it shows**
 
 - **In-app toast**, bottom right, using gpui-component's notification. Action and Warning toasts stay until dismissed. Info toasts fade after 5 seconds.
-  - **Several waiting fold (2026-12-23):** two or more toasts that wait on you become one line: the newest question or permission an agent asks (else the newest toast), "+N more", and a close button that hides them all. A click opens the feed. Info toasts keep their own card.
+  - **Several waiting fold (2026-12-23):** two or more toasts that wait on you become one line: the newest question or permission an agent asks (else the newest toast), "+N more", and a close button that hides the one it names, so the next takes its place. Two or more agents asking read "2 agents ask". A click opens the feed on every group with no filter, also when it was open already. Info toasts keep their own card.
   - **Clear of open panes (2026-12-23):** toasts sit left of an open detail pane, chat or notifications panel. When there is no room for a card there, or a pane is in the big view, every toast folds into the line, drawn on the status bar. The undo toast keeps its card and moves with them.
   - **A question shows once (2026-12-23):** its toast is titled "Dev asks · T65" and the body has the question. The feed and the Windows toast keep the full title.
-  - Tests: `waiting_toasts_fold_into_one_line_led_by_what_an_agent_asks`, `a_question_toast_says_the_question_once`, `toasts_keep_clear_of_the_open_pane_and_chat`.
+  - Tests: `waiting_toasts_fold_into_one_line_led_by_what_an_agent_asks`, `a_question_toast_says_the_question_once`, `toasts_keep_clear_of_the_open_pane_and_chat`, `a_click_on_the_folded_toasts_shows_every_notification`, `a_press_on_a_toast_keeps_a_floating_feed_open_and_x_hides_one_toast`.
 - **OS toast** for Action and Warning levels when the window is not focused. Clicking it focuses pabrica and opens the item.
 - **Bell in the sidebar footer** with an unread count. `Ctrl+Shift+N` opens the feed.
 - **Board badge**: the count of tasks blocked on you, in red, next to "Board". The same count goes on the taskbar or dock icon where the platform allows.

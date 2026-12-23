@@ -186,15 +186,26 @@ fn fold(items: &[Notification], tight: bool) -> (Vec<Notification>, Vec<Notifica
     }
 }
 
+/// Whether an agent waits on you for an answer.
+fn asks(n: &&Notification) -> bool {
+    matches!(
+        n.kind,
+        NotificationKind::AgentQuestion | NotificationKind::AgentPermission
+    )
+}
+
 /// The toast the folded line names: the newest an agent waits on you for, else the newest.
 fn lead(folded: &[Notification]) -> Option<&Notification> {
-    let asks = |n: &&Notification| {
-        matches!(
-            n.kind,
-            NotificationKind::AgentQuestion | NotificationKind::AgentPermission
-        )
-    };
     folded.iter().rev().find(asks).or(folded.last())
+}
+
+/// The folded line's words, and how many toasts they leave out.
+fn line_text(folded: &[Notification]) -> Option<(String, usize)> {
+    let n = lead(folded)?;
+    Some(match folded.iter().filter(asks).count() {
+        asking @ 2.. => (format!("{asking} agents ask"), folded.len() - asking),
+        _ => (n.title.clone(), folded.len() - 1),
+    })
 }
 
 /// A question's toast says it once, in the body: its title keeps who asks and the task.
@@ -243,6 +254,7 @@ pub fn layer(stack: Entity<ToastStack>, page_left: Pixels) -> impl IntoElement {
             panes.retain(|(w, _)| *w != id);
             let tight = edge - bounds.left() - page_left < px(TOAST_W + 2.0 * TOAST_GAP);
             stack.update(cx, |s, _| s.tight = tight);
+            let drawn = stack.clone();
             let mut el = stack.into_any_element();
             let size = el.layout_as_root(AvailableSpace::min_size(), window, cx);
             let (right, up) = if tight {
@@ -254,6 +266,7 @@ pub fn layer(stack: Entity<ToastStack>, page_left: Pixels) -> impl IntoElement {
                 right - px(TOAST_GAP) - size.width,
                 bounds.bottom() - up - size.height,
             );
+            drawn.update(cx, |s, _| s.at = Bounds::new(at, size));
             el.prepaint_at(at, window, cx);
             el
         },
@@ -272,6 +285,8 @@ pub struct ToastStack {
     items: Vec<Notification>,
     /// No room beside the open pane: see [`fold`].
     tight: bool,
+    /// Where the stack was last drawn.
+    at: Bounds<Pixels>,
     hovered: Option<NotificationId>,
     /// The pointer is on one of the hovered toast's buttons: it stays opaque so you can read it.
     on_button: bool,
@@ -284,6 +299,7 @@ impl ToastStack {
             open,
             feed,
             tight: false,
+            at: Bounds::default(),
             items: Vec::new(),
             hovered: None,
             on_button: false,
@@ -357,6 +373,11 @@ impl ToastStack {
         cx.notify();
     }
 
+    /// Whether a press at `p` lands on a toast.
+    pub fn covers(&self, p: gpui::Point<Pixels>) -> bool {
+        self.at.contains(&p)
+    }
+
     /// The folded toasts: the one that matters most, how many more, and a click for all of them.
     fn line(
         &self,
@@ -364,13 +385,13 @@ impl ToastStack {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let n = lead(folded)?;
+        let (text, more) = line_text(folded)?;
         let theme = cx.theme();
-        let more = folded.len() - 1;
         let feed = self.feed.clone();
         let key = crate::keymap::ActiveKeys::get(cx)
             .label(&crate::keymap::OpenFeed)
             .unwrap_or_default();
-        let ids: Vec<_> = folded.iter().map(|n| n.id.clone()).collect();
+        let id = n.id.clone();
         Some(
             h_flex()
                 .id("toast-line")
@@ -407,7 +428,7 @@ impl ToastStack {
                         .min_w_0()
                         .truncate()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(n.title.clone()),
+                        .child(text),
                 )
                 .when(more > 0, |l| {
                     l.child(
@@ -419,15 +440,14 @@ impl ToastStack {
                 })
                 .child(
                     Button::new("toast-line-close")
+                        .debug_selector(|| "toast-line-close".into())
                         .icon(gpui_component::IconName::Close)
                         .ghost()
                         .xsmall()
-                        .tooltip("Hide. They stay in notifications.")
+                        .tooltip("Hide this one. It stays in notifications.")
                         .on_click(cx.listener(move |s, _, _, cx| {
                             cx.stop_propagation();
-                            for id in &ids {
-                                s.dismiss(id, cx);
-                            }
+                            s.dismiss(&id, cx);
                         })),
                 ),
         )
@@ -578,7 +598,13 @@ impl Render for ToastStack {
         let (cards, folded) = fold(&self.items, self.tight);
         for n in &cards {
             let card = self.card(n, cx);
-            stack = stack.child(div().relative().child(card).child(cover::mark()));
+            stack = stack.child(
+                div()
+                    .relative()
+                    .debug_selector(|| "toast-card".into())
+                    .child(card)
+                    .child(cover::mark()),
+            );
         }
         // Undo toasts sit under the cards, newest last. The folded line is the corner itself.
         if let Some(undo) = crate::undo::current(cx) {
@@ -665,6 +691,12 @@ impl Feed {
         self.cursor = 0;
         self.apply(cx);
         self.refresh(cx);
+    }
+
+    /// Every group, with no filter.
+    pub fn show_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |s, cx| s.set_value("", window, cx));
+        self.show_group(None, cx);
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -1149,6 +1181,9 @@ mod tests {
             (vec![], one.to_vec()),
             "no room: all fold"
         );
+        assert_eq!(line_text(&folded), Some((asks.title.clone(), 1)));
+        let two = [asks.clone(), ready, asks];
+        assert_eq!(line_text(&two), Some(("2 agents ask".into(), 1)));
     }
 
     #[test]
