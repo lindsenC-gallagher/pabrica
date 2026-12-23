@@ -2,11 +2,13 @@
 //! `http-client.env.json`, an editor for the file and the response below. Sending goes through
 //! `rest.send`, so keystore secrets fill in inside the engine. See `docs/specs/rest.md`.
 
+mod assist;
 mod highlight;
 mod logic;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, Global, InteractiveElement,
@@ -24,7 +26,8 @@ use pabrica_core::{Command, EngineHandle, Reply, SecretKey};
 use crate::detail::files::{vim::Vim, vim_editor};
 use crate::keymap::{FocusPaneLeft, FocusPaneNext, FocusPanePrev, FocusPaneRight};
 use crate::shell::PaneStep;
-pub use logic::*;
+pub use assist::Assist;
+use logic::*;
 
 gpui::actions!(
     rest,
@@ -47,6 +50,7 @@ gpui::actions!(
         ListLast,
         ListOpen,
         ListShow,
+        Suggest,
     ]
 );
 
@@ -65,6 +69,7 @@ const NEW_FILE_KEYS: &str = "ctrl-alt-n";
 const RENAME_KEYS: &str = "f2";
 /// VS Code's key for its file list. Vim style also gets here with Ctrl+H.
 const LIST_KEYS: &str = "ctrl-shift-e";
+const SUGGEST_KEYS: &str = "ctrl-space";
 const ENV_KEYS: &str = "alt-e";
 const FILE_KEYS: &str = "alt-f";
 const RAW_KEYS: &str = "alt-r";
@@ -97,6 +102,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("shift-g", ListLast, Some(LIST)),
         KeyBinding::new("enter", ListOpen, Some(LIST)),
         KeyBinding::new("l", ListShow, Some(LIST)),
+        KeyBinding::new(SUGGEST_KEYS, Suggest, c),
         KeyBinding::new(ENV_KEYS, NextEnv, c),
         KeyBinding::new(FILE_KEYS, NextFile, c),
         KeyBinding::new(RAW_KEYS, ToggleRaw, c),
@@ -192,6 +198,8 @@ pub struct RestPage {
     /// The open file's sends, newest first.
     pub(crate) history: Vec<Sent>,
     note: Option<String>,
+    /// Answers the editor's suggestions.
+    assist: Assist,
     /// Vim keys in the editor, when `Config::editor_vim` says so.
     vim: Option<Vim>,
     _vim_keys: Option<Subscription>,
@@ -252,6 +260,7 @@ impl RestPage {
             }),
             history: Vec::new(),
             note: None,
+            assist: Assist::default(),
             vim: None,
             _vim_keys: None,
             focus: cx.focus_handle(),
@@ -367,7 +376,9 @@ impl RestPage {
         });
         if http {
             editor.update(cx, |e, cx| {
-                e.set_highlighter_factory(highlight::factory(), cx)
+                e.set_highlighter_factory(highlight::factory(), cx);
+                e.lsp_mut().completion_provider = Some(Rc::new(self.assist.clone()));
+                assist::set_up_list(e.lsp_mut());
             });
         }
         let sub = cx.subscribe(&editor, |this: &mut Self, _, ev: &InputEvent, cx| {
@@ -817,6 +828,7 @@ impl RestPage {
             .unwrap_or_default();
         // Shown once the keystore answers, so a guess is never on screen.
         self.secrets.clear();
+        self.tell_assist();
         if keys.is_empty() {
             return;
         }
@@ -830,10 +842,27 @@ impl RestPage {
             };
             let _ = this.update(cx, |this, cx| {
                 this.secrets = states.into_iter().map(|s| (s.key.0, s.set)).collect();
+                this.tell_assist();
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Keeps the editor's suggestions in step with the picked environment.
+    fn tell_assist(&self) {
+        *self.assist.0.borrow_mut() = assist::Known {
+            dir: self.dir.clone(),
+            env: self.env.clone(),
+            secrets: self.secrets.clone(),
+        };
+    }
+
+    /// Ctrl+Space: suggestions at the cursor, without typing.
+    fn suggest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(o) = &self.open {
+            o.editor.update(cx, |e, cx| e.show_completions(window, cx));
+        }
     }
 
     fn start_secret(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1729,6 +1758,7 @@ impl Render for RestPage {
             .on_action(
                 cx.listener(|this, _: &FocusPanePrev, w, cx| this.pane_key(PaneStep::Prev, w, cx)),
             )
+            .on_action(cx.listener(|this, _: &Suggest, w, cx| this.suggest(w, cx)))
             .on_action(cx.listener(|this, _: &NextEnv, _, cx| this.next_env(cx)))
             .on_action(cx.listener(|this, _: &NextFile, window, cx| this.next_file(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleRaw, _, cx| {

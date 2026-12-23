@@ -33,6 +33,13 @@ pub fn press(
     if vim.mode == Mode::Insert && key != "escape" {
         return None;
     }
+    // Esc shuts the editor's list or hover first; the next one is vim's.
+    let e = editor.read(cx);
+    if key == "escape" && (e.completion_menu_state().open || e.hover_popover().is_some()) {
+        editor.update(cx, |e, cx| e.dismiss_lsp_overlays(cx));
+        cx.stop_propagation();
+        return Some(Out::default());
+    }
     let (text, cursor) = {
         let e = editor.read(cx);
         (e.value().to_string(), e.cursor())

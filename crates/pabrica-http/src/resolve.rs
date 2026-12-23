@@ -25,32 +25,68 @@ pub enum ResolveError {
 /// How deep variables may refer to variables.
 const MAX_DEPTH: usize = 10;
 
-struct Scope<'a> {
+/// Where a name gets its value: `$` names are dynamic, then the file, then the environment.
+pub(crate) enum Found<'a> {
+    Dynamic,
+    File(&'a str),
+    Env(&'a EnvValue),
+}
+
+pub(crate) fn find<'a>(
+    name: &str,
+    file: &'a [(String, String)],
+    env: &'a EnvVars,
+) -> Option<Found<'a>> {
+    if name.starts_with('$') {
+        return Some(Found::Dynamic);
+    }
+    // The last definition in the file wins, as when reading it top to bottom.
+    match file.iter().rev().find(|(n, _)| n == name) {
+        Some((_, v)) => Some(Found::File(v)),
+        None => env.get(name).map(Found::Env),
+    }
+}
+
+pub(crate) struct Scope<'a> {
     file: &'a [(String, String)],
     env: &'a EnvVars,
     secret: &'a dyn Fn(&str) -> Option<String>,
     dynamic: &'a Dynamic<'a>,
-    unknown: Vec<String>,
+    pub(crate) unknown: Vec<String>,
 }
 
-impl Scope<'_> {
-    fn value(&mut self, name: &str, depth: usize) -> Result<Option<String>, ResolveError> {
+impl<'a> Scope<'a> {
+    pub(crate) fn new(
+        file: &'a [(String, String)],
+        env: &'a EnvVars,
+        secret: &'a dyn Fn(&str) -> Option<String>,
+        dynamic: &'a Dynamic<'a>,
+    ) -> Self {
+        Self {
+            file,
+            env,
+            secret,
+            dynamic,
+            unknown: Vec::new(),
+        }
+    }
+
+    pub(crate) fn value(
+        &mut self,
+        name: &str,
+        depth: usize,
+    ) -> Result<Option<String>, ResolveError> {
         if depth > MAX_DEPTH {
             return Err(ResolveError::Loop(name.to_owned()));
         }
-        if name.starts_with('$') {
-            return Ok(self.dynamic.value(name));
-        }
-        // The last definition in the file wins, as when reading it top to bottom.
-        if let Some((_, v)) = self.file.iter().rev().find(|(n, _)| n == name) {
-            return self.fill(v, depth + 1).map(Some);
-        }
-        Ok(match self.env.get(name) {
+        Ok(match find(name, self.file, self.env) {
             None => None,
-            Some(EnvValue::Text(t)) => Some(self.fill(t, depth + 1)?),
-            Some(EnvValue::Number(n)) => Some(n.to_string()),
-            Some(EnvValue::Bool(b)) => Some(b.to_string()),
-            Some(EnvValue::Secret { keystore }) => Some(
+            Some(Found::Dynamic) => self.dynamic.value(name),
+            Some(Found::File(v)) => Some(self.fill(v, depth + 1)?),
+            Some(Found::Env(EnvValue::Text(t))) => Some(self.fill(t, depth + 1)?),
+            Some(Found::Env(EnvValue::Number(n))) => Some(n.to_string()),
+            Some(Found::Env(EnvValue::Bool(b))) => Some(b.to_string()),
+            Some(Found::Env(EnvValue::Secret { keystore })) => Some(
                 (self.secret)(keystore)
                     .ok_or_else(|| ResolveError::MissingSecret(keystore.clone()))?,
             ),
@@ -86,13 +122,7 @@ pub fn resolve(
     secret: &dyn Fn(&str) -> Option<String>,
     dynamic: &Dynamic,
 ) -> Result<Resolved, ResolveError> {
-    let mut s = Scope {
-        file: file_vars,
-        env,
-        secret,
-        dynamic,
-        unknown: Vec::new(),
-    };
+    let mut s = Scope::new(file_vars, env, secret, dynamic);
     let url = s.fill(&req.url, 0)?;
     let mut headers = Vec::with_capacity(req.headers.len());
     for (k, v) in &req.headers {

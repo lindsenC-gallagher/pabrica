@@ -590,3 +590,70 @@ fn the_lists_cursor_stays_on_its_line_when_the_list_changes() {
     let key = |cx: &mut VisualTestContext| cx.simulate_keystrokes("ctrl-enter");
     assert_eq!(sends(&page, cx, key), Ok("request 0".into()));
 }
+
+/// The suggestion list as shown: each label and its detail. Empty when it is shut.
+fn suggested(page: &Entity<RestPage>, cx: &mut VisualTestContext) -> Vec<(String, String)> {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    page.read_with(cx, |p, cx| {
+        let menu = p
+            .open
+            .as_ref()
+            .unwrap()
+            .editor
+            .read(cx)
+            .completion_menu_state();
+        let items = menu.items.iter().filter(|_| menu.open);
+        items
+            .map(|i| (i.label.clone(), i.detail.clone().unwrap_or_default()))
+            .collect()
+    })
+}
+
+#[test]
+fn suggestions_come_while_typing_and_esc_shuts_them_before_leaving_insert_mode() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("a.http"), "GET https://x\n\n").unwrap();
+    std::fs::write(
+        d.path().join(ENV_FILE),
+        r#"{ "dev": { "host": "https://dev", "token": { "keystore": "rest:dev" } } }"#,
+    )
+    .unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    page.update_in(cx, |p, window, cx| {
+        p.set_vim(true, cx);
+        p.focus_editor(window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_keystrokes("ctrl-space");
+    assert!(suggested(&page, cx).is_empty(), "none in normal mode");
+    // A header, picked with Enter, goes straight on to its values.
+    cx.simulate_keystrokes("o");
+    cx.simulate_input("auth");
+    assert_eq!(suggested(&page, cx)[0].0, "Authorization");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_input("Bearer {{to");
+    let host = |s: &str| (s.to_owned(), "dev, secret".to_owned());
+    assert_eq!(suggested(&page, cx), [host("token")]);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let text = page.read_with(cx, |p, cx| p.text(cx).unwrap());
+    assert_eq!(text, "GET https://x\nAuthorization: Bearer {{token}}\n\n");
+    let mode = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| p.vim.as_ref().unwrap().mode.clone())
+    };
+    cx.simulate_input(" {{");
+    assert_eq!(suggested(&page, cx).len(), 9);
+    cx.simulate_keystrokes("escape");
+    assert!(suggested(&page, cx).is_empty());
+    assert_eq!(
+        mode(cx),
+        crate::detail::files::vim::Mode::Insert,
+        "the first Esc only shuts the list"
+    );
+    cx.simulate_keystrokes("escape");
+    assert_eq!(mode(cx), crate::detail::files::vim::Mode::Normal);
+}
