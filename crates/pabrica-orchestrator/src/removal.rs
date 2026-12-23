@@ -330,7 +330,10 @@ impl Look<'_> {
             .filter_map(|l| l.split_once(' '))
             .filter(|(mark, _)| *mark == "S" || mark.chars().any(char::is_lowercase))
             .map(|(_, name)| name)
-            .filter(|name| dir.join(name).symlink_metadata().is_ok())
+            .filter(|name| {
+                let there = dir.join(name).symlink_metadata();
+                !there.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            })
             .collect();
         if !marked.is_empty() {
             let marked = names(marked.into_iter());
