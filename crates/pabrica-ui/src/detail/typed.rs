@@ -100,6 +100,9 @@ pub(crate) fn all_away(cx: &mut App) {
         let _ = p.update(cx, |p, _| {
             // Away for a whole draw: another pane may have its text by now.
             p.hidden |= p.away;
+            if p.away {
+                p.off_screen();
+            }
             p.away = true;
         });
     }

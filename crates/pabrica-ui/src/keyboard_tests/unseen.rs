@@ -79,26 +79,30 @@ fn asks(commands: &[&str]) -> Vec<AgentEventRecord> {
     commands.iter().enumerate().map(ask).collect()
 }
 
+/// The fake engine has no transcripts, so this adds one.
+fn hearing(engine: EngineHandle, heard: Arc<Mutex<Vec<AgentEventRecord>>>) -> EngineHandle {
+    let (handle, inbox) = EngineHandle::channel();
+    std::thread::spawn(move || {
+        while let Ok(e) = inbox.requests.recv() {
+            let _ = e.reply.send(match e.command {
+                Command::SessionTranscript { .. } => {
+                    Ok(Reply::Transcript(heard.lock().unwrap().clone()))
+                }
+                c => engine.call_blocking(c),
+            });
+        }
+    });
+    handle
+}
+
 #[test]
 fn y_allows_only_the_command_on_screen() {
     big_stack(|| {
         for style in STYLES {
             let (state, id) = a_session();
             let (engine, seen) = tapped(state);
-            // The fake engine has no transcripts.
             let heard = Arc::new(Mutex::new(asks(&["first"])));
-            let (handle, inbox) = EngineHandle::channel();
-            let transcript = heard.clone();
-            std::thread::spawn(move || {
-                while let Ok(e) = inbox.requests.recv() {
-                    let _ = e.reply.send(match e.command {
-                        Command::SessionTranscript { .. } => {
-                            Ok(Reply::Transcript(transcript.lock().unwrap().clone()))
-                        }
-                        c => engine.call_blocking(c),
-                    });
-                }
-            });
+            let handle = hearing(engine, heard.clone());
             let mut app = gpui::TestAppContext::single();
             let (ws, cx) = open_on(&mut app, handle);
             cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
@@ -159,7 +163,7 @@ fn long_ask() -> Vec<AgentEventRecord> {
 }
 
 #[test]
-fn y_allows_a_long_command_only_after_its_start_and_its_end_were_on_screen() {
+fn y_allows_a_long_command_only_after_all_of_it_was_on_screen() {
     on_task(a_session, |_, pane, seen, cx| {
         let allowed = || sent(seen, "session.permission");
         let shows = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.edges_in_view());
@@ -174,13 +178,59 @@ fn y_allows_a_long_command_only_after_its_start_and_its_end_were_on_screen() {
         settle(cx);
         press("y", cx);
         assert_eq!(shows(cx), (true, false), "the start first");
+        // A jump to the end leaves the middle unread, so `y` goes back to it.
+        pane.update(cx, |p, cx| p.scroll_by(gpui::px(9000.), cx));
+        settle(cx);
+        assert_eq!(shows(cx), (false, true));
         wait(cx);
         press("y", cx);
+        assert_eq!((shows(cx), allowed()), ((false, false), 0), "the middle");
+        for _ in 0..9 {
+            if shows(cx).1 {
+                break;
+            }
+            wait(cx);
+            press("y", cx);
+        }
         assert_eq!((shows(cx), allowed()), ((false, true), 0), "then the end");
         // Nothing but the scroll drew it again, and the time counts from there.
         wait(cx);
         press("y", cx);
         assert_eq!(allowed(), 1);
+    });
+}
+
+#[test]
+fn a_request_behind_another_page_is_not_being_read() {
+    big_stack(|| {
+        for style in STYLES {
+            let (state, id) = a_session();
+            let (engine, seen) = tapped(state);
+            let engine = hearing(engine, Arc::new(Mutex::new(asks(&["one"]))));
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open_on(&mut app, engine);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            let board = ws.read_with(cx, |w, _| w.board.clone());
+            board.update(cx, |b, cx| b.select_entity(&EntityRef::Task(id), cx));
+            let on_board = cx.update(|_, cx| board.focus_handle(cx));
+            cx.update(|window, cx| window.focus(&on_board, cx));
+            press("enter", cx);
+            assert!(cx.debug_bounds("permission-buttons").is_some(), "{style:?}");
+            for route in [Route::Todo, Route::Board] {
+                cx.executor().advance_clock(Duration::from_secs(5));
+                ws.update_in(cx, |w, window, cx| w.go(route, window, cx));
+                settle(cx);
+            }
+            let pane = board.read_with(cx, |b, _| b.detail_pane().expect("still open"));
+            let y = |cx: &mut VisualTestContext| {
+                pane.update(cx, |p, cx| p.answer_permission_by_key(true, cx));
+                settle(cx);
+                sent(&seen, "session.permission")
+            };
+            assert_eq!(y(cx), 0, "{style:?}: it only just came back");
+            cx.executor().advance_clock(Duration::from_secs(2));
+            assert_eq!(y(cx), 1, "{style:?}");
+        }
     });
 }
 

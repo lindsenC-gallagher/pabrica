@@ -446,13 +446,18 @@ const SHOWN_MAX: usize = 2000;
 
 /// `v` in full for a confirm: secrets hidden, characters that hide or reorder text spelled out.
 fn shown_in_full(v: &serde_json::Value) -> String {
-    let text = scrub_text(&hide_logins(&scrub(v, usize::MAX).to_string()));
+    spell_hidden(&scrub_text(&hide_logins(&scrub(v, usize::MAX).to_string())))
+}
+
+/// `text` with the characters that hide or reorder it spelled out. Lines and tabs are kept.
+pub fn spell_hidden(text: &str) -> String {
     let odd = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+        (c.is_control() && !matches!(c, '\n' | '\t'))
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{3164}' | '\u{e0000}'..='\u{e007f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}' | '\u{feff}')
     };
-    text.chars()
+    text.replace("\r\n", "\n")
+        .chars()
         .map(|c| match odd(c) {
             true => c.escape_unicode().to_string(),
             false => c.to_string(),
@@ -787,5 +792,14 @@ mod tests {
         assert!(!f(json!({"actor": "agent"})).matches(&a));
         assert!(!f(json!({"since": at + chrono::Duration::seconds(1)})).matches(&a));
         assert_eq!(f(json!({})).limit, 1000);
+    }
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    #[test]
+    fn text_that_hides_or_reorders_is_spelled_out_and_lines_are_kept() {
+        let shown = super::spell_hidden("a\u{202e}b\r\n\tc\rd\u{200b}");
+        assert_eq!(shown, "a\\u{202e}b\n\tc\\u{d}d\\u{200b}");
     }
 }

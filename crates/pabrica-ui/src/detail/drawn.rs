@@ -23,8 +23,8 @@ pub(super) struct Drawn {
     since: HashMap<String, Instant>,
     /// Has been in view, now or before.
     ever: HashSet<String>,
-    /// Taller than the view, and its start has been on screen.
-    began: HashSet<String>,
+    /// Its height, and how much of it has been on screen, from the start and with no jump.
+    read: HashMap<String, (Pixels, Pixels)>,
 }
 
 impl DetailPane {
@@ -58,15 +58,24 @@ impl DetailPane {
         false
     }
 
-    /// Scrolls to `id`. Of a tall one the start shows first, and then the end.
+    /// The window drew without this pane, so nothing in it is being read.
+    pub(super) fn off_screen(&mut self) {
+        self.drawn.now.clear();
+        self.drawn.since.clear();
+    }
+
+    /// Scrolls to `id`. A tall one shows page by page, from the first part I have not seen.
     fn bring(&self, id: &str, b: Bounds<Pixels>) -> bool {
-        let view = self.body_scroll.bounds();
-        if b.size.height > view.size.height && !self.drawn.began.contains(id) {
-            let by = point(px(0.), view.top() - b.top());
+        let (view, all) = (self.body_scroll.bounds(), b.size.height);
+        let to = self.drawn.read.get(id).map_or(px(0.), |(_, to)| *to);
+        if all > view.size.height && all - to > view.size.height {
+            // The last line of the page before shows again.
+            let from = (to - px(24.)).max(px(0.));
+            let by = point(px(0.), view.top() - b.top() - from);
             self.body_scroll.set_offset(self.body_scroll.offset() + by);
             return false;
         }
-        bring_into_view(&self.body_scroll, b)
+        bring_into_view(&self.body_scroll, b) && all - to <= px(2.)
     }
 
     /// The next draw of `id` scrolls to it.
@@ -94,11 +103,16 @@ impl DetailPane {
             let me = cx.entity();
             cx.defer(move |cx| me.update(cx, |_, cx| cx.notify()));
         } else {
-            let view = self.body_scroll.bounds();
-            if b.top() >= view.top() - px(1.) && b.top() < view.bottom() {
-                self.drawn.began.insert(id.clone());
+            let (view, all) = (self.body_scroll.bounds(), b.size.height);
+            let read = self.drawn.read.entry(id.clone()).or_default();
+            if read.0 != all {
+                *read = (all, px(0.));
             }
-            if in_view(&self.body_scroll, b) {
+            if view.top() - b.top() <= read.1 + px(1.) {
+                read.1 = read.1.max((view.bottom() - b.top()).min(all));
+            }
+            let whole = all - read.1 <= px(2.);
+            if whole && in_view(&self.body_scroll, b) {
                 let now = cx.background_executor().now();
                 self.drawn.since.entry(id.clone()).or_insert(now);
                 self.drawn.now.insert(id.clone());
@@ -149,6 +163,12 @@ impl DetailPane {
     pub(crate) fn note_in_view(&self) -> bool {
         let at = self.drawn_at(super::typed::MY_NOTE);
         at.is_some_and(|b| in_view(&self.body_scroll, b))
+    }
+
+    pub(crate) fn scroll_by(&mut self, by: Pixels, cx: &mut Context<Self>) {
+        let to = self.body_scroll.offset() + point(px(0.), -by);
+        self.body_scroll.set_offset(to);
+        cx.notify();
     }
 
     /// Whether the start and the end of the request show.

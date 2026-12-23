@@ -319,6 +319,7 @@ impl State {
                 note: None,
             },
         };
+        let (detail, tool) = (&*spell_hidden(detail), &*spell_hidden(tool));
         let more = detail.trim().lines().count().saturating_sub(1);
         let open = open_action(EntityRef::Task(task.id.clone()));
         // A one-click Allow is only safe when the whole command is in the title, uncut, and is

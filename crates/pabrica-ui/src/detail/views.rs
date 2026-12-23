@@ -1681,16 +1681,14 @@ fn permission_card(p: &super::PendingPermission, cx: &Context<DetailPane>) -> Di
         .rounded_md()
         .border_1()
         .border_color(theme.danger)
-        .child(
-            div()
-                .text_sm()
-                .text_color(theme.danger)
-                .child(format!("Wants to run {}:", p.tool)),
-        )
+        .child(div().text_sm().text_color(theme.danger).child(format!(
+            "Wants to run {}:",
+            pabrica_core::spell_hidden(&p.tool)
+        )))
         .children(p.fields.iter().map(|(name, text)| {
             v_flex()
                 .gap_1()
-                .children((!name.is_empty()).then(|| muted(name.clone(), cx)))
+                .children((!name.is_empty()).then(|| muted(pabrica_core::spell_hidden(name), cx)))
                 .child(command_block(text, cx))
         }))
         .child(
@@ -1718,8 +1716,9 @@ fn permission_card(p: &super::PendingPermission, cx: &Context<DetailPane>) -> Di
 
 /// All of what a permission request asks for. It never scrolls inside: an end I cannot see is
 /// one I would allow unread.
-fn command_block(text: &str, cx: &Context<DetailPane>) -> impl IntoElement {
+fn command_block(text: &str, cx: &Context<DetailPane>) -> impl IntoElement + use<> {
     let theme = cx.theme();
+    let text = pabrica_core::spell_hidden(text);
     div()
         .p_2()
         .rounded_md()
