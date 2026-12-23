@@ -19,10 +19,10 @@ Ideas and leftovers we agreed to park. Newest first.
   - **Limit:** this stops agents and scripts that go through pabrica. A program running as me on this PC can already read the Windows keystore directly.
 
 - **REST: keep secrets secure within the environments (2026-12-23).** "i also want it to keep secrets secure within the environments". Already there: an environment names a keystore entry, `{ "keystore": "rest:dev" }`, the value is read only as the request is sent, and the page shows only set or missing. To add:
-  - **Make secret:** a key and a menu entry on a variable in the environments file. It moves the value to the keystore under that environment's name and leaves the reference in the file.
-  - **Warn on plain text:** mark a value that looks like a secret (named token, password, key or secret, or looking like a known token format) in the environments file or a `.http` file, and offer Make secret.
-  - **Each environment has its own secret:** a new one gets its own keystore name, so `dev` and `prod` never share one by accident.
-  - **Hide it everywhere else:** a filled-in secret never shows in an error, the action log, the send history or Ask Claude. Hide it in the response too when the server sends it back.
+  - **Make secret:** a key and a menu entry on a variable in the environments file. It moves the value to the keystore under that environment's name and leaves the reference in the file. **Done (2026-12-23).** `Alt+M`, or right-click. Each secret gets `rest:<environment>:<name>`.
+  - **Warn on plain text:** mark a value that looks like a secret (named token, password, key or secret, or looking like a known token format) in the environments file or a `.http` file, and offer Make secret. **Done (2026-12-23).** Request bodies are not checked.
+  - **Each environment has its own secret:** a new one gets its own keystore name, so `dev` and `prod` never share one by accident. **Done (2026-12-23).** Two that share one are marked, and `Alt+M` splits them.
+  - **Hide it everywhere else:** a filled-in secret never shows in an error, the action log, the send history or Ask Claude. Hide it in the response too when the server sends it back. **Done (2026-12-23).** Secrets under 6 characters are not hidden in a response. The REST page has no Ask Claude.
 
 - **REST: syntax highlighting and IntelliSense for .http files (2026-12-23).** "for REST, i want syntax highlighting and intellisense for .http file and when i hover on variables". Three parts, all in the REST page's `.http` editor:
   - **Highlighting:** colour methods, URLs, headers, `###` separators, comments, `@name` lines, `{{variables}}` and JSON bodies, in the theme's colours. **Done (2026-12-23).**

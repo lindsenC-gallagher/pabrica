@@ -5,6 +5,7 @@
 mod assist;
 mod highlight;
 mod logic;
+mod secrets;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -55,6 +56,7 @@ gpui::actions!(
         ListShow,
         Suggest,
         ShowVariable,
+        MakeSecret,
     ]
 );
 
@@ -75,6 +77,8 @@ const RENAME_KEYS: &str = "f2";
 const LIST_KEYS: &str = "ctrl-shift-e";
 /// Vim's normal mode has `K` too.
 const VARIABLE_KEYS: &str = "alt-q";
+/// M for move.
+const MAKE_SECRET_KEYS: &str = "alt-m";
 const SUGGEST_KEYS: &str = "ctrl-space";
 const ENV_KEYS: &str = "alt-e";
 const FILE_KEYS: &str = "alt-f";
@@ -110,6 +114,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("l", ListShow, Some(LIST)),
         KeyBinding::new(SUGGEST_KEYS, Suggest, c),
         KeyBinding::new(VARIABLE_KEYS, ShowVariable, c),
+        KeyBinding::new(MAKE_SECRET_KEYS, MakeSecret, c),
         KeyBinding::new(ENV_KEYS, NextEnv, c),
         KeyBinding::new(FILE_KEYS, NextFile, c),
         KeyBinding::new(RAW_KEYS, ToggleRaw, c),
@@ -205,6 +210,10 @@ pub struct RestPage {
     /// The open file's sends, newest first.
     pub(crate) history: Vec<Sent>,
     note: Option<String>,
+    /// Secrets in plain text in the open file, as marked in the editor.
+    warnings: Vec<pabrica_http::Warning>,
+    /// A value is on its way to the keystore.
+    moving: bool,
     /// Answers the editor's suggestions and hover.
     assist: Assist,
     /// Vim keys in the editor, when `Config::editor_vim` says so.
@@ -267,6 +276,8 @@ impl RestPage {
             }),
             history: Vec::new(),
             note: None,
+            warnings: Vec::new(),
+            moving: false,
             assist: Assist::default(),
             vim: None,
             _vim_keys: None,
@@ -419,11 +430,13 @@ impl RestPage {
         cx.notify();
     }
 
-    fn parse(&mut self, cx: &App) {
+    fn parse(&mut self, cx: &mut App) {
         let Some(text) = self.text(cx) else {
             self.rows.clear();
+            self.warnings.clear();
             return;
         };
+        self.mark_secrets(&text, cx);
         if self.open_name() == Some(ENV_FILE) {
             self.rows.clear();
             self.parse_error = pabrica_http::parse_env(&text).err().map(|e| e.to_string());
@@ -1690,6 +1703,14 @@ impl Render for RestPage {
             Some(o) => Editor::new(&o.editor)
                 .readonly(vim_editor::holds_keys(self.vim.as_ref()))
                 .bordered(false)
+                .context_menu({
+                    let editor = o.editor.clone();
+                    move |menu, _, cx| {
+                        let menu = menu.menu("Make secret", Box::new(MakeSecret)).separator();
+                        let can = editor.read(cx).context_menu_capabilities();
+                        gpui_component::input::default_context_menu(menu, can)
+                    }
+                })
                 .h_full()
                 .into_any_element(),
             None => div()
@@ -1746,6 +1767,7 @@ impl Render for RestPage {
                 )
         });
         let secrets = self.secrets_row(cx);
+        let warnings = self.warnings_row(cx);
         let editor_keyed = self.focus_handle(cx).is_focused(window) && self.open.is_some();
         let pane = self.pane(window, cx);
         let ring = |p: Pane| pane == p && (p != Pane::Editor || editor_keyed);
@@ -1789,6 +1811,7 @@ impl Render for RestPage {
             )
             .on_action(cx.listener(|this, _: &Suggest, w, cx| this.suggest(w, cx)))
             .on_action(cx.listener(|this, _: &ShowVariable, w, cx| this.show_variable(w, cx)))
+            .on_action(cx.listener(|this, _: &MakeSecret, w, cx| this.make_secret(w, cx)))
             .on_action(cx.listener(|this, _: &NextEnv, _, cx| this.next_env(cx)))
             .on_action(cx.listener(|this, _: &NextFile, window, cx| this.next_file(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleRaw, _, cx| {
@@ -1803,6 +1826,7 @@ impl Render for RestPage {
             .child(toolbar)
             .children(new_file)
             .children(secrets)
+            .children(warnings)
             .child(
                 h_flex().flex_1().min_h_0().child(files).child(
                     v_flex()

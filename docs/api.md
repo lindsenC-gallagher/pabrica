@@ -105,7 +105,7 @@ Everything below works from a Claude session in a terminal.
 
 The same settings live in `~/.config/pabrica/config.yaml` (or `$XDG_CONFIG_HOME/pabrica/config.yaml`). You can edit that file instead. The app reloads it within a second, and a broken file never crashes it. Main sections: `app` (theme, launch at login), `orchestrator` (`auto_start`, `max_parallel_agents`, `max_active_rows`), `agents` (roster, models, context limits), `repos`, `integrations` (`github`, `ado`, `gitlab`), `pipelines`, `keymap`.
 
-Tokens never go in the config. Store them with `secret.set`. `secret.status` tells you which are set, never their values.
+Tokens never go in the config. Store them with `secret.set`. `secret.status` tells you which are set, never their values. If a server sends one back, `rest.send` puts `••••••` in its place and sets `hidden`.
 
 ### Make a theme
 
@@ -129,7 +129,7 @@ Colours are `#rrggbb` or `#rrggbbaa`. A file with only `name`, `appearance` and 
 
 pabrica logs everything that happens in the app, with who or what caused it and whether it worked. That covers every command (reads too), page change, shortcut, click, task move, agent tool call, config change and host event. It also covers engine events, saved changes, scheduler choices, timers, polls, agent session events, keystore use, API connections, app start, stop and panics, toasts and errors, and UI events such as focus, scrolling and typing. High-volume events (terminal output, chat streaming, terminal keystrokes, mouse moves) are summed per second, with a count.
 
-Secrets and typed text are left out. Config changes keep only the changed keys, `secret.*` and keystore lines keep only the key, terminal input keeps only its size, typing keeps only a key count, and any field named like a token or password reads `(hidden)`.
+Secrets and typed text are left out. A `rest.send` keeps the file, request and environment, never the text. Config changes keep only the changed keys, `secret.*` and keystore lines keep only the key, terminal input keeps only its size, typing keeps only a key count, and any field named like a token or password reads `(hidden)`.
 
 - **Read it:** `actions.list`, newest first. Every filter is optional: `since` and `until` (RFC 3339 times), `actor` (`me`, `agent`, `ask_claude`, `integration`, `api` or `system`), `kind`, `name` (a method, UI action, event or tool name) and `limit` (default 1000, `0` for all).
 - **Kinds:** `command`, `navigation`, `ui_action`, `task_move`, `agent_tool_call`, `config_change`, `integration`, `event`, `state_change`, `timer`, `poll`, `session_event`, `lifecycle`, `connection`, `secret`, `notice` and `ui_event`.

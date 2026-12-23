@@ -10,6 +10,7 @@ mod lookup;
 mod parse;
 mod resolve;
 mod scan;
+mod secrets;
 mod suggest;
 
 pub use dynamic::*;
@@ -19,4 +20,5 @@ pub use lookup::*;
 pub use parse::*;
 pub use resolve::*;
 pub use scan::*;
+pub use secrets::*;
 pub use suggest::*;

@@ -18,8 +18,15 @@ fn open(
     app: &mut gpui::TestAppContext,
     dir: PathBuf,
 ) -> (Entity<RestPage>, &mut VisualTestContext) {
+    open_with(app, dir, FakeEngine::start())
+}
+
+fn open_with(
+    app: &mut gpui::TestAppContext,
+    dir: PathBuf,
+    engine: EngineHandle,
+) -> (Entity<RestPage>, &mut VisualTestContext) {
     app.update(gpui_component::init);
-    let engine = FakeEngine::start();
     let mut page = None;
     let (_, cx) = app.add_window_view(|window, cx| {
         let p = cx.new(|cx| RestPage::new(engine, dir, window, cx));
@@ -717,4 +724,245 @@ fn hovering_a_variable_says_where_it_is_from_and_never_shows_a_secret() {
     );
     assert!(on("nope", "shift-k").contains("**not defined**"));
     assert!(on("$guid", "shift-k").contains("fresh for each send"));
+}
+
+/// A keystore in memory, behind an engine that knows only `secret.*`.
+#[derive(Default)]
+struct Keystore {
+    values: HashMap<String, String>,
+    /// The env file as it was when a value came in.
+    file_then: Option<String>,
+    refuses: bool,
+    loses: bool,
+    silent: bool,
+}
+
+type Shared = std::sync::Arc<std::sync::Mutex<Keystore>>;
+
+fn keystore(dir: PathBuf, k: Keystore) -> (EngineHandle, Shared) {
+    let (handle, inbox) = EngineHandle::channel();
+    let shared = Shared::new(k.into());
+    let store = shared.clone();
+    std::thread::spawn(move || {
+        while let Ok(req) = inbox.requests.recv() {
+            let mut k = store.lock().unwrap();
+            let failed = || Err(pabrica_core::EngineError::not_found("the keystore"));
+            let answer = match req.command {
+                Command::SecretStatus { keys } if !k.silent => Ok(Reply::Secrets(
+                    keys.into_iter()
+                        .map(|key| pabrica_core::SecretState {
+                            set: k.values.contains_key(&key.0),
+                            key,
+                        })
+                        .collect(),
+                )),
+                Command::SecretSet { key, value } if !k.refuses => {
+                    k.file_then = std::fs::read_to_string(dir.join(ENV_FILE)).ok();
+                    if !k.loses {
+                        k.values.insert(key.0, value);
+                    }
+                    Ok(Reply::Ok)
+                }
+                _ => failed(),
+            };
+            let _ = req.reply.send(answer);
+        }
+    });
+    (handle, shared)
+}
+
+const PLAIN_ENV: &str = r#"{
+  "dev": { "host": "https://dev", "token": "marker-dev" },
+  "prod": { "host": "https://prod", "token": "marker-prod" }
+}
+"#;
+
+/// Puts the cursor on `what` and presses Alt+M, then waits for the keystore.
+fn make_secret_at(page: &Entity<RestPage>, cx: &mut VisualTestContext, what: &str) -> String {
+    page.update_in(cx, |p, window, cx| {
+        let e = p.open.as_ref().unwrap().editor.clone();
+        e.update(cx, |e, cx| {
+            let at = e.value().find(what).unwrap();
+            let at = gpui_component::input::RopeExt::offset_to_position(e.text(), at);
+            e.set_cursor_position(at, window, cx);
+        });
+        p.note = None;
+    });
+    cx.simulate_keystrokes("alt-m");
+    settle(page, cx)
+}
+
+fn settle(page: &Entity<RestPage>, cx: &mut VisualTestContext) -> String {
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if page.read_with(cx, |p, _| !p.moving) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    page.read_with(cx, |p, _| p.note.clone().unwrap_or_default())
+}
+
+#[test]
+fn make_secret_moves_a_value_and_no_undo_or_register_brings_it_back() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let env = d.path().join(ENV_FILE);
+    std::fs::write(&env, PLAIN_ENV).unwrap();
+    let (engine, store) = keystore(d.path().into(), Keystore::default());
+    let (page, cx) = open_with(app, d.path().to_path_buf(), engine);
+    page.update_in(cx, |p, window, cx| {
+        p.set_vim(true, cx);
+        p.open_file(ENV_FILE, window, cx);
+        p.focus_editor(window, cx);
+        assert_eq!(p.warnings.len(), 2, "both tokens are marked");
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // The value is in vim's register and undo, and another edit is unsaved.
+    cx.simulate_keystrokes("g g j y y x");
+    let note = make_secret_at(&page, cx, "marker-dev");
+    assert!(
+        note.contains("rest:dev:token") && !note.contains("marker"),
+        "{note}"
+    );
+    assert!(note.contains("change it where it was issued"), "{note}");
+    {
+        let k = store.lock().unwrap();
+        assert_eq!(k.values["rest:dev:token"], "marker-dev");
+        assert_eq!(
+            k.file_then.as_deref(),
+            Some(PLAIN_ENV),
+            "the keystore came first"
+        );
+    }
+    let moved = r#"{ "keystore": "rest:dev:token" }"#;
+    let disk = std::fs::read_to_string(&env).unwrap();
+    assert_eq!(
+        disk,
+        PLAIN_ENV.replace("\"marker-dev\"", moved),
+        "only this changed on disk"
+    );
+    let text = |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.text(cx).unwrap());
+    let shown = text(cx);
+    assert!(shown.contains(moved) && page.read_with(cx, |p, cx| p.dirty(cx)));
+    for keys in ["u", "ctrl-z", "p", "."] {
+        cx.simulate_keystrokes(keys);
+        assert!(!text(cx).contains("marker-dev"), "{keys} brought it back");
+    }
+    // The same name in prod gets its own entry.
+    make_secret_at(&page, cx, "marker-prod");
+    let k = store.lock().unwrap();
+    assert_eq!(k.values["rest:prod:token"], "marker-prod");
+    assert_eq!(k.values["rest:dev:token"], "marker-dev");
+    page.read_with(cx, |p, _| assert!(p.warnings.is_empty()));
+}
+
+#[test]
+fn make_secret_leaves_the_file_alone_when_the_keystore_does_not_take_it() {
+    let bad = [
+        Keystore {
+            refuses: true,
+            ..Default::default()
+        },
+        Keystore {
+            loses: true,
+            ..Default::default()
+        },
+        Keystore {
+            silent: true,
+            ..Default::default()
+        },
+        Keystore {
+            values: [("rest:dev:token".into(), "older".into())].into(),
+            ..Default::default()
+        },
+    ];
+    for k in bad {
+        let had = k.values.clone();
+        let mut app = gpui::TestAppContext::single();
+        let app = &mut app;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(ENV_FILE), PLAIN_ENV).unwrap();
+        let (engine, store) = keystore(d.path().into(), k);
+        let (page, cx) = open_with(app, d.path().to_path_buf(), engine);
+        page.update_in(cx, |p, window, cx| {
+            p.open_file(ENV_FILE, window, cx);
+            p.focus_editor(window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let note = make_secret_at(&page, cx, "marker-dev");
+        let disk = std::fs::read_to_string(d.path().join(ENV_FILE)).unwrap();
+        assert_eq!(disk, PLAIN_ENV);
+        assert_eq!(page.read_with(cx, |p, cx| p.text(cx).unwrap()), PLAIN_ENV);
+        assert_eq!(store.lock().unwrap().values, had, "nothing is written over");
+        let asks = cx.update(gpui_component::WindowExt::has_active_dialog);
+        assert_eq!(asks, !had.is_empty(), "{note}");
+        assert!(asks || !note.is_empty(), "it says why");
+        assert!(!note.contains("marker"));
+        if asks {
+            // Replace is a choice of its own, and then it goes on as usual.
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_keystrokes("enter");
+            settle(&page, cx);
+            assert_eq!(store.lock().unwrap().values["rest:dev:token"], "marker-dev");
+            let disk = std::fs::read_to_string(d.path().join(ENV_FILE)).unwrap();
+            assert!(!disk.contains("marker-dev"));
+        }
+    }
+}
+
+#[test]
+fn a_secret_in_a_http_file_moves_to_the_picked_environment() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let text =
+        "@password = marker-1\n@host = https://x\n\nGET {{host}}?token=marker-2\nA: {{password}}\n";
+    std::fs::write(d.path().join("a.http"), text).unwrap();
+    std::fs::write(
+        d.path().join(ENV_FILE),
+        r#"{ "dev": {}, "prod": { "t": { "keystore": "rest:dev:t" } }, "qa": { "t": { "keystore": "rest:dev:t" } } }"#,
+    )
+    .unwrap();
+    let (engine, store) = keystore(d.path().into(), Keystore::default());
+    let (page, cx) = open_with(app, d.path().to_path_buf(), engine);
+    page.update_in(cx, |p, window, cx| {
+        assert_eq!(p.env.as_deref(), Some("dev"));
+        p.focus_editor(window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // In a URL there is no name to keep: it says what to do and moves nothing.
+    let note = make_secret_at(&page, cx, "marker-2");
+    assert!(
+        note.contains("This URL") && note.contains("@name = value"),
+        "{note}"
+    );
+    assert!(store.lock().unwrap().values.is_empty());
+    make_secret_at(&page, cx, "marker-1");
+    assert_eq!(
+        store.lock().unwrap().values["rest:dev:password"],
+        "marker-1"
+    );
+    let http = std::fs::read_to_string(d.path().join("a.http")).unwrap();
+    assert_eq!(http, text.replace("@password = marker-1\n", ""));
+    let env = std::fs::read_to_string(d.path().join(ENV_FILE)).unwrap();
+    assert_eq!(
+        pabrica_http::keystore_name(&pabrica_http::parse_env(&env).unwrap(), "dev", "password"),
+        "rest:dev:password"
+    );
+    assert!(env.contains("rest:dev:password"), "{env}");
+    // Two environments that share one entry: each can get its own.
+    page.update_in(cx, |p, window, cx| {
+        p.open_file(ENV_FILE, window, cx);
+        assert_eq!(p.warnings.len(), 2);
+    });
+    let note = make_secret_at(&page, cx, "\"t\": { \"keystore\": \"rest:dev:t\" } } }");
+    assert!(note.contains("rest:qa:t"), "{note}");
+    let env = std::fs::read_to_string(d.path().join(ENV_FILE)).unwrap();
+    assert!(
+        env.contains(r#""prod": { "t": { "keystore": "rest:dev:t" } }"#),
+        "{env}"
+    );
+    page.read_with(cx, |p, _| assert!(p.warnings.is_empty()));
 }
