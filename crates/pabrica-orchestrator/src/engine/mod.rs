@@ -258,6 +258,8 @@ struct Term {
     input: flume::Sender<PtyInput>,
     ready: Option<tokio::sync::oneshot::Sender<()>>,
     session: Option<SessionId>,
+    /// I closed it, so its session goes back as soon as it is gone.
+    asked: bool,
     /// A plain shell on this PC (`TerminalTarget::Local`): only the window may type into it.
     local: bool,
     /// The dev container folder a row shell runs in, so idle stop leaves that container up.
@@ -290,6 +292,8 @@ struct Core {
     /// Attaching to a dev container reads it; an idle stop writes it, so neither runs mid-way through the other.
     container_gate: Arc<tokio::sync::RwLock<()>>,
     terminals: HashMap<TerminalId, Term>,
+    /// Session terminals that ended by themselves: closing the view hands the session back.
+    ended: HashMap<TerminalId, SessionId>,
     next_terminal: u64,
     chats: Chats,
     /// The live chat processes, by epoch.
@@ -489,6 +493,7 @@ async fn run(
         setup_lock: Arc::new(tokio::sync::Mutex::new(())),
         container_gate: Default::default(),
         terminals: HashMap::new(),
+        ended: HashMap::new(),
         next_terminal: 0,
         chats,
         chat_controls: HashMap::new(),

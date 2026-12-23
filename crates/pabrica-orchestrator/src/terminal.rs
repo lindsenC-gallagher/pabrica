@@ -58,6 +58,7 @@ impl State {
                 .push(Effect::Control(id.clone(), AgentControl::Stop));
         }
         self.pending_questions.remove(id);
+        self.gone_at.remove(id);
         if let Some(m) = self.session_mut(id) {
             m.state = SessionState::Interactive;
             m.updated_at = now;
@@ -85,6 +86,7 @@ impl State {
 
     /// The terminal closed: an unfinished task goes back to the agents, which resume the session.
     pub fn hand_back(&mut self, id: &SessionId, now: Timestamp) {
+        self.gone_at.remove(id);
         let Some(s) = self.session_mut(id) else {
             return;
         };
@@ -102,6 +104,52 @@ impl State {
         {
             let _ = self.move_task(&t, TaskStatus::Waiting, TransitionCause::Requeue, now);
         }
+    }
+
+    /// Hands back the sessions whose terminal ended by itself a while ago.
+    pub fn hand_back_gone(&mut self, now: Timestamp) {
+        let due = self.gone_at.iter().filter(|(_, at)| **at <= now);
+        for id in due.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
+            self.hand_back(&id, now);
+        }
+    }
+
+    /// Says at start which of my sessions went back, as a task keeps only its newest one.
+    pub(crate) fn tell_handed_back(&mut self, id: &SessionId, now: Timestamp) {
+        let Some(s) = self.session(id).cloned() else {
+            return;
+        };
+        let Some(task) = s.task_id.and_then(|t| self.task(&t).ok().cloned()) else {
+            return;
+        };
+        let agent = self.agents.iter().find(|a| a.id == s.agent_id);
+        let agent = agent.map_or(s.agent_id.0.as_str(), |a| a.name.as_str());
+        let at = s.updated_at.with_timezone(&chrono::Local);
+        let body = format!(
+            "You had two sessions of this task. The older one, with {agent}, was handed back at {}. The newer one is still yours.",
+            at.format("%H:%M")
+        );
+        let target = EntityRef::Task(task.id.clone());
+        self.notify(
+            NotificationKind::Custom,
+            format!("Handed back an older session: {}", task.title),
+            body,
+            Some(target.clone()),
+            vec![crate::state::open_action(target)],
+            format!("handed-back:{id}"),
+            now,
+        );
+    }
+
+    /// I have a session of this task, so nothing may start its agent.
+    pub(crate) fn not_while_mine(&self, id: &TaskId) -> Result<(), EngineError> {
+        let mine = (self.sessions.iter())
+            .any(|s| s.state == SessionState::Interactive && s.task_id.as_ref() == Some(id));
+        if mine {
+            let why = "You have this session. Hand it back first.";
+            return Err(EngineError::new(ErrorCode::Conflict, why));
+        }
+        Ok(())
     }
 
     pub fn is_interactive(&self, id: &SessionId) -> bool {

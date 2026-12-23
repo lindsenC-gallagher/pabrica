@@ -213,6 +213,9 @@ impl Core {
         self.state
             .remind_timesheet(now.with_timezone(&chrono::Local));
         self.state.wake_tasks(now);
+        if !self.bus.is_stopping() {
+            self.state.hand_back_gone(now);
+        }
         self.expire_confirms(now);
         self.refresh_pools();
         let (picked, skips) = self.state.plan_explained();
@@ -350,6 +353,15 @@ impl Core {
                     self.state.live.remove(&s);
                 }
             }
+            Effect::CloseTerminal(s) if self.state.closing.contains(&s) => {
+                match self.terminal_of(&s) {
+                    Some(id) => drop(self.to_terminal(id, PtyInput::Kill)),
+                    None => {
+                        self.state.closing.remove(&s);
+                    }
+                }
+            }
+            Effect::CloseTerminal(_) => {}
             Effect::RemoveWorkspace(row) => {
                 let (deps, tx) = (self.deps.clone(), self.tx.clone());
                 let untrusted = self.state.untrusted(&row);

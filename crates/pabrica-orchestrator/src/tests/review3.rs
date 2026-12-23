@@ -368,15 +368,18 @@ async fn an_old_processs_late_exit_keeps_the_resumed_one_registered() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    h.call(Command::TerminalOpen {
+    let open = Command::TerminalOpen {
         target: TerminalTarget::Session {
             id: session.clone(),
         },
         size: PtySize { rows: 24, cols: 80 },
-    })
-    .await;
+    };
+    let Reply::Terminal { id } = h.call(open).await else {
+        panic!("no terminal");
+    };
     // I close the terminal at once; the old headless process has not exited yet.
     tokio::time::sleep(Duration::from_millis(20)).await;
+    h.call(Command::TerminalClose { id }).await;
     let pty = h.ptys.0.lock().unwrap().remove(0);
     drop(pty.output);
     pty.exited.send(Some(0)).unwrap();

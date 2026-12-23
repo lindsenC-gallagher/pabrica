@@ -178,7 +178,7 @@ impl Core {
                         if let Some(c) = &container {
                             spec = spec.in_container(c, "bash");
                         }
-                        let r = self.start_terminal(spec, None, now);
+                        let r = self.start_terminal(spec, None);
                         if let Ok(Reply::Terminal { id }) = &r
                             && let Some(t) = self.terminals.get_mut(id)
                         {
@@ -196,12 +196,8 @@ impl Core {
             } => {
                 let r = match container {
                     Ok(c) => self.open_session_terminal(session, size, Some(c), now),
-                    Err(e) => {
-                        if !self.in_terminal(&session) {
-                            self.state.hand_back(&session, now);
-                        }
-                        Err(EngineError::new(ErrorCode::Internal, e))
-                    }
+                    // The session is still with who had it. Docker may not be up yet at sign-in.
+                    Err(e) => Err(EngineError::new(ErrorCode::Internal, e)),
                 };
                 let _ = reply.send(r);
             }
@@ -210,10 +206,18 @@ impl Core {
             Internal::Limits(l) => self.state.claude_limits.merge(l, now),
             Internal::TerminalGone(id) => {
                 // A quit closes every terminal; the sessions are still mine at the next start.
-                if let Some(s) = self.terminals.remove(&id).and_then(|t| t.session)
+                let term = self.terminals.remove(&id);
+                if let Some((s, asked)) = term.and_then(|t| Some((t.session?, t.asked)))
                     && !self.bus.is_stopping()
                 {
-                    self.state.hand_back(&s, now);
+                    self.state.closing.remove(&s);
+                    if asked {
+                        self.state.hand_back(&s, now);
+                    } else if self.state.is_interactive(&s) {
+                        let wait = chrono::Duration::seconds(crate::state::RETRY_DELAY_SECS);
+                        self.state.gone_at.insert(s.clone(), now + wait);
+                        self.ended.insert(id, s);
+                    }
                 }
             }
             Internal::ChatLaunched {

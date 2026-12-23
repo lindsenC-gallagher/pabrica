@@ -900,32 +900,49 @@ impl BoardView {
         let ends_row = self
             .task_view(&id)
             .is_some_and(|(r, _)| nav::closing_ends_row(r, &id));
+        let mine = self
+            .task_view(&id)
+            .and_then(|(_, t)| nav::closes_mine(t, TaskStatus::Closed));
         let cmd = Command::TaskClose {
             id,
             resolution: Resolution::Done,
             note: None,
         };
+        let board = cx.entity().downgrade();
         if !ends_row {
-            self.send(vec![cmd], "Task closed", cx);
-            return;
+            let Some(asked) = mine else {
+                return self.send(vec![cmd], "Task closed", cx);
+            };
+            return ask::closes_mine(asked, window, cx, move |_, cx| {
+                let _ = board.update(cx, |b, cx| b.send(vec![cmd.clone()], "Task closed", cx));
+            });
         }
         // The last open task: closing it closes the row too, so ask first.
-        let board = cx.entity().downgrade();
+        let row = "This is the row's last open task. Closing it closes the row; you can reopen it from the graveyard.";
+        let description = match mine {
+            Some((title, again)) => format!("{row} {title} too. {again}"),
+            None => row.to_owned(),
+        };
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (board, cmd) = (board.clone(), cmd.clone());
             let buttons = vec![
                 Answer::cancel("last-task-cancel"),
-                Answer::new("last-task-ok", "Close task and row", 'y', move |window, cx| {
-                    let _ = board.update(cx, |b, cx| {
-                        b.send(vec![cmd.clone()], "Task and row closed", cx)
-                    });
-                    window.close_dialog(cx);
-                })
+                Answer::new(
+                    "last-task-ok",
+                    "Close task and row",
+                    'y',
+                    move |window, cx| {
+                        let _ = board.update(cx, |b, cx| {
+                            b.send(vec![cmd.clone()], "Task and row closed", cx)
+                        });
+                        window.close_dialog(cx);
+                    },
+                )
                 .danger(),
             ];
             let alert = alert
                 .title("Close the row too?")
-                .description("This is the row's last open task. Closing it closes the row; you can reopen it from the graveyard.");
+                .description(description.clone());
             ask::answers(alert, buttons)
         });
     }
@@ -1034,7 +1051,9 @@ impl BoardView {
         }
         let cmd = Command::TaskMove { id, to };
         let done = format!("Moved to {}", col.label());
-        let (title, description) = if nav::agent_working(t) {
+        let (title, description) = if let Some(asked) = nav::closes_mine(t, to) {
+            asked
+        } else if nav::agent_working(t) {
             (
                 format!(
                     "{} is working on this task",

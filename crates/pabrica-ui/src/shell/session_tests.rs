@@ -282,3 +282,143 @@ fn a_quit_keeps_every_session_mine() {
         }
     });
 }
+
+/// The board with its first taken-over session open in the pane, and that session.
+fn mine_on_board(
+    app: &mut gpui::TestAppContext,
+) -> (
+    Entity<Workspace>,
+    &mut gpui::VisualTestContext,
+    TaskId,
+    pabrica_core::SessionId,
+) {
+    let (ws, cx, held) = restart(app);
+    (ws, cx, held[0].task_id.clone().unwrap(), held[0].id.clone())
+}
+
+fn board_pane(ws: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> Entity<DetailPane> {
+    let board = ws.read_with(cx, |w, _| w.board.clone());
+    board.read_with(cx, |b, _| b.detail_pane().expect("the pane"))
+}
+
+#[test]
+fn moving_or_closing_a_task_i_have_asks_first_and_then_says_what_happened() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx, task, session) = mine_on_board(&mut app);
+        let board = ws.read_with(cx, |w, _| w.board.clone());
+        let to = crate::board::nav::Column::Waiting;
+        let drop = |cx: &mut gpui::VisualTestContext| {
+            board.update_in(cx, |b, w, cx| b.drop_on_column(task.clone(), to, w, cx));
+            settle(cx);
+        };
+        drop(cx);
+        assert_eq!(state_of(&ws, &session, cx), SessionState::Interactive);
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert_eq!(state_of(&ws, &session, cx), SessionState::Interactive);
+        drop(cx);
+        cx.simulate_keystrokes("alt-y");
+        settle(cx);
+        assert_eq!(state_of(&ws, &session, cx), SessionState::Ended);
+        board_pane(&ws, cx).read_with(cx, |p, _| {
+            assert!(p.terminal().is_none());
+            let said = p.messages().0.unwrap_or_default();
+            assert!(said.contains("moved to Waiting"), "{said}");
+        });
+
+        // From the pane, `c` asks too.
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx, _, session) = mine_on_board(&mut app);
+        let pane = board_pane(&ws, cx);
+        let focus = pane.read_with(cx, |p, cx| p.focus_handle(cx));
+        cx.update(|w, cx| w.focus(&focus, cx));
+        cx.simulate_keystrokes("c");
+        settle(cx);
+        assert_eq!(state_of(&ws, &session, cx), SessionState::Interactive);
+        cx.simulate_keystrokes("alt-y");
+        settle(cx);
+        assert_eq!(state_of(&ws, &session, cx), SessionState::Ended);
+    });
+}
+
+#[test]
+fn a_terminal_whose_claude_ended_goes_away_once_its_session_went_back() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx, _, session) = mine_on_board(&mut app);
+        let pane = board_pane(&ws, cx);
+        pane.update(cx, |p, cx| {
+            let term = p.terminal().expect("a terminal").clone();
+            let e = crate::terminal::TerminalEvent::Exited { code: Some(0) };
+            term.update(cx, |_, cx| cx.emit(e));
+        });
+        settle(cx);
+        pane.read_with(cx, |p, _| {
+            assert!(p.terminal().is_some());
+            let said = p.messages().0.unwrap_or_default();
+            assert!(said.contains("in 15 seconds"), "{said}");
+        });
+        call(&ws, Command::SessionHandBack { id: session }, cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(17));
+        settle(cx);
+        pane.read_with(cx, |p, _| {
+            assert!(p.terminal().is_none());
+            let said = p.messages().0.unwrap_or_default();
+            assert!(said.contains("went back to an agent"), "{said}");
+        });
+    });
+}
+
+#[test]
+fn a_reply_to_a_session_i_have_is_refused_and_its_text_is_kept() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx, ..) = mine_on_board(&mut app);
+        let pane = board_pane(&ws, cx);
+        pane.update_in(cx, |p, window, cx| {
+            p.type_reply("Use the second one", window, cx);
+            p.reply_now(window, cx);
+        });
+        settle(cx);
+        pane.read_with(cx, |p, cx| {
+            assert_eq!(p.typed_reply(cx), "Use the second one");
+            let said = p.messages().1.unwrap_or_default();
+            assert_eq!(said, "You have this session. Hand it back first.");
+        });
+    });
+}
+
+#[test]
+fn a_restored_session_that_does_not_open_is_still_mine_with_keys_to_try_again_or_hand_back() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx, _, session) = mine_on_board(&mut app);
+        let pane = board_pane(&ws, cx);
+        let fail = |cx: &mut gpui::VisualTestContext| {
+            pane.update(cx, |p, cx| {
+                let term = p.terminal().expect("a terminal").clone();
+                let e = crate::terminal::TerminalEvent::Failed("Docker is not running".into());
+                term.update(cx, |_, cx| cx.emit(e));
+            });
+            settle(cx);
+        };
+        fail(cx);
+        // The view that failed never had the session, so give it back its state.
+        ws.read_with(cx, |w, _| w.engine.clone())
+            .call_blocking(in_terminal(&session))
+            .unwrap();
+        settle(cx);
+        pane.update(cx, |p, cx| p.reload_now(cx));
+        settle(cx);
+        pane.read_with(cx, |p, _| {
+            assert_eq!(p.messages().1.as_deref(), Some("Docker is not running"));
+            assert!(p.mine());
+        });
+        assert!(cx.debug_bounds("hand-back-closed").is_some());
+        cx.simulate_keystrokes("ctrl-shift-h");
+        settle(cx);
+        assert_eq!(state_of(&ws, &session, cx), SessionState::Interrupted);
+    });
+}

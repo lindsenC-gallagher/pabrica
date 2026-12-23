@@ -392,6 +392,14 @@ App window only: allow or deny a session's permission request. Changes state.
 pabrica api session.permission '{"allow":true,"id":"ses_develop","request_id":"req_1"}'
 ```
 
+#### `session.hand_back`
+
+App window only: give a session you took over back to its agent. Changes state.
+
+```sh
+pabrica api session.hand_back '{"id":"ses_develop"}'
+```
+
 ### artifact
 
 #### `artifact.add`

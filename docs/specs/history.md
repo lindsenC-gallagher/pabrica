@@ -34,7 +34,7 @@ A button with words shows its key on itself. An icon shows it in the tooltip. In
 | PRs page | `Alt+Home` back to the inbox |
 | Board | `E` try a failed task again, or resume its queue |
 | New row | `Alt+1` to `Alt+6` pick the kind, `Alt+O` open the row that exists, `Ctrl+Enter` create |
-| Detail pane | `Shift+X` close the row, `Shift+A` pick the agent, `Ctrl+Shift+T` take over or hand back, `Ctrl+Shift+H` hand back a session with no terminal open, `Shift+Esc` drop what you type |
+| Detail pane | `Shift+X` close the row, `Shift+A` pick the agent, `Ctrl+Shift+T` take over or hand back, `Ctrl+Shift+H` hand back a session with no terminal open, `Ctrl+Shift+H` hand back a session with no terminal open, `Shift+Esc` drop what you type |
 | Detail pane, a task | `M Z` snooze a merge, `M O` what it waits on, `M A` accept the first decision |
 | Detail pane, a PR | `M D` check the description, `M W` check the work item, `M S` summarise, `M R` review, `M P` summary page, `M T` resolved threads, `M L` translations, `M C` draft a comment, `M Y` draft a reply |
 | My waiting reply | `A` post, `E` edit, `B` throw away |

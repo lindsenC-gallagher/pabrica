@@ -182,6 +182,9 @@ pub enum Command {
         #[serde(default)]
         note: Option<String>,
     },
+    /// Give a session I took over back to its agent, with or without its terminal.
+    #[serde(rename = "session.hand_back")]
+    SessionHandBack { id: SessionId },
 
     // ---- artifact / decision ----
     #[serde(rename = "artifact.add")]
@@ -1221,6 +1224,11 @@ impl Command {
             "App window only: allow or deny a session's permission request",
             Access::WindowOnly,
         ),
+        m(
+            "session.hand_back",
+            "App window only: give a session you took over back to its agent",
+            Access::WindowOnly,
+        ),
         m("artifact.add", "Record an artifact on a row", Access::Write),
         m("artifact.list", "A row's artifacts", Access::UntrustedRead),
         m("decision.add", "Record a decision on a row", Access::Write),
@@ -1761,6 +1769,7 @@ impl Command {
             SessionList { .. } => "session.list",
             SessionTranscript { .. } => "session.transcript",
             SessionPermission { .. } => "session.permission",
+            SessionHandBack { .. } => "session.hand_back",
             ArtifactAdd(_) => "artifact.add",
             ArtifactList { .. } => "artifact.list",
             DecisionAdd(_) => "decision.add",

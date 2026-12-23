@@ -223,6 +223,7 @@ pub mod detail {
             Reopen,
             NextThread,
             PrevThread,
+            HandBack,
             CloseRow,
             Assign,
             TakeOver,
@@ -1200,6 +1201,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(detail::PrevThread),
         DETAIL_GROUP,
         "PR tab: back to this open review thread, or the one before",
+        false,
+    ),
+    s(
+        "ctrl-shift-h",
+        Some("Detail && !Input && !FilesView"),
+        || Box::new(detail::HandBack),
+        DETAIL_GROUP,
+        "Hand back a session that is not open in a terminal",
         false,
     ),
     s(

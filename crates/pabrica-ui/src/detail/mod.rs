@@ -906,6 +906,97 @@ impl DetailPane {
         cx.notify();
     }
 
+    /// I have this task's Claude session.
+    pub(crate) fn mine(&self) -> bool {
+        (self.task.as_ref()).is_some_and(|t| crate::board::nav::mine(&t.view))
+    }
+
+    /// Before my text leaves its box: false while I have the session, as the engine then refuses it.
+    pub(super) fn agent_can_hear(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.mine() {
+            self.error = Some("You have this session. Hand it back first.".into());
+            self.action_failed = true;
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    /// The terminal of `session` ended: say why when its task moved on, or when it goes back.
+    fn terminal_ended(
+        &mut self,
+        session: pabrica_core::SessionId,
+        ended: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let DetailTarget::Task(task) = self.target.clone() else {
+            return;
+        };
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Reply::Sessions(all)) = engine
+                .call(Command::SessionList {
+                    task: Some(task.clone()),
+                })
+                .await
+            else {
+                return;
+            };
+            let state = all.iter().find(|s| s.id == session).map(|s| s.state);
+            let now = engine.call(Command::TaskGet { id: task.clone() }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // I may have taken it over again since.
+                if (this.terminal.as_ref()).is_none_or(|(t, _)| t.entity_id() != ended) {
+                    return;
+                }
+                let why = match (state, now) {
+                    (Some(pabrica_core::SessionState::Ended), Ok(Reply::Task(t))) => {
+                        let how = match t.view.task.status {
+                            pabrica_core::TaskStatus::Closed => "was closed".to_owned(),
+                            to => format!("moved to {}", to.label()),
+                        };
+                        format!("The task {how}, so your Claude session closed.")
+                    }
+                    (Some(pabrica_core::SessionState::Interactive), _) => {
+                        this.status = Some(
+                            "Claude ended. Its session goes back to an agent in 15 seconds.".into(),
+                        );
+                        cx.notify();
+                        return this.look_again(session, ended, window, cx);
+                    }
+                    _ => "Claude ended, and its session went back to an agent.".to_owned(),
+                };
+                this.status = Some(format!("{why} Take over opens it again."));
+                if let Some((term, _)) = this.terminal.take()
+                    && term.focus_handle(cx).is_focused(window)
+                {
+                    window.focus(&this.focus, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Until its session has gone back, a terminal that ended is still shown.
+    fn look_again(
+        &mut self,
+        session: pabrica_core::SessionId,
+        ended: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let wait = std::time::Duration::from_secs(16);
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.terminal_ended(session, ended, window, cx)
+            });
+        })
+        .detach();
+    }
+
     /// The Terminal tab without a terminal, saying `why`; its Take over button is there to press.
     pub fn not_taken_over(&mut self, why: &str, cx: &mut Context<Self>) {
         self.tab = TASK_TAB_TERMINAL;
@@ -945,19 +1036,26 @@ impl DetailPane {
         cx: &mut Context<Self>,
     ) {
         self.shell = matches!(target, TerminalTarget::Shell { .. });
+        let session = match &target {
+            TerminalTarget::Session { id } => Some(id.clone()),
+            _ => None,
+        };
         (self.error, self.status, self.action_failed) = (None, None, false);
         let engine = self.engine.clone();
         let term = cx.new(|cx| TerminalView::open(engine, target, cx));
         let sub = cx.subscribe_in(
             &term,
             window,
-            |this, term, ev: &TerminalEvent, window, cx| {
+            move |this, term, ev: &TerminalEvent, window, cx| {
                 match ev {
                     TerminalEvent::Exited { code } => {
                         this.status = Some(match code {
                             Some(c) => format!("Terminal exited with code {c}"),
                             None => "Terminal exited".into(),
-                        })
+                        });
+                        if let Some(id) = session.clone() {
+                            this.terminal_ended(id, term.entity_id(), window, cx);
+                        }
                     }
                     // Without the dead terminal, Take over tries again.
                     TerminalEvent::Failed(e) => {
@@ -981,6 +1079,11 @@ impl DetailPane {
     pub fn hand_back(&mut self, cx: &mut Context<Self>) {
         if self.terminal.take().is_some() {
             self.status = Some("Handed back".into());
+        } else if self.mine()
+            && let Some(s) = self.task.as_ref().and_then(|t| t.session.as_ref())
+        {
+            let id = s.id.clone();
+            self.run(vec![Command::SessionHandBack { id }], "Handed back", cx);
         }
         self.tab = match self.target {
             DetailTarget::Task(_) if !self.shell => TASK_TAB_SESSION,
@@ -1026,6 +1129,16 @@ impl DetailPane {
             || self.signoff.has_text(cx)
             || self.post.iter().any(|p| p.edited(cx))
             || self.thread_reply.iter().any(|r| r.has_text(cx))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reply_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_reply(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reload_now(&mut self, cx: &mut Context<Self>) {
+        self.load(cx);
     }
 
     #[cfg(test)]
@@ -1079,7 +1192,7 @@ impl DetailPane {
             return;
         };
         let text = input.read(cx).value().trim().to_owned();
-        if text.is_empty() {
+        if text.is_empty() || !self.agent_can_hear(cx) {
             return;
         }
         input.update(cx, |s, cx| s.clean(window, cx));
@@ -1332,6 +1445,26 @@ impl DetailPane {
     }
 
     fn close_task(&mut self, cx: &mut Context<Self>) {
+        let closed = pabrica_core::TaskStatus::Closed;
+        let asked =
+            (self.task.as_ref()).and_then(|t| crate::board::nav::closes_mine(&t.view, closed));
+        let Some(asked) = asked else {
+            return self.close_task_now(cx);
+        };
+        let (me, target, id) = (cx.weak_entity(), self.target.clone(), cx.entity_id());
+        let close = move |_: &mut Window, cx: &mut gpui::App| {
+            let _ = me.update(cx, |p, cx| {
+                if p.target == target {
+                    p.close_task_now(cx)
+                }
+            });
+        };
+        cx.defer(move |cx| {
+            cx.with_window(id, |w, cx| ask::closes_mine(asked, w, cx, close));
+        });
+    }
+
+    fn close_task_now(&mut self, cx: &mut Context<Self>) {
         if let Some(t) = &self.task {
             let id = t.view.task.id.clone();
             self.run(
@@ -1436,7 +1569,7 @@ impl DetailPane {
             return;
         }
         let id = t.view.task.id.clone();
-        if self.has_note(cx) && !self.text_shown(cx) {
+        if !self.agent_can_hear(cx) || self.has_note(cx) && !self.text_shown(cx) {
             return;
         }
         let cmd = Command::TaskRetry {
@@ -1478,7 +1611,7 @@ impl DetailPane {
             _ => fix,
         };
         let goes_out = draft && fix || takes_note && self.has_note(cx);
-        if goes_out && !self.text_shown(cx) {
+        if !self.agent_can_hear(cx) || goes_out && !self.text_shown(cx) {
             return;
         }
         let post = self.post.take_if(|_| draft);
@@ -1753,6 +1886,12 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::Deny, _, cx| this.answer_permission(false, cx)))
             .on_action(cx.listener(|this, _: &k::FocusReply, w, cx| this.focus_reply(w, cx)))
             .on_action(cx.listener(|this, _: &k::CloseTask, _, cx| this.close_task(cx)))
+            .on_action(cx.listener(|this, _: &k::HandBack, w, cx| {
+                if this.mine() {
+                    this.hand_back(cx);
+                    w.focus(&this.focus, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &k::StartTask, _, cx| this.start_task(cx)))
             .on_action(cx.listener(|this, _: &k::TryAgain, _, cx| this.retry(false, cx)))
             .on_action(cx.listener(|this, _: &k::StartOver, _, cx| {
@@ -1842,7 +1981,7 @@ pub(crate) fn confirm_close_row(
         .filter(|t| crate::board::nav::agent_working(t))
         .map(|t| t.assignee_name.clone().unwrap_or_else(|| "an agent".into()))
         .collect();
-    let description = if working.is_empty() {
+    let mut description = if working.is_empty() {
         "Its open tasks are cancelled. You can reopen it from the graveyard.".to_owned()
     } else {
         format!(
@@ -1850,6 +1989,12 @@ pub(crate) fn confirm_close_row(
             working.join(", ")
         )
     };
+    let closed = pabrica_core::TaskStatus::Closed;
+    for (title, again) in
+        (row.tasks.iter()).filter_map(|t| crate::board::nav::closes_mine(t, closed))
+    {
+        description.push_str(&format!(" {title} too. {again}"));
+    }
     let (id, send) = (row.row.id.clone(), std::rc::Rc::new(send));
     let label = format!("Closed row {}", crate::undo::quoted(&row.row.title));
     window.open_alert_dialog(cx, move |alert, _, _| {

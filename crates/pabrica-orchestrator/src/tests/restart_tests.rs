@@ -104,7 +104,9 @@ async fn a_task_taken_over_in_the_terminal_opens_there_again_after_a_restart() {
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(driver.count(), 1, "no headless agent takes it back");
     assert_eq!(h.task(&task).await.status, TaskStatus::InProgress);
-    assert!(matches!(h.call(open()).await, Reply::Terminal { .. }));
+    let Reply::Terminal { id } = h.call(open()).await else {
+        panic!("no terminal");
+    };
     let pty = h.ptys.0.lock().unwrap()[0].spec.clone();
     assert_eq!(pty.args, ["--resume", "claude-t"]);
     let Reply::Sessions(before) = cwd else {
@@ -113,6 +115,7 @@ async fn a_task_taken_over_in_the_terminal_opens_there_again_after_a_restart() {
     assert_eq!(pty.cwd, before[0].cwd, "the folder is kept");
 
     // Closing it hands the session back to the agents.
+    h.call(Command::TerminalClose { id }).await;
     let pty = h.ptys.0.lock().unwrap().remove(0);
     drop(pty.output);
     pty.exited.send(Some(0)).unwrap();

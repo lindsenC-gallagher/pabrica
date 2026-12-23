@@ -603,7 +603,7 @@ impl Core {
                             .map(Into::into)
                     })
                     .unwrap_or_else(|| ".".into());
-                let r = self.start_terminal(PtySpec::shell(dir, size), None, now);
+                let r = self.start_terminal(PtySpec::shell(dir, size), None);
                 if let Ok(Reply::Terminal { id }) = &r
                     && let Some(t) = self.terminals.get_mut(id)
                 {
@@ -639,7 +639,14 @@ impl Core {
                 }
                 r
             }
-            TerminalClose { id } => self.to_terminal(id, PtyInput::Kill),
+            TerminalClose { id } => self.close_terminal(id, now),
+            SessionHandBack { id } => match self.terminal_of(&id) {
+                Some(t) => self.close_terminal(t, now),
+                None => {
+                    self.state.hand_back(&id, now);
+                    Ok(Reply::Ok)
+                }
+            },
             other => {
                 let mut r = self.state.handle(other, now);
                 // Temp runs live outside the state: chats here, set-up prompts in the registry.

@@ -129,8 +129,28 @@ impl Core {
     }
 
     /// A live terminal has session `id`.
-    pub(super) fn in_terminal(&self, id: &SessionId) -> bool {
-        (self.terminals.values()).any(|t| t.session.as_ref() == Some(id))
+    pub(super) fn terminal_of(&self, id: &SessionId) -> Option<TerminalId> {
+        let mut all = self.terminals.iter();
+        all.find(|(_, t)| t.session.as_ref() == Some(id))
+            .map(|(id, _)| *id)
+    }
+
+    /// I closed the terminal, or its view after the process ended: its session goes back now.
+    pub(super) fn close_terminal(
+        &mut self,
+        id: TerminalId,
+        now: Timestamp,
+    ) -> Result<Reply, EngineError> {
+        if let Some(s) = self.ended.remove(&id) {
+            if !self.bus.is_stopping() {
+                self.state.hand_back(&s, now);
+            }
+            return Ok(Reply::Ok);
+        }
+        if let Some(t) = self.terminals.get_mut(&id) {
+            t.asked = true;
+        }
+        self.to_terminal(id, PtyInput::Kill)
     }
 
     pub(super) fn open_session_terminal(
@@ -140,7 +160,14 @@ impl Core {
         container: Option<Container>,
         now: Timestamp,
     ) -> Result<Reply, EngineError> {
-        let t = self.state.take_over(&id, self.in_terminal(&id), now)?;
+        if self.state.closing.contains(&id) {
+            let why = "Claude in this session is still closing. Try again in a moment.";
+            return Err(EngineError::new(ErrorCode::Conflict, why));
+        }
+        let was_mine = self.state.is_interactive(&id);
+        let held = self.terminal_of(&id).is_some();
+        let t = self.state.take_over(&id, held, now)?;
+        self.ended.retain(|_, s| *s != id);
         let claude = self
             .deps
             .config
@@ -168,7 +195,12 @@ impl Core {
         if let Some(c) = &container {
             spec = spec.in_container(c, "claude");
         }
-        self.start_terminal(spec, Some(id), now)
+        let opened = self.start_terminal(spec, Some(id.clone()));
+        // A failure puts it back with who had it: at start that is me.
+        if opened.is_err() && !was_mine {
+            self.state.hand_back(&id, now);
+        }
+        opened
     }
 
     /// The folder whose dev container a session runs in, when its repo runs in one.
@@ -185,20 +217,11 @@ impl Core {
         &mut self,
         spec: PtySpec,
         session: Option<SessionId>,
-        now: Timestamp,
     ) -> Result<Reply, EngineError> {
         let internal = |e: String| EngineError::new(ErrorCode::Internal, e);
         let mut spec = spec;
         spec.env.extend(self.deps.options.agent_env.iter().cloned());
-        let pty = match self.deps.ptys.spawn(spec) {
-            Ok(p) => p,
-            Err(e) => {
-                if let Some(s) = &session {
-                    self.state.hand_back(s, now);
-                }
-                return Err(internal(e));
-            }
-        };
+        let pty = self.deps.ptys.spawn(spec).map_err(internal)?;
         let id = TerminalId(self.next_terminal);
         self.next_terminal += 1;
         let (ready_tx, mut ready_rx) = tokio::sync::oneshot::channel::<()>();
@@ -230,6 +253,7 @@ impl Core {
                 input: pty.input,
                 ready: Some(ready_tx),
                 session,
+                asked: false,
                 local: false,
                 folder: None,
             },

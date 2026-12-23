@@ -552,6 +552,25 @@ pub fn agent_working(t: &TaskView) -> bool {
         .is_some_and(|s| matches!(s.state, SessionState::Running | SessionState::Starting))
 }
 
+/// I have the task's Claude session open in a terminal.
+pub fn mine(t: &TaskView) -> bool {
+    (t.session.as_ref()).is_some_and(|s| s.state == SessionState::Interactive)
+}
+
+/// What to say before the task goes `to` another status, when that closes the session I have.
+pub fn closes_mine(t: &TaskView, to: pabrica_core::TaskStatus) -> Option<(String, String)> {
+    let again = match to {
+        pabrica_core::TaskStatus::Closed => {
+            "The conversation is kept. Take over on the task's Terminal tab opens it again."
+        }
+        _ => {
+            "The conversation is kept. Take over on the task's Terminal tab opens it again, until an agent starts the task afresh."
+        }
+    };
+    let title = format!("Your Claude session on {} closes", t.task.short_ref());
+    (mine(t) && t.task.status != to).then(|| (title, again.to_owned()))
+}
+
 /// What a drop on Closed skips for a task that has its own button, said before it happens.
 pub fn pr_left_alone(
     kind: pabrica_core::TaskKind,

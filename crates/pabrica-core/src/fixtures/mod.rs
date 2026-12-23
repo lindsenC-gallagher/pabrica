@@ -128,6 +128,19 @@ impl FakeState {
         Ok(())
     }
 
+    /// As the engine: a task that moved on ends the session I had, and its terminal goes.
+    fn end_mine(&mut self, task: &TaskId) -> Vec<Event> {
+        let mine = (self.sessions.iter_mut())
+            .find(|s| s.task_id.as_ref() == Some(task) && s.state == SessionState::Interactive);
+        let Some(s) = mine else { return Vec::new() };
+        s.state = SessionState::Ended;
+        let at = self.terminals.iter().position(|(_, id)| *id == s.id);
+        at.map(|i| self.terminals.remove(i).0)
+            .map(|id| Event::TerminalExited { id, code: None })
+            .into_iter()
+            .collect()
+    }
+
     fn todo_mut(&mut self, id: &TodoId) -> Result<&mut Todo, EngineError> {
         self.todos
             .iter_mut()
@@ -415,7 +428,9 @@ impl FakeState {
                         self.move_task(&id, TaskStatus::InProgress, why)?;
                     }
                 }
-                (Reply::Ok, board(vec![EntityRef::Task(id)]))
+                let mut events = self.end_mine(&id);
+                events.extend(board(vec![EntityRef::Task(id)]));
+                (Reply::Ok, events)
             }
             PlanApprove { id, note } => {
                 return self.handle(TaskTriage {
@@ -459,7 +474,9 @@ impl FakeState {
                     TaskStatus::Closed,
                     TransitionCause::Close { resolution },
                 )?;
-                (Reply::Ok, board(vec![EntityRef::Task(id)]))
+                let mut events = self.end_mine(&id);
+                events.extend(board(vec![EntityRef::Task(id)]));
+                (Reply::Ok, events)
             }
             TaskReopen { id, .. } => {
                 self.move_task(&id, TaskStatus::Waiting, TransitionCause::Reopen)?;
@@ -561,6 +578,11 @@ impl FakeState {
                 vec![],
             ),
             SessionTranscript { .. } => (Reply::Transcript(Vec::new()), vec![]),
+            SessionHandBack { id } => {
+                self.terminals.retain(|(_, s)| *s != id);
+                self.set_session(&id, SessionState::Interrupted)?;
+                (Reply::Ok, vec![])
+            }
             TerminalOpen {
                 target: crate::TerminalTarget::Session { id },
                 ..

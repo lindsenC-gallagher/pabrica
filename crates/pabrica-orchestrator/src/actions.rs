@@ -495,6 +495,10 @@ pub(crate) fn effect(e: &crate::state::Effect, at: Timestamp) -> ActionRecord {
             let name = format!("agent.{what}");
             (ActionKind::StateChange, name, s.to_string(), Value::Null)
         }
+        Effect::CloseTerminal(s) => {
+            let name = "terminal.close".into();
+            (ActionKind::StateChange, name, s.to_string(), Value::Null)
+        }
         Effect::RemoveWorkspace(r) => (
             ActionKind::StateChange,
             "workspace.remove".into(),

@@ -1677,6 +1677,7 @@ async fn take_over_pauses_the_agent_and_hands_back_on_exit() {
     assert_eq!(h.driver.count(), 1, "no agent restarts while I hold it");
 
     // I close the terminal without finishing: the agent resumes the same session.
+    h.call(Command::TerminalClose { id }).await;
     let pty = h.ptys.0.lock().unwrap().remove(0);
     drop(pty.output);
     pty.exited.send(Some(0)).unwrap();

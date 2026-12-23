@@ -213,6 +213,34 @@ impl Core {
         })
     }
 
+    /// Why a caller outside the window may not send `command`: it would end a session I have. Its
+    /// own Claude may still report on the task.
+    fn takes_mine(&self, caller: Option<&SessionId>, command: &Command) -> Option<String> {
+        let (task, row, reports) = match command {
+            Command::TaskMove { id, .. }
+            | Command::TaskClose { id, .. }
+            | Command::TaskAssign { id, .. } => (Some(id), None, false),
+            Command::TaskUpdate { id, patch } if patch.assignee.is_some() => {
+                (Some(id), None, false)
+            }
+            Command::TaskComplete { id, .. }
+            | Command::TaskBlock { id, .. }
+            | Command::TaskFail { id, .. } => (Some(id), None, true),
+            Command::RowClose { id } => (None, Some(id), false),
+            _ => return None,
+        };
+        let mine = (self.state.sessions.iter())
+            .filter(|s| s.state == SessionState::Interactive)
+            .filter(|s| !(reports && caller == Some(&s.id)))
+            .filter_map(|s| self.state.task(s.task_id.as_ref()?).ok())
+            .find(|t| Some(&t.id) == task || Some(&t.row_id) == row)?;
+        Some(format!(
+            "the user has the session of \"{}\" open in a terminal, so {} waits until they hand it back",
+            mine.title,
+            command.method()
+        ))
+    }
+
     /// Why an agent session may not send `command`: a write about another task or row (review 2, finding 2).
     pub(super) fn foreign(&self, session: Option<&SessionId>, command: &Command) -> Option<String> {
         let task = session
@@ -391,6 +419,11 @@ impl Core {
             .flatten()
             .or_else(|| self.foreign(session.as_ref(), &command))
             .or_else(|| {
+                let window = origin == Origin::Ui || socket_acts_as_window();
+                (session.is_some() || !window)
+                    .then(|| self.takes_mine(session.as_ref(), &command))?
+            })
+            .or_else(|| {
                 // Images are fetched with my token: never for an agent or a chat (review 3, finding 4).
                 (session.is_some() && matches!(command, Command::ImageGet { .. }))
                     .then(|| "image.get does not work from an agent session or a chat".to_owned())
@@ -457,6 +490,10 @@ impl Core {
                 self.ask_merge(pr, method, mine, reply);
             }
             command => self.execute(command, reply).await,
+        }
+        // Its own Claude ended the task: I read its last words, so that terminal is left open.
+        if let Some(s) = &session {
+            self.state.closing.remove(s);
         }
     }
 

@@ -227,6 +227,7 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "chat::StartTyping",
         "demo::OpenDemoControls",
         "detail::Allow",
+        "detail::HandBack",
         "detail::CloseRow",
         "detail::Assign",
         "detail::TakeOver",

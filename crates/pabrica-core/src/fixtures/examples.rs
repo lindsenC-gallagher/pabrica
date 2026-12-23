@@ -148,6 +148,7 @@ pub fn examples() -> Vec<Command> {
             allow: true,
             note: None,
         },
+        SessionHandBack { id: ses() },
         ArtifactAdd(NewArtifact {
             row_id: Some(row()),
             task_id: None,

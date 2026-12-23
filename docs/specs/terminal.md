@@ -101,8 +101,12 @@ Left:
 - **Who has a session (2026-12-23):**
   - **Quit:** the window tells the engine before it closes any terminal (`EngineHandle::stopping`), so your sessions are still yours at the next start. The window's X goes the same way as Quit.
   - **A tab you show later** starts Claude only if the session is still Interactive and is still its task's current one. Otherwise the tab says why and has a Take over button.
-  - **A terminal that does not open** is dropped, so Take over tries again. If its dev container does not start, the session goes back to its agent.
-  - **Two taken-over sessions of one task:** at start only the task's current one is yours, and the other is handed back.
+  - **A terminal that does not open** is dropped, so Take over tries again. If its dev container does not start, the session is still with whoever had it. One you had at the last quit has Try again (`Ctrl+Shift+T`) and Hand back (`Ctrl+Shift+H`) in the tab.
+  - **Two taken-over sessions of one task:** at start only the task's current one is yours, and the other is handed back. A notification names it and is there until you close it.
+  - **No agent starts beside you:** the scheduler skips the rows of a session you have, and of one whose terminal is still closing. An answer, a triage, a permission or a retry is refused with "You have this session. Hand it back first.", and your text is still in its box.
+  - **A move or a close ends the session.** The window asks first (`Alt+Y`). The engine then closes the terminal, and the tab says what happened. Take over opens the conversation again.
+  - **Agents, chats and socket clients** cannot move, close, reassign or complete a task while you have its session. Your own Claude in that terminal can still complete it.
+  - **Claude ends by itself:** the session goes back to the agents after 15 seconds, so a Windows sign-out does not hand it over. Closing the terminal hands it back at once.
   - **A link in a session tab** opens in the detail pane beside the board, and the session goes on.
   - Tests: `take_over_tests.rs` (engine) and `session_tests.rs` (window).
 - **Dev containers (2026-12-18):** for a repo with `devcontainer`, `Ctrl+T` opens `bash` and "Take over" runs `claude --resume` inside the clone's dev container, with `docker exec -it` (`PtySpec::in_container`). The take-over attaches off the engine loop and comes back as `Internal::TakeOverReady`.

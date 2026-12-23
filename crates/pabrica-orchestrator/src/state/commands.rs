@@ -273,6 +273,7 @@ impl State {
         fresh: bool,
         now: Timestamp,
     ) -> Result<(), EngineError> {
+        self.not_while_mine(id)?;
         let i = self.task_index(id)?;
         let Some(BlockReason::AgentFailed { error }) = self.tasks[i].block.clone() else {
             return Err(EngineError::new(
@@ -317,6 +318,7 @@ impl State {
         text: String,
         now: Timestamp,
     ) -> Result<(), EngineError> {
+        self.not_while_mine(id)?;
         let task = self.task(id)?.clone();
         if task.block == Some(BlockReason::ReplyDraft) {
             return Err(EngineError::new(
@@ -395,6 +397,9 @@ impl State {
             .session(s)
             .cloned()
             .ok_or_else(|| EngineError::not_found(format!("session {s}")))?;
+        if let Some(t) = &session.task_id {
+            self.not_while_mine(t)?;
+        }
         self.pending_permissions.remove(s);
         self.transcript(
             s,

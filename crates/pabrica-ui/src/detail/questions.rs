@@ -76,6 +76,9 @@ impl DetailPane {
         let DetailTarget::Task(id) = self.target.clone() else {
             return;
         };
+        if !self.agent_can_hear(cx) {
+            return;
+        }
         let items = self.open_questions().to_vec();
         let texts: Vec<String> = (self.answers.boxes.iter())
             .map(|b| b.read(cx).value().to_string())

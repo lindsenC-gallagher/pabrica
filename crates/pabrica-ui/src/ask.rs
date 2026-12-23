@@ -106,6 +106,21 @@ pub fn one_act(
     answers(alert, vec![keep, act.danger()])
 }
 
+/// Asks before an act that closes the Claude session I have; `asked` is from `nav::closes_mine`.
+pub fn closes_mine(
+    asked: (String, String),
+    window: &mut Window,
+    cx: &mut App,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let run = Rc::new(run);
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let run = run.clone();
+        let alert = alert.title(asked.0.clone()).description(asked.1.clone());
+        one_act(alert, "Close it", 'y', "Cancel", move |w, cx| run(w, cx))
+    });
+}
+
 /// The key context of a question, for a form that asks one in its own dialog.
 pub const CONTEXT: &str = "Question";
 const ALT: [&str; 26] = [

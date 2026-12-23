@@ -370,20 +370,35 @@ fn runs_in(pane: &DetailPane) -> Option<&'static str> {
 fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement {
     let has_session = pane.task.as_ref().is_some_and(|t| t.session.is_some());
     let Some(term) = pane.terminal().cloned() else {
+        let hand_back = pane.mine().then(|| {
+            Button::new("hand-back-closed")
+                .debug_selector(|| "hand-back-closed".into())
+                .label("Hand back")
+                .child(crate::keymap::key_hint("Ctrl+Shift+H"))
+                .small()
+                .ghost()
+                .on_click(cx.listener(|this, _, _, cx| this.hand_back(cx)))
+        });
         return v_flex()
             .gap_2()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child(if has_session {
+            .child(if pane.mine() {
+                "You have this session, but it is not open in a terminal."
+            } else if has_session {
                 "Take over runs `claude --resume` on this session in a terminal you can type in."
             } else {
                 "This task has no session yet, so there is nothing to take over."
             })
             .children(runs_in(pane))
             .child(
-                h_flex().child(
+                h_flex().gap_2().children(hand_back).child(
                     Button::new("take-over-tab")
-                        .label("Take over")
+                        .label(if pane.mine() {
+                            "Try again"
+                        } else {
+                            "Take over"
+                        })
                         .child(crate::keymap::key_hint("Ctrl+Shift+T"))
                         .small()
                         .primary()

@@ -30,6 +30,8 @@ pub(crate) const RETRY_DELAY_SECS: i64 = 15;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Control(SessionId, AgentControl),
+    /// Close the terminal I had this session in: its task moved on.
+    CloseTerminal(SessionId),
     RemoveWorkspace(Row),
     /// Push the row's branch to `origin` after a develop or fix task (E2E).
     PushBranch(Row),
@@ -124,6 +126,11 @@ pub struct State {
     pub board_filter: BoardFilter,
     /// Sessions with a live process the engine can talk to.
     pub live: HashSet<SessionId>,
+    /// Ended sessions I had, until the Claude in their terminal is gone.
+    pub closing: HashSet<SessionId>,
+    /// Sessions I have whose terminal ended by itself, and when they go back. A shutdown can end
+    /// `claude` before pabrica, and those are still mine at the next start.
+    pub gone_at: HashMap<SessionId, Timestamp>,
     /// Ended sessions whose process is finishing its last turn; each holds a slot until it exits.
     pub finishing: HashSet<SessionId>,
     /// Text to send when a requeued task's session resumes.
@@ -275,6 +282,8 @@ impl State {
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_else(|| config.ui.board.filters.clone()),
             live: HashSet::new(),
+            closing: HashSet::new(),
+            gone_at: HashMap::new(),
             finishing: HashSet::new(),
             pending_prompt: loaded
                 .kv
@@ -457,6 +466,7 @@ impl State {
             .collect();
         for id in old {
             self.hand_back(&id, now);
+            self.tell_handed_back(&id, now);
         }
         for i in 0..self.sessions.len() {
             if !is_running(&self.sessions[i]) {

@@ -167,12 +167,18 @@ impl State {
         self.monitors.remove(id);
         self.handoffs.remove(id);
         self.compacting.remove(id);
+        self.gone_at.remove(id);
         if let Some(s) = self.session_mut(id)
             && s.state != SessionState::Ended
         {
+            let mine = s.state == SessionState::Interactive;
             s.state = SessionState::Ended;
             s.updated_at = now;
             self.save_session(id);
+            if mine {
+                self.closing.insert(id.clone());
+                self.out.effects.push(Effect::CloseTerminal(id.clone()));
+            }
         }
     }
 
@@ -201,6 +207,7 @@ impl State {
             paused: self.paused,
             in_place: &self.in_place,
             live: &self.live,
+            closing: &self.closing,
             finishing: self.finishing.len(),
             snoozed: &snoozed,
             manual_kinds: &self.manual_kinds,

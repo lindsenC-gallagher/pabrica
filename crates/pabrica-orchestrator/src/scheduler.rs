@@ -18,6 +18,8 @@ pub struct SchedInput<'a> {
     pub in_place: &'a HashSet<RepoId>,
     /// Sessions with a live process; one waiting on me still holds its slot.
     pub live: &'a HashSet<SessionId>,
+    /// Sessions I had whose terminal is still closing.
+    pub closing: &'a HashSet<SessionId>,
     /// Processes told to finish after their task closed; each holds a slot until it exits.
     pub finishing: usize,
     /// Snoozed tasks stay off the queue until they wake.
@@ -123,6 +125,17 @@ pub fn plan_explained(input: &SchedInput) -> (Vec<Assignment>, Vec<Skip>) {
         )
     });
 
+    // I work in these rows' folders, whatever the task's status: no agent may join me there.
+    let yours: HashSet<&RowId> = (input.sessions.iter())
+        .filter(|s| s.state == SessionState::Interactive || input.closing.contains(&s.id))
+        .filter_map(|s| {
+            input
+                .tasks
+                .iter()
+                .find(|t| Some(&t.id) == s.task_id.as_ref())
+        })
+        .map(|t| &t.row_id)
+        .collect();
     let mut in_flight = in_flight_rows(input.tasks);
     let holds_slot = |s: &&Session| {
         is_running(s) || (s.state == SessionState::WaitingHuman && input.live.contains(&s.id))
@@ -158,6 +171,10 @@ pub fn plan_explained(input: &SchedInput) -> (Vec<Assignment>, Vec<Skip>) {
     for t in ready {
         if running >= input.limits.max_parallel_agents {
             skips.push((t.id.clone(), "max_parallel_agents"));
+            continue;
+        }
+        if yours.contains(&t.row_id) {
+            skips.push((t.id.clone(), "session_yours"));
             continue;
         }
         let cap = input.limits.max_active_rows;
@@ -315,6 +332,7 @@ mod tests {
         paused: bool,
         in_place: HashSet<RepoId>,
         live: HashSet<SessionId>,
+        closing: HashSet<SessionId>,
         finishing: usize,
         snoozed: HashSet<TaskId>,
         manual_kinds: std::collections::BTreeSet<TaskKind>,
@@ -351,6 +369,7 @@ mod tests {
                 paused: false,
                 in_place: HashSet::new(),
                 live: HashSet::new(),
+                closing: HashSet::new(),
                 finishing: 0,
                 snoozed: HashSet::new(),
                 manual_kinds: Default::default(),
@@ -439,6 +458,7 @@ mod tests {
                 paused: self.paused,
                 in_place: &self.in_place,
                 live: &self.live,
+                closing: &self.closing,
                 finishing: self.finishing,
                 snoozed: &self.snoozed,
                 manual_kinds: &self.manual_kinds,

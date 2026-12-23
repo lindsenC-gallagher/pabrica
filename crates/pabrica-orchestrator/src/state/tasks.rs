@@ -249,6 +249,7 @@ impl State {
         note: Option<String>,
         now: Timestamp,
     ) -> Result<(), EngineError> {
+        self.not_while_mine(id)?;
         let task = self.task(id)?.clone();
         if matches!(task.kind, TaskKind::Plan | TaskKind::FillTfs)
             || task.block == Some(BlockReason::ReplyDraft)
