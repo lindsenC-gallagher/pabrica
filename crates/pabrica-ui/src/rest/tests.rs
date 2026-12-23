@@ -392,3 +392,32 @@ fn the_list_is_worked_by_key_and_the_editor_follows_its_cursor() {
         assert!(p.dirty(cx), "typing lands in the editor")
     });
 }
+
+#[test]
+fn every_toolbar_button_fits_beside_the_sidebar_at_the_smallest_window() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = folder();
+    let deep = d
+        .path()
+        .join("a-long-folder-name")
+        .join("another-long-folder-name/rest");
+    std::fs::create_dir_all(&deep).unwrap();
+    let envs: Vec<String> = (0..8)
+        .map(|i| format!("\"environment-{i}\": {{}}"))
+        .collect();
+    let (page, cx) = open(app, deep.clone());
+    // 1100 px less the sidebar at its widest usual size.
+    for (width, env) in [
+        (800.0, "{}".to_owned()),
+        (800.0, format!("{{{}}}", envs.join(","))),
+    ] {
+        std::fs::write(deep.join(ENV_FILE), env).unwrap();
+        page.update_in(cx, |p, window, cx| p.reload(window, cx));
+        cx.simulate_resize(gpui::size(px(width), px(600.0)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let b = cx.debug_bounds("rest-buttons").expect("drawn");
+        assert!(b.left() >= px(0.0) && b.right() <= px(width), "{b:?}");
+        assert!(b.bottom() < px(300.0), "{b:?}");
+    }
+}

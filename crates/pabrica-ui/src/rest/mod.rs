@@ -1199,30 +1199,38 @@ impl RestPage {
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let dirty = self.dirty(cx);
-        let mut bar =
-            h_flex()
-                .px_3()
-                .py_2()
-                .gap_2()
-                .border_b_1()
-                .border_color(theme.border)
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("REST"))
-                .child(div().text_xs().text_color(theme.muted_foreground).child(
-                    SelectableText::new("rest-dir", self.dir.display().to_string()),
-                ))
-                .child(div().flex_1());
+        let muted = |id: &'static str, text: String, tip: String| {
+            div()
+                .id(id)
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(text)
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+        };
+        let dir = self.dir.display().to_string();
+        let copies = [("Copy path", dir.clone())];
+        let mut left = h_flex().min_w_0().flex_wrap().gap_2().child(
+            muted("rest-dir", short_path(&self.dir), dir)
+                .context_menu(move |menu, _, _| crate::copy::menu(menu, &copies)),
+        );
         if self.envs.is_empty() {
-            bar = bar.child(div().text_xs().text_color(theme.muted_foreground).child(
-                match &self.env_error {
-                    Some(e) => e.clone(),
-                    None => "No environments: open Environments to add some".into(),
-                },
-            ));
+            left = left.child(match &self.env_error {
+                Some(e) => muted("rest-no-env", e.clone(), e.clone()).max_w(px(260.0)),
+                None => muted(
+                    "rest-no-env",
+                    "No environments".into(),
+                    "Open Environments in the list to add some".into(),
+                ),
+            });
         } else {
-            bar = bar.child(hint(ENV_KEYS));
+            left = left.child(hint(ENV_KEYS));
             for (i, name) in self.envs.iter().enumerate() {
                 let n = name.clone();
-                bar = bar.child(
+                left = left.child(
                     Button::new(("rest-env", i))
                         .label(name.clone())
                         .small()
@@ -1231,38 +1239,55 @@ impl RestPage {
                 );
             }
         }
-        bar.child(
-            Button::new("rest-new-file")
-                .label("New file")
-                .small()
-                .ghost()
-                .child(hint(NEW_FILE_KEYS))
-                .on_click(cx.listener(|this, _, window, cx| this.start_new_file(window, cx))),
-        )
-        .child(
-            Button::new("rest-new-request")
-                .label("New request")
-                .small()
-                .ghost()
-                .child(hint(NEW_REQUEST_KEYS))
-                .on_click(cx.listener(|this, _, window, cx| this.new_request(window, cx))),
-        )
-        .child(
-            Button::new("rest-save")
-                .label(if dirty { "Save *" } else { "Save" })
-                .small()
-                .ghost()
-                .child(hint(SAVE_KEYS))
-                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-        )
-        .child(
-            Button::new("rest-send")
-                .label(if self.busy { "Sending..." } else { "Send" })
-                .small()
-                .primary()
-                .child(hint(SEND_KEYS))
-                .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
-        )
+        let buttons = h_flex()
+            .debug_selector(|| "rest-buttons".into())
+            .max_w_full()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                Button::new("rest-new-file")
+                    .label("New file")
+                    .small()
+                    .ghost()
+                    .child(hint(NEW_FILE_KEYS))
+                    .on_click(cx.listener(|this, _, window, cx| this.start_new_file(window, cx))),
+            )
+            .child(
+                Button::new("rest-new-request")
+                    .label("New request")
+                    .small()
+                    .ghost()
+                    .child(hint(NEW_REQUEST_KEYS))
+                    .on_click(cx.listener(|this, _, window, cx| this.new_request(window, cx))),
+            )
+            .child(
+                Button::new("rest-save")
+                    .label(if dirty { "Save *" } else { "Save" })
+                    .small()
+                    .ghost()
+                    .child(hint(SAVE_KEYS))
+                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+            )
+            .child(
+                Button::new("rest-send")
+                    .label(if self.busy { "Sending..." } else { "Send" })
+                    .small()
+                    .primary()
+                    .child(hint(SEND_KEYS))
+                    .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+            );
+        // Too narrow for one line, the buttons take a second one rather than run off the edge.
+        h_flex()
+            .flex_none()
+            .flex_wrap()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(left)
+            .child(div().flex_1())
+            .child(buttons)
     }
 
     fn response_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {

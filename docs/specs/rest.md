@@ -87,7 +87,8 @@ Offsets are a number and a unit: `y`, `M`, `w`, `d`, `h`, `m`, `s` or `ms`. Cust
 
 Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Settings → General → **REST page** (`features.rest`, on by default) hides it and makes `rest.send` refuse.
 
-- **Where the files are:** `<config>/rest/`, such as `~/.config/pabrica/rest/`. The page shows the path at the top, and you can select and copy it.
+- **Where the files are:** `<config>/rest/`, such as `~/.config/pabrica/rest/`. The top of the page shows the last two folders. Hover for the full path; right-click to copy it.
+- **Toolbar:** in a narrow window the buttons move to a second line, so every one stays on screen (`every_toolbar_button_fits_beside_the_sidebar_at_the_smallest_window`).
 - **Left:** each `.http` file, the requests of the open one, then **Environments** (`http-client.env.json`). Clicking a request puts the cursor on it.
 - **Rename a file:** press F2 for the open file, double-click a name, or right-click it and pick **Rename**. A box opens over the name with everything but `.http` selected. Enter renames, Esc cancels.
   - The file stays open and selected, with its cursor, unsaved edits and history. A rename does not save the file.

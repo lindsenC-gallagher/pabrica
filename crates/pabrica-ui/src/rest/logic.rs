@@ -41,6 +41,18 @@ pub fn list_files(dir: &Path) -> Vec<String> {
     out
 }
 
+/// A long folder path as its last two folders: `…\pabrica\rest`.
+pub fn short_path(path: &Path) -> String {
+    let parts: Vec<_> = path.iter().map(|p| p.to_string_lossy()).collect();
+    match parts.as_slice() {
+        [_, _, .., a, b] => {
+            let sep = std::path::MAIN_SEPARATOR;
+            format!("…{sep}{a}{sep}{b}")
+        }
+        _ => path.display().to_string(),
+    }
+}
+
 /// The environment names in `dir`'s env file. No file means none; a broken one says why.
 pub fn env_names(dir: &Path) -> Result<Vec<String>, String> {
     match std::fs::read_to_string(dir.join(ENV_FILE)) {
@@ -341,6 +353,16 @@ mod tests {
         );
         assert_eq!(add_request("", 1).1, 1);
         assert!(requests("GET https://x\nbad header\n").is_err());
+    }
+
+    #[test]
+    fn a_long_path_shows_its_last_two_folders() {
+        let long: std::path::PathBuf = ["home", "me", ".config", "pabrica", "rest"]
+            .iter()
+            .collect();
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(short_path(&long), format!("…{sep}pabrica{sep}rest"));
+        assert_eq!(short_path(Path::new("rest")), "rest");
     }
 
     #[test]
