@@ -1,8 +1,8 @@
 //! Several questions from one agent, each answered in its own box (T76).
 
-use gpui::{AppContext, Context, Entity, ParentElement, Styled, Subscription, Window, div, px};
+use gpui::{AppContext, Context, Entity, ParentElement, Styled, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use pabrica_core::{BlockReason, Command, QuestionItem};
 
@@ -13,7 +13,6 @@ use super::{DetailPane, DetailTarget};
 pub(super) struct Answers {
     key: String,
     pub boxes: Vec<Entity<TextareaState>>,
-    _subs: Vec<Subscription>,
 }
 
 /// The reply to the agent: one numbered line per question.
@@ -66,22 +65,11 @@ impl DetailPane {
                 None => "Answer, or ask a question back".to_owned(),
             };
             let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(hint));
-            crate::unsaved::watch_text(&input, "an answer to the agent", cx);
-            answers._subs.push(cx.subscribe_in(
-                &input,
-                window,
-                |this, _, ev: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter {
-                        secondary: true, ..
-                    } = ev
-                    {
-                        this.send_answers(window, cx);
-                    }
-                },
-            ));
+            crate::unsaved::watch_text(&input, self.on_this("an answer to the agent"), cx);
             answers.boxes.push(input);
         }
         self.answers = answers;
+        self.relisten = true;
     }
 
     pub(super) fn send_answers(&mut self, window: &mut Window, cx: &mut Context<Self>) {

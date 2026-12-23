@@ -71,7 +71,11 @@ impl DetailPane {
         .detach();
     }
 
-    fn accept(&mut self, id: DecisionId, cx: &mut Context<Self>) {
+    pub(super) fn accept(&mut self, id: DecisionId, cx: &mut Context<Self>) {
+        if self.signoff.rejecting.as_ref() == Some(&id) {
+            self.signoff.rejecting = None;
+            self.signoff.note = None;
+        }
         self.run(
             vec![Command::DecisionReview {
                 id,
@@ -89,6 +93,8 @@ impl DetailPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let what = self.on_this("a sign-off note");
+        self.relisten = true;
         let note = self
             .signoff
             .note
@@ -96,7 +102,7 @@ impl DetailPane {
                 let note = cx.new(|cx| {
                     InputState::new(window, cx).placeholder("Why, and what the agent should do")
                 });
-                crate::unsaved::watch_text(&note, "a sign-off note", cx);
+                crate::unsaved::watch_text(&note, what, cx);
                 note
             })
             .clone();
@@ -108,7 +114,7 @@ impl DetailPane {
         cx.notify();
     }
 
-    fn reject(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reject(&mut self, cx: &mut Context<Self>) {
         let (Some(id), Some(note)) = (self.signoff.rejecting.clone(), self.signoff.note.clone())
         else {
             return;

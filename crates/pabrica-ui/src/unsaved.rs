@@ -82,7 +82,9 @@ impl Typed for TextareaState {
 
 /// Registers a box whose text is lost until I send or save it myself, such as a reply. Call it
 /// with the box as it opens: only a change from that counts.
-pub fn watch_text<T: Typed>(input: &Entity<T>, what: &'static str, cx: &mut App) {
+pub fn watch_text<T: Typed>(input: &Entity<T>, what: impl Into<String>, cx: &mut App) {
+    let what = what.into();
+    let name = what.clone();
     let start = input.read(cx).typed();
     let first = start.clone();
     crate::recovery::keep(input, cx, move |t, _| {
@@ -90,7 +92,7 @@ pub fn watch_text<T: Typed>(input: &Entity<T>, what: &'static str, cx: &mut App)
         let new = now != first && !now.trim().is_empty();
         let lost = || crate::recovery::Lost {
             kind: crate::recovery::BOX.into(),
-            name: what.into(),
+            name: name.clone(),
             text: now.to_string(),
             base: None,
         };
@@ -102,14 +104,14 @@ pub fn watch_text<T: Typed>(input: &Entity<T>, what: &'static str, cx: &mut App)
 /// As [`watch_text`], for a secret: its text never goes to the recovery file.
 pub fn watch_secret<T: Typed>(input: &Entity<T>, cx: &mut App) {
     let start = input.read(cx).typed();
-    watch_typed(input, start, "a secret", cx);
+    watch_typed(input, start, "a secret".into(), cx);
 }
 
-fn watch_typed<T: Typed>(input: &Entity<T>, start: SharedString, what: &'static str, cx: &mut App) {
+fn watch_typed<T: Typed>(input: &Entity<T>, start: SharedString, what: String, cx: &mut App) {
     let names = move |t: &T, _: &App| {
         let now = t.typed();
         let new = now != start && !now.trim().is_empty();
-        new.then(|| what.to_owned()).into_iter().collect()
+        new.then(|| what.clone()).into_iter().collect()
     };
     add(input, cx, names, None);
 }

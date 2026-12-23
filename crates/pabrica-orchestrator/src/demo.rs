@@ -73,6 +73,16 @@ pub fn seed_if_empty(paths: &Paths) -> anyhow::Result<bool> {
     if paths.config_file().exists() || db.exists() {
         return Ok(false);
     }
+    // Left by a first run that was cut short. Nothing was seeded, so nothing in them is mine.
+    for f in std::fs::read_dir(&paths.config_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if (f.file_name().to_str()).is_some_and(|n| pabrica_config::temp_writer(n).is_some()) {
+            std::fs::remove_file(f.path()).context("clearing the demo folder")?;
+        }
+    }
     let config = ConfigStore::open(paths.config_file()).context("writing the demo config")?;
     futures::executor::block_on(config.patch(demo_config_patch()))
         .context("writing the demo config")?;
@@ -555,6 +565,19 @@ mod tests {
         );
         drop(store);
         assert!(!seed_if_empty(&p).unwrap(), "a second run must not reseed");
+    }
+
+    #[test]
+    fn a_first_run_cut_short_is_seeded_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = demo_paths(dir.path());
+        std::fs::create_dir_all(&p.config_dir).unwrap();
+        let kept = p.config_dir.join(".config.yaml.41.pabrica-tmp");
+        let mine = p.config_dir.join("notes.txt");
+        std::fs::write(&kept, "half").unwrap();
+        std::fs::write(&mine, "keep").unwrap();
+        assert!(seed_if_empty(&p).unwrap());
+        assert!(p.config_file().exists() && !kept.exists() && mine.exists());
     }
 
     #[test]

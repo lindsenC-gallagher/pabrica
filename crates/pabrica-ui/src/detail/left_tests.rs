@@ -90,7 +90,6 @@ fn half_typed_text_belongs_to_the_task_it_was_typed_on() {
             assert_eq!(p.typed_reply(cx), "");
             assert!(p.answers.boxes.is_empty() && p.desc_edit.is_none());
             assert!(p.signoff.note.is_none() && p.signoff.rejecting.is_none());
-            assert!(p.has_typed(cx), "closing the pane would lose it");
         });
         let unsaved = cx.update(|_, cx| crate::unsaved::names(cx));
         for what in [
@@ -99,7 +98,10 @@ fn half_typed_text_belongs_to_the_task_it_was_typed_on() {
             "a description",
             "a sign-off note",
         ] {
-            assert!(unsaved.iter().any(|n| n == what), "{what}: {unsaved:?}");
+            assert!(
+                unsaved.iter().any(|n| n.starts_with(what)),
+                "{what}: {unsaved:?}"
+            );
         }
 
         pane.update_in(cx, |p, window, cx| {
@@ -291,5 +293,87 @@ fn a_work_item_that_fails_says_so_on_a_row_whose_pr_loaded() {
         });
         settle(engine, cx);
         pane.read_with(cx, |p, _| assert!(p.remote_note.is_some()));
+    });
+}
+
+/// A note goes out once: the next approval must not send it again.
+#[test]
+fn a_note_is_taken_out_of_the_box_as_it_goes() {
+    type Act = fn(&mut DetailPane, &mut Context<DetailPane>);
+    let acts: [Act; 3] = [
+        |p, cx| p.triage(true, cx),
+        |p, cx| p.retry(false, cx),
+        |p, cx| p.send_back(cx),
+    ];
+    let mut state = FakeState::sample();
+    state.tasks[0].block = Some(BlockReason::AgentFailed {
+        error: "stopped".into(),
+    });
+    let (a, _) = tasks(&state);
+    on_pane(state, a, move |engine, pane, cx| {
+        for (i, act) in acts.into_iter().enumerate() {
+            pane.update_in(cx, |p, window, cx| {
+                p.type_reply("do not use the blue door", window, cx);
+                let t = p.task.as_mut().unwrap();
+                t.view.task.id = "no_such_task".into();
+                t.row.id = "no_such_row".into();
+                act(p, cx);
+            });
+            settle(engine, cx);
+            pane.read_with(cx, |p, cx| {
+                assert_eq!(p.typed_reply(cx), "", "{i}");
+                let e = p.error.clone().unwrap_or_default();
+                assert!(e.contains("do not use the blue door"), "{i}: {e}");
+            });
+        }
+    });
+}
+
+#[test]
+fn accepting_a_decision_ends_the_rejection_i_was_writing() {
+    let state = FakeState::sample();
+    let (a, _) = tasks(&state);
+    on_pane(state, a, |_, pane, cx| {
+        pane.update_in(cx, |p, window, cx| {
+            p.start_reject("dec_1".into(), window, cx);
+            p.accept("dec_2".into(), cx);
+            assert_eq!(p.signoff.rejecting, Some("dec_1".into()));
+            p.accept("dec_1".into(), cx);
+            assert!(p.signoff.rejecting.is_none() && p.signoff.note.is_none());
+        });
+    });
+}
+
+/// Text that moved to another pane is sent from there with Ctrl+Enter, once.
+#[test]
+fn ctrl_enter_sends_text_that_came_from_another_pane() {
+    let state = FakeState::sample();
+    let (a, b) = tasks(&state);
+    on_pane(state, a.clone(), move |engine, pane, cx| {
+        let first = cx.update(|_, cx| cx.new(|cx| DetailPane::new(engine.clone(), a.clone(), cx)));
+        settle(engine, cx);
+        first.update_in(cx, |p, window, cx| p.type_reply("typed", window, cx));
+        pane.update(cx, |p, cx| p.open(b, cx));
+        settle(engine, cx);
+        pane.update(cx, |p, cx| p.open(a, cx));
+        settle(engine, cx);
+        assert_eq!(first.read_with(cx, |p, cx| p.typed_reply(cx)), "");
+        let input = pane.read_with(cx, |p, cx| {
+            assert_eq!(p.typed_reply(cx), "typed");
+            p.reply.clone().unwrap()
+        });
+        input.update(cx, |_, cx| {
+            cx.emit(InputEvent::PressEnter {
+                secondary: true,
+                shift: false,
+            })
+        });
+        settle(engine, cx);
+        pane.read_with(cx, |p, cx| {
+            assert_eq!(p.typed_reply(cx), "");
+            // The fake task is closed, so it went out and came back.
+            let e = p.error.clone().unwrap_or_default();
+            assert!(e.ends_with("What you typed: typed"), "{e}");
+        });
     });
 }

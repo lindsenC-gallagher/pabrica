@@ -77,3 +77,63 @@ fn a_closed_task_pane_gives_back_what_i_typed_on_that_task() {
         }
     });
 }
+
+/// However a pane was opened and closed, its text is back wherever its task is opened next.
+#[test]
+fn typed_text_is_back_in_every_kind_of_pane() {
+    use crate::detail::{DetailPane, DetailTarget};
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let task = pabrica_core::fixtures::FakeState::sample().tasks[0].clone();
+        let entity = EntityRef::Task(task.id.clone());
+        type Cx = gpui::VisualTestContext;
+        let board = |cx: &mut Cx| -> Entity<DetailPane> {
+            ws.update_in(cx, |w, window, cx| w.go(Route::Board, window, cx));
+            let board = ws.read_with(cx, |w, _| w.board.clone());
+            let target = DetailTarget::Task(task.id.clone());
+            board.update(cx, |b, cx| b.open_detail(target, None, cx));
+            settle(cx);
+            board.read_with(cx, |b, _| b.detail_pane()).unwrap()
+        };
+        let palette = |cx: &mut Cx| -> Entity<DetailPane> {
+            let to = Route::Entity(entity.clone());
+            ws.update_in(cx, |w, window, cx| w.go(to, window, cx));
+            settle(cx);
+            ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone())
+        };
+        let preview = |cx: &mut Cx| -> Entity<DetailPane> {
+            let e = entity.clone();
+            ws.update_in(cx, |w, window, cx| w.open_preview(e, window, cx));
+            settle(cx);
+            ws.read_with(cx, |w, _| w.preview.as_ref().unwrap().pane.clone())
+        };
+        let has = |pane: Entity<DetailPane>, cx: &mut Cx, on: &str| {
+            assert_eq!(
+                pane.read_with(cx, |p, cx| p.typed_reply(cx)),
+                "typed",
+                "{on}"
+            );
+        };
+
+        board(cx).update_in(cx, |p, w, cx| p.type_reply("typed", w, cx));
+        has(palette(cx), cx, "board to palette");
+        // Esc.
+        ws.update_in(cx, |w, window, cx| {
+            w.run_named("pabrica::Dismiss", window, cx)
+        });
+        ws.read_with(cx, |w, _| assert!(w.detail.is_none()));
+        settle(cx);
+        let unsaved = cx.update(|_, cx| crate::unsaved::names(cx));
+        let name = format!("a reply to the agent on \"{}\"", task.title);
+        assert_eq!(unsaved, [name]);
+        has(preview(cx), cx, "palette to preview");
+        ws.update_in(cx, |w, _, cx| w.switch_tab(None, cx));
+        settle(cx);
+        has(board(cx), cx, "preview to board");
+        has(palette(cx), cx, "board to palette again");
+        ws.update_in(cx, |w, window, cx| w.go(Route::Todo, window, cx));
+        settle(cx);
+        has(preview(cx), cx, "a page change");
+    });
+}

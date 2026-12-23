@@ -47,8 +47,6 @@ pub struct BoardView {
     detail: Option<Entity<DetailPane>>,
     /// Panes with text half typed, closed by another panel.
     aside: Vec<Entity<DetailPane>>,
-    /// Panes I closed with half-typed text in them.
-    closed: Vec<Entity<DetailPane>>,
     /// The kind a quick-added row gets without a `kind:` prefix.
     new_row_kind: RowKind,
     /// Repos from config, for the new-row form, and the one picked there.
@@ -184,7 +182,6 @@ impl BoardView {
             agents: Vec::new(),
             detail: None,
             aside: Vec::new(),
-            closed: Vec::new(),
             new_row_kind: RowKind::Feature,
             repos: Vec::new(),
             repo_remotes: Vec::new(),
@@ -661,20 +658,6 @@ impl BoardView {
         tab: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        // One put aside with half-typed text comes back as it was.
-        let has = |d: &DetailPane| d.target() == &target || d.keeps_text_of(&target);
-        if !self.detail.as_ref().is_some_and(|d| has(d.read(cx))) {
-            let at = |panes: &[Entity<DetailPane>]| panes.iter().position(|d| has(d.read(cx)));
-            let back = match (at(&self.aside), at(&self.closed)) {
-                (Some(i), _) => Some(self.aside.remove(i)),
-                (_, Some(i)) => Some(self.closed.remove(i)),
-                _ => None,
-            };
-            if let Some(d) = back {
-                self.close_keeping_text(cx);
-                self.detail = Some(d);
-            }
-        }
         match &self.detail {
             Some(d) => d.update(cx, |d, cx| {
                 if d.target() != &target {
@@ -736,18 +719,8 @@ impl BoardView {
         }
     }
 
-    /// Closes the pane. One with half-typed text is kept for when its task is opened again.
-    fn close_keeping_text(&mut self, cx: &mut Context<Self>) {
-        if let Some(d) = self.detail.take()
-            && d.read(cx).has_typed(cx)
-        {
-            d.update(cx, |d, _| d.away = true);
-            self.closed.push(d);
-        }
-    }
-
     fn close_detail(&mut self, cx: &mut Context<Self>) {
-        self.close_keeping_text(cx);
+        self.detail = None;
         self.refocus = true;
         cx.notify();
     }

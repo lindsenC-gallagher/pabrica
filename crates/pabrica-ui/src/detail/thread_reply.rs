@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use pabrica_core::{Command, ReviewThreadView};
 
@@ -17,7 +17,7 @@ use super::views::markdown;
 /// The one reply being written, on the thread `thread`.
 pub(crate) struct ThreadReply {
     thread: String,
-    input: Entity<TextareaState>,
+    pub(super) input: Entity<TextareaState>,
     /// The text waiting for Post reply or Discard.
     pub(super) draft: Option<String>,
     pub(super) sending: bool,
@@ -66,16 +66,8 @@ impl DetailPane {
         cx: &mut Context<Self>,
     ) {
         let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("Write a reply"));
-        crate::unsaved::watch_text(&input, "a reply to a review comment", cx);
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter {
-                secondary: true, ..
-            } = ev
-            {
-                this.post_thread_reply(window, cx);
-            }
-        });
-        self._subs.push(sub);
+        crate::unsaved::watch_text(&input, self.on_this("a reply to a review comment"), cx);
+        self.relisten = true;
         input.update(cx, |s, cx| s.focus(window, cx));
         self.thread_reply = Some(ThreadReply {
             thread,
@@ -134,36 +126,31 @@ impl DetailPane {
         let (asked, thread, id) = (self.target.clone(), r.thread.clone(), cx.entity_id());
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
-            let mut failed = engine.call(cmd).await.err().map(|e| e.to_string());
-            let _ = this.update(cx, |this, cx| {
-                let same = this.target == asked;
-                let slot = match same {
-                    true => Some(&mut this.thread_reply),
-                    false => (this.typed.iter_mut())
-                        .find(|(t, _)| *t == asked)
-                        .map(|(_, t)| &mut t.thread_reply),
-                };
-                // Another reply may have been started meanwhile.
-                let slot = slot.filter(|r| r.as_ref().is_some_and(|r| r.thread == thread));
-                let found = slot.is_some();
-                match (slot, &failed) {
-                    (Some(slot), None) => *slot = None,
-                    (Some(Some(r)), Some(e)) => {
-                        r.sending = false;
-                        r.error = Some(e.clone());
+            let failed = engine.call(cmd).await.err().map(|e| e.to_string());
+            let mut seen = false;
+            cx.update(|cx| {
+                super::typed::each_thread_reply(&asked, cx, |slot, pane| {
+                    // Another reply may have been started meanwhile.
+                    let Some(r) = slot.as_mut().filter(|r| r.thread == thread) else {
+                        return;
+                    };
+                    match &failed {
+                        None => *slot = None,
+                        Some(e) => {
+                            r.sending = false;
+                            r.error = Some(e.clone());
+                        }
                     }
-                    _ => {}
-                }
-                if same && failed.is_none() {
+                    seen |= pane.is_some_and(|p| !p.away);
+                })
+            });
+            let _ = this.update(cx, |this, cx| {
+                if this.target == asked && failed.is_none() {
                     this.status = Some("Reply posted".into());
                     this.refresh_remote(cx);
                 }
-                if same && found && !this.away {
-                    failed = None;
-                }
-                cx.notify();
             });
-            if let Some(e) = failed {
+            if let Some(e) = failed.filter(|_| !seen) {
                 let e = format!("{e}\nWhat you typed: {text}");
                 cx.update(|cx| super::say_failed(id, &what, &e, cx));
             }

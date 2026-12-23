@@ -15,6 +15,7 @@ mod signoff;
 mod snooze;
 mod thread_reply;
 mod timeline;
+mod typed;
 mod verify;
 mod views;
 mod wi_form;
@@ -151,8 +152,11 @@ pub struct DetailPane {
     action_failed: bool,
     /// Not on screen, though its text is kept: a failure needs a message. Drawing it clears this.
     pub(crate) away: bool,
-    /// What I typed on other targets and have not sent, each back when I open its target again.
-    typed: Vec<(DetailTarget, Typed)>,
+    /// The send keys of the text boxes, set again on the next draw when `relisten` is on.
+    typed_subs: Vec<Subscription>,
+    relisten: bool,
+    /// The empty reply box that text of mine took the place of.
+    replaced: Option<Entity<TextareaState>>,
     /// The PR whose merge waits for its answer: a second press must not ask again.
     merging: Option<pabrica_core::PrRef>,
     status: Option<String>,
@@ -175,29 +179,6 @@ pub struct DetailPane {
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _watch: Task<()>,
-}
-
-/// The text boxes of one target.
-#[derive(Default)]
-struct Typed {
-    reply: Option<Entity<TextareaState>>,
-    answers: questions::Answers,
-    desc_edit: Option<Entity<TextareaState>>,
-    thread_reply: Option<thread_reply::ThreadReply>,
-    signoff: signoff::SignoffState,
-}
-
-fn filled(i: &Entity<TextareaState>, cx: &gpui::App) -> bool {
-    !i.read(cx).value().trim().is_empty()
-}
-
-impl Typed {
-    fn has_text(&self, cx: &gpui::App) -> bool {
-        self.desc_edit.is_some()
-            || (self.reply.iter().chain(&self.answers.boxes)).any(|i| filled(i, cx))
-            || self.signoff.has_text(cx)
-            || self.thread_reply.iter().any(|r| r.has_text(cx))
-    }
 }
 
 impl EventEmitter<DetailEvent> for DetailPane {}
@@ -256,7 +237,9 @@ impl DetailPane {
             error: None,
             action_failed: false,
             away: false,
-            typed: Vec::new(),
+            typed_subs: Vec::new(),
+            relisten: false,
+            replaced: None,
             merging: None,
             status: None,
             reply: None,
@@ -271,6 +254,7 @@ impl DetailPane {
             _subs: Vec::new(),
             _watch: watch,
         };
+        pane.join_typed(cx);
         pane.open(target, cx);
         pane
     }
@@ -279,43 +263,10 @@ impl DetailPane {
         &self.target
     }
 
-    /// Puts away what I typed here, and brings back what I typed on `target`.
-    fn swap_typed(&mut self, target: &DetailTarget, cx: &mut Context<Self>) {
-        // An editor I only opened holds nothing of mine.
-        if let (Some(i), Some(t)) = (&self.desc_edit, &self.task)
-            && i.read(cx).value() == t.view.task.body_md
-        {
-            self.desc_edit = None;
-        }
-        let here = Typed {
-            reply: self.reply.take_if(|i| filled(i, cx)),
-            answers: std::mem::take(&mut self.answers),
-            desc_edit: self.desc_edit.take(),
-            thread_reply: self.thread_reply.take(),
-            signoff: std::mem::take(&mut self.signoff),
-        };
-        if here.has_text(cx) {
-            self.typed.push((self.target.clone(), here));
-        }
-        if let Some(i) = self.typed.iter().position(|(t, _)| t == target) {
-            let back = self.typed.remove(i).1;
-            self.reply = back.reply.or(self.reply.take());
-            self.answers = back.answers;
-            self.desc_edit = back.desc_edit;
-            self.thread_reply = back.thread_reply;
-            self.signoff = back.signoff;
-        }
-    }
-
-    /// Whether text I typed on `target` waits here.
-    pub(crate) fn keeps_text_of(&self, target: &DetailTarget) -> bool {
-        self.typed.iter().any(|(t, _)| t == target)
-    }
-
     /// Shows something else in the same pane and records the visit.
     pub fn open(&mut self, target: DetailTarget, cx: &mut Context<Self>) {
         if self.target != target || self.task.is_none() && self.row.is_none() {
-            self.swap_typed(&target, cx);
+            self.put_typed(cx);
             self.cursor = Default::default();
             self.docs.borrow_mut().clear();
             self.reset_caret();
@@ -335,6 +286,7 @@ impl DetailPane {
             self.title_edit = None;
         }
         self.target = target;
+        self.claim_typed(cx);
         self.error = None;
         self.action_failed = false;
         let engine = self.engine.clone();
@@ -742,8 +694,7 @@ impl DetailPane {
         let work = async move {
             for cmd in cmds {
                 if let Err(e) = engine.call(cmd).await {
-                    let e = e.to_string();
-                    return Err(mine.map_or(e.clone(), |t| format!("{e}\nWhat you typed: {t}")));
+                    return Err(with_typed(e.to_string(), mine));
                 }
             }
             Ok(())
@@ -988,10 +939,9 @@ impl DetailPane {
     pub(crate) fn has_typed(&self, cx: &gpui::App) -> bool {
         self.desc_edit.is_some()
             || self.title_edit.is_some()
-            || (self.reply.iter().chain(&self.answers.boxes)).any(|i| filled(i, cx))
+            || (self.reply.iter().chain(&self.answers.boxes)).any(|i| typed::filled(i, cx))
             || self.signoff.has_text(cx)
             || self.thread_reply.iter().any(|r| r.has_text(cx))
-            || self.typed.iter().any(|(_, t)| t.has_text(cx))
     }
 
     #[cfg(test)]
@@ -1014,16 +964,8 @@ impl DetailPane {
             return i.clone();
         }
         let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("Reply to the agent"));
-        crate::unsaved::watch_text(&input, "a reply to the agent", cx);
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter {
-                secondary: true, ..
-            } = ev
-            {
-                this.send_reply(window, cx);
-            }
-        });
-        self._subs.push(sub);
+        crate::unsaved::watch_text(&input, self.on_this("a reply to the agent"), cx);
+        self.relisten = true;
         self.reply = Some(input.clone());
         input
     }
@@ -1052,16 +994,8 @@ impl DetailPane {
             s.set_value(text, window, cx);
             s
         });
-        crate::unsaved::watch_text(&input, "a description", cx);
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter {
-                secondary: true, ..
-            } = ev
-            {
-                this.save_description(window, cx);
-            }
-        });
-        self._subs.push(sub);
+        crate::unsaved::watch_text(&input, self.on_this("a description"), cx);
+        self.relisten = true;
         input.update(cx, |s, cx| s.focus(window, cx));
         self.desc_edit = Some(input);
         cx.notify();
@@ -1354,12 +1288,9 @@ impl DetailPane {
     fn send_back(&mut self, cx: &mut Context<Self>) {
         let Some(t) = &self.task else { return };
         let row = t.row.id.clone();
-        let note = self
-            .reply
-            .as_ref()
-            .map(|i| i.read(cx).value().trim().to_owned())
-            .filter(|s| !s.is_empty());
+        let note = self.take_note(cx);
         let engine = self.engine.clone();
+        let mine = note.clone();
         let work = async move {
             let tasks = match engine.call(Command::RowGet { id: row }).await {
                 Ok(Reply::Row(r)) => r.view.tasks,
@@ -1372,6 +1303,7 @@ impl DetailPane {
             let sent = engine.call(Command::TaskReopen { id, note }).await;
             sent.map(|_| ()).map_err(|e| e.to_string())
         };
+        let work = async move { work.await.map_err(|e| with_typed(e, mine)) };
         self.run_work(work, None, "Sent back", cx);
     }
 
@@ -1395,14 +1327,10 @@ impl DetailPane {
         ) {
             return;
         }
-        let note = self
-            .reply
-            .as_ref()
-            .map(|i| i.read(cx).value().trim().to_owned())
-            .filter(|s| !s.is_empty());
+        let id = t.view.task.id.clone();
         let cmd = Command::TaskRetry {
-            id: t.view.task.id.clone(),
-            note,
+            id,
+            note: self.take_note(cx),
             fresh,
         };
         self.run(
@@ -1419,16 +1347,7 @@ impl DetailPane {
     /// A blocked Triage comment: fix it (with the reply box as a note) or dismiss it.
     fn triage(&mut self, fix: bool, cx: &mut Context<Self>) {
         let Some(t) = &self.task else { return };
-        let note = self
-            .reply
-            .as_ref()
-            .map(|i| i.read(cx).value().trim().to_owned())
-            .filter(|s| !s.is_empty());
-        let cmd = Command::TaskTriage {
-            id: t.view.task.id.clone(),
-            fix,
-            note,
-        };
+        let id = t.view.task.id.clone();
         let plan = t.view.task.kind == pabrica_core::TaskKind::Plan;
         let draft = t.view.task.block == Some(pabrica_core::BlockReason::ReplyDraft);
         let msg = match (plan, fix) {
@@ -1439,7 +1358,8 @@ impl DetailPane {
             (false, true) => "Sent to an agent to fix",
             (false, false) => "Dismissed",
         };
-        self.run(vec![cmd], msg, cx);
+        let note = self.take_note(cx);
+        self.run(vec![Command::TaskTriage { id, fix, note }], msg, cx);
     }
 
     /// `task.assign` from the Assignee menu: an agent, me, or `None` to let pabrica pick.
@@ -1499,11 +1419,21 @@ fn describe(r: Result<Reply, EngineError>) -> String {
     }
 }
 
+/// A failure, with the text of mine that its box no longer has.
+fn with_typed(error: String, mine: Option<String>) -> String {
+    match mine {
+        Some(t) => format!("{error}\nWhat you typed: {t}"),
+        None => error,
+    }
+}
+
 /// The text of mine a command takes out of its box.
 fn typed_text(cmd: &Command) -> Option<String> {
     match cmd {
         Command::TaskReply { text, .. } => Some(text.clone()),
-        Command::DecisionReview { note, .. } => note.clone(),
+        Command::DecisionReview { note, .. }
+        | Command::TaskRetry { note, .. }
+        | Command::TaskTriage { note, .. } => note.clone(),
         Command::TaskUpdate { patch, .. } => patch.body_md.clone(),
         Command::RowUpdate { patch, .. } => patch.title.clone(),
         _ => None,
@@ -1538,12 +1468,14 @@ impl Render for DetailPane {
         self.docs.borrow_mut().begin();
         let theme = cx.theme().clone();
         let reply = match self.target {
-            DetailTarget::Task(_) => {
+            // Loaded first, so "Not saved" can name the task.
+            DetailTarget::Task(_) if self.task.is_some() => {
                 self.answer_boxes(window, cx);
                 Some(self.reply_input(window, cx))
             }
             _ => None,
         };
+        self.sync_typed(window, cx);
         let session_footer = (matches!(self.target, DetailTarget::Task(_))
             && self.tab == TASK_TAB_SESSION)
             .then(|| views::session_footer(self, reply.clone(), cx));
