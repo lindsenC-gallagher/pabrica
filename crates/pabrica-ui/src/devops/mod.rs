@@ -758,6 +758,8 @@ impl DevopsPage {
                 if let Some(ix) = ix {
                     self.last_dashboard = Some(ix);
                     self.load_panels(ix, cx);
+                } else if self.metrics_pick.is_none() && !self.metric_files.is_empty() {
+                    self.show_metrics(0, cx);
                 }
             }
             DevopsView::Logs => {}
