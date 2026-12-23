@@ -7,6 +7,11 @@ use pabrica_core::fixtures::{FakeEngine, FakeState};
 use super::Workspace;
 use crate::keymap::{self, KeymapStyle};
 
+/// The fake engine behind the window, for [`settle`].
+struct TestEngine(pabrica_core::EngineHandle);
+
+impl gpui::Global for TestEngine {}
+
 /// A whole window on the sample state, with the vim keymap in force.
 fn open(app: &mut gpui::TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     open_with(app, FakeState::sample())
@@ -21,6 +26,7 @@ fn open_with(
     app.update(|cx| {
         gpui_component::init(cx);
         keymap::bind(cx);
+        cx.set_global(TestEngine(engine.clone()));
     });
     let mut ws = None;
     let (_, cx) = app.add_window_view(|window, cx| {
@@ -249,18 +255,23 @@ fn e_edits_the_row_title_and_esc_drops_the_edit() {
     });
 }
 
-/// Lets the fake engine's thread answer: it replies off the test executor.
+/// Waits until the fake engine, on its own thread, has answered all it was asked. It answers in
+/// order, so one more reply means every earlier one is in. A round per call an answer leads to.
 fn settle(cx: &mut VisualTestContext) {
+    let engine = cx.read_global(|e: &TestEngine, _| e.0.clone());
     for _ in 0..20 {
-        std::thread::sleep(std::time::Duration::from_millis(10));
         cx.run_until_parked();
+        engine
+            .call_blocking(pabrica_core::Command::AgentList)
+            .unwrap();
     }
+    cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-/// Settles until `done` holds or 5 s pass: the engine runs on its own thread, slow under load.
+/// Settles until `done` holds or 60 s pass, for work on threads other than the engine's.
 fn settle_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     settle(cx);
     while !done(cx) && std::time::Instant::now() < end {
         std::thread::sleep(std::time::Duration::from_millis(20));
