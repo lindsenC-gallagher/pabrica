@@ -4,8 +4,6 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Files tab: Enter in a file with Windows line endings adds a Unix one (2026-12-23).** The editor kit always types `\n`, so a new line in a CRLF file ends in LF. Lines you do not touch keep their endings. Type `\r\n` where the lines around the cursor have it.
 
-- **A todo changed elsewhere while you type in it (2026-12-23).** The next save writes over the other change with no question. Compare with the text the editor started from and ask, as REST and the Files tab do.
-
 - **Tests for what I keep correcting (retro, 2026-12-23).** These rules are written down and still got broken, so each needs a test.
   - **Every button has a key:** a test that fails when a button has none. `every_page_has_a_shortcut` covers pages only.
   - **The keyboard cursor is always visible (K8):** walk each page with `j`, and fail when the focused item is off screen or has no highlight.

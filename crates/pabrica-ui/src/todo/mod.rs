@@ -18,7 +18,7 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Paste, Textarea, TextareaState};
 use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Sizable, WindowExt as _, h_flex, v_flex};
 use pabrica_core::{
     Command, EngineHandle, EntityRef, NewTodo, ReminderId, Reply, TodoId, TodoPatch, TodoSection,
     TodoView, Topic, Topics, Trashed, parse_quick_add, todo_section,
@@ -26,6 +26,7 @@ use pabrica_core::{
 
 use logic::{parse_link, parse_reminder};
 
+use crate::ask::{self, Answer};
 use crate::history::{OpenEntity, local_tz};
 use crate::markdown::{MarkdownPane, MermaidRenderer, default_renderer};
 
@@ -180,8 +181,13 @@ pub(crate) struct Editor {
     preview: SharedString,
     mode: ViewMode,
     dirty: bool,
+    /// The text the edits started from.
+    base: Text,
     _subs: Vec<Subscription>,
 }
+
+/// A todo's title and notes.
+type Text = (String, String);
 
 fn put_text(todo: &mut pabrica_core::Todo, patch: &TodoPatch) {
     if let Some(t) = &patch.title {
@@ -192,9 +198,17 @@ fn put_text(todo: &mut pabrica_core::Todo, patch: &TodoPatch) {
     }
 }
 
+/// `base` with the edits of `patch`.
+fn with(base: &Text, patch: &TodoPatch) -> Text {
+    let pick = |new: &Option<String>, old: &String| new.as_ref().unwrap_or(old).clone();
+    (pick(&patch.title, &base.0), pick(&patch.body_md, &base.1))
+}
+
 struct Saving {
     patch: TodoPatch,
+    /// Not saved: it failed, or the todo changed elsewhere and I have not picked one yet.
     failed: bool,
+    base: Text,
 }
 
 pub struct TodoPage {
@@ -250,9 +264,9 @@ impl TodoPage {
                 .into_iter()
                 .collect()
         };
-        crate::unsaved::watch(&cx.entity(), cx, names, |p, _, cx| {
-            p.save_editor(cx);
-            p.send_failed(cx);
+        crate::unsaved::watch(&cx.entity(), cx, names, |p, window, cx| {
+            p.save_editor(window, cx);
+            p.send_failed(window, cx);
         });
         crate::recovery::keep(&cx.entity(), cx, Self::lost);
         crate::recovery::put_back("todo", &cx.entity(), cx, Self::take_back);
@@ -826,7 +840,7 @@ impl TodoPage {
             e.body.update(cx, |s, cx| s.focus(window, cx));
             return cx.notify();
         }
-        self.save_editor(cx);
+        self.save_editor(window, cx);
         let Some(t) = self.view(&id).cloned() else {
             self.error = Some(format!("Todo {id} is gone"));
             return cx.notify();
@@ -834,10 +848,13 @@ impl TodoPage {
         let mut t = t;
         // The list may be older than the last save. If that failed, the text is unsaved again.
         let mut failed = false;
+        let mut base = None;
         if let Some(s) = self.saving.get(&id) {
             failed = s.failed;
+            base = failed.then(|| s.base.clone());
             put_text(&mut t.todo, &s.patch);
         }
+        let base = base.unwrap_or_else(|| (t.todo.title.clone(), t.todo.body_md.clone()));
         if failed {
             self.saving.remove(&id);
         }
@@ -897,6 +914,7 @@ impl TodoPage {
             preview: t.todo.body_md.clone().into(),
             mode: ViewMode::Both,
             dirty: failed,
+            base,
             _subs: subs,
         });
         self.send(
@@ -909,7 +927,7 @@ impl TodoPage {
         cx.notify();
     }
 
-    fn save_editor(&mut self, cx: &mut Context<Self>) {
+    fn save_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = &mut self.editor else {
             return;
         };
@@ -924,10 +942,98 @@ impl TodoPage {
             ..Default::default()
         };
         let id = e.id.clone();
-        self.save_patch(id, patch, cx);
+        let mine = with(&e.base, &patch);
+        let base = std::mem::replace(&mut e.base, mine);
+        self.save_or_ask(id, patch, base, window, cx);
     }
 
-    /// Saves again what failed after its editor closed.
+    /// Saves, unless something else changed the todo since `base`. True when it asks.
+    fn save_or_ask(
+        &mut self,
+        id: TodoId,
+        patch: TodoPatch,
+        base: Text,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // While a save of mine is under way, the list still has the text from before it.
+        let sent = self.saving.get(&id).is_some_and(|s| !s.failed);
+        let now = self.view(&id).filter(|_| !sent);
+        let changed = now.is_some_and(|t| {
+            let now = (t.todo.title.clone(), t.todo.body_md.clone());
+            now != base && now != with(&base, &patch)
+        });
+        if !changed {
+            self.save_patch(id, patch, base, cx);
+            return false;
+        }
+        let failed = true;
+        let kept = Saving {
+            patch,
+            failed,
+            base,
+        };
+        self.saving.insert(id.clone(), kept);
+        self.ask_which(id, window, cx);
+        true
+    }
+
+    fn ask_which(&mut self, id: TodoId, window: &mut Window, cx: &mut Context<Self>) {
+        crate::unsaved::save_asked(cx);
+        let title = self.title_of(&id).unwrap_or_default();
+        self.error = Some(format!(
+            "\"{title}\" changed elsewhere, so nothing was saved yet."
+        ));
+        let me = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (theirs, mine) = (me.clone(), me.clone());
+            let (id, id_) = (id.clone(), id.clone());
+            let alert = alert
+                .title(format!("\"{title}\" changed elsewhere"))
+                .description("Something else changed this todo after you opened it. Using the newer text drops your unsaved edits; overwriting drops the other change. If you cancel, your text is there when you open the todo again.");
+            let buttons = vec![
+                Answer::cancel("todo-changed-cancel"),
+                Answer::new(
+                    "todo-changed-theirs",
+                    "Use the newer text",
+                    'n',
+                    move |window, cx| {
+                        window.close_dialog(cx);
+                        let _ = theirs.update(cx, |p, cx| p.keep_theirs(id.clone(), window, cx));
+                    },
+                ),
+                Answer::new(
+                    "todo-changed-mine",
+                    "Overwrite with mine",
+                    'o',
+                    move |window, cx| {
+                        window.close_dialog(cx);
+                        let _ = mine.update(cx, |p, cx| p.keep_mine(&id_, cx));
+                    },
+                )
+                .danger(),
+            ];
+            ask::answers(alert, buttons)
+        });
+        cx.notify();
+    }
+
+    fn keep_theirs(&mut self, id: TodoId, window: &mut Window, cx: &mut Context<Self>) {
+        self.saving.remove(&id);
+        self.error = None;
+        if self.editor.take_if(|e| e.id == id).is_some() {
+            self.open_todo(id, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn keep_mine(&mut self, id: &TodoId, cx: &mut Context<Self>) {
+        self.error = None;
+        if let Some(s) = self.saving.remove(id) {
+            self.save_patch(id.clone(), s.patch, s.base, cx);
+        }
+    }
+
     /// As a save that failed: opening the todo shows the text. Newer text here wins.
     fn take_back(&mut self, lost: crate::recovery::Lost, _: &mut Window, cx: &mut Context<Self>) {
         let Some((title, body)) = lost.text.split_once('\n') else {
@@ -938,46 +1044,64 @@ impl TodoPage {
             body_md: Some(body.to_owned()),
             ..Default::default()
         };
+        let base = lost.base.unwrap_or_default();
+        let (title, body) = base.split_once('\n').unwrap_or_default();
+        let base = (title.to_owned(), body.to_owned());
         let failed = true;
         self.saving
             .entry(TodoId::from(lost.name))
-            .or_insert(Saving { patch, failed });
+            .or_insert(Saving {
+                patch,
+                failed,
+                base,
+            });
         cx.notify();
     }
 
     /// The unsaved text of each todo, its title on the first line, for the recovery file.
     fn lost(&self, cx: &App) -> Vec<crate::recovery::Lost> {
-        let lost = |id: &TodoId, title: &str, body: &str| crate::recovery::Lost {
+        let lost = |id: &TodoId, title: &str, body: &str, base: &Text| crate::recovery::Lost {
             kind: "todo".into(),
             name: id.to_string(),
             text: format!("{title}\n{body}"),
-            base: None,
+            base: Some(format!("{}\n{}", base.0, base.1)),
         };
         let open = self.editor.as_ref().filter(|e| e.dirty);
         let newer = open.map(|e| &e.id);
         let saving = self.saving.iter().filter(|(id, _)| Some(*id) != newer);
         let saving = saving.filter_map(|(id, s)| {
             let title = s.patch.title.as_deref().unwrap_or_default();
-            Some(lost(id, title, s.patch.body_md.as_ref()?))
+            Some(lost(id, title, s.patch.body_md.as_ref()?, &s.base))
         });
-        let open = open.map(|e| lost(&e.id, &e.title.read(cx).value(), &e.body.read(cx).value()));
+        let open = open.map(|e| {
+            lost(
+                &e.id,
+                &e.title.read(cx).value(),
+                &e.body.read(cx).value(),
+                &e.base,
+            )
+        });
         open.into_iter().chain(saving).collect()
     }
 
-    fn send_failed(&mut self, cx: &mut Context<Self>) {
+    /// Saves again what is not saved and has no editor, up to one that asks.
+    fn send_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let failed = self.saving.iter().filter(|(_, s)| s.failed);
         let failed: Vec<_> = failed
-            .map(|(id, s)| (id.clone(), s.patch.clone()))
+            .map(|(id, s)| (id.clone(), s.patch.clone(), s.base.clone()))
             .collect();
-        for (id, patch) in failed {
-            self.save_patch(id, patch, cx);
+        for (id, patch, base) in failed {
+            if self.save_or_ask(id, patch, base, window, cx) {
+                return;
+            }
         }
     }
 
-    fn save_patch(&mut self, id: TodoId, patch: TodoPatch, cx: &mut Context<Self>) {
+    fn save_patch(&mut self, id: TodoId, patch: TodoPatch, base: Text, cx: &mut Context<Self>) {
         let saving = Saving {
             patch: patch.clone(),
             failed: false,
+            base: base.clone(),
         };
         self.saving.insert(id.clone(), saving);
         cx.notify();
@@ -1014,6 +1138,7 @@ impl TodoPage {
                         }
                         if !gone && let Some(x) = open {
                             x.dirty = true;
+                            x.base = base;
                         }
                     }
                 }
@@ -1104,9 +1229,10 @@ impl TodoPage {
     }
 
     fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_editor(cx);
-        self.editor = None;
+        // First, so a question the save asks keeps the keys.
         window.focus(&self.focus, cx);
+        self.save_editor(window, cx);
+        self.editor = None;
         cx.notify();
     }
 
@@ -1565,7 +1691,7 @@ impl TodoPage {
             .on_action(
                 cx.listener(|this, _: &CloseEditor, window, cx| this.close_editor(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &Save, _, cx| this.save_editor(cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save_editor(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleView, _, cx| this.toggle_view(cx)))
             .on_action(cx.listener(|this, _: &FocusTitle, w, cx| this.focus_title(w, cx)))
             .w(gpui::relative(0.6))
@@ -1577,7 +1703,9 @@ impl TodoPage {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&e.title)))
+                    // On a narrow page the buttons wrap; the title keeps its width.
+                    .flex_wrap()
+                    .child(div().flex_1().min_w(px(240.)).child(Input::new(&e.title)))
                     .child(
                         Button::new("todo-view-mode")
                             .label(mode)
@@ -1812,7 +1940,13 @@ mod save_tests {
                 }
             }
         });
-        let (page, cx) = app.add_window_view(|window, cx| TodoPage::new(engine, window, cx));
+        let mut page = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let p = cx.new(|cx| TodoPage::new(engine, window, cx));
+            page = Some(p.clone());
+            gpui_component::Root::new(p, window, cx)
+        });
+        let page = page.unwrap();
         cx.run_until_parked();
         page.update_in(cx, |p, window, cx| {
             let todo: TodoView = serde_json::from_value(serde_json::json!({
@@ -1856,7 +1990,7 @@ mod save_tests {
         let mut app = TestAppContext::single();
         let (page, held, cx) = page(&mut app);
         assert!(unsaved(cx));
-        page.update(cx, |p, cx| p.save_editor(cx));
+        page.update_in(cx, |p, window, cx| p.save_editor(window, cx));
         assert!(unsaved(cx), "sent, but not saved yet");
         answer(
             &held,
@@ -1868,7 +2002,7 @@ mod save_tests {
         );
         assert!(unsaved(cx), "it failed");
         assert!(page.read_with(cx, |p, _| p.editor.as_ref().unwrap().dirty));
-        page.update(cx, |p, cx| p.save_editor(cx));
+        page.update_in(cx, |p, window, cx| p.save_editor(window, cx));
         answer(&held, Ok(Reply::Ok), cx);
         assert!(!unsaved(cx));
     }
@@ -1909,7 +2043,7 @@ mod save_tests {
             p.sel = Some("todo_2".into());
             p.open_todo(id.clone(), window, cx);
             assert_eq!(p.sel, Some(id.clone()));
-            p.save_editor(cx);
+            p.save_editor(window, cx);
         });
         answer(&held, Ok(Reply::Ok), cx);
         // Nothing new: the box is kept, with its undo and cursor.
@@ -1946,6 +2080,53 @@ mod save_tests {
     }
 
     #[test]
+    fn a_todo_changed_elsewhere_asks_which_text_to_keep() {
+        let asks = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.has_active_dialog(cx))
+        };
+        for mine in [true, false] {
+            let mut app = TestAppContext::single();
+            let (page, held, cx) = page(&mut app);
+            let id = page.read_with(cx, |p, _| p.todos[0].todo.id.clone());
+            page.update_in(cx, |p, window, cx| {
+                p.todos[0].todo.body_md = "theirs".into();
+                p.close_editor(window, cx);
+            });
+            assert!(asks(cx) && unsaved(cx));
+            assert!(held.lock().unwrap().is_empty(), "nothing was sent");
+            // Cancelled: my text is still there, and saving it asks again.
+            cx.update(|window, cx| window.close_all_dialogs(cx));
+            let body = |cx: &mut VisualTestContext| {
+                page.read_with(cx, |p, cx| p.editor.as_ref().unwrap().body.read(cx).value())
+            };
+            page.update_in(cx, |p, window, cx| p.open_todo(id.clone(), window, cx));
+            assert_eq!(body(cx).as_ref(), "new text");
+            page.update_in(cx, |p, window, cx| p.save_editor(window, cx));
+            assert!(asks(cx));
+            page.update_in(cx, |p, window, cx| match mine {
+                true => p.keep_mine(&id, cx),
+                false => p.keep_theirs(id.clone(), window, cx),
+            });
+            if mine {
+                answer(&held, Ok(Reply::Ok), cx);
+            }
+            let want = if mine { "new text" } else { "theirs" };
+            assert_eq!(body(cx).as_ref(), want);
+            assert!(!unsaved(cx) && held.lock().unwrap().is_empty());
+            // My next edit starts from that text, so it asks nothing.
+            cx.update(|window, cx| window.close_all_dialogs(cx));
+            page.update_in(cx, |p, window, cx| {
+                type_body(p, "more", window, cx);
+                p.save_editor(window, cx);
+            });
+            assert!(!asks(cx));
+            answer(&held, Ok(Reply::Ok), cx);
+            assert!(!unsaved(cx));
+        }
+    }
+
+    #[test]
     fn a_save_that_fails_after_the_editor_closed_keeps_the_text() {
         let mut app = TestAppContext::single();
         let (page, held, cx) = page(&mut app);
@@ -1965,7 +2146,7 @@ mod save_tests {
             let e = p.editor.as_ref().unwrap();
             assert_eq!(e.body.read(cx).value().as_ref(), "new text");
             assert!(e.dirty);
-            p.save_editor(cx);
+            p.save_editor(window, cx);
         });
         answer(&held, Ok(Reply::Ok), cx);
         assert!(!unsaved(cx));
