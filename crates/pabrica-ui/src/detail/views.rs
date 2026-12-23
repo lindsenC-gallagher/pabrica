@@ -44,13 +44,22 @@ pub(crate) fn one_line(text: impl Into<SharedString>) -> Stateful<Div> {
         .min_w_0()
         .max_w_full()
         .truncate()
-        .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(full.clone()).build(w, cx))
+        .tooltip(move |w, cx| {
+            let full = full.clone();
+            let words = move |_: &mut _, _: &mut _| {
+                let text = div().max_w(px(480.)).child(full.clone());
+                text.debug_selector(|| "full-text".into())
+            };
+            gpui_component::tooltip::Tooltip::element(words).build(w, cx)
+        })
         .child(text)
 }
 
 /// [`chip`] for a name that can be long.
 pub(super) fn long_chip(text: impl Into<SharedString>, color: Hsla) -> Stateful<Div> {
-    one_line(text)
+    let text = text.into();
+    one_line(text.clone())
+        .debug_selector(move || format!("chip-{text}"))
         .px_1p5()
         .rounded_sm()
         .border_1()
@@ -1542,6 +1551,7 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
                 list = list
                     .child(
                         h_flex()
+                            .id(("row-art", i))
                             .gap_2()
                             .flex_wrap()
                             .child(chip(format!("{:?}", a.kind), theme.muted_foreground))

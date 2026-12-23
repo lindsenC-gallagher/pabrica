@@ -71,3 +71,42 @@ fn a_chat_with_long_names_stays_in_the_panel() {
     }
     assert!(wrong.is_empty(), "cut off:\n{}", wrong.join("\n"));
 }
+
+#[test]
+fn a_long_label_shows_whole_in_its_own_tooltip() {
+    let mut app = gpui::TestAppContext::single();
+    app.update(gpui_component::init);
+    let engine = FakeEngine::start();
+    let mut panel = None;
+    let (_, cx) = app.add_window_view(|window, cx| {
+        let p = cx.new(|cx| ChatPanel::new(engine.clone(), window, cx));
+        panel = Some(p.clone());
+        gpui_component::Root::new(p, window, cx)
+    });
+    let label = json!({ "context_label": "Row with a long name ".repeat(15) });
+    panel.unwrap().update(cx, |p, cx| {
+        p.convo.messages = vec![message("user", label.clone()), message("user", label)];
+        cx.notify();
+    });
+    let (w, h) = (px(1100.), px(600.));
+    cx.simulate_resize(gpui::size(w, h));
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    for name in ["chat-with-0", "chat-with-1"] {
+        draw(cx);
+        let at = cx.debug_bounds(name).expect(name).center();
+        cx.simulate_mouse_move(at, None, Default::default());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        draw(cx);
+        let tip = cx.debug_bounds("full-text");
+        let tip = tip.unwrap_or_else(|| panic!("{name} has no tooltip"));
+        assert!(tip.left() >= px(0.) && tip.right() <= w, "{name}: {tip:?}");
+        assert!(tip.bottom() <= h, "{name}: {tip:?}");
+        cx.simulate_mouse_move(gpui::point(px(2.), h - px(2.)), None, Default::default());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+    }
+}

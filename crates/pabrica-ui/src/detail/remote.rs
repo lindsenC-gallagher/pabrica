@@ -253,21 +253,11 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
                     .w_full()
                     // A long path gives way first, cut short, so the line stays in the pane.
                     .child(
-                        div()
-                            .min_w(px(0.0))
+                        one_line(place)
                             .max_w(gpui::relative(0.6))
-                            .truncate()
-                            .text_color(theme.link)
-                            .child(place),
+                            .text_color(theme.link),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(words),
-                    ),
+                    .child(one_line(words).flex_1().text_color(theme.muted_foreground)),
             );
         }
         body = body.child(list);
@@ -627,15 +617,7 @@ pub(super) fn link_line(
         .cursor_pointer()
         .hover(|s| s.bg(theme.secondary))
         .child(long_chip(l.name.clone(), theme.muted_foreground).max_w(gpui::relative(0.5)))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_sm()
-                .text_color(theme.link)
-                .child(shown),
-        )
+        .child(one_line(shown).flex_1().text_sm().text_color(theme.link))
         .on_click(cx.listener(move |this, ev, _, cx| match &target {
             Some(t) => this.open(t.clone(), cx),
             None => crate::webview::open_click(&url, ev, cx),

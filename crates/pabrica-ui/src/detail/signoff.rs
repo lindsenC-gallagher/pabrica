@@ -14,7 +14,7 @@ use pabrica_core::{Command, Decision, DecisionId, Reply, RowId, Significance, Ta
 
 use super::DetailPane;
 use super::drawn::drawn;
-use super::views::{chip, long_chip};
+use super::views::chip;
 
 /// What the Signoff view needs beyond the task: the row's decisions and its task titles.
 #[derive(Default)]
@@ -290,7 +290,7 @@ pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> i
         card = card.relative().child(drawn(card_id(&id), cx));
         card = match &d.yolo.review {
             Some(r) if r.accepted => card.child(chip("Accepted", theme.success)),
-            Some(r) => card.child(long_chip(
+            Some(r) => card.child(chip(
                 format!("Rejected: {}", r.note.as_deref().unwrap_or("")),
                 theme.danger,
             )),

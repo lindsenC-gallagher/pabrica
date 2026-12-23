@@ -46,19 +46,20 @@ pub fn split_tags(details: &[WorkItemField]) -> (Vec<String>, Vec<&WorkItemField
 }
 
 /// One line of the header grid: a fixed-width muted label, then the value.
-fn grid_line(label: &'static str, value: Div, cx: &Context<DetailPane>) -> Div {
+fn grid_line(label: &'static str, value: impl IntoElement, cx: &Context<DetailPane>) -> Div {
     h_flex()
         .gap_2()
         .min_w_0()
         .text_sm()
         .child(
             div()
-                .w(px(72.))
+                // "Iteration" on one line, at any text size.
+                .w(gpui::rems(5.25))
                 .flex_shrink_0()
                 .text_color(cx.theme().muted_foreground)
                 .child(label),
         )
-        .child(value.min_w_0().truncate())
+        .child(value)
 }
 
 fn group_title(title: &'static str, cx: &Context<DetailPane>) -> Div {
@@ -124,11 +125,17 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
     }
 
     let state = h_flex()
+        .min_w_0()
         .gap_1p5()
         .items_center()
-        .child(div().size(px(9.)).rounded_full().bg(state_dot))
+        .child(div().size(px(9.)).flex_none().rounded_full().bg(state_dot))
         .child(one_line(snap.state.clone()));
-    let text = |v: Option<&String>| div().child(v.cloned().unwrap_or_default());
+    let text = |v: Option<&String>| {
+        v.cloned().map_or_else(
+            || div().into_any_element(),
+            |v| one_line(v).into_any_element(),
+        )
+    };
     let grid = h_flex()
         .flex_wrap()
         .gap_x_6()

@@ -558,9 +558,13 @@ impl Workspace {
                     .min_w_0()
                     .overflow_hidden()
                     .child(
-                        crate::detail::one_line(title)
-                            .debug_selector(|| "top-title".into())
-                            .font_weight(gpui::FontWeight::SEMIBOLD),
+                        // A page name is short, so only an open item's title gives way.
+                        match self.open {
+                            Some(_) => crate::detail::one_line(title),
+                            None => crate::detail::one_line(title).flex_none(),
+                        }
+                        .debug_selector(|| "top-title".into())
+                        .font_weight(gpui::FontWeight::SEMIBOLD),
                     )
                     .children((self.page == Page::Devops && self.open.is_none()).then(|| {
                         Button::new("devops-settings")

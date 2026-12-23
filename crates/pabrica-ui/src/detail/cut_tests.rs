@@ -191,3 +191,41 @@ fn a_pr_and_a_work_item_with_long_names_stay_in_the_pane() {
         ]
     });
 }
+
+#[test]
+fn a_long_chip_gives_way_but_is_not_gone() {
+    let mut app = gpui::TestAppContext::single();
+    app.update(gpui_component::init);
+    let (_, cx) = app.add_window_view(|window, cx| {
+        let chips = cx.new(|_| Chips);
+        gpui_component::Root::new(chips, window, cx)
+    });
+    for w in WIDTHS {
+        cut_off_ok(w, cx);
+        let chip =
+            cx.debug_bounds("chip-Row: a long name that goes on and on and on and on and on");
+        let chip = chip.expect("the chip is drawn");
+        assert!(chip.size.width > px(200.), "{chip:?}");
+        assert!(chip.right() <= px(w), "{chip:?}");
+    }
+}
+
+fn cut_off_ok(w: f32, cx: &mut VisualTestContext) {
+    cx.simulate_resize(size(px(w), px(600.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+struct Chips;
+
+impl Render for Chips {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = "Row: a long name that goes on and on and on and on and on";
+        let color = cx.theme().info;
+        gpui_component::h_flex()
+            .flex_wrap()
+            .gap_2()
+            .child(views::chip("Blocked", color))
+            .child(views::long_chip(name, color))
+    }
+}

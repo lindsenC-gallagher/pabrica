@@ -361,15 +361,14 @@ pub(super) fn merge_box(d: &PrDetail, cx: &Context<DetailPane>) -> Div {
                         .child(mark(c.state)),
                 )
                 .child(div().min_w_0().text_sm().child(c.name.clone()))
-                .child(
-                    div()
+                .children(c.summary.clone().map(|s| {
+                    one_line(s)
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(c.summary.clone().unwrap_or_default()),
-                ),
+                })),
         );
     }
     v_flex()

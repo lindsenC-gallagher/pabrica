@@ -1342,7 +1342,11 @@ impl ChatPanel {
 
     fn message(&self, ix: usize, m: &ChatMessage, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme().clone();
-        let mut col = v_flex().gap_1().w_full().min_w(px(0.0));
+        let mut col = v_flex()
+            .id(("chat-msg-col", ix))
+            .gap_1()
+            .w_full()
+            .min_w(px(0.0));
         if m.role == ChatRole::Notice {
             return col
                 .items_center()
@@ -1366,6 +1370,7 @@ impl ChatPanel {
             if let Some(label) = &m.context_label {
                 col = col.child(
                     one_line(format!("with {label}"))
+                        .debug_selector(|| format!("chat-with-{ix}"))
                         .text_xs()
                         .text_color(theme.muted_foreground),
                 );
