@@ -67,11 +67,18 @@ pub struct RecentFetch {
     /// The pabrica environment the profile and region came from, when there was one.
     pub env: String,
     pub filter: String,
+    /// The objects an S3 read took; `group` is then `bucket/prefix`. Empty for CloudWatch.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
 }
 
 impl RecentFetch {
     /// One string that says whether two reads mean the same log.
     pub fn identity(&self) -> String {
+        if !self.keys.is_empty() {
+            let keys = self.keys.join("\n");
+            return format!("s3:{}:{}:{keys}", self.profile, self.group);
+        }
         format!("cloudwatch:{}:{}:{}", self.profile, self.region, self.group)
     }
 

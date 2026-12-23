@@ -341,6 +341,7 @@ impl LogsPage {
             region,
             env: env.clone(),
             filter: self.cloud.form.filter.clone(),
+            keys: Vec::new(),
         };
         for g in &groups {
             self.settings.read(RecentFetch {

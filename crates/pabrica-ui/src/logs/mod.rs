@@ -364,7 +364,7 @@ impl LogsPage {
         self.links.get(&tab.read(cx).doc.path).cloned()
     }
 
-    /// The files opened and the CloudWatch reads made lately, newest first.
+    /// The files opened and the CloudWatch and S3 reads made lately, newest first.
     fn recent(&self, me: gpui::WeakEntity<Self>) -> Vec<crate::link_picker::Item> {
         let files = self.settings.recent_files.iter().cloned().map(|p| {
             let me = me.clone();
@@ -377,10 +377,18 @@ impl LogsPage {
         });
         let reads = self.settings.recent_reads.iter().cloned().map(|r| {
             let me = me.clone();
-            let label = format!("CloudWatch: {} ({})", r.group, r.env);
+            let label = match r.keys.as_slice() {
+                [] => format!("CloudWatch: {} ({})", r.group, r.env),
+                [key] => format!("S3: {}/{key} ({})", logic::split_place(&r.group).0, r.env),
+                keys => format!("S3: {}, {} objects ({})", r.group, keys.len(), r.env),
+            };
             crate::link_picker::Item {
                 label,
                 does: std::rc::Rc::new(move |window, cx| {
+                    if !r.keys.is_empty() {
+                        let _ = me.update(cx, |this, cx| this.fill_s3(&r, window, cx));
+                        return;
+                    }
                     let view = LogsView {
                         env: Some(r.env.clone()),
                         groups: Some(vec![r.group.clone()]),

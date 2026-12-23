@@ -129,7 +129,7 @@ The UI is in `crates/pabrica-ui/src/logs/`. It draws only the rows on screen and
 
 ## Not built yet
 
-- **Saving a cloud read** other than by Export. S3 reads are not in **Recent**.
+- **Saving a cloud read** other than by Export.
 - **A text minimap.** The minimap draws density bars, not shrunken text.
 
 ## Status

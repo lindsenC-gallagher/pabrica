@@ -10,6 +10,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use pabrica_core::{Command, Reply, S3List, S3Listing, S3Read};
+use pabrica_logs::view::bookmarks::RecentFetch;
 use pabrica_logs::view::scratch;
 
 use super::LogsPage;
@@ -27,6 +28,8 @@ pub struct S3Panel {
     listing: Option<Result<S3Listing, String>>,
     busy: bool,
     ticked: Vec<String>,
+    /// Objects of a read picked under Recent, ticked once their folder is listed.
+    wanted: Vec<String>,
     error: Option<String>,
 }
 
@@ -54,6 +57,7 @@ impl S3Panel {
             listing: None,
             busy: false,
             ticked: Vec::new(),
+            wanted: Vec::new(),
             error: None,
         }
     }
@@ -62,6 +66,7 @@ impl S3Panel {
     pub fn reset(&mut self) {
         self.listing = None;
         self.ticked.clear();
+        self.wanted.clear();
         self.error = None;
     }
 
@@ -110,8 +115,17 @@ impl LogsPage {
                 let s = &mut this.s3;
                 s.busy = false;
                 s.ticked.clear();
+                let wanted = std::mem::take(&mut s.wanted);
                 s.listing = Some(match got {
-                    Ok(Reply::S3Listing(l)) => Ok(*l),
+                    Ok(Reply::S3Listing(l)) => {
+                        let here = |k: &String| l.objects.iter().any(|o| o.key == *k);
+                        s.ticked = wanted.iter().filter(|k| here(k)).cloned().collect();
+                        let gone = wanted.len() - s.ticked.len();
+                        if gone > 0 {
+                            s.error = Some(format!("{gone} of its objects are not here any more."));
+                        }
+                        Ok(*l)
+                    }
                     Ok(other) => Err(format!("Unexpected reply: {other:?}")),
                     Err(e) => Err(e.message),
                 });
@@ -120,6 +134,18 @@ impl LogsPage {
         })
         .detach();
         cx.notify();
+    }
+
+    /// A read picked under Recent: its environment, folder and objects, ready to read again.
+    pub(super) fn fill_s3(&mut self, r: &RecentFetch, window: &mut Window, cx: &mut Context<Self>) {
+        self.cloud_open = true;
+        self.cloud.source = super::cloud::Source::S3;
+        self.pick_env(r.env.clone(), window, cx);
+        let dates = self.s3.dates.clone();
+        dates.update(cx, |d, cx| d.set_value("", window, cx));
+        self.s3.wanted = r.keys.clone();
+        let (bucket, prefix) = logic::split_place(&r.group);
+        self.open_s3_folder(&bucket, &prefix, window, cx);
     }
 
     fn open_s3_folder(
@@ -164,6 +190,14 @@ impl LogsPage {
             listing.prefix.clone(),
             listing.region.clone(),
         );
+        let recent = RecentFetch {
+            group: format!("{bucket}/{prefix}"),
+            profile: (self.cloud.cfg.env(&env)).map_or(String::new(), |e| e.aws.profile.clone()),
+            region: region.clone(),
+            env: env.clone(),
+            keys: keys.clone(),
+            ..RecentFetch::default()
+        };
         let q = S3Read {
             env,
             bucket: bucket.clone(),
@@ -190,6 +224,8 @@ impl LogsPage {
                 if !text.errors.is_empty() {
                     this.s3.error = Some(text.errors.join("\n"));
                 }
+                this.settings.read(recent);
+                let _ = this.settings.save(&this.dir);
                 let one = (keys.len() == 1).then(|| keys[0].clone());
                 let link_key = one.clone().unwrap_or_else(|| prefix.clone());
                 let title = match &one {
@@ -444,5 +480,95 @@ impl LogsPage {
                     .child(e)
             }))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pabrica_core::{EngineError, EngineHandle, ErrorCode, S3Object, S3Text};
+    use pabrica_logs::view::settings::LogSettings;
+
+    use super::*;
+
+    /// An engine with one bucket folder of `keys`.
+    fn bucket(keys: &'static [&'static str]) -> EngineHandle {
+        let (handle, inbox) = EngineHandle::channel();
+        std::thread::spawn(move || {
+            while let Ok(env) = inbox.requests.recv() {
+                let object = |k: &&str| S3Object {
+                    key: (*k).into(),
+                    ..S3Object::default()
+                };
+                let answer = match env.command {
+                    Command::LogsS3List(q) => Ok(Reply::S3Listing(Box::new(S3Listing {
+                        bucket: q.bucket,
+                        prefix: q.prefix,
+                        objects: keys.iter().map(object).collect(),
+                        ..S3Listing::default()
+                    }))),
+                    Command::LogsS3Read(q) => Ok(Reply::S3Text(Box::new(S3Text {
+                        text: "one\n".into(),
+                        objects: q.keys.len() as u32,
+                        ..S3Text::default()
+                    }))),
+                    _ => Err(EngineError::new(ErrorCode::Unsupported, "not here")),
+                };
+                let _ = env.reply.send(answer);
+            }
+        });
+        handle
+    }
+
+    #[test]
+    fn an_s3_read_comes_back_from_recent_with_its_objects_ticked() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                app.update(gpui_component::init);
+                let engine = bucket(&["edge/a.gz", "edge/b.gz", "edge/c.gz"]);
+                let (page, cx) =
+                    app.add_window_view(|window, cx| LogsPage::new(engine, window, cx));
+                let settle = |cx: &mut gpui::VisualTestContext| {
+                    for _ in 0..20 {
+                        cx.run_until_parked();
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                };
+                let dir = tempfile::tempdir().unwrap();
+                settle(cx);
+                page.update_in(cx, |p, window, cx| {
+                    p.dir = dir.path().join("settings");
+                    p.settings = LogSettings::default();
+                    p.cloud.cfg.environments = vec![pabrica_config::Environment {
+                        name: "dev".into(),
+                        ..Default::default()
+                    }];
+                    p.pick_env("dev".into(), window, cx);
+                    p.open_s3_folder("logs", "edge/", window, cx);
+                });
+                settle(cx);
+                page.update(cx, |p, cx| {
+                    p.s3.ticked = vec!["edge/b.gz".into(), "edge/gone.gz".into()];
+                    p.read_s3(cx);
+                });
+                settle(cx);
+                let read = page.update_in(cx, |p, window, cx| {
+                    assert_eq!(p.tabs.len(), 1);
+                    assert_eq!(p.settings.recent_reads.len(), 1);
+                    p.s3.reset();
+                    p.s3.place.update(cx, |s, cx| s.set_value("", window, cx));
+                    p.settings.recent_reads[0].clone()
+                });
+                page.update_in(cx, |p, window, cx| p.fill_s3(&read, window, cx));
+                settle(cx);
+                page.read_with(cx, |p, cx| {
+                    assert_eq!(p.s3.place(cx), ("logs".into(), "edge/".into()));
+                    assert_eq!(p.s3.ticked, ["edge/b.gz"]);
+                    let said = p.s3.error.clone().unwrap_or_default();
+                    assert!(said.starts_with("1 of its objects"), "{said}");
+                });
+            });
+        run.unwrap().join().unwrap();
     }
 }
