@@ -1072,6 +1072,46 @@ fn alt_shift_arrows_resize_the_focused_panel_and_alt_j_k_move_a_pin() {
     });
 }
 
+/// The board is drawn again some time after a move, so a second press must not count from the old one.
+#[test]
+fn quick_presses_each_move_the_task_or_the_row() {
+    big_stack(|| {
+        use pabrica_core::{BoardFilter, Command, EntityRef, Reply};
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let (engine, board) = ws.read_with(cx, |w, _| (w.engine.clone(), w.board.clone()));
+        let rows = || {
+            let filter = BoardFilter::default();
+            let Ok(Reply::Board(b)) = engine.call_blocking(Command::BoardGet { filter }) else {
+                panic!("no board");
+            };
+            b.rows.into_iter().filter(|r| r.row.is_open())
+        };
+        let focus = cx.update(|_, cx| board.focus_handle(cx));
+        cx.update(|w, cx| w.focus(&focus, cx));
+
+        let row = rows().find(|r| r.tasks.len() > 2).unwrap();
+        let task = row.tasks[0].task.id.clone();
+        board.update(cx, |b, cx| {
+            b.select_entity(&EntityRef::Task(task.clone()), cx)
+        });
+        cx.simulate_keystrokes("alt-shift-j alt-shift-j");
+        settle(cx);
+        let row = rows().find(|r| r.row.id == row.row.id).unwrap();
+        let at = row.tasks.iter().position(|t| t.task.id == task);
+        assert_eq!(at, Some(2), "two presses move the task two places");
+
+        let first = rows().next().unwrap().row.id;
+        board.update(cx, |b, cx| {
+            b.select_entity(&EntityRef::Row(first.clone()), cx)
+        });
+        cx.simulate_keystrokes("alt-j alt-j");
+        settle(cx);
+        let at = rows().position(|r| r.row.id == first);
+        assert_eq!(at, Some(2), "two presses move the row two places");
+    });
+}
+
 #[test]
 fn alt_shift_j_moves_the_selected_task_down_its_row() {
     big_stack(|| {

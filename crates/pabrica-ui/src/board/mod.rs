@@ -20,9 +20,9 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::h_flex;
 use gpui_component::input::{InputEvent, InputState};
 use pabrica_core::{
-    Activity, Agent, BoardCounts, BoardFilter, BoardSnapshot, BranchUpdate, Command, EngineHandle,
-    Event, NewRow, Reply, RepoId, Resolution, RowId, RowKind, RowPatch, RowView, TaskId, TaskPatch,
-    TaskStatus, TaskView, Topics,
+    Activity, Agent, BoardCounts, BoardFilter, BoardSnapshot, BranchUpdate, Command, EngineError,
+    EngineHandle, Event, NewRow, Reply, RepoId, Resolution, RowId, RowKind, RowPatch, RowView,
+    TaskId, TaskPatch, TaskStatus, TaskView, Topics,
 };
 
 use crate::detail::{DetailEvent, DetailPane, DetailTarget, ROW_TAB_WI};
@@ -71,6 +71,8 @@ pub struct BoardView {
     fetching: bool,
     /// When the busy line's work began; it shows only after `nav::BUSY_DELAY`.
     busy_since: Option<Instant>,
+    /// The last move by key; the next one waits for it.
+    moves: Task<()>,
     /// A row is being dragged: every lane shows as one line so rows are easy to reorder.
     pub(super) dragging_row: bool,
     /// A row just created: selected and scrolled into view once a snapshot holds it.
@@ -115,6 +117,20 @@ impl Focusable for BoardView {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// Calls `cmds` in order, up to the first error.
+async fn call_all(engine: &EngineHandle, cmds: Vec<Command>) -> Result<(), EngineError> {
+    for cmd in cmds {
+        engine.call(cmd).await?;
+    }
+    Ok(())
+}
+
+fn swap_commands(patches: Vec<(TaskId, TaskPatch)>) -> Vec<Command> {
+    (patches.into_iter())
+        .map(|(id, patch)| Command::TaskUpdate { id, patch })
+        .collect()
 }
 
 impl BoardView {
@@ -178,6 +194,7 @@ impl BoardView {
             activities: Vec::new(),
             fetching: false,
             busy_since: None,
+            moves: Task::ready(()),
             _subs: Vec::new(),
             _watch: watch,
         };
@@ -427,25 +444,46 @@ impl BoardView {
         let engine = self.engine.clone();
         let done = done.into();
         cx.spawn(async move |this, cx| {
-            let mut failed = None;
-            for cmd in cmds {
-                if let Err(e) = engine.call(cmd).await {
-                    failed = Some(e.to_string());
-                    break;
-                }
-            }
-            let _ = this.update(cx, |this, cx| {
-                match failed {
-                    Some(e) => this.error = Some(e),
-                    None => {
-                        this.error = None;
-                        this.status = Some(done);
-                    }
-                }
-                cx.notify();
-            });
+            let result = call_all(&engine, cmds).await;
+            let _ = this.update(cx, |this, cx| this.sent(result, done, cx));
         })
         .detach();
+    }
+
+    fn sent(&mut self, result: Result<(), EngineError>, done: String, cx: &mut Context<Self>) {
+        match result {
+            Err(e) => self.error = Some(e.to_string()),
+            Ok(()) => {
+                self.error = None;
+                self.status = Some(done);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Sends the move `plan` works out from the engine's own board, once earlier moves are done:
+    /// the board on screen is behind for 100 ms or more, so quick presses would repeat one move.
+    fn send_move(
+        &mut self,
+        plan: impl FnOnce(&BoardSnapshot) -> Vec<Command> + 'static,
+        done: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.engine.clone();
+        let filter = self.filter.clone();
+        let earlier = std::mem::replace(&mut self.moves, Task::ready(()));
+        self.moves = cx.spawn(async move |this, cx| {
+            earlier.await;
+            let result = match engine.call(Command::BoardGet { filter }).await {
+                Ok(Reply::Board(b)) => match plan(&b) {
+                    cmds if cmds.is_empty() => return,
+                    cmds => call_all(&engine, cmds).await,
+                },
+                Ok(_) => return,
+                Err(e) => Err(e),
+            };
+            let _ = this.update(cx, |this, cx| this.sent(result, done.into(), cx));
+        });
     }
 
     fn grid(&self) -> Option<Grid> {
@@ -1013,16 +1051,18 @@ impl BoardView {
         let Some(id) = id.or_else(|| self.selected_row()) else {
             return;
         };
-        let Some(snap) = &self.snapshot else { return };
-        let rows: Vec<RowId> = snap
-            .rows
-            .iter()
-            .filter(|r| r.row.is_open())
-            .map(|r| r.row.id.clone())
-            .collect();
-        if let Some(before) = nav::row_move_target(&rows, &id, up) {
-            self.send(vec![Command::RowMove { id, before }], "Row moved", cx);
-        }
+        let plan = move |b: &BoardSnapshot| {
+            let open = b.rows.iter().filter(|r| r.row.is_open());
+            let rows: Vec<RowId> = open.map(|r| r.row.id.clone()).collect();
+            let before = nav::row_move_target(&rows, &id, up);
+            (before.into_iter())
+                .map(|before| Command::RowMove {
+                    id: id.clone(),
+                    before,
+                })
+                .collect()
+        };
+        self.send_move(plan, "Row moved", cx);
     }
 
     pub(crate) fn move_row_before(&mut self, id: RowId, before: RowId, cx: &mut Context<Self>) {
@@ -1040,15 +1080,14 @@ impl BoardView {
         let Some(id) = self.selected_task() else {
             return;
         };
-        let Some((row, _)) = self.task_view(&id) else {
-            return;
+        let plan = move |b: &BoardSnapshot| {
+            let row = (b.rows.iter()).find(|r| r.tasks.iter().any(|t| t.task.id == id));
+            let tasks = row.into_iter().flat_map(|r| &r.tasks);
+            let ordered: Vec<(TaskId, i64)> =
+                tasks.map(|t| (t.task.id.clone(), t.task.order)).collect();
+            swap_commands(nav::task_swap(&ordered, &id, up))
         };
-        let ordered: Vec<(TaskId, i64)> = row
-            .tasks
-            .iter()
-            .map(|t| (t.task.id.clone(), t.task.order))
-            .collect();
-        self.apply_swap(nav::task_swap(&ordered, &id, up), cx);
+        self.send_move(plan, "Task moved", cx);
     }
 
     /// Drop of one card on another in the same row swaps their order.
@@ -1061,18 +1100,7 @@ impl BoardView {
         }
         let ordered = [(a.clone(), ta.task.order), (b, tb.task.order)];
         let up = ta.task.order > tb.task.order;
-        let patches = nav::task_swap(&ordered, &a, up);
-        self.apply_swap(patches, cx);
-    }
-
-    fn apply_swap(&mut self, patches: Vec<(TaskId, TaskPatch)>, cx: &mut Context<Self>) {
-        if patches.is_empty() {
-            return;
-        }
-        let cmds = patches
-            .into_iter()
-            .map(|(id, patch)| Command::TaskUpdate { id, patch })
-            .collect();
+        let cmds = swap_commands(nav::task_swap(&ordered, &a, up));
         self.send(cmds, "Task moved", cx);
     }
 
