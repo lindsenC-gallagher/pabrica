@@ -866,11 +866,18 @@ fn make_secret_moves_a_value_and_no_undo_or_register_brings_it_back() {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     // The value is in vim's register and undo, and another edit is unsaved.
     cx.simulate_keystrokes("g g j y y x");
+    let copy = |text: &str, cx: &mut VisualTestContext| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.into()))
+    };
+    let copied = |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|c| c.text());
+    copy("marker-dev", cx);
     let note = make_secret_at(&page, cx, "marker-dev");
     assert!(
         note.contains("rest:dev:token") && !note.contains("marker"),
         "{note}"
     );
+    assert!(note.contains("clipboard held it"), "{note}");
+    assert_eq!(copied(cx).unwrap_or_default(), "");
     assert!(note.contains("change it where it was issued"), "{note}");
     {
         let k = store.lock().unwrap();
@@ -895,8 +902,11 @@ fn make_secret_moves_a_value_and_no_undo_or_register_brings_it_back() {
         cx.simulate_keystrokes(keys);
         assert!(!text(cx).contains("marker-dev"), "{keys} brought it back");
     }
-    // The same name in prod gets its own entry.
-    make_secret_at(&page, cx, "marker-prod");
+    // The same name in prod gets its own entry. Text around the value is not the value.
+    copy("see marker-prod", cx);
+    let note = make_secret_at(&page, cx, "marker-prod");
+    assert!(!note.contains("clipboard"), "{note}");
+    assert_eq!(copied(cx).as_deref(), Some("see marker-prod"));
     let k = store.lock().unwrap();
     assert_eq!(k.values["rest:prod:token"], "marker-prod");
     assert_eq!(k.values["rest:dev:token"], "marker-dev");
@@ -2065,4 +2075,56 @@ fn a_refused_secret_is_still_in_its_box_and_the_box_shows_without_its_key() {
     let note = noted(&page, cx);
     assert!(note.contains("Stored k"), "{note}");
     assert_eq!(store.lock().unwrap().values["k"], "hunter2");
+}
+
+#[test]
+fn a_short_secret_is_stored_with_a_warning() {
+    for (value, warns) in [("12345", true), (" 1234 ", true), ("123456", false)] {
+        let mut app = gpui::TestAppContext::single();
+        let d = folder();
+        let (engine, store) = keystore(d.path().into(), Keystore::default());
+        let (page, cx) = open_with(&mut app, d.path().to_path_buf(), engine);
+        page.update_in(cx, |p, window, cx| {
+            p.note = None;
+            p.set_secret("k".into(), value.into(), window, cx)
+        });
+        let note = noted(&page, cx);
+        assert_eq!(note.contains("not hidden"), warns, "{value:?}: {note}");
+        assert_eq!(store.lock().unwrap().values["k"], value);
+    }
+}
+
+#[test]
+fn edits_to_a_file_deleted_outside_can_be_discarded() {
+    for vim in [true, false] {
+        let mut app = gpui::TestAppContext::single();
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a.http");
+        std::fs::write(&a, LISTED).unwrap();
+        std::fs::write(d.path().join("b.http"), "GET https://b\n").unwrap();
+        let (page, cx) = open(&mut app, d.path().to_path_buf());
+        set_style(vim, cx);
+        page.update_in(cx, |p, _, cx| p.set_vim(vim, cx));
+        let press = |keys: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            page.read_with(cx, |p, _| p.note.clone().unwrap_or_default())
+        };
+        page.update_in(cx, |p, window, cx| p.focus_editor(window, cx));
+        assert!(press("ctrl-shift-delete", cx).contains("has no unsaved text"));
+        type_at_end(&page, cx, "# mine\n");
+        assert!(press("ctrl-shift-delete", cx).contains("still on disk"));
+        std::fs::remove_file(&a).unwrap();
+        page.update_in(cx, |p, window, cx| p.reload(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("rest-discard").is_some());
+        press("ctrl-shift-delete", cx);
+        assert!(asks(cx));
+        press("alt-d", cx);
+        page.read_with(cx, |p, cx| {
+            assert!(p.unsaved(cx).is_empty() && !p.files.contains(&"a.http".to_owned()));
+        });
+        assert!(!a.exists());
+    }
 }

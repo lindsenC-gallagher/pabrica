@@ -209,29 +209,36 @@ impl RestPage {
         true
     }
 
-    /// Whether `name` is only unsaved text here, with no file on disk before or now.
-    pub(super) fn never_saved(&self, name: &str, cx: &App) -> bool {
-        let new = match self.open.as_ref().filter(|o| o.name == name) {
-            Some(o) => o.saved.is_none() && self.dirty(cx),
-            None => self.drafts.get(name).is_some_and(|d| d.saved.is_none()),
-        };
-        new && !self.dir.join(name).exists()
+    /// Whether `name` is only unsaved text here: never saved, or its file was deleted.
+    pub(super) fn only_here(&self, name: &str, cx: &App) -> bool {
+        // A disk that cannot be read is no proof that the file is gone.
+        self.unsaved_here(name, cx) && matches!(self.dir.join(name).try_exists(), Ok(false))
     }
 
-    /// Asks before dropping a file that was never saved: this is the only copy of its text.
+    fn unsaved_here(&self, name: &str, cx: &App) -> bool {
+        match self.open.as_ref().filter(|o| o.name == name) {
+            Some(_) => self.dirty(cx),
+            None => self.drafts.contains_key(name),
+        }
+    }
+
+    /// Asks before dropping text with no file on disk: this is the only copy of it.
     pub(super) fn ask_discard(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.never_saved(name, cx) {
-            self.note = Some(format!(
-                "{name} is on disk or has no unsaved text, so there is nothing to discard."
-            ));
+        if !self.only_here(name, cx) {
+            self.note = Some(match self.unsaved_here(name, cx) {
+                true => format!("{name} is still on disk, so its unsaved text is not discarded."),
+                false => format!("{name} has no unsaved text, so there is nothing to discard."),
+            });
             return cx.notify();
         }
         let (this, name) = (cx.entity().downgrade(), name.to_owned());
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, name) = (this.clone(), name.clone());
             let alert = alert
-                .title(format!("Discard {name}?"))
-                .description("It was never saved, so its text is gone for good.");
+                .title(format!("Discard the text of {name}?"))
+                .description(
+                    "There is no such file on disk, so this is the only copy of its text.",
+                );
             ask::one_act(alert, "Discard", 'd', "Keep", move |window, cx| {
                 let _ = this.update(cx, |p, cx| p.discard(&name, window, cx));
             })
@@ -240,7 +247,7 @@ impl RestPage {
 
     fn discard(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         // It may have been saved since the question opened.
-        if !self.never_saved(name, cx) {
+        if !self.only_here(name, cx) {
             return;
         }
         self.drafts.remove(name);

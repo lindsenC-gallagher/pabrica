@@ -230,7 +230,11 @@ impl RestPage {
                         "Could not store {}: {e}. The file is as it was, with the value in it.",
                         m.key
                     ),
-                    Ok(()) => this.finish_moving(&m, window, cx),
+                    Ok(()) => {
+                        let cleared = clear_copy(&m.value, cx);
+                        let done = this.finish_moving(&m, window, cx);
+                        format!("{done}{}{cleared}", short_note(&m.value))
+                    }
                 };
                 this.reload(window, cx);
                 this.note = Some(note);
@@ -312,9 +316,6 @@ impl RestPage {
                     without.join(", ")
                 ));
             }
-        }
-        if m.value.chars().count() < MIN_HIDDEN {
-            note.push_str(" It is too short to hide if a server sends it back.");
         }
         note
     }
@@ -462,6 +463,26 @@ impl RestPage {
                 ),
         )
     }
+}
+
+/// The warning for a stored secret that `Hider` leaves alone, which trims it first too.
+pub(super) fn short_note(value: &str) -> String {
+    if value.trim().chars().count() >= MIN_HIDDEN {
+        return String::new();
+    }
+    format!(
+        " It has under {MIN_HIDDEN} characters, so it is not hidden when a server sends it back in a response."
+    )
+}
+
+/// Empties the clipboard when it holds `value` and nothing else. Returns what to say about it.
+fn clear_copy(value: &str, cx: &mut App) -> &'static str {
+    let held = cx.read_from_clipboard().and_then(|c| c.text());
+    if held.as_deref() != Some(value) {
+        return "";
+    }
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+    " The clipboard held it too and is empty now. Clipboard history (Win+V) may still have it."
 }
 
 /// `None` when the keystore gave no clear answer.

@@ -1131,6 +1131,7 @@ impl RestPage {
         let mut sent = self.secret_input.take();
         self.focus_editor(window, cx);
         let engine = self.engine.clone();
+        let short = secrets::short_note(&value);
         cx.spawn(async move |this, cx| {
             let got = engine
                 .call(Command::SecretSet {
@@ -1143,7 +1144,7 @@ impl RestPage {
                     this.secret_input = sent.take();
                 }
                 this.note = Some(match got {
-                    Ok(_) => format!("Stored {key} in the keystore."),
+                    Ok(_) => format!("Stored {key} in the keystore.{short}"),
                     Err(e) => format!("Could not store {key}: {}", e.message),
                 });
                 this.refresh_secrets(cx);
@@ -1389,7 +1390,7 @@ impl RestPage {
             let open = self.open_name() == Some(name.as_str());
             let renaming = self.renaming.as_ref().filter(|r| r.from == name);
             let unsaved = self.drafts.contains_key(&name);
-            let (env, discard) = (name == ENV_FILE, self.never_saved(&name, cx));
+            let (env, discard) = (name == ENV_FILE, self.only_here(&name, cx));
             let (n, menu_name, page) = (name.clone(), name.clone(), cx.entity().downgrade());
             let row = match renaming {
                 Some(r) => {
@@ -1592,7 +1593,7 @@ impl RestPage {
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let dirty = self.dirty(cx);
-        let discard = self.open_name().filter(|n| self.never_saved(n, cx));
+        let discard = self.open_name().filter(|n| self.only_here(n, cx));
         let discard = discard.map(str::to_owned);
         let muted = |id: &'static str, text: String, tip: String| {
             div()
@@ -1660,7 +1661,7 @@ impl RestPage {
                     Button::new("rest-discard")
                         .debug_selector(|| "rest-discard".into())
                         .label("Discard")
-                        .tooltip("Drop this file: it was never saved")
+                        .tooltip("Drop this unsaved text: there is no such file on disk")
                         .small()
                         .ghost()
                         .child(hint(DISCARD_KEYS))
