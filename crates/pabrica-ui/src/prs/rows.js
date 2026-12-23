@@ -9,9 +9,11 @@
   const ROW = 'li, tr, [role="listitem"], [role="row"], [id^="issue_"]';
   const PR = /^\/[^/]+\/[^/]+\/pull\/\d+\/?$/;
   const LIST_PAGE = /^\/(pulls|notifications|[^/]+\/[^/]+\/pulls)(\/|$)/;
-  const REVIEW = /\b(awaiting (approval|review)|review required|changes requested|approved)\b/i;
-  const RATIO = /^\D*\d+\s*\/\s*\d+\D*$/;
-  const CHECKS = /\d+\s*\/\s*\d+ checks/i;
+  // GitHub's own marks. Its words alone ("3/5", "approved") could be tasks, dates or labels.
+  const MARKS = {
+    checks: '[data-testid^="ci-status-check"], [aria-label$=" checks passing"]',
+    review: '[data-testid^="review-decision"]',
+  };
   const MAX_ASK = 100;
   const FRESH_MS = 60000;
   const TIMEOUT_MS = 30000;
@@ -76,28 +78,8 @@
   };
 
   /** The facts GitHub's own row already shows, so the strip need not repeat them. */
-  const shownIn = (row, { url, link }) => {
-    const shown = new Set();
-    const number = `#${url.split('/').pop()}`;
-    const title = heading(link) || link;
-    for (const el of row.querySelectorAll('*')) {
-      if (el.contains(title) || title.contains(el) || el.closest(`[${STRIP}], a[href*="label"]`)) continue;
-      const text = el.textContent.trim();
-      const said = text.length <= 40 ? text : '';
-      const fact = REVIEW.test(said) ? 'review'
-        : CHECKS.test(el.getAttribute('aria-label') || '') || (RATIO.test(said) && !besideNumber(el, link, number)) ? 'checks'
-        : null;
-      if (fact && !shown.has(fact) && el.checkVisibility()) shown.add(fact);
-    }
-    return shown;
-  };
-
-  /** Whether `el` is in the line that names the PR, where "1/2" is its place in a stack. */
-  const besideNumber = (el, link, number) => {
-    let top = el;
-    while (!top.parentElement.contains(link)) top = top.parentElement;
-    return top.textContent.includes(number);
-  };
+  const shownIn = (row) => new Set(Object.keys(MARKS)
+    .filter((fact) => [...row.querySelectorAll(MARKS[fact])].some((el) => el.checkVisibility())));
 
   const strip = (card, mark) => {
     const box = document.createElement('div');
@@ -122,7 +104,7 @@
   const draw = (row, at, all) => {
     if (!all) return drop(row);
     const { url, link } = at;
-    const shown = shownIn(row, at);
+    const shown = shownIn(row);
     const card = { ...all, chips: all.chips.filter((c) => !shown.has(c.fact)) };
     if (!card.need && !card.chips.length) return drop(row);
     const mark = `${url} ${JSON.stringify(card)}`;

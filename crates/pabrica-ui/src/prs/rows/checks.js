@@ -40,7 +40,7 @@ window.addEventListener('load', async () => {
   const words = (n) => [...at(n)[0].children].map((c) => c.textContent).join('|');
   check('facts GitHub shows are not repeated', words(10) === 'Team review|Behind main');
   check('a row with nothing to add stays plain', !at(11).length && !row(11).hasAttribute('data-pabrica-tone'));
-  check('a place in a stack is not checks, and hidden columns do not count', words(12) === 'Checks pass|Approved');
+  check('tasks, dates, labels and hidden columns do not count as checks or review', words(12) === 'Checks pass|Approved');
   check('lists without those columns keep the chips', words(1).startsWith('Review it|Checks pass|Needs approval|'));
   const need = at(10)[0].firstChild;
   check('the label fits its text', need.getBoundingClientRect().width < need.textContent.length * 9 + 17);

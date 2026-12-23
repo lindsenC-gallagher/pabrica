@@ -255,7 +255,7 @@ fn fixture_page() -> String {
     hostile.mergeable = Mergeable::Conflict;
     hostile.base_branch = "<img src=x onerror=alert(1)>".into();
     let again = row(PrNeed::ReviewAgain);
-    // Rows 10 to 12 have GitHub's own review and checks columns; row 12 only a stack's "1/2".
+    // Rows 10 and 11 show review and checks with GitHub's own marks; row 12 only looks like it.
     let mut team = row(PrNeed::TeamReview);
     team.checks = CheckRollup::Failure;
     team.review = ReviewDecision::ReviewRequired;
