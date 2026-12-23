@@ -945,7 +945,7 @@ impl FilesView {
         let dirty = self
             .editor
             .as_ref()
-            .is_some_and(|e| self.base.differs(&e.read(cx).value()));
+            .is_some_and(|e| self.base.edited(&e.read(cx).value()));
         if dirty != self.dirty {
             self.dirty = dirty;
             // An edited file keeps its tab.

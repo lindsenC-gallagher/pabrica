@@ -18,20 +18,33 @@ pub(super) struct Base {
     pub lossy: bool,
     /// Hashes of the texts a reload replaced. Undo brings them back over the other change.
     replaced: HashSet<u64>,
+    /// Undo went back to one of those, and nothing was saved or read since.
+    undone: bool,
 }
 
 impl Base {
     pub fn new(bytes: Vec<u8>) -> Self {
         let mut base = Self::default();
-        base.set(Some(bytes));
+        base.show(bytes);
         base
     }
 
+    /// The editor shows `bytes` now.
+    fn show(&mut self, bytes: Vec<u8>) {
+        self.lossy = std::str::from_utf8(&bytes).is_err();
+        self.set(Some(bytes));
+    }
+
     fn set(&mut self, bytes: Option<Vec<u8>>) {
-        self.lossy = bytes
-            .as_ref()
-            .is_some_and(|b| std::str::from_utf8(b).is_err());
         self.bytes = bytes;
+        self.undone = false;
+    }
+
+    /// Takes in an edit. True when `text` has edits this file does not.
+    pub fn edited(&mut self, text: &str) -> bool {
+        let differs = self.differs(text);
+        self.undone = differs && (self.undone || self.replaced.contains(&hash(text)));
+        differs
     }
 
     /// `text` has edits this file does not.
@@ -164,7 +177,7 @@ pub(super) fn save_file(
     if disk.as_deref() == Some(text.as_bytes()) {
         return Ok(Saved::Done);
     }
-    if disk != base.bytes || base.replaced.contains(&hash(text)) {
+    if disk != base.bytes || base.undone {
         return Ok(Saved::Asks(disk));
     }
     if let (None, Some(dir)) = (&disk, path.parent()) {
@@ -330,7 +343,7 @@ impl FilesView {
             v.snapshot(&old, cursor);
         }
         self.base.replaced.insert(hash(&old));
-        self.base.set(Some(bytes));
+        self.base.show(bytes);
         self.dirty = false;
         editor.update(cx, |e, cx| {
             e.replace_all(text, window, cx);

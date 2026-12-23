@@ -203,6 +203,85 @@ fn a_change_on_disk_is_read_again_and_undo_does_not_write_over_it() {
 }
 
 #[test]
+fn undo_and_more_typing_still_asks_also_after_the_tab_closed() {
+    with_tab(b"one\n", |tab, cx| {
+        let editor = tab.files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+        editor.update_in(cx, |e, w, cx| e.focus(w, cx));
+        tab.put("one\ntheirs\n");
+        tab.check(cx);
+        cx.simulate_keystrokes("ctrl-z");
+        tab.type_at_start("x", cx);
+        assert_eq!(tab.text(cx), "xone\n");
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"one\ntheirs\n");
+        assert!(asks(cx));
+        tab.choose(cx, |_, _, _, _| {});
+        tab.files.update_in(cx, |f, w, cx| f.close_tab(0, w, cx));
+        settle(&tab, cx);
+        // Save all, on the way out.
+        cx.update(|_, cx| drafts(cx).update(cx, |d, cx| d.save(cx)));
+        settle(&tab, cx);
+        assert_eq!(tab.disk(), b"one\ntheirs\n");
+        tab.open("a.txt", cx);
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"one\ntheirs\n");
+        assert!(asks(cx));
+        // My choice is not asked about twice.
+        tab.choose(cx, |f, loads, w, cx| {
+            f.save_over(loads, Some(b"one\ntheirs\n".to_vec()), None, w, cx)
+        });
+        assert_eq!(tab.disk(), b"xone\n");
+        tab.type_at_start("y", cx);
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"yxone\n");
+        assert!(!asks(cx));
+    });
+}
+
+#[test]
+fn a_file_is_unsaved_until_its_write_succeeds() {
+    with_tab(b"one\n", |tab, cx| {
+        tab.type_at_start("mine\n", cx);
+        let path = tab.dir.path().join("a.txt");
+        let lock = |on: bool| {
+            let mut p = std::fs::metadata(&path).unwrap().permissions();
+            p.set_readonly(on);
+            std::fs::set_permissions(&path, p).unwrap();
+        };
+        lock(true);
+        tab.files.update_in(cx, |f, w, cx| {
+            f.save(&SaveFile, w, cx);
+            assert_eq!(f.unsaved_name().len(), 1, "while it writes");
+        });
+        settle(&tab, cx);
+        assert_eq!(cx.update(|_, cx| crate::unsaved::names(cx)).len(), 1);
+        assert!(tab.note(cx).contains("Could not save"));
+        lock(false);
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"mine\none\n");
+        assert!(cx.update(|_, cx| crate::unsaved::names(cx)).is_empty());
+    });
+}
+
+#[test]
+fn my_text_can_replace_a_file_that_is_not_utf_8_any_more() {
+    with_tab(b"one\n", |tab, cx| {
+        for theirs in [&b"\xFF\xFEo\0n\0"[..], b"caf\xE9\n"] {
+            tab.type_at_start("mine\n", cx);
+            let mine = tab.text(cx);
+            tab.put(theirs);
+            tab.save(cx);
+            assert!(asks(cx));
+            tab.choose(cx, |f, loads, w, cx| {
+                f.save_over(loads, Some(theirs.to_vec()), None, w, cx)
+            });
+            assert_eq!(tab.disk(), mine.as_bytes());
+            assert!(!tab.dirty(cx));
+        }
+    });
+}
+
+#[test]
 fn a_deleted_file_is_made_again_only_when_told_to() {
     with_tab(b"one\n", |tab, cx| {
         let path = tab.dir.path().join("a.txt");

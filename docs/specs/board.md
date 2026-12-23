@@ -347,7 +347,7 @@ S11, 2026-12-16. Built in `pabrica-ui/src/board/**` and `pabrica-ui/src/detail/*
   - **No unsaved edits:** the new text is read in. The cursor and undo are kept, the language server gets the text, and the bar says the file was read again.
   - **Unsaved edits:** they are kept, and the bar says the file changed or was deleted.
   - **Saving** (Ctrl+S, `:w`, `:wq`, or Save when another file opens) compares the file with what was last read, byte by byte. If it differs, nothing is written and a question asks: **Use the file on disk**, **Overwrite with mine** or Cancel. It asks again if the file changes while the question is open. A deleted file is made again only with **Save it again**.
-  - **Undo** can bring back the text from before a change was read in. Saving exactly that text asks too.
+  - **Undo** can bring back the text from before a change was read in. Saving after that asks too, also with more typing on top or after the file was closed and opened again.
   - **Drafts** remember what they started from, so they ask the same way when the file is opened again.
   - A file that is not UTF-8 is read only, because a save would change its other characters. A byte order mark and mixed line endings are kept.
   - There is no autosave or format on save, and no language server edits are applied, so nothing else writes from this tab.
