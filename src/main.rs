@@ -47,7 +47,7 @@ enum Command {
 
 #[cfg(feature = "demo")]
 fn run_fake() -> anyhow::Result<()> {
-    pabrica_ui::run(pabrica_core::fixtures::FakeEngine::start());
+    pabrica_ui::run(pabrica_core::fixtures::FakeEngine::start(), None);
     Ok(())
 }
 
@@ -124,7 +124,14 @@ fn main() -> anyhow::Result<()> {
             {
                 eprintln!("pabrica: no browser extension endpoint: {e}");
             }
-            pabrica_ui::run(engine);
+            // Handed to the window alone: the engine and the API never see it.
+            let transfer = pabrica_transfer::Transfer::new(
+                &paths.config_dir,
+                &paths.data_dir,
+                app.config.clone(),
+                pabrica_config::SystemEnv,
+            );
+            pabrica_ui::run(engine, Some(std::sync::Arc::new(transfer)));
             drop(app);
         }
         Command::Api {
@@ -149,6 +156,21 @@ fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory as _;
+
+    /// Export and import must stay in the window (docs/specs/config-and-secrets.md).
+    #[test]
+    fn the_cli_has_no_export_or_import() {
+        let cli = super::Cli::command();
+        let subs: Vec<_> = cli.get_subcommands().map(|c| c.get_name()).collect();
+        assert_eq!(subs, ["gui", "api"]);
+        let flags: Vec<_> = cli.get_arguments().map(|a| a.get_id().as_str()).collect();
+        assert_eq!(flags, ["fake", "demo", "reset", "at_login", "restarted"]);
+    }
 }
 
 /// With the GUI subsystem there is no console: print to the terminal that ran us, unless output

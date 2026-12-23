@@ -152,3 +152,17 @@ pub struct SecretKey(pub String);   // the integration id, e.g. "github:github.c
 - **Editor vim keys (2026-12-20):** `ui.editor.vim` (`EditorUiConfig`, optional) turns on vim keys in the row Files tab editor and the REST page's. The Files tab reads it when it opens; the REST page follows a change at once. Unset follows `app.keymap_style` (`Config::editor_vim`), so vim style turns it on; an explicit `true` or `false` wins. The control is in Settings → Keyboard.
 - **Folded sidebar sections (2026-12-20):** `ui.sidebar.collapsed_sections` (in `PanelUiConfig`, sidebar only) lists the sidebar sections folded to their title: `pinned`, `recent`, `agents`. Left out of the file while empty. See `board.md`.
 - **Problems name their key (2026-12-20):** a value of the wrong type (`refresh_secs: -5`) reports its dotted key, found with `serde_path_to_error`, next to the line. `verification.environments` must have non-blank names that stay unique once turned into their password variable, an `http(s)://` `url` when one is set, and viewports above 0×0.
+
+## Export (2026-12-23)
+
+Settings → Data writes the config to one file. Code: the `pabrica-transfer` crate.
+
+- **What is in it:** `config.yaml`, `themes/*.yaml`, `dashboards/*.yaml`, `rest/*.http`, `rest/http-client.env.json` and `timesheet/config.yml`. This is an allow list (`files::allowed`). Links are never followed: they are left out and named.
+- **The file:** one JSON header line (format, version 1, length, SHA-256), then a JSON body with the files' text.
+- **Private from the first byte:** it is created with an access list that names only this Windows account (mode 0600 elsewhere), under a temporary name in the same folder, then renamed. pabrica reads the access list back, so a drive that ignores it (FAT, some network drives) is refused. A failure or a closed dialog leaves nothing behind.
+- **Where it may go:** not into pabrica's own config or data folder, because the daily backup would copy it.
+- **Only the window can start it:** the window holds a `Transfer` object that no other part has. There is no engine command, API method, UI action or CLI command. The engine and API crates may not depend on `pabrica-transfer`.
+- **Debug switches:** with `PABRICA_E2E_SOCKET_AS_UI` or `PABRICA_UI_DEMO` set, it is off and the dialog says so. The demo steps can press keys, so this check is what stops them.
+- **The action log** gets `config.exported` with the number of files, not where the file went.
+
+Tests: `an_export_holds_the_config_files_and_nothing_else`, `the_file_is_private_from_the_start_and_after_the_rename`, `the_debug_switches_turn_it_off`, `only_the_window_and_the_app_depend_on_this_crate`, `no_api_method_exports_imports_or_reads_a_secret`, `no_ui_action_exports_or_imports`, `the_cli_has_no_export_or_import`.

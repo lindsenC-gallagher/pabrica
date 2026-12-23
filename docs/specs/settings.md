@@ -33,7 +33,7 @@ A control reached by key scrolls into view.
 | **GitLab** | Instances: base URL, CA file, token. |
 | **Appearance** | Theme picker with preview. Follow system. Open themes folder. |
 | **Keyboard** | Keyboard style (`app.keymap_style`: default or vim). Every action and its shortcut. Click to rebind. Reset to default. |
-| **Data** | Folder paths. Cache size and "Clear cache". History retention. Open config file. Open logs. |
+| **Data** | Folder paths. Cache size and "Clear cache". History retention. Open config file. Open logs. Backups. Export config (`e`). |
 
 **Connecting a service**
 
@@ -216,3 +216,4 @@ pub trait Autostart: Send + Sync {
 - **PagerDuty rules removed (2026-12-22):** incidents no longer become rows, so the Rules cards and "Start the investigation by itself" are gone. Old `pagerduty.rules` and `pagerduty.auto_investigate` keys in `config.yaml` load with no "unknown key" warning and go at the next save; reading the file never rewrites it. Tests: `every_pagerduty_key_has_a_control`, `removed_keys_load_without_a_warning_and_go_at_the_next_save`.
 - **Leader `w` follows the focused panel (2026-12-22):** with the notification feed, the detail pane or Ask Claude focused, `Space` lists that panel's keys under `w` ("Notifications: press w, then": open, mark read, snooze, dismiss, mark all read, next and previous tab, filter), and `w` opens them. Only with no panel focused does `w` fall back to the page's menu (`leader::w_menu`, `Workspace::focused_panel`). Tests: `w_takes_the_focused_panel_s_menu_before_the_page_s`, `brackets_step_the_feed_tabs_and_s_asks_how_long_to_snooze`.
 - **Idle dev container minutes (2026-12-22):** Settings → Agents has "Stop idle dev containers after" (`agents.devcontainer_idle_mins`, `FieldKind::Count { min: 0 }`; 0 never stops one).
+- **Export config (2026-12-23):** Settings → Data → **Export config...**, or `e` with the keys on that section, in both key styles. The dialog's keys are `f` (choose where to save) and `e` (write the file); `Tab` and `Enter` work too. It warns when the folder is synced to a cloud or inside a git repo, before anything is written. Closing the dialog stops an export that has not finished. The keys are read as key presses, not as gpui actions, so `app.action` cannot press them. The rules are in `config-and-secrets.md`. Code: `settings/transfer.rs`. Test: `e_f_e_exports_from_the_keyboard`.

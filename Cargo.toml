@@ -67,6 +67,7 @@ pabrica-orchestrator = { path = "crates/pabrica-orchestrator", default-features 
 pabrica-api = { path = "crates/pabrica-api" }
 pabrica-ui = { path = "crates/pabrica-ui", default-features = false }
 pabrica-contain = { path = "crates/pabrica-contain" }
+pabrica-transfer = { path = "crates/pabrica-transfer" }
 
 [package]
 name = "pabrica"
@@ -100,6 +101,7 @@ pabrica-api.workspace = true
 pabrica-config.workspace = true
 pabrica-ui.workspace = true
 pabrica-orchestrator.workspace = true
+pabrica-transfer.workspace = true
 
 # Debug builds for iterating: libraries optimised once, pabrica's own crates recompile fast.
 # Line tables keep backtraces readable at a fraction of full debuginfo's size.

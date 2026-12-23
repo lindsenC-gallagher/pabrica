@@ -1,0 +1,32 @@
+[package]
+name = "pabrica-transfer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Only the app window may depend on this crate, never the engine or the API (tests/routes.rs).
+[dependencies]
+pabrica-config.workspace = true
+pabrica-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+thiserror.workspace = true
+uuid.workspace = true
+zeroize = { version = "1.9", features = ["serde"] }
+
+[target.'cfg(windows)'.dependencies]
+# The version gpui already uses.
+windows = { version = "0.62.2", features = [
+    "Foundation",
+    "Security_Credentials_UI",
+    "Win32_Foundation",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true

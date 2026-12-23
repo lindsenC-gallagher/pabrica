@@ -7,6 +7,7 @@ mod devops;
 mod form;
 mod pagerduty;
 mod sections;
+mod transfer;
 mod usage;
 mod verification;
 mod web_keys;
@@ -27,6 +28,8 @@ use pabrica_core::{
     ScreenContext, SecretKey, ThemeInfo, Topic, Topics, UsageRange, UsageSummary,
 };
 use serde_json::Value;
+
+pub use transfer::Transfers;
 
 pub use form::{FieldKind, OPERATION_MODELS, Provider, Section};
 
@@ -1096,6 +1099,7 @@ impl SettingsPage {
             "s" if self.section == Section::Repositories => {
                 self.scan_repos(pabrica_config::default_scan_root(), cx)
             }
+            "e" if self.section == Section::Data => transfer::open_export(window, cx),
             "t" if self.section == Section::Pagerduty => self.test_pagerduty(cx),
             "t" if account_section(self.section).is_some() => {
                 if let Some(p) = account_section(self.section) {

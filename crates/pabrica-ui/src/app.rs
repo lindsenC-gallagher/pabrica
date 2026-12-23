@@ -62,7 +62,11 @@ pub fn window_title() -> String {
 mod demo_window;
 
 /// Opens the main window and blocks until the app quits.
-pub fn run(engine: EngineHandle) {
+/// `transfer` does Settings' export and import; without it they are off.
+pub fn run(
+    engine: EngineHandle,
+    transfer: Option<std::sync::Arc<pabrica_transfer::Transfer>>,
+) {
     gpui_platform::application()
         .with_assets(crate::assets::Assets)
         .run(move |cx: &mut App| {
@@ -71,6 +75,9 @@ pub fn run(engine: EngineHandle) {
             // Paint the built-in theme at once; the engine's active theme follows when it answers.
             theme::apply_theme(&theme::builtin(Appearance::Dark), cx);
             keymap::bind(cx);
+            if let Some(t) = transfer {
+                cx.set_global(crate::settings::Transfers(t));
+            }
             crate::telemetry::init(engine.clone(), cx);
             demo_window::init(engine.clone(), cx);
             let bounds = Bounds::centered(None, size(px(1400.0), px(860.0)), cx);

@@ -1387,7 +1387,9 @@ impl SettingsPage {
                     .child(note.clone()),
             );
         }
-        col.child(self.backups_list(cx)).child(self.presets(cx))
+        col.child(self.backups_list(cx))
+            .child(self.transfer_card(cx))
+            .child(self.presets(cx))
     }
 
     /// Data → Backups: the daily and before-migration copies, Back up now, and Restore.

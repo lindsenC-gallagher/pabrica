@@ -14,6 +14,8 @@ use crate::*;
 /// The engine and the runtime it runs on; drop it to stop both.
 pub struct App {
     pub handle: EngineHandle,
+    /// The live config, for the window's export and import.
+    pub config: ConfigStore,
     _runtime: tokio::runtime::Runtime,
     _lock: std::fs::File,
 }
@@ -114,6 +116,7 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
         .thread_name("pabrica-engine")
         .build()
         .context("starting the engine runtime")?;
+    let live_config = config.clone();
     let config: Arc<dyn pabrica_config::ConfigApi> = Arc::new(config);
     let accounts: Arc<dyn ProviderFactory> = Arc::new(StoreProviders(store.clone()));
     let mut deps = EngineDeps {
@@ -160,6 +163,7 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
     }
     Ok(App {
         handle,
+        config: live_config,
         _runtime: runtime,
         _lock: lock,
     })
