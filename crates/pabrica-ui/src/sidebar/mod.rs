@@ -473,6 +473,7 @@ impl Sidebar {
     fn token_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let trigger = Button::new("token-menu")
+            .debug_selector(|| "token-menu".into())
             .icon(gpui_kit_assets::IconName::SlidersHorizontal)
             .ghost()
             .xsmall()
@@ -510,6 +511,14 @@ impl Sidebar {
                 }
                 list
             })
+    }
+
+    /// The ticks of the token menu.
+    #[cfg(test)]
+    pub(crate) fn token_ticked(&self) -> Vec<bool> {
+        let paused = self.queue.as_ref().is_some_and(|q| q.paused);
+        let ticks = token_ticks(&self.manual_kinds, paused);
+        ticks.into_iter().map(|t| t.2).collect()
     }
 
     /// `Some(running)` for a dev container agent, `None` for any other.

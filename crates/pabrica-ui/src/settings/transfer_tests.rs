@@ -247,8 +247,14 @@ fn no_app_action_can_press_export_but_a_key_can() {
         let mut app = TestAppContext::single();
         let (_, cx) = open(&mut app, home.transfer(MapEnv::default()));
         assert!(arm(cx, &home));
-        cx.simulate_keystrokes("e");
-        assert!(wait(cx, || home.out().exists()));
+        cx.simulate_keystrokes("e enter");
+        assert!(
+            !wait(cx, || home.asked() > 0),
+            "a plain key exports nothing"
+        );
+        cx.simulate_keystrokes("alt-e");
+        // Encrypting takes seconds on a busy PC.
+        assert!((0..10).any(|_| wait(cx, || home.out().exists())));
         assert_eq!(home.asked(), 1);
         let text = std::fs::read_to_string(home.out()).unwrap();
         assert!(text.contains(MARKER));
@@ -264,7 +270,7 @@ fn with_a_debug_switch_set_the_keys_do_nothing() {
             let mut app = TestAppContext::single();
             let (_, cx) = open(&mut app, home.transfer(MapEnv::default().with(v, "1")));
             assert!(!arm(cx, &home), "{v}");
-            cx.simulate_keystrokes("e");
+            cx.simulate_keystrokes("alt-e");
             assert!(!wait(cx, || home.asked() > 0 || home.out().exists()), "{v}");
         }
     });
@@ -280,7 +286,7 @@ fn the_action_log_names_the_secrets_and_never_their_values() {
         let (handle, inbox) = EngineHandle::channel();
         cx.update(|_, cx| crate::telemetry::init(handle, cx));
         assert!(arm(cx, &home));
-        cx.simulate_keystrokes("e");
+        cx.simulate_keystrokes("alt-e");
         let log = Mutex::new(String::new());
         // Encrypting takes seconds on a busy PC.
         for _ in 0..3000 {
@@ -303,10 +309,10 @@ fn the_action_log_names_the_secrets_and_never_their_values() {
     });
 }
 
-/// `i`, choose, `i` imports. The secret here stays, since replacing it was not ticked, and with
+/// `i`, choose, `Alt+I` imports. The secret here stays, since replacing it was not ticked, and with
 /// the dialog ready no UI action starts it.
 #[test]
-fn i_f_i_imports_and_keeps_a_secret_that_was_not_ticked() {
+fn alt_i_imports_and_keeps_a_secret_that_was_not_ticked() {
     big_stack(|| {
         let home = Home::new();
         let t = home.transfer(MapEnv::default());
@@ -337,13 +343,15 @@ fn i_f_i_imports_and_keeps_a_secret_that_was_not_ticked() {
         reset(cx, &engine);
         arm_import(cx, &home);
         // The stored `gh` token would go to a host this config does not name, so it wants a tick.
-        cx.simulate_keystrokes("i");
+        cx.simulate_keystrokes("alt-i");
         assert!(!wait(cx, || now() == exported), "not ticked yet");
         cx.simulate_keystrokes("tab tab space");
         // A tick box answers when the key comes up.
         let keystroke = gpui::Keystroke::parse("space").unwrap();
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
         cx.simulate_keystrokes("i");
+        assert!(!wait(cx, || now() == exported), "a plain i imports nothing");
+        cx.simulate_keystrokes("alt-i");
         assert!(wait(cx, || now() == exported), "{}", now());
         assert_eq!(home.store.get(&key).unwrap().as_deref(), Some("mine"));
     });

@@ -2062,6 +2062,8 @@ impl DevopsPage {
             .appearance(false)
             .overlay_closable(false)
             .open(menu.is_some())
+            // Without it the popover takes the keys from the menu.
+            .when_some(menu.as_ref(), |p, m| p.track_focus(&m.focus_handle(cx)))
             .on_open_change(move |open, window, cx| {
                 let _ = page.update(cx, |p, cx| match open {
                     true => p.open_columns(window, cx),
@@ -3651,6 +3653,46 @@ mod keyboard_tests {
             node: None,
             labels: [("app".to_owned(), "doors-api".to_owned())].into(),
         }
+    }
+
+    /// Not the button that opened the menu, which would close it with nothing changed.
+    #[test]
+    fn space_hides_the_column_at_the_cursor_once_the_config_is_loaded() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                use crate::keymap::{KeymapStyle, apply, bind};
+                for style in [KeymapStyle::Default, KeymapStyle::Vim] {
+                    for key in ["space", "enter"] {
+                        let engine = pabrica_core::fixtures::FakeEngine::start();
+                        let mut app = gpui::TestAppContext::single();
+                        app.update(|cx| {
+                            gpui_component::init(cx);
+                            bind(cx);
+                        });
+                        let (page, cx) =
+                            app.add_window_view(|window, cx| DevopsPage::new(engine, window, cx));
+                        page.update_in(cx, |p, window, cx| {
+                            apply(&Default::default(), style, cx);
+                            p.loaded = true;
+                            p.view = DevopsView::Kubernetes;
+                            window.focus(&p.focus, cx);
+                        });
+                        cx.update(|window, cx| window.draw(cx).clear(cx));
+                        let shown = |cx: &mut gpui::VisualTestContext| {
+                            page.read_with(cx, |p, _| visible_columns(p.kind(), &p.cfg.kube).len())
+                        };
+                        let before = shown(cx);
+                        for k in ["alt-c", "down", key] {
+                            cx.simulate_keystrokes(k);
+                            cx.run_until_parked();
+                            cx.update(|window, cx| window.draw(cx).clear(cx));
+                        }
+                        assert_ne!(shown(cx), before, "{key} in {style:?}");
+                    }
+                }
+            });
+        run.unwrap().join().unwrap();
     }
 
     /// `/` and Esc leave the filter; `t` takes the pod table, which j, k, l, h and Enter drive.

@@ -29,6 +29,7 @@ A question can open while you type, so no answer that changes anything has a pla
 
 - **`Esc`** is the only plain key. It is for the harmless answer: Cancel, Keep or Later.
 - **`Alt` and a letter** is for every other answer, shown on its button: `Alt+Q` quits without saving, `Alt+Y` allows or merges, `Alt+D` deletes.
+- **Import and Export config** are forms, so their harmless keys, such as `f` to choose the file, are plain. `Alt+I` imports and `Alt+E` exports.
 - **Enter** does nothing.
 - **A held key** does nothing, so the next question needs its own press.
 - **The app's own `Alt` keys** are off while a question is open, so `Alt+D` cannot open DevOps.
@@ -50,6 +51,7 @@ Vim style keeps every default key and adds these. None of them fire in a text bo
 | `d` / `u` | In a web tab or on the PRs page, half a screen down or up. Not on the board, where `d d` closes a row and `u` updates the branch; the detail pane and `?` sheet keep their own `d` and `u`. Test: `web_tabs_scroll_by_ctrl_keys_in_vim_style`. |
 | `Ctrl+Q` | Quit, as in the default style (also `Space Q`). |
 | `?` | Every key: the app's, vim's, the leader's, and each page's (Board, Todo, History, DevOps, Ask Claude, Terminal, Files, Search, the diagram lightbox and a web page). `j`/`k` and `Ctrl+D`/`Ctrl+U` scroll it, `g g` and `G` go to the ends, `}` and `{` bring the next or previous row of columns to the top, `Esc` closes it. The page lists are read from the bindings in force (`key_sheet::page_lines`), so they never drift from the code. Test: `the_key_sheet_lists_every_page_and_scrolls_by_key`. |
+| `Space` in a popover or menu | Works the control or item with the keys, so the leader does not open there. Loading the config keeps the Enter and Space rules of the library. Tests: `space_ticks_a_box_in_a_popover_and_leaves_it_open_once_the_config_is_loaded`, `space_hides_the_column_at_the_cursor_once_the_config_is_loaded`, `loading_the_config_keeps_every_key_the_library_turned_off`. |
 | `Space` | Leader: a which-key menu in the bottom-right corner. Press a listed key to run it. `+` entries open a group. `Esc` or any other key closes it. It lists only what fits the page on show: `N` (new row) on the board only, and `w` only on a page with its own menu. Inside a group a label drops the group name ("mentions", not "Notifications: mentions"). Tests: `board_keys_show_and_work_only_on_the_board`, `a_group_s_entries_do_not_repeat_its_name`. |
 
 - **Leader menu**: `/` search, `a` Ask Claude, `c` new chat, `b` `t` `h` `s` pages, `n` notifications, `q` pause or resume the queue, `e` collapse the sidebar, `p` pin the detail pane, `?` all shortcuts, `x` close the tab, `r` +Recent (1 to 9), `w` +Board (hold, new row, split, closed tasks, graveyard), `z` +Zoom. It is built from the shortcut table (`leader::ROOT`), so labels match.

@@ -32,7 +32,7 @@ The **Logs** entry and `Ctrl+2` show DevOps's own Logs view, below. The top-leve
 | `Enter` (in the table) | Open the pod, or open or shut the service, as a click does |
 | `l` / `h` (in the table) | Open / shut the selected row; `l` on a pod opens it |
 | `Esc` (in the table) | Back to the page |
-| `Alt+C` | Columns menu (Kubernetes) |
+| `Alt+C` | Columns menu (Kubernetes). It takes the keys: arrows move, Space or Enter shows or hides the column. |
 | `Alt+A` | Favourites or All (Kubernetes) |
 | `Alt+F` | Follow the pod log again |
 | `Alt+M` | Insights or Filter mode (Logs) |

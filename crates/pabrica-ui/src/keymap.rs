@@ -1515,7 +1515,8 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "space",
-        Some(NOT_TYPING),
+        // In a popover or a menu it works what has the keys.
+        Some("!Input && !Terminal && !PopoverContent && !PopupMenu"),
         || Box::new(Leader),
         VIM_GROUP,
         "Leader menu",
@@ -1562,6 +1563,9 @@ pub fn bind(cx: &mut App) {
         })
         .collect();
     cx.bind_keys(bindings.into_iter().chain(crate::ask::quiet_keys()));
+    // As in any menu: Space picks too, where the library has only Enter.
+    let pick = gpui_component::dialog::Confirm { secondary: false };
+    cx.bind_keys([KeyBinding::new("space", pick, Some("PopupMenu"))]);
     cx.on_action(|_: &Quit, cx| crate::unsaved::quit(cx));
     cx.on_action(|_: &UndoDelete, cx| {
         crate::undo::undo_last(cx);
@@ -1678,7 +1682,7 @@ pub fn apply(raw: &BTreeMap<String, String>, style: KeymapStyle, cx: &mut App) -
         .key_bindings()
         .borrow()
         .bindings()
-        .filter(|b| b.meta() != Some(OVERRIDE) && !b.action().as_any().is::<gpui::NoAction>())
+        .filter(|b| b.meta() != Some(OVERRIDE) && !crate::ask::is_quiet_key(b))
         .cloned()
         .collect();
     let mut added = Vec::new();

@@ -109,9 +109,11 @@ fn a_held_key_answers_nothing_and_the_next_question_needs_its_own_press() {
     let cx = window(&mut app);
     let said = Said::default();
     let got = || said.borrow().clone();
-    cx.update(|window, cx| ask("second", &said, window, cx));
-    cx.run_until_parked();
-    cx.update(|window, cx| ask("first", &said, window, cx));
+    // Both in the same moment.
+    cx.update(|window, cx| {
+        ask("second", &said, window, cx);
+        ask("first", &said, window, cx);
+    });
     cx.run_until_parked();
     press("alt-d", true, cx);
     assert!(got().is_empty(), "held since before it opened");
@@ -182,6 +184,12 @@ fn sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
     }
 }
 
+/// The forms that ask in a dialog of their own, and the plain keys that change nothing there.
+const FORMS: [(&str, &[&str]); 2] = [
+    ("settings/transfer.rs", &["f", "s"]),
+    ("settings/import.rs", &["f", "j", "down", "k", "up"]),
+];
+
 /// `Answer` can only take Esc or Alt and a letter, so this checks that every question in the app
 /// uses it, adds no Enter of its own, and gives Esc to nothing but the harmless answers here.
 #[test]
@@ -214,6 +222,23 @@ fn no_question_has_a_plain_key_or_enter_for_a_risky_answer() {
                 .unwrap_or_default();
             assert!(ESC.contains(&id.trim()), "{file}: Esc answers {id}");
         }
+    }
+    for (file, harmless) in FORMS {
+        let (_, code) = (all.iter()).find(|(f, _)| f.ends_with(file)).expect(file);
+        assert!(code.contains("crate::ask::alt(ev)") && code.contains("crate::ask::CONTEXT"));
+        let plain = code.split("match letter(ev) {").nth(1).expect(file);
+        let plain = plain.split("_ => return").next().unwrap_or_default();
+        let keys = plain.split('"').skip(1).step_by(2);
+        for k in keys {
+            assert!(harmless.contains(&k), "{file}: a plain {k}");
+        }
+    }
+    for (file, code) in &all {
+        let known = FORMS.iter().any(|(f, _)| file.ends_with(f));
+        assert!(
+            known || !code.contains("match letter("),
+            "{file}: not in FORMS"
+        );
     }
     assert!(questions >= 13, "only {questions} found");
 }

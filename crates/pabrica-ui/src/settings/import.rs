@@ -21,7 +21,11 @@ pub(super) fn open_import(window: &mut Window, cx: &mut App) {
     let form = cx.new(ImportForm::new);
     let focus = form.focus_handle(cx);
     window.open_dialog(cx, move |d, _, _| {
-        d.title("Import config").w(px(760.0)).child(form.clone())
+        d.title("Import config")
+            .w(px(760.0))
+            .child(form.clone())
+            // Enter does nothing, as on any other question.
+            .on_ok(|_, _, _| false)
     });
     window.focus(&focus, cx);
 }
@@ -186,9 +190,13 @@ impl ImportForm {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // It writes files, so never a plain key, as in ask.rs.
+        if crate::ask::alt(ev) == Some("i") {
+            self.apply(cx);
+            return cx.stop_propagation();
+        }
         match letter(ev) {
             Some("f") => self.choose(cx),
-            Some("i") => self.apply(cx),
             Some(k @ ("j" | "down" | "k" | "up")) => {
                 let max = self.scroll.max_offset().y;
                 let mut off = self.scroll.offset();
@@ -336,6 +344,7 @@ impl Render for ImportForm {
         let changes = (self.import.as_ref()).map(|i| i.preview().clone());
         let changes = changes.map(|p| self.preview(&p, cx));
         v_flex()
+            .key_context(crate::ask::CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .gap_3()
@@ -350,7 +359,8 @@ impl Render for ImportForm {
                     .child(
                         Button::new("import-file")
                             .label("Choose file...")
-                            .tooltip("Choose the export to read  (f)")
+                            .child(crate::keymap::key_hint("F"))
+                            .tooltip("Choose the export to read")
                             .outline()
                             .small()
                             .disabled(off || self.busy)
@@ -377,7 +387,8 @@ impl Render for ImportForm {
                 h_flex().gap_3().child(
                     Button::new("import-go")
                         .label("Import")
-                        .tooltip("Back up the config, then import  (i)")
+                        .child(crate::keymap::key_hint("Alt+I"))
+                        .tooltip("Back up the config, then import")
                         .primary()
                         .small()
                         .disabled(

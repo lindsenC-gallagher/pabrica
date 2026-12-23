@@ -67,6 +67,60 @@ fn space_s_puts_keys_on_the_settings_page() {
     });
 }
 
+/// Enter and Space work the control with the keys, and never the button that opened the popover.
+#[test]
+fn space_ticks_a_box_in_a_popover_and_leaves_it_open_once_the_config_is_loaded() {
+    big_stack(|| {
+        for style in [KeymapStyle::Default, KeymapStyle::Vim] {
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open(&mut app);
+            // A second time, as a settings change does.
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+            let ticked =
+                |cx: &mut VisualTestContext| sidebar.read_with(cx, |s, _| s.token_ticked());
+            let button = cx.debug_bounds("token-menu").expect("the button").center();
+            cx.simulate_click(button, Default::default());
+            settle(cx);
+            cx.simulate_keystrokes("tab");
+            // The second key only reaches the box if the first left the popover open.
+            for key in ["space", "enter", "space"] {
+                let before = ticked(cx);
+                press(cx, key);
+                assert_ne!(ticked(cx), before, "{key} ticks the box in {style:?}");
+            }
+        }
+    });
+}
+
+/// Every popover rests on these, so loading the config must keep what the library bound.
+#[test]
+fn loading_the_config_keeps_every_key_the_library_turned_off() {
+    let app = gpui::TestAppContext::single();
+    let off = |cx: &mut gpui::App| {
+        let keys = cx.key_bindings();
+        let keys = keys.borrow();
+        let off = keys
+            .bindings()
+            .filter(|b| b.action().as_any().is::<gpui::NoAction>());
+        off.map(|b| format!("{:?} {:?}", b.keystrokes(), b.predicate()))
+            .collect::<Vec<_>>()
+    };
+    app.update(|cx| {
+        gpui_component::init(cx);
+        let library = off(cx);
+        assert!(!library.is_empty());
+        keymap::bind(cx);
+        let all = off(cx).len();
+        for style in [KeymapStyle::Vim, KeymapStyle::Default] {
+            keymap::apply(&Default::default(), style, cx);
+            let now = off(cx);
+            assert!(library.iter().all(|b| now.contains(b)), "{style:?}");
+            assert_eq!(now.len(), all, "none is added twice");
+        }
+    });
+}
+
 /// What has focus, by its handle's id.
 fn focused(cx: &mut VisualTestContext) -> Option<gpui::FocusHandle> {
     cx.update(|window, cx| window.focused(cx))

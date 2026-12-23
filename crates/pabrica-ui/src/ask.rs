@@ -6,8 +6,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, Modifiers, NoAction,
-    ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
+    App, InteractiveElement as _, IntoElement, KeyBinding, KeyBindingContextPredicate,
+    KeyDownEvent, Modifiers, NoAction, ParentElement as _, RenderOnce, SharedString, Styled as _,
+    Window,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -105,7 +106,8 @@ pub fn one_act(
     answers(alert, vec![keep, act.danger()])
 }
 
-const CONTEXT: &str = "Question";
+/// The key context of a question, for a form that asks one in its own dialog.
+pub const CONTEXT: &str = "Question";
 const ALT: [&str; 26] = [
     "alt-a", "alt-b", "alt-c", "alt-d", "alt-e", "alt-f", "alt-g", "alt-h", "alt-i", "alt-j",
     "alt-k", "alt-l", "alt-m", "alt-n", "alt-o", "alt-p", "alt-q", "alt-r", "alt-s", "alt-t",
@@ -117,6 +119,18 @@ const ALT: [&str; 26] = [
 pub fn quiet_keys() -> impl Iterator<Item = KeyBinding> {
     ALT.into_iter()
         .map(|k| KeyBinding::new(k, NoAction {}, Some(CONTEXT)))
+}
+
+/// Only these: the library's popovers turn off Enter and Space the same way.
+pub fn is_quiet_key(b: &KeyBinding) -> bool {
+    let ours = KeyBindingContextPredicate::Identifier(CONTEXT.into());
+    b.action().as_any().is::<NoAction>() && b.predicate().is_some_and(|p| *p == ours)
+}
+
+/// The key pressed with Alt alone. A key held since before the question opened is not an answer.
+pub fn alt(ev: &KeyDownEvent) -> Option<&str> {
+    let fresh = !ev.is_held && ev.keystroke.modifiers == Modifiers::alt();
+    fresh.then_some(ev.keystroke.key.as_str())
 }
 
 /// The footer of a question dialog.
@@ -133,6 +147,11 @@ impl RenderOnce for Answers {
             focus
         });
         let focus = focus.read(cx).clone();
+        // The question above this one closed, or I clicked on the text: the dialog has the keys.
+        if focus.within_focused(window, cx) && !focus.contains_focused(window, cx) {
+            let to = focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&to, cx));
+        }
         let keys: Vec<_> = self.0.iter().map(|a| (a.key, a.run.clone())).collect();
         // They wrap, so a large font or a small window never pushes one out.
         h_flex()
@@ -143,13 +162,11 @@ impl RenderOnce for Answers {
             .gap_2()
             .justify_end()
             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
-                // A key held since before the question opened is not an answer to it.
-                if ev.is_held || ev.keystroke.modifiers != Modifiers::alt() {
+                let Some(letter) = alt(ev) else {
                     return;
-                }
-                let hit = keys.iter().find(
-                    |(key, _)| matches!(key, Key::Alt(c) if ev.keystroke.key == c.to_string()),
-                );
+                };
+                let hit = (keys.iter())
+                    .find(|(key, _)| matches!(key, Key::Alt(c) if letter == c.to_string()));
                 if let Some((_, run)) = hit {
                     cx.stop_propagation();
                     run(window, cx);

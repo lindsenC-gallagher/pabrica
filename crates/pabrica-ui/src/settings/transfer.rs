@@ -41,7 +41,8 @@ impl SettingsPage {
                     .child(
                         Button::new("config-export")
                             .label("Export config...")
-                            .tooltip("Export the config to a file  (e)")
+                            .child(crate::keymap::key_hint("E"))
+                            .tooltip("Export the config to a file")
                             .outline()
                             .small()
                             .on_click(|_, window, cx| open_export(window, cx)),
@@ -49,7 +50,8 @@ impl SettingsPage {
                     .child(
                         Button::new("config-import")
                             .label("Import config...")
-                            .tooltip("Import an exported file: shows the changes first  (i)")
+                            .child(crate::keymap::key_hint("I"))
+                            .tooltip("Import an exported file: shows the changes first")
                             .outline()
                             .small()
                             .on_click(|_, window, cx| super::import::open_import(window, cx)),
@@ -88,7 +90,11 @@ pub(super) fn open_export(window: &mut Window, cx: &mut App) {
     let form = cx.new(ExportForm::new);
     let focus = form.focus_handle(cx);
     window.open_dialog(cx, move |d, _, _| {
-        d.title("Export config").w(px(620.0)).child(form.clone())
+        d.title("Export config")
+            .w(px(620.0))
+            .child(form.clone())
+            // Enter does nothing, as on any other question.
+            .on_ok(|_, _, _| false)
     });
     window.focus(&focus, cx);
 }
@@ -253,10 +259,14 @@ impl ExportForm {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // It writes files, so never a plain key, as in ask.rs.
+        if crate::ask::alt(ev) == Some("e") {
+            self.export(window, cx);
+            return cx.stop_propagation();
+        }
         match letter(ev) {
             Some("f") => self.choose(cx),
             Some("s") => self.toggle_secrets(cx),
-            Some("e") => self.export(window, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -284,6 +294,7 @@ impl Render for ExportForm {
         let off = self.transfer.is_none();
         let line = |t: String, color| div().text_sm().text_color(color).child(t);
         v_flex()
+            .key_context(crate::ask::CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .gap_3()
@@ -298,7 +309,8 @@ impl Render for ExportForm {
                     .child(
                         Button::new("export-file")
                             .label("Choose file...")
-                            .tooltip("Choose where to save  (f)")
+                            .child(crate::keymap::key_hint("F"))
+                            .tooltip("Choose where to save")
                             .outline()
                             .small()
                             .disabled(off || self.busy)
@@ -339,7 +351,8 @@ impl Render for ExportForm {
                 h_flex().gap_3().child(
                     Button::new("export-go")
                         .label("Export")
-                        .tooltip("Write the file  (e)")
+                        .child(crate::keymap::key_hint("Alt+E"))
+                        .tooltip("Write the file")
                         .primary()
                         .small()
                         .disabled(off || self.busy || self.done || self.target.is_none())
