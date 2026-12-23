@@ -548,9 +548,19 @@ impl Core {
             }
             return;
         };
-        let tx = self.tx.clone();
+        let target = EntityRef::Pr(pr.clone());
+        if let Some(e) = self.failed_lately(&target).filter(|_| !fresh) {
+            if let Some(r) = reply {
+                let _ = r.send(Err(e));
+            }
+            return;
+        }
+        let (tx, clock) = (self.tx.clone(), self.deps.clock.clone());
+        let failed = self.failed_details.clone();
         tokio::spawn(async move {
-            match p.pr_detail(&pr, fresh).await {
+            let r = p.pr_detail(&pr, fresh).await.map_err(remote);
+            note_detail(&failed, target, r.as_ref().err(), clock.now());
+            match r {
                 Ok(d) => {
                     let served = d.from_cache.then(|| Internal::CacheServed {
                         target: EntityRef::Pr(pr.clone()),
@@ -566,12 +576,27 @@ impl Core {
                 }
                 Err(e) => {
                     if let Some(r) = reply {
-                        let _ = r.send(Err(remote(e)));
+                        let _ = r.send(Err(e));
                     }
                 }
             }
         });
     }
+}
+
+/// Remembers that `target` could not load, or forgets it once it does.
+pub(super) fn note_detail(
+    failed: &FailedDetails,
+    target: EntityRef,
+    error: Option<&EngineError>,
+    now: Timestamp,
+) {
+    let Ok(mut f) = failed.lock() else { return };
+    f.retain(|_, (at, _)| !is_stale(Some(*at), now, FAILED_DETAIL_WAIT));
+    match error {
+        Some(e) => f.insert(target, (now, e.clone())),
+        None => f.remove(&target),
+    };
 }
 
 /// What the poller should watch: PRs of rows in flight are hot.

@@ -26,6 +26,8 @@ struct Hosted {
     detail: PrDetail,
     /// The snapshot the last poll reported, to diff against.
     seen: Option<PrSnapshot>,
+    /// Read once, so the next read is from the cache, as with a real host.
+    read: bool,
 }
 
 #[derive(Default)]
@@ -82,6 +84,7 @@ impl DemoGithub {
                 Hosted {
                     detail: d,
                     seen: None,
+                    read: false,
                 },
             );
         }
@@ -391,9 +394,15 @@ impl Provider for DemoGithub {
             .collect())
     }
 
-    async fn pr_detail(&self, pr: &PrRef, _fresh: bool) -> Result<PrDetail, ProviderError> {
-        let mut d = self.get(pr)?;
-        d.fetched_at = Some(self.clock.now());
+    async fn pr_detail(&self, pr: &PrRef, fresh: bool) -> Result<PrDetail, ProviderError> {
+        let mut st = lock(&self.state);
+        let h = (st.prs.get_mut(pr)).ok_or_else(|| ProviderError::NotFound(pr.to_string()))?;
+        let from_cache = std::mem::replace(&mut h.read, true) && !fresh;
+        if !from_cache {
+            h.detail.fetched_at = Some(self.clock.now());
+        }
+        let mut d = h.detail.clone();
+        d.from_cache = from_cache;
         Ok(d)
     }
 
@@ -559,6 +568,7 @@ impl Provider for DemoGithub {
             Hosted {
                 detail: d,
                 seen: None,
+                read: false,
             },
         );
         Ok(pr)
@@ -593,6 +603,7 @@ async fn git(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
 struct Item {
     detail: WorkItemDetail,
     seen_rev: Option<u32>,
+    read: bool,
     changed: Vec<String>,
 }
 
@@ -615,6 +626,7 @@ impl DemoAdo {
                 let item = Item {
                     detail: sample::work_item_detail(s, now),
                     seen_rev: None,
+                    read: false,
                     changed: Vec::new(),
                 };
                 (id, item)
@@ -652,6 +664,7 @@ impl DemoAdo {
             Item {
                 detail,
                 seen_rev: None,
+                read: false,
                 changed: Vec::new(),
             }
         });
@@ -744,12 +757,16 @@ impl Provider for DemoAdo {
     async fn work_item_detail(
         &self,
         wi: &WorkItemRef,
-        _fresh: bool,
+        fresh: bool,
     ) -> Result<WorkItemDetail, ProviderError> {
         let now = self.clock.now();
         Ok(self.with_item(wi, |item| {
+            let from_cache = std::mem::replace(&mut item.read, true) && !fresh;
+            if !from_cache {
+                item.detail.fetched_at = Some(now);
+            }
             let mut d = item.detail.clone();
-            d.fetched_at = Some(now);
+            d.from_cache = from_cache;
             d
         }))
     }

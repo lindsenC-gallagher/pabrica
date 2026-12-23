@@ -21,6 +21,7 @@ use super::*;
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::detail::all_away(cx);
         let layout = panel::panels(cx);
         // Tabs switch in many places; a change in what is in front reports the screen once.
         let front = self.front_tab(cx).map(|t| t.0);

@@ -43,6 +43,16 @@ fn take_waiting(target: &DetailTarget, cx: &mut App) -> Option<Typed> {
     Some(all.remove(i).1)
 }
 
+/// Before the window draws: each pane that is drawn takes it back, and a failure in the others
+/// needs a message.
+pub(crate) fn all_away(cx: &mut App) {
+    let panes = &mut cx.default_global::<Store>().panes;
+    panes.retain(|p| p.upgrade().is_some());
+    for p in panes.clone() {
+        let _ = p.update(cx, |p, _| p.away = true);
+    }
+}
+
 /// The live panes on `target`. None of them may be in an update.
 fn panes_on(target: &DetailTarget, cx: &mut App) -> Vec<Entity<DetailPane>> {
     let panes = &mut cx.default_global::<Store>().panes;

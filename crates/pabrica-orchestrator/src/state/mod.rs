@@ -157,6 +157,8 @@ pub struct State {
     pub marked_ready: HashSet<PrRef>,
     /// PRs written by someone else: their code is untrusted (review finding 2).
     pub foreign_prs: HashSet<PrRef>,
+    /// A hash of each detail as its host last gave it, so one that says nothing new tells nobody.
+    pub detail_seen: HashMap<EntityRef, u64>,
     /// Repos checked out in place, from config.
     pub in_place: HashSet<RepoId>,
     /// Repos whose agents and shells run in their dev container, from config.
@@ -319,6 +321,7 @@ impl State {
                 .get(kv::SNOOZED_TASKS)
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default(),
+            detail_seen: HashMap::new(),
             foreign_prs: loaded
                 .kv
                 .get(kv::FOREIGN_PRS)

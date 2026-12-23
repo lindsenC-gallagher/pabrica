@@ -295,6 +295,9 @@ struct FakeProvider {
     detail_reads: Arc<Mutex<Vec<bool>>>,
     /// When set, a non-fresh `pr_detail` answers from a cache fetched at this time.
     cached_at: Arc<Mutex<Option<Timestamp>>>,
+    /// The one work item there is, and how often it was asked for.
+    work_item: Arc<Mutex<Option<WorkItemDetail>>>,
+    work_item_reads: Arc<Mutex<u32>>,
     /// Every `update_work_item` call.
     wi_writes: Arc<Mutex<Vec<(WorkItemRef, WorkItemDraft)>>>,
     /// What each `pr_glances` call asked for.
@@ -388,9 +391,14 @@ impl Provider for FakeProvider {
     async fn work_item_detail(
         &self,
         wi: &WorkItemRef,
-        _fresh: bool,
+        fresh: bool,
     ) -> Result<WorkItemDetail, ProviderError> {
-        Err(ProviderError::NotFound(wi.to_string()))
+        *self.work_item_reads.lock().unwrap() += 1;
+        let d = self.work_item.lock().unwrap().clone();
+        let mut d = d.ok_or_else(|| ProviderError::NotFound(wi.to_string()))?;
+        d.from_cache = !fresh;
+        d.fetched_at = Some(t0());
+        Ok(d)
     }
     async fn search(&self, _q: &str) -> Result<Vec<RemoteHit>, ProviderError> {
         Ok(vec![])

@@ -241,9 +241,16 @@ impl Core {
                     ))));
                     return;
                 };
-                let tx = self.tx.clone();
+                let target = EntityRef::WorkItem(wi.clone());
+                if let Some(e) = self.failed_lately(&target).filter(|_| !fresh) {
+                    let _ = reply.send(Err(e));
+                    return;
+                }
+                let (tx, clock) = (self.tx.clone(), self.deps.clock.clone());
+                let failed = self.failed_details.clone();
                 tokio::spawn(async move {
                     let r = p.work_item_detail(&wi, fresh).await.map_err(remote);
+                    effects::note_detail(&failed, target, r.as_ref().err(), clock.now());
                     let served = r.as_ref().ok().and_then(|d| cache_served(d, wi));
                     if let Ok(d) = &r {
                         let _ = tx.send(Internal::WorkItemDetail(Box::new(d.clone())));

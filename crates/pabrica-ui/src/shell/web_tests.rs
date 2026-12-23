@@ -197,7 +197,7 @@ fn opening_a_pr_page_starts_no_work() {
 }
 
 #[test]
-fn the_pr_pane_keeps_a_half_typed_reply_and_goes_big_only_when_it_has_the_keys() {
+fn a_half_typed_reply_is_back_with_its_pr_and_the_pane_goes_big_only_when_it_has_the_keys() {
     with_tab(|ws, cx| {
         go_to(&ws, PR, cx);
         let shown = |cx: &mut VisualTestContext| ws.read_with(cx, |w, cx| w.pr_beside(cx));
@@ -206,17 +206,27 @@ fn the_pr_pane_keeps_a_half_typed_reply_and_goes_big_only_when_it_has_the_keys()
         };
         let pane = shown(cx).unwrap();
         pane.update_in(cx, |p, window, cx| {
-            p.type_reply("half a reply", window, cx);
+            p.type_thread_reply("half a reply", window, cx);
             window.focus(&p.focus_handle(cx), cx);
         });
         for away in [URL, "https://github.com/example/doors/pulls"] {
             go_to(&ws, away, cx);
             assert_ne!(shown(cx).as_ref(), Some(&pane));
+            let unsaved = cx.update(|_, cx| crate::unsaved::names(cx));
+            assert_eq!(
+                unsaved,
+                ["a reply to a review comment on \"#42\""],
+                "a quit asks"
+            );
             let lost = cx.update(|window, cx| pane.focus_handle(cx).contains_focused(window, cx));
             assert!(!lost, "a pane that is not on screen has the keys");
             go_to(&ws, PR, cx);
-            assert_eq!(shown(cx).as_ref(), Some(&pane), "the reply is still there");
+            let text = shown(cx)
+                .unwrap()
+                .read_with(cx, |p, cx| p.typed_thread_reply(cx));
+            assert_eq!(text.as_deref(), Some("half a reply"), "it is back");
         }
+        let pane = shown(cx).unwrap();
         // The big view was left on: a pane that opens by itself does not cover the page.
         cx.update(panel::toggle_modal);
         settle(cx);
@@ -229,6 +239,39 @@ fn the_pr_pane_keeps_a_half_typed_reply_and_goes_big_only_when_it_has_the_keys()
         settle(cx);
         assert!(page_shows(cx), "Esc puts it back beside the page");
         assert_eq!(at("pr-pane", cx).size.width, beside);
+    });
+}
+
+#[test]
+fn an_action_that_fails_on_a_pane_not_on_screen_is_said_in_the_window() {
+    with_tab(|ws, cx| {
+        go_to(&ws, PR, cx);
+        let pane = ws.read_with(cx, |w, cx| w.pr_beside(cx)).unwrap();
+        // Another tab in front: the pane is kept for the first one, with nothing to show it.
+        ws.update_in(cx, |w, window, cx| w.open_web(URL.into(), window, cx));
+        settle(cx);
+        assert_ne!(
+            ws.read_with(cx, |w, cx| w.pr_beside(cx)),
+            Some(pane.clone())
+        );
+        for shown in [false, true] {
+            if shown {
+                ws.update(cx, |w, cx| {
+                    w.active_tab = Some(0);
+                    cx.notify();
+                });
+                settle(cx);
+                assert_eq!(
+                    ws.read_with(cx, |w, cx| w.pr_beside(cx)),
+                    Some(pane.clone())
+                );
+            }
+            let before = cx.update(|window, cx| window.notifications(cx).len());
+            pane.update(cx, |p, cx| p.refresh_remote(cx));
+            settle(cx);
+            let said = cx.update(|window, cx| window.notifications(cx).len()) - before;
+            assert_eq!(said, usize::from(!shown));
+        }
     });
 }
 

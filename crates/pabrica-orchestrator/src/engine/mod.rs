@@ -314,6 +314,8 @@ struct Core {
     revalidating: std::collections::BTreeSet<EntityRef>,
     /// When each detail was last refreshed in the background, so a failing host is tried once a window.
     revalidated_at: HashMap<EntityRef, Timestamp>,
+    /// Details that could not load, when and why: the same answer until [`FAILED_DETAIL_WAIT`] is over.
+    failed_details: FailedDetails,
     /// When old data was last pruned; the tick prunes once a day by the engine clock.
     last_prune: Option<Timestamp>,
     pagerduty: crate::pagerduty::Poller,
@@ -331,6 +333,8 @@ struct Core {
 pub(crate) const PR_DETAIL_FRESH: chrono::Duration = chrono::Duration::seconds(60);
 /// Work items change more slowly and cost two calls each.
 pub(crate) const WORK_ITEM_DETAIL_FRESH: chrono::Duration = chrono::Duration::seconds(120);
+/// How long a detail that could not load is not asked for again, but for Refresh.
+const FAILED_DETAIL_WAIT: chrono::Duration = chrono::Duration::seconds(60);
 
 fn detail_max_age(target: &EntityRef) -> chrono::Duration {
     match target {
@@ -347,6 +351,9 @@ pub(crate) fn is_stale(
 ) -> bool {
     fetched_at.is_none_or(|t| now - t > max_age)
 }
+
+/// Shared with the tasks that fetch.
+type FailedDetails = Arc<std::sync::Mutex<HashMap<EntityRef, (Timestamp, EngineError)>>>;
 
 fn cache_served(d: &WorkItemDetail, wi: WorkItemRef) -> Option<Internal> {
     d.from_cache.then(|| Internal::CacheServed {
@@ -496,6 +503,7 @@ async fn run(
         activities: Default::default(),
         revalidating: Default::default(),
         revalidated_at: HashMap::new(),
+        failed_details: Default::default(),
         last_prune: None,
         pagerduty: Default::default(),
         log: log.clone(),

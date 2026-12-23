@@ -704,6 +704,133 @@ async fn a_cached_detail_inside_its_window_costs_no_call() {
     assert_eq!(fresh_reads(&h), 0);
 }
 
+/// What a pane that shows `get` does for `ms`: it reads again after each board event. The reads made.
+async fn reads_while_shown(h: &H, get: &Command, ms: u64) -> usize {
+    let mut reads = 1;
+    let most = 20;
+    h.engine.call(get.clone()).await.unwrap();
+    let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+    while let Ok(ev) = tokio::time::timeout_at(end, h.events.recv_async()).await {
+        if matches!(
+            ev,
+            Ok(Event::Changed {
+                topic: Topic::Board,
+                ..
+            })
+        ) {
+            h.engine.call(get.clone()).await.unwrap();
+            reads += 1;
+        }
+        if reads == most {
+            break;
+        }
+    }
+    reads
+}
+
+#[tokio::test]
+async fn showing_a_detail_does_not_load_it_again_and_again() {
+    let h = H::new();
+    let wi = pabrica_core::fixtures::FakeState::sample().work_items[0].clone();
+    let shown = |d: Option<PrDetail>, wi: Option<WorkItemDetail>| {
+        if let Some(d) = d {
+            h.provider.details.lock().unwrap().insert(pr_ref(), d);
+        }
+        if let Some(w) = wi {
+            *h.provider.work_item.lock().unwrap() = Some(w);
+        }
+    };
+    let item = pabrica_core::fixtures::sample::work_item_detail(wi.clone(), t0());
+    shown(Some(detail(PrState::Open, "fix", "")), Some(item.clone()));
+    let get_pr = |fresh| Command::PrGet {
+        pr: pr_ref(),
+        fresh,
+    };
+    let mut item_ref = wi.wi.clone();
+    item_ref.provider = h.provider.id();
+    let get_wi = |fresh| Command::WorkItemGet {
+        wi: item_ref.clone(),
+        fresh,
+    };
+
+    // From the host each time, as when nothing could be cached; and then from the cache.
+    for cached in [None, Some(t0())] {
+        *h.provider.cached_at.lock().unwrap() = cached;
+        assert!(
+            reads_while_shown(&h, &get_pr(false), 300).await <= 3,
+            "{cached:?}"
+        );
+        assert_eq!(
+            reads_while_shown(&h, &get_pr(false), 100).await,
+            1,
+            "{cached:?}"
+        );
+    }
+    assert!(reads_while_shown(&h, &get_wi(false), 300).await <= 3);
+    assert_eq!(reads_while_shown(&h, &get_wi(false), 100).await, 1);
+
+    // A change is still told: the snapshot from the cache, or anything else from the host.
+    let mut d = detail(PrState::Open, "fix", "");
+    d.snapshot.open_threads = 3;
+    let mut w = item;
+    w.snapshot.state = "Resolved".into();
+    shown(Some(d), Some(w.clone()));
+    assert_eq!(reads_while_shown(&h, &get_pr(false), 200).await, 2);
+    assert_eq!(reads_while_shown(&h, &get_wi(false), 200).await, 2);
+    assert_eq!(
+        reads_while_shown(&h, &get_pr(true), 200).await,
+        2,
+        "a new body"
+    );
+    w.description_md = "More words".into();
+    shown(None, Some(w));
+    assert_eq!(
+        reads_while_shown(&h, &get_wi(true), 200).await,
+        2,
+        "a new text"
+    );
+    assert_eq!(reads_while_shown(&h, &get_wi(true), 200).await, 1);
+}
+
+#[tokio::test]
+async fn a_detail_that_cannot_load_is_asked_for_once_a_minute() {
+    let h = H::new();
+    let mut wi = pabrica_core::fixtures::FakeState::sample().work_items[0]
+        .wi
+        .clone();
+    wi.provider = h.provider.id();
+    let prs = || h.provider.detail_reads.lock().unwrap().len() as u32;
+    let items = || *h.provider.work_item_reads.lock().unwrap();
+    let get_pr = |fresh| Command::PrGet {
+        pr: pr_ref(),
+        fresh,
+    };
+    let get_wi = |fresh| Command::WorkItemGet {
+        wi: wi.clone(),
+        fresh,
+    };
+    type Get<'a> = &'a dyn Fn(bool) -> Command;
+    let both: [(Get, &dyn Fn() -> u32); 2] = [(&get_pr, &prs), (&get_wi, &items)];
+    for (get, reads) in both {
+        let first = h.engine.call(get(false)).await.unwrap_err();
+        for _ in 0..3 {
+            let again = h.engine.call(get(false)).await.unwrap_err();
+            assert_eq!(again, first, "the same words");
+        }
+        assert_eq!(reads(), 1);
+        h.engine.call(get(true)).await.unwrap_err();
+        assert_eq!(reads(), 2, "Refresh always asks");
+        h.clock.advance(chrono::Duration::seconds(61));
+        h.engine.call(get(false)).await.unwrap_err();
+        assert_eq!(reads(), 3);
+    }
+    // One that loads after all is no longer remembered.
+    let d = detail(PrState::Open, "fix", "");
+    h.provider.details.lock().unwrap().insert(pr_ref(), d);
+    h.engine.call(get_pr(true)).await.unwrap();
+    h.engine.call(get_pr(false)).await.unwrap();
+}
+
 #[test]
 fn details_go_stale_after_their_window() {
     use crate::engine::{PR_DETAIL_FRESH, WORK_ITEM_DETAIL_FRESH, is_stale};

@@ -14,7 +14,7 @@ use crate::webview::WebPane;
 
 use super::{PAGE_MIN_W, Workspace, pr_from_url, side_panel};
 
-/// The pane of one PR. Kept while a web tab is on that PR, or while a reply in it is half typed.
+/// The pane of one PR. Kept while a web tab is on that PR; text typed in it outlives it.
 pub(super) struct PrBeside {
     pr: PrRef,
     pane: Entity<DetailPane>,
@@ -68,11 +68,6 @@ impl Workspace {
             .collect()
     }
 
-    /// Whether to keep the pane `p`, with pages on the PRs `on`.
-    fn keep(p: &PrBeside, on: &[PrRef], cx: &gpui::App) -> bool {
-        on.contains(&p.pr) || p.pane.read(cx).has_typed(cx)
-    }
-
     /// Whether a page moved to or away from a PR since [`Self::sync_pr_panes`].
     pub(super) fn pr_panes_stale(&self, window: &Window, cx: &gpui::App) -> bool {
         let missing = !self.pr_pane_closed
@@ -82,7 +77,7 @@ impl Workspace {
         let on = self.web_prs(cx);
         missing
             || self.hidden_pane_has_keys(window, cx)
-            || self.pr_panes.iter().any(|p| !Self::keep(p, &on, cx))
+            || self.pr_panes.iter().any(|p| !on.contains(&p.pr))
     }
 
     /// The page left the PR while its pane had the keys, so nothing on screen has them.
@@ -98,7 +93,7 @@ impl Workspace {
     pub(super) fn sync_pr_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on = self.web_prs(cx);
         let lost = self.hidden_pane_has_keys(window, cx);
-        self.pr_panes.retain(|p| Self::keep(p, &on, cx));
+        self.pr_panes.retain(|p| on.contains(&p.pr));
         if let Some(pr) = self.shown_pr(cx)
             && !self.pr_pane_closed
             && self.pr_panes.iter().all(|p| p.pr != pr)

@@ -878,6 +878,8 @@ fn g_x_picks_a_work_item_link_and_z_o_unfolds_bot_comments() {
         let (ws, cx) = open(&mut app);
         let pane = open_detail(&ws, pabrica_core::EntityRef::WorkItem(work_item(1234)), cx);
         let view = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
         settle(cx);
         view.update(cx, |p, _| {
             let wi = p.wi.as_mut().expect("the work item loaded");

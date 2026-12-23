@@ -395,12 +395,25 @@ impl State {
         {
             d.snapshot.state = old.state;
         }
-        match self.prs.iter_mut().find(|p| p.pr == pr) {
-            Some(slot) => *slot = d.snapshot.clone(),
-            None => self.prs.push(d.snapshot.clone()),
+        let changed = self.pr_snapshot(&pr) != Some(&d.snapshot);
+        if changed {
+            match self.prs.iter_mut().find(|p| p.pr == pr) {
+                Some(slot) => *slot = d.snapshot.clone(),
+                None => self.prs.push(d.snapshot.clone()),
+            }
+            self.out.changes.push(Change::Pr(d.snapshot.clone()));
         }
-        self.out.changes.push(Change::Pr(d.snapshot.clone()));
-        self.board_changed(EntityRef::Pr(pr.clone()));
+        // An open pane reads again after this, so with nothing new it would never stop.
+        let news = !d.from_cache && {
+            let text = PrDetail {
+                fetched_at: None,
+                ..d.clone()
+            };
+            self.detail_is_new(EntityRef::Pr(pr.clone()), &text)
+        };
+        if changed || news {
+            self.board_changed(EntityRef::Pr(pr.clone()));
+        }
         if d.snapshot.mergeable != Mergeable::Behind {
             self.resolve_behind(&pr, now);
         }
@@ -527,14 +540,40 @@ impl State {
     }
 
     pub fn on_work_item_detail(&mut self, d: WorkItemDetail) {
+        let wi = EntityRef::WorkItem(d.snapshot.wi.clone());
+        let news = !d.from_cache && {
+            let text = WorkItemDetail {
+                fetched_at: None,
+                ..d.clone()
+            };
+            self.detail_is_new(wi.clone(), &text)
+        };
         let s = d.snapshot;
-        match self.work_items.iter_mut().find(|w| w.wi == s.wi) {
-            Some(slot) => *slot = s.clone(),
-            None => self.work_items.push(s.clone()),
+        let slot = self.work_items.iter().position(|w| w.wi == s.wi);
+        let changed = slot.is_none_or(|i| self.work_items[i] != s);
+        if changed {
+            match slot {
+                Some(i) => self.work_items[i] = s.clone(),
+                None => self.work_items.push(s.clone()),
+            }
+            self.out.changes.push(Change::WorkItem(s));
         }
-        self.board_changed(EntityRef::WorkItem(s.wi.clone()));
-        self.out.changes.push(Change::WorkItem(s));
+        // As for a PR: an open pane reads again after this.
+        if changed || news {
+            self.board_changed(wi);
+        }
         self.infer_titles();
+    }
+
+    /// Whether a host's detail says something other than the last time.
+    fn detail_is_new(&mut self, target: EntityRef, detail: &impl serde::Serialize) -> bool {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::hash::DefaultHasher::new();
+        serde_json::to_string(detail)
+            .unwrap_or_default()
+            .hash(&mut h);
+        let now = h.finish();
+        self.detail_seen.insert(target, now) != Some(now)
     }
 
     /// Records a poll's outcome for `integration.status`, and warns on sign-in or quota trouble.

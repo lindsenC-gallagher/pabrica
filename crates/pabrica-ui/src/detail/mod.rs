@@ -7,6 +7,8 @@ pub(crate) mod files;
 mod ghplus;
 #[cfg(test)]
 mod left_tests;
+#[cfg(test)]
+mod load_tests;
 mod pr_page;
 mod questions;
 mod remote;
@@ -19,6 +21,7 @@ mod typed;
 mod verify;
 mod views;
 mod wi_form;
+pub(crate) use typed::all_away;
 pub(crate) use views::assign_choices;
 
 use std::time::Duration;
@@ -93,6 +96,9 @@ pub const TASK_TAB_TERMINAL: usize = 2;
 /// Smallest width of the pane; its width is `panel::Side::Detail`'s.
 pub const DETAIL_MIN_W: f32 = crate::panel::DETAIL_MIN;
 
+/// How long a PR or work item is open before it is read.
+const OPEN_WAIT: Duration = Duration::from_millis(300);
+
 /// What the pane tells its host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DetailEvent {
@@ -157,6 +163,10 @@ pub struct DetailPane {
     /// The send keys of the text boxes, set again on the next draw when `relisten` is on.
     typed_subs: Vec<Subscription>,
     relisten: bool,
+    /// Something may have changed: the next draw reads again, so a pane that is not on screen waits.
+    due: bool,
+    /// Counts down to the first read of a PR or work item, so moving quickly past one reads nothing.
+    opening: Option<Task<()>>,
     /// The empty reply box that text of mine took the place of.
     replaced: Option<Entity<TextareaState>>,
     /// The PR whose merge waits for its answer: a second press must not ask again.
@@ -206,7 +216,11 @@ impl DetailPane {
                     .timer(Duration::from_millis(100))
                     .await;
                 while events.try_recv().is_ok() {}
-                if this.update(cx, |this, cx| this.load(cx)).is_err() {
+                let mark = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.due = true;
+                    cx.notify();
+                };
+                if this.update(cx, mark).is_err() {
                     break;
                 }
             }
@@ -243,6 +257,8 @@ impl DetailPane {
             away: false,
             typed_subs: Vec::new(),
             relisten: false,
+            due: false,
+            opening: None,
             replaced: None,
             merging: None,
             status: None,
@@ -305,7 +321,23 @@ impl DetailPane {
             let _ = engine.call(Command::HistoryRecord { target: entity }).await;
         })
         .detach();
-        self.load(cx);
+        self.due = false;
+        self.opening = match self.target {
+            DetailTarget::Pr(_) | DetailTarget::WorkItem(_) => {
+                Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(OPEN_WAIT).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.opening = None;
+                        this.due = true;
+                        cx.notify();
+                    });
+                }))
+            }
+            _ => None,
+        };
+        if self.opening.is_none() {
+            self.load(cx);
+        }
         cx.notify();
     }
 
@@ -665,8 +697,9 @@ impl DetailPane {
                 match result {
                     Ok(Reply::Pr(p)) => {
                         this.pr_snap = Some(p.snapshot.clone());
-                        this.load_ghplus(p.snapshot.pr.clone(), cx);
+                        let pr = p.snapshot.pr.clone();
                         this.pr = Some(*p);
+                        this.load_ghplus(pr, cx);
                         this.remote_note = None;
                     }
                     Ok(Reply::WorkItem(w)) => {
@@ -755,6 +788,7 @@ impl DetailPane {
         if let Some(EntityRef::Pr(pr)) = self.remote_ref() {
             self.run(vec![Command::PrRefresh { pr }], "Refresh requested", cx);
         }
+        self.ghplus.retry_diff();
         self.load_remote(true, cx);
     }
 
@@ -976,6 +1010,19 @@ impl DetailPane {
     #[cfg(test)]
     pub(crate) fn messages(&self) -> (Option<String>, Option<String>) {
         (self.status.clone(), self.error.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_thread_reply(&mut self, text: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_thread_reply("T1".into(), w, cx);
+        let input = self.thread_reply.as_ref().map(|r| r.input.clone()).unwrap();
+        input.update(cx, |i, cx| i.set_value(text.to_owned(), w, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn typed_thread_reply(&self, cx: &gpui::App) -> Option<String> {
+        let r = self.thread_reply.as_ref()?;
+        Some(r.input.read(cx).value().to_string())
     }
 
     #[cfg(test)]
@@ -1491,6 +1538,9 @@ fn say_failed(pane: gpui::EntityId, what: &str, error: &str, cx: &mut gpui::App)
 impl Render for DetailPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.away = false;
+        if self.opening.is_none() && std::mem::take(&mut self.due) {
+            self.load(cx);
+        }
         self.heads.clear();
         self.thread_marks.clear();
         self.docs.borrow_mut().begin();

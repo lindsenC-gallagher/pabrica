@@ -19,11 +19,26 @@ pub(crate) struct GhPlus {
     pr: Option<PrRef>,
     pub(super) findings: Option<PrFindings>,
     files: Vec<DiffFile>,
+    /// The commit `files` was asked for, and when that failed.
+    diff_of: Option<String>,
+    diff_failed: Option<std::time::Instant>,
     /// The spec whose diff is open.
     open_spec: Option<usize>,
     pub(super) show_translations: bool,
     note: Option<String>,
 }
+
+impl GhPlus {
+    /// Refresh asks for a failed diff again at once.
+    pub(super) fn retry_diff(&mut self) {
+        if self.diff_failed.take().is_some() {
+            self.diff_of = None;
+        }
+    }
+}
+
+/// How long a diff that failed is not asked for again: hosts keep no copy of it.
+const DIFF_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The changed files split three ways: specs, the rest, and other-language translations.
 pub fn file_groups(files: &[DiffFile]) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
@@ -50,7 +65,7 @@ pub fn locales(files: &[DiffFile], foreign: &[usize]) -> String {
 }
 
 impl DetailPane {
-    /// Loads the findings and the diff for the PR the pane shows.
+    /// Loads the findings of the PR the pane shows, and its diff when there are new commits.
     pub(super) fn load_ghplus(&mut self, pr: PrRef, cx: &mut Context<Self>) {
         if self.ghplus.pr.as_ref() != Some(&pr) {
             self.ghplus = GhPlus {
@@ -58,11 +73,24 @@ impl DetailPane {
                 ..Default::default()
             };
         }
+        let now = cx.background_executor().now();
+        let shown = self.pr.as_ref().filter(|d| d.snapshot.pr == pr);
+        let sha = shown.map(|d| d.snapshot.head_sha.clone());
+        let g = &mut self.ghplus;
+        let retry = g.diff_failed.is_some_and(|t| now - t >= DIFF_WAIT);
+        let ask_diff = sha.is_none() || g.diff_of != sha || retry;
+        if ask_diff {
+            g.diff_of = sha;
+            g.diff_failed = None;
+        }
         let asked = self.target.clone();
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let findings = engine.call(Command::PrFindings { pr: pr.clone() }).await;
-            let diff = engine.call(Command::PrDiff { pr: pr.clone() }).await;
+            let diff = match ask_diff {
+                true => Some(engine.call(Command::PrDiff { pr: pr.clone() }).await),
+                false => None,
+            };
             let _ = this.update(cx, |this, cx| {
                 if this.target != asked || this.ghplus.pr.as_ref() != Some(&pr) {
                     return;
@@ -71,8 +99,10 @@ impl DetailPane {
                 if let Ok(Reply::Findings(f)) = findings {
                     g.findings = f.map(|f| *f);
                 }
-                if let Ok(Reply::Diff(d)) = diff {
-                    g.files = ghplus::diff_files(&d.text);
+                match diff {
+                    Some(Ok(Reply::Diff(d))) => g.files = ghplus::diff_files(&d.text),
+                    Some(_) => g.diff_failed = Some(cx.background_executor().now()),
+                    None => {}
                 }
                 cx.notify();
             });

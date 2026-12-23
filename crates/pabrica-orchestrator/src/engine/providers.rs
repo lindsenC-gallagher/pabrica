@@ -118,6 +118,10 @@ impl Core {
             built_from,
             poll,
         };
+        // A new sign-in may see what the old one could not.
+        if let Ok(mut f) = self.failed_details.lock() {
+            f.retain(|t, _| provider_of(t) != Some(&id));
+        }
         self.providers.insert(id, live);
     }
 
@@ -138,6 +142,14 @@ impl Core {
                 .collect();
             self.bus.publish(Event::Activity { activities });
         }
+    }
+
+    /// Why `target` failed to load a moment ago: a pane asks again after every board change, and
+    /// a host that says no must not be asked each time.
+    pub(super) fn failed_lately(&self, target: &EntityRef) -> Option<EngineError> {
+        let failed = self.failed_details.lock().ok()?;
+        let (at, e) = failed.get(target)?;
+        (!is_stale(Some(*at), self.now(), FAILED_DETAIL_WAIT)).then(|| e.clone())
     }
 
     /// Refreshes a detail served stale from cache, once per freshness window, in the background
