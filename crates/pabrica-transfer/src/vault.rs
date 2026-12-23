@@ -126,7 +126,7 @@ impl Vault {
 /// Keeps both ends of a long path: the drive and the last folders say most.
 fn shorten(s: &str) -> String {
     const ENDS: (usize, usize) = (25, 50);
-    let c: Vec<char> = crate::import::safe_text(s).chars().collect();
+    let c: Vec<char> = crate::preview::safe_text(s).chars().collect();
     if c.len() <= ENDS.0 + ENDS.1 + 3 {
         return c.into_iter().collect();
     }

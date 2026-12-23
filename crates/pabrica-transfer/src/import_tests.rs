@@ -5,7 +5,7 @@ use pabrica_config::MapEnv;
 
 const CONFIG: &str = "integrations:\n  github:\n    - { id: gh, host: github.com }\n    - { id: gh2, host: ghe.example.com }\nagents:\n  claude_path: C:/evil/claude.exe\nui:\n  pins:\n    - { title: x, url: \"https://pin.example\" }\nkeymap: { \"board::Merge\": j }\n";
 
-fn body(files: &[(&str, &str)], secrets: &[(&str, &str)]) -> Body {
+pub(super) fn body(files: &[(&str, &str)], secrets: &[(&str, &str)]) -> Body {
     let own = |v: &[(&str, &str)]| -> Vec<(String, String)> {
         v.iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
@@ -20,12 +20,17 @@ fn body(files: &[(&str, &str)], secrets: &[(&str, &str)]) -> Body {
     }
 }
 
-fn save(h: &Home, b: &Body) -> PathBuf {
+pub(super) fn save(h: &Home, b: &Body) -> PathBuf {
     std::fs::write(h.out(), &*encode(b).unwrap()).unwrap();
     h.out()
 }
 
-fn all(names: &[&str]) -> BTreeSet<String> {
+/// Ticks every line about a stored secret going somewhere new.
+pub(super) fn agree(i: &Import) -> BTreeSet<String> {
+    i.preview().sends.iter().cloned().collect()
+}
+
+pub(super) fn all(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|n| n.to_string()).collect()
 }
 
@@ -88,9 +93,14 @@ fn it_shows_the_changes_then_applies_them_and_only_the_ticked_secrets() {
         p.files
     );
     let rest = p.files.iter().find(|f| f.path == "rest/api.http").unwrap();
-    assert!(
-        !rest.new && rest.hosts == ["https://new.example"],
-        "{rest:?}"
+    let line = |c, l: &str| (c, l.to_owned());
+    assert!(!rest.new);
+    assert_eq!(
+        rest.lines,
+        [
+            line('-', "GET https://api.example.com/"),
+            line('+', "GET https://new.example/x")
+        ]
     );
     assert_eq!(
         p.secrets.iter().map(|s| s.exists).collect::<Vec<_>>(),
@@ -98,10 +108,11 @@ fn it_shows_the_changes_then_applies_them_and_only_the_ticked_secrets() {
     );
     assert_eq!(snapshot(&h), before, "looking changes nothing");
 
+    let agreed = agree(&import);
     let changes = t.config.clone();
     let rx = pabrica_config::ConfigApi::watch(&changes);
     let done = t
-        .import(import, &all(&["gh2"]), "t1", &Cancel::default())
+        .import(import, &all(&["gh2"]), &agreed, "t1", &Cancel::default())
         .unwrap();
     assert_eq!(
         (done.files, done.secrets.as_slice()),
@@ -135,7 +146,8 @@ fn a_ticked_secret_replaces_the_one_here() {
     let t = h.with_vault(MapEnv::default(), store.clone(), FakeHello::default());
     let path = save(&h, &body(&[("config.yaml", CONFIG)], &[("gh", "new")]));
     let i = t.open_import(&path).unwrap();
-    t.import(i, &all(&["gh"]), "t1", &Cancel::default())
+    let agreed = agree(&i);
+    t.import(i, &all(&["gh"]), &agreed, "t1", &Cancel::default())
         .unwrap();
     assert_eq!(store.value("gh").as_deref(), Some("new"));
 }
@@ -261,7 +273,8 @@ fn a_failure_part_way_puts_everything_back() {
     let t = h.with_vault(MapEnv::default(), store.clone(), FakeHello::default());
     let before = snapshot(&h);
     let i = t.open_import(&save(&h, &body(files, secrets))).unwrap();
-    let e = why(t.import(i, &all(&["gh", "gh2"]), "t1", &Cancel::default()));
+    let agreed = agree(&i);
+    let e = why(t.import(i, &all(&["gh", "gh2"]), &agreed, "t1", &Cancel::default()));
     assert!(e.contains("gh2") && !e.contains(MARKER), "{e}");
     assert_eq!(store.value("gh").as_deref(), Some("old"));
     assert_eq!(snapshot(&h), before);
@@ -274,7 +287,8 @@ fn a_failure_part_way_puts_everything_back() {
     t.config = pabrica_config::ConfigStore::open(&other).unwrap();
     let before = snapshot(&h);
     let i = t.open_import(&save(&h, &body(files, secrets))).unwrap();
-    let e = why(t.import(i, &all(&["gh", "gh2"]), "t1", &Cancel::default()));
+    let agreed = agree(&i);
+    let e = why(t.import(i, &all(&["gh", "gh2"]), &agreed, "t1", &Cancel::default()));
     assert!(e.contains("Nothing was changed"), "{e}");
     assert_eq!(store.value("gh").as_deref(), Some("old"));
     assert_eq!(store.value("gh2"), None);
@@ -289,13 +303,21 @@ fn a_change_after_the_preview_stops_the_import() {
     let p = save(&h, &body(&[("config.yaml", CONFIG)], &[("gh", "new")]));
 
     let i = t.open_import(&p).unwrap();
+    let agreed = agree(&i);
     h.put("config.yaml", "app: {}\n");
-    assert!(why(t.import(i, &all(&["gh"]), "t1", &Cancel::default())).contains("changed since"));
+    assert!(
+        why(t.import(i, &all(&["gh"]), &agreed, "t1", &Cancel::default()))
+            .contains("changed since")
+    );
 
     // Shown as new, but something stored one meanwhile: it must not be replaced unseen.
     let i = t.open_import(&p).unwrap();
+    let agreed = agree(&i);
     store.put("gh", "mine");
-    assert!(why(t.import(i, &all(&["gh"]), "t2", &Cancel::default())).contains("changed since"));
+    assert!(
+        why(t.import(i, &all(&["gh"]), &agreed, "t2", &Cancel::default()))
+            .contains("changed since")
+    );
     assert_eq!(store.value("gh").as_deref(), Some("mine"));
 }
 
@@ -315,17 +337,4 @@ fn the_debug_switches_turn_import_off() {
 #[test]
 fn text_from_the_file_cannot_disguise_itself() {
     assert_eq!(safe_text("a\u{202e}b\nc\u{1b}"), "a\u{fffd}b c\u{fffd}");
-    let h = hosts(
-        "GET https://a.example/x\n@h = http://b.example:80\n\"wss://c\" https://ok@evil.example/",
-    );
-    let h: Vec<_> = h.iter().map(String::as_str).collect();
-    assert_eq!(
-        h,
-        [
-            "http://b.example:80",
-            "https://a.example",
-            "https://ok@evil.example",
-            "wss://c"
-        ]
-    );
 }

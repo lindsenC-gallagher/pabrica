@@ -8,6 +8,7 @@ mod bundle;
 mod files;
 mod hello;
 mod import;
+mod preview;
 mod private;
 mod vault;
 
@@ -21,7 +22,8 @@ use pabrica_core::SecretKey;
 use bundle::{Body, Secrets};
 
 pub use hello::{Hello, Presence, SystemHello};
-pub use import::{FileChange, Import, Imported, KeyChange, Preview, SecretChange};
+pub use import::{Import, Imported};
+pub use preview::{FileChange, KeyChange, Preview, SecretChange};
 pub use vault::Vault;
 
 #[derive(Debug, thiserror::Error)]

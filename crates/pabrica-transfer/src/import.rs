@@ -5,49 +5,16 @@ use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
+use pabrica_config::ConfigApi as _;
 use pabrica_core::SecretKey;
-use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::bundle::{self, MAX_BYTES, Secrets};
-use crate::{Cancel, Transfer, TransferError, files};
+use crate::preview::{self, FileChange, Held, Preview, SecretChange, Settings, safe_text};
+use crate::{Cancel, Transfer, TransferError, files, private};
 
 fn refuse<T>(why: impl Into<String>) -> Result<T, TransferError> {
     Err(TransferError::Refused(why.into()))
-}
-
-/// One config key that would change, with its value now and after.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KeyChange {
-    pub key: String,
-    pub old: Option<String>,
-    pub new: Option<String>,
-    /// Why to look twice: it changes commands, hosts, links or keys.
-    pub care: Option<&'static str>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileChange {
-    pub path: String,
-    /// Not on this PC yet; otherwise it replaces one that is.
-    pub new: bool,
-    /// Web addresses in it that the file here does not have.
-    pub hosts: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SecretChange {
-    pub name: String,
-    /// The keystore has one already, so importing it replaces that one.
-    pub exists: bool,
-}
-
-/// What the dialog shows. Secret names only.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Preview {
-    pub config: Vec<KeyChange>,
-    pub files: Vec<FileChange>,
-    pub secrets: Vec<SecretChange>,
 }
 
 /// A checked file, held in memory from the preview to the import, so what is shown is what is
@@ -72,6 +39,8 @@ pub struct Imported {
     pub secrets: Vec<String>,
     /// Where the files it replaced are.
     pub backup: PathBuf,
+    /// Temporary files of an import that was cut off, now deleted.
+    pub leftovers: usize,
 }
 
 /// New files under temporary names; whatever is not renamed is deleted.
@@ -158,34 +127,105 @@ impl Transfer {
         }
 
         let before = self.now(&body.files)?;
-        let old_raw = before[files::CONFIG]
-            .as_deref()
-            .and_then(|t| pabrica_config::read_config(t).ok())
-            .map_or(Value::Null, |(_, raw)| raw);
+        // A file that does not load leaves pabrica on the config it has.
+        let old = match before[files::CONFIG].as_deref() {
+            Some(t) => pabrica_config::read_config(t)
+                .unwrap_or_else(|_| ((*self.config.current()).clone(), Default::default())),
+            None => Default::default(),
+        };
         let changed = body
             .files
             .iter()
             .filter(|(k, v)| k.as_str() != files::CONFIG && before[*k].as_ref() != Some(*v))
-            .map(|(k, v)| {
-                let old = before[k].as_deref();
-                let had = hosts(old.unwrap_or(""));
-                FileChange {
-                    path: k.clone(),
-                    new: old.is_none(),
-                    hosts: hosts(v).difference(&had).map(|h| safe_text(h)).collect(),
-                }
-            })
-            .collect();
-        Ok(Import {
-            preview: Preview {
-                config: config_changes(&old_raw, &new_raw),
-                files: changed,
-                secrets,
+            .map(|(k, v)| preview::file_change(k, before[k].as_deref(), v))
+            .collect::<Result<Vec<FileChange>, _>>()?;
+        let config = preview::config_changes(
+            &Settings {
+                config: &old.0,
+                raw: &old.1,
             },
+            &Settings {
+                config: &config,
+                raw: &new_raw,
+            },
+        )?;
+        let preview = Preview {
+            sends: self.sends(&body.files, &before)?,
+            config,
+            files: changed,
+            secrets,
+        };
+        preview::check_size(&preview)?;
+        Ok(Import {
+            preview,
             files: body.files,
             secrets: body.secrets,
             before,
         })
+    }
+
+    /// Where a secret stored here would go that it does not go now, one sentence each.
+    fn sends(
+        &self,
+        incoming: &BTreeMap<String, String>,
+        before: &BTreeMap<String, Option<String>>,
+    ) -> Result<Vec<String>, TransferError> {
+        let read = |t: &str| pabrica_config::read_config(t).ok().map(|(c, _)| c);
+        let old = match before[files::CONFIG].as_deref() {
+            Some(t) => read(t).unwrap_or_else(|| (*self.config.current()).clone()),
+            None => Default::default(),
+        };
+        let new = read(&incoming[files::CONFIG]).unwrap_or_default();
+        let (http, env) = self.rest_now();
+        let mut new_http = http.clone();
+        new_http.extend(
+            (incoming.iter())
+                .filter(|(k, _)| k.ends_with(".http"))
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+        let new_env = incoming.get(files::REST_ENV).or(env.as_ref());
+        let had = preview::destinations(&old, &http, env.as_deref())?;
+        let will = preview::destinations(&new, &new_http, new_env.map(String::as_str))?;
+        let mut out = Vec::new();
+        for (held, to) in will.difference(&had) {
+            let what = match held {
+                Held::Gh(user) => format!("The token of your gh login {}", safe_text(user)),
+                Held::Secret(name) => {
+                    let key = SecretKey(name.clone());
+                    // pabrica also uses one from an environment variable.
+                    let var = self.env.var(&pabrica_config::secret_env_var(&key));
+                    if var.is_none_or(|v| v.is_empty()) && !self.vault.is_set(&key)? {
+                        continue;
+                    }
+                    format!("Your stored {}", safe_text(name))
+                }
+            };
+            out.push(format!("{what} will be sent to {to}"));
+        }
+        if let Some(p) = preview::new_proxy(&old, &new) {
+            out.push(format!(
+                "Everything pabrica sends, stored secrets included, will go through {p}"
+            ));
+        }
+        Ok(out)
+    }
+
+    /// The REST files as pabrica reads them, links and all.
+    fn rest_now(&self) -> (BTreeMap<String, String>, Option<String>) {
+        let http = std::fs::read_dir(self.config_dir.join("rest"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let text = name
+                    .ends_with(".http")
+                    .then(|| std::fs::read_to_string(e.path()).ok())??;
+                Some((format!("rest/{name}"), text))
+            })
+            .collect();
+        let env = std::fs::read_to_string(self.config_dir.join(files::REST_ENV)).ok();
+        (http, env)
     }
 
     /// The files here that `incoming` would replace. A link among them is refused.
@@ -210,12 +250,14 @@ impl Transfer {
         Ok(out)
     }
 
-    /// Applies `import`, with only the `ticked` secrets. Either all of it happens or none.
+    /// Applies `import`, with only the `ticked` secrets. Either all of it happens or none. Every
+    /// line of [`Preview::sends`] must be in `agreed`.
     /// `stamp` names the backup folder.
     pub fn import(
         &self,
         import: Import,
         ticked: &BTreeSet<String>,
+        agreed: &BTreeSet<String>,
         stamp: &str,
         cancel: &Cancel,
     ) -> Result<Imported, TransferError> {
@@ -230,7 +272,18 @@ impl Transfer {
             }
         }
 
+        // A request file outside the import may have changed too.
+        if self.sends(&import.files, &import.before)? != import.preview.sends {
+            return refuse(MOVED);
+        }
+        if !import.preview.sends.iter().all(|s| agreed.contains(s)) {
+            return refuse(
+                "Tick each stored secret that would go somewhere new, or do not import.",
+            );
+        }
+
         let backup = self.back_up(stamp)?;
+        let leftovers = self.remove_leftovers();
         let mut staged = Staged::default();
         for (name, text) in &import.files {
             if name == files::CONFIG || import.before[name].as_ref() == Some(text) {
@@ -300,7 +353,18 @@ impl Transfer {
             files: renamed.len() + 1,
             secrets: names,
             backup,
+            leftovers,
         })
+    }
+
+    /// Temporary files a killed import left in the config folders. Never looks through a link.
+    fn remove_leftovers(&self) -> usize {
+        let linked = |d: &&str| files::through_link(&self.config_dir, d).unwrap_or(true);
+        let sub = files::FOLDERS.iter().filter(|d| !linked(d));
+        let dirs = std::iter::once(self.config_dir.clone())
+            .chain(sub.map(|d| self.config_dir.join(d)))
+            .collect::<Vec<_>>();
+        private::remove_mine(&dirs).unwrap_or(0)
     }
 
     /// Copies every config file as it is now to `<data>/backups/before-import-<stamp>/config`.
@@ -327,120 +391,10 @@ impl Transfer {
     }
 }
 
-/// Text from the file made safe to show: no control or direction marks that could disguise it.
-pub(crate) fn safe_text(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            '\n' | '\t' => ' ',
-            '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2069}'
-            | '\u{feff}' => '\u{fffd}',
-            c if c.is_control() => '\u{fffd}',
-            c => c,
-        })
-        .collect()
-}
-
-/// `scheme://host` of every address in `text`.
-fn hosts(text: &str) -> BTreeSet<String> {
-    let ends = |c: char| c.is_whitespace() || "/\"'`<>),;?#\\".contains(c);
-    text.match_indices("://")
-        .filter_map(|(i, _)| {
-            let start = text[..i]
-                .rfind(|c: char| !c.is_ascii_alphanumeric())
-                .map_or(0, |j| {
-                    j + text[j..].chars().next().map_or(1, char::len_utf8)
-                });
-            let host = text[i + 3..].split(ends).next()?;
-            (!host.is_empty() && start < i).then(|| format!("{}://{host}", &text[start..i]))
-        })
-        .collect()
-}
-
-fn leaves(v: &Value, key: String, out: &mut BTreeMap<String, String>) {
-    let join = |k: &str| {
-        if key.is_empty() {
-            k.to_owned()
-        } else {
-            format!("{key}.{k}")
-        }
-    };
-    match v {
-        Value::Object(m) if !m.is_empty() => {
-            m.iter().for_each(|(k, v)| leaves(v, join(k), out));
-        }
-        Value::Array(a) if !a.is_empty() => {
-            (a.iter().enumerate()).for_each(|(i, v)| leaves(v, join(&i.to_string()), out));
-        }
-        Value::Null if key.is_empty() => {}
-        Value::String(s) => {
-            out.insert(key, safe_text(s));
-        }
-        v => {
-            out.insert(key, v.to_string());
-        }
-    }
-}
-
-/// Every key that differs, the ones to look twice at first.
-fn config_changes(old: &Value, new: &Value) -> Vec<KeyChange> {
-    let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
-    leaves(old, String::new(), &mut a);
-    leaves(new, String::new(), &mut b);
-    let keys: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
-    let mut out: Vec<KeyChange> = keys
-        .into_iter()
-        .filter(|k| a.get(*k) != b.get(*k))
-        .map(|k| KeyChange {
-            key: safe_text(k),
-            old: a.get(k).cloned(),
-            new: b.get(k).cloned(),
-            care: care(k),
-        })
-        .collect();
-    out.sort_by_key(|c| c.care.is_none());
-    out
-}
-
-fn care(key: &str) -> Option<&'static str> {
-    let under = |p: &str| key == p || key.strip_prefix(p).is_some_and(|r| r.starts_with('.'));
-    let any = |ps: &[&str]| ps.iter().any(|p| under(p));
-    if any(&[
-        "agents.claude_path",
-        "agents.allowed_tools",
-        "agents.permission_mode",
-        "agents.skills",
-        "agents.instructions",
-        "orchestrator.auto_start",
-        "repos",
-        "app.launch_at_login",
-    ]) {
-        Some("commands and what agents may do")
-    } else if any(&[
-        "agents.web_hosts",
-        "ui.pins",
-        "ui.webview",
-        "ui.web_keys",
-        "ui.pr_inbox_url",
-    ]) {
-        Some("links and web pages")
-    } else if any(&[
-        "integrations",
-        "network",
-        "devops",
-        "pagerduty",
-        "verification",
-        "extension",
-    ]) {
-        Some("hosts pabrica talks to")
-    } else if under("keymap") {
-        Some("what a key does")
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 #[path = "import_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "preview_tests.rs"]
+mod preview_tests;

@@ -47,6 +47,21 @@ fn is_temp_name(name: &str) -> bool {
         })
 }
 
+/// Deletes this account's leftovers in `dirs`. A file made in the first one says who that is.
+pub fn remove_mine(dirs: &[PathBuf]) -> io::Result<usize> {
+    let Some(first) = dirs.first() else {
+        return Ok(0);
+    };
+    let probe = first.join(format!(".pabrica-{}.tmp", uuid::Uuid::new_v4()));
+    let file = create(&probe)?;
+    let _gone = Temp(Some(probe));
+    let me = owner(&file)?;
+    drop(file);
+    // Less the probe itself, which the first folder's sweep takes.
+    let n: usize = dirs.iter().map(|d| remove_leftovers(d, &me)).sum();
+    Ok(n.saturating_sub(1))
+}
+
 /// Deletes plain files with a temporary name that `me` owns. One in use is left alone.
 fn remove_leftovers(dir: &Path, me: &str) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {

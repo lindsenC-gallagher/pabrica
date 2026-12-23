@@ -24,6 +24,8 @@ pub enum ResolveError {
 
 /// How deep variables may refer to variables.
 const MAX_DEPTH: usize = 10;
+/// Variable text filled in for one request, so a file whose variables multiply cannot hang pabrica.
+const MAX_FILLED: usize = 16 * 1024 * 1024;
 
 /// Where a name gets its value: `$` names are dynamic, then the file, then the environment.
 pub(crate) enum Found<'a> {
@@ -53,6 +55,7 @@ pub(crate) struct Scope<'a> {
     secret: &'a dyn Fn(&str) -> Option<String>,
     dynamic: &'a Dynamic<'a>,
     pub(crate) unknown: Vec<String>,
+    filled: usize,
 }
 
 impl<'a> Scope<'a> {
@@ -68,6 +71,7 @@ impl<'a> Scope<'a> {
             secret,
             dynamic,
             unknown: Vec::new(),
+            filled: 0,
         }
     }
 
@@ -76,7 +80,7 @@ impl<'a> Scope<'a> {
         name: &str,
         depth: usize,
     ) -> Result<Option<String>, ResolveError> {
-        if depth > MAX_DEPTH {
+        if depth > MAX_DEPTH || self.filled > MAX_FILLED {
             return Err(ResolveError::Loop(name.to_owned()));
         }
         Ok(match find(name, self.file, self.env) {
@@ -94,6 +98,9 @@ impl<'a> Scope<'a> {
     }
 
     fn fill(&mut self, text: &str, depth: usize) -> Result<String, ResolveError> {
+        if depth > 0 {
+            self.filled += text.len() + 1;
+        }
         let mut out = String::with_capacity(text.len());
         let mut from = 0;
         for (range, name) in crate::placeholders(text) {
@@ -245,6 +252,23 @@ Authorization: Bearer {{token}}
         )
         .unwrap_err();
         assert!(matches!(e, ResolveError::Loop(_)), "{e}");
+    }
+
+    #[test]
+    fn variables_that_multiply_stop_instead_of_hanging() {
+        let mut t = "@a0 = x\n".to_owned();
+        for i in 1..9 {
+            t += &format!("@a{i} = {}\n", format!("{{{{a{}}}}}", i - 1).repeat(50));
+        }
+        let f = parse_http(&(t + "GET https://x/{{a8}}\n")).unwrap();
+        let e = resolve(
+            &f.requests[0],
+            &f.variables,
+            &EnvVars::new(),
+            &keystore,
+            &dy(),
+        );
+        assert!(matches!(e, Err(ResolveError::Loop(_))));
     }
 
     #[test]

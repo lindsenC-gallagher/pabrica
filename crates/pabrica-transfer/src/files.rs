@@ -10,7 +10,7 @@ use pabrica_core::{SecretKey, verify_secret_key};
 pub const CONFIG: &str = "config.yaml";
 pub const REST_ENV: &str = "rest/http-client.env.json";
 
-const FOLDERS: [&str; 4] = ["dashboards", "rest", "themes", "timesheet"];
+pub const FOLDERS: [&str; 4] = ["dashboards", "rest", "themes", "timesheet"];
 
 /// Whether `path` (always with `/`) names a file an export may hold. An allow list, so a path
 /// out of the config folder has no way to be written.
@@ -117,13 +117,11 @@ pub fn secret_names(config: &Config, rest_env: Option<&str>) -> Vec<SecretKey> {
         .map(secret_key_for)
         .collect();
     out.push(pagerduty_secret());
-    out.extend(
-        config
-            .devops
-            .environments
-            .iter()
-            .map(|e| prometheus_secret(&e.name)),
-    );
+    for e in &config.devops.environments {
+        out.push(prometheus_secret(&e.name));
+        let region = |r: &pabrica_config::Region| format!("{}/{}", e.name, r.name);
+        out.extend(e.regions.iter().map(|r| prometheus_secret(&region(r))));
+    }
     out.extend(
         config
             .verification

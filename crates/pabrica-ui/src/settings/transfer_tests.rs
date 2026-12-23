@@ -335,6 +335,13 @@ fn i_f_i_imports_and_keeps_a_secret_that_was_not_ticked() {
         }
         reset(cx, &engine);
         arm_import(cx, &home);
+        // The stored `gh` token would go to a host this config does not name, so it wants a tick.
+        cx.simulate_keystrokes("i");
+        assert!(!wait(cx, || now() == exported), "not ticked yet");
+        cx.simulate_keystrokes("tab tab space");
+        // A tick box answers when the key comes up.
+        let keystroke = gpui::Keystroke::parse("space").unwrap();
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
         cx.simulate_keystrokes("i");
         assert!(wait(cx, || now() == exported), "{}", now());
         assert_eq!(home.store.get(&key).unwrap().as_deref(), Some("mine"));

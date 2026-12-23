@@ -12,7 +12,9 @@ pabrica-http = { path = "../pabrica-http" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
+similar = "2"
 thiserror.workspace = true
+url.workspace = true
 uuid.workspace = true
 zeroize = { version = "1.9", features = ["serde"] }
 

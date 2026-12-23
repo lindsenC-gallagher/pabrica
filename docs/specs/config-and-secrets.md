@@ -167,7 +167,7 @@ Settings → Data writes the config to one file. Code: the `pabrica-transfer` cr
 
 ### Secrets in an export
 
-- **Which ones:** only names pabrica's own config uses (accounts, `pagerduty`, `prometheus:<env>`, `verify:<env>` and the REST environments' keystore references), read from pabrica's own keystore entries. A `PABRICA_SECRET_*` variable does not count.
+- **Which ones:** only names pabrica's own config uses (accounts, `pagerduty`, `prometheus:<env>` and `prometheus:<env>/<region>`, `verify:<env>` and the REST environments' keystore references), read from pabrica's own keystore entries. A `PABRICA_SECRET_*` variable does not count.
 - **Windows Hello each time:** `Vault` is the only code here that can read a value. Reading takes an `Allowed`, which only a yes from Windows Hello makes. It covers the names asked for and is used up by that one export. The prompt names the file and its folder, shortened in the middle if long. There is no passphrase and no password fallback.
 - **Listing the names:** the dialog looks up each name before Windows Hello asks. Windows has no call that finds an entry without its value, so Windows does hand the value over. `OsKeyring::is_set` never copies it, and the keyring crate wipes it at once.
 - **Anything but a clear yes means no secrets and no file:** not set up, no device, turned off by policy, busy, cancelled, too many tries, an unknown answer, an error, or a dialog closed while the prompt was up. Over Remote Desktop the dialog adds that Windows Hello often does not work there.
@@ -183,12 +183,17 @@ Settings → Data reads an export back. The file is untrusted. Code: `pabrica-tr
 
 1. **Check the file:** at most 16 MB, the right format and version, and the length and SHA-256 in its header. The checksum finds damage. It does not prove who made the file, and the dialog says so.
 2. **Check what is in it:** only the paths an export may hold, so nothing outside the config folder. A path that is a link on this PC is refused. So is a secret its own config does not use. `config.yaml` must load here, which includes that every repo folder exists.
-3. **Show the changes.** Text from the file loses control and direction marks, so it cannot disguise itself. Nothing is changed yet, and what is shown is what is applied: the file is not read again.
-4. **Apply all or nothing:** if a file or secret here changed since step 3, it stops. The config files are copied to `<data>/backups/before-import-<time>/config`. New files are staged, then secrets are stored, then files are renamed in, `config.yaml` last. A failure puts back the files and secrets. If something cannot be put back, the message names it.
+3. **Show the changes** (`preview.rs`). Nothing is changed yet, and the file is not read again.
+   - `config.yaml` is compared as pabrica reads it, before and after, not as written. So a quoted key with a dot, an anchor or a repeated key cannot show one thing and do another. A key with a dot is shown in quotes. Keys pabrica does not use are listed apart.
+   - The REST environments file is listed key by key. Every other file shows each line that goes or comes.
+   - Text loses control, direction and invisible marks, so it cannot disguise itself.
+   - An import too long to show (over 3000 rows or 2 million characters) is refused.
+4. **Say where stored secrets would go.** For each secret already here, pabrica works out the hosts it goes to now and after. This covers GitHub, Azure DevOps, GitLab, PagerDuty, Prometheus, verification environments, a changed certificate file, and each REST request filled in with each environment. Every new one is a line such as "Your stored gh will be sent to https://example.com". A new proxy gets a line too. Each line must be ticked, and `Transfer::import` checks that again.
+5. **Apply all or nothing:** if a file or secret here changed since step 3, it stops. Temporary files left by an import that was killed are deleted, by the same rules as for an export. The config files are copied to `<data>/backups/before-import-<time>/config`. New files are staged, then secrets are stored, then files are renamed in, `config.yaml` last. A failure puts back the files and secrets. If something cannot be put back, the message names it.
 
 - **Secrets:** a new one starts ticked, one you have does not. A replaced secret is not backed up and cannot be undone. Only names go to the action log, as `config.imported`.
 - **Who can start it:** the same rules as the export, debug switches included. It does not ask for Windows Hello, because it shows no secret.
 - **Files you have that are not in the export stay.**
-- **Limit:** a power cut in the middle of step 4 can leave some files new and some old. The backup has the old ones.
+- **Limit:** a power cut in the middle of step 5 can leave some files new and some old. The backup has the old ones.
 
-Tests: `it_shows_the_changes_then_applies_them_and_only_the_ticked_secrets`, `a_damaged_unknown_or_huge_file_is_refused_without_quoting_it`, `a_path_out_of_the_config_folder_and_a_foreign_secret_are_refused`, `it_does_not_write_through_a_link`, `a_failure_part_way_puts_everything_back`, `a_change_after_the_preview_stops_the_import`, `the_debug_switches_turn_import_off`.
+Tests: `it_shows_the_changes_then_applies_them_and_only_the_ticked_secrets`, `a_damaged_unknown_or_huge_file_is_refused_without_quoting_it`, `a_path_out_of_the_config_folder_and_a_foreign_secret_are_refused`, `it_does_not_write_through_a_link`, `a_failure_part_way_puts_everything_back`, `a_change_after_the_preview_stops_the_import`, `the_debug_switches_turn_import_off`, `a_dotted_key_cannot_hide_a_nested_one`, `yaml_tricks_show_what_pabrica_will_read_or_are_refused`, `a_new_host_in_the_rest_files_is_shown`, `a_stored_secret_that_would_go_to_a_new_host_is_named`, `every_place_that_ties_a_secret_to_a_host_is_covered`, `it_is_not_imported_until_each_such_line_is_ticked`, `the_other_files_show_every_line_that_changes`, `files_left_by_a_killed_import_go_at_the_next_one`.

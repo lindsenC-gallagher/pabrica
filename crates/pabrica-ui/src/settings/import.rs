@@ -12,7 +12,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use pabrica_core::ActionKind;
-use pabrica_transfer::{Cancel, Import, Preview, Transfer, TransferError};
+use pabrica_transfer::{Cancel, Import, KeyChange, Preview, Transfer, TransferError};
 use serde_json::json;
 
 use super::transfer::{Transfers, letter, off_thread};
@@ -32,6 +32,8 @@ pub(super) struct ImportForm {
     /// The checked file; dropping it clears its secrets from memory.
     import: Option<Import>,
     ticked: BTreeSet<String>,
+    /// The ticked lines about a stored secret going somewhere new. All are needed.
+    agreed: BTreeSet<String>,
     busy: bool,
     note: Option<String>,
     cancel: Cancel,
@@ -63,6 +65,7 @@ impl ImportForm {
             file: None,
             import: None,
             ticked: BTreeSet::new(),
+            agreed: BTreeSet::new(),
             busy: false,
             note,
             cancel: Cancel::default(),
@@ -95,6 +98,7 @@ impl ImportForm {
             let _ = this.update(cx, |this, cx| {
                 this.file = Some(shown);
                 this.ticked.clear();
+                this.agreed.clear();
                 (this.import, this.note) = match found {
                     Ok(Ok(i)) => {
                         // Only new secrets start ticked: replacing one is always a choice.
@@ -113,15 +117,19 @@ impl ImportForm {
         .detach();
     }
 
-    fn toggle(&mut self, name: &str, cx: &mut Context<Self>) {
-        if !self.ticked.remove(name) {
-            self.ticked.insert(name.to_owned());
-        }
-        cx.notify();
+    /// A line about where a secret would go that is not ticked yet.
+    fn left_to_agree(&self) -> bool {
+        let sends = self.import.iter().flat_map(|i| &i.preview().sends);
+        sends.into_iter().any(|s| !self.agreed.contains(s))
     }
 
     fn apply(&mut self, cx: &mut Context<Self>) {
         if self.busy {
+            return;
+        }
+        if self.left_to_agree() {
+            self.note = Some("Tick each line about where your secrets would go first.".into());
+            cx.notify();
             return;
         }
         let (Some(transfer), Some(import)) = (self.transfer.clone(), self.import.take()) else {
@@ -129,9 +137,10 @@ impl ImportForm {
         };
         self.busy = true;
         self.note = Some("Importing...".into());
-        let (ticked, cancel) = (self.ticked.clone(), self.cancel.clone());
+        let (ticked, agreed) = (self.ticked.clone(), self.agreed.clone());
+        let cancel = self.cancel.clone();
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-        let rx = off_thread(move || transfer.import(import, &ticked, &stamp, &cancel));
+        let rx = off_thread(move || transfer.import(import, &ticked, &agreed, &stamp, &cancel));
         cx.spawn(async move |this, cx| {
             let r = rx.recv_async().await.unwrap_or(Err(TransferError::Refused(
                 "The import stopped part way. The old files are in the backups folder.".into(),
@@ -152,12 +161,21 @@ impl ImportForm {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 this.note = Some(match r {
-                    Ok(d) => format!(
-                        "Imported {} files and {} secrets. The files as they were are in {}.",
-                        d.files,
-                        d.secrets.len(),
-                        d.backup.display()
-                    ),
+                    Ok(d) => {
+                        let mut s = format!(
+                            "Imported {} files and {} secrets. The files as they were are in {}.",
+                            d.files,
+                            d.secrets.len(),
+                            d.backup.display()
+                        );
+                        if d.leftovers > 0 {
+                            s += &format!(
+                                " Deleted {} temporary files of an import that was cut off.",
+                                d.leftovers
+                            );
+                        }
+                        s
+                    }
                     Err(e) => e.to_string(),
                 });
                 cx.notify();
@@ -198,46 +216,88 @@ impl ImportForm {
                 .child(t.to_owned())
         };
         let mut col = v_flex().gap_1().pr_3();
-        if p.config.is_empty() && p.files.is_empty() {
-            col = col.child(head("Your config files are already the same"));
-        }
-        let mut group = None;
-        for c in &p.config {
-            if group != Some(c.care.is_some()) {
-                group = Some(c.care.is_some());
-                col = col.child(match c.care {
-                    Some(_) => head("Look at these first").text_color(theme.warning),
-                    None => head("Other settings"),
-                });
-            }
-            let was = c.old.as_deref().map_or("not set".into(), shorten);
-            let now = c.new.as_deref().map_or("not set".into(), shorten);
+        if !p.sends.is_empty() {
+            col = col.child(head("Your secrets would go somewhere new").text_color(theme.warning));
             col = col.child(
                 div()
                     .text_xs()
-                    .font_family("monospace")
-                    .child(format!("{}: {was} -> {now}", c.key)),
+                    .text_color(theme.warning)
+                    .child("Tick each line you expect. If one is wrong, do not import this file."),
             );
-            if let Some(why) = c.care {
-                let why = format!("Changes {why}");
-                col = col.child(div().pl_3().text_xs().text_color(theme.warning).child(why));
-            }
         }
-        if !p.files.is_empty() {
-            col = col.child(head("Files"));
+        for (i, line) in p.sends.iter().enumerate() {
+            let text = line.clone();
+            col = col.child(
+                Checkbox::new(SharedString::from(format!("import-send-{i}")))
+                    .label(line.clone())
+                    .checked(self.agreed.contains(line))
+                    .disabled(self.busy)
+                    .on_click(cx.listener(move |f, _, _, cx| {
+                        toggle(&mut f.agreed, &text);
+                        cx.notify();
+                    })),
+            );
+        }
+        let key_row = |c: &KeyChange| {
+            let was = c
+                .old
+                .as_ref()
+                .map_or("not set".into(), |v| format!("\"{v}\""));
+            let now = c
+                .new
+                .as_ref()
+                .map_or("not set".into(), |v| format!("\"{v}\""));
+            let why = c.care.map(|why| {
+                let why = format!("Changes {why}");
+                div().pl_3().text_color(theme.warning).child(why)
+            });
+            v_flex()
+                .text_xs()
+                .child(
+                    div()
+                        .font_family("monospace")
+                        .child(format!("{}: {was} -> {now}", c.key)),
+                )
+                .children(why)
+        };
+        if p.config.is_empty() && p.files.is_empty() {
+            col = col.child(head("Nothing pabrica reads would change"));
+        }
+        let mut group = None;
+        for c in &p.config {
+            let this = (c.care.is_some(), c.unused);
+            if group != Some(this) {
+                group = Some(this);
+                col = col.child(match this {
+                    (true, _) => head("Look at these first").text_color(theme.warning),
+                    (_, false) => head("Other settings"),
+                    (_, true) => head("In the file, but this pabrica does not use them"),
+                });
+            }
+            col = col.child(key_row(c));
         }
         for f in &p.files {
             let what = if f.new { "new" } else { "replaces yours" };
-            col = col.child(div().text_xs().child(format!("{}  ({what})", f.path)));
-            if !f.hosts.is_empty() {
-                let hosts = format!("New addresses in it: {}", f.hosts.join(", "));
+            col = col.child(head(&format!("{}  ({what})", f.path)));
+            col = f.keys.iter().fold(col, |col, c| col.child(key_row(c)));
+            // One block per run of lines, so a long file stays quick to draw.
+            for run in f.lines.chunk_by(|a, b| a.0 == b.0) {
+                let color = if run[0].0 == '+' {
+                    theme.success
+                } else {
+                    theme.muted_foreground
+                };
+                let text: Vec<_> = run.iter().map(|(c, l)| format!("{c} {l}")).collect();
                 col = col.child(
                     div()
-                        .pl_3()
                         .text_xs()
-                        .text_color(theme.warning)
-                        .child(hosts),
+                        .font_family("monospace")
+                        .text_color(color)
+                        .child(text.join("\n")),
                 );
+            }
+            if f.keys.is_empty() && f.lines.is_empty() {
+                col = col.child(div().text_xs().child("Only its layout changes."));
             }
         }
         if !p.secrets.is_empty() {
@@ -258,23 +318,19 @@ impl ImportForm {
                     .label(label)
                     .checked(self.ticked.contains(&s.name))
                     .disabled(self.busy)
-                    .on_click(cx.listener(move |f, _, _, cx| f.toggle(&name, cx))),
+                    .on_click(cx.listener(move |f, _, _, cx| {
+                        toggle(&mut f.ticked, &name);
+                        cx.notify();
+                    })),
             );
         }
         col
     }
 }
 
-/// Long values are cut, and say so, so nothing hides past the end unnoticed.
-fn shorten(v: &str) -> String {
-    const MAX: usize = 600;
-    match v.char_indices().nth(MAX) {
-        Some((i, _)) => format!(
-            "{}... ({} more characters)",
-            &v[..i],
-            v[i..].chars().count()
-        ),
-        None => format!("\"{v}\""),
+fn toggle(set: &mut BTreeSet<String>, line: &str) {
+    if !set.remove(line) {
+        set.insert(line.to_owned());
     }
 }
 
@@ -330,7 +386,9 @@ impl Render for ImportForm {
                         .tooltip("Back up the config, then import  (i)")
                         .primary()
                         .small()
-                        .disabled(off || self.busy || self.import.is_none())
+                        .disabled(
+                            off || self.busy || self.import.is_none() || self.left_to_agree(),
+                        )
                         .on_click(cx.listener(|f, _, _, cx| f.apply(cx))),
                 ),
             )
