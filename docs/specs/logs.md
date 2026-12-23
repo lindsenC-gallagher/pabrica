@@ -40,7 +40,7 @@ The calendar button next to the box offers Grafana's presets (last 5 minutes to 
 
 CloudWatch exports and CloudFront access logs sit in S3, gzipped. Press **S3** at the top of the cloud panel to read them.
 
-1. Pick an environment. Its AWS profile and region sign the calls. An environment with no profile makes no S3 calls.
+1. Pick an environment. Its AWS profile and region sign the calls. An environment with no profile makes no S3 calls. A bucket in another region works too: S3 names its region, and pabrica asks again there and remembers it until it closes.
 2. Type `bucket/prefix` (such as `doors-logs/cloudfront/`) and press Enter. One folder level is listed through `logs.s3_list`: sub-folders first, then objects, newest first.
 3. Click a folder to go in, or **↑ ..** to go up. Click ☆ to save the place for the environment; saved places show as buttons. They are kept in `devops.s3_logs`.
 4. To list only some dates, type a range in the second box (`1d`, `09:00 to 12:30`). Blank lists every date. It matches each object's last-changed time.
@@ -126,7 +126,6 @@ The UI is in `crates/pabrica-ui/src/logs/`. It draws only the rows on screen and
 ## Not built yet
 
 - **Saving a cloud read** other than by Export. S3 reads are not in **Recent**.
-- **An S3 bucket in another region** than its environment's: S3 answers with a redirect error.
 - **A text minimap.** The minimap draws density bars, not shrunken text.
 
 ## Status

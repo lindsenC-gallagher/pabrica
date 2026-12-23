@@ -29,6 +29,10 @@ pub struct S3Page {
 /// Read-only S3 calls.
 #[async_trait]
 pub trait S3Api: Send + Sync {
+    /// The region `bucket` is in, as far as the calls so far have shown.
+    async fn region(&self, source: &CloudWatchSource, _bucket: &str) -> String {
+        source.region.clone()
+    }
     /// The folders and objects right under `prefix` (delimiter `/`), up to a page cap.
     async fn list(
         &self,
@@ -119,7 +123,7 @@ impl Devops {
         Ok(S3Listing {
             bucket: bucket.to_owned(),
             prefix: q.prefix.clone(),
-            region: e.aws.region.clone(),
+            region: self.s3.region(&e.source(), bucket).await,
             folders: page.folders,
             objects,
             truncated: page.truncated,
@@ -155,7 +159,7 @@ impl Devops {
             .collect()
             .await;
         let mut out = S3Text {
-            region: e.aws.region.clone(),
+            region: self.s3.region(&source, bucket).await,
             ..S3Text::default()
         };
         let mut failed = None;
