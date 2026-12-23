@@ -3,7 +3,7 @@
 //! `rest.send`, so keystore secrets fill in inside the engine. See `docs/specs/rest.md`.
 
 mod assist;
-mod disk;
+pub(crate) mod disk;
 use disk::same_name;
 mod highlight;
 mod logic;

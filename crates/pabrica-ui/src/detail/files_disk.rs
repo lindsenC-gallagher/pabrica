@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use super::*;
+use crate::ask::{Answer, Answers};
 
 /// The file to open once a save is through.
 pub(super) type Next = Option<(PathBuf, Option<At>)>;
@@ -58,6 +59,8 @@ impl Base {
 pub(super) struct Draft {
     pub text: String,
     pub base: Base,
+    /// Why "Save all" left it unsaved.
+    pub refused: Option<String>,
 }
 
 /// Unsaved text of files whose Files tab closed, so reopening one brings the edits back.
@@ -74,12 +77,7 @@ pub(super) fn drafts(cx: &mut App) -> Entity<Drafts> {
     }
     let d = cx.new(|_| Drafts::default());
     cx.set_global(KeptDrafts(d.clone()));
-    crate::unsaved::watch(
-        &d,
-        cx,
-        |d, _| d.0.keys().map(|p| short_name(p)).collect(),
-        |d, _, cx| d.save(cx),
-    );
+    crate::unsaved::watch(&d, cx, |d, _| d.names(), |d, _, cx| d.save(cx));
     d
 }
 
@@ -87,6 +85,24 @@ impl Drafts {
     pub fn take(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<Draft> {
         cx.notify();
         self.0.remove(path)
+    }
+
+    fn names(&self) -> Vec<String> {
+        let name = |(path, d): (&PathBuf, &Draft)| match &d.refused {
+            Some(why) => format!("{} ({why})", short_name(path)),
+            None => short_name(path),
+        };
+        self.0.iter().map(name).collect()
+    }
+
+    /// `text` is on disk now, so a draft of it is not needed. One with later edits is.
+    fn saved(&mut self, path: &Path, text: &str, cx: &mut Context<Self>) {
+        match self.0.get_mut(path) {
+            Some(d) if d.text != text => d.base.set(Some(text.into())),
+            Some(_) => drop(self.0.remove(path)),
+            None => return,
+        }
+        cx.notify();
     }
 
     /// Writes each draft. One that would drop another change is kept: opening the file asks.
@@ -99,9 +115,14 @@ impl Drafts {
                     .background_spawn(async move { save_file(&p, &d.text, &d.base, false) })
                     .await;
                 let _ = this.update(cx, |all, cx| {
-                    let same = all.0.get(&path).is_some_and(|d| d.text == draft.text);
-                    if saved == Ok(Saved::Done) && same {
-                        all.0.remove(&path);
+                    let why = match saved {
+                        Ok(Saved::Done) => return all.saved(&path, &draft.text, cx),
+                        Ok(Saved::Asks(Some(_))) => "changed on disk: open it to choose".into(),
+                        Ok(Saved::Asks(None)) => "deleted on disk: open it to choose".into(),
+                        Err(e) => format!("could not save: {e}"),
+                    };
+                    if let Some(d) = all.0.get_mut(&path) {
+                        d.refused = Some(why);
                         cx.notify();
                     }
                 });
@@ -131,11 +152,11 @@ fn hash(text: &str) -> u64 {
     h.finish()
 }
 
-/// The file's bytes; `None` when there is no such file.
-pub(super) fn read_disk(path: &Path) -> Result<Option<Vec<u8>>, String> {
+/// The file's bytes, up to `max` of them; `None` when there is no such file.
+fn read_disk(path: &Path, max: u64) -> Result<Option<Vec<u8>>, String> {
     let read = std::fs::metadata(path).and_then(|m| {
         Ok(match m.len() {
-            n if n > MAX_BYTES => Err(format!("Too big to show ({} KB).", n / 1024)),
+            n if n > max => Err(format!("Too big to show ({} KB).", n / 1024)),
             _ => Ok(std::fs::read(path)?),
         })
     });
@@ -148,7 +169,7 @@ pub(super) fn read_disk(path: &Path) -> Result<Option<Vec<u8>>, String> {
 
 /// The file's text, and the bytes it came from.
 pub(super) fn read_file(path: &Path) -> Result<(String, Vec<u8>), String> {
-    let bytes = read_disk(path)?.ok_or("There is no such file.")?;
+    let bytes = read_disk(path, MAX_BYTES)?.ok_or("There is no such file.")?;
     Ok((decode(&bytes)?, bytes))
 }
 
@@ -173,18 +194,35 @@ pub(super) fn save_file(
     if base.lossy {
         return Err("the file is not UTF-8 text, so it is read only".into());
     }
-    let disk = read_disk(path)?;
+    // My own edits may have made it bigger than the tab opens.
+    let disk = read_disk(path, u64::MAX)?;
     if disk.as_deref() == Some(text.as_bytes()) {
         return Ok(Saved::Done);
     }
     if disk != base.bytes || base.undone {
         return Ok(Saved::Asks(disk));
     }
-    if let (None, Some(dir)) = (&disk, path.parent()) {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // Replacing the file whole would get round this.
+    if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+        return Err("the file is read only on disk".into());
     }
-    std::fs::write(path, text).map_err(|e| e.to_string())?;
-    Ok(Saved::Done)
+    let in_place = || std::fs::write(path, text).map(|()| true);
+    let unchanged = || read_disk(path, u64::MAX).is_ok_and(|now| now == disk);
+    let wrote = if disk.is_some() && !crate::rest::disk::only_name(path) {
+        // Its other names (hard links) are to get the text too.
+        in_place()
+    } else {
+        match pabrica_config::write_atomic_if(path, text, unchanged) {
+            // Another program has it open, or the folder takes no new files.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && unchanged() => in_place(),
+            wrote => wrote,
+        }
+    };
+    match wrote.map_err(|e| e.to_string())? {
+        true => Ok(Saved::Done),
+        // It changed while the text was being written.
+        false => Ok(Saved::Asks(read_disk(path, u64::MAX)?)),
+    }
 }
 
 impl FilesView {
@@ -212,7 +250,15 @@ impl FilesView {
             let path = path.clone();
             self.dirty = false;
             drafts(cx).update(cx, |d, cx| {
-                d.0.insert(path, Draft { text, base });
+                let refused = None;
+                d.0.insert(
+                    path,
+                    Draft {
+                        text,
+                        base,
+                        refused,
+                    },
+                );
                 cx.notify();
             });
         }
@@ -259,8 +305,11 @@ impl FilesView {
         else {
             return;
         };
+        let max = MAX_BYTES.max(self.base.bytes.as_ref().map_or(0, |b| b.len() as u64));
         self._disk_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let disk = cx.background_spawn(async move { read_disk(&path) }).await;
+            let disk = cx
+                .background_spawn(async move { read_disk(&path, max) })
+                .await;
             let _ = this.update_in(cx, |v, window, cx| {
                 v.follow_disk(disk, window, cx);
                 cx.notify();
@@ -377,18 +426,17 @@ impl FilesView {
             let saved = cx
                 .background_spawn(async move { save_file(&p, &t, &base, untrusted) })
                 .await;
+            // The tab, or the whole view, may have closed meanwhile and kept a draft.
+            if saved == Ok(Saved::Done) {
+                let _ = cx.update(|_, cx| {
+                    drafts(cx).update(cx, |d, cx| d.saved(&path, &text, cx));
+                });
+            }
             let _ = this.update_in(cx, |v, window, cx| {
                 v.saving = false;
                 let queued = v.queued.take();
                 if v.loads != loads {
                     // Another file, or this one read again, is open now.
-                    if saved == Ok(Saved::Done) {
-                        drafts(cx).update(cx, |d, _| {
-                            if let Some(d) = d.0.get_mut(&path) {
-                                d.base.set(Some(text.into_bytes()));
-                            }
-                        });
-                    }
                     return match queued {
                         Some(next) => v.write(next, window, cx),
                         None => v.check_disk(window, cx),
@@ -440,6 +488,7 @@ impl FilesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::unsaved::save_asked(cx);
         let (name, loads, gone) = (self.open_name(), self.loads, disk.is_none());
         let undone = disk == self.base.bytes;
         let did = if gone { "was deleted" } else { "changed" };
@@ -449,37 +498,32 @@ impl FilesView {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (theirs, mine) = (this.clone(), this.clone());
             let (disk, next, then) = (disk.clone(), then.clone(), then.clone());
-            let buttons = h_flex()
-                .gap_2()
-                .justify_end()
-                .child(
-                    Button::new("files-disk-cancel")
-                        .label("Cancel")
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                )
-                .when(!gone, |d| {
-                    d.child(
-                        Button::new("files-disk-theirs")
-                            .label("Use the file on disk")
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                let _ = theirs.update(cx, |v, cx| {
-                                    v.keep_theirs(loads, next.clone(), window, cx)
-                                });
-                            }),
-                    )
+            let mut buttons = vec![Answer::cancel("files-disk-cancel")];
+            if !gone {
+                buttons.push(Answer::new(
+                    "files-disk-theirs",
+                    "Use the file on disk",
+                    "d",
+                    move |window, cx| {
+                        window.close_dialog(cx);
+                        let _ = theirs
+                            .update(cx, |v, cx| v.keep_theirs(loads, next.clone(), window, cx));
+                    },
+                ));
+            }
+            let (label, key) = match gone {
+                true => ("Save it again", "s"),
+                false => ("Overwrite with mine", "o"),
+            };
+            buttons.push(
+                Answer::new("files-disk-mine", label, key, move |window, cx| {
+                    window.close_dialog(cx);
+                    let _ = mine.update(cx, |v, cx| {
+                        v.save_over(loads, (*disk).clone(), then.clone(), window, cx)
+                    });
                 })
-                .child(
-                    Button::new("files-disk-mine")
-                        .label(if gone { "Save it again" } else { "Overwrite with mine" })
-                        .danger()
-                        .on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            let _ = mine.update(cx, |v, cx| {
-                                v.save_over(loads, (*disk).clone(), then.clone(), window, cx)
-                            });
-                        }),
-                );
+                .danger(),
+            );
             let why = match (gone, undone) {
                 (true, _) => "Save your text as a new file, or cancel and keep it unsaved.",
                 (_, true) => {
@@ -492,7 +536,7 @@ impl FilesView {
             alert
                 .title(format!("{name} {did} on disk"))
                 .description(why)
-                .footer(buttons)
+                .footer(Answers(buttons))
         });
     }
 
@@ -511,7 +555,9 @@ impl FilesView {
             return self.open_at(to, at, window, cx);
         }
         cx.spawn_in(window, async move |this, cx| {
-            let disk = cx.background_spawn(async move { read_disk(&path) }).await;
+            let disk = cx
+                .background_spawn(async move { read_disk(&path, MAX_BYTES) })
+                .await;
             let _ = this.update_in(cx, |v, window, cx| {
                 if v.loads != loads {
                     return;

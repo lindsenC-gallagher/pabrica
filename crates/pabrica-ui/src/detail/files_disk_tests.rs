@@ -86,6 +86,10 @@ fn settle(tab: &Tab, cx: &mut VisualTestContext) {
     }
 }
 
+fn unsaved(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|_, cx| crate::unsaved::names(cx))
+}
+
 fn asks(cx: &mut VisualTestContext) -> bool {
     cx.update(|w, cx| w.has_active_dialog(cx))
 }
@@ -278,6 +282,94 @@ fn my_text_can_replace_a_file_that_is_not_utf_8_any_more() {
             assert_eq!(tab.disk(), mine.as_bytes());
             assert!(!tab.dirty(cx));
         }
+    });
+}
+
+#[test]
+fn closing_the_tab_or_the_row_while_a_save_writes_leaves_no_draft() {
+    for row in [false, true] {
+        with_tab(b"one\n", move |tab, cx| {
+            tab.type_at_start("mine\n", cx);
+            tab.files.update_in(cx, |f, w, cx| {
+                f.save(&SaveFile, w, cx);
+                match row {
+                    // What the row detail does as it lets go of the tab.
+                    true => f.keep_draft(cx),
+                    false => f.close_tab(0, w, cx),
+                }
+            });
+            assert_eq!(unsaved(cx).len(), 1, "not written yet");
+            settle(&tab, cx);
+            assert_eq!(tab.disk(), b"mine\none\n");
+            assert!(unsaved(cx).is_empty(), "{:?}", unsaved(cx));
+        });
+    }
+}
+
+#[test]
+fn save_all_waits_for_which_version_to_keep() {
+    with_tab(b"one\n", |tab, cx| {
+        tab.type_at_start("mine\n", cx);
+        tab.put("theirs\n");
+        let left = Rc::new(std::cell::Cell::new(false));
+        let go = left.clone();
+        cx.update(|w, cx| crate::unsaved::save_all(Rc::new(move |_| go.set(true)), w, cx));
+        settle(&tab, cx);
+        cx.executor().advance_clock(Duration::from_secs(5));
+        settle(&tab, cx);
+        assert!(asks(cx) && !left.get());
+        assert!(
+            !cx.update(|_, cx| crate::unsaved::asking(cx)),
+            "no quit question over the one about the file"
+        );
+        assert_eq!(tab.disk(), b"theirs\n");
+    });
+}
+
+#[test]
+fn save_all_says_why_a_closed_file_is_still_unsaved() {
+    with_tab(b"one\n", |tab, cx| {
+        tab.type_at_start("mine\n", cx);
+        tab.files.update_in(cx, |f, w, cx| f.close_tab(0, w, cx));
+        tab.put("theirs\n");
+        cx.update(|_, cx| drafts(cx).update(cx, |d, cx| d.save(cx)));
+        settle(&tab, cx);
+        let names = unsaved(cx);
+        assert!(
+            names[0].ends_with("/a.txt (changed on disk: open it to choose)"),
+            "{names:?}"
+        );
+    });
+}
+
+#[test]
+fn a_save_keeps_the_files_links_and_says_when_it_is_locked() {
+    with_tab(b"one\n", |tab, cx| {
+        let (path, other) = (tab.dir.path().join("a.txt"), tab.dir.path().join("c.txt"));
+        std::fs::hard_link(&path, &other).unwrap();
+        tab.type_at_start("mine\n", cx);
+        tab.save(cx);
+        assert_eq!(std::fs::read(&other).unwrap(), b"mine\none\n");
+        std::fs::remove_file(&other).unwrap();
+        // One name: replaced whole, with no temp file left behind.
+        tab.type_at_start("2\n", cx);
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"2\nmine\none\n");
+        assert_eq!(std::fs::read_dir(tab.dir.path()).unwrap().count(), 2);
+    });
+}
+
+#[test]
+fn a_file_that_grew_past_the_size_limit_saves_again() {
+    with_tab(b"one\n", |tab, cx| {
+        tab.type_at_start(&"x".repeat(MAX_BYTES as usize), cx);
+        tab.save(cx);
+        tab.type_at_start("y", cx);
+        tab.save(cx);
+        assert!(!tab.dirty(cx), "{}", tab.note(cx));
+        assert_eq!(tab.disk()[..2], *b"yx");
+        tab.check(cx);
+        assert_eq!(tab.note(cx), "");
     });
 }
 

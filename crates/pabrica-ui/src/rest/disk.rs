@@ -3,10 +3,10 @@
 use std::path::Path;
 
 use gpui::{Context, Window};
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{WindowExt as _, h_flex};
+use gpui_component::WindowExt as _;
 
 use super::*;
+use crate::ask::{Answer, Answers};
 use crate::detail::files::vim::Mode;
 
 /// Unsaved text of a file that is not open.
@@ -33,7 +33,7 @@ pub(super) fn read(path: &Path) -> Result<Option<String>, String> {
 }
 
 /// Whether the file surely has no other name (hard link), which would keep the old text.
-pub(super) fn only_name(path: &Path) -> bool {
+pub(crate) fn only_name(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -278,35 +278,29 @@ impl RestPage {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (theirs, mine) = (this.clone(), this.clone());
             let (file, name_, disk) = (name.clone(), name.clone(), disk.clone());
-            let buttons = h_flex()
-                .gap_2()
-                .justify_end()
-                .child(
-                    Button::new("rest-disk-cancel")
-                        .label("Cancel")
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                )
-                .when(!gone, |d| {
-                    d.child(
-                        Button::new("rest-disk-theirs")
-                            .label("Use the file on disk")
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                let _ = theirs.update(cx, |p, cx| p.keep_theirs(&file, window, cx));
-                            }),
-                    )
+            let mut buttons = vec![Answer::cancel("rest-disk-cancel")];
+            if !gone {
+                buttons.push(Answer::new(
+                    "rest-disk-theirs",
+                    "Use the file on disk",
+                    "d",
+                    move |window, cx| {
+                        window.close_dialog(cx);
+                        let _ = theirs.update(cx, |p, cx| p.keep_theirs(&file, window, cx));
+                    },
+                ));
+            }
+            let (label, key) = match gone {
+                true => ("Save it again", "s"),
+                false => ("Overwrite with mine", "o"),
+            };
+            buttons.push(
+                Answer::new("rest-disk-mine", label, key, move |window, cx| {
+                    window.close_dialog(cx);
+                    let _ = mine.update(cx, |p, cx| p.save_over(&name_, disk.clone(), window, cx));
                 })
-                .child(
-                    Button::new("rest-disk-mine")
-                        .label(if gone { "Save it again" } else { "Overwrite with mine" })
-                        .danger()
-                        .on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            let _ = mine.update(cx, |p, cx| {
-                                p.save_over(&name_, disk.clone(), window, cx)
-                            });
-                        }),
-                );
+                .danger(),
+            );
             let (title, why) = match gone {
                 true => (
                     format!("{name} was deleted on disk"),
@@ -317,7 +311,7 @@ impl RestPage {
                     "Something else changed it after you opened it. Using the file on disk drops your unsaved edits; overwriting drops the other change.",
                 ),
             };
-            alert.title(title).description(why).footer(buttons)
+            alert.title(title).description(why).footer(Answers(buttons))
         });
         cx.notify();
     }

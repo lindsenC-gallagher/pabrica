@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Files tab: Enter in a file with Windows line endings adds a Unix one (2026-12-23).** The editor kit always types `\n`, so a new line in a CRLF file ends in LF. Lines you do not touch keep their endings. Type `\r\n` where the lines around the cursor have it.
+
 - **Tests for what I keep correcting (retro, 2026-12-23).** These rules are written down and still got broken, so each needs a test.
   - **Every button has a key:** a test that fails when a button has none. `every_page_has_a_shortcut` covers pages only.
   - **The keyboard cursor is always visible (K8):** walk each page with `j`, and fail when the focused item is off screen or has no highlight.
@@ -10,7 +12,7 @@ Ideas and leftovers we agreed to park. Newest first.
   - **Behaviour to check on every page:** fetch only while the page is open, a menu with tick boxes does not close on a click, and every model picker offers all models and an effort level.
 
 - **Unfinished work from 2026-12-23, on branches.** Work stopped at 16:40. None of it has been reviewed, and most has not been compiled.
-  - `wip/unfinished-2026-12-23`: everything else that was not committed. Undo after a reload in the Files tab, AB# links. (The target PR on draft cards and Shift+M asking once are done.) It may overlap with the other branches.
+  - `wip/unfinished-2026-12-23`: everything else that was not committed. AB# links. (Undo after a reload in the Files tab is done.) (The target PR on draft cards and Shift+M asking once are done.) It may overlap with the other branches.
   - `wip/ask-claude-web-tab`, then `wip/pr-pane-beside-page`: Ask Claude and the PR pane on web tabs. The button (1e25ffa) was taken out of main, because a draft could post to another PR than the one on screen. Revert that revert first.
   - **CPU panel:** the query is tested. Put it in the overview dashboard once the new version runs.
 
