@@ -992,7 +992,13 @@ impl State {
 
 impl State {
     /// A bot thread's task is done: reply with the summary and resolve, after the push if one runs.
-    pub(crate) fn resolve_thread_later(&mut self, task: &Task, summary: &str, pushes: bool) {
+    pub(crate) fn resolve_thread_later(
+        &mut self,
+        task: &Task,
+        summary: &str,
+        pushes: bool,
+        now: Timestamp,
+    ) {
         if self.reply_waits(task) {
             return;
         }
@@ -1001,8 +1007,8 @@ impl State {
         };
         if pushes {
             let row = task.row_id.clone();
-            let reply = (task.id.clone(), action);
-            self.set_reply(&task.id, Some(ReplyPost::Posting));
+            let reply = (task.id.clone(), action, now);
+            self.set_reply(&task.id, Some(ReplyPost::Pushing));
             self.thread_replies.entry(row).or_default().push(reply);
         } else {
             self.post_reply(&task.id, action);
@@ -1040,6 +1046,11 @@ impl State {
             }
             return;
         };
+        // It came to me, so the next one waits for me too.
+        if let Ok(i) = self.task_index(id) {
+            self.tasks[i].from_bot = false;
+            self.save_task(i);
+        }
         let row = self.row(&task.row_id).ok().cloned();
         // An agent's reply to a bot closed its task when it was sent.
         if !task.is_open() && row.as_ref().is_some_and(Row::is_open) {
@@ -1074,27 +1085,55 @@ impl State {
 
     /// Replies that were on their way when pabrica stopped.
     pub(crate) fn recover_replies(&mut self, now: Timestamp) {
-        let sent = |t: &&Task| t.reply == Some(ReplyPost::Posting);
-        let ids: Vec<_> = (self.tasks.iter().filter(sent))
-            .map(|t| t.id.clone())
+        let left: Vec<_> = (self.tasks.iter())
+            .filter(|t| t.reply_on_its_way())
+            .map(|t| (t.id.clone(), t.reply == Some(ReplyPost::Posting)))
             .collect();
-        for id in ids {
+        for (id, sent) in left {
+            let why = match sent {
+                true => "pabrica stopped before the answer came",
+                false => "pabrica stopped before the branch was pushed, so it was not sent",
+            };
             let reply = ReplyPost::Failed {
-                why: "pabrica stopped before the answer came".into(),
-                maybe_posted: true,
+                why: why.into(),
+                maybe_posted: sent,
             };
             self.on_reply_posted(&id, reply, now);
         }
     }
 
-    /// The push ended. A failed push leaves the threads open: the code they ask for is not on origin.
-    pub(crate) fn send_thread_replies(&mut self, row: &RowId, pushed: bool) {
-        let waiting = self.thread_replies.remove(row).unwrap_or_default();
-        for (task, action) in waiting {
-            match pushed {
-                true => self.post_reply(&task, action),
-                false => self.set_reply(&task, None),
+    /// The push ended. After a failed one the replies come to me: the code they are about is not
+    /// on origin.
+    pub(crate) fn send_thread_replies(
+        &mut self,
+        row: &RowId,
+        failed: Option<&String>,
+        now: Timestamp,
+    ) {
+        for (task, action, _) in self.thread_replies.remove(row).unwrap_or_default() {
+            match failed {
+                None => self.post_reply(&task, action),
+                Some(e) => self.reply_not_sent(&task, format!("the push failed: {e}"), now),
             }
+        }
+    }
+
+    fn reply_not_sent(&mut self, task: &TaskId, why: String, now: Timestamp) {
+        let maybe_posted = false;
+        self.on_reply_posted(task, ReplyPost::Failed { why, maybe_posted }, now);
+    }
+
+    /// A push that never ends must not keep its replies, and their tasks, waiting for good.
+    pub(crate) fn stop_waiting_for_push(&mut self, now: Timestamp) {
+        let late = |at: &Timestamp| *at + chrono::Duration::minutes(15) <= now;
+        let mut left = Vec::new();
+        self.thread_replies.retain(|_, all| {
+            left.extend(all.extract_if(.., |(_, _, at)| late(at)));
+            !all.is_empty()
+        });
+        for (task, ..) in left {
+            let why = "the push did not end in 15 minutes, so it was not sent";
+            self.reply_not_sent(&task, why.into(), now);
         }
     }
 

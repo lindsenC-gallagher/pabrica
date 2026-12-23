@@ -153,7 +153,9 @@ pub struct Task {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ReplyPost {
-    /// Sent, or waiting for the branch push before it.
+    /// Waits for the branch push, so it is not sent yet.
+    Pushing,
+    /// Sent, with no answer yet.
     Posting,
     Posted,
     Failed {
@@ -165,6 +167,11 @@ pub enum ReplyPost {
 }
 
 impl Task {
+    /// The reply to the review thread is waiting for the push or the host.
+    pub fn reply_on_its_way(&self) -> bool {
+        matches!(self.reply, Some(ReplyPost::Pushing | ReplyPost::Posting))
+    }
+
     pub fn is_open(&self) -> bool {
         self.status != TaskStatus::Closed
     }

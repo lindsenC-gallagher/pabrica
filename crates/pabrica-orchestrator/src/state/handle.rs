@@ -6,6 +6,7 @@ impl State {
     /// Answers the commands that need no IO.
     pub fn handle(&mut self, cmd: Command, now: Timestamp) -> Result<Reply, EngineError> {
         use Command::*;
+        self.not_while_replying(&cmd)?;
         Ok(match cmd {
             BoardGet { filter } => Reply::Board(self.source().snapshot(&filter)),
             RowGet { id } => Reply::Row(Box::new(self.row_detail(&id)?)),
@@ -210,7 +211,7 @@ impl State {
                 if pushes && let Ok(row) = self.row(&row_id) {
                     self.out.effects.push(Effect::PushBranch(row.clone()));
                 }
-                self.resolve_thread_later(&task, &summary, pushes);
+                self.resolve_thread_later(&task, &summary, pushes, now);
                 let summary = NewArtifact {
                     row_id: None,
                     task_id: None,

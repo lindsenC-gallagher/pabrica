@@ -24,6 +24,10 @@ use pabrica_agents::{PtyInput, PtySpec};
 mod chats;
 mod commands;
 mod effects;
+#[cfg(test)]
+pub(crate) use effects::answer_within;
+/// What a call writes to a host, and whether people there read it as my words.
+pub(crate) type HostWrite = (String, bool);
 mod execute;
 mod ghplus;
 mod idle;
@@ -279,6 +283,8 @@ struct Approval {
     connection: Option<u64>,
     reply: ReplyTx,
     asked: Timestamp,
+    /// What it writes to a host, as I read it.
+    sends: Option<HostWrite>,
 }
 
 struct Core {
@@ -316,7 +322,7 @@ struct Core {
     /// Connections I allowed, until when.
     allowed: HashMap<u64, Timestamp>,
     /// Calls I allowed, run after the current message.
-    approved: Vec<(Command, ReplyTx)>,
+    approved: Vec<(Command, ReplyTx, Option<HostWrite>)>,
     /// Background work in flight, by key, for `Event::Activity`.
     activities: std::collections::BTreeMap<String, String>,
     /// Details being refreshed from their host in the background.

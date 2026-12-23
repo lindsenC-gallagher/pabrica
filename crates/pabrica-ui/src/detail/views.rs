@@ -769,6 +769,10 @@ fn task_actions(
         return actions;
     };
     let line = match post {
+        ReplyPost::Pushing => muted(
+            "The reply waits for the branch push. It is not sent yet.",
+            cx,
+        ),
         ReplyPost::Posting => muted("Posting the reply. No answer has come yet.", cx),
         ReplyPost::Posted => muted("The reply is posted.", cx),
         ReplyPost::Failed { why, maybe_posted } => {
@@ -810,7 +814,7 @@ fn actions(
         (TaskKind::Plan, true) if task.block == Some(BlockReason::PlanReview) => {
             plan_actions(row, cx)
         }
-        (_, true) if task.reply == Some(ReplyPost::Posting) => row,
+        (_, true) if task.reply_on_its_way() => row,
         (_, true) if task.block == Some(BlockReason::ReplyDraft) => reply_draft_actions(row, cx),
         // A person's comment, judged by an agent: I decide (U23).
         (TaskKind::TriageComment, true) if task.status == TaskStatus::Blocked => {
@@ -843,9 +847,10 @@ fn actions(
             (_, true) => {
                 Some("The agent wrote a newer draft, which is under Artifacts. Your text is kept.")
             }
+            _ if post.edited(cx) => Some("You changed this reply."),
             _ => None,
         };
-        let sending = task.reply == Some(ReplyPost::Posting);
+        let sending = task.reply_on_its_way();
         let input = v_flex()
             .relative()
             .gap_2()
@@ -855,12 +860,22 @@ fn actions(
             .child(muted(POST_ADDS, cx));
         let row = with_box(row, POST_GOES, input, cx);
         return match &reply {
-            Some(r) if pane.has_note(cx) => with_box(
-                row,
-                NOTE_KEPT,
-                v_flex().child(Textarea::new(r).h(px(72.0))),
-                cx,
-            ),
+            Some(r) if post.note || pane.has_note(cx) => {
+                let input = v_flex()
+                    .relative()
+                    .gap_2()
+                    .items_start()
+                    .child(mark(cx, DetailPane::note_drawn))
+                    .child(Textarea::new(r).h(px(72.0)))
+                    .child(
+                        Button::new("note-send")
+                            .label("Send note to the agent")
+                            .small()
+                            .child(crate::keymap::key_hint("Ctrl+Enter"))
+                            .on_click(cx.listener(|p, _, window, cx| p.send_reply(window, cx))),
+                    );
+                with_box(row, NOTE_GOES, input, cx)
+            }
             _ => row,
         };
     }
@@ -886,9 +901,11 @@ fn actions(
     row
 }
 
-const POST_GOES: &str = "This goes on the reviewer's thread, as you. Edit it or post it as it is.";
+const POST_GOES: &str =
+    "This goes on the reviewer's thread, as you. Edit it (E) or post it as it is.";
 const POST_ADDS: &str = "The line \"Answered by a pabrica agent\" is added below your text.";
-const NOTE_KEPT: &str = "Your note to the agent. It is kept here and is not posted.";
+const NOTE_GOES: &str =
+    "Your note to the agent. It is not posted. The agent gets it and writes another reply.";
 
 /// Which buttons of `task` send the reply box to the agent, or `None` when none does.
 fn note_goes(task: &Task) -> Option<&'static str> {
@@ -1006,6 +1023,15 @@ fn reply_draft_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
             .child(crate::keymap::key_hint("B"))
             .tooltip("Closes the task and posts nothing; the thread stays open")
             .on_click(cx.listener(|this, _, window, cx| this.discard_draft(window, cx))),
+    )
+    .child(
+        Button::new("reply-note")
+            .label("Reply to the agent")
+            .small()
+            .ghost()
+            .child(crate::keymap::key_hint("Shift+R"))
+            .tooltip("Opens a box for a note to the agent. The note is not posted")
+            .on_click(cx.listener(|this, _, window, cx| this.focus_reply(window, cx))),
     )
 }
 

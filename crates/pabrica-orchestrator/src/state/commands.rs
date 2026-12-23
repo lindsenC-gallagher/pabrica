@@ -95,7 +95,7 @@ impl State {
         result: Result<crate::PushOutcome, String>,
         now: Timestamp,
     ) {
-        self.send_thread_replies(row_id, result.is_ok());
+        self.send_thread_replies(row_id, result.as_ref().err(), now);
         let Ok(row) = self.row(row_id).cloned() else {
             return;
         };
@@ -321,10 +321,14 @@ impl State {
         self.not_while_mine(id)?;
         let task = self.task(id)?.clone();
         if task.block == Some(BlockReason::ReplyDraft) {
-            return Err(EngineError::new(
-                ErrorCode::Rule,
-                "choose Post reply or Discard; only the text in the reply's own box is posted",
-            ));
+            // Nothing is posted: the agent runs again with my note, and its next draft waits for me.
+            let i = self.task_index(id)?;
+            self.tasks[i].assignee = None;
+            self.save_task(i);
+            let prompt = format!("Your reply is not posted. The human wants changes: {text}");
+            self.pending_prompt.insert(id.clone(), prompt);
+            let me = Some("me".to_owned());
+            return self.move_task_as(id, TaskStatus::Waiting, TransitionCause::Requeue, me, now);
         }
         // Its agent has finished, so a reply would reach no one.
         if task.kind == TaskKind::TriageComment && task.status == TaskStatus::Blocked {

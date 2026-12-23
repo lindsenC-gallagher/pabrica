@@ -457,22 +457,24 @@ impl Core {
         }
         let mut command = self.decision_defaults(command, session.as_ref());
         let now = self.now();
-        let posts = self.state.posts_reply(&command);
+        let sends = self.state.host_write(&command);
+        let as_me = sends.as_ref().is_some_and(|(_, as_me)| *as_me);
         // A socket client without a session token may be an agent's escaped child (WMI, Task
         // Scheduler, COM), so trust-sensitive writes wait for my OK in the window (DECISIONS C7).
         if origin == Origin::Socket
             && !socket_acts_as_window()
             && session.is_none()
             && let Some(what) = self.needs_approval(&command)
-            && (posts.is_some()
+            && (as_me
                 || !connection.is_some_and(|c| self.allowed.get(&c).is_some_and(|t| *t > now)))
         {
-            let per_connection = connection.is_some() && posts.is_none();
+            let per_connection = connection.is_some() && !as_me;
             // What I read on the card is what goes out, even if the draft changes meanwhile.
+            let reply_text = self.state.posts_reply(&command);
             if let Command::TaskTriage { note, .. } = &mut command
-                && posts.is_some()
+                && reply_text.is_some()
             {
-                *note = posts;
+                *note = reply_text;
             }
             let id = NotificationId::new().0;
             self.bus.publish(Event::ConfirmRequest {
@@ -489,6 +491,7 @@ impl Core {
                     connection,
                     reply,
                     asked: now,
+                    sends,
                 },
             );
             return;
@@ -512,7 +515,12 @@ impl Core {
 
     /// Runs the commands I allowed since the last message.
     pub(super) async fn run_approved(&mut self) {
-        for (command, reply) in std::mem::take(&mut self.approved) {
+        for (command, reply, sends) in std::mem::take(&mut self.approved) {
+            if self.state.host_write(&command) != sends {
+                let why = "what this would send changed after you read it; ask again";
+                let _ = reply.send(Err(EngineError::new(ErrorCode::Conflict, why)));
+                continue;
+            }
             self.execute(command, reply).await;
         }
     }
@@ -540,8 +548,9 @@ impl Core {
             let lines = pabrica_core::actions::setting_changes(&now, patch);
             return Some(format!("change your settings\n{}", lines.join("\n")));
         }
-        if let Some(text) = self.state.posts_reply(command) {
-            return Some(format!("post this on a review thread, as you\n{text}"));
+        let sends = self.state.host_write(command);
+        if let Some((what, true)) = sends {
+            return Some(what);
         }
         if command.access() == Access::Confirm {
             let mut p = pabrica_core::actions::shown_params(&params);
@@ -561,7 +570,10 @@ impl Core {
             .iter()
             .filter_map(|id| self.state.session(id)?.task_id.as_ref())
             .filter_map(|t| self.state.task(t).ok())
-            .find(|t| task == Some(t.id.0.as_str()) || row == Some(t.row_id.0.as_str()))?;
+            .find(|t| task == Some(t.id.0.as_str()) || row == Some(t.row_id.0.as_str()));
+        let Some(owned) = owned else {
+            return sends.map(|(what, _)| what);
+        };
         Some(format!(
             "change \"{}\"\nStatus: {}. An agent is working on it now.",
             owned.title,

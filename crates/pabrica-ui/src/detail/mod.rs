@@ -167,6 +167,8 @@ pub struct DetailPane {
     /// The send keys of the text boxes, set again on the next draw when `relisten` is on.
     typed_subs: Vec<Subscription>,
     relisten: bool,
+    /// Esc has just left a text box. In vim the next `a` means append, so it must not post.
+    left_box: bool,
     /// Another pane was drawn in place of this one since its last draw.
     hidden: bool,
     /// The reply that Post reply sends to a reviewer's thread.
@@ -267,6 +269,7 @@ impl DetailPane {
             away: false,
             typed_subs: Vec::new(),
             relisten: false,
+            left_box: false,
             hidden: false,
             post: None,
             due: false,
@@ -1137,13 +1140,8 @@ impl DetailPane {
 
     /// Shows the reply box and puts the cursor in it.
     pub fn focus_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Its agent has finished, so what I can write now is the reply it drafted.
         if self.reply_draft().is_some() {
-            self.tab = 0;
-            if let Some(p) = &self.post {
-                p.input.update(cx, |s, cx| s.focus(window, cx));
-            }
-            cx.notify();
+            self.open_note(window, cx);
         } else if let DetailTarget::Task(_) = self.target {
             self.tab = TASK_TAB_SESSION;
             let input = self.reply_input(window, cx);
@@ -1226,10 +1224,8 @@ impl DetailPane {
         if text.is_empty() || !self.agent_can_hear(cx) {
             return;
         }
-        // The agent has finished, so the note would reach no one.
-        if self.reply_draft().is_some() {
-            self.error =
-                Some("Your note was not sent. The reply waits for Post reply or Discard".into());
+        if self.reply_draft().is_some() && self.reply_sending() {
+            self.error = Some("Your note was not sent, because the reply is being posted".into());
             return cx.notify();
         }
         input.update(cx, |s, cx| s.clean(window, cx));
@@ -1392,6 +1388,12 @@ impl DetailPane {
     /// rejects the first decision still waiting, with a note.
     fn decide(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
         use pabrica_core::BlockReason;
+        if std::mem::take(&mut self.left_box) {
+            let said =
+                "You just left a text box, so nothing was sent. Press the key again if you mean it";
+            self.status = Some(said.into());
+            return cx.notify();
+        }
         if self.decide_reply(yes, cx) {
             return;
         }
@@ -1455,6 +1457,7 @@ impl DetailPane {
         }
         match self.target {
             DetailTarget::Row(_) => self.edit_title(window, cx),
+            DetailTarget::Task(_) if self.reply_draft().is_some() => self.edit_draft(window, cx),
             DetailTarget::Task(_) => {
                 self.tab = 0;
                 self.edit_description(window, cx)
@@ -1472,6 +1475,7 @@ impl DetailPane {
         if (self.desc_edit.as_ref()).is_some_and(|i| i.focus_handle(cx).is_focused(window)) {
             return self.save_description(window, cx);
         }
+        self.left_box = !self.focus.is_focused(window);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -1649,8 +1653,8 @@ impl DetailPane {
             TaskKind::FillTfs => !fix,
             _ => fix,
         };
-        let posting = t.view.task.reply == Some(pabrica_core::ReplyPost::Posting);
-        if draft && (posting || self.draft_swapped(cx)) {
+        let posting = t.view.task.reply_on_its_way();
+        if draft && (posting || self.draft_swapped(cx) || fix && self.edit_unread(cx)) {
             return;
         }
         let goes_out = draft && fix || takes_note && self.has_note(cx);

@@ -160,7 +160,7 @@ pub struct State {
     /// Integration events waiting for a PR's detail before they can be placed.
     pub unlinked: HashMap<PrRef, Vec<IntegrationEvent>>,
     /// Review-thread replies waiting for the row's branch push. A restart gives each back to me.
-    pub thread_replies: HashMap<RowId, Vec<(TaskId, ProviderAction)>>,
+    pub thread_replies: HashMap<RowId, Vec<(TaskId, ProviderAction, Timestamp)>>,
     pub snoozed: HashMap<NotificationId, Timestamp>,
     /// Model per task kind for dynamic agents, from config `agents.models`.
     pub models: ModelTable,

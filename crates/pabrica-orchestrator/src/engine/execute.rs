@@ -191,7 +191,7 @@ impl Core {
                         if for_connection && let Some(c) = a.connection {
                             self.allowed.insert(c, now + chrono::Duration::minutes(10));
                         }
-                        self.approved.push((a.command, a.reply));
+                        self.approved.push((a.command, a.reply, a.sends));
                     }
                 }
                 Ok(Reply::Ok)

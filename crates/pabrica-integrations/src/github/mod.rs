@@ -224,20 +224,32 @@ impl GithubProvider {
         )))
     }
 
-    /// Posts a reply on a thread. The reply can be on it when only the resolve was refused.
+    /// Posts a reply on a thread, or only resolves it. Done needs GitHub's own word for it: any
+    /// other answer than a known refusal means that the reply may be on the thread.
     async fn post(&self, body: &serde_json::Value) -> Result<ActOutcome, ProviderError> {
         let url = &self.cfg.graphql_url;
         let sent = self.client.send_json(Method::Post, url, Some(body)).await;
         let resp: Response<serde_json::Value> = sent.map_err(after_post)?;
-        let Some(e) = resp.errors.first() else {
-            return Ok(ActOutcome::Done);
-        };
-        let why = e.message.clone();
         let data = resp.data.unwrap_or_default();
-        Err(match data["addPullRequestReviewThreadReply"].is_object() {
-            true => ProviderError::MaybePosted(why),
-            false => ProviderError::Other(why),
-        })
+        let field = match body["variables"]["body"].is_string() {
+            true => "addPullRequestReviewThreadReply",
+            false => "resolveReviewThread",
+        };
+        let why = resp.errors.first().map(|e| e.message.clone());
+        match (data[field].is_object(), why) {
+            (true, None) => Ok(ActOutcome::Done),
+            (true, Some(why)) => Err(ProviderError::MaybePosted(format!(
+                "GitHub has the reply, and refused to resolve the thread ({why})"
+            ))),
+            (false, Some(why)) if resp.errors.iter().all(|e| e.refused()) => {
+                Err(ProviderError::Other(why))
+            }
+            (false, why) => {
+                Err(ProviderError::MaybePosted(why.unwrap_or_else(|| {
+                    "GitHub did not say that it has the reply".into()
+                })))
+            }
+        }
     }
 
     async fn graphql<T: serde::de::DeserializeOwned>(

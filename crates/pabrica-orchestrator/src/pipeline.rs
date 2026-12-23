@@ -434,15 +434,134 @@ impl State {
             .map(|a| a.content_md.clone())
     }
 
+    /// Nobody moves, ends or hands over a task while its reply is on its way, and no report
+    /// replaces a reply that waits for me.
+    pub(crate) fn not_while_replying(&self, command: &Command) -> Result<(), EngineError> {
+        use Command::*;
+        let (id, report) = match command {
+            TaskComplete { id, .. } | TaskBlock { id, .. } | TaskFail { id, .. } => (id, true),
+            TaskMove { id, .. }
+            | TaskSnooze { id, .. }
+            | TaskClose { id, .. }
+            | TaskReopen { id, .. }
+            | TaskAssign { id, .. }
+            | TaskStart { id }
+            | TaskRetry { id, .. }
+            | TaskReply { id, .. }
+            | TaskTriage { id, .. } => (id, false),
+            TaskUpdate { id, patch } if patch.assignee.is_some() => (id, false),
+            _ => return Ok(()),
+        };
+        let why = match self.task(id) {
+            Ok(t) if t.reply_on_its_way() => "the reply is being posted; wait for the answer",
+            Ok(t) if report && t.block == Some(BlockReason::ReplyDraft) => {
+                "the reply waits for the user, who posts it or sends it back"
+            }
+            _ => return Ok(()),
+        };
+        Err(EngineError::new(ErrorCode::Rule, why))
+    }
+
+    /// What `command` makes pabrica write to GitHub, GitLab or Azure DevOps, or `None`. True when
+    /// people there read the text as mine.
+    pub(crate) fn host_write(&self, command: &Command) -> Option<crate::engine::HostWrite> {
+        use Command::*;
+        if let Some(text) = self.posts_reply(command) {
+            return Some((
+                format!("post this on a review thread, as you\n{text}"),
+                true,
+            ));
+        }
+        let title = |id: &RowId| self.row(id).map_or(String::new(), |r| r.title.clone());
+        match command {
+            TaskTriage { id, fix: true, .. } if self.task(id).ok()?.kind == TaskKind::FillTfs => {
+                let draft = serde_json::to_string_pretty(&self.draft_of(id)?).ok()?;
+                let what = format!("write this to the work item, as you\n{draft}");
+                return Some((what, true));
+            }
+            RowUpdateBranch { id } => {
+                let what = format!(
+                    "push the base branch to the pull request of a row\n{}",
+                    title(id)
+                );
+                return Some((what, false));
+            }
+            _ => {}
+        }
+        let step = self.engine_step(command)?;
+        let what = format!(
+            "run the step \"{}\", which pabrica does as you",
+            step.label()
+        );
+        Some((what, false))
+    }
+
+    /// The step on the host (raise the PR, mark it ready) that `command` starts.
+    fn engine_step(&self, command: &Command) -> Option<TaskKind> {
+        use Command::*;
+        let mut tasks = self.tasks.clone();
+        let ends = match command {
+            TaskCreate(n) => return Some(n.kind).filter(|k| k.runs_in_engine()),
+            RowCreate(n) => {
+                return match n.start {
+                    StartAt::Step(k) => Some(k).filter(|k| k.runs_in_engine()),
+                    StartAt::Auto => None,
+                };
+            }
+            RowReopen { id } => {
+                let stopped = |t: &&mut Task| &t.row_id == id && t.status == TaskStatus::InProgress;
+                for t in tasks.iter_mut().filter(stopped) {
+                    t.status = TaskStatus::Waiting;
+                }
+                None
+            }
+            TaskUpdate { id, patch } => {
+                patch.apply(tasks.iter_mut().find(|t| &t.id == id)?);
+                None
+            }
+            TaskComplete { id, .. }
+            | TaskClose { id, .. }
+            | PlanApprove { id, .. }
+            | TaskTriage { id, fix: true, .. }
+            | TaskMove {
+                id,
+                to: TaskStatus::Closed,
+            } => Some(id),
+            TaskRetry { id, .. }
+            | TaskReopen { id, .. }
+            | TaskStart { id }
+            | TaskMove { id, .. }
+            | TaskAssign { id, .. } => {
+                return Some(self.task(id).ok()?.kind).filter(|k| k.runs_in_engine());
+            }
+            _ => return None,
+        };
+        if let Some(id) = ends {
+            let t = tasks.iter_mut().find(|t| &t.id == id)?;
+            t.status = TaskStatus::Closed;
+            t.resolution = Some(Resolution::Done);
+        }
+        let started = settle(&mut tasks);
+        let kinds = started
+            .iter()
+            .filter_map(|id| Some(self.task(id).ok()?.kind));
+        kinds.into_iter().find(|k| k.runs_in_engine())
+    }
+
     /// The text that `command` would post on a review thread as me, or `None`.
     pub(crate) fn posts_reply(&self, command: &Command) -> Option<String> {
-        let Command::TaskTriage {
-            id,
-            fix: true,
-            note,
-        } = command
-        else {
-            return None;
+        let (id, note) = match command {
+            Command::TaskTriage {
+                id,
+                fix: true,
+                note,
+            } => (id, note),
+            Command::TaskComplete { id, summary, .. } => {
+                let task = self.task(id).ok()?;
+                let posts = !self.reply_waits(task) && self.thread_reply(task, summary).is_some();
+                return posts.then(|| summary.clone());
+            }
+            _ => return None,
         };
         let waits = self.task(id).ok()?.block == Some(BlockReason::ReplyDraft);
         let note = note.clone().filter(|n| !n.trim().is_empty());
@@ -469,7 +588,9 @@ impl State {
         self.move_task(id, TaskStatus::Blocked, block, now)?;
         let i = self.task_index(id)?;
         self.tasks[i].assignee = Some(AgentId::me());
-        self.tasks[i].reply = None;
+        // One that may be on the thread is still told, so I do not post it twice.
+        let maybe = |r: &mut ReplyPost| !matches!(r, ReplyPost::Failed { maybe_posted, .. } if *maybe_posted);
+        self.tasks[i].reply.take_if(maybe);
         self.save_task(i);
         if let Some(s) = self.tasks[i].session.clone() {
             self.finish_session(&s, now);
@@ -534,9 +655,6 @@ impl State {
         );
         if task.status != TaskStatus::Blocked || !decidable {
             return rule("only a plan or draft waiting on you can be decided");
-        }
-        if task.reply == Some(ReplyPost::Posting) {
-            return rule("the reply is being posted; wait for the answer");
         }
         let note = note.filter(|n| !n.trim().is_empty());
         let me = || Some("me".to_owned());

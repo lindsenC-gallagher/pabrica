@@ -372,17 +372,6 @@ async fn the_fix_for_a_persons_comment_waits_as_a_draft_and_my_edit_is_what_post
     let id = fixed(&h, "Dropped the second redirect.").await;
     assert_eq!(h.task(&id).await.block, Some(BlockReason::ReplyDraft));
     assert!(h.resolves().is_empty(), "nothing posted before I say so");
-    let r = h
-        .engine
-        .call(Command::TaskReply {
-            id: id.clone(),
-            text: "hi".into(),
-        })
-        .await;
-    assert!(
-        matches!(r, Err(e) if e.code == ErrorCode::Rule),
-        "points at the buttons"
-    );
     h.call(Command::TaskTriage {
         id: id.clone(),
         fix: true,
@@ -723,4 +712,369 @@ async fn a_socket_client_always_needs_my_ok_to_post_a_reply() {
     h.call(confirm(card, true, false)).await;
     assert!(call.await.unwrap().is_ok());
     h.status_is(&id, TaskStatus::Closed).await;
+}
+
+/// Every way to move, end or hand over a task.
+fn task_writes(id: &TaskId) -> Vec<Command> {
+    let id = || id.clone();
+    let text = || "Different words.".to_owned();
+    let to = |to| Command::TaskMove { id: id(), to };
+    vec![
+        complete(&id(), &text()),
+        Command::TaskBlock {
+            id: id(),
+            question: text(),
+            questions: vec![],
+        },
+        Command::TaskFail {
+            id: id(),
+            findings: text(),
+        },
+        to(TaskStatus::Waiting),
+        to(TaskStatus::Closed),
+        close(&id()),
+        Command::TaskSnooze {
+            id: id(),
+            until: chrono::Utc::now() + chrono::Duration::days(1),
+        },
+        Command::TaskReopen {
+            id: id(),
+            note: None,
+        },
+        Command::TaskAssign {
+            id: id(),
+            agent: None,
+        },
+        Command::TaskUpdate {
+            id: id(),
+            patch: TaskPatch {
+                assignee: Some(None),
+                ..Default::default()
+            },
+        },
+    ]
+}
+
+fn complete(id: &TaskId, summary: &str) -> Command {
+    Command::TaskComplete {
+        id: id.clone(),
+        summary: summary.into(),
+        artifacts: vec![],
+        verdict: None,
+    }
+}
+
+fn close(id: &TaskId) -> Command {
+    Command::TaskClose {
+        id: id.clone(),
+        resolution: Resolution::Done,
+        note: None,
+    }
+}
+
+/// A bot's thread, and the agent and task that answer it.
+async fn bots_thread(h: &H) -> (usize, TaskId) {
+    let bot = thread("PRRT_b", "copilot-pull-request-reviewer", true);
+    h.threads_on_pr(&[bot]).await;
+    let n = h.session_for(TaskKind::AddressComment).await;
+    (n, h.driver.task_of(n))
+}
+
+#[tokio::test]
+async fn nothing_moves_a_task_while_its_reply_is_being_posted() {
+    let h = H::new();
+    let mine = fixed(&h, "Dropped the second redirect.").await;
+    *h.provider.no_answer.lock().unwrap() = true;
+    h.post(&mine, "My exact words.").await;
+    // A bot's thread, whose task closed as its reply went out.
+    let g = H::new();
+    let (n, bots) = bots_thread(&g).await;
+    *g.provider.no_answer.lock().unwrap() = true;
+    g.complete(n).await;
+    for (h, id) in [(&h, &mine), (&g, &bots)] {
+        h.until(|| async { h.resolves().len() == 1 }).await;
+        let before = h.task(id).await;
+        assert_eq!(before.reply, Some(ReplyPost::Posting));
+        let draft = h.draft(id).await;
+        for c in task_writes(id) {
+            let method = c.method();
+            let e = h.engine.call(c).await.expect_err(method);
+            assert!(e.message.contains("being posted"), "{method}: {e:?}");
+        }
+        assert_eq!(h.task(id).await, before);
+        assert_eq!(h.draft(id).await, draft);
+        assert_eq!(h.resolves().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_report_cannot_replace_a_reply_that_waits_for_me() {
+    let h = H::new();
+    let id = fixed(&h, "Dropped the second redirect.").await;
+    for c in task_writes(&id).into_iter().take(3) {
+        let method = c.method();
+        let e = h.engine.call(c).await.expect_err(method);
+        assert!(e.message.contains("waits for the user"), "{method}: {e:?}");
+    }
+    assert_eq!(h.draft(&id).await, "Dropped the second redirect.");
+    assert_eq!(h.task(&id).await.block, Some(BlockReason::ReplyDraft));
+}
+
+#[tokio::test]
+async fn a_failed_push_gives_a_bots_reply_back_to_me() {
+    let h = H::new();
+    *h.ws.push_error.lock().unwrap() = Some("rejected".into());
+    let (n, id) = bots_thread(&h).await;
+    h.complete(n).await;
+    let (t, why, maybe) = h.not_posted(&id).await;
+    assert!(
+        why.contains("the push failed") && why.contains("rejected"),
+        "{why}"
+    );
+    assert!(!maybe && h.resolves().is_empty());
+    assert_eq!(t.block, Some(BlockReason::ReplyDraft));
+}
+
+#[tokio::test]
+async fn a_reply_that_waits_for_the_push_was_not_posted() {
+    for stops in [false, true] {
+        let store = Arc::new(MemoryStore::new());
+        let driver = LiveDriver::default();
+        let mut h = H::with(store.clone(), driver.clone(), config());
+        *h.ws.push_hangs.lock().unwrap() = true;
+        let (n, id) = bots_thread(&h).await;
+        h.complete(n).await;
+        assert_eq!(h.task(&id).await.reply, Some(ReplyPost::Pushing));
+        let e = h.engine.call(close(&id)).await.unwrap_err();
+        assert!(e.message.contains("being posted"), "{e:?}");
+        if stops {
+            drop(h);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            h = H::with(store, driver, config());
+        } else {
+            h.clock.advance(chrono::Duration::minutes(20));
+            h.feature("tick").await;
+        }
+        let (_, why, maybe) = h.not_posted(&id).await;
+        assert!(why.contains("not sent") && !maybe, "{why}");
+    }
+}
+
+#[tokio::test]
+async fn a_post_always_ends() {
+    use crate::engine::answer_within;
+    let short = Duration::from_millis(20);
+    let never = answer_within(short, std::future::pending()).await;
+    let lost = answer_within(Duration::from_secs(5), async { panic!("a bug") }).await;
+    for r in [never, lost] {
+        let maybe = matches!(&r, ReplyPost::Failed { maybe_posted, .. } if *maybe_posted);
+        assert!(maybe, "{r:?}");
+    }
+    let ok = answer_within(Duration::from_secs(5), async { Ok(ActOutcome::Done) }).await;
+    assert_eq!(ok, ReplyPost::Posted);
+}
+
+/// Every command that can make pabrica write to GitHub, GitLab or Azure DevOps. A socket client
+/// with no token gets a question for each, or a refusal when only the window may send it.
+#[tokio::test]
+async fn a_socket_client_never_writes_to_a_host_unasked() {
+    use super::review3::{confirm, next_confirm, patch};
+    let h = H::new();
+    // A person's thread, whose reply waits for me.
+    let draft = fixed(&h, "Dropped the second redirect.").await;
+    let on_pr = h.task(&draft).await.row_id;
+    h.call(Command::OrchestratorPause).await;
+    // A bot's thread that no agent works on.
+    h.integrate(thread("PRRT_b", "copilot-pull-request-reviewer", true));
+    h.until(|| async { h.tasks().await.iter().any(|t| t.from_bot) })
+        .await;
+    let all = h.tasks().await;
+    let bots = all.iter().find(|t| t.from_bot).unwrap().id.clone();
+    // A row that raises its PR once `last` is done.
+    let row = h.feature("Raise").await;
+    let all = h.tasks().await;
+    let raise = (all.iter())
+        .find(|t| t.row_id == row && t.kind == TaskKind::RaiseDraftPr)
+        .unwrap();
+    let last = raise.depends_on.last().unwrap().clone();
+    let first = all.iter().filter(|t| t.row_id == row && t.id != last);
+    for t in first.filter(|t| t.order < raise.order) {
+        h.call(close(&t.id)).await;
+    }
+    // A work item draft that waits for me.
+    let fill = h.fill_tfs().await;
+
+    let raise = raise.id.clone();
+    let before = h.provider.actions.lock().unwrap().len();
+    let new_task = |k: TaskKind| {
+        let mut t = NewTask::manual(row.clone(), "t");
+        t.kind = k;
+        Command::TaskCreate(t)
+    };
+    let mut part_done = NewRow::new(RowKind::Feature, "Part done");
+    part_done.start = StartAt::Step(TaskKind::RaiseDraftPr);
+    let decide = |id: &TaskId| Command::TaskTriage {
+        id: id.clone(),
+        fix: true,
+        note: None,
+    };
+    let step = "Raise draft PR";
+    let asks = [
+        ("Dropped the second redirect.", decide(&draft)),
+        ("Words nobody read.", complete(&bots, "Words nobody read.")),
+        ("New description", decide(&fill)),
+        (step, complete(&last, "Done.")),
+        (step, close(&last)),
+        (
+            step,
+            Command::TaskMove {
+                id: last.clone(),
+                to: TaskStatus::Closed,
+            },
+        ),
+        (
+            step,
+            Command::TaskUpdate {
+                id: raise.clone(),
+                patch: TaskPatch {
+                    depends_on: Some(vec![]),
+                    ..Default::default()
+                },
+            },
+        ),
+        (
+            step,
+            Command::TaskRetry {
+                id: raise.clone(),
+                note: None,
+                fresh: false,
+            },
+        ),
+        (
+            step,
+            Command::TaskReopen {
+                id: raise.clone(),
+                note: None,
+            },
+        ),
+        (
+            step,
+            Command::TaskMove {
+                id: raise,
+                to: TaskStatus::Waiting,
+            },
+        ),
+        (step, new_task(TaskKind::RaiseDraftPr)),
+        (TaskKind::MarkReady.label(), new_task(TaskKind::MarkReady)),
+        (step, Command::RowCreate(part_done)),
+        ("push", Command::RowUpdateBranch { id: on_pr }),
+        (
+            "run a command",
+            Command::WorkItemFix {
+                key: "k".into(),
+                size: None,
+            },
+        ),
+    ];
+    let sock = h.engine.for_socket().with_connection(7);
+    let ask = |c: Command| {
+        let s = sock.clone();
+        tokio::spawn(async move { s.call(c).await })
+    };
+    for (says, c) in asks {
+        let method = c.method();
+        let call = ask(c);
+        let card = tokio::time::timeout(Duration::from_secs(3), next_confirm(&h)).await;
+        let (card, title, _) = card.unwrap_or_else(|_| panic!("{method} ran without a question"));
+        assert!(title.contains(says), "{method}: {title}");
+        h.call(confirm(card, false, false)).await;
+        let e = call.await.unwrap().unwrap_err();
+        assert_eq!(e.code, ErrorCode::Denied, "{method}");
+    }
+    for only in ["pr.reply", "pr.mark_ready", "pr.merge", "chat.approve"] {
+        let access = Command::info(only).unwrap().access;
+        assert_eq!(access, Access::WindowOnly, "{only}");
+    }
+    assert_eq!(h.provider.actions.lock().unwrap().len(), before);
+
+    // My words go out one at a time, also on a connection I allowed.
+    let call = ask(patch());
+    let (card, ..) = next_confirm(&h).await;
+    h.call(confirm(card, true, true)).await;
+    assert!(call.await.unwrap().is_ok());
+    let call = ask(complete(&bots, "Fixed."));
+    let card = tokio::time::timeout(Duration::from_secs(3), next_confirm(&h)).await;
+    let (card, _, per_connection) = card.expect("asks again");
+    assert!(!per_connection);
+    h.call(confirm(card, true, false)).await;
+    assert!(call.await.unwrap().is_ok());
+    h.until(|| async { h.resolves().len() == 1 }).await;
+
+    // The draft changed after I read it: nothing is written.
+    let call = ask(decide(&fill));
+    let (card, ..) = next_confirm(&h).await;
+    h.new_draft(&fill, "Other words").await;
+    h.call(confirm(card, true, false)).await;
+    let e = call.await.unwrap().unwrap_err();
+    assert!(e.message.contains("changed"), "{e:?}");
+}
+
+#[tokio::test]
+async fn my_note_sends_the_draft_back_and_the_next_one_waits_for_me() {
+    let h = H::new();
+    *h.provider.act_error.lock().unwrap() = Some(ProviderError::Other("Thread is locked".into()));
+    let (n, id) = bots_thread(&h).await;
+    h.complete(n).await;
+    h.not_posted(&id).await;
+    // Its row has one agent at a time.
+    for t in h.tasks().await.iter().filter(|t| t.id != id) {
+        let _ = h.engine.call(close(&t.id)).await;
+    }
+    let runs = h.driver.count();
+    let text = "Name the file.".to_owned();
+    h.call(Command::TaskReply {
+        id: id.clone(),
+        text: text.clone(),
+    })
+    .await;
+    let again = || (n + 1..h.driver.count()).find(|m| h.driver.task_of(*m) == id);
+    h.until(|| async { again().is_some() }).await;
+    assert!(h.driver.count() > runs);
+    let asked = format!("{:?}", h.driver.spec(again().unwrap()));
+    assert!(asked.contains(&text), "{asked}");
+    h.call(complete(&id, "It is in app.rs.")).await;
+    let t = h.task(&id).await;
+    assert_eq!(t.block, Some(BlockReason::ReplyDraft));
+    assert_eq!(h.draft(&id).await, "It is in app.rs.");
+    assert_eq!(h.resolves().len(), 1, "only the first try went out");
+}
+
+impl H {
+    /// A Fill in TFS task whose draft waits for me.
+    async fn fill_tfs(&self) -> TaskId {
+        let row = self.feature("Fill").await;
+        let mut new = NewTask::manual(row, "Fill in");
+        new.kind = TaskKind::FillTfs;
+        let Reply::Created { id } = self.call(Command::TaskCreate(new)).await else {
+            panic!("no task");
+        };
+        let id = TaskId(id);
+        self.new_draft(&id, "New description").await;
+        self.call(complete(&id, "Read it.")).await;
+        assert_eq!(self.task(&id).await.block, Some(BlockReason::WorkItemDraft));
+        id
+    }
+
+    async fn new_draft(&self, id: &TaskId, text: &str) {
+        let draft = serde_json::json!({ "fields": { "System.Description": text } });
+        self.call(Command::ArtifactAdd(NewArtifact {
+            row_id: Some(self.task(id).await.row_id),
+            task_id: Some(id.clone()),
+            kind: ArtifactKind::WorkItemDraft,
+            title: "Draft".into(),
+            content_md: format!("```json\n{draft}\n```"),
+            path: None,
+        }))
+        .await;
+    }
 }

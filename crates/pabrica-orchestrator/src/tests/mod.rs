@@ -145,6 +145,7 @@ struct FakeWorkspaces {
     branches: Mutex<Vec<Option<String>>>,
     /// Makes `push` fail with this error.
     push_error: Mutex<Option<String>>,
+    push_hangs: Mutex<bool>,
     /// What `ensure` tells the session about its folder.
     brief: Mutex<Option<String>>,
     /// Whether each `ensure` was told the row holds someone else's code.
@@ -240,6 +241,10 @@ impl Workspaces for Arc<FakeWorkspaces> {
         _untrusted: bool,
     ) -> Result<PushOutcome, WorkspaceError> {
         self.pushed.lock().unwrap().push(row.id.clone());
+        let hangs = *self.push_hangs.lock().unwrap();
+        if hangs {
+            std::future::pending::<()>().await;
+        }
         match self.push_error.lock().unwrap().clone() {
             Some(e) => Err(WorkspaceError::Git(e)),
             None => Ok(PushOutcome::Pushed {

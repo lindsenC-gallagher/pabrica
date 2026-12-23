@@ -32,6 +32,10 @@ pub(super) struct Post {
     pub changed: bool,
     /// I edited the text, and the agent wrote another draft since.
     pub newer: bool,
+    /// The box for a note to the agent is open under it.
+    pub note: bool,
+    /// My text, once a key has shown me that it is not the agent's.
+    read: Option<String>,
     /// Where the box was last drawn.
     pub at: Option<Bounds<Pixels>>,
 }
@@ -43,6 +47,8 @@ impl Post {
             draft,
             changed,
             newer: false,
+            note: false,
+            read: None,
             at: None,
         }
     }
@@ -64,6 +70,12 @@ impl Typed {
 
 pub(super) fn filled(i: &Entity<TextareaState>, cx: &App) -> bool {
     !i.read(cx).value().trim().is_empty()
+}
+
+fn end_of(text: &str) -> lsp_types::Position {
+    let last = text.rsplit('\n').next().unwrap_or_default();
+    let (line, column) = (text.matches('\n').count(), last.encode_utf16().count());
+    lsp_types::Position::new(line as u32, column as u32)
 }
 
 #[derive(Default)]
@@ -156,6 +168,7 @@ impl DetailPane {
 
     /// Puts away what I typed here.
     pub(super) fn put_typed(&mut self, cx: &mut App) {
+        self.left_box = false;
         if let Some(t) = self.give_typed(cx) {
             let to = self.target.clone();
             cx.default_global::<Store>().waiting.push((to, t));
@@ -286,6 +299,7 @@ impl DetailPane {
             }
         }
         let changed = self.post.is_some();
+        let note = self.post.as_ref().is_some_and(|p| p.note);
         self.post = draft.map(|draft| {
             let input = cx.new(|cx| {
                 let mut s = TextareaState::new(window, cx).placeholder("The reply to post");
@@ -293,7 +307,9 @@ impl DetailPane {
                 s
             });
             crate::unsaved::watch_text(&input, self.on_this("a reply to a reviewer"), cx);
-            Post::new(input, draft, changed)
+            let mut post = Post::new(input, draft, changed);
+            post.note = note;
+            post
         });
         self.relisten = true;
     }
@@ -333,6 +349,58 @@ impl DetailPane {
         if std::mem::take(&mut self.show_text) {
             bring_into_view(&self.body_scroll, b);
         }
+    }
+
+    /// The first key that posts a text I changed says so: I may have typed a note to the agent.
+    pub(super) fn edit_unread(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(p) = self.post.as_mut().filter(|p| p.edited(cx)) else {
+            return false;
+        };
+        let text = Some(p.input.read(cx).value().to_string());
+        if p.read == text {
+            return false;
+        }
+        p.read = text;
+        self.text_shown(cx);
+        self.status = Some("You changed this reply. Read it, then press the key again".into());
+        cx.notify();
+        true
+    }
+
+    /// Shift+R while a drafted reply waits: the box for the agent, never the reply's own.
+    pub(super) fn open_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reply_sending() {
+            self.status = Some("The reply is being posted. Write to the agent after that".into());
+            return cx.notify();
+        }
+        self.sync_post(window, cx);
+        if let Some(p) = &mut self.post {
+            p.note = true;
+        }
+        self.set_tab(0, cx);
+        self.show_text = true;
+        let input = self.reply_input(window, cx);
+        input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// `e` while a drafted reply waits: its text, with the cursor at the end.
+    pub(super) fn edit_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reply_sending() {
+            self.status = Some("The reply is being posted".into());
+            return cx.notify();
+        }
+        self.sync_post(window, cx);
+        self.set_tab(0, cx);
+        if let Some(p) = &self.post {
+            p.input.update(cx, |s, cx| {
+                s.set_cursor_position(end_of(&s.value()), window, cx);
+                s.focus(window, cx);
+            });
+        }
+    }
+
+    pub(super) fn reply_sending(&self) -> bool {
+        (self.task.as_ref()).is_some_and(|t| t.view.task.reply_on_its_way())
     }
 
     /// The first press after the agent's draft was swapped: I may have meant the old one.

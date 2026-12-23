@@ -650,23 +650,6 @@ fn discard_asks_first_when_i_edited_the_reply() {
     });
 }
 
-#[test]
-fn ctrl_enter_in_the_kept_note_sends_nothing_and_keeps_it() {
-    let (state, target) = reply_waits();
-    on_pane(state, target, |engine, pane, cx| {
-        pane.update_in(cx, |p, window, cx| {
-            p.type_reply("check the blue door", window, cx);
-            p.send_reply(window, cx);
-        });
-        settle(engine, cx);
-        pane.read_with(cx, |p, cx| {
-            assert_eq!(p.typed_reply(cx), "check the blue door");
-            let e = p.error.clone().unwrap();
-            assert!(e.contains("not sent"), "{e}");
-        });
-    });
-}
-
 /// "Posted" is the host's answer. Until then no key sends the reply again.
 #[test]
 fn a_reply_on_its_way_is_not_called_posted_and_cannot_be_sent_again() {
@@ -691,4 +674,175 @@ fn a_reply_on_its_way_is_not_called_posted_and_cannot_be_sent_again() {
             assert!(!said.contains("posted"), "{said}");
         });
     });
+}
+
+/// Shift+R is for the agent and `e` for the reply, from the pane and from the board or palette.
+#[test]
+fn shift_r_never_types_in_the_reply_that_is_posted() {
+    let (state, target) = reply_waits();
+    on_pane(state, target, |engine, pane, cx| {
+        let draft = pane.read_with(cx, in_box);
+        pane.update_in(cx, |p, window, cx| {
+            p.set_tab(TASK_TAB_SESSION, cx);
+            p.focus_reply(window, cx);
+        });
+        settle(engine, cx);
+        cx.simulate_input("check the blue door");
+        settle(engine, cx);
+        pane.update_in(cx, |p, window, cx| {
+            assert_eq!(p.tab, 0);
+            assert_eq!(in_box(p, cx), draft);
+            assert_eq!(p.typed_reply(cx), "check the blue door");
+            assert!(p.note_at.is_some(), "its box is on screen");
+            // `e` goes to the end of the reply.
+            p.edit(window, cx);
+        });
+        settle(engine, cx);
+        cx.simulate_input(" Thanks.");
+        settle(engine, cx);
+        pane.update_in(cx, |p, window, cx| {
+            assert_eq!(in_box(p, cx), format!("{draft} Thanks."));
+            refuse(p);
+            p.decide(true, window, cx);
+            let said = p.status.clone().unwrap_or_default();
+            assert!(said.contains("You changed this reply"), "{said}");
+        });
+        settle(engine, cx);
+        pane.update_in(cx, |p, window, cx| {
+            assert_eq!(p.error, None, "the first press only tells");
+            p.decide(true, window, cx);
+        });
+        settle(engine, cx);
+        pane.read_with(cx, |p, cx| {
+            assert!(p.error.is_some(), "the second one posts");
+            assert_eq!(p.typed_reply(cx), "check the blue door");
+        });
+    });
+}
+
+#[test]
+fn a_note_goes_to_the_agent_while_a_reply_waits_and_not_while_it_is_posted() {
+    for posting in [false, true] {
+        let (mut state, target) = reply_waits();
+        if posting {
+            state.tasks[0].reply = Some(pabrica_core::ReplyPost::Posting);
+        }
+        on_pane(state, target, move |engine, pane, cx| {
+            pane.update_in(cx, |p, window, cx| {
+                p.focus_reply(window, cx);
+                let moved = p.post.as_ref().unwrap().note;
+                assert_eq!(moved, !posting);
+                p.type_reply("check the blue door", window, cx);
+                p.send_reply(window, cx);
+            });
+            settle(engine, cx);
+            pane.read_with(cx, |p, cx| {
+                let left = p.typed_reply(cx);
+                assert_eq!(left.is_empty(), !posting, "{left}");
+                let e = p.error.clone().unwrap_or_default();
+                assert_eq!(e.contains("not sent"), posting, "{e}");
+            });
+        });
+    }
+}
+
+/// The keys as I press them, in both styles. Esc is vim's way to normal mode, where `a` means
+/// append, so the first A after a box never posts.
+#[test]
+fn keys_after_a_text_box_never_post_by_accident() {
+    use crate::keymap::KeymapStyle;
+    for style in [KeymapStyle::Vim, KeymapStyle::Default] {
+        for note in [false, true] {
+            let (state, target) = reply_waits();
+            on_pane(state, target, move |engine, pane, cx| {
+                cx.update(|_, cx| {
+                    crate::keymap::bind(cx);
+                    crate::keymap::apply(&Default::default(), style, cx);
+                });
+                let keys = |keys: &str, cx: &mut gpui::VisualTestContext| {
+                    cx.simulate_keystrokes(keys);
+                    settle(engine, cx);
+                };
+                let draft = pane.read_with(cx, in_box);
+                pane.update_in(cx, |p, window, cx| window.focus(&p.focus, cx));
+                keys(if note { "shift-r" } else { "e" }, cx);
+                // In a box the letters are text.
+                keys("a b shift-r", cx);
+                pane.update_in(cx, |p, _, cx| {
+                    let (reply, sent) = match note {
+                        true => (draft.clone(), "abR"),
+                        false => (format!("{draft}abR"), ""),
+                    };
+                    assert_eq!(in_box(p, cx), reply, "{style:?}");
+                    assert_eq!(p.typed_reply(cx), sent, "{style:?}");
+                    // Back to the draft, so that only Esc protects it.
+                    let input = p.post.as_ref().unwrap().input.clone();
+                    let draft = draft.clone();
+                    cx.defer(move |cx| {
+                        let w = cx.windows()[0];
+                        let _ = w.update(cx, |_, w, cx| {
+                            input.update(cx, |i, cx| i.set_value(draft, w, cx))
+                        });
+                    });
+                    refuse(p);
+                });
+                keys("escape", cx);
+                for key in ["a", "b"] {
+                    keys(key, cx);
+                    pane.update(cx, |p, _| {
+                        assert_eq!(p.error, None, "{style:?}: {key} sent nothing");
+                        let said = p.status.clone().unwrap_or_default();
+                        assert!(said.contains("left a text box"), "{style:?}: {said}");
+                    });
+                    keys(if note { "shift-r" } else { "e" }, cx);
+                    keys("escape", cx);
+                }
+                keys("a", cx);
+                keys("a", cx);
+                pane.read_with(cx, |p, _| assert!(p.error.is_some(), "{style:?}: A posts"));
+            });
+        }
+    }
+}
+
+/// Ctrl+Enter sends the box that it is pressed in, and Esc keeps what I typed.
+#[test]
+fn ctrl_enter_sends_only_the_box_it_is_pressed_in() {
+    use crate::keymap::KeymapStyle;
+    for style in [KeymapStyle::Vim, KeymapStyle::Default] {
+        let (state, target) = reply_waits();
+        on_pane(state, target, move |engine, pane, cx| {
+            cx.update(|_, cx| {
+                crate::keymap::bind(cx);
+                crate::keymap::apply(&Default::default(), style, cx);
+            });
+            let keys = |keys: &str, cx: &mut gpui::VisualTestContext| {
+                cx.simulate_keystrokes(keys);
+                settle(engine, cx);
+            };
+            let draft = pane.read_with(cx, in_box);
+            pane.update_in(cx, |p, window, cx| window.focus(&p.focus, cx));
+            keys("shift-r x escape", cx);
+            pane.read_with(cx, |p, cx| assert_eq!(p.typed_reply(cx), "x", "{style:?}"));
+            keys("shift-r ctrl-enter", cx);
+            pane.read_with(cx, |p, cx| {
+                assert_eq!(p.error, None, "{style:?}");
+                assert_eq!(
+                    p.typed_reply(cx),
+                    "",
+                    "{style:?}: the note went to the agent"
+                );
+                let post = p
+                    .post
+                    .as_ref()
+                    .map(|p| p.input.read(cx).value().to_string());
+                assert!(post.is_none_or(|t| t == draft), "{style:?}");
+                assert_ne!(
+                    p.task.as_ref().unwrap().view.task.reply,
+                    Some(pabrica_core::ReplyPost::Posted),
+                    "{style:?}: nothing was posted"
+                );
+            });
+        });
+    }
 }

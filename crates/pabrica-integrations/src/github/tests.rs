@@ -1553,12 +1553,33 @@ async fn a_reply_without_a_clear_answer_says_that_it_may_be_posted() {
         }
     };
     let half = r#"{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"C_1"}},"resolveReviewThread":null},"errors":[{"message":"No permission to resolve"}]}"#;
-    let refused = r#"{"data":{"addPullRequestReviewThreadReply":null},"errors":[{"message":"Thread is locked"}]}"#;
+    let refused = |kind: &str| {
+        let e = format!(r#""type":"{kind}","message":"Thread is locked""#);
+        json(
+            200,
+            &format!(r#"{{"data":{{"addPullRequestReviewThreadReply":null}},"errors":[{{{e}}}]}}"#),
+        )
+    };
     for (answer, maybe) in [
         (json(502, "bad gateway"), true),
         (json(200, "<html>"), true),
         (json(200, half), true),
-        (json(200, refused), false),
+        (refused("FORBIDDEN"), false),
+        (refused("NOT_FOUND"), false),
+        (refused("INTERNAL"), true),
+        (
+            json(
+                200,
+                r#"{"data":null,"errors":[{"message":"Something went wrong"}]}"#,
+            ),
+            true,
+        ),
+        (
+            json(200, r#"{"data":{"addPullRequestReviewThreadReply":null}}"#),
+            true,
+        ),
+        (json(200, r#"{"data":{}}"#), true),
+        (json(200, "{}"), true),
         (json(403, "{}"), false),
     ] {
         for resolve in [true, false] {

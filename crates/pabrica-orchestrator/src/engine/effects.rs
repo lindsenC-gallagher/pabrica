@@ -215,6 +215,7 @@ impl Core {
         self.state.wake_tasks(now);
         if !self.bus.is_stopping() {
             self.state.hand_back_gone(now);
+            self.state.stop_waiting_for_push(now);
             self.state.free_left_workspaces();
         }
         self.expire_confirms(now);
@@ -445,24 +446,15 @@ impl Core {
                 let provider = self.provider(&action.pr().provider);
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
-                    let done = match provider {
-                        Some(p) => p.act(action).await.map(|_| ()),
-                        None => {
+                    let post = async move {
+                        let Some(p) = provider else {
                             let host = &action.pr().provider;
                             let e = format!("no signed-in account for {host}");
-                            Err(ProviderError::Other(e))
-                        }
+                            return Err(ProviderError::Other(e));
+                        };
+                        p.act(action).await
                     };
-                    let reply = match done {
-                        Ok(()) => ReplyPost::Posted,
-                        Err(e) => ReplyPost::Failed {
-                            maybe_posted: matches!(e, ProviderError::MaybePosted(_)),
-                            why: match e {
-                                ProviderError::MaybePosted(why) => why,
-                                e => e.to_string(),
-                            },
-                        },
-                    };
+                    let reply = answer_within(Duration::from_secs(120), post).await;
                     let _ = tx.send(Internal::ReplyPosted { task, reply });
                 });
             }
@@ -693,4 +685,29 @@ pub(super) fn coalesce(events: Vec<Event>) -> Vec<Event> {
         out.push(ev);
     }
     out
+}
+
+/// Runs a post to its end. With no answer in `limit`, or after a crash, it may have been posted.
+pub(crate) async fn answer_within(
+    limit: Duration,
+    post: impl Future<Output = Result<ActOutcome, ProviderError>> + Send + 'static,
+) -> ReplyPost {
+    let mut post = tokio::spawn(post);
+    let silent = |why: String| ReplyPost::Failed {
+        why,
+        maybe_posted: true,
+    };
+    match tokio::time::timeout(limit, &mut post).await {
+        Ok(Ok(Ok(_))) => ReplyPost::Posted,
+        Ok(Ok(Err(ProviderError::MaybePosted(why)))) => silent(why),
+        Ok(Ok(Err(e))) => ReplyPost::Failed {
+            why: e.to_string(),
+            maybe_posted: false,
+        },
+        Ok(Err(e)) => silent(format!("the post stopped: {e}")),
+        Err(_) => {
+            post.abort();
+            silent("no answer came".into())
+        }
+    }
 }

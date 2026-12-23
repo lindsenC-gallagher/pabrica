@@ -190,6 +190,22 @@ pub struct Response<T> {
 #[derive(Debug, Deserialize)]
 pub struct GqlError {
     pub message: String,
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+}
+
+impl GqlError {
+    /// GitHub turned the request down before it did anything.
+    pub fn refused(&self) -> bool {
+        let known = [
+            "FORBIDDEN",
+            "NOT_FOUND",
+            "UNPROCESSABLE",
+            "INSUFFICIENT_SCOPES",
+            "RATE_LIMITED",
+        ];
+        self.kind.as_deref().is_some_and(|k| known.contains(&k))
+    }
 }
 
 #[derive(Debug, Deserialize)]
