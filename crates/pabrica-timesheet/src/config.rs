@@ -122,6 +122,15 @@ impl Config {
 }
 
 impl ConfigFile {
+    /// Equal, the order of the tasks included.
+    pub fn same(&self, other: &ConfigFile) -> bool {
+        self == other && self.same_tasks(other)
+    }
+
+    pub(crate) fn same_tasks(&self, other: &ConfigFile) -> bool {
+        self.tasks.iter().eq(other.tasks.iter())
+    }
+
     /// Whether `ignore_tasks` holds this OnePlan name, whatever its case.
     pub fn ignores(&self, name: &str) -> bool {
         let name = name.trim().to_lowercase();

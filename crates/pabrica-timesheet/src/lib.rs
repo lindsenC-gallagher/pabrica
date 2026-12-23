@@ -8,6 +8,7 @@ mod input;
 mod matching;
 pub mod oneplan;
 pub mod outlook;
+mod patch;
 pub mod script;
 mod week;
 
@@ -15,6 +16,7 @@ pub use calc::*;
 pub use config::*;
 pub use input::*;
 pub use matching::*;
+pub use patch::patch_config;
 pub use week::*;
 
 /// Dates and times, for the page.

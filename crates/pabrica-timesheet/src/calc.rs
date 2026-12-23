@@ -147,8 +147,16 @@ pub fn summarise(
             };
             // A whole day suppresses events, minimums, manual hours and the residual fill.
             if let Some(task) = day_types.get(&date)
-                && config.whole_day_tasks.contains(task)
+                && (config.task(task)).is_some_and(|t| t.whole_day || t.is_public_holiday)
             {
+                // Still whole: normal hours would land on top of the leave already in OnePlan.
+                if config.ignores(task) {
+                    warnings.push(format!(
+                        "{}: {} is ignored, so a fill puts no hours on this day",
+                        label(date),
+                        name(task)
+                    ));
+                }
                 return whole(vec![item(
                     format!("{} (whole day)", name(task)),
                     task,

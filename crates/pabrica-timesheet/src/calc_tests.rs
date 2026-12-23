@@ -267,3 +267,28 @@ fn a_whole_day_alone_sets_the_week() {
     assert_eq!(s.week[0], MON);
     assert_eq!(s.days[2].items[0].subject, "Public holiday (whole day)");
 }
+
+/// Else the day would fill with normal work on top of the leave already in OnePlan.
+#[test]
+fn a_day_marked_with_a_task_ignored_by_hand_stays_whole_and_fills_nothing() {
+    let yaml = "version: 1
+timezone: Pacific/Auckland
+tasks:
+  labour: { name: Labour, residual_fill: true }
+  admin: { name: General Admin, min_daily_hours: 0.5 }
+  leave: { name: Leave, whole_day: true }
+  holiday: { name: Statutory Holiday, is_public_holiday: true }
+ignore_tasks: [Leave]
+";
+    let config = crate::parse_config(yaml, "config.yml").unwrap();
+    let monday = jiff::civil::date(2026, 12, 21);
+    let days = DayTypes::from([(monday, "leave".to_owned())]);
+    let s = summarise(&[], &config, &ManualEntries::new(), &days, monday);
+    assert_eq!(s.days[0].total_hours, 8.0);
+    assert!(s.matrix.iter().all(|r| !r.hours.contains_key(&monday)));
+    assert_eq!(
+        s.warnings,
+        ["Mon: Leave is ignored, so a fill puts no hours on this day"]
+    );
+    assert_eq!(s.total_hours, 40.0);
+}

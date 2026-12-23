@@ -39,6 +39,7 @@ json_input_dir: outlook-exports                  # optional
 - **`ignore_tasks`** lists OnePlan task names to skip, whatever their case:
   - **Matching:** a rule for an ignored task is passed over, so a later rule can match. Minimums, manual hours and picks for it stop counting too.
   - **Sync:** an ignored task is not added.
+  - **Whole days:** a task that marks a day of the shown week cannot be ignored or removed; the page says which day. If you add it to the list by hand, or another week uses it, that day stays a whole day. A fill puts no hours on it, and a warning says so. Normal hours would land on top of the leave already in OnePlan.
   - **Fill:** its OnePlan line is neither cleared nor filled, so hours you typed there stay.
   - **Not allowed:** the `residual_fill` and `is_public_holiday` tasks, as every week needs them.
 - **Errors** start with the file name, such as `config.yml: events[2]: task "x" does not exist in tasks`.
@@ -70,7 +71,7 @@ The week is Monday to Friday around the first weekday event. With no events it c
 
 The **Timesheet** page sits in the sidebar (Alt+W, or Space T). `features.timesheet` turns it off; it is on by default.
 
-- **Rules file:** `<config>/timesheet/config.yml`. pabrica owns it. Each rewrite keeps the old file as `config.yml.bak`, as rewriting drops comments.
+- **Rules file:** `<config>/timesheet/config.yml`. pabrica owns it, and you can edit it too. Each change reads the file as it is on disk and touches only its own lines, so your comments and hand edits stay (`patch_config`). If the layout is one it cannot edit in place, it rewrites the whole file and first keeps yours as `config.yml.bak`, then `.bak2` and so on. No backup is ever replaced. Undoing a removed task is refused if the file has changed since.
 - **First run:** with no rules file yet, the app copies timesheet-generator's `config.yml` at startup (from `TIMESHEET_CONFIG_PATH`, else `C:\Dev\timesheet-generator\config.yml`). It never does so while pabrica has its own file, and never in the demo profile. With nothing to copy, the page offers to start a new file.
 - **Week picker:** week before, week after, this week.
 - **Week grid:** Monday to Friday, one card per event with its time, subject and task. Unmatched events show in amber.

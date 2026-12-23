@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use pabrica_timesheet::jiff::civil::Date;
-use pabrica_timesheet::{Config, ConfigFile, DEFAULT_CONFIG_YAML, WeekState, parse_config};
+use pabrica_timesheet::{
+    Config, ConfigFile, DEFAULT_CONFIG_YAML, WeekState, parse_config, patch_config,
+};
 
 pub const CONFIG_FILE: &str = "config.yml";
 
@@ -59,24 +61,91 @@ pub(super) fn import_config(dir: &Path, from: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Writes the starting rules file.
+/// Writes the starting rules file, unless one has turned up since the page looked.
 pub fn create_config(dir: &Path) -> Result<Config, String> {
+    if let Some(config) = load_config(dir)? {
+        return Ok(config);
+    }
     let config = parse_config(DEFAULT_CONFIG_YAML, CONFIG_FILE).map_err(|e| e.to_string())?;
     write(&config_path(dir), DEFAULT_CONFIG_YAML)?;
     Ok(config)
 }
 
-/// Saves a changed rules file, keeping the one it replaces as `config.yml.bak`, as rewriting
-/// drops the file's comments.
-pub fn save_config(dir: &Path, file: &ConfigFile) -> Result<Config, String> {
-    let yaml = file.to_yaml().map_err(|e| e.to_string())?;
-    let config = parse_config(&yaml, CONFIG_FILE).map_err(|e| e.to_string())?;
+/// A saved change to the rules file: the config now, and the text either side of it.
+pub struct Edited {
+    pub config: Config,
+    pub before: String,
+    pub after: String,
+}
+
+/// Changes the rules file as it is on disk now, so an edit made elsewhere stays. The lines the
+/// change does not touch keep their comments. Nothing is written if `edit` or the check fails.
+pub fn edit_config<T>(
+    dir: &Path,
+    edit: impl FnOnce(&mut ConfigFile) -> Result<T, String>,
+) -> Result<(T, Edited), String> {
     let path = config_path(dir);
-    if path.is_file() {
-        std::fs::copy(&path, dir.join(format!("{CONFIG_FILE}.bak")))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+    let before = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let old = parse_config(&before, CONFIG_FILE).map_err(|e| e.to_string())?;
+    let mut file = old.file.clone();
+    let out = edit(&mut file)?;
+    if file.same(&old.file) {
+        let after = before.clone();
+        let config = old;
+        return Ok((
+            out,
+            Edited {
+                config,
+                before,
+                after,
+            },
+        ));
     }
-    write(&path, &yaml)?;
+    let patched = patch_config(&before, &old.file, &file);
+    let after = match &patched {
+        Some(text) => text.clone(),
+        None => file.to_yaml().map_err(|e| e.to_string())?,
+    };
+    let config = parse_config(&after, CONFIG_FILE).map_err(|e| e.to_string())?;
+    if patched.is_none() {
+        // A full rewrite drops the comments, so the file it replaces is kept.
+        write(&free_backup(dir), &before)?;
+    }
+    write(&path, &after)?;
+    Ok((
+        out,
+        Edited {
+            config,
+            before,
+            after,
+        },
+    ))
+}
+
+/// `config.yml.bak`, or the first `.bak2`, `.bak3` not taken: a backup is never replaced.
+fn free_backup(dir: &Path) -> PathBuf {
+    let name = |n: usize| match n {
+        1 => format!("{CONFIG_FILE}.bak"),
+        n => format!("{CONFIG_FILE}.bak{n}"),
+    };
+    let mut n = 1;
+    while dir.join(name(n)).exists() {
+        n += 1;
+    }
+    dir.join(name(n))
+}
+
+/// Puts back the text before a change, if nothing has changed the file since.
+pub fn undo_edit(dir: &Path, edited: &Edited) -> Result<Config, String> {
+    let path = config_path(dir);
+    let now = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if now != edited.after {
+        return Err(format!(
+            "{CONFIG_FILE} has changed since, so it was left as it is."
+        ));
+    }
+    let config = parse_config(&edited.before, CONFIG_FILE).map_err(|e| e.to_string())?;
+    write(&path, &edited.before)?;
     Ok(config)
 }
 

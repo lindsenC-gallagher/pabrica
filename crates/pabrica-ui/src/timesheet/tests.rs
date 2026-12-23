@@ -138,7 +138,8 @@ fn an_outlook_read_fills_the_week_and_overrides_change_the_hours() {
         p.set_override(&call, EventOverride::default(), cx);
         assert!(matches!(&p.rows()[2].matched, Match::Task { task, .. } if task == "meetings"));
     });
-    assert!(d.path().join("config.yml.bak").is_file());
+    let bak = d.path().join("config.yml.bak");
+    assert!(!bak.exists(), "edited in place, so nothing to keep");
     assert!(week_path(d.path(), mon).is_file());
 
     // Another week starts blank; coming back finds the saved one.
@@ -393,4 +394,118 @@ fn a_failed_read_shows_why() {
         p.finish(Job::Sync, &json!({ "initial": {} }), cx);
         assert!(p.error.as_ref().unwrap().contains("not understood"));
     });
+}
+
+/// Rules a person wrote: comments, a blank line and their own spacing.
+const BY_HAND: &str = "# My rules
+version: 1
+timezone: Pacific/Auckland
+
+tasks:
+  # Fills what is left
+  labour: { name: Labour, residual_fill: true }
+  meetings: { name: Book Club } # Tuesdays
+  leave:   { name: Leave, whole_day: true }
+  holiday: { name: Statutory Holiday, is_public_holiday: true }
+
+# First match wins
+events:
+  # Never at my desk
+  - match: { type: contains, value: lunch }
+    ignore: true
+  - match: { type: contains, value: sprint }
+    task: meetings
+";
+
+#[test]
+fn key_presses_keep_the_comments_and_a_hand_edit_made_since() {
+    let mut app = gpui::TestAppContext::single();
+    let d = tempfile::tempdir().unwrap();
+    let path = config_path(d.path());
+    std::fs::write(&path, BY_HAND).unwrap();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    // Edited in another editor while the page is open.
+    let edited = BY_HAND
+        .replace("Tuesdays", "Thursdays")
+        .replace("lunch", "brunch");
+    std::fs::write(&path, &edited).unwrap();
+    page.update_in(cx, |p, window, cx| {
+        window.focus(&p.focus_handle(cx), cx);
+        p.select_cell("meetings".into(), p.monday, window, cx);
+    });
+    cx.simulate_keystrokes("alt-k alt-j x x");
+    page.update(cx, |p, cx| p.add_rule("Kite repair", "meetings", cx));
+    let saved = std::fs::read_to_string(&path).unwrap();
+    for line in edited.lines() {
+        assert!(saved.contains(line), "lost {line:?} from:\n{saved}");
+    }
+    assert!(saved.contains("kite repair"), "{saved}");
+    page.update(cx, |p, _| {
+        let c = p.config.as_ref().unwrap();
+        assert_eq!(c.file.events.len(), 3, "the page took the edit too");
+        assert_eq!(p.error, None);
+    });
+
+    // Undoing a removal puts the file back as it was, unless it has changed since.
+    page.update(cx, |p, cx| p.remove_task("meetings", cx));
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("Book Club")
+    );
+    assert!(cx.update(|_, cx| crate::undo::undo_last(cx)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+}
+
+#[test]
+fn a_new_rules_file_never_replaces_one_made_since_the_page_opened() {
+    let mut app = gpui::TestAppContext::single();
+    let d = tempfile::tempdir().unwrap();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    std::fs::write(config_path(d.path()), BY_HAND).unwrap();
+    page.update(cx, |p, cx| {
+        p.create_config(cx);
+        assert!(p.config.as_ref().unwrap().task("meetings").is_some());
+    });
+    let text = std::fs::read_to_string(config_path(d.path())).unwrap();
+    assert_eq!(text, BY_HAND);
+}
+
+#[test]
+fn a_task_a_day_of_the_week_uses_is_not_ignored_or_removed() {
+    let mut app = gpui::TestAppContext::single();
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(config_path(d.path()), BY_HAND).unwrap();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    let mon = date(2026, 12, 21);
+    page.update(cx, |p, cx| {
+        p.go_week(mon, cx);
+        p.set_day_type(mon, Some("leave".into()), cx);
+        p.toggle_ignored("leave", cx);
+        let why = p.error.clone().unwrap();
+        assert!(why.contains("Leave") && why.contains("Mon"), "{why}");
+        assert!(p.ignored_tasks().is_empty());
+        p.remove_task("leave", cx);
+        assert!(p.config.as_ref().unwrap().task("leave").is_some());
+
+        p.set_day_type(mon, None, cx);
+        p.toggle_ignored("leave", cx);
+        assert_eq!(p.ignored_tasks().len(), 1);
+    });
+}
+
+#[test]
+fn a_layout_it_cannot_edit_is_rewritten_and_no_backup_is_replaced() {
+    let d = tempfile::tempdir().unwrap();
+    let odd = "# Mine\nversion: 1\ntimezone: UTC\ntasks: { l: { name: L, residual_fill: true },\n  h: { name: H, is_public_holiday: true } }\n";
+    let bak = d.path().join("config.yml.bak");
+    std::fs::write(&bak, "older").unwrap();
+    std::fs::write(config_path(d.path()), odd).unwrap();
+    for id in ["h", "l", "h"] {
+        files::edit_config(d.path(), |f| Ok(f.move_task(id, false))).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), "older");
+    let kept = std::fs::read_to_string(d.path().join("config.yml.bak2")).unwrap();
+    assert_eq!(kept, odd);
+    assert!(!d.path().join("config.yml.bak3").exists(), "then in place");
 }

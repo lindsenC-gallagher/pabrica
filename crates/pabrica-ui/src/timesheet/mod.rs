@@ -24,8 +24,8 @@ use pabrica_timesheet::jiff::{Span, Zoned};
 use pabrica_timesheet::oneplan::{self, OnePlanWeek, SyncResult};
 use pabrica_timesheet::script::{self, ScriptEvent};
 use pabrica_timesheet::{
-    Config, EventOverride, Match, MatchRule, Row, Summary, WeekState, format_hours, monday_of,
-    outlook, parse_hours,
+    Config, ConfigFile, EventOverride, Match, MatchRule, Row, Summary, WeekState, format_hours,
+    monday_of, outlook, parse_hours,
 };
 use serde_json::Value;
 
@@ -310,42 +310,53 @@ impl TimesheetPage {
 
     /// Adds a rule that gives events containing `subject` to `task`, at the top so it wins.
     pub(crate) fn add_rule(&mut self, subject: &str, task: &str, cx: &mut Context<Self>) {
-        let Some(c) = &self.config else { return };
-        let mut file = c.file.clone();
-        file.events.insert(
-            0,
-            pabrica_timesheet::EventRule {
-                matcher: MatchRule::Contains(subject.trim().to_lowercase()),
-                task: Some(task.to_owned()),
-                ignore: false,
-            },
-        );
-        self.write_config(file, cx);
-        self.note = Some(format!(
-            "Added a rule: events containing \"{}\" go to {}.",
-            subject.trim(),
-            self.task_name(task)
-        ));
+        let rule = pabrica_timesheet::EventRule {
+            matcher: MatchRule::Contains(subject.trim().to_lowercase()),
+            task: Some(task.to_owned()),
+            ignore: false,
+        };
+        let added = self.edit_config(cx, |file| {
+            file.events.insert(0, rule);
+            Ok(())
+        });
+        if added.is_some() {
+            self.note = Some(format!(
+                "Added a rule: events containing \"{}\" go to {}.",
+                subject.trim(),
+                self.task_name(task)
+            ));
+        }
     }
 
-    /// Saves the rules file; false, with the error shown, if it does not check out.
-    fn write_config(
+    /// Changes the rules file; `None`, with the error shown, if it cannot.
+    fn edit_config<T>(
         &mut self,
-        file: pabrica_timesheet::ConfigFile,
         cx: &mut Context<Self>,
-    ) -> bool {
+        edit: impl FnOnce(&mut ConfigFile) -> Result<T, String>,
+    ) -> Option<(T, files::Edited)> {
         cx.notify();
-        match save_config(&self.dir, &file) {
-            Ok(c) => {
-                self.config = Some(c);
+        match files::edit_config(&self.dir, edit) {
+            Ok((out, edited)) => {
+                self.config = Some(edited.config.clone());
                 self.error = None;
-                true
+                Some((out, edited))
             }
             Err(e) => {
                 self.error = Some(e);
-                false
+                None
             }
         }
+    }
+
+    /// Why task `id` has to stay: a day of the shown week is marked with it.
+    fn day_using(&self, id: &str) -> Option<String> {
+        let (day, _) = (self.week.day_types.iter())
+            .find(|(d, t)| *t == id && monday_of(**d) == self.monday)?;
+        Some(format!(
+            "{} is marked as {}. Set that day to normal first.",
+            day.strftime("%a %-d %b"),
+            self.task_name(id)
+        ))
     }
 
     /// Whether the page's task `id` is ignored; an ignored name with no task is its own id.
@@ -357,11 +368,12 @@ impl TimesheetPage {
 
     /// Ignores a task, or takes it back into use.
     pub(crate) fn toggle_ignored(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(c) = &self.config else { return };
-        let name = self.task_name(id);
-        let mut file = c.file.clone();
-        let now = file.toggle_ignored(&name);
-        if self.write_config(file, cx) {
+        let (name, in_use) = (self.task_name(id), self.day_using(id));
+        let toggled = self.edit_config(cx, |file| match in_use {
+            Some(why) if !file.ignores(&name) => Err(why),
+            _ => Ok(file.toggle_ignored(&name)),
+        });
+        if let Some((now, _)) = toggled {
             self.note = Some(if now {
                 format!(
                     "Ignoring {name}: no rule gives it events and a fill leaves its line alone."
@@ -374,12 +386,11 @@ impl TimesheetPage {
 
     /// Moves the picked matrix task one place; it stays picked.
     pub(crate) fn move_task(&mut self, down: bool, cx: &mut Context<Self>) {
-        let (Some(c), Some((task, _))) = (&self.config, &self.cell) else {
+        let Some((task, _)) = self.cell.clone() else {
             return;
         };
-        let mut file = c.file.clone();
-        if !self.is_ignored(task) && file.move_task(task, down) {
-            self.write_config(file, cx);
+        if !self.is_ignored(&task) {
+            self.edit_config(cx, |file| Ok(file.move_task(&task, down)));
         }
     }
 
@@ -568,11 +579,14 @@ impl TimesheetPage {
         if tasks.is_empty() {
             return self.error = Some("OnePlan returned no current tasks for this period.".into());
         }
-        let mut file = c.file.clone();
-        let ignored = tasks.iter().filter(|t| file.ignores(&t.name)).count();
-        let mut r = oneplan::merge_tasks(&mut file, &tasks);
+        let merged = self.edit_config(cx, |file| {
+            let ignored = tasks.iter().filter(|t| file.ignores(&t.name)).count();
+            Ok((oneplan::merge_tasks(file, &tasks), ignored))
+        });
+        let Some(((mut r, ignored), _)) = merged else {
+            return;
+        };
         r.excluded = excluded;
-        self.write_config(file, cx);
         let mut note = format!("Synced {} OnePlan tasks.", tasks.len() - ignored);
         if ignored > 0 {
             note.push_str(&format!(" Skipped {ignored} ignored."));
@@ -645,21 +659,28 @@ impl TimesheetPage {
     }
 
     pub(crate) fn remove_task(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(c) = &self.config else { return };
-        let mut file = c.file.clone();
-        let old = c.file.clone();
-        let dropped = oneplan::remove_task(&mut file, id, None);
+        let in_use = self.day_using(id);
+        let removed = self.edit_config(cx, |file| match in_use {
+            Some(why) => Err(why),
+            None => Ok(oneplan::remove_task(file, id, None)),
+        });
+        let Some((dropped, edited)) = removed else {
+            return;
+        };
         let this = cx.entity().downgrade();
         crate::undo::push(
             format!("Removed task {} and its rules", crate::undo::quoted(id)),
             move |cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.write_config(old, cx);
+                    match files::undo_edit(&this.dir, &edited) {
+                        Ok(c) => this.config = Some(c),
+                        Err(e) => this.error = Some(e),
+                    }
+                    cx.notify();
                 });
             },
             cx,
         );
-        self.write_config(file, cx);
         if let Some(s) = &mut self.sync {
             s.removable.retain(|(t, _, _)| t != id);
         }
