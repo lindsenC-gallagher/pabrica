@@ -191,6 +191,10 @@ impl FakeState {
         crate::check_params(&cmd)?;
         Ok(match cmd {
             BoardGet { filter } => (Reply::Board(self.board(&filter)), vec![]),
+            InboxGet => {
+                let rows = self.board(&BoardFilter::default()).rows;
+                (Reply::Inbox(crate::ghplus::inbox(&rows)), vec![])
+            }
             InboxRows { prs } => {
                 let board = self.board(&BoardFilter::default()).rows;
                 let rows = board

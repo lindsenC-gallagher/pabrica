@@ -72,6 +72,9 @@ pub struct InboxWorkItem {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InboxRow {
     pub pr: PrRef,
+    /// I wrote it.
+    #[serde(default)]
+    pub mine: bool,
     pub need: PrNeed,
     pub state: PrState,
     pub checks: CheckRollup,
@@ -99,7 +102,7 @@ impl InboxRow {
             // A review row is on the board because someone asked.
             false => their_need(pr, Asked::Team, replied),
         };
-        Some(Self::new(pr, need, r.work_item.as_ref(), items))
+        Some(Self::new(pr, mine, need, r.work_item.as_ref(), items))
     }
 
     pub fn from_glance(g: &PrGlance, items: &[WorkItemSnapshot]) -> Self {
@@ -107,11 +110,12 @@ impl InboxRow {
             true => my_need(&g.snapshot),
             false => their_need(&g.snapshot, g.asked, false),
         };
-        Self::new(&g.snapshot, need, None, items)
+        Self::new(&g.snapshot, g.mine, need, None, items)
     }
 
     fn new(
         p: &PrSnapshot,
+        mine: bool,
         need: PrNeed,
         linked: Option<&WorkItemSnapshot>,
         items: &[WorkItemSnapshot],
@@ -135,6 +139,7 @@ impl InboxRow {
         };
         Self {
             pr: p.pr.clone(),
+            mine,
             need,
             state: p.state,
             checks: p.checks,

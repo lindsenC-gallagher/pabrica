@@ -146,8 +146,8 @@ pub fn card(r: &InboxRow) -> Card {
     Card { tone, need, chips }
 }
 
-/// The PR a page's link names, on one of the configured GitHub hosts.
-fn pr_of(url: &str, mode: &InboxMode) -> Option<PrRef> {
+/// The PR a page's link names, once per account that reads its host.
+fn prs_of(url: &str, mode: &InboxMode) -> Option<Vec<PrRef>> {
     if !is_pr_url(url, &mode.hosts) {
         return None;
     }
@@ -156,29 +156,61 @@ fn pr_of(url: &str, mode: &InboxMode) -> Option<PrRef> {
     let mut parts = path.split(['/', '?', '#']);
     let (owner, repo) = (parts.next()?, parts.next()?);
     let number = parts.nth(1)?.parse().ok()?;
-    let provider = mode.accounts.get(&host).cloned();
-    Some(PrRef {
-        provider: provider.unwrap_or_else(|| format!("github:{host}").into()),
+    let ids = mode.accounts.get(&host).cloned();
+    let ids = ids.unwrap_or_else(|| vec![format!("github:{host}").into()]);
+    let pr = |provider| PrRef {
+        provider,
         repo: format!("{owner}/{repo}"),
         number,
-    })
+    };
+    Some(ids.into_iter().map(pr).collect())
+}
+
+/// How much a PR is an account's business: when several can read it, the lowest one speaks.
+fn distance(r: &InboxRow) -> u8 {
+    match r.need {
+        _ if r.mine => 0,
+        PrNeed::ReviewAgain | PrNeed::ReadReplies | PrNeed::WaitForAuthor | PrNeed::IApproved => 1,
+        PrNeed::Review => 2,
+        _ => 3,
+    }
 }
 
 /// A card per URL the page asked about; URLs that are not PRs, or not known, are left out.
 pub async fn cards(engine: &EngineHandle, urls: &[String], mode: &InboxMode) -> Option<Value> {
-    let asked: Vec<(&String, PrRef)> = urls
+    let mut asked: Vec<(&String, Vec<PrRef>)> = urls
         .iter()
         .take(MAX_INBOX_ROWS)
-        .filter_map(|u| Some((u, pr_of(u, mode)?)))
+        .filter_map(|u| Some((u, prs_of(u, mode)?)))
         .collect();
-    let prs = asked.iter().map(|(_, p)| p.clone()).collect();
-    let Ok(Reply::InboxRows(rows)) = engine.call(Command::InboxRows { prs }).await else {
-        return None;
-    };
-    let rows: HashMap<&PrRef, Value> = rows.iter().map(|r| (&r.pr, card(r).to_json())).collect();
+    // With several accounts, a PR on the board belongs to its row's; the others need not ask.
+    if asked.iter().any(|(_, prs)| prs.len() > 1)
+        && let Ok(Reply::Inbox(board)) = engine.call(Command::InboxGet).await
+    {
+        for (_, prs) in &mut asked {
+            if let Some(on) = prs.iter().find(|p| board.iter().any(|b| b.pr == **p)) {
+                *prs = vec![on.clone()];
+            }
+        }
+    }
+    let all: Vec<PrRef> = asked.iter().flat_map(|(_, prs)| prs.clone()).collect();
+    let mut rows: HashMap<PrRef, InboxRow> = HashMap::new();
+    for prs in all.chunks(MAX_INBOX_ROWS) {
+        let prs = prs.to_vec();
+        let Ok(Reply::InboxRows(got)) = engine.call(Command::InboxRows { prs }).await else {
+            return None;
+        };
+        rows.extend(got.into_iter().map(|r| (r.pr.clone(), r)));
+    }
     let out: serde_json::Map<String, Value> = asked
         .iter()
-        .filter_map(|(u, p)| Some(((*u).clone(), rows.get(p)?.clone())))
+        .filter_map(|(u, prs)| {
+            let best = prs
+                .iter()
+                .filter_map(|p| rows.get(p))
+                .min_by_key(|r| distance(r))?;
+            Some(((*u).clone(), card(best).to_json()))
+        })
         .collect();
     Some(Value::Object(out))
 }

@@ -8,6 +8,7 @@ fn row(need: PrNeed) -> InboxRow {
             repo: "example/doors".into(),
             number: 1,
         },
+        mine: false,
         need,
         state: PrState::Open,
         checks: CheckRollup::None,
@@ -86,7 +87,7 @@ fn a_row_leaves_out_what_is_not_worth_a_look() {
 #[test]
 fn page_urls_become_prs_of_the_account_that_reads_the_host() {
     let m = mode();
-    let of = |u: &str| pr_of(u, &m).map(|p| p.to_string());
+    let of = |u: &str| prs_of(u, &m).map(|p| p[0].to_string());
     let want = |id: &str, n: u64| {
         let pr = PrRef {
             provider: id.into(),
@@ -141,6 +142,69 @@ fn the_page_gets_cards_for_prs_of_ours_and_only_display_text() {
     let mut keys: Vec<_> = got[ours].as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(keys, ["chips", "need", "tone"]);
+}
+
+#[test]
+fn a_second_account_on_the_host_does_not_hide_the_first_ones_board_prs() {
+    let engine = pabrica_core::fixtures::FakeEngine::start();
+    let mode = InboxMode::from_config(&json!({ "integrations": { "github": [
+        { "id": "github:github.com", "host": "github.com" },
+        { "id": "github:work", "host": "github.com" },
+    ] } }));
+    let url = "https://github.com/example/doors/pull/42".to_owned();
+    let v = block(cards(&engine, std::slice::from_ref(&url), &mode)).unwrap();
+    assert!(v.get(&url).is_some(), "{v}");
+}
+
+/// Two accounts on github.com: `github:a` wrote PR 2 and `github:b` is asked to review it.
+#[test]
+fn the_account_a_pr_concerns_speaks_for_it() {
+    let (engine, inbox) = EngineHandle::channel();
+    let (tx, asks) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(env) = inbox.requests.recv() {
+            let reply = match env.command {
+                Command::InboxRows { prs } => {
+                    let rows = prs.iter().map(|p| {
+                        let mine = p.provider.0 == "github:a" && p.number == 2;
+                        let need = match (mine, p.provider.0.as_str()) {
+                            (true, _) => PrNeed::Merge,
+                            (_, "github:b") => PrNeed::Review,
+                            _ => PrNeed::Nothing,
+                        };
+                        InboxRow {
+                            pr: p.clone(),
+                            mine,
+                            ..row(need)
+                        }
+                    });
+                    let _ = tx.send(prs.len());
+                    Reply::InboxRows(rows.collect())
+                }
+                _ => {
+                    let _ = tx.send(0);
+                    Reply::Inbox(vec![])
+                }
+            };
+            let _ = env.reply.send(Ok(reply));
+        }
+    });
+    let account = |id: &str| json!({ "id": id, "host": "github.com" });
+    let ask = |accounts: Vec<Value>, last: u64| {
+        let mode = InboxMode::from_config(&json!({ "integrations": { "github": accounts } }));
+        let urls: Vec<String> = (1..=last)
+            .map(|n| format!("https://github.com/o/r/pull/{n}"))
+            .collect();
+        block(cards(&engine, &urls, &mode)).unwrap()
+    };
+    let v = ask(vec![account("github:a"), account("github:b")], 100);
+    assert_eq!(v.as_object().unwrap().len(), 100, "none cut off");
+    assert_eq!(v["https://github.com/o/r/pull/1"]["need"], "Review it");
+    assert_eq!(v["https://github.com/o/r/pull/2"]["need"], "Merge it");
+    assert_eq!(asks.try_iter().collect::<Vec<_>>(), [0, 100, 100]);
+    // One account: one call, each PR once, as before.
+    ask(vec![account("github:a")], 3);
+    assert_eq!(asks.try_iter().collect::<Vec<_>>(), [3]);
 }
 
 #[test]

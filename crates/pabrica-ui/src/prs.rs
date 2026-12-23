@@ -24,21 +24,22 @@ use crate::webview::{self, CloseTab, NewTab, WebPane};
 #[derive(Clone, Debug, PartialEq)]
 pub struct InboxMode {
     pub hosts: Vec<String>,
-    /// The account that reads each host.
-    pub accounts: HashMap<String, ProviderId>,
+    /// The accounts that read each host, in the config's order.
+    pub accounts: HashMap<String, Vec<ProviderId>>,
 }
 
 impl InboxMode {
     pub fn from_config(config: &Value) -> Self {
-        let accounts = accounts(config)
-            .filter_map(|a| {
-                let host = webview::host_of(a.get("host")?.as_str()?)?;
-                Some((host, a.get("id")?.as_str()?.into()))
-            })
-            .collect();
+        let mut by_host: HashMap<String, Vec<ProviderId>> = HashMap::new();
+        for (host, id) in accounts(config).filter_map(|a| {
+            let host = webview::host_of(a.get("host")?.as_str()?)?;
+            Some((host, a.get("id")?.as_str()?.into()))
+        }) {
+            by_host.entry(host).or_default().push(id);
+        }
         Self {
             hosts: github_hosts(config),
-            accounts,
+            accounts: by_host,
         }
     }
 }
