@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 
@@ -20,6 +21,8 @@ pub(super) struct Base {
     replaced: HashSet<u64>,
     /// Undo went back to one of those, and nothing was saved or read since.
     undone: bool,
+    /// In a draft: the save that was writing as its editor closed.
+    during: Option<u64>,
 }
 
 impl Base {
@@ -94,12 +97,13 @@ impl Drafts {
         self.0.iter().map(name).collect()
     }
 
-    /// `text` is on disk now, so a draft of it is not needed. One with later edits is.
-    fn saved(&mut self, path: &Path, text: &str, cx: &mut Context<Self>) {
+    /// `text` is on disk now, so a draft of it is not needed. One typed on top of it during the
+    /// `save` starts from it; one from another view never saw it.
+    fn saved(&mut self, path: &Path, text: &str, save: Option<u64>, cx: &mut Context<Self>) {
         match self.0.get_mut(path) {
-            Some(d) if d.text != text => d.base.set(Some(text.into())),
-            Some(_) => drop(self.0.remove(path)),
-            None => return,
+            Some(d) if d.text == text => drop(self.0.remove(path)),
+            Some(d) if save.is_some() && d.base.during == save => d.base.set(Some(text.into())),
+            _ => return,
         }
         cx.notify();
     }
@@ -115,7 +119,7 @@ impl Drafts {
                     .await;
                 let _ = this.update(cx, |all, cx| {
                     let why = match saved {
-                        Ok(Saved::Done) => return all.saved(&path, &draft.text, cx),
+                        Ok(Saved::Done) => return all.saved(&path, &draft.text, None, cx),
                         Ok(Saved::Asks(Some(_))) => "changed on disk: open it to choose".into(),
                         Ok(Saved::Asks(None)) => "deleted on disk: open it to choose".into(),
                         Err(e) => format!("could not save: {e}"),
@@ -245,7 +249,8 @@ impl FilesView {
     pub(super) fn keep_draft(&mut self, cx: &mut App) {
         if let (true, Some(path), Some(editor)) = (self.dirty, &self.selected, &self.editor) {
             let text = editor.read(cx).value().to_string();
-            let base = self.base.clone();
+            let mut base = self.base.clone();
+            base.during = self.saving;
             let path = path.clone();
             self.dirty = false;
             drafts(cx).update(cx, |d, cx| {
@@ -300,7 +305,8 @@ impl FilesView {
 
     /// Reads the open file again on the background executor, then follows what changed.
     pub(super) fn check_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(path), Some(_), false) = (self.selected.clone(), &self.editor, self.saving)
+        let (Some(path), Some(_), false) =
+            (self.selected.clone(), &self.editor, self.saving.is_some())
         else {
             return;
         };
@@ -409,11 +415,13 @@ impl FilesView {
         let (Some(path), Some(editor)) = (self.selected.clone(), &self.editor) else {
             return;
         };
-        if self.saving {
+        if self.saving.is_some() {
             self.queued = Some(then);
             return;
         }
-        self.saving = true;
+        static SAVES: AtomicU64 = AtomicU64::new(0);
+        let save = Some(SAVES.fetch_add(1, Ordering::Relaxed));
+        self.saving = save;
         // A read from before this save would bring the old text back.
         self._disk_task = None;
         let text = editor.read(cx).value().to_string();
@@ -428,11 +436,11 @@ impl FilesView {
             // The tab, or the whole view, may have closed meanwhile and kept a draft.
             if saved == Ok(Saved::Done) {
                 let _ = cx.update(|_, cx| {
-                    drafts(cx).update(cx, |d, cx| d.saved(&path, &text, cx));
+                    drafts(cx).update(cx, |d, cx| d.saved(&path, &text, save, cx));
                 });
             }
             let _ = this.update_in(cx, |v, window, cx| {
-                v.saving = false;
+                v.saving = None;
                 let queued = v.queued.take();
                 if v.loads != loads {
                     // Another file, or this one read again, is open now.

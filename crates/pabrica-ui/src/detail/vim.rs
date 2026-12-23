@@ -429,6 +429,22 @@ impl Vim {
             }
             (_, "d" | "x") => {
                 self.mode = Mode::Normal;
+                let taken = &text[self.visual_range(text, line)];
+                // `.` takes as many lines or characters again.
+                let again = match (line, taken.contains('\n')) {
+                    (true, _) => Some((taken.lines().count(), ["d", "d"].as_slice())),
+                    (false, false) => Some((taken.chars().count(), ["x"].as_slice())),
+                    (false, true) => None,
+                };
+                self.last = again.map(|(n, keys)| Change {
+                    keys: n
+                        .to_string()
+                        .chars()
+                        .map(String::from)
+                        .chain(keys.iter().map(|k| (*k).to_owned()))
+                        .collect(),
+                    typed: String::new(),
+                });
                 if line {
                     self.delete_lines(text, head, line_start(text, from), line_break(text, to))
                 } else {
@@ -1356,5 +1372,17 @@ mod tests {
         let (t, c, _) = run(&mut v, &t, 3, "escape w .");
         assert_eq!((t.as_str(), c), ("qux qux baz", 6));
         assert_eq!(run(&mut v, &t, 6, "u").0, "qux bar baz", "one undo step");
+    }
+
+    #[test]
+    fn dot_after_a_visual_delete_takes_the_same_amount_again() {
+        let mut v = Vim::default();
+        assert_eq!(run(&mut v, "1\n2\n3\n4\n5\n", 0, "V j d .").0, "5\n");
+        let mut v = Vim::default();
+        assert_eq!(run(&mut v, "abcdefgh", 0, "v l d .").0, "efgh");
+        // Across lines there is no such amount: it does nothing, and not the change before.
+        let mut v = Vim::default();
+        let (t, at, _) = run(&mut v, "abc\ndef\nghi", 0, "x v j d");
+        assert_eq!(run(&mut v, &t, at, ".").0, t);
     }
 }

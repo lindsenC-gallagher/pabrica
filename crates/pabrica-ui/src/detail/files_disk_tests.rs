@@ -307,6 +307,41 @@ fn closing_the_tab_or_the_row_while_a_save_writes_leaves_no_draft() {
 }
 
 #[test]
+fn a_draft_from_another_row_on_the_same_folder_still_asks() {
+    with_tab(b"one\n", |tab, cx| {
+        let (engine, row, root) = tab
+            .files
+            .read_with(cx, |f, _| (f.engine.clone(), f.row.clone(), f.root.clone()));
+        let files = cx.update(|_, cx| cx.new(|cx| FilesView::new(engine, row, cx)));
+        let other = Tab {
+            files,
+            dir: tempfile::tempdir().unwrap(),
+        };
+        settle(&other, cx);
+        let path = tab.dir.path().join("a.txt");
+        other.files.update_in(cx, |f, w, cx| {
+            f.root = root;
+            f.open_at(path, None, w, cx);
+        });
+        settle(&other, cx);
+        other.type_at_start("X\n", cx);
+        other.files.update_in(cx, |f, w, cx| f.close_tab(0, w, cx));
+
+        tab.type_at_start("Y\n", cx);
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"Y\none\n");
+        cx.update(|_, cx| drafts(cx).update(cx, |d, cx| d.save(cx)));
+        settle(&tab, cx);
+        assert_eq!(tab.disk(), b"Y\none\n", "the other row's save is kept");
+        assert!(
+            unsaved(cx)[0].contains("changed on disk"),
+            "{:?}",
+            unsaved(cx)
+        );
+    });
+}
+
+#[test]
 fn save_all_waits_for_which_version_to_keep() {
     with_tab(b"one\n", |tab, cx| {
         tab.type_at_start("mine\n", cx);
@@ -343,7 +378,7 @@ fn save_all_says_why_a_closed_file_is_still_unsaved() {
 }
 
 #[test]
-fn a_save_keeps_the_files_links_and_says_when_it_is_locked() {
+fn a_save_keeps_the_files_links_and_leaves_no_temp_file() {
     with_tab(b"one\n", |tab, cx| {
         let (path, other) = (tab.dir.path().join("a.txt"), tab.dir.path().join("c.txt"));
         std::fs::hard_link(&path, &other).unwrap();
@@ -356,6 +391,31 @@ fn a_save_keeps_the_files_links_and_says_when_it_is_locked() {
         tab.save(cx);
         assert_eq!(tab.disk(), b"2\nmine\none\n");
         assert_eq!(std::fs::read_dir(tab.dir.path()).unwrap().count(), 2);
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn a_save_says_when_another_program_has_the_file_locked() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    with_tab(b"one\n", |tab, cx| {
+        tab.type_at_start("mine\n", cx);
+        let path = tab.dir.path().join("a.txt");
+        // Others may read it, and nothing else.
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"one\n");
+        assert!(tab.note(cx).contains("Could not save"), "{}", tab.note(cx));
+        assert_eq!(unsaved(cx).len(), 1);
+        assert_eq!(std::fs::read_dir(tab.dir.path()).unwrap().count(), 2);
+        drop(lock);
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"mine\none\n");
+        assert!(unsaved(cx).is_empty());
     });
 }
 

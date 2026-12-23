@@ -250,7 +250,7 @@ fn under_root(root: &Path, p: PathBuf) -> PathBuf {
     p
 }
 
-/// The language server for this tab's folder, started on the first TypeScript or JavaScript file.
+/// The language server for this tab's folder, started on the first file it knows.
 enum LspState {
     NotStarted,
     /// Never started here: why, shown under the file.
@@ -403,7 +403,7 @@ pub struct FilesView {
     /// Raised whenever another file, or none, takes the editor's place.
     loads: u64,
     /// A save is writing; one asked for meanwhile waits in `queued`.
-    saving: bool,
+    saving: Option<u64>,
     queued: Option<Next>,
     /// Asks for the open file to be checked against the disk.
     recheck: Option<flume::Sender<()>>,
@@ -583,7 +583,7 @@ impl FilesView {
             base: Base::default(),
             disk_note: None,
             loads: 0,
-            saving: false,
+            saving: None,
             queued: None,
             recheck: None,
             _watcher: None,

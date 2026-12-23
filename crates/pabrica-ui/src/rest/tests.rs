@@ -1024,7 +1024,7 @@ fn a_file_that_cannot_be_written_keeps_its_text() {
     let env = d.path().join(ENV_FILE);
     std::fs::write(&env, PLAIN_ENV).unwrap();
     // A folder where the new text would be written first.
-    let tmp = format!(".{ENV_FILE}.{}.tmp", std::process::id());
+    let tmp = format!(".{ENV_FILE}.{}.pabrica-tmp", std::process::id());
     std::fs::create_dir(d.path().join(tmp)).unwrap();
     let (engine, store) = keystore(d.path().into(), Keystore::default());
     let (page, cx) = open_with(app, d.path().to_path_buf(), engine);

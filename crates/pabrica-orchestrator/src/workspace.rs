@@ -516,6 +516,34 @@ impl Git<'_> {
     }
 }
 
+/// Deletes what a save in the Files tab leaves in a repo when pabrica is killed during it, so
+/// `git add -A` cannot take it. Files git tracks or ignores are not looked at.
+pub(crate) async fn remove_leftovers(folder: &Path, running: impl FnOnce() -> Vec<u32>) {
+    let new = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let Ok(new) = git(folder, &new).await else {
+        return;
+    };
+    let writer = |rel: &str| {
+        let name = Path::new(rel).file_name()?.to_str()?;
+        Some(pabrica_config::temp_writer(name)?.1)
+    };
+    let found: Vec<_> = new
+        .split('\0')
+        .filter_map(|rel| Some((folder.join(rel), writer(rel)?)))
+        // Of the entry itself, so a link is not a file here.
+        .filter(|(p, _)| p.symlink_metadata().is_ok_and(|m| m.is_file()))
+        .collect();
+    if found.is_empty() {
+        return;
+    }
+    let running = running();
+    for (path, _) in found.iter().filter(|(_, pid)| !running.contains(pid)) {
+        if let Err(e) = std::fs::remove_file(path) {
+            tracing::warn!("could not delete {}: {e}", path.display());
+        }
+    }
+}
+
 async fn git(cwd: &Path, args: &[&str]) -> Result<String, WorkspaceError> {
     run_git(cwd, args, &[]).await
 }
@@ -1258,6 +1286,36 @@ mod tests {
             created_at: chrono::Utc::now(),
             closed_at: None,
             seq: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn half_saved_files_go_and_nothing_else_in_the_repo_does() {
+        let d = tempfile::tempdir().unwrap();
+        let put = |rel: &str| std::fs::write(d.path().join(rel), "x").unwrap();
+        std::fs::create_dir(d.path().join("src")).unwrap();
+        let gone = [".a.rs.41.pabrica-tmp", "src/.b.rs.41.pabrica-tmp"];
+        let kept = [
+            "a.rs",
+            ".a.rs.41.tmp",
+            "a.rs.41.pabrica-tmp",
+            // Its pabrica is still writing it.
+            ".a.rs.77.pabrica-tmp",
+            ".tracked.rs.41.pabrica-tmp",
+        ];
+        gone.iter().chain(&kept).for_each(|f| put(f));
+        // Not a repo: nothing is touched.
+        remove_leftovers(d.path(), || unreachable!()).await;
+        git(d.path(), &["init", "-q"]).await.unwrap();
+        git(d.path(), &["add", ".tracked.rs.41.pabrica-tmp"])
+            .await
+            .unwrap();
+        remove_leftovers(d.path(), || vec![77]).await;
+        for f in gone {
+            assert!(!d.path().join(f).exists(), "{f}");
+        }
+        for f in kept {
+            assert!(d.path().join(f).exists(), "{f}");
         }
     }
 

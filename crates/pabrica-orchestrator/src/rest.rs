@@ -26,16 +26,16 @@ pub fn handles(c: &Command) -> bool {
     matches!(c, Command::RestSend(_))
 }
 
-/// The process that wrote `name`, when it is what a killed `write_atomic` leaves of a REST file:
-/// `.<file>.<pid>.tmp`, which may have plain secrets in it.
+/// The process that wrote `name`, when it is what a killed `write_atomic` leaves of a REST file,
+/// which may have plain secrets in it.
 fn leftover(name: &str) -> Option<u32> {
-    let (file, pid) = name
-        .strip_prefix('.')?
-        .strip_suffix(".tmp")?
-        .rsplit_once('.')?;
+    // Before 2026-12-24 they ended in `.tmp`.
+    let old = name
+        .strip_suffix(".tmp")
+        .map(|n| format!("{n}.pabrica-tmp"));
+    let (file, pid) = pabrica_config::temp_writer(old.as_deref().unwrap_or(name))?;
     let ours = file == ENV_FILE || file.strip_suffix(".http").is_some_and(|f| !f.is_empty());
-    let digits = pid.bytes().all(|b| b.is_ascii_digit());
-    (ours && digits).then(|| pid.parse().ok())?
+    ours.then_some(pid)
 }
 
 /// Deletes the leftovers in `dir` whose writer is not a running pabrica.
@@ -284,7 +284,11 @@ mod tests {
     #[test]
     fn files_a_killed_save_left_go_and_nothing_else_does() {
         let d = tempfile::tempdir().unwrap();
-        let gone = [".http-client.env.json.41.tmp", ".my api.http.42.tmp"];
+        let gone = [
+            ".http-client.env.json.41.tmp",
+            ".my api.http.42.tmp",
+            ".my api.http.42.pabrica-tmp",
+        ];
         let kept = [
             ".http-client.env.json.77.tmp",
             "http-client.env.json.41.tmp",

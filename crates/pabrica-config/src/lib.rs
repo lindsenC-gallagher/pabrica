@@ -30,4 +30,4 @@ pub use store::*;
 pub use theme::*;
 pub use verification::*;
 pub use voice::*;
-pub use watch::{DirWatcher, write_atomic, write_atomic_if};
+pub use watch::{DirWatcher, temp_writer, write_atomic, write_atomic_if};

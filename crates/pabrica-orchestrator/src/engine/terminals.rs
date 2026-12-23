@@ -83,6 +83,12 @@ impl Core {
                     .ensure(&row, repo.as_ref(), untrusted, None)
                     .await
             };
+            if let (Ok(w), false) = (&ws, untrusted) {
+                let folder = w.path.clone();
+                tokio::spawn(async move {
+                    crate::workspace::remove_leftovers(&folder, crate::rest::running_pabricas).await
+                });
+            }
             let _ = reply.send(
                 ws.map(|w| Reply::Folder {
                     path: w.path,

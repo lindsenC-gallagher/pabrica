@@ -817,7 +817,11 @@ impl FilesView {
         let (LspState::Ready(client), Some(editor), Some(uri)) =
             (&self.lsp, &self.editor, &self.doc)
         else {
-            self.note = Some("Peek definition needs the language server, which runs for TypeScript and JavaScript files.".into());
+            let why = match &self.lsp {
+                LspState::Off(s) | LspState::Failed(s) | LspState::Starting(s) => s,
+                _ => "None runs for this kind of file.",
+            };
+            self.note = Some(format!("Peek definition needs a language server. {why}"));
             return cx.notify();
         };
         let e = editor.read(cx);

@@ -50,6 +50,57 @@ impl DirWatcher {
     }
 }
 
+fn temp_name(file: &str, pid: u32) -> String {
+    format!(".{file}.{pid}.pabrica-tmp")
+}
+
+/// The file and the process a temp file is from, when a killed write left `name` behind.
+pub fn temp_writer(name: &str) -> Option<(&str, u32)> {
+    let rest = name.strip_prefix('.')?.strip_suffix(".pabrica-tmp")?;
+    let (file, pid) = rest.rsplit_once('.')?;
+    let exact = !file.is_empty() && pid.bytes().all(|b| b.is_ascii_digit());
+    exact.then(|| Some((file, pid.parse().ok()?)))?
+}
+
+/// Puts `tmp` in the place of `path`. On Windows a file that is there keeps its own access rules
+/// and attributes, which a rename would drop.
+fn replace(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if path.exists() {
+        use std::os::windows::ffi::OsStrExt as _;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn ReplaceFileW(
+                replaced: *const u16,
+                replacement: *const u16,
+                backup: *const u16,
+                flags: u32,
+                exclude: *const std::ffi::c_void,
+                reserved: *const std::ffi::c_void,
+            ) -> i32;
+        }
+        let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+        let (to, from) = (wide(path), wide(tmp));
+        let none = std::ptr::null();
+        // SAFETY: both names are zero-terminated and live through the call; the rest may be null.
+        if unsafe {
+            ReplaceFileW(
+                to.as_ptr(),
+                from.as_ptr(),
+                none,
+                0,
+                none.cast(),
+                none.cast(),
+            )
+        } != 0
+        {
+            return Ok(());
+        }
+    }
+    // A new file, or a disk that cannot swap two.
+    std::fs::rename(tmp, path)
+}
+
 /// Writes through a temp file in the same folder, then renames, so readers never see half a file.
 pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     write_atomic_if(path, contents, || true).map(drop)
@@ -72,7 +123,7 @@ pub fn write_atomic_if(
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let tmp = dir.join(temp_name(&name, std::process::id()));
     let result = (|| {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(contents.as_bytes())?;
@@ -86,7 +137,7 @@ pub fn write_atomic_if(
         if !still() {
             return Ok(false);
         }
-        std::fs::rename(&tmp, path).map(|()| true)
+        replace(&tmp, path).map(|()| true)
     })();
     if !matches!(result, Ok(true)) {
         let _ = std::fs::remove_file(&tmp);
@@ -132,6 +183,22 @@ mod tests {
     }
 
     #[test]
+    fn only_our_own_temp_files_are_taken_for_leftovers() {
+        assert_eq!(temp_writer(&temp_name("a.rs", 41)), Some(("a.rs", 41)));
+        for other in [
+            ".a.rs.41.tmp",
+            "a.rs.41.pabrica-tmp",
+            ".a.rs.pabrica-tmp",
+            ".a.rs.4x.pabrica-tmp",
+            ".a.rs..pabrica-tmp",
+            ".41.pabrica-tmp",
+            ".a.rs.41.pabrica-tmp.bak",
+        ] {
+            assert_eq!(temp_writer(other), None, "{other}");
+        }
+    }
+
+    #[test]
     fn a_link_is_kept_and_its_target_written() {
         let dir = tempfile::tempdir().unwrap();
         let (target, link) = (dir.path().join("target.yaml"), dir.path().join("a.yaml"));
@@ -148,6 +215,41 @@ mod tests {
         write_atomic(&link, "new").unwrap();
         assert!(link.is_symlink());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_write_keeps_the_files_own_access_rule_and_attributes() {
+        use std::os::windows::fs::MetadataExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.txt");
+        std::fs::write(&p, "old").unwrap();
+        let run = |cmd: &str, args: &[&str]| {
+            let out = std::process::Command::new(cmd)
+                .args(args)
+                .arg(&p)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let rule = std::process::Command::new("icacls")
+            .arg(&p)
+            .args(["/grant", "*S-1-1-0:(RX)"])
+            .output()
+            .unwrap();
+        assert!(rule.status.success(), "{rule:?}");
+        run("attrib", &["+h"]);
+        let state = || {
+            let attributes = std::fs::metadata(&p).unwrap().file_attributes();
+            (run("icacls", &[]), attributes & 2)
+        };
+        let before = state();
+        assert!(before.0.contains("(RX)") && before.1 == 2, "{before:?}");
+        write_atomic(&p, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
+        assert_eq!(state(), before);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
