@@ -202,6 +202,8 @@ fn safe_actions(cx: &mut VisualTestContext) -> Vec<&'static str> {
             .filter(|n| {
                 let ns = n.split("::").next().unwrap_or("");
                 !["pabrica", "demo"].contains(&ns)
+                    // gpui's test window panics on it when a text box has the keys.
+                    && !n.ends_with("::ShowCharacterPalette")
                     && (ns == "settings" || crate::leader::home(n).is_none())
                     && ![
                         "board",
