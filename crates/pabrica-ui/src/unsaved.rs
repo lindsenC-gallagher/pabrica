@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use crate::ask::{self, Answer};
+use crate::recovery::Lost;
 use gpui::{AnyWindowHandle, App, Context, Entity, Global, SharedString, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogId;
@@ -10,6 +11,7 @@ use gpui_component::input::{InputState, TextareaState};
 
 type Names = Box<dyn Fn(&App) -> Option<Vec<String>>>;
 type Save = Rc<dyn Fn(&mut Window, &mut App)>;
+type Texts = Box<dyn Fn(&App) -> Vec<Lost>>;
 
 struct Source {
     /// What is unsaved in it; `None` once it is gone.
@@ -21,6 +23,48 @@ struct Source {
 #[derive(Default)]
 struct Sources(Vec<Source>);
 impl Global for Sources {}
+
+/// Text that no save may write any more, as its row or folder is gone.
+struct Stray {
+    texts: Texts,
+    drop_: Rc<dyn Fn(&mut App)>,
+}
+
+#[derive(Default)]
+struct Strays(Vec<Stray>);
+impl Global for Strays {}
+
+/// The quit question offers to copy or delete `texts`. `drop_` forgets them. Each one is also among
+/// the names given to [`watch`].
+pub fn watch_stray<T: 'static>(
+    editor: &Entity<T>,
+    cx: &mut App,
+    texts: impl Fn(&T, &App) -> Vec<Lost> + 'static,
+    drop_: impl Fn(&mut T, &mut Context<T>) + 'static,
+) {
+    let (weak, dropped) = (editor.downgrade(), editor.downgrade());
+    cx.default_global::<Strays>().0.push(Stray {
+        texts: Box::new(move |cx| {
+            let t = weak.upgrade();
+            t.map(|t| texts(t.read(cx), cx)).unwrap_or_default()
+        }),
+        drop_: Rc::new(move |cx| {
+            let _ = dropped.update(cx, |t, cx| drop_(t, cx));
+        }),
+    });
+}
+
+fn strays(cx: &App) -> Vec<Lost> {
+    let all = cx.try_global::<Strays>().into_iter().flat_map(|s| &s.0);
+    all.flat_map(|s| (s.texts)(cx)).collect()
+}
+
+fn drop_strays(cx: &mut App) {
+    let all = cx.default_global::<Strays>().0.iter();
+    for drop_ in all.map(|s| s.drop_.clone()).collect::<Vec<_>>() {
+        drop_(cx);
+    }
+}
 
 /// The names as last seen, for the engine to refuse a quit from the API with.
 #[derive(Default, PartialEq)]
@@ -204,9 +248,12 @@ fn close_question(window: &mut Window, cx: &mut App) {
 
 fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
     let all = cx.try_global::<Sources>().into_iter().flat_map(|s| &s.0);
-    let can_save = all
+    let files = all
         .filter(|s| s.save.is_some())
-        .any(|s| (s.names)(cx).is_some_and(|n| !n.is_empty()));
+        .map(|s| (s.names)(cx).map_or(0, |n| n.len()));
+    let files: usize = files.sum();
+    let stray: Vec<String> = strays(cx).iter().map(crate::recovery::shown).collect();
+    let can_save = files > stray.len();
     let list = names(cx).join(", ");
     // Asked twice: the newer question takes the place of the older.
     close_question(window, cx);
@@ -228,17 +275,51 @@ fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
             });
             buttons.push(save.primary());
         }
+        if !stray.is_empty() {
+            let (copy, delete) = (go.clone(), go.clone());
+            buttons.push(
+                Answer::new("quit-stray-delete", "Delete", 'd', move |window, cx| {
+                    close_question(window, cx);
+                    drop_strays(cx);
+                    go_on(delete.clone(), window, cx);
+                })
+                .danger(),
+            );
+            buttons.push(Answer::new("quit-stray-copy", "Copy", 'c', move |window, cx| {
+                close_question(window, cx);
+                let text = crate::recovery::as_text(&strays(cx));
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                drop_strays(cx);
+                go_on(copy.clone(), window, cx);
+            }));
+        }
+        let gone = match stray.is_empty() {
+            true => String::new(),
+            false => format!(
+                " Pabrica cannot save {}, because the row is closed or not known, or its folder is gone. Copy puts that text on the clipboard, and Delete drops it. Both then go on to quit.",
+                stray.join(", ")
+            ),
+        };
         let how = match can_save {
+            _ if files > 0 && !can_save => "",
             true => "Save all writes the files, then quits. Text in a box is not a file: send or copy it first.",
             false => "Pabrica cannot save text in a box: send or copy it first.",
         };
         let alert = alert
             .title("Quit with unsaved text?")
-            .description(format!("Not saved: {list}. {how}"))
+            .description(format!("Not saved: {list}. {how}{gone}"))
             .on_close(|_, _, cx| cx.default_global::<Question>().0 = None);
         ask::answers(alert, buttons)
     });
     cx.set_global(Question(Some(id)));
+}
+
+/// Goes if nothing else is unsaved, else asks about that.
+fn go_on(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
+    match names(cx).is_empty() {
+        true => go(cx),
+        false => ask(go, window, cx),
+    }
 }
 
 /// Saves every file, then goes, or asks again about what could not be saved.

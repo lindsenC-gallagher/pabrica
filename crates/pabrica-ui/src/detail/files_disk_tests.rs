@@ -340,6 +340,40 @@ fn close(tab: &Tab, cx: &mut VisualTestContext) {
     settle(tab, cx);
 }
 
+/// The keymap styles, with the editor in each vim mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Keys {
+    Default,
+    VimNormal,
+    VimInsert,
+}
+const KEYS: [Keys; 3] = [Keys::Default, Keys::VimNormal, Keys::VimInsert];
+
+impl Keys {
+    /// The editor has the keys, with the cursor at the start.
+    fn on(self, tab: &Tab, cx: &mut VisualTestContext) {
+        use crate::keymap::{self, KeymapStyle};
+        let style = match self {
+            Keys::Default => KeymapStyle::Default,
+            _ => KeymapStyle::Vim,
+        };
+        cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+        if self != Keys::Default {
+            tab.files.update(cx, |f, cx| f.start_vim(cx));
+        }
+        edit_at(tab, 0, cx);
+        if self == Keys::VimInsert {
+            press("i", tab, cx);
+        }
+    }
+}
+
+fn press(keys: &str, tab: &Tab, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(keys);
+    settle(tab, cx);
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+}
+
 #[test]
 fn each_row_on_one_folder_gets_its_own_unsaved_text_back() {
     with_tab(b"one\n", |tab, cx| {
@@ -464,12 +498,10 @@ fn two_saves_at_once_never_write_over_each_other() {
 }
 
 #[test]
-fn the_save_keys_ask_about_another_rows_save_in_normal_and_vim_mode() {
-    for (vim, keys) in [(false, "ctrl-s"), (true, "ctrl-s"), (true, ": w enter")] {
+fn the_save_keys_ask_about_another_rows_save_in_every_mode() {
+    let all = KEYS.map(|mode| (mode, "ctrl-s"));
+    for (mode, keys) in all.into_iter().chain([(Keys::VimNormal, ": w enter")]) {
         with_tab(b"one\n", move |tab, cx| {
-            if vim {
-                tab.files.update(cx, |f, cx| f.start_vim(cx));
-            }
             // Its unsaved text comes back from a closed tab first.
             tab.type_at_start("A\n", cx);
             close(&tab, cx);
@@ -477,37 +509,206 @@ fn the_save_keys_ask_about_another_rows_save_in_normal_and_vim_mode() {
             let other = other_row(&tab, 1, cx);
             other.type_at_start("B\n", cx);
             other.save(cx);
-            edit_at(&tab, 0, cx);
-            let press = |keys: &str, cx: &mut VisualTestContext| {
-                cx.simulate_keystrokes(keys);
-                settle(&tab, cx);
-                cx.update(|w, cx| w.draw(cx).clear(cx));
-            };
-            press(keys, cx);
-            assert!(asks(cx), "{vim} {keys}");
-            press("escape", cx);
-            assert!(!asks(cx) && tab.dirty(cx), "{vim} {keys}");
+            mode.on(&tab, cx);
+            press(keys, &tab, cx);
+            assert!(asks(cx), "{mode:?} {keys}");
+            let label = tab.files.read_with(cx, |f, _| f.label.clone());
+            let said = format!("a.txt in {label} changed on disk");
+            assert!(tab.note(cx).starts_with(&said), "{}", tab.note(cx));
+            press("escape", &tab, cx);
+            assert!(!asks(cx) && tab.dirty(cx), "{mode:?} {keys}");
             assert_eq!(tab.disk(), b"B\none\n");
-            press(keys, cx);
-            press("alt-o", cx);
-            assert_eq!(tab.disk(), b"A\none\n", "{vim} {keys}");
+            press(keys, &tab, cx);
+            press("alt-o", &tab, cx);
+            assert_eq!(tab.disk(), b"A\none\n", "{mode:?} {keys}");
             assert!(!tab.dirty(cx));
         });
     }
 }
 
 #[test]
-fn the_text_of_a_closed_row_goes_to_the_next_row_that_opens_the_file() {
+fn undo_after_a_reload_asks_before_it_drops_the_change_in_every_mode() {
+    for mode in KEYS {
+        with_tab(b"one\n", move |tab, cx| {
+            mode.on(&tab, cx);
+            tab.put("theirs\n");
+            tab.check(cx);
+            assert_eq!(tab.text(cx), "theirs\n");
+            let undo = match mode {
+                Keys::VimNormal => "u",
+                _ => "ctrl-z",
+            };
+            press(undo, &tab, cx);
+            assert_eq!(tab.text(cx), "one\n", "{mode:?}");
+            press("ctrl-s", &tab, cx);
+            assert!(asks(cx), "{mode:?}");
+            press("escape", &tab, cx);
+            assert_eq!(tab.disk(), b"theirs\n");
+        });
+    }
+}
+
+/// Another row's unsaved text of `a.txt`, "B" on top, and then the row is closed.
+fn closed_row(tab: &Tab, cx: &mut VisualTestContext) -> (EngineHandle, RowId, String) {
+    let other = other_row(tab, 1, cx);
+    other.type_at_start("B\n", cx);
+    close(&other, cx);
+    let (engine, id, label) = other.files.read_with(cx, |f, _| {
+        (f.engine.clone(), f.row.clone(), f.label.clone())
+    });
+    engine
+        .call_blocking(Command::RowClose { id: id.clone() })
+        .unwrap();
+    settle(tab, cx);
+    (engine, id, label)
+}
+
+fn offered(tab: &Tab, cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    let from = tab.files.read_with(cx, |f, cx| f.offer(cx)).map(|o| o.1);
+    let bar = cx.debug_bounds("files-unsaved-use").is_some();
+    assert_eq!(bar, from.is_some());
+    from
+}
+
+#[test]
+fn the_text_of_a_closed_row_is_only_offered_in_every_mode() {
+    for mode in KEYS {
+        with_tab(b"one\n", move |tab, cx| {
+            let (engine, id, label) = closed_row(&tab, cx);
+            mode.on(&tab, cx);
+            // The tab was open before the row closed, and shows the disk.
+            assert_eq!(offered(&tab, cx).as_ref(), Some(&label), "{mode:?}");
+            assert_eq!(tab.text(cx), "one\n");
+            assert!(!tab.dirty(cx));
+            // Open again, the row gets its own text back.
+            let row = |open: bool| match open {
+                true => Command::RowReopen { id: id.clone() },
+                false => Command::RowClose { id: id.clone() },
+            };
+            engine.call_blocking(row(true)).unwrap();
+            settle(&tab, cx);
+            assert_eq!(offered(&tab, cx), None);
+            press("alt-u", &tab, cx);
+            assert_eq!(tab.text(cx), "one\n", "{mode:?}");
+            engine.call_blocking(row(false)).unwrap();
+            settle(&tab, cx);
+
+            // Leave it: still kept.
+            press("alt-shift-u", &tab, cx);
+            assert_eq!(offered(&tab, cx), None);
+            assert_eq!(unsaved(cx).len(), 1);
+            tab.files.update(cx, |f, _| f.left.clear());
+
+            // Use it: unsaved, and a save asks when this row's file is another one.
+            tab.put("mine\n");
+            tab.check(cx);
+            press("alt-u", &tab, cx);
+            assert_eq!(offered(&tab, cx), None);
+            assert_eq!(tab.text(cx), "B\none\n", "{mode:?}");
+            assert!(tab.dirty(cx));
+            press("ctrl-s", &tab, cx);
+            assert!(asks(cx), "{mode:?}");
+            press("escape", &tab, cx);
+            assert_eq!(tab.disk(), b"mine\n");
+            let undo = match mode {
+                Keys::VimNormal => "u",
+                _ => "ctrl-z",
+            };
+            press(undo, &tab, cx);
+            assert_eq!(tab.text(cx), "mine\n", "{mode:?}");
+        });
+    }
+}
+
+#[test]
+fn delete_drops_the_text_of_a_closed_row_in_every_mode() {
+    for mode in KEYS {
+        with_tab(b"one\n", move |tab, cx| {
+            closed_row(&tab, cx);
+            mode.on(&tab, cx);
+            press("alt-shift-d", &tab, cx);
+            assert_eq!(offered(&tab, cx), None);
+            assert!(unsaved(cx).is_empty(), "{mode:?}");
+            assert_eq!(tab.text(cx), "one\n");
+        });
+    }
+}
+
+#[test]
+fn text_from_an_earlier_version_is_only_offered() {
     with_tab(b"one\n", |tab, cx| {
-        let other = other_row(&tab, 1, cx);
-        other.type_at_start("B\n", cx);
-        close(&other, cx);
-        let (engine, id) = other
-            .files
-            .read_with(cx, |f, _| (f.engine.clone(), f.row.clone()));
-        engine.call_blocking(Command::RowClose { id }).unwrap();
-        let third = other_row(&tab, 2, cx);
-        assert_eq!(third.text(cx), "B\none\n");
+        let old = crate::recovery::Lost {
+            kind: "file".into(),
+            name: tab.dir.path().join("a.txt").to_string_lossy().into_owned(),
+            text: "old\n".into(),
+            base: Some("one\n".into()),
+        };
+        cx.update(|_, cx| drafts(cx).update(cx, |d, cx| d.take_back(old, cx)));
+        settle(&tab, cx);
+        assert_eq!(offered(&tab, cx).as_deref(), Some("an earlier version"));
+        assert_eq!(tab.text(cx), "one\n");
+        cx.update(|_, cx| drafts(cx).update(cx, |d, cx| d.save(cx)));
+        settle(&tab, cx);
+        assert_eq!(tab.disk(), b"one\n", "nor does Save all write it");
+        Keys::Default.on(&tab, cx);
+        press("alt-u", &tab, cx);
+        assert_eq!(tab.text(cx), "old\n");
+    });
+}
+
+#[test]
+fn the_quit_question_copies_or_deletes_text_that_nothing_may_save() {
+    for (mode, key) in KEYS.into_iter().flat_map(|m| [(m, "alt-c"), (m, "alt-d")]) {
+        with_tab(b"one\n", move |tab, cx| {
+            let (_, _, label) = closed_row(&tab, cx);
+            mode.on(&tab, cx);
+            tab.type_at_start("A\n", cx);
+            let left = Rc::new(std::cell::Cell::new(false));
+            let go = left.clone();
+            cx.update(|w, cx| {
+                crate::unsaved::guard(w, cx);
+                crate::unsaved::leave(cx, move |_| go.set(true));
+            });
+            settle(&tab, cx);
+            assert!(asks(cx));
+            press(key, &tab, cx);
+            let copied = cx.read_from_clipboard().and_then(|c| c.text());
+            match key {
+                "alt-c" => {
+                    let copied = copied.unwrap();
+                    assert!(
+                        copied.contains(&format!("a.txt in {label}:\nB\none\n")),
+                        "{copied}"
+                    );
+                }
+                _ => assert_eq!(copied, None),
+            }
+            // My own edits are asked about next, and can be saved.
+            assert!(asks(cx) && !left.get(), "{mode:?} {key}");
+            assert_eq!(unsaved(cx).len(), 1);
+            press("alt-s", &tab, cx);
+            cx.executor().advance_clock(Duration::from_secs(1));
+            settle(&tab, cx);
+            assert!(left.get(), "{mode:?} {key}");
+            assert_eq!(tab.disk(), b"A\none\n");
+        });
+    }
+}
+
+#[test]
+fn save_all_leaves_text_whose_folder_is_gone() {
+    with_tab(b"one\n", |tab, cx| {
+        let sub = tab.dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("c.txt"), "one\n").unwrap();
+        tab.open("sub/c.txt", cx);
+        tab.type_at_start("A\n", cx);
+        close(&tab, cx);
+        std::fs::remove_dir_all(&sub).unwrap();
+        cx.update(|_, cx| drafts(cx).update(cx, |d, cx| d.save(cx)));
+        settle(&tab, cx);
+        assert!(!sub.exists() && unsaved(cx).len() == 1);
     });
 }
 
@@ -855,9 +1056,10 @@ fn a_draft_comes_back_from_the_recovery_file() {
         d.update(cx, |d, cx| {
             assert!(d.take_back(old.clone(), cx) && !d.take_back(old.clone(), cx));
             assert_eq!(d.lost(), [old]);
-            // An older pabrica did not say which row it is from, so any row takes it.
+            // An older pabrica did not say which row it is from, so no row has it as its own.
             let row = RowId("row_a".into());
-            let draft = d.take(Path::new("a.rs"), &row, cx).unwrap();
+            assert!(d.take(Path::new("a.rs"), &row, cx).is_none());
+            let draft = d.take_key(&(PathBuf::from("a.rs"), None), cx).unwrap();
             // It knows what it started from, so a save asks about another change.
             assert!(!draft.base.differs("old") && draft.base.differs("mine"));
         });

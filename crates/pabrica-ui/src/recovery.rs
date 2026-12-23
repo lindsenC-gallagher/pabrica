@@ -186,6 +186,12 @@ pub(crate) fn shown(l: &Lost) -> String {
     }
 }
 
+/// For the clipboard: each text under its name.
+pub(crate) fn as_text(texts: &[Lost]) -> String {
+    let texts = texts.iter().map(|l| format!("{}:\n{}", shown(l), l.text));
+    texts.collect::<Vec<_>>().join("\n\n")
+}
+
 /// Names only: a REST file can have a secret in it.
 fn offer(window: &mut Window, cx: &mut App) {
     let r = cx.default_global::<Recovery>();
@@ -267,9 +273,7 @@ fn offer_copy(window: &mut Window, cx: &mut App) {
                 Answer::new("recover-copy", "Copy", 'c', |window, cx| {
                     window.close_dialog(cx);
                     let texts = answered(cx);
-                    let texts = texts.iter().map(|l| format!("{}:\n{}", shown(l), l.text));
-                    let text = texts.collect::<Vec<_>>().join("\n\n");
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    cx.write_to_clipboard(ClipboardItem::new_string(as_text(&texts)));
                 })
                 .primary(),
             ],

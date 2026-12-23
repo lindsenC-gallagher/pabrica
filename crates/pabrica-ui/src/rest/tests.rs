@@ -1142,15 +1142,63 @@ fn a_short_lock_neither_stops_save_all_nor_asks_twice() {
     assert!(!asks(cx), "one question");
 }
 
-#[cfg(windows)]
+fn set_style(vim: bool, cx: &mut VisualTestContext) {
+    use crate::keymap::{self, KeymapStyle};
+    let style = match vim {
+        true => KeymapStyle::Vim,
+        false => KeymapStyle::Default,
+    };
+    cx.update(|_, cx| {
+        keymap::bind(cx);
+        keymap::apply(&Default::default(), style, cx);
+    });
+}
+
 #[test]
-fn the_save_keys_wait_out_a_lock_in_normal_and_vim_mode() {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    for (vim, keys) in [(false, "ctrl-s"), (true, "ctrl-s"), (true, ": w enter")] {
+fn undo_after_a_reload_asks_before_it_drops_the_change_in_every_mode() {
+    for (vim, keys) in [(false, "ctrl-z"), (true, "u"), (true, "ctrl-z")] {
         let mut app = gpui::TestAppContext::single();
         let d = folder();
         let file = d.path().join("cc.http");
         let (page, cx) = open(&mut app, d.path().to_path_buf());
+        set_style(vim, cx);
+        page.update_in(cx, |p, window, cx| {
+            p.set_vim(vim, cx);
+            p.focus_editor(window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // In vim mode, Ctrl+Z is for insert mode.
+        if vim && keys == "ctrl-z" {
+            cx.simulate_keystrokes("i");
+        }
+        std::fs::write(&file, LISTED).unwrap();
+        page.update_in(cx, |p, window, cx| p.reload(window, cx));
+        let text = |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.text(cx)).unwrap();
+        assert_eq!(text(cx), LISTED);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes(keys);
+        assert_eq!(text(cx), FILE, "{vim} {keys}");
+        cx.simulate_keystrokes("ctrl-s");
+        assert!(asks(cx), "{vim} {keys}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), LISTED);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn the_save_keys_wait_out_a_lock_in_every_mode() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    for (vim, keys) in [
+        (false, "ctrl-s"),
+        (true, "ctrl-s"),
+        (true, "i ctrl-s"),
+        (true, ": w enter"),
+    ] {
+        let mut app = gpui::TestAppContext::single();
+        let d = folder();
+        let file = d.path().join("cc.http");
+        let (page, cx) = open(&mut app, d.path().to_path_buf());
+        set_style(vim, cx);
         page.update_in(cx, |p, window, cx| {
             p.set_vim(vim, cx);
             p.focus_editor(window, cx);
@@ -1159,7 +1207,10 @@ fn the_save_keys_wait_out_a_lock_in_normal_and_vim_mode() {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let mut o = std::fs::OpenOptions::new();
         let held = o.read(true).share_mode(1).open(&file).unwrap();
-        cx.simulate_keystrokes(keys);
+        for key in keys.split(' ') {
+            cx.simulate_keystrokes(key);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
         let note = page.read_with(cx, |p, _| p.note.clone().unwrap());
         assert!(note.contains("Could not save"), "{vim} {keys}: {note}");
         drop(held);
@@ -1839,14 +1890,16 @@ fn an_unsaved_file_that_was_never_on_disk_can_be_discarded() {
 
 #[test]
 fn discarding_the_only_file_gives_the_keys_to_the_list() {
-    discard_the_only_file(false);
-    discard_the_only_file(true);
+    discard_the_only_file(false, "ctrl-shift-delete");
+    discard_the_only_file(true, "ctrl-shift-delete");
+    discard_the_only_file(true, "i ctrl-shift-delete");
 }
 
-fn discard_the_only_file(vim: bool) {
+fn discard_the_only_file(vim: bool, keys: &str) {
     let d = tempfile::tempdir().unwrap();
     let mut app = gpui::TestAppContext::single();
     let (page, cx) = open(&mut app, d.path().to_path_buf());
+    set_style(vim, cx);
     page.update_in(cx, |p, window, cx| {
         p.set_vim(vim, cx);
         p.open_file(ENV_FILE, window, cx);
@@ -1857,7 +1910,7 @@ fn discard_the_only_file(vim: bool) {
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
     };
-    press("ctrl-shift-delete", cx);
+    press(keys, cx);
     press("alt-d", cx);
     page.update_in(cx, |p, window, _| {
         assert!(p.open.is_none() && p.list_focus.is_focused(window));

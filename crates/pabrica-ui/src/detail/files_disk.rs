@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use gpui_component::button::{Button, ButtonVariants as _};
+
 use super::*;
 use crate::ask::{self, Answer};
 
@@ -69,15 +71,17 @@ pub(super) struct Draft {
 }
 
 /// No row: from the recovery file of an older pabrica, which did not say.
-type Key = (PathBuf, Option<RowId>);
+pub(super) type Key = (PathBuf, Option<RowId>);
 
 /// Unsaved text of files whose Files tab closed, one for each row, so reopening one brings the
 /// edits back.
 #[derive(Default)]
 pub(super) struct Drafts {
     all: BTreeMap<Key, Draft>,
-    /// Rows that are closed. Any row takes their texts.
-    gone: HashSet<RowId>,
+    /// Every row that had a Files tab or a text here, and whether it is closed or gone.
+    rows: BTreeMap<RowId, bool>,
+    engine: Option<EngineHandle>,
+    _follow: Option<Task<()>>,
 }
 
 /// The `kind` of the texts in the recovery file.
@@ -122,8 +126,8 @@ fn labelled(file: String, label: &str) -> String {
 }
 
 /// So a text from the last run has somewhere to go before a Files tab opens.
-pub(crate) fn start(cx: &mut App) {
-    drafts(cx);
+pub(crate) fn start(engine: EngineHandle, cx: &mut App) {
+    drafts(cx).update(cx, |d, cx| d.follow(engine, cx));
 }
 
 struct KeptDrafts(Entity<Drafts>);
@@ -137,6 +141,18 @@ pub(super) fn drafts(cx: &mut App) -> Entity<Drafts> {
     let d = cx.new(|_| Drafts::default());
     cx.set_global(KeptDrafts(d.clone()));
     crate::unsaved::watch(&d, cx, |d, _| d.names(), |d, _, cx| d.save(cx));
+    crate::unsaved::watch_stray(
+        &d,
+        cx,
+        |d, _| d.stray(),
+        |d, cx| {
+            d.all = std::mem::take(&mut d.all)
+                .into_iter()
+                .filter(|(k, _)| !d.is_stray(k))
+                .collect();
+            cx.notify();
+        },
+    );
     crate::recovery::keep(&d, cx, |d, _| d.lost());
     for kind in [KIND, ROW_KIND] {
         crate::recovery::put_back(kind, &d, cx, |d, lost, _, cx| d.take_back(lost, cx));
@@ -144,11 +160,79 @@ pub(super) fn drafts(cx: &mut App) -> Entity<Drafts> {
     d
 }
 
+/// `path` can no longer be written where it was.
+fn folder_gone(path: &Path) -> bool {
+    !path.parent().is_some_and(Path::is_dir)
+}
+
 impl Drafts {
-    pub(super) fn lost(&self) -> Vec<crate::recovery::Lost> {
-        let all = self.all.iter();
+    /// Knows from now on when a row closes or opens again.
+    pub fn follow(&mut self, engine: EngineHandle, cx: &mut Context<Self>) {
+        if self._follow.is_some() {
+            return;
+        }
+        let events = engine.subscribe(Topics::of(&[Topic::Board]));
+        self.engine = Some(engine);
+        self._follow = Some(cx.spawn(async move |this, cx| {
+            while events.recv_async().await.is_ok() {
+                while events.try_recv().is_ok() {}
+                let Ok(check) = this.update(cx, |d, cx| d.check_rows(cx)) else {
+                    return;
+                };
+                check.await;
+            }
+        }));
+    }
+
+    /// Asks the engine again which of the rows are open.
+    fn check_rows(&self, cx: &mut Context<Self>) -> Task<()> {
+        let Some(engine) = self.engine.clone() else {
+            return Task::ready(());
+        };
+        let rows: Vec<RowId> = self.rows.keys().cloned().collect();
+        cx.spawn(async move |this, cx| {
+            for id in rows {
+                let gone = match engine.call(Command::RowGet { id: id.clone() }).await {
+                    Ok(Reply::Row(d)) => !d.view.row.is_open(),
+                    Err(e) if e.code == ErrorCode::NotFound => true,
+                    _ => continue,
+                };
+                let _ = this.update(cx, |d, cx| {
+                    if d.rows.insert(id, gone) != Some(gone) {
+                        cx.notify();
+                    }
+                });
+            }
+        })
+    }
+
+    pub fn add_row(&mut self, row: &RowId, cx: &mut Context<Self>) {
+        self.rows.entry(row.clone()).or_default();
+        self.check_rows(cx).detach();
+    }
+
+    /// The row is closed, gone or not known.
+    pub fn is_gone(&self, row: Option<&RowId>) -> bool {
+        row.is_none_or(|r| self.rows.get(r).copied().unwrap_or_default())
+    }
+
+    fn is_stray(&self, (path, row): &Key) -> bool {
+        self.is_gone(row.as_ref()) || folder_gone(path)
+    }
+
+    fn lost_where(&self, keep: impl Fn(&Key) -> bool) -> Vec<crate::recovery::Lost> {
+        let all = self.all.iter().filter(|(k, _)| keep(k));
         all.map(|((path, row), d)| lost(path, row.as_ref(), &d.label, d.text.clone(), &d.base))
             .collect()
+    }
+
+    pub(super) fn lost(&self) -> Vec<crate::recovery::Lost> {
+        self.lost_where(|_| true)
+    }
+
+    /// Never saved by "Save all": the folder can be another row's by now.
+    fn stray(&self) -> Vec<crate::recovery::Lost> {
+        self.lost_where(|k| self.is_stray(k))
     }
 
     /// Newer edits here win.
@@ -176,6 +260,9 @@ impl Drafts {
         if self.all.contains_key(&key) {
             return false;
         }
+        if let Some(row) = &key.1 {
+            self.add_row(row, cx);
+        }
         self.all.insert(key, draft);
         cx.notify();
         true
@@ -184,31 +271,28 @@ impl Drafts {
     pub fn put(&mut self, path: &Path, row: &RowId, draft: Draft, cx: &mut Context<Self>) {
         self.all
             .insert((path.to_path_buf(), Some(row.clone())), draft);
+        self.add_row(row, cx);
         cx.notify();
     }
 
-    /// The row's own text of the file, else one whose row is gone or not known.
+    /// The row's own text of the file.
     pub fn take(&mut self, path: &Path, row: &RowId, cx: &mut Context<Self>) -> Option<Draft> {
-        let own = (path.to_path_buf(), Some(row.clone()));
-        let free = |(p, r): &&Key| p == path && r.as_ref().is_none_or(|r| self.gone.contains(r));
-        let key = match self.all.contains_key(&own) {
-            true => own,
-            false => self.all.keys().find(free)?.clone(),
-        };
+        self.take_key(&(path.to_path_buf(), Some(row.clone())), cx)
+    }
+
+    pub fn take_key(&mut self, key: &Key, cx: &mut Context<Self>) -> Option<Draft> {
         cx.notify();
-        self.all.remove(&key)
+        self.all.remove(key)
     }
 
-    /// The rows that texts are kept for.
-    pub fn rows(&self) -> HashSet<RowId> {
-        self.all.keys().filter_map(|(_, r)| r.clone()).collect()
-    }
-
-    pub fn set_gone(&mut self, row: RowId, gone: bool) {
-        match gone {
-            true => self.gone.insert(row),
-            false => self.gone.remove(&row),
-        };
+    /// The first text of the file whose row is closed or not known, and which I did not `leave`.
+    fn offer(&self, path: &Path, row: &RowId, leave: &HashSet<Key>) -> Option<(&Key, &Draft)> {
+        self.all.iter().find(|(k, _)| {
+            k.0 == path
+                && k.1.as_ref() != Some(row)
+                && self.is_gone(k.1.as_ref())
+                && !leave.contains(k)
+        })
     }
 
     fn names(&self) -> Vec<String> {
@@ -234,9 +318,19 @@ impl Drafts {
         cx.notify();
     }
 
-    /// Writes each draft. One that would drop another change is kept: opening the file asks.
+    /// Writes each draft of an open row. One that would drop another change is kept: opening the
+    /// file asks.
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        for (key, draft) in &self.all {
+        let check = self.check_rows(cx);
+        cx.spawn(async move |this, cx| {
+            check.await;
+            this.update(cx, |d, cx| d.save_known(cx))
+        })
+        .detach();
+    }
+
+    fn save_known(&mut self, cx: &mut Context<Self>) {
+        for (key, draft) in self.all.iter().filter(|(k, _)| !self.is_stray(k)) {
             let (key, draft) = (key.clone(), draft.clone());
             cx.spawn(async move |this, cx| {
                 let (p, d) = (key.0.clone(), draft.clone());
@@ -398,6 +492,151 @@ impl FilesView {
         vec![lost(path, Some(&self.row), &self.label, text, &self.base)]
     }
 
+    /// The open file's unsaved edits, when nothing may write them.
+    fn stray(&self, cx: &App) -> Vec<crate::recovery::Lost> {
+        let kept = cx.try_global::<KeptDrafts>();
+        let gone = kept.is_some_and(|d| d.0.read(cx).is_gone(Some(&self.row)))
+            || self.selected.as_deref().is_some_and(folder_gone);
+        if gone { self.lost(cx) } else { Vec::new() }
+    }
+
+    /// Tells the quit question and the recovery file about this tab.
+    pub(super) fn watch_unsaved(cx: &mut Context<Self>) {
+        let me = cx.entity();
+        crate::unsaved::watch(
+            &me,
+            cx,
+            |v, _| v.unsaved_name(),
+            |v, window, cx| {
+                if v.dirty && v.stray(cx).is_empty() {
+                    v.write(None, window, cx)
+                }
+            },
+        );
+        crate::unsaved::watch_stray(&me, cx, Self::stray, |v, cx| {
+            if !v.stray(cx).is_empty() {
+                v.dirty = false;
+                cx.notify();
+            }
+        });
+        crate::recovery::keep(&me, cx, Self::lost);
+        let drafts = drafts(cx);
+        cx.observe(&drafts, |_, _, cx| cx.notify()).detach();
+    }
+
+    /// Text of the open file that another row left, and what to call it.
+    pub(super) fn offer(&self, cx: &App) -> Option<(Key, String)> {
+        let drafts = cx.try_global::<KeptDrafts>()?.0.read(cx);
+        let (key, d) = drafts.offer(self.selected.as_ref()?, &self.row, &self.left)?;
+        let from = match d.label.as_str() {
+            "" => "an earlier version".to_owned(),
+            label => label.to_owned(),
+        };
+        Some((key.clone(), from))
+    }
+
+    /// Puts that text in the editor, still unsaved. What it started from comes with it, so a save
+    /// asks when the file here is not the same.
+    pub(super) fn use_unsaved(
+        &mut self,
+        _: &UseUnsaved,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some((key, from)), None) = (self.offer(cx), self.saving) else {
+            return cx.propagate();
+        };
+        if self.read_only() {
+            self.note = Some("This file is read only here, so the text cannot go in.".into());
+            return cx.notify();
+        }
+        let Some(d) = drafts(cx).update(cx, |d, cx| d.take_key(&key, cx)) else {
+            return;
+        };
+        self._load_task = None;
+        self._disk_task = None;
+        self.base = d.base;
+        if self.editor.is_some() {
+            self.replace_text(d.text, window, cx);
+            self.changed(cx);
+        } else {
+            self.dirty = true;
+            self.show(&key.0, d.text, None, window, cx);
+        }
+        self.note = Some(format!(
+            "This is the unsaved text from {from}. Undo takes it out."
+        ));
+        self.check_disk(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn leave_unsaved(
+        &mut self,
+        _: &LeaveUnsaved,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((key, _)) = self.offer(cx) else {
+            return cx.propagate();
+        };
+        self.left.insert(key);
+        cx.notify();
+    }
+
+    pub(super) fn delete_unsaved(
+        &mut self,
+        _: &DeleteUnsaved,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((key, _)) = self.offer(cx) else {
+            return cx.propagate();
+        };
+        drafts(cx).update(cx, |d, cx| d.take_key(&key, cx));
+        cx.notify();
+    }
+
+    pub(super) fn render_offer(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (_, from) = self.offer(cx)?;
+        let theme = cx.theme();
+        let button = |id: &'static str, label: &'static str, keys: &'static str| {
+            Button::new(id)
+                .debug_selector(move || id.into())
+                .label(label)
+                .xsmall()
+                .child(crate::keymap::key_hint(&crate::keymap::display_keys(keys)))
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .flex_wrap()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .text_xs()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.secondary)
+                .child(div().min_w_0().child(format!("Unsaved text from {from}")))
+                .child(
+                    button("files-unsaved-use", "Use it", USE_KEYS)
+                        .on_click(cx.listener(|v, _, w, cx| v.use_unsaved(&UseUnsaved, w, cx))),
+                )
+                .child(
+                    button("files-unsaved-leave", "Leave it", LEAVE_KEYS)
+                        .on_click(cx.listener(|v, _, w, cx| v.leave_unsaved(&LeaveUnsaved, w, cx))),
+                )
+                .child(
+                    button("files-unsaved-delete", "Delete", DELETE_KEYS)
+                        .danger()
+                        .on_click(
+                            cx.listener(|v, _, w, cx| v.delete_unsaved(&DeleteUnsaved, w, cx)),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Unsaved edits outlive their editor as a draft.
     pub(super) fn keep_draft(&mut self, cx: &mut App) {
         if let (true, Some(path), Some(editor)) = (self.dirty, &self.selected, &self.editor) {
@@ -529,6 +768,16 @@ impl FilesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(e) = &self.editor {
+            self.base.replaced.insert(hash(&e.read(cx).value()));
+        }
+        self.base.show(bytes);
+        self.dirty = false;
+        self.replace_text(text, window, cx);
+        self.load_file_changes(window, cx);
+    }
+
+    fn replace_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.clone() else {
             return;
         };
@@ -544,9 +793,6 @@ impl FilesView {
             }
             v.snapshot(&old, cursor);
         }
-        self.base.replaced.insert(hash(&old));
-        self.base.show(bytes);
-        self.dirty = false;
         if let Some(e) = &self.endings {
             e.hold(cx);
         }
@@ -558,7 +804,6 @@ impl FilesView {
             Some(k) => window.focus(&k, cx),
             None => window.blur(cx),
         }
-        self.load_file_changes(window, cx);
     }
 
     /// Saves the open file on the background executor, then opens `then` if it saved.
@@ -647,7 +892,8 @@ impl FilesView {
         cx: &mut Context<Self>,
     ) {
         crate::unsaved::save_asked(cx);
-        let (name, loads, gone) = (self.open_name(), self.loads, disk.is_none());
+        let name = labelled(self.open_name(), &self.label);
+        let (loads, gone) = (self.loads, disk.is_none());
         let undone = disk == self.base.bytes;
         let did = if gone { "was deleted" } else { "changed" };
         self.disk_note = Some(format!("{name} {did} on disk, so nothing was saved yet."));

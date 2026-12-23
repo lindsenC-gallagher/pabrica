@@ -82,7 +82,10 @@ gpui::actions!(
         ToggleProblems,
         PeekDefinition,
         ToggleChanges,
-        FindHere
+        FindHere,
+        UseUnsaved,
+        LeaveUnsaved,
+        DeleteUnsaved
     ]
 );
 
@@ -144,6 +147,11 @@ const SAVE_KEYS: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-s"
 };
+
+/// For text another row left. None is a vim key or a page's key.
+const USE_KEYS: &str = "alt-u";
+const LEAVE_KEYS: &str = "alt-shift-u";
+const DELETE_KEYS: &str = "alt-shift-d";
 
 /// Folders the tree leaves out: version control and build output.
 const SKIP: [&str; 7] = [
@@ -406,6 +414,8 @@ pub struct FilesView {
     dirty: bool,
     /// What a save compares the disk with.
     base: Base,
+    /// Texts of closed rows that I said to leave.
+    left: std::collections::HashSet<files_disk::Key>,
     /// How the open file differs from the disk, shown ahead of `note`.
     disk_note: Option<String>,
     /// Raised whenever another file, or none, takes the editor's place.
@@ -478,6 +488,9 @@ impl FilesView {
                 KeyBinding::new("f12", GoToDefinition, Some(CONTEXT)),
                 KeyBinding::new("shift-f12", FindReferences, Some(CONTEXT)),
                 KeyBinding::new(SAVE_KEYS, SaveFile, Some(CONTEXT)),
+                KeyBinding::new(USE_KEYS, UseUnsaved, Some(CONTEXT)),
+                KeyBinding::new(LEAVE_KEYS, LeaveUnsaved, Some(CONTEXT)),
+                KeyBinding::new(DELETE_KEYS, DeleteUnsaved, Some(CONTEXT)),
                 KeyBinding::new("j", TreeDown, Some(TREE)),
                 KeyBinding::new("down", TreeDown, Some(TREE)),
                 KeyBinding::new("k", TreeUp, Some(TREE)),
@@ -504,17 +517,11 @@ impl FilesView {
                 KeyBinding::new("/", FindHere, Some(TREE)),
             ]);
         }
-        crate::unsaved::watch(
-            &cx.entity(),
-            cx,
-            |v, _| v.unsaved_name(),
-            |v, window, cx| {
-                if v.dirty {
-                    v.write(None, window, cx)
-                }
-            },
-        );
-        crate::recovery::keep(&cx.entity(), cx, Self::lost);
+        Self::watch_unsaved(cx);
+        drafts(cx).update(cx, |d, cx| {
+            d.follow(engine.clone(), cx);
+            d.add_row(&row, cx);
+        });
         let (engine_kept, row_kept) = (engine.clone(), row.clone());
         cx.spawn(async move |this, cx| {
             let vim = match engine.call(Command::ConfigGet).await {
@@ -522,23 +529,10 @@ impl FilesView {
                 _ => false,
             };
             let reply = engine.call(Command::RowFolder { id: row.clone() }).await;
-            let mut label = String::new();
-            let mut rows = cx.update(|cx| drafts(cx).read(cx).rows());
-            rows.insert(row.clone());
-            for id in rows {
-                let gone = match engine.call(Command::RowGet { id: id.clone() }).await {
-                    Ok(Reply::Row(d)) => {
-                        let r = &d.view.row;
-                        if r.id == row {
-                            label = format!("{} {}", r.short_ref(), r.title);
-                        }
-                        !r.is_open()
-                    }
-                    Err(e) => e.code == ErrorCode::NotFound,
-                    Ok(_) => false,
-                };
-                cx.update(|cx| drafts(cx).update(cx, |d, _| d.set_gone(id, gone)));
-            }
+            let label = match engine.call(Command::RowGet { id: row }).await {
+                Ok(Reply::Row(d)) => format!("{} {}", d.view.row.short_ref(), d.view.row.title),
+                _ => String::new(),
+            };
             let _ = this.update(cx, |v, cx| {
                 v.label = label;
                 if vim {
@@ -614,6 +608,7 @@ impl FilesView {
             refs_scroll: ScrollHandle::new(),
             dirty: false,
             base: Base::default(),
+            left: Default::default(),
             disk_note: None,
             loads: 0,
             saving: None,
@@ -2040,6 +2035,7 @@ impl Render for FilesView {
                     .children(msg.map(|m| div().text_color(theme.muted_foreground).child(m)))
             });
         let tabs = self.render_tabs(cx);
+        let offer = self.render_offer(cx);
         let peek = self.render_peek(cx);
         let refs = self.render_refs(cx);
         let problems = self.render_problems(cx);
@@ -2051,6 +2047,9 @@ impl Render for FilesView {
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::find_references))
             .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::use_unsaved))
+            .on_action(cx.listener(Self::leave_unsaved))
+            .on_action(cx.listener(Self::delete_unsaved))
             .on_action(cx.listener(Self::quick_open))
             .on_action(cx.listener(Self::find_in_files))
             .on_action(cx.listener(|v, _: &QuickNext, _, cx| v.quick_step(1, cx)))
@@ -2106,6 +2105,7 @@ impl Render for FilesView {
                     .relative()
                     .children(tabs)
                     .children(status)
+                    .children(offer)
                     .child(body)
                     .children(peek)
                     .children(refs)

@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Files tab: a worktree can be removed while it has unsaved text (2026-12-23).** The check before the removal looks only at git, so it does not see text that is not saved yet. The text is kept, and quitting offers to copy it, but it can no longer be saved to its file. Let the check ask the window first.
+
 - **REST: secrets under 6 characters are not hidden in a response (2026-12-23).** Hiding a short one would also hide ordinary text that happens to match. Decide whether to hide them anyway, or to warn when one is stored.
 
 - **REST: Make secret does not clear the clipboard (2026-12-23).** If you copied the value before, it is still there. Decide whether pabrica should clear it when the clipboard holds that exact value.
