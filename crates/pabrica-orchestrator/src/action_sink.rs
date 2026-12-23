@@ -46,7 +46,8 @@ impl ActionSink {
         Self { tx, dropped }
     }
 
-    pub(crate) fn record(&self, a: ActionRecord) {
+    pub(crate) fn record(&self, mut a: ActionRecord) {
+        a.cut_urls();
         self.send(Msg::Record(a));
     }
 

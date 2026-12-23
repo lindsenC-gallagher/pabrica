@@ -266,11 +266,7 @@ impl Workspace {
         } else if is(&ToggleKeyHints) {
             self.toggle_key_hints(window, cx);
         } else if is(&AskClaude) {
-            if self.chat_open {
-                self.close_chat(window, cx);
-            } else {
-                self.ask_claude(window, cx);
-            }
+            self.ask_claude(window, cx);
         } else if is(&keymap::NextAppTab) {
             self.step_tab(true, cx);
         } else if is(&keymap::PrevAppTab) {

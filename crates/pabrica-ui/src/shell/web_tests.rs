@@ -189,3 +189,78 @@ fn a_message_goes_out_with_the_page_shown_now() {
         });
     });
 }
+
+#[test]
+fn ask_claude_with_another_prs_chat_open_opens_this_prs_chat() {
+    with_tab(|ws, cx| {
+        let press = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| crate::webview::run_app("pabrica::AskClaude", true, cx));
+            settle(cx);
+        };
+        let open_about = |cx: &mut VisualTestContext| {
+            ws.read_with(cx, |w, cx| {
+                w.chat_open
+                    .then(|| w.chat_panel.read(cx).about().cloned())
+                    .flatten()
+            })
+        };
+        press(cx);
+        go_to(&ws, "https://github.com/acme/app/pull/490", cx);
+        assert_eq!(
+            open_about(cx),
+            pr_from_url(URL).map(EntityRef::Pr),
+            "still the first"
+        );
+        press(cx);
+        let second = pr_from_url("https://github.com/acme/app/pull/490").map(EntityRef::Pr);
+        assert_eq!(open_about(cx), second);
+        press(cx);
+        assert!(!ws.read_with(cx, |w, _| w.chat_open), "its own chat closes");
+    });
+}
+
+#[test]
+fn a_prs_chat_on_the_board_is_about_that_pr_whatever_row_is_selected() {
+    with_tab(|ws, cx| {
+        let pr = pr_from_url(URL).map(EntityRef::Pr).unwrap();
+        ws.update_in(cx, |w, window, cx| {
+            w.go(Route::Board, window, cx);
+            let a = crate::chat::AskAbout {
+                target: pr.clone(),
+                prompt: None,
+            };
+            w.ask_about(&a, window, cx);
+        });
+        settle(cx);
+        ws.update(cx, |w, cx| {
+            w.board.update(cx, |b, cx| {
+                b.select_entity(&EntityRef::Row("row_review".into()), cx)
+            })
+        });
+        cx.simulate_input("Hi");
+        cx.simulate_keystrokes("enter");
+        ws.read_with(cx, |w, cx| {
+            assert_ne!(
+                w.screen(cx).focus.as_ref(),
+                Some(&pr),
+                "the row is selected"
+            );
+            let sent = &w.chat_panel.read(cx).convo.messages[0];
+            assert_eq!(sent.context_label.as_deref(), Some("PR #482 acme/app"));
+        });
+    });
+}
+
+#[test]
+fn another_chat_picked_while_one_loads_is_not_busy() {
+    with_tab(|ws, cx| {
+        let chat = ws.read_with(cx, |w, _| w.chat_panel.clone());
+        chat.update(cx, |c, cx| {
+            c.open_subject(pr_from_url(URL).map(EntityRef::Pr).unwrap(), None, cx);
+            assert!(c.busy(), "loading");
+            c.open_chat("another".into(), cx);
+        });
+        settle(cx);
+        assert!(!chat.read_with(cx, |c, _| c.busy()));
+    });
+}

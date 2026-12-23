@@ -53,7 +53,7 @@ struct Run {
     queued: Vec<String>,
     /// The assistant message being streamed.
     answer: Option<MessageId>,
-    /// The PR on screen when that message's question was sent.
+    /// The PR in the tab in front when that message's question was sent.
     about: Option<PrRef>,
     /// Card id to the CLI's permission request id.
     permissions: HashMap<String, String>,
@@ -264,7 +264,9 @@ impl Chats {
         }
         let answer = MessageId::new();
         run.answer = Some(answer.clone());
-        run.about = match context.as_ref().and_then(|c| c.focus.as_ref()) {
+        // Only a tab in front says so: behind the chat, the board may have any row selected.
+        let front = context.as_ref().filter(|c| c.tab.is_some());
+        run.about = match front.and_then(|c| c.focus.as_ref()) {
             Some(EntityRef::Pr(pr)) => Some(pr.clone()),
             _ => None,
         };

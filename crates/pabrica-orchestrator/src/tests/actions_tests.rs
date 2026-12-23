@@ -260,3 +260,65 @@ async fn a_call_with_a_bad_token_is_not_logged() {
     );
     assert!(all.iter().all(|a| a.name != "api.connect"), "{all:?}");
 }
+
+#[tokio::test]
+async fn no_address_in_the_log_shows_its_query_or_password() {
+    let full = "https://me:pw@a.example/cb/x?code=s3cret#t=s3cret";
+    let store = Arc::new(MemoryStore::new());
+    let h = H::with(store.clone(), LiveDriver::default(), Config::default());
+    // Written by an older version.
+    let old = ActionRecord {
+        id: 0,
+        at: chrono::Utc::now(),
+        actor: Actor::Me,
+        kind: ActionKind::UiEvent,
+        name: "web.navigate".into(),
+        target: Some(full.into()),
+        error: None,
+        payload: serde_json::json!({ "from": [full], "n": 1 }),
+    };
+    store.apply(vec![Change::Action(old)]).await.unwrap();
+    let item = |name: &str, target: Option<&str>, payload| ActionLogItem {
+        at: None,
+        kind: ActionKind::UiEvent,
+        name: name.into(),
+        target: target.map(str::to_owned),
+        error: None,
+        payload,
+    };
+    h.call(Command::ActionsRecordMany {
+        items: vec![
+            item("prs.open", Some(full), serde_json::Value::Null),
+            // Typed without a scheme.
+            item(
+                "web.bad_address",
+                None,
+                serde_json::json!({ "error": "a.example/cb?code=s3cret" }),
+            ),
+        ],
+    })
+    .await;
+    let _ = h
+        .engine
+        .call(Command::WebTitle {
+            url: format!("{full}&title"),
+        })
+        .await;
+    h.logged("web.title").await;
+    let told = h.actions(serde_json::json!({})).await;
+    let nav = told.iter().find(|a| a.name == "web.navigate").unwrap();
+    assert_eq!(nav.target.as_deref(), Some("https://a.example/cb/x"));
+    assert_eq!(nav.payload["from"][0], "https://a.example/cb/x");
+    let told = serde_json::to_string(&told).unwrap();
+    assert!(
+        !told.contains("s3cret") && !told.contains("me:pw"),
+        "{told}"
+    );
+    // New lines are stored without it, and the old one is not touched.
+    let kept = store.actions(&ActionFilter::default()).await.unwrap();
+    let full: Vec<_> = (kept.iter())
+        .filter(|a| serde_json::to_string(a).unwrap().contains("s3cret"))
+        .map(|a| a.name.as_str())
+        .collect();
+    assert_eq!(full, ["web.navigate"]);
+}

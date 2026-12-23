@@ -767,6 +767,22 @@ impl ChatPanel {
         cx.notify();
     }
 
+    /// What a message says is on screen. With no tab in front, a PR's chat stays about that PR:
+    /// the row selected on the board may be any other.
+    fn context(&self) -> Option<ScreenContext> {
+        let mut c = self.context.clone()?;
+        if let Some(own) = self.about().filter(|_| c.tab.is_none())
+            && c.focus.as_ref() != Some(own)
+        {
+            c.summary = format!("{}. Looking at {}", c.page.label(), own.key());
+            c.focus = Some(own.clone());
+            c.focus_label = None;
+            c.selection.clear();
+            c.detail = None;
+        }
+        Some(c)
+    }
+
     /// Reads the screen again, as a page can move on without telling the panel.
     fn refresh_context(&mut self, cx: &mut Context<Self>) {
         if let Some(now) = self.fresh.clone().and_then(|read| read(cx)) {
@@ -848,8 +864,11 @@ impl ChatPanel {
         .detach();
     }
 
-    fn open_chat(&mut self, id: ChatId, cx: &mut Context<Self>) {
-        self.opening = None;
+    pub(crate) fn open_chat(&mut self, id: ChatId, cx: &mut Context<Self>) {
+        // The one that was loading made it look busy.
+        if self.opening.take().is_some() {
+            self.convo.busy = false;
+        }
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let reply = engine.call(Command::ChatGet { id }).await;
@@ -928,7 +947,7 @@ impl ChatPanel {
             return;
         }
         self.refresh_context(cx);
-        let context = outgoing_context(self.context.as_ref(), self.include_context);
+        let context = outgoing_context(self.context().as_ref(), self.include_context);
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         cx.emit(ChatPanelEvent::Close);
         let engine = self.engine.clone();
@@ -953,7 +972,7 @@ impl ChatPanel {
         if self.opening.is_some() {
             return;
         }
-        let context = outgoing_context(self.context.as_ref(), self.include_context);
+        let context = outgoing_context(self.context().as_ref(), self.include_context);
         let label = context.as_ref().map(context_label);
         let engine = self.engine.clone();
         let existing = self.convo.id().cloned();
@@ -1528,7 +1547,7 @@ impl ChatPanel {
                 .text_color(cx.theme().muted_foreground)
                 .child("Ask about the board, or about what is on screen."),
         );
-        for (i, q) in suggestions(self.context.as_ref()).into_iter().enumerate() {
+        for (i, q) in suggestions(self.context().as_ref()).into_iter().enumerate() {
             col = col.child(
                 Button::new(("chat-suggest", i))
                     .label(q)
@@ -1545,7 +1564,7 @@ impl ChatPanel {
 
     fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let chip = match (&self.context, self.include_context) {
+        let chip = match (&self.context(), self.include_context) {
             (Some(ctx), true) => h_flex()
                 .gap_1()
                 .px_2()

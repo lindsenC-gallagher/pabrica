@@ -543,7 +543,11 @@ impl Core {
                     .store
                     .actions(&f)
                     .await
-                    .map(Reply::Actions)
+                    .map(|mut all| {
+                        // Lines from before 2026-12-23 are stored with whole addresses.
+                        all.iter_mut().for_each(ActionRecord::cut_urls);
+                        Reply::Actions(all)
+                    })
                     .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
             }
             // `command` already logged these.

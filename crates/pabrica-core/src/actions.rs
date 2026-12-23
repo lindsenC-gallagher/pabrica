@@ -143,6 +143,53 @@ pub struct ActionRecord {
     pub payload: serde_json::Value,
 }
 
+/// An address without user name, query and fragment, as sign-in codes and passwords are in those.
+pub fn bare_url(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.split(':').next().unwrap_or_default().to_owned();
+    };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.rsplit('@').next().unwrap_or(host);
+    format!("{scheme}://{host}/{path}")
+}
+
+/// [`bare_url`] for each address in a text. One typed by hand may have no scheme.
+fn bare_urls(text: &str) -> String {
+    let word = |w: &str| {
+        if w.contains("://") || w.starts_with("data:") {
+            return bare_url(w);
+        }
+        let w = w.split(['?', '#']).next().unwrap_or_default();
+        w.rsplit('@').next().unwrap_or(w).to_owned()
+    };
+    text.split(' ').map(word).collect::<Vec<_>>().join(" ")
+}
+
+impl ActionRecord {
+    /// Cuts the addresses in it: every one in a `web.*` line, else a text that is one as a whole.
+    pub fn cut_urls(&mut self) {
+        let web = self.name.starts_with("web.");
+        let cut = |s: &mut String| {
+            if web {
+                *s = bare_urls(s);
+            } else if s.starts_with("https://") || s.starts_with("http://") {
+                *s = bare_url(s);
+            }
+        };
+        fn walk(v: &mut serde_json::Value, cut: &impl Fn(&mut String)) {
+            match v {
+                serde_json::Value::String(s) => cut(s),
+                serde_json::Value::Array(a) => a.iter_mut().for_each(|v| walk(v, cut)),
+                serde_json::Value::Object(o) => o.values_mut().for_each(|v| walk(v, cut)),
+                _ => {}
+            }
+        }
+        self.target.iter_mut().chain(&mut self.error).for_each(cut);
+        walk(&mut self.payload, &cut);
+    }
+}
+
 /// One line of `actions.record_many`: the window batches what it saw and sends it every 250 ms.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ActionLogItem {
@@ -520,6 +567,29 @@ pub fn setting_changes(current: &serde_json::Value, patch: &serde_json::Value) -
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_address_loses_its_secrets_and_other_words_do_not_change() {
+        for (url, want) in [
+            (
+                "https://me:pw@a.example/cb/x?code=s3cret&b=1#t=s3cret",
+                "https://a.example/cb/x",
+            ),
+            ("https://a.example?sig=s3cret", "https://a.example/"),
+            ("https://a.example/#s3cret", "https://a.example/"),
+            ("data:text/html,s3cret", "data"),
+        ] {
+            assert_eq!(bare_url(url), want);
+            assert_eq!(bare_urls(url), want);
+        }
+        assert_eq!(bare_urls("me:pw@a.example/cb?code=s3cret"), "a.example/cb");
+        let error = "WebView2 error: code 0x8007";
+        assert_eq!(bare_urls(error), error);
+        assert_eq!(
+            bare_urls("no page at https://a.example/x?k=s3cret now"),
+            "no page at https://a.example/x now"
+        );
+    }
 
     #[test]
     fn a_log_line_keeps_its_words_and_loses_its_secrets() {

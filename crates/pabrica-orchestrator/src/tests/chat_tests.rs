@@ -106,7 +106,7 @@ async fn a_pr_has_one_chat_that_drafts_a_reply_i_edit_and_post() {
 }
 
 #[tokio::test]
-async fn a_card_asked_for_on_another_prs_page_is_not_posted() {
+async fn a_card_asked_for_on_another_prs_tab_is_not_posted() {
     let h = H::new();
     let own = pr_ref();
     let other = PrRef {
@@ -114,8 +114,15 @@ async fn a_card_asked_for_on_another_prs_page_is_not_posted() {
         ..own.clone()
     };
     let chat = h.chat_for(EntityRef::Pr(own.clone())).await;
-    for (n, (seen, posts)) in [(other, false), (own, true)].into_iter().enumerate() {
+    // Without a tab in front, the board may have any other row selected.
+    let cases = [
+        (other.clone(), Some("Web tab"), false),
+        (own, Some("Web tab"), true),
+        (other, None, true),
+    ];
+    for (n, (seen, tab, posts)) in cases.into_iter().enumerate() {
         let mut context = ScreenContext::page_only(Page::Board);
+        context.tab = tab.map(str::to_owned);
         context.focus = Some(EntityRef::Pr(seen));
         h.call(Command::ChatSend {
             chat: chat.clone(),
@@ -136,7 +143,7 @@ async fn a_card_asked_for_on_another_prs_page_is_not_posted() {
         h.deltas_until(is_done).await;
         let done = h.approve(&chat, None).await;
         assert_eq!(done.is_ok(), posts, "{n}: {done:?}");
-        assert_eq!(h.acted().len(), usize::from(posts));
+        assert_eq!(h.acted().len(), n, "{n}");
     }
 }
 

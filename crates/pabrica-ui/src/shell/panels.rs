@@ -244,7 +244,7 @@ impl Workspace {
         }
         let web = |url: String| {
             let pr = pr_from_url(&url).map(EntityRef::Pr).into_iter().collect();
-            (format!("Web tab: {}", bare_url(&url)), pr)
+            (format!("Web tab: {}", pabrica_core::bare_url(&url)), pr)
         };
         if self.term_active {
             let title = self.term.as_ref().map_or("", |(_, _, t)| t.as_str());
@@ -346,9 +346,14 @@ impl Workspace {
     }
 
     /// Ask Claude: on a PR's web tab it opens that PR's own chat, as cards post on the chat's PR.
+    /// Again closes the chat, unless it is another PR's.
     pub(super) fn ask_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pr = (self.shown_web(cx).and_then(|_| self.screen(cx).focus))
-            .filter(|e| matches!(e, EntityRef::Pr(_)));
+        let is_pr = |e: &EntityRef| matches!(e, EntityRef::Pr(_));
+        let pr = (self.shown_web(cx).and_then(|_| self.screen(cx).focus)).filter(is_pr);
+        let about = self.chat_panel.read(cx).about().cloned().filter(is_pr);
+        if self.chat_open && (pr.is_none() || about.is_none() || pr == about) {
+            return self.close_chat(window, cx);
+        }
         self.open_chat(window, cx);
         if let Some(pr) = pr {
             self.chat_panel.update(cx, |c, cx| {
@@ -613,35 +618,6 @@ impl Workspace {
             Page::Timesheet => self.timesheet.clone().into_any_element(),
             Page::Prs => self.prs.clone().into_any_element(),
             Page::Settings => self.settings.clone().into_any_element(),
-        }
-    }
-}
-
-/// A page's address for Claude: no user name, query or fragment, as sign-in codes are in those.
-fn bare_url(url: &str) -> String {
-    let url = url.split(['?', '#']).next().unwrap_or_default();
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.split(':').next().unwrap_or_default().to_owned();
-    };
-    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = host.rsplit('@').next().unwrap_or(host);
-    format!("{scheme}://{host}/{path}")
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn claude_gets_a_page_address_without_its_secrets() {
-        for (url, want) in [
-            (
-                "https://me:pw@a.example/cb/x?code=s3cret&b=1#t=s3cret",
-                "https://a.example/cb/x",
-            ),
-            ("https://a.example?sig=s3cret", "https://a.example/"),
-            ("https://a.example/#s3cret", "https://a.example/"),
-            ("data:text/html,s3cret", "data"),
-        ] {
-            assert_eq!(super::bare_url(url), want);
         }
     }
 }
