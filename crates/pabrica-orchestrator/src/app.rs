@@ -39,6 +39,7 @@ pub fn start(paths: &Paths) -> anyhow::Result<App> {
         Ok(None) => {}
         Err(e) => tracing::error!("the staged restore failed: {e:#}"),
     }
+    crate::rest::remove_leftovers(&paths.rest_dir(), crate::rest::running_pabricas);
     let config = ConfigStore::open(paths.config_file()).context("reading the config")?;
     config.keep_copies_in(paths.data_dir.join("backups").join("config"));
     // A broken watcher only costs live reload.

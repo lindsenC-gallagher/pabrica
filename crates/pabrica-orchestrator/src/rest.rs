@@ -26,6 +26,44 @@ pub fn handles(c: &Command) -> bool {
     matches!(c, Command::RestSend(_))
 }
 
+/// The process that wrote `name`, when it is what a killed `write_atomic` leaves of a REST file:
+/// `.<file>.<pid>.tmp`, which may have plain secrets in it.
+fn leftover(name: &str) -> Option<u32> {
+    let (file, pid) = name
+        .strip_prefix('.')?
+        .strip_suffix(".tmp")?
+        .rsplit_once('.')?;
+    let ours = file == ENV_FILE || file.strip_suffix(".http").is_some_and(|f| !f.is_empty());
+    let digits = pid.bytes().all(|b| b.is_ascii_digit());
+    (ours && digits).then(|| pid.parse().ok())?
+}
+
+/// Deletes the leftovers in `dir` whose writer is not a running pabrica.
+pub fn remove_leftovers(dir: &Path, running: impl FnOnce() -> Vec<u32>) {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let found: Vec<_> = files
+        .filter_map(|e| Some((leftover(e.file_name().to_str()?)?, e)))
+        // Of the entry itself, so a link is not a file here.
+        .filter(|(_, e)| e.file_type().is_ok_and(|t| t.is_file()))
+        .collect();
+    if found.is_empty() {
+        return;
+    }
+    let running = running();
+    for (_, e) in found.iter().filter(|(pid, _)| !running.contains(pid)) {
+        if let Err(err) = std::fs::remove_file(e.path()) {
+            tracing::warn!("could not delete {}: {err}", e.path().display());
+        }
+    }
+}
+
+pub fn running_pabricas() -> Vec<u32> {
+    let all = crate::outside::running().into_iter();
+    all.filter(|p| p.name.to_lowercase().starts_with("pabrica"))
+        .map(|p| p.pid)
+        .collect()
+}
+
 /// Sends off the engine loop: a slow server must not stall the board.
 pub fn spawn(
     command: Command,
@@ -242,6 +280,40 @@ mod tests {
     use pabrica_integrations::{HttpError, HttpResponse};
 
     use super::*;
+
+    #[test]
+    fn files_a_killed_save_left_go_and_nothing_else_does() {
+        let d = tempfile::tempdir().unwrap();
+        let gone = [".http-client.env.json.41.tmp", ".my api.http.42.tmp"];
+        let kept = [
+            ".http-client.env.json.77.tmp",
+            "http-client.env.json.41.tmp",
+            ".http-client.env.json.tmp",
+            ".http-client.env.json.41.tmp.bak",
+            ".http-client.env.json.4x.tmp",
+            ".http-client.env.json..tmp",
+            ".http.41.tmp",
+            ".notes.txt.41.tmp",
+            "a.http",
+            ENV_FILE,
+        ];
+        for n in gone.iter().chain(&kept) {
+            std::fs::write(d.path().join(n), "x").unwrap();
+        }
+        std::fs::create_dir(d.path().join(".b.http.41.tmp")).unwrap();
+        remove_leftovers(d.path(), || vec![77]);
+        for n in gone {
+            assert!(!d.path().join(n).exists(), "{n}");
+        }
+        for n in kept.iter().chain(&[".b.http.41.tmp"]) {
+            assert!(d.path().join(n).exists(), "{n}");
+        }
+        remove_leftovers(&d.path().join("no such folder"), || unreachable!());
+        assert!(
+            running_pabricas().contains(&std::process::id()),
+            "this test's own process"
+        );
+    }
 
     /// Records what was sent and answers with a fixed JSON body.
     #[derive(Default)]
