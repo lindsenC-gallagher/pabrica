@@ -322,6 +322,7 @@ impl RestPage {
         o.replaced.retain(|t| *t != text);
         o.replaced.push(old);
         o.undone = false;
+        o.endings.hold(cx);
         editor.update(cx, |e, cx| {
             e.replace_all(text, window, cx);
             e.set_cursor_position(at, window, cx);

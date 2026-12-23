@@ -123,6 +123,7 @@ Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Setti
   - A secret's value never shows, only whether it is set. That holds inside another value too: `Bearer {{token}}` shows as `Bearer ••••••`.
   - A plain-text value that looks like a secret is hidden as well (`looks_secret`: named token, password, secret or key, or in a known token form).
 - **Vim keys:** Settings → Keyboard → **Vim keys in the code editors** (`ui.editor.vim`; until you choose, it follows the keyboard style) gives the editor the Files tab's vim mode. A change applies at once.
+- **Line endings (2026-12-23):** new lines get the ending the file already uses, as in the Files tab.
   - It starts in normal mode, and goes back to it when you open another file. The mode, or the `:` command or `/` search you are typing, shows under the editor.
   - Every key in the table below works in both modes. `:w` saves too, and `u` also takes back a new request.
   - `K` shows what a variable is. `gd` and `gr` do nothing here, as there is no language server. `Ctrl+O` and `Ctrl+I` have no jump list here.

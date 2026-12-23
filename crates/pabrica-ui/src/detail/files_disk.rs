@@ -458,6 +458,9 @@ impl FilesView {
         self.base.replaced.insert(hash(&old));
         self.base.show(bytes);
         self.dirty = false;
+        if let Some(e) = &self.endings {
+            e.hold(cx);
+        }
         editor.update(cx, |e, cx| {
             e.replace_all(text, window, cx);
             e.set_cursor_position(at, window, cx);

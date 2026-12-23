@@ -1598,3 +1598,29 @@ fn older_text_of_a_file_comes_back_as_a_file_of_its_own() {
     let saved = std::fs::read_to_string(d.path().join("a (recovered 2).http"));
     assert_eq!(saved.unwrap(), "GET https://old\n");
 }
+
+#[test]
+fn new_lines_use_the_files_own_line_ending() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("a.http"), "GET https://a\r\n").unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    page.update_in(cx, |p, window, cx| {
+        p.open_file("a.http", window, cx);
+        p.focus_editor(window, cx);
+        p.vim = None;
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let text = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, cx| {
+            let e = p.open.as_ref().unwrap().editor.read(cx);
+            e.value().to_string()
+        })
+    };
+    cx.simulate_keystrokes("end enter x");
+    assert_eq!(text(cx), "GET https://a\r\nx\r\n");
+    page.update_in(cx, |p, window, cx| p.new_request(window, cx));
+    assert_eq!(text(cx).matches('\n').count(), 5);
+    assert_eq!(text(cx).matches("\r\n").count(), 5);
+}

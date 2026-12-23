@@ -370,6 +370,8 @@ impl RestPage {
             let editor = o.editor.clone();
             let text = editor.read(cx).value().to_string();
             if let Some(t) = edit(&text) {
+                // It has the text from before the last edit, which may hold the value too.
+                o.endings.hold(cx);
                 editor.update(cx, |e, cx| {
                     let at = e.cursor_position();
                     e.set_value(t, window, cx);

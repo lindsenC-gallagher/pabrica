@@ -27,6 +27,7 @@ use pabrica_core::rest::{RestResponse, RestSend};
 use pabrica_core::{Command, EngineHandle, Reply, SecretKey};
 
 use crate::detail::files::{
+    line_endings::LineEndings,
     vim::{Ask, Vim},
     vim_editor,
 };
@@ -141,6 +142,7 @@ struct Open {
     replaced: Vec<String>,
     /// Undo did, so the text may lack a change made on disk: saving it asks.
     undone: bool,
+    endings: LineEndings,
     _sub: Subscription,
 }
 
@@ -330,6 +332,7 @@ impl RestPage {
         };
         let save = out.save;
         let hover = out.ask == Some(Ask::Hover);
+        open.endings.hold(cx);
         // `u` sets the whole text, which sends no change event.
         if vim_editor::carry_out(out, &editor, true, window, cx) {
             self.parse(cx);
@@ -456,6 +459,7 @@ impl RestPage {
         }
         self.open = Some(Open {
             name: name.to_owned(),
+            endings: LineEndings::watch(&editor, window, cx),
             editor,
             saved: draft.saved,
             replaced: draft.replaced,
@@ -712,6 +716,7 @@ impl RestPage {
             v.snapshot(&text, open.editor.read(cx).cursor());
         }
         let (text, line) = add_request(&text, self.rows.len() + 1);
+        open.endings.hold(cx);
         open.editor.update(cx, |e, cx| {
             e.set_value(text, window, cx);
             e.set_cursor_position(
@@ -1773,19 +1778,22 @@ impl Render for RestPage {
         let toolbar = self.toolbar(cx);
         let files = self.file_list(window, cx);
         let editor: gpui::AnyElement = match &self.open {
-            Some(o) => Editor::new(&o.editor)
-                .readonly(vim_editor::holds_keys(self.vim.as_ref()))
-                .bordered(false)
-                .context_menu({
-                    let editor = o.editor.clone();
-                    move |menu, _, cx| {
-                        let menu = menu.menu("Make secret", Box::new(MakeSecret)).separator();
-                        let can = editor.read(cx).context_menu_capabilities();
-                        gpui_component::input::default_context_menu(menu, can)
-                    }
-                })
-                .h_full()
-                .into_any_element(),
+            Some(o) => {
+                let editor = Editor::new(&o.editor)
+                    .readonly(vim_editor::holds_keys(self.vim.as_ref()))
+                    .bordered(false)
+                    .context_menu({
+                        let editor = o.editor.clone();
+                        move |menu, _, cx| {
+                            let menu = menu.menu("Make secret", Box::new(MakeSecret)).separator();
+                            let can = editor.read(cx).context_menu_capabilities();
+                            gpui_component::input::default_context_menu(menu, can)
+                        }
+                    })
+                    .h_full();
+                let around = o.endings.around(div().size_full());
+                around.child(editor).into_any_element()
+            }
             None => div()
                 .p_4()
                 .text_sm()

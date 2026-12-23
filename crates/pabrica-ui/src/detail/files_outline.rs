@@ -574,8 +574,7 @@ impl FilesView {
     pub(super) fn render_sticky(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let editor = self.editor.as_ref()?;
         let e = editor.read(cx);
-        let row = e.visible_row_range()?.start;
-        let top = e.display_map().display_row_to_buffer_line(row) as u32;
+        let top = super::files_minimap::on_screen(e)?.0 as u32;
         let mut heads = symbols::sticky(&self.symbols, top, 3);
         // The headers hide the first lines of the view: what is under them counts too.
         if !heads.is_empty() {

@@ -26,6 +26,10 @@ type Lines = Rc<Vec<(u16, u16)>>;
 pub(super) struct Minimap {
     of: Option<(gpui::EntityId, u64)>,
     lines: Lines,
+    /// It was drawn last time.
+    shown: bool,
+    /// The mouse button went down on it, and is still down.
+    pressed: bool,
     /// Where the strip was last drawn, for clicks.
     bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
 }
@@ -77,17 +81,16 @@ fn bars(lines: &[(u16, u16)], h: f32) -> Vec<(f32, f32, f32)> {
     out
 }
 
-/// The buffer lines on screen.
-fn on_screen(e: &EditorState) -> Option<(usize, usize)> {
-    let rows = e.visible_row_range()?;
-    let line = |row| e.display_map().display_row_to_buffer_line(row);
-    Some((line(rows.start), line(rows.end.saturating_sub(1)) + 1))
+/// The file's lines on screen. The editor calls them rows, but does not count wrapped ones.
+pub(super) fn on_screen(e: &EditorState) -> Option<(usize, usize)> {
+    e.visible_row_range().map(|r| (r.start, r.end))
 }
 
 impl FilesView {
     /// Alt+M: the minimap shows, or not.
     pub(super) fn toggle_minimap(&mut self, cx: &mut Context<Self>) {
         self.minimap_on = !self.minimap_on;
+        self.minimap.shown = false;
         cx.notify();
     }
 
@@ -95,10 +98,15 @@ impl FilesView {
         let editor = self.editor.clone().filter(|_| self.minimap_on)?;
         let e = editor.read(cx);
         // The strip's own width counts, or it would come and go with every frame.
-        let shown = self.minimap.of.is_some();
+        let shown = self.minimap.shown;
         let wide = f32::from(e.input_bounds().size.width) + if shown { WIDTH } else { 0.0 };
-        if wide < CODE + WIDTH {
-            self.minimap.of = None;
+        // A file just opened has no width yet: what was there stays, so the code does not move.
+        self.minimap.shown = if e.input_bounds().size.width > px(0.0) {
+            wide >= CODE + WIDTH
+        } else {
+            shown
+        };
+        if !self.minimap.shown {
             return None;
         }
         let of = Some((editor.entity_id(), self.edits));
@@ -159,13 +167,33 @@ impl FilesView {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|v, ev: &gpui::MouseDownEvent, _, cx| {
+                        v.minimap.pressed = true;
                         v.minimap_to(ev.position.y, cx)
                     }),
                 )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|v, _, _, _| v.minimap.pressed = false),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|v, _, _, _| v.minimap.pressed = false),
+                )
+                // Not for a text selection dragged over it.
                 .on_mouse_move(cx.listener(|v, ev: &gpui::MouseMoveEvent, _, cx| {
-                    if ev.pressed_button == Some(MouseButton::Left) {
+                    if v.minimap.pressed && ev.pressed_button == Some(MouseButton::Left) {
                         v.minimap_to(ev.position.y, cx)
                     }
+                }))
+                .on_scroll(cx.listener(|v, ev: &gpui::ScrollEvent, _, cx| {
+                    if let Some(e) = &v.editor {
+                        e.update(cx, |e, cx| {
+                            let line = e.line_height().unwrap_or(px(20.0));
+                            let by = f64::from(f32::from(ev.delta.pixel_delta(line).y));
+                            scroll_to(e, -e.scroll_y_f64() - by, cx);
+                        });
+                    }
+                    cx.notify();
                 }))
                 .into_any_element(),
         )
@@ -181,12 +209,24 @@ impl FilesView {
         let line = line_at(f32::from(y - b.origin.y), n, f32::from(b.size.height));
         editor.update(cx, |e, cx| {
             let half = f64::from(f32::from(e.input_bounds().size.height)) / 2.0;
-            let all = e.content_height_f64();
-            let to = all * f64::from(line) / n.max(1) as f64 - half;
-            e.set_scroll_y_f64(-to.clamp(0.0, (all - half * 2.0).max(0.0)), cx);
+            let map = e.display_map();
+            // Long lines take several rows, and folded ones none.
+            let at = (line as usize).min(n.saturating_sub(1));
+            let row = match map.buffer_line_to_display_row_range(at) {
+                Some(rows) => rows.start as f32 + line.fract() * rows.len() as f32,
+                None => map.buffer_line_to_display_row(at) as f32,
+            };
+            let high = f64::from(f32::from(e.line_height().unwrap_or(px(20.0))));
+            scroll_to(e, f64::from(row) * high - half, cx);
         });
         cx.notify();
     }
+}
+
+/// Scrolls the code to `y` pixels from its start, or as near as it goes.
+fn scroll_to(e: &mut EditorState, y: f64, cx: &mut Context<EditorState>) {
+    let most = e.content_height_f64() - f64::from(f32::from(e.input_bounds().size.height));
+    e.set_scroll_y_f64(-y.clamp(0.0, most.max(0.0)), cx);
 }
 
 #[cfg(test)]

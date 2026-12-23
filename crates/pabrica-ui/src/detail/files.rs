@@ -14,6 +14,8 @@ mod files_disk;
 mod files_minimap;
 #[path = "files_outline.rs"]
 mod files_outline;
+#[path = "line_endings.rs"]
+pub(crate) mod line_endings;
 #[path = "lsp.rs"]
 mod lsp;
 #[path = "quick_open.rs"]
@@ -417,6 +419,8 @@ pub struct FilesView {
     /// The open file's version on the server, raised on each edit.
     version: i32,
     _editor_sub: Option<Subscription>,
+    /// For the open editor.
+    endings: Option<line_endings::LineEndings>,
     _idle: Task<()>,
     _release: Subscription,
     /// Vim keys, when `Config::editor_vim` says so.
@@ -599,6 +603,7 @@ impl FilesView {
             _disk_task: None,
             version: 1,
             _editor_sub: None,
+            endings: None,
             _idle: idle,
             _release: release,
             vim: None,
@@ -702,6 +707,7 @@ impl FilesView {
                 self.selected = None;
                 self.editor = None;
                 self._editor_sub = None;
+                self.endings = None;
                 self.symbols.clear();
                 self.ruler = None;
                 self.peek = None;
@@ -860,6 +866,7 @@ impl FilesView {
         self.watch(path, window, cx);
         self.selected = Some(path.to_path_buf());
         self._editor_sub = None;
+        self.endings = None;
         self.editor = None;
         self.note = None;
         self.symbols.clear();
@@ -919,6 +926,7 @@ impl FilesView {
                 v.changed(cx);
             }
         }));
+        self.endings = Some(line_endings::LineEndings::watch(&editor, window, cx));
         if let Some(at) = at {
             editor.update(cx, |e, cx| {
                 let at = at.resolve(e.text());
@@ -1358,6 +1366,9 @@ impl FilesView {
             None => {}
         }
         let save = out.save;
+        if let Some(e) = &self.endings {
+            e.hold(cx);
+        }
         let edits = vim_editor::carry_out(out, &editor, !self.read_only(), window, cx);
         if edits {
             self.changed(cx);
@@ -1902,6 +1913,10 @@ impl Render for FilesView {
                             .min_w_0()
                             .h_full()
                             .relative()
+                            .map(|d| match &self.endings {
+                                Some(e) => e.around(d),
+                                None => d,
+                            })
                             .child(main)
                             .children(sticky),
                     )

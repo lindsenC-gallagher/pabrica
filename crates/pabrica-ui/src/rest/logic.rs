@@ -4,6 +4,8 @@ use std::path::Path;
 
 use pabrica_http::{HttpFile, parse_env, parse_http};
 
+use crate::detail::files::line_endings::like;
+
 /// The env file beside the collections; listed after them so it can be edited too.
 pub const ENV_FILE: &str = "http-client.env.json";
 
@@ -166,11 +168,11 @@ pub fn request_for_cursor(text: &str, file: &HttpFile, line0: usize) -> Option<u
 pub fn add_request(text: &str, n: usize) -> (String, usize) {
     let mut t = text.trim_end().to_owned();
     if !t.is_empty() {
-        t.push_str("\n\n");
+        t.push_str(&like(text, "\n\n"));
     }
-    t.push_str(&format!("### New request {n}\n"));
+    t.push_str(&like(text, &format!("### New request {n}\n")));
     let line = t.lines().count();
-    t.push_str("GET https://example.com/\n");
+    t.push_str(&like(text, "GET https://example.com/\n"));
     (t, line)
 }
 

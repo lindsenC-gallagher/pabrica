@@ -1,9 +1,11 @@
 //! A small vim mode for the app's code editors (E4 in DECISIONS), behind `ui.editor.vim`.
 //! `vim_editor` joins it to an editor.
 //! Pure: it reads the text and cursor and says what to change, so it tests without a window.
-//! Keys: counts, h j k l, w b, 0 $, gg G, i a o, x, dd, yy, p, u, dw cw diw ciw, v V, / n N, ., :w, Esc.
+//! Keys: counts, h j k l, w b, 0 $, gg G, i a o O, x, dd, yy, p, u, dw cw diw ciw, v V, / n N, ., :w, Esc.
 
 use std::ops::Range;
+
+use super::line_endings;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Mode {
@@ -353,7 +355,19 @@ impl Vim {
                 self.snapshot(text, cur);
                 self.mode = Mode::Insert;
                 let end = line_break(text, cur);
-                Out::edit(end..end, "\n".into(), end + 1)
+                let new = new_line(text);
+                // After the line's own break, so that one is not changed.
+                let (at, to) = if end < text.len() {
+                    (end + 1, end + 1)
+                } else {
+                    (end, end + new.len())
+                };
+                Out::edit(at..at, new.into(), to)
+            }
+            (_, "O") => {
+                self.snapshot(text, cur);
+                self.mode = Mode::Insert;
+                Out::edit(ls..ls, new_line(text).into(), ls)
             }
             (_, "x") if cur < le => {
                 let end = (1..n).fold(
@@ -598,17 +612,19 @@ impl Vim {
     }
 
     fn paste(&mut self, text: &str, cur: usize) -> Out {
-        let Some(reg) = self.register.clone() else {
+        let Some(mut reg) = self.register.clone() else {
             return Out::handled();
         };
+        reg.text = line_endings::like(text, &reg.text);
         self.snapshot(text, cur);
         if reg.linewise {
             let brk = line_break(text, cur);
             if brk < text.len() {
                 Out::edit(brk + 1..brk + 1, reg.text, brk + 1)
             } else {
-                let body = reg.text.strip_suffix('\n').unwrap_or(&reg.text);
-                Out::edit(brk..brk, format!("\n{body}"), brk + 1)
+                let new = new_line(text);
+                let body = &reg.text[..line_end(&reg.text, last_line_end(&reg.text))];
+                Out::edit(brk..brk, format!("{new}{body}"), brk + new.len())
             }
         } else {
             let at = if cur < line_end(text, cur) {
@@ -832,6 +848,10 @@ fn run_end(text: &str, at: usize, le: usize) -> usize {
         .char_indices()
         .find(|(_, c)| class(*c) != k)
         .map_or(le, |(i, _)| at + i)
+}
+
+fn new_line(text: &str) -> &'static str {
+    line_endings::of(text).unwrap_or("\n")
 }
 
 /// Where the last line ends; a final line break ends a line, it does not start one.
@@ -1113,6 +1133,32 @@ mod tests {
         assert_eq!(run(&mut v, t, 0, "j").1, 4);
         let (text, cur, _) = run(&mut v, t, 4, "d d");
         assert_eq!((text.as_str(), cur), ("ab\r\n", 0));
+    }
+
+    #[test]
+    fn new_lines_get_the_ending_the_file_uses() {
+        let mut v = Vim::default();
+        let t = "ab\r\ncd\r\n";
+        let (o, at, _) = run(&mut v, t, 0, "o");
+        assert_eq!((o.as_str(), at), ("ab\r\n\r\ncd\r\n", 4));
+        v.key("escape", &o, at);
+        let (o, at, _) = run(&mut v, t, 5, "O");
+        assert_eq!((o.as_str(), at), ("ab\r\n\r\ncd\r\n", 4));
+        v.key("escape", &o, at);
+        assert_eq!(run(&mut v, t, 0, "y y p").0, "ab\r\nab\r\ncd\r\n");
+        // The last line has no break of its own.
+        let (o, at, _) = run(&mut v, "ab\r\ncd", 4, "y y p");
+        assert_eq!((o.as_str(), at), ("ab\r\ncd\r\ncd", 8));
+        let (o, at, _) = run(&mut v, "ab\r\ncd", 4, "o");
+        assert_eq!((o.as_str(), at), ("ab\r\ncd\r\n", 8));
+        v.key("escape", &o, at);
+        // Lines from one file into another, and by character.
+        run(&mut v, "a\nb\n", 0, "2 y y");
+        assert_eq!(run(&mut v, "x\r\n", 0, "p").0, "x\r\na\r\nb\r\n");
+        run(&mut v, "a\nb\n", 0, "v j y");
+        assert_eq!(run(&mut v, "x\r\n", 0, "p").0, "xa\r\nb\r\n");
+        // A line that differs from the rest of its file keeps its own.
+        assert_eq!(run(&mut v, "a\nb\r\nc\r\n", 0, "o").0, "a\n\r\nb\r\nc\r\n");
     }
 
     #[test]

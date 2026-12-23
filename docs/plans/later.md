@@ -6,8 +6,6 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **REST: Make secret does not clear the clipboard (2026-12-23).** If you copied the value before, it is still there. Decide whether pabrica should clear it when the clipboard holds that exact value.
 
-- **Files tab: Enter in a file with Windows line endings adds a Unix one (2026-12-23).** The editor kit always types `\n`, so a new line in a CRLF file ends in LF. Lines you do not touch keep their endings. Type `\r\n` where the lines around the cursor have it.
-
 - **Files tab: two rows on one folder keep one unsaved text for each file (2026-12-23).** When both rows have edits to the same file and both tabs close, only the last one's text is kept. Keep one for each row, or ask on the second close.
 
 - **Tests for what I keep correcting (retro, 2026-12-23).** These rules are written down and still got broken, so each needs a test.

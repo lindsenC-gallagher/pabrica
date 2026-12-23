@@ -639,3 +639,93 @@ fn a_draft_comes_back_from_the_recovery_file() {
         });
     });
 }
+
+/// The editor has the keys, and the cursor is at `at`.
+fn edit_at(tab: &Tab, at: usize, cx: &mut VisualTestContext) {
+    let editor = tab.files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+    editor.update_in(cx, |e, w, cx| {
+        e.focus(w, cx);
+        e.set_selected_range(at..at, cx);
+    });
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+}
+
+fn cursor(tab: &Tab, cx: &mut VisualTestContext) -> usize {
+    tab.files
+        .read_with(cx, |f, cx| f.editor.as_ref().unwrap().read(cx).cursor())
+}
+
+fn copy(text: &str, cx: &mut VisualTestContext) {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.into()));
+}
+
+#[test]
+fn enter_and_paste_use_the_files_own_line_ending() {
+    with_tab(b"one\r\n  two\r\n", |tab, cx| {
+        edit_at(&tab, 10, cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(tab.text(cx), "one\r\n  two\r\n  \r\n");
+        assert_eq!(cursor(&tab, cx), 14, "after the indent");
+        // One undo takes it back, as before.
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(tab.text(cx), "one\r\n  two\r\n");
+        assert_eq!(cursor(&tab, cx), 10);
+        cx.simulate_keystrokes("ctrl-y");
+        assert_eq!(tab.text(cx), "one\r\n  two\r\n  \r\n");
+        cx.simulate_keystrokes("ctrl-z");
+        copy("x\ny\n", cx);
+        edit_at(&tab, 5, cx);
+        cx.simulate_keystrokes("ctrl-v");
+        assert_eq!(tab.text(cx), "one\r\nx\r\ny\r\n  two\r\n");
+        assert_eq!(cursor(&tab, cx), 11);
+        // Over everything: the file still has its own ending.
+        cx.simulate_keystrokes("ctrl-a ctrl-v");
+        assert_eq!(tab.text(cx), "x\r\ny\r\n");
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"x\r\ny\r\n");
+    });
+    with_tab(b"one\ntwo\n", |tab, cx| {
+        copy("x\r\ny\r\n", cx);
+        edit_at(&tab, 4, cx);
+        cx.simulate_keystrokes("ctrl-v enter");
+        assert_eq!(tab.text(cx), "one\nx\ny\n\ntwo\n");
+        assert_eq!(cursor(&tab, cx), 9);
+    });
+    // Two cursors.
+    with_tab(b"a\r\nb\r\n", |tab, cx| {
+        edit_at(&tab, 0, cx);
+        let editor = tab.files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+        editor.update(cx, |e, cx| {
+            e.set_selections(vec![(1..1, false), (4..4, false)], cx)
+        });
+        cx.simulate_keystrokes("enter x");
+        assert_eq!(tab.text(cx), "a\r\nx\r\nb\r\nx\r\n");
+    });
+}
+
+#[test]
+fn a_mixed_file_keeps_every_other_line_ending() {
+    const MIXED: &str = "a\r\nb\nc\r\nd\r\n";
+    with_tab(MIXED.as_bytes(), |tab, cx| {
+        edit_at(&tab, 6, cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(tab.text(cx), "a\r\nb\nc\r\n\r\nd\r\n");
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(tab.text(cx), MIXED);
+        // Undo brings the odd line back as it was.
+        let editor = tab.files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+        editor.update(cx, |e, cx| e.set_selected_range(3..5, cx));
+        cx.simulate_keystrokes("delete");
+        assert_eq!(tab.text(cx), "a\r\nc\r\nd\r\n");
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(tab.text(cx), MIXED);
+        tab.save(cx);
+        // So does a change by another program.
+        tab.put("z\r\nb\nc\r\nd\r\n");
+        tab.check(cx);
+        assert_eq!(tab.text(cx), "z\r\nb\nc\r\nd\r\n");
+        edit_at(&tab, 1, cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(tab.text(cx), "z\r\n\r\nb\nc\r\nd\r\n");
+    });
+}
