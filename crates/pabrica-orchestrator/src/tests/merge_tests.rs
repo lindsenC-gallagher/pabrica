@@ -46,10 +46,14 @@ async fn answer(h: &H, id: String, allow: bool) {
 }
 
 fn fails(d: &mut PrDetail, name: &str) {
-    d.snapshot.checks = CheckRollup::Failure;
+    check(d, name, CheckRollup::Failure);
+}
+
+fn check(d: &mut PrDetail, name: &str, state: CheckRollup) {
+    d.snapshot.checks = state;
     d.checks.push(CheckRun {
         name: name.into(),
-        state: CheckRollup::Failure,
+        state,
         url: None,
         summary: None,
     });
@@ -441,6 +445,66 @@ async fn a_pr_with_an_optional_failure_from_the_start_merges_on_purpose() {
         let e = h.engine.call(merge_cmd()).await.unwrap_err();
         assert!(e.message.contains(why), "{}", e.message);
         assert!(!merged(&h));
+    }
+}
+
+#[tokio::test]
+async fn a_check_that_still_runs_is_named_and_a_required_one_stops_the_merge() {
+    for (says, line) in [
+        (Some(false), "docs is still running, not required"),
+        (None, "docs is still running, and pabrica cannot tell"),
+    ] {
+        let h = ready(false).await;
+        if let Some(required) = says {
+            must_pass(&h, "docs", required);
+        }
+        let (id, _, merge) = press(&h).await;
+        host_says(&h, |d| check(d, "docs", CheckRollup::Pending));
+        answer(&h, id, true).await;
+        let (id, title) = question(&h).await;
+        assert!(title.contains(line), "{title}");
+        assert!(!merged(&h), "not before I say yes to this");
+        yes(&h, id, merge).await.unwrap();
+        assert!(merged(&h));
+    }
+    let h = ready(false).await;
+    must_pass(&h, "docs", true);
+    let (id, _, merge) = press(&h).await;
+    host_says(&h, |d| check(d, "docs", CheckRollup::Pending));
+    let e = yes(&h, id, merge).await.unwrap_err();
+    let want = "a required check is still running: docs";
+    assert!(e.message.contains(want), "{}", e.message);
+    assert!(!merged(&h));
+}
+
+#[tokio::test]
+async fn a_merge_says_when_not_all_checks_could_be_read() {
+    let h = ready(false).await;
+    let (id, _, merge) = press(&h).await;
+    host_says(&h, |d| d.checks_cut = true);
+    answer(&h, id, true).await;
+    let (id, title) = question(&h).await;
+    assert!(title.contains("could not read all checks"), "{title}");
+    yes(&h, id, merge).await.unwrap();
+    assert!(merged(&h));
+}
+
+#[tokio::test]
+async fn a_merge_the_host_refuses_says_why_and_is_still_offered() {
+    for pipeline in [true, false] {
+        let h = ready(pipeline).await;
+        let (id, _, merge) = press(&h).await;
+        host_says(&h, |d| {
+            d.snapshot.host = HostMerge::Refuses("some threads are not resolved".into());
+        });
+        let e = yes(&h, id, merge).await.unwrap_err();
+        let want = "does not merge this PR yet: some threads are not resolved";
+        assert!(e.message.contains(want), "{}", e.message);
+        assert!(!merged(&h));
+        host_says(&h, |d| d.snapshot.host = HostMerge::Allows);
+        let (id, _, merge) = press(&h).await;
+        yes(&h, id, merge).await.unwrap();
+        assert!(merged(&h));
     }
 }
 
