@@ -30,7 +30,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::ask::{Answer, Answers};
-pub(crate) use files_disk::start as start_drafts;
 use files_disk::{Base, Draft, Next, drafts};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
