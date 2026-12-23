@@ -53,7 +53,7 @@ impl State {
         self.rows.push(row);
         self.save_row(self.rows.len() - 1);
         self.infer_titles();
-        self.add_tasks(tasks, now);
+        self.append_tasks(tasks, now);
         match (new.start, self.rows.last().and_then(|r| r.pr.clone())) {
             (StartAt::Step(kind), _) => self.start_at(&id, kind, now),
             (StartAt::Auto, Some(pr)) => match self.pr_snapshot(&pr).cloned() {
@@ -74,6 +74,8 @@ impl State {
             },
             (StartAt::Auto, None) => {}
         }
+        // Only now, so a step before the start never runs on the way.
+        self.settle_all(now);
         id
     }
 

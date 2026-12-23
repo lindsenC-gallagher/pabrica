@@ -140,7 +140,10 @@ impl State {
                 continue;
             };
             // A snoozed task stays Waiting: not red, not counted, not toasted.
-            if self.task_snoozes.get(&id).is_some_and(|u| *u > now) {
+            // Nor does one start on a row whose PR has yet to say where to start.
+            if self.task_snoozes.get(&id).is_some_and(|u| *u > now)
+                || self.auto_start_pending.contains_key(&self.tasks[i].row_id)
+            {
                 self.tasks[i].status = TaskStatus::Waiting;
                 self.tasks[i].block = None;
                 continue;
@@ -417,6 +420,13 @@ impl State {
     }
 
     pub fn add_tasks(&mut self, new: Vec<NewTask>, now: Timestamp) -> Vec<TaskId> {
+        let ids = self.append_tasks(new, now);
+        self.settle_all(now);
+        ids
+    }
+
+    /// Adds tasks without starting any: the caller settles.
+    pub(super) fn append_tasks(&mut self, new: Vec<NewTask>, now: Timestamp) -> Vec<TaskId> {
         let mut built = build_tasks(new, &self.tasks, now, TaskId::new);
         self.number_tasks(&mut built);
         let ids: Vec<TaskId> = built.iter().map(|t| t.id.clone()).collect();
@@ -425,7 +435,6 @@ impl State {
         for i in start..self.tasks.len() {
             self.save_task(i);
         }
-        self.settle_all(now);
         ids
     }
 }

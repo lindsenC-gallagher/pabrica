@@ -146,6 +146,7 @@ impl State {
             if let Some(kind) = auto_start(self.rows[i].kind, pr) {
                 self.start_at(&id, kind, now);
             }
+            self.settle_all(now);
             self.board_changed(EntityRef::Row(id));
         }
     }

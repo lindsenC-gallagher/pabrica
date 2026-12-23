@@ -679,3 +679,54 @@ async fn a_hold_i_set_while_the_pr_is_read_is_kept() {
         assert_eq!(r.view.row.hold, hold);
     }
 }
+
+/// A feature pipeline whose first step is one pabrica runs itself.
+fn ready_first() -> Config {
+    let mut cfg = config();
+    let steps = [TaskKind::MarkReady, TaskKind::Develop, TaskKind::Merge];
+    let steps = steps.map(PipelineStep::new).to_vec();
+    cfg.pipelines.0.insert(RowKind::Feature, steps);
+    cfg
+}
+
+#[tokio::test]
+async fn a_first_step_of_pabrica_does_not_run_when_the_row_starts_later() {
+    for start in [StartAt::Step(TaskKind::Merge), StartAt::Auto] {
+        let auto = start == StartAt::Auto;
+        let h = H::with(
+            Arc::new(MemoryStore::new()),
+            LiveDriver::default(),
+            ready_first(),
+        );
+        h.call(Command::OrchestratorPause).await;
+        let mut d = detail(PrState::Open, "feat/x", "");
+        // Auto: the PR has to say so first, and one out of draft is past Mark ready.
+        d.snapshot.draft = !auto;
+        h.provider.details.lock().unwrap().insert(pr_ref(), d);
+        let mut n = NewRow::new(RowKind::Feature, "Late");
+        n.pr = Some(pr_ref());
+        n.start = start;
+        h.call(Command::RowCreate(n)).await;
+        let ready = |t: &Task| t.kind == TaskKind::MarkReady && !t.is_open();
+        h.until(|| async { h.tasks().await.iter().any(ready) })
+            .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let sent = h.provider.actions.lock().unwrap().clone();
+        assert!(sent.is_empty(), "{sent:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_first_step_of_pabrica_runs_when_nothing_says_to_start_later() {
+    let h = H::with(
+        Arc::new(MemoryStore::new()),
+        LiveDriver::default(),
+        ready_first(),
+    );
+    h.call(Command::OrchestratorPause).await;
+    h.feature("Early").await;
+    // No PR, so it has nothing to do and closes.
+    let all = h.tasks().await;
+    let first = all.iter().find(|t| t.kind == TaskKind::MarkReady).unwrap();
+    assert_eq!(first.resolution, Some(Resolution::Cancelled));
+}
