@@ -22,6 +22,9 @@ window.ipc = { postMessage: (m) => sent.push(JSON.parse(m)) };
 <h1 id="title">fix: door lock AB#101 and AB#102</h1>
 <p id="body">See AB#103, not XAB#104, AB#, AB#12x or AB#1234567890.</p>
 <p><a id="made" href="/elsewhere"> <span>AB#105</span> </a></p>
+<p><a id="ours" href="https://TFS.example.com/tfs/Main/Doors/_workitems/edit/111">AB#111</a></p>
+<p><a id="theirs" href="https://dev.azure.com/other/Gates/_workitems/edit/112">AB#112</a></p>
+<p><a id="named" href="https://dev.azure.com/other/Gates/_workitems/edit/113">Gate task AB#113</a></p>
 <p><a id="row" href="/example/doors/pull/8">Row title AB#106</a></p>
 <pre id="pre">AB#201</pre>
 <p><code id="code">AB#202</code> <a href="#c"><code id="codelink">AB#209</code></a></p>
@@ -65,17 +68,17 @@ window.addEventListener('load', async () => {
   const before = document.body.innerHTML;
 
   await wait(300);
-  check(`marks: ${marked()}`, marked() === '101,102,103,105,106,107');
+  check(`marks: ${marked()}`, marked() === '101,102,103,105,106,107,111,112,113');
   check('the page\'s elements are untouched', document.body.innerHTML === before);
   check('marks have a style', getComputedStyle($('title'), '::highlight(pabrica-work-item)').textDecorationLine === 'underline');
 
-  for (const [id, text, want] of [['title', 'AB#101', '101'], ['title', 'AB#102', '102'], ['body', 'AB#103', '103'], ['made', 'AB#105', '105'], ['row', 'AB#106', '106'], ['inline', 'AB#107', '107']]) {
+  for (const [id, text, want] of [['title', 'AB#101', '101'], ['title', 'AB#102', '102'], ['body', 'AB#103', '103'], ['made', 'AB#105', '105'], ['ours', 'AB#111', '111'], ['row', 'AB#106', '106'], ['inline', 'AB#107', '107']]) {
     seen = 0;
     const ev = fire('click', $(id), text);
     const got = take();
     check(`click on ${text}: ${got}`, got === want && ev.defaultPrevented && seen === 0);
   }
-  for (const [id, text] of [['title', 'door'], ['row', 'title'], ['body', 'XAB#104'], ['body', 'AB#12x'], ['body', 'AB#1234567890'], ['pre', 'AB#201'], ['code', 'AB#202'], ['codelink', 'AB#209'], ['diff', 'AB#203'], ['edit', 'AB#205'], ['editb', 'AB#206']]) {
+  for (const [id, text] of [['title', 'door'], ['row', 'title'], ['body', 'XAB#104'], ['body', 'AB#12x'], ['body', 'AB#1234567890'], ['pre', 'AB#201'], ['code', 'AB#202'], ['codelink', 'AB#209'], ['theirs', 'AB#112'], ['named', 'AB#113'], ['diff', 'AB#203'], ['edit', 'AB#205'], ['editb', 'AB#206']]) {
     seen = 0;
     fire('click', $(id), text);
     check(`click on ${text} in ${id} is the page's own`, take() === '' && seen === 1);
@@ -84,8 +87,23 @@ window.addEventListener('load', async () => {
   $('box').dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: boxAt.left + 20, clientY: boxAt.top + 10 }));
   check('a text box is left alone', take() === '');
 
+  // `f` and the letters beside a number open it, as for any link.
+  const key = (k) => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+  const hintAt = (el, text) => {
+    const { clientX, clientY } = over(el, text);
+    return [...document.querySelectorAll('div[style*="2147483647"] span')].filter((s) => {
+      const b = s.getBoundingClientRect();
+      return Math.abs(b.top - clientY) < 20 && b.left < clientX && b.left > clientX - 80;
+    });
+  };
   $('made').click();
   check('Enter on a link GitHub made', take() === '105');
+  $('theirs').click();
+  check('Enter on a link to another server', take() === '');
+  check('middle click on one', !fire('auxclick', $('theirs'), 'AB#112', { button: 1 }).defaultPrevented && take() === '');
+  key('f');
+  check('one hint on a link to another server', hintAt($('named'), 'AB#113').length === 0 && hintAt($('theirs'), 'AB#112').length === 1);
+  key('Escape');
   check('middle click', fire('auxclick', $('row'), 'AB#106', { button: 1 }).defaultPrevented && take() === '106');
   check('Ctrl+click', fire('click', $('row'), 'AB#106', { ctrlKey: true }).defaultPrevented && take() === '106');
   fire('auxclick', $('row'), 'AB#106', { button: 2 });
@@ -101,15 +119,6 @@ window.addEventListener('load', async () => {
   fire('mousemove', $('body'), 'See');
   check('and none beside it', getComputedStyle($('body')).cursor !== 'pointer');
 
-  // `f` and the letters beside a number open it, as for any link.
-  const key = (k) => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
-  const hintAt = (el, text) => {
-    const { clientX, clientY } = over(el, text);
-    return [...document.querySelectorAll('div[style*="2147483647"] span')].filter((s) => {
-      const b = s.getBoundingClientRect();
-      return Math.abs(b.top - clientY) < 20 && b.left < clientX && b.left > clientX - 80;
-    });
-  };
   for (const [id, text, want] of [['title', 'AB#102', '102'], ['row', 'AB#106', '106'], ['made', 'AB#105', '105']]) {
     key('f');
     const at = hintAt($(id), text);
@@ -127,7 +136,7 @@ window.addEventListener('load', async () => {
   $('body').firstChild.nodeValue = 'Now AB#109';
   $('title').remove();
   await wait(400);
-  check(`after changes: ${marked()}`, marked() === '105,106,107,108,109');
+  check(`after changes: ${marked()}`, marked() === '105,106,107,108,109,111,112,113');
 
   // A big PR: the script works in short pieces, and a quiet page gets none.
   const big = document.createElement('div');

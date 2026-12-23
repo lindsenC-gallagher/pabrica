@@ -982,7 +982,7 @@ fn build(
         // Before the PRs page's, which opens every link it sees a click on.
         .with_initialization_script(
             (policy.work_items.as_ref())
-                .map(|_| super::work_items::script(&policy.github_hosts))
+                .map(|base| super::work_items::script(&policy.github_hosts, base))
                 .unwrap_or_default(),
         )
         .with_initialization_script(

@@ -14,10 +14,14 @@
     + ' [role="textbox"], .blob-code, .blob-num, .diff-text, .diff-text-cell, .react-code-text,'
     + ' .react-file-line, .cm-editor';
   const SLICE_MS = 8;
+  const BASE = new URL(/*BASE*/).href.toLowerCase();
 
   const skip = (el) => !el || el.isContentEditable || !!el.closest(SKIP);
   const refs = (node) => (node.nodeType === Node.TEXT_NODE && node.nodeValue.includes('AB#')
     ? [...node.nodeValue.matchAll(REF)] : []);
+
+  /** A link GitHub made to a work item on another server or project: its own address is right. */
+  const elsewhere = (a) => !!a && /\/_workitems\//i.test(a.href) && !a.href.toLowerCase().startsWith(BASE);
 
   // A constructed sheet outlives the head swaps GitHub's navigation makes.
   const sheet = new CSSStyleSheet();
@@ -82,8 +86,10 @@
   const hit = (e) => {
     const at = e.target;
     if (!(at instanceof Element) || skip(at)) return null;
+    const link = at.closest('a');
+    if (elsewhere(link)) return null;
     // A link GitHub made; Enter on it is a click with no place.
-    const whole = WHOLE.exec(at.closest('a')?.textContent.trim() ?? '');
+    const whole = WHOLE.exec(link?.textContent.trim() ?? '');
     if (whole) return whole[1];
     for (const node of at.childNodes) {
       for (const m of refs(node)) {
@@ -104,7 +110,7 @@
     const out = [];
     for (const node of marks.keys()) {
       const own = node.parentElement?.closest('a');
-      if (!node.isConnected || (own && WHOLE.test(own.textContent.trim()))) continue;
+      if (!node.isConnected || elsewhere(own) || (own && WHOLE.test(own.textContent.trim()))) continue;
       for (const m of refs(node)) {
         const range = document.createRange();
         range.setStart(node, m.index);

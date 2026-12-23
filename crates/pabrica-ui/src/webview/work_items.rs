@@ -32,9 +32,11 @@ pub fn number(text: &str) -> Option<u32> {
     ok.then(|| text.parse().ok()).flatten().filter(|n| *n > 0)
 }
 
-/// The page script; it does nothing on a page that is not on one of `hosts`.
-pub fn script(hosts: &[String]) -> String {
-    include_str!("work_items.js").replace("/*HOSTS*/", &Value::from(hosts).to_string())
+/// The page script, for the address `base`; it does nothing on a page that is not on one of `hosts`.
+pub fn script(hosts: &[String], base: &str) -> String {
+    include_str!("work_items.js")
+        .replace("/*HOSTS*/", &Value::from(hosts).to_string())
+        .replace("/*BASE*/", &Value::from(base).to_string())
 }
 
 #[cfg(test)]
@@ -121,7 +123,10 @@ mod tests {
         ] {
             assert!(!from(other), "{other}");
         }
-        assert!(script(&hosts).contains(r#"!["github.com","ghe.corp.example"].includes("#));
+        assert!(
+            script(&hosts, "https://tfs.example.com/")
+                .contains(r#"!["github.com","ghe.corp.example"].includes("#)
+        );
     }
 
     /// `cargo test -p pabrica-ui the_work_item_script -- --ignored`
@@ -130,7 +135,13 @@ mod tests {
     fn the_work_item_script_links_text_in_a_browser() {
         let page = include_str!("work_items_test.html")
             .replace("/*KEYS*/", &super::super::keys::script(&Default::default()))
-            .replace("/*SCRIPT*/", &script(&["127.0.0.1".into()]));
+            .replace(
+                "/*SCRIPT*/",
+                &script(
+                    &["127.0.0.1".into()],
+                    "https://tfs.example.com/tfs/Main/Doors/_workitems/edit/",
+                ),
+            );
         assert_eq!(
             super::super::edge_test::run(page, "/example/doors/pull/7").as_deref(),
             Ok("all good")
