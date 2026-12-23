@@ -341,7 +341,7 @@ impl RestPage {
         let disk = on_disk.as_deref().and_then(&edit);
         if let Some(t) = &disk {
             let same = || std::fs::read_to_string(&path).ok() == on_disk;
-            let wrote = pabrica_config::write_atomic_if(&path, t, same)
+            let wrote = pabrica_config::try_write_atomic_if(&path, t, same)
                 .map_err(|e| format!("Could not save {name}: {e}."))?;
             if !wrote {
                 return Err(format!(

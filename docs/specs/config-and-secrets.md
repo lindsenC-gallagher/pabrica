@@ -110,8 +110,8 @@ pub struct SecretKey(pub String);   // the integration id, e.g. "github:github.c
 ## Rules
 
 - **YAML library**: a maintained serde YAML crate. `serde_yaml` is archived, so the implementer picks its current successor after checking docs with context7.
-- **Atomic writes**: write to a temp file in the same folder, then rename. A reader always finds the old file or the new one, never none. On Windows the temp file first gets the access rules and attributes of the old file. The watcher ignores the app's own writes.
-- **A missing file at the start**: pabrica tries again for 100 ms before it believes that `config.yaml` is gone, because another program may be saving it. The defaults are never written over a file.
+- **Atomic writes**: write to a temp file in the same folder, then rename. A reader always finds the old file or the new one, never none. On Windows the temp file first gets the access rules and attributes of the old file. If that fails, the save fails with a message and the old file is kept. If another program has the old file locked, the rename is tried 6 times over 200 ms before the save fails. The watcher ignores the app's own writes.
+- **A missing file at the start**: pabrica tries again for 100 ms before it believes that `config.yaml` is gone, because another program may be saving it. The defaults are only ever written as a new file, never over one.
 - **Validation**: limits must be at least 1, repo paths must exist, integration ids must be unique, model names must be non-empty. Each failure is a `ConfigProblem`, never a panic.
 - **Comments**: a patch from the Settings page or the API rewrites the file and drops hand-written comments. The default file's comments are re-added from the template.
 - **Keyring**: the `keyring` crate, service name `pabrica` (`pabrica-demo` in the demo profile), account name is the `SecretKey`. The implementer checks the crate's current API and platform features with context7.

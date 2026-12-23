@@ -1047,6 +1047,49 @@ fn a_file_that_cannot_be_written_keeps_its_text() {
     assert!(note.contains("Could not save"), "{note}");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_save_waits_out_a_short_lock_and_keeps_the_text_after_a_long_one() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let mut app = gpui::TestAppContext::single();
+    let d = folder();
+    let file = d.path().join("cc.http");
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    // As a virus scanner has it: others may read it, and nothing else.
+    let lock = || {
+        let mut o = std::fs::OpenOptions::new();
+        o.read(true).share_mode(1).open(&file).unwrap()
+    };
+    let note = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.note.clone().unwrap());
+    let wait = |cx: &mut VisualTestContext, ms| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    type_at_end(&page, cx, "\n# mine\n");
+    let held = lock();
+    page.update_in(cx, |p, window, cx| p.save(window, cx));
+    wait(cx, 50);
+    drop(held);
+    wait(cx, 50);
+    assert!(note(cx).starts_with("Saved"), "{}", note(cx));
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.ends_with("# mine\n"));
+
+    type_at_end(&page, cx, "# more\n");
+    let held = lock();
+    page.update_in(cx, |p, window, cx| p.save(window, cx));
+    for _ in 0..10 {
+        wait(cx, 50);
+    }
+    drop(held);
+    // It has given up, so nothing is written later.
+    wait(cx, 1000);
+    assert!(note(cx).contains("Could not save"), "{}", note(cx));
+    assert!(page.read_with(cx, |p, cx| p.dirty(cx)));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+}
+
 const LISTED: &str = "### A\nGET https://a\n\n### B\nGET https://b\n";
 
 fn type_at_end(page: &Entity<RestPage>, cx: &mut VisualTestContext, more: &str) {

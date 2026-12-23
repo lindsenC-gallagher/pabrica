@@ -132,7 +132,7 @@ Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Setti
 | Key | Does |
 |---|---|
 | Ctrl+Enter | Send the request under the cursor |
-| Ctrl+S | Save the file (makes the folder if needed) |
+| Ctrl+S | Save the file (makes the folder if needed). A file that another program has locked is tried again for 200 ms, and then the note says why. The text stays in the editor |
 | Alt+N | New request at the end of the file |
 | Ctrl+Alt+N | New `.http` file |
 | F2 | Rename the open file |

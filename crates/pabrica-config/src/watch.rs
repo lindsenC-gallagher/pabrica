@@ -62,10 +62,10 @@ pub fn temp_writer(name: &str) -> Option<(&str, u32)> {
     exact.then(|| Some((file, pid.parse().ok()?)))?
 }
 
-/// Gives `to` the access rules and attributes of `from`, as far as the disk keeps them. Not with
+/// Gives `to` the access rules and attributes of `from`, if there is such a file. Not with
 /// ReplaceFileW, which does it too: while that runs, readers find no file or a locked one.
 #[cfg(windows)]
-fn copy_rules(from: &Path, to: &Path) {
+fn copy_rules(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::windows::{ffi::OsStrExt as _, fs::MetadataExt as _};
     #[link(name = "advapi32")]
     unsafe extern "system" {
@@ -84,8 +84,15 @@ fn copy_rules(from: &Path, to: &Path) {
     }
     const DACL: u32 = 4;
     const READ_ONLY: u32 = 1;
-    let Ok(old) = std::fs::metadata(from) else {
-        return;
+    let old = match std::fs::metadata(from) {
+        Ok(old) => old,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    // A disk that has no rules (1, 50) has none to lose.
+    let done = |ok: i32| match std::io::Error::last_os_error() {
+        e if ok == 0 && !matches!(e.raw_os_error(), Some(1 | 50)) => Err(e),
+        _ => Ok(()),
     };
     let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
     let (from, to) = (wide(from), wide(to));
@@ -95,15 +102,28 @@ fn copy_rules(from: &Path, to: &Path) {
     unsafe {
         GetFileSecurityW(from.as_ptr(), DACL, std::ptr::null_mut(), 0, &mut needs);
         let mut rules = vec![0u16; needs.div_ceil(2) as usize];
-        if GetFileSecurityW(from.as_ptr(), DACL, rules.as_mut_ptr(), needs, &mut needs) != 0 {
+        let got = GetFileSecurityW(from.as_ptr(), DACL, rules.as_mut_ptr(), needs, &mut needs);
+        done(got)?;
+        if got != 0 {
             // "Inherited from the folder" (0x400) is only taken over when asked for (0x100).
             if let Some(control) = rules.get_mut(1).filter(|c| **c & 0x400 != 0) {
                 *control |= 0x100;
             }
-            SetFileSecurityW(to.as_ptr(), DACL, rules.as_ptr());
+            done(SetFileSecurityW(to.as_ptr(), DACL, rules.as_ptr()))?;
         }
         SetFileAttributesW(to.as_ptr(), old.file_attributes() & !READ_ONLY);
     }
+    Ok(())
+}
+
+/// How often a write tries to put its file in place, 40 ms apart: a virus scanner or OneDrive can
+/// lock the old one for a moment.
+const TRIES: u32 = 6;
+
+fn locked(e: &std::io::Error) -> bool {
+    // Windows: 32 and 33 say that another program has it.
+    e.kind() == std::io::ErrorKind::PermissionDenied
+        || cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
 }
 
 /// Writes through a temp file in the same folder, then renames, so readers never see half a file.
@@ -116,18 +136,26 @@ pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
 pub fn write_atomic_if(
     path: &Path,
     contents: &str,
-    still: impl FnOnce() -> bool,
+    still: impl Fn() -> bool,
 ) -> std::io::Result<bool> {
-    write_with(path, contents, still, |tmp, path| {
-        std::fs::rename(tmp, path)
-    })
+    write_with(path, contents, still, |a, b| std::fs::rename(a, b), TRIES)
+}
+
+/// As [`write_atomic_if`], for the window's thread: a locked file is an error at once.
+pub fn try_write_atomic_if(
+    path: &Path,
+    contents: &str,
+    still: impl Fn() -> bool,
+) -> std::io::Result<bool> {
+    write_with(path, contents, still, |a, b| std::fs::rename(a, b), 1)
 }
 
 fn write_with(
     path: &Path,
     contents: &str,
-    still: impl FnOnce() -> bool,
-    replace: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    still: impl Fn() -> bool,
+    replace: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    tries: u32,
 ) -> std::io::Result<bool> {
     use std::io::Write;
     // Through a link, so the link stays and its target does not keep the old text.
@@ -150,7 +178,10 @@ fn write_with(
     let written = (|| {
         let mut f = std::fs::File::create(&new)?;
         #[cfg(windows)]
-        copy_rules(path, &new);
+        copy_rules(path, &new).map_err(|e| {
+            let why = format!("could not copy the access rules of {}: {e}", path.display());
+            std::io::Error::new(e.kind(), why)
+        })?;
         f.write_all(contents.as_bytes())?;
         // A script can still be run.
         #[cfg(unix)]
@@ -168,7 +199,19 @@ fn write_with(
     if new != tmp {
         std::fs::rename(&new, &tmp)?;
     }
-    match replace(&tmp, path) {
+    let mut put = replace(&tmp, path);
+    for _ in 1..tries {
+        if !put.as_ref().is_err_and(locked) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        if !still() {
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(false);
+        }
+        put = replace(&tmp, path);
+    }
+    match put {
         Ok(()) => Ok(true),
         // Windows can fail with the old file gone, and then this is the only copy.
         Err(e) if !path.exists() => Err(std::io::Error::new(
@@ -220,6 +263,57 @@ mod tests {
     }
 
     #[test]
+    fn a_short_lock_is_waited_out_and_a_long_one_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.yaml");
+        std::fs::write(&p, "old").unwrap();
+        let calls = std::cell::Cell::new(0);
+        let locked_for = |n: u32| {
+            let calls = &calls;
+            calls.set(0);
+            move |tmp: &Path, path: &Path| {
+                calls.set(calls.get() + 1);
+                match calls.get() > n {
+                    true => std::fs::rename(tmp, path),
+                    false => Err(std::io::ErrorKind::PermissionDenied.into()),
+                }
+            }
+        };
+        assert!(write_with(&p, "new", || true, locked_for(3), TRIES).unwrap());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
+        write_with(&p, "newer", || true, locked_for(99), TRIES).unwrap_err();
+        assert_eq!(calls.get(), TRIES);
+        // Once, for a caller that must not wait.
+        write_with(&p, "newer", || true, locked_for(99), 1).unwrap_err();
+        assert_eq!(calls.get(), 1);
+        // Someone else saved while it waited.
+        let swap = locked_for(1);
+        let still = || calls.get() == 0;
+        assert!(!write_with(&p, "newer", still, swap, TRIES).unwrap());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_whose_access_rules_cannot_be_read_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.yaml");
+        std::fs::write(&p, "old text").unwrap();
+        // Even its owner may not read the rules.
+        let out = std::process::Command::new("icacls")
+            .arg(&p)
+            .args(["/inheritance:r", "/grant", "*S-1-3-4:(RD,WD,AD,RA,WA,DE,S)"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let e = write_atomic(&p, "new").unwrap_err().to_string();
+        assert!(e.contains("access rules") && e.contains("a.yaml"), "{e}");
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), 8);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn a_no_just_before_the_swap_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.yaml");
@@ -249,7 +343,7 @@ mod tests {
         std::fs::write(&p, "old").unwrap();
         let fail = || Err(std::io::Error::other("no swap"));
         // The old file is still there: only the temp file goes.
-        let e = write_with(&p, "new", || true, |_, _| fail()).unwrap_err();
+        let e = write_with(&p, "new", || true, |_, _| fail(), 1).unwrap_err();
         assert_eq!(e.to_string(), "no swap");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "old");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -258,7 +352,7 @@ mod tests {
             std::fs::remove_file(to).unwrap();
             fail()
         };
-        let e = write_with(&p, "new", || true, half)
+        let e = write_with(&p, "new", || true, half, 1)
             .unwrap_err()
             .to_string();
         let kept = std::fs::read_dir(dir.path()).unwrap().next();
@@ -270,11 +364,11 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&kept).unwrap(), "new");
             false
         };
-        assert!(!write_with(&p, "newer", still, |_, _| fail()).unwrap());
+        assert!(!write_with(&p, "newer", still, |_, _| fail(), 1).unwrap());
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "new");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         // It fails again, now with no old file from the start.
-        let e = write_with(&p, "newer", || true, |_, _| fail()).unwrap_err();
+        let e = write_with(&p, "newer", || true, |_, _| fail(), 1).unwrap_err();
         assert!(e.to_string().contains(&kept.display().to_string()), "{e}");
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "newer");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

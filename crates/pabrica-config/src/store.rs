@@ -9,7 +9,7 @@ use pabrica_core::ConfigProblem;
 use serde_json::{Map, Value};
 
 use crate::config::{Config, ConfigApi, ConfigChange, ConfigError};
-use crate::watch::{DirWatcher, temp_writer, write_atomic, write_atomic_if};
+use crate::watch::{DirWatcher, temp_writer, write_atomic};
 
 /// The commented file written on first run. It parses to `Config::default()`.
 pub const DEFAULT_CONFIG_YAML: &str = include_str!("../assets/default-config.yaml");
@@ -84,6 +84,22 @@ fn read_settled(path: &Path) -> std::io::Result<String> {
     std::fs::read_to_string(path)
 }
 
+/// Writes the defaults as a new file, or reads the one that is there after all.
+fn or_defaults(path: &Path) -> std::io::Result<String> {
+    use std::io::Write as _;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    match std::fs::File::create_new(path) {
+        Ok(mut f) => {
+            f.write_all(DEFAULT_CONFIG_YAML.as_bytes())?;
+            Ok(DEFAULT_CONFIG_YAML.to_owned())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_settled(path),
+        Err(e) => Err(e),
+    }
+}
+
 /// The newest temp file that a failed write of `path` left beside it.
 fn kept_text(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
@@ -126,11 +142,7 @@ impl ConfigStore {
         let text = match read {
             Ok(t) => t,
             Err(_) if kept.is_some() => String::new(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // Never over a file that came back just now.
-                write_atomic_if(&path, DEFAULT_CONFIG_YAML, || !path.exists())?;
-                std::fs::read_to_string(&path)?
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => or_defaults(&path)?,
             Err(e) => return Err(e.into()),
         };
         // Not the defaults without a word: my settings are still there.
@@ -887,6 +899,17 @@ mod tests {
         assert!(text.starts_with("# pabrica config"));
         assert_eq!(*s.current(), Config::default());
         assert!(s.problems().is_empty());
+    }
+
+    #[test]
+    fn the_defaults_never_go_over_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new folder/config.yaml");
+        assert_eq!(or_defaults(&path).unwrap(), DEFAULT_CONFIG_YAML);
+        // It came back after it was found missing.
+        std::fs::write(&path, "app: {}\n").unwrap();
+        assert_eq!(or_defaults(&path).unwrap(), "app: {}\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "app: {}\n");
     }
 
     #[test]
