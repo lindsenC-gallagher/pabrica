@@ -52,6 +52,16 @@ impl DirWatcher {
 
 /// Writes through a temp file in the same folder, then renames, so readers never see half a file.
 pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    write_atomic_if(path, contents, || true).map(drop)
+}
+
+/// As [`write_atomic`], but asks `still` just before the swap, and changes nothing on a no.
+/// Returns whether it wrote.
+pub fn write_atomic_if(
+    path: &Path,
+    contents: &str,
+    still: impl FnOnce() -> bool,
+) -> std::io::Result<bool> {
     use std::io::Write;
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
@@ -65,9 +75,12 @@ pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
         f.write_all(contents.as_bytes())?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, path)
+        if !still() {
+            return Ok(false);
+        }
+        std::fs::rename(&tmp, path).map(|()| true)
     })();
-    if result.is_err() {
+    if !matches!(result, Ok(true)) {
         let _ = std::fs::remove_file(&tmp);
     }
     result
@@ -84,6 +97,16 @@ mod tests {
         write_atomic(&p, "one").unwrap();
         write_atomic(&p, "two").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "two");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_no_just_before_the_swap_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.yaml");
+        write_atomic(&p, "one").unwrap();
+        assert!(!write_atomic_if(&p, "two", || false).unwrap());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "one");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 

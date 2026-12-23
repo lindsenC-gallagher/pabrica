@@ -1279,3 +1279,96 @@ fn every_unsaved_file_is_named_and_saved_before_quitting() {
         ("# theirs\n".into(), format!("{LISTED}# mine\n"))
     );
 }
+
+#[test]
+fn a_save_of_text_that_undo_brought_back_asks_first() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let a = d.path().join("a.http");
+    std::fs::write(&a, LISTED).unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    let theirs = format!("{LISTED}# theirs\n");
+    std::fs::write(&a, &theirs).unwrap();
+    page.update_in(cx, |p, window, cx| {
+        p.reload(window, cx);
+        p.focus_editor(window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(
+        page.read_with(cx, |p, cx| p.text(cx).unwrap()),
+        LISTED,
+        "undo works"
+    );
+    page.update_in(cx, |p, window, cx| p.save(window, cx));
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), theirs);
+    assert!(asks(cx));
+    page.update_in(cx, |p, window, cx| {
+        gpui_component::WindowExt::close_all_dialogs(window, cx);
+        p.save_over("a.http", Some(theirs.clone()), window, cx);
+    });
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), LISTED);
+    assert!(!asks(cx));
+}
+
+#[test]
+fn a_rename_cannot_take_the_name_of_a_file_with_unsaved_edits() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    for n in ["a.http", "b.http"] {
+        std::fs::write(d.path().join(n), LISTED).unwrap();
+    }
+    let (page, cx) = open(app, d.path().to_path_buf());
+    type_at_end(&page, cx, "# mine\n");
+    // Gone from disk, so only the unsaved text still has the name.
+    std::fs::remove_file(d.path().join("a.http")).unwrap();
+    page.update_in(cx, |p, window, cx| {
+        p.open_file("b.http", window, cx);
+        p.start_rename("b.http", window, cx);
+        p.finish_rename("A", window, cx);
+        assert!(
+            p.renaming
+                .as_ref()
+                .unwrap()
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("unsaved")
+        );
+        assert!(d.path().join("b.http").exists());
+        p.create_file("a", window, cx);
+        assert!(p.note.as_ref().unwrap().contains("already exists"));
+        assert!(!d.path().join("a.http").exists());
+        p.open_file("a.http", window, cx);
+        assert_eq!(p.text(cx).unwrap(), format!("{LISTED}# mine\n"));
+    });
+}
+
+#[test]
+fn the_page_watches_again_when_the_folder_comes_back() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let rest = d.path().join("rest");
+    std::fs::create_dir(&rest).unwrap();
+    let (page, cx) = open(app, rest.clone());
+    page.update_in(cx, |p, window, cx| p.keep_watching(window, cx));
+    assert!(page.read_with(cx, |p, _| p.watcher.is_some()));
+    let later = |cx: &mut VisualTestContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(6));
+        cx.run_until_parked();
+    };
+    std::fs::remove_dir(&rest).unwrap();
+    later(cx);
+    assert!(page.read_with(cx, |p, _| p.watcher.is_none()));
+    std::fs::create_dir(&rest).unwrap();
+    std::fs::write(rest.join("a.http"), LISTED).unwrap();
+    later(cx);
+    page.read_with(cx, |p, _| {
+        assert!(p.watcher.is_some());
+        assert_eq!(p.open_name(), Some("a.http"));
+    });
+}

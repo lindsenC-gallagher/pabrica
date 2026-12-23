@@ -336,8 +336,14 @@ impl RestPage {
         let on_disk = std::fs::read_to_string(&path).ok();
         let disk = on_disk.as_deref().and_then(&edit);
         if let Some(t) = &disk {
-            pabrica_config::write_atomic(&path, t)
+            let same = || std::fs::read_to_string(&path).ok() == on_disk;
+            let wrote = pabrica_config::write_atomic_if(&path, t, same)
                 .map_err(|e| format!("Could not save {name}: {e}."))?;
+            if !wrote {
+                return Err(format!(
+                    "{name} changed meanwhile, so it was left as it is."
+                ));
+            }
         }
         let mut shown = false;
         if let Some(d) = self.drafts.get_mut(name) {
@@ -354,6 +360,8 @@ impl RestPage {
             if disk.is_some() && o.saved == on_disk {
                 o.saved = disk.clone();
             }
+            // They may hold the value, and undo starts afresh below.
+            o.replaced.clear();
             let editor = o.editor.clone();
             let text = editor.read(cx).value().to_string();
             if let Some(t) = edit(&text) {

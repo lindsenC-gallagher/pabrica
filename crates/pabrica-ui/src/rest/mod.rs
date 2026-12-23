@@ -4,6 +4,7 @@
 
 mod assist;
 mod disk;
+use disk::same_name;
 mod highlight;
 mod logic;
 mod secrets;
@@ -136,6 +137,8 @@ struct Open {
     /// The text on disk when last read or written, to tell unsaved edits and changes by others.
     /// `None`: there was no file.
     saved: Option<String>,
+    /// Texts a reload took away since the last save. Undo can bring one back, so saving it asks.
+    replaced: Vec<String>,
     _sub: Subscription,
 }
 
@@ -183,6 +186,7 @@ pub struct RestPage {
     /// Unsaved text of files that are not open, by name.
     drafts: HashMap<String, disk::Draft>,
     watcher: Option<pabrica_config::DirWatcher>,
+    _watching: Option<gpui::Task<()>>,
     pub(crate) rows: Vec<RequestRow>,
     parse_error: Option<String>,
     pub(crate) busy: bool,
@@ -254,6 +258,7 @@ impl RestPage {
             open: None,
             drafts: HashMap::new(),
             watcher: None,
+            _watching: None,
             rows: Vec::new(),
             parse_error: None,
             busy: false,
@@ -333,8 +338,8 @@ impl RestPage {
     /// Re-reads the folder and env names, keeping the open file when it is still there.
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Tests start it themselves.
-        if self.watcher.is_none() && !cfg!(test) {
-            self.watch(window, cx);
+        if !cfg!(test) {
+            self.keep_watching(window, cx);
         }
         let place = self.place();
         let changed = self.follow_disk(window, cx);
@@ -440,6 +445,7 @@ impl RestPage {
             name: name.to_owned(),
             editor,
             saved,
+            replaced: Vec::new(),
             _sub: sub,
         });
         self.history = self
@@ -645,20 +651,28 @@ impl RestPage {
         };
         let text = open.editor.read(cx).value().to_string();
         let path = self.dir.join(&open.name);
-        match disk::read(&path) {
-            Ok(d) if d != open.saved && d.as_ref() != Some(&text) => {
+        let on_disk = match disk::read(&path) {
+            Ok(d) if d.as_ref() == Some(&text) => d,
+            Ok(d) if d != open.saved || open.replaced.contains(&text) => {
                 self.ask_which(d, window, cx);
                 return;
             }
-            Ok(_) => {}
+            Ok(d) => d,
             Err(e) => {
                 self.note = Some(format!("Could not save. {e}"));
                 cx.notify();
                 return;
             }
-        }
-        match pabrica_config::write_atomic(&path, &text) {
-            Ok(()) => {
+        };
+        let same = || disk::read(&path).as_ref() == Ok(&on_disk);
+        match pabrica_config::write_atomic_if(&path, &text, same) {
+            // It changed in the moment since it was read.
+            Ok(false) => match disk::read(&path) {
+                Ok(d) => return self.ask_which(d, window, cx),
+                Err(e) => self.note = Some(format!("Could not save. {e}")),
+            },
+            Ok(true) => {
+                open.replaced.clear();
                 open.saved = Some(text);
                 self.note = Some(format!("Saved {}", path.display()));
                 // The env file may have new environments.
@@ -723,7 +737,7 @@ impl RestPage {
             }
         };
         let path = self.dir.join(&name);
-        if path.exists() {
+        if path.exists() || self.has_unsaved(&name, cx) {
             self.note = Some(format!("{name} already exists."));
             cx.notify();
             return;
@@ -784,12 +798,19 @@ impl RestPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(from) = self.renaming.as_ref().map(|r| r.from.clone()) else {
+            return;
+        };
+        let taken =
+            file_name(typed).is_ok_and(|to| !same_name(&to, &from) && self.has_unsaved(&to, cx));
         let Some(r) = &mut self.renaming else {
             return;
         };
         cx.notify();
-        let from = r.from.clone();
         let to = match file_name(typed).and_then(|to| {
+            if taken {
+                return Err(format!("{to} has unsaved edits here. Pick another name."));
+            }
             rename_file(&self.dir, &from, &to)?;
             Ok(to)
         }) {

@@ -16,6 +16,11 @@ pub(super) struct Draft {
     pub saved: Option<String>,
 }
 
+/// Windows takes names that differ only in case for one file.
+pub(super) fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 /// The file's text; `None` when there is no such file.
 pub(super) fn read(path: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(path) {
@@ -51,6 +56,39 @@ impl RestPage {
             }
         })
         .detach();
+    }
+
+    /// Starts watching, and again when the folder went and came back.
+    pub(super) fn keep_watching(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dir.is_dir() {
+            self.watcher = None;
+        } else if self.watcher.is_none() {
+            self.watch(window, cx);
+        }
+        if self._watching.is_none() {
+            self._watching = Some(cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(5))
+                        .await;
+                    let look = this.update_in(cx, |p, window, cx| {
+                        if p.watcher.is_some() != p.dir.is_dir() {
+                            p.keep_watching(window, cx);
+                            p.reload(window, cx);
+                        }
+                    });
+                    if look.is_err() {
+                        return;
+                    }
+                }
+            }));
+        }
+    }
+
+    pub(super) fn has_unsaved(&self, name: &str, cx: &App) -> bool {
+        let open = self.open.as_ref().filter(|_| self.dirty(cx));
+        let mut all = open.map(|o| &o.name).into_iter().chain(self.drafts.keys());
+        all.any(|n| same_name(n, name))
     }
 
     /// The files with unsaved edits, open or not.
@@ -159,6 +197,7 @@ impl RestPage {
             v.snapshot(&old, cursor);
         }
         o.saved = Some(text.clone());
+        o.replaced.push(old);
         editor.update(cx, |e, cx| {
             e.replace_all(text, window, cx);
             e.set_cursor_position(at, window, cx);
@@ -259,6 +298,7 @@ impl RestPage {
     ) {
         if let Some(o) = self.open.as_mut().filter(|o| o.name == name) {
             o.saved = disk;
+            o.replaced.clear();
             self.save(window, cx);
         }
     }
