@@ -514,6 +514,37 @@ fn a_send_from_the_list_is_the_request_under_its_cursor_or_nothing() {
 }
 
 #[test]
+fn a_cursor_outside_every_request_sends_nothing_unless_there_is_only_one() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let two = "@h = a\n### Remove\nDELETE https://{{h}}\n### B\nGET https://b\n### Notes\n# none\n";
+    std::fs::write(d.path().join("a.http"), two).unwrap();
+    std::fs::write(
+        d.path().join("b.http"),
+        "@h = b\n### B\nGET https://{{h}}\n",
+    )
+    .unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    let key = |cx: &mut VisualTestContext| cx.simulate_keystrokes("ctrl-enter");
+    for line in [0, 6] {
+        page.update_in(cx, |p, window, cx| p.jump_to(line, window, cx));
+        let why = sends(&page, cx, key).unwrap_err();
+        assert!(why.contains("nothing was sent"), "{why}");
+        page.read_with(cx, |p, cx| {
+            assert_eq!(p.current_request(cx), None);
+            let on = p.items()[p.cursor].clone();
+            assert_eq!(on, Item::File("a.http".into()), "no request is highlighted");
+        });
+    }
+    page.update_in(cx, |p, window, cx| {
+        p.open_file("b.http", window, cx);
+        p.jump_to(0, window, cx);
+    });
+    assert_eq!(sends(&page, cx, key), Ok("request 0".into()));
+}
+
+#[test]
 fn the_lists_cursor_stays_on_its_line_when_the_list_changes() {
     let mut app = gpui::TestAppContext::single();
     let app = &mut app;

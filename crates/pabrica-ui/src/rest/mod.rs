@@ -475,7 +475,11 @@ impl RestPage {
             None => request_for_cursor(&text, &file, line),
         };
         let Some(request) = request else {
-            self.error = Some("This file has no request to send.".into());
+            let why = match file.requests.is_empty() {
+                true => "This file has no request to send.",
+                false => "The cursor is not in a request, so nothing was sent.",
+            };
+            self.note = Some(why.into());
             cx.notify();
             return;
         };

@@ -157,9 +157,9 @@ pub fn requests(text: &str) -> Result<(HttpFile, Vec<RequestRow>), String> {
     Ok((file, rows))
 }
 
-/// Which request Send uses: the one in the cursor's `###` block, else the first.
+/// Which request Send uses: the one in the cursor's `###` block, or the file's only one.
 pub fn request_for_cursor(text: &str, file: &HttpFile, line0: usize) -> Option<usize> {
-    pabrica_http::request_at(text, file, line0 + 1).or((!file.requests.is_empty()).then_some(0))
+    pabrica_http::request_at(text, file, line0 + 1).or((file.requests.len() == 1).then_some(0))
 }
 
 /// Appends a new request block, returning the text and the 0-based line of its request line.
@@ -351,8 +351,8 @@ mod tests {
         assert_eq!(request_for_cursor(&text, &file, line), Some(1));
         assert_eq!(
             request_for_cursor(&text, &file, 0),
-            Some(0),
-            "the first when outside any"
+            None,
+            "outside any, with two to pick from"
         );
         assert_eq!(add_request("", 1).1, 1);
         assert!(requests("GET https://x\nbad header\n").is_err());
