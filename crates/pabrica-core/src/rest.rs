@@ -21,7 +21,7 @@ pub struct RestSend {
     pub env: Option<String>,
 }
 
-/// What came back. Never holds the filled-in request, so a secret only shows if the server echoes it.
+/// What came back. Never holds the filled-in request, and a secret the server sends back is hidden.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestResponse {
     pub status: u16,
@@ -35,4 +35,7 @@ pub struct RestResponse {
     pub elapsed_ms: u64,
     /// The request's label, such as `List cardholders` or `GET {{api}}/x`, unfilled.
     pub request: String,
+    /// One of the environment's secrets was in the headers or body, and shows as `••••••`.
+    #[serde(default)]
+    pub hidden: bool,
 }

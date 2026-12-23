@@ -268,7 +268,9 @@ impl Sent {
     /// rows fit, as picking one could send the wrong request.
     pub fn row(&self, rows: &[RequestRow]) -> Option<usize> {
         let mut fit = rows.iter().enumerate().filter(|(_, r)| {
-            r.label == self.request || format!("{} {}", r.method, r.label) == self.request
+            // The engine leaves out a secret typed into the URL.
+            let label = pabrica_http::hide_plain(&r.label);
+            label == self.request || format!("{} {label}", r.method) == self.request
         });
         let (i, _) = fit.next()?;
         fit.next().is_none().then_some(i)
@@ -457,6 +459,8 @@ mod tests {
         assert_eq!(sent(0, "gone").row(&rows), None);
         let twice = [rows[0].clone(), rows[0].clone()];
         assert_eq!(all[1].row(&twice), None, "either could be the one");
+        let rows = requests("GET https://x/a?token=abc\n").unwrap().1;
+        assert_eq!(sent(0, "GET https://x/a?token=••••••").row(&rows), Some(0));
         std::fs::write(dir.join("cc.http.json"), "not json").unwrap();
         assert!(load_history(&dir, "cc.http").is_empty());
     }

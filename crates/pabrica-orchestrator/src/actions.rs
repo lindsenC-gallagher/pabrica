@@ -68,6 +68,15 @@ pub(crate) fn draft(command: &Command, actor: Actor, at: Timestamp) -> Option<Ac
         Command::TerminalInput { id, .. } | Command::TerminalResize { id, .. } => {
             (Some(id.0.to_string()), Value::Null)
         }
+        // Never the text: it may hold a secret typed in plain.
+        Command::RestSend(q) => (
+            Some(q.file.clone()),
+            json!({
+                "request": q.request,
+                "name": q.name.as_deref().map(pabrica_http::hide_plain),
+                "env": q.env,
+            }),
+        ),
         // Never a file's text: the path and the request are enough.
         Command::LspOpen { row, path, .. }
         | Command::LspChange { row, path, .. }
@@ -643,6 +652,21 @@ mod tests {
         let a = draft(&set, Actor::Me, now()).unwrap();
         assert_eq!(a.target.as_deref(), Some("github.token"));
         assert!(!serde_json::to_string(&a).unwrap().contains("ghp_secret"));
+    }
+
+    #[test]
+    fn the_action_log_of_a_send_holds_no_text() {
+        let send = Command::RestSend(pabrica_core::rest::RestSend {
+            file: "cc.http".into(),
+            text: Some("@pw = marker-1\nGET https://x/marker-1\n".into()),
+            name: Some("GET https://x?token=marker-1".into()),
+            env: Some("dev".into()),
+            ..Default::default()
+        });
+        let a = draft(&send, Actor::Me, now()).unwrap();
+        assert_eq!(a.target.as_deref(), Some("cc.http"));
+        assert_eq!(a.payload["env"], "dev");
+        assert!(!serde_json::to_string(&a).unwrap().contains("marker"));
     }
 
     #[test]

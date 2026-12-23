@@ -971,6 +971,7 @@ impl FakeState {
                     binary: false,
                     elapsed_ms: 12,
                     request: format!("request {}", q.request),
+                    hidden: false,
                 };
                 (Reply::Rest(Box::new(r)), vec![])
             }

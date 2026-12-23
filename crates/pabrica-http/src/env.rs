@@ -33,7 +33,16 @@ pub struct EnvError(pub String);
 
 /// Reads an env file: `{ "dev": { "host": "...", "token": { "keystore": "rest:dev" } } }`.
 pub fn parse_env(json: &str) -> Result<Environments, EnvError> {
-    serde_json::from_str(json).map_err(|e| EnvError(e.to_string()))
+    serde_json::from_str(json).map_err(|e| {
+        EnvError(match e.classify() {
+            // The usual message quotes the value, which may be a secret.
+            serde_json::error::Category::Data => format!(
+                "every environment is a list of names and plain values, at line {}",
+                e.line()
+            ),
+            _ => e.to_string(),
+        })
+    })
 }
 
 impl Environments {
@@ -89,5 +98,12 @@ mod tests {
     fn a_broken_file_names_itself() {
         let err = parse_env("{ \"dev\": [1] }").unwrap_err().to_string();
         assert!(err.starts_with("http-client.env.json: "), "{err}");
+        for bad in [
+            r#"{ "dev": "marker-1" }"#,
+            r#"{ "dev": { "a": ["marker-1"] } }"#,
+        ] {
+            let err = parse_env(bad).unwrap_err().to_string();
+            assert!(err.contains("line 1") && !err.contains("marker"), "{err}");
+        }
     }
 }

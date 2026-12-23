@@ -1598,6 +1598,15 @@ impl RestPage {
                         .child("The body is not text; shown as best it can be."),
                 )
             })
+            .when(r.hidden, |d| {
+                d.child(
+                    div()
+                        .px_3()
+                        .text_xs()
+                        .text_color(theme.warning)
+                        .child("The server sent back a secret from the keystore. It shows as ••••••, also in what you copy or save."),
+                )
+            })
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }

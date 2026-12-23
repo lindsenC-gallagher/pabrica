@@ -175,7 +175,8 @@ fn request(block: Block, vars: &mut Vec<(String, String)>) -> Result<Option<Requ
         }
         let (k, v) = l.split_once(':').ok_or_else(|| ParseError {
             line: n,
-            message: format!("expected a header (Name: value), got \"{}\"", l.trim()),
+            // The line itself stays out, as it may hold a secret and errors are logged.
+            message: "expected a header (Name: value)".into(),
         })?;
         headers.push((k.trim().to_owned(), v.trim().to_owned()));
     }

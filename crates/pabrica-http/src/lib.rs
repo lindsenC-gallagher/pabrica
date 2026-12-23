@@ -5,6 +5,7 @@
 
 mod dynamic;
 mod env;
+mod hide;
 mod lookup;
 mod parse;
 mod resolve;
@@ -13,6 +14,7 @@ mod suggest;
 
 pub use dynamic::*;
 pub use env::*;
+pub use hide::*;
 pub use lookup::*;
 pub use parse::*;
 pub use resolve::*;

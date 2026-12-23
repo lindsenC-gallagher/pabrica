@@ -8,7 +8,9 @@ use std::time::Instant;
 use pabrica_config::{Config, SecretStore};
 use pabrica_core::rest::{RestResponse, RestSend};
 use pabrica_core::{Command, EngineError, ErrorCode, Reply, SecretKey};
-use pabrica_http::{Body, Dynamic, EnvVars, parse_env, parse_http, resolve};
+use pabrica_http::{
+    Body, Dynamic, EnvValue, EnvVars, Hider, hide_plain, parse_env, parse_http, resolve,
+};
 use pabrica_integrations::{
     HttpRequest, HttpTransport, Method, ReqwestTransport, TransportOptions,
 };
@@ -144,7 +146,8 @@ pub async fn send(
     .ok_or_else(|| {
         let which = q
             .name
-            .clone()
+            .as_deref()
+            .map(hide_plain)
             .unwrap_or_else(|| format!("request {}", q.request));
         EngineError::new(ErrorCode::NotFound, format!("{} has no {which}", q.file))
     })?;
@@ -154,6 +157,11 @@ pub async fn send(
             .and_then(|s| s.get(&SecretKey(key.to_owned())).ok())
             .flatten()
     };
+    // All of the environment's, as a reply may hold one this request did not use.
+    let hider = Hider::new(env.values().filter_map(|v| match v {
+        EnvValue::Secret { keystore } => secret(keystore),
+        _ => None,
+    }));
     // A block, so the borrowed dice are gone before the send awaits.
     let r = {
         let random = || uuid::Uuid::new_v4().as_u128();
@@ -169,10 +177,13 @@ pub async fn send(
     let body = match r.body {
         Some(Body::Text(t)) => Some(t.into_bytes()),
         Some(Body::File(p)) => {
-            let path = inside(dir, &p)?;
-            Some(std::fs::read(&path).map_err(|e| {
-                EngineError::new(ErrorCode::NotFound, format!("{}: {e}", path.display()))
-            })?)
+            let shown = hider.hide(&p).0;
+            let path = inside(dir, &p)
+                .map_err(|_| invalid(format!("{shown} is not inside the rest folder")))?;
+            Some(
+                std::fs::read(&path)
+                    .map_err(|e| EngineError::new(ErrorCode::NotFound, format!("{shown}: {e}")))?,
+            )
         }
         None => None,
     };
@@ -188,21 +199,32 @@ pub async fn send(
             MAX_BODY,
         )
         .await
-        .map_err(|e| EngineError::new(ErrorCode::Remote, e.to_string()))?;
+        // It may quote the URL.
+        .map_err(|e| EngineError::new(ErrorCode::Remote, hider.hide(&e.to_string()).0))?;
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let size = resp.body.len() as u64;
     let (body, binary) = match String::from_utf8(resp.body) {
         Ok(s) => (s, false),
         Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
     };
+    let mut hidden = false;
+    let mut hide = |text: &str| {
+        let (out, any) = hider.hide(text);
+        hidden |= any;
+        out
+    };
+    let headers = resp.headers.iter().map(|(k, v)| (hide(k), hide(v)));
+    let headers = headers.collect();
+    let body = hide(&body);
     Ok(RestResponse {
         status: resp.status,
-        headers: resp.headers,
+        headers,
         body,
         binary,
         size,
         elapsed_ms,
-        request: req.label(),
+        request: hide_plain(&hider.hide(&req.label()).0),
+        hidden,
     })
 }
 
@@ -290,6 +312,64 @@ Content-Type: application/json
         assert_eq!(r.request, "List cardholders");
         // The reply never carries the filled-in request, so the secret stays in the engine.
         assert!(!serde_json::to_string(&r).unwrap().contains("s3cret"));
+    }
+
+    /// A server that sends back what it was sent, or fails quoting the URL.
+    struct Echo {
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl HttpTransport for Echo {
+        async fn send(&self, req: HttpRequest) -> Result<HttpResponse, HttpError> {
+            if self.fail {
+                return Err(HttpError::Transport(format!("no route to {}", req.url)));
+            }
+            let auth = req.header("Authorization").unwrap_or_default().to_owned();
+            Ok(HttpResponse {
+                status: 302,
+                headers: vec![
+                    ("location".into(), req.url.clone()),
+                    ("x-auth".into(), auth.clone()),
+                ],
+                body: serde_json::json!({ "auth": auth, "id": 7 })
+                    .to_string()
+                    .into_bytes(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_secret_the_server_sends_back_is_hidden_in_the_reply_and_in_errors() {
+        const MARK: &str = "mark/er+77";
+        let d = folder();
+        let text = "### GET it\nGET https://x/{{token}}?q=mark%2Fer%2B77\nAuthorization: Basic dTptYXJrL2VyKzc3\n\n### File\nPOST https://x\n\n< ./{{token}}.json\n### Out\nPOST https://x\n\n< ../{{token}}\n";
+        std::fs::write(d.path().join("cc.http"), text).unwrap();
+        let store = MemorySecretStore::new();
+        store.set(&SecretKey("rest:dev".into()), MARK).unwrap();
+        let clean = |s: &str| {
+            for m in [MARK, "mark%2Fer%2B77", "YXJrL2VyKzc3", "mark"] {
+                assert!(!s.contains(m), "{m} in {s}");
+            }
+        };
+        let r = send(&q("GET it"), d.path(), Some(&store), &Echo { fail: false })
+            .await
+            .unwrap();
+        clean(&serde_json::to_string(&r).unwrap());
+        assert!(r.hidden && r.headers[0].1.starts_with("https://x/"));
+        assert!(r.body.contains("\"id\":7"), "the rest stays: {}", r.body);
+        for (name, fail) in [("GET it", true), ("File", false), ("Out", false)] {
+            let e = send(&q(name), d.path(), Some(&store), &Echo { fail })
+                .await
+                .unwrap_err();
+            clean(&e.message);
+            assert!(e.message.contains("••••••"), "{}", e.message);
+        }
+        // No such reply, no note.
+        let r = send(&q("GET it"), d.path(), Some(&store), &Fake::default())
+            .await
+            .unwrap();
+        assert!(!r.hidden);
     }
 
     #[tokio::test]
