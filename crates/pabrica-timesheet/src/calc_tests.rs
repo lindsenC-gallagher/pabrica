@@ -292,3 +292,16 @@ ignore_tasks: [Leave]
     );
     assert_eq!(s.total_hours, 40.0);
 }
+
+/// The task may have been removed while another week was on screen.
+#[test]
+fn a_day_marked_with_a_task_no_longer_in_the_rules_fills_nothing() {
+    let days = DayTypes::from([(MON, "leave".to_owned())]);
+    let s = summarise(&[], &config(false), &ManualEntries::new(), &days, MON);
+    assert_eq!(s.days[0].total_hours, 8.0);
+    assert!(s.matrix.iter().all(|r| !r.hours.contains_key(&MON)));
+    assert_eq!(
+        s.warnings,
+        ["Mon: leave is not in the rules, so a fill puts no hours on this day"]
+    );
+}

@@ -39,7 +39,7 @@ json_input_dir: outlook-exports                  # optional
 - **`ignore_tasks`** lists OnePlan task names to skip, whatever their case:
   - **Matching:** a rule for an ignored task is passed over, so a later rule can match. Minimums, manual hours and picks for it stop counting too.
   - **Sync:** an ignored task is not added.
-  - **Whole days:** a task that marks a day of the shown week cannot be ignored or removed; the page says which day. If you add it to the list by hand, or another week uses it, that day stays a whole day. A fill puts no hours on it, and a warning says so. Normal hours would land on top of the leave already in OnePlan.
+  - **Whole days:** a task that marks a day of the shown week cannot be ignored or removed; the page says which day. If you ignore it by hand, or another week uses a task that is now ignored or gone, that day stays a whole day. A fill puts no hours on it, and a warning says so. Normal hours would land on top of the leave already in OnePlan.
   - **Fill:** its OnePlan line is neither cleared nor filled, so hours you typed there stay.
   - **Not allowed:** the `residual_fill` and `is_public_holiday` tasks, as every week needs them.
 - **Errors** start with the file name, such as `config.yml: events[2]: task "x" does not exist in tasks`.
