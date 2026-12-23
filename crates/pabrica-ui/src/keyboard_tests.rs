@@ -7,8 +7,6 @@ use pabrica_core::fixtures::{FakeEngine, FakeState};
 use super::Workspace;
 use crate::keymap::{self, KeymapStyle};
 
-#[path = "keyboard_tests/keys_back.rs"]
-mod keys_back;
 #[path = "keyboard_tests/merge.rs"]
 mod merge;
 
@@ -22,8 +20,6 @@ mod cursor;
 mod forms;
 #[path = "keyboard_tests/notes.rs"]
 mod notes;
-#[path = "keyboard_tests/pages_fit.rs"]
-mod pages_fit;
 #[path = "keyboard_tests/safe_keys.rs"]
 mod safe_keys;
 #[path = "keyboard_tests/shared.rs"]

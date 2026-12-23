@@ -175,24 +175,19 @@ impl Workspace {
             let back = self.focus.clone();
             return view.update(cx, |f, cx| f.focus_tree(back, window, cx));
         }
-        let focus = match self.active_tab.is_some() || self.preview.is_some() {
-            true => self.focus.clone(),
-            false => self.page_focus(cx),
-        };
-        window.focus(&focus, cx)
-    }
-
-    pub(super) fn page_focus(&self, cx: &gpui::App) -> gpui::FocusHandle {
         match self.page {
-            Page::Board => self.board.focus_handle(cx),
-            Page::Todo => self.todo.focus_handle(cx),
-            Page::History => self.history.focus_handle(cx),
-            Page::Devops => self.devops.focus_handle(cx),
-            Page::Rest => self.rest.focus_handle(cx),
-            Page::Logs => self.logs.focus_handle(cx),
-            Page::Timesheet => self.timesheet.focus_handle(cx),
-            Page::Prs => self.prs.focus_handle(cx),
-            Page::Settings => self.settings.focus_handle(cx),
+            _ if self.active_tab.is_some() || self.preview.is_some() => {
+                window.focus(&self.focus, cx)
+            }
+            Page::Board => window.focus(&self.board.focus_handle(cx), cx),
+            Page::Todo => window.focus(&self.todo.focus_handle(cx), cx),
+            Page::History => window.focus(&self.history.focus_handle(cx), cx),
+            Page::Devops => window.focus(&self.devops.focus_handle(cx), cx),
+            Page::Rest => window.focus(&self.rest.focus_handle(cx), cx),
+            Page::Logs => window.focus(&self.logs.focus_handle(cx), cx),
+            Page::Timesheet => window.focus(&self.timesheet.focus_handle(cx), cx),
+            Page::Prs => window.focus(&self.prs.focus_handle(cx), cx),
+            Page::Settings => window.focus(&self.settings.focus_handle(cx), cx),
         }
     }
 
@@ -671,7 +666,17 @@ impl Workspace {
                     Some(Tab::Session { pane, .. }) => tabs::session_focus(pane.read(cx), cx),
                     _ => self.focus.clone(),
                 },
-                (None, None) => self.page_focus(cx),
+                (None, None) => match self.page {
+                    Page::Board => self.board.focus_handle(cx),
+                    Page::Todo => self.todo.focus_handle(cx),
+                    Page::History => self.history.focus_handle(cx),
+                    Page::Devops => self.devops.focus_handle(cx),
+                    Page::Rest => self.rest.focus_handle(cx),
+                    Page::Logs => self.logs.focus_handle(cx),
+                    Page::Timesheet => self.timesheet.focus_handle(cx),
+                    Page::Prs => self.prs.focus_handle(cx),
+                    Page::Settings => self.settings.focus_handle(cx),
+                },
             }),
         };
         if let Some(h) = handle {

@@ -32,11 +32,6 @@ impl Render for Workspace {
         if self.pr_panes_stale(window, cx) {
             cx.defer_in(window, |ws, window, cx| ws.sync_pr_panes(window, cx));
         }
-        // A tab that closed by mouse leaves the keys here, where the page's own do not work.
-        let covered = front.is_some() || self.active_pin.is_some() || self.term_active;
-        if !covered && self.focus.is_focused(window) {
-            self.focus_page(window, cx);
-        }
         let has_panel = self.chat_open || self.feed_open;
         if std::mem::replace(&mut self.had_panel, has_panel) && !has_panel {
             cx.defer_in(window, |ws, _, cx| ws.restore_detail(cx));

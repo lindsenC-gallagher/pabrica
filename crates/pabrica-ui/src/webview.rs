@@ -8,6 +8,7 @@ use serde_json::Value;
 
 pub mod bridge;
 pub mod cover;
+mod downloads;
 #[cfg(test)]
 pub(crate) mod edge_test;
 pub(crate) mod keyboard;

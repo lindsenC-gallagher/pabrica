@@ -23,6 +23,7 @@ use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, Wind
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 use super::cover;
+use super::downloads::{Done, Download};
 use super::keyboard::{self, Chord};
 use crate::keymap::ActiveKeys;
 
@@ -42,6 +43,9 @@ enum Report {
     AppKey(&'static str, Vec<u16>),
     /// A script pabrica ran posted this (page URL, script id, message).
     Script(String, String, serde_json::Value),
+    /// The page wants to save a file.
+    Download(Download),
+    Downloaded(Done),
 }
 
 /// A link in the page asked for a new window: the shell opens it in a new tab.
@@ -85,6 +89,8 @@ pub struct WebPane {
     keyboard: keyboard::Shared,
     /// Set on the PRs page: links leave the inbox for app tabs, and rows get pabrica's line.
     inbox: Option<crate::prs::InboxMode>,
+    /// The question where to save a file is open.
+    pub(super) asking: Cell<bool>,
 }
 
 type Cut = (Bounds<gpui::Pixels>, Vec<Bounds<gpui::Pixels>>);
@@ -211,6 +217,8 @@ impl WebPane {
                         cx.emit(NewTab(u))
                     }
                     Report::Page(m) => this.on_page(m, cx),
+                    Report::Download(d) => this.download(d, window, cx),
+                    Report::Downloaded(d) => this.downloaded(d, window, cx),
                     Report::Script(from, id, body) => super::bridge::deliver(&from, &id, body, cx),
                 });
                 if done.is_err() {
@@ -263,6 +271,7 @@ impl WebPane {
             last_key: Cell::new(None),
             keyboard,
             inbox,
+            asking: Cell::new(false),
         }
     }
 
@@ -628,7 +637,7 @@ impl WebPane {
     }
 
     /// Shown by the shell and not covered by the keys menu.
-    fn visible(&self) -> bool {
+    pub(super) fn visible(&self) -> bool {
         self.shown.get() && (cover::CUTS || !self.menu_open.get())
     }
 
@@ -1040,6 +1049,8 @@ fn build(
     let (title, nav, open, page, pr) = (tx.clone(), tx.clone(), tx.clone(), tx.clone(), tx.clone());
     let code = policy.clone();
     let typed = keyboard.clone();
+    let (refused, asks) = (tx.clone(), Rc::new(Cell::new(false)));
+    let can_ask = asks.clone();
     let (github, pr_hosts) = (
         inbox.map(|m| m.hosts.clone()),
         inbox.map(|m| m.hosts.clone()),
@@ -1122,6 +1133,13 @@ fn build(
                 let _ = nav.send(Report::Url(url));
             }
         })
+        // wry allows every download otherwise.
+        .with_download_started_handler(move |_, _| {
+            if !can_ask.get() {
+                let _ = refused.send(Report::Downloaded(Done::Refused));
+            }
+            can_ask.get()
+        })
         .with_new_window_req_handler(move |url, _| {
             let _ = open.send(Report::Open(url));
             NewWindowResponse::Deny
@@ -1129,6 +1147,16 @@ fn build(
     let builder = platform::configure(builder, args);
     let view = platform::build_child(builder, parent)?;
     platform::on_keyboard(&view, keyboard);
+    #[cfg(windows)]
+    {
+        let (ask, done) = (tx.clone(), tx.clone());
+        let watched = super::downloads::native::watch(
+            &view,
+            move |d| drop(ask.send(Report::Download(d))),
+            move |d| drop(done.send(Report::Downloaded(d))),
+        );
+        asks.set(watched.is_ok());
+    }
     platform::on_source_changed(&view, move || {
         let _ = tx.send(Report::Moved);
     });
