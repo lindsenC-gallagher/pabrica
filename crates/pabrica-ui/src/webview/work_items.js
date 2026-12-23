@@ -14,14 +14,20 @@
     + ' [role="textbox"], .blob-code, .blob-num, .diff-text, .diff-text-cell, .react-code-text,'
     + ' .react-file-line, .cm-editor';
   const SLICE_MS = 8;
-  const BASE = new URL(/*BASE*/).href.toLowerCase();
+  // `<server>/`, up to the collection: a number is unique in it, whatever the project.
+  const COLLECTION = new URL('../../../', /*BASE*/).href.toLowerCase();
 
   const skip = (el) => !el || el.isContentEditable || !!el.closest(SKIP);
   const refs = (node) => (node.nodeType === Node.TEXT_NODE && node.nodeValue.includes('AB#')
     ? [...node.nodeValue.matchAll(REF)] : []);
 
-  /** A link GitHub made to a work item on another server or project: its own address is right. */
-  const elsewhere = (a) => !!a && /\/_workitems\//i.test(a.href) && !a.href.toLowerCase().startsWith(BASE);
+  const isItem = (a) => !!a && /\/_workitems\//i.test(a.href);
+  /** The number in a link to one of our work items, with or without a project. */
+  const ours = (a) => {
+    const at = a.href.toLowerCase();
+    if (!at.startsWith(COLLECTION)) return null;
+    return /^(?:[^/?#]+\/)?_workitems\/edit\/(\d{1,9})\/?(?:[?#]|$)/.exec(at.slice(COLLECTION.length))?.[1] ?? null;
+  };
 
   // A constructed sheet outlives the head swaps GitHub's navigation makes.
   const sheet = new CSSStyleSheet();
@@ -87,7 +93,8 @@
     const at = e.target;
     if (!(at instanceof Element) || skip(at)) return null;
     const link = at.closest('a');
-    if (elsewhere(link)) return null;
+    // On another server its own address is right.
+    if (isItem(link)) return ours(link);
     // A link GitHub made; Enter on it is a click with no place.
     const whole = WHOLE.exec(link?.textContent.trim() ?? '');
     if (whole) return whole[1];
@@ -110,7 +117,7 @@
     const out = [];
     for (const node of marks.keys()) {
       const own = node.parentElement?.closest('a');
-      if (!node.isConnected || elsewhere(own) || (own && WHOLE.test(own.textContent.trim()))) continue;
+      if (!node.isConnected || isItem(own) || (own && WHOLE.test(own.textContent.trim()))) continue;
       for (const m of refs(node)) {
         const range = document.createRange();
         range.setStart(node, m.index);
