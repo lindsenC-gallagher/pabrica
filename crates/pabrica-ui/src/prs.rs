@@ -269,11 +269,18 @@ impl PrsPage {
         }
     }
 
-    /// Takes the inbox URL and GitHub hosts from a `config.get` reply; a new URL loads at once.
-    pub fn set_config(&mut self, config: &Value, cx: &mut Context<Self>) {
-        self.mode = InboxMode::from_config(config);
+    /// Takes the inbox URL and GitHub accounts from a `config.get` reply. An open page follows both.
+    pub fn set_config(&mut self, config: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = InboxMode::from_config(config);
         let url = inbox_url(config);
-        if url != self.url {
+        if mode != self.mode {
+            self.mode = mode;
+            self.url = url;
+            // The page's handlers hold the accounts they were built with, so build it again.
+            if self.pane.take().is_some() {
+                self.show(window, cx);
+            }
+        } else if url != self.url {
             self.url = url.clone();
             if let Some((pane, _)) = &self.pane {
                 pane.update(cx, |p, cx| p.set_home(url, cx));
@@ -407,6 +414,30 @@ mod tests {
             state: Some(state),
             url: "https://github.com/o/r/pull/1".into(),
         }
+    }
+
+    /// Adding an Enterprise account while the page was open left its PR links dead.
+    #[gpui::test]
+    fn an_open_page_follows_a_change_of_accounts(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (page, cx) = cx.add_window_view(|_, cx| PrsPage::new(cx));
+        page.update_in(cx, |p, window, cx| p.show(window, cx));
+        let config = json!({ "integrations": { "github": [
+            { "id": "github:ghe", "host": "ghe.corp.example" },
+        ] } });
+        page.update_in(cx, |p, window, cx| p.set_config(&config, window, cx));
+        page.read_with(cx, |p, cx| {
+            let mode = p.pane().unwrap().read(cx).inbox_mode().unwrap();
+            assert!(on_github("https://ghe.corp.example/pulls", &mode.hosts));
+            assert_eq!(mode, InboxMode::from_config(&config));
+        });
+        // A config change that leaves the accounts alone keeps the page.
+        let id = |cx: &mut gpui::VisualTestContext| {
+            page.read_with(cx, |p, _| p.pane().unwrap().entity_id())
+        };
+        let before = id(cx);
+        page.update_in(cx, |p, window, cx| p.set_config(&config, window, cx));
+        assert_eq!(id(cx), before);
     }
 
     #[test]

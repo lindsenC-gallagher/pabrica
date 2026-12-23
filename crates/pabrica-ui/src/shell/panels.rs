@@ -321,7 +321,7 @@ impl Workspace {
                     cx,
                 );
                 crate::webview::init(&config, ws.engine.clone(), cx);
-                ws.prs.update(cx, |p, cx| p.set_config(&config, cx));
+                ws.prs.update(cx, |p, cx| p.set_config(&config, window, cx));
                 let vim = keymap::editor_vim_from_config(&config);
                 ws.rest.update(cx, |r, cx| r.set_vim(vim, cx));
                 if starting {

@@ -46,6 +46,8 @@ pub struct WebPane {
     url: String,
     /// The URL it opened with; `url` follows navigation.
     home: String,
+    /// An address asked for before the web view started; it loads once it has.
+    waiting: Option<String>,
     title: String,
     /// The address box: shows `url`, and takes a typed address.
     address: Entity<InputState>,
@@ -108,15 +110,19 @@ impl WebPane {
     ) -> Self {
         let (tx, rx) = flume::unbounded::<Report>();
         // gpui's own `Window::window_handle` shadows the trait method.
-        let parent = HasWindowHandle::window_handle(window).map(|h| Parent(h.as_raw()));
+        // gtk starts first on Linux: the context and the event pump below both panic without it.
+        let parent = HasWindowHandle::window_handle(window)
+            .map_err(|e| anyhow::anyhow!("no window handle: {e}"))
+            .and_then(|h| platform::init().map(|()| Parent(h.as_raw())));
         let (home, mode) = (url.clone(), inbox.clone());
         // WebView2 runs its own message loop while it starts. Inside an update, a window
         // message in that loop found the app borrowed and crashed it (the Mentoring pin).
         let build_task = cx.spawn(async move |this, cx| {
-            let mut context = WebContext::new(Some(data_dir()));
+            let mut context = None;
             let built = match parent {
-                Err(e) => Err(anyhow::anyhow!("no window handle: {e}")),
+                Err(e) => Err(e),
                 Ok(p) => {
+                    let context = context.insert(WebContext::new(Some(data_dir())));
                     let executor = cx.background_executor().clone();
                     // A tab restored at start-up comes before the config, which names the sign-in hosts.
                     for _ in 0..100 {
@@ -131,7 +137,7 @@ impl WebPane {
                         &IN_USE,
                         |args| {
                             let tx = tx.clone();
-                            build(&home, &p, &mut context, tx, &policy, args, mode.as_ref())
+                            build(&home, &p, context, tx, &policy, args, mode.as_ref())
                         },
                         async || executor.timer(Duration::from_millis(500)).await,
                     )
@@ -202,6 +208,7 @@ impl WebPane {
             title: url.clone(),
             icon: None,
             home: url.clone(),
+            waiting: None,
             url,
             address,
             _typed: typed,
@@ -245,8 +252,7 @@ impl WebPane {
         if external {
             super::open_external(&url, cx);
         } else {
-            self.url = url.clone();
-            self.with_view(|v| v.load_url(&url));
+            self.load(url);
         }
         self.leave_address(window, cx);
     }
@@ -262,7 +268,7 @@ impl WebPane {
     fn started_with(
         &mut self,
         built: anyhow::Result<WebView>,
-        context: WebContext,
+        context: Option<WebContext>,
         cx: &mut Context<Self>,
     ) {
         match built {
@@ -273,15 +279,24 @@ impl WebPane {
                 *self.view.borrow_mut() = Some(v);
                 // Popups already open have cut nothing yet.
                 self.cut.take();
-                self._context = Some(context);
+                self._context = context;
+                if let Some(url) = self.waiting.take() {
+                    self.load(url);
+                }
             }
             Err(e) => {
                 eprintln!("pabrica: web view: {e}");
                 let p = serde_json::json!({ "error": e.to_string() });
-                let url = Some(self.home.clone());
-                crate::telemetry::track(cx, pabrica_core::ActionKind::Notice, "web.error", url, p);
+                let url = self.waiting.take().unwrap_or_else(|| self.home.clone());
+                crate::telemetry::track(
+                    cx,
+                    pabrica_core::ActionKind::Notice,
+                    "web.error",
+                    Some(url.clone()),
+                    p,
+                );
                 self.failed = true;
-                super::open_external(&self.home, cx);
+                super::open_external(&url, cx);
                 cx.emit(CloseTab);
             }
         }
@@ -390,9 +405,7 @@ impl WebPane {
 
     /// Back to the page it opened with, such as the PR inbox.
     pub fn go_home(&mut self, cx: &mut Context<Self>) {
-        self.url = self.home.clone();
-        let home = self.home.clone();
-        self.with_view(|v| v.load_url(&home));
+        self.load(self.home.clone());
         cx.notify();
     }
 
@@ -421,6 +434,16 @@ impl WebPane {
         ready
     }
 
+    /// Goes to `url`, now or once the web view has started.
+    fn load(&mut self, url: String) {
+        if self.view.borrow().is_some() {
+            self.with_view(|v| v.load_url(&url));
+        } else {
+            self.waiting = Some(url.clone());
+        }
+        self.url = url;
+    }
+
     fn with_view(&self, f: impl FnOnce(&WebView) -> wry::Result<()>) {
         if let Some(v) = self.view.borrow().as_ref()
             && let Err(e) = f(v)
@@ -443,6 +466,11 @@ impl WebPane {
         if self.shown.replace(on) != on {
             self.sync_visible();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inbox_mode(&self) -> Option<crate::prs::InboxMode> {
+        self.inbox.clone()
     }
 
     #[cfg(test)]
@@ -771,7 +799,6 @@ fn build(
     args: &str,
     inbox: Option<&crate::prs::InboxMode>,
 ) -> anyhow::Result<WebView> {
-    platform::init()?;
     let (title, nav, open, page, pr) = (tx.clone(), tx.clone(), tx.clone(), tx.clone(), tx);
     let code = policy.clone();
     let (github, pr_hosts) = (
@@ -953,7 +980,7 @@ mod platform {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
                     .await;
-                while gtk::events_pending() {
+                while gtk::is_initialized() && gtk::events_pending() {
                     gtk::main_iteration_do(false);
                 }
             }
@@ -1057,6 +1084,25 @@ mod tests {
         assert_eq!(run("0x8007139F"), 6);
         // Any other fault, such as no WebView2 on this PC, goes to the browser at once.
         assert_eq!(run("not installed"), 1);
+    }
+
+    /// The test window has no native handle, so the start fails and the browser gets the address.
+    #[gpui::test]
+    fn an_address_set_before_the_page_starts_is_kept(app: &mut gpui::TestAppContext) {
+        app.update(gpui_component::init);
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let mut p = super::WebPane::new("https://example.com/a".into(), window, cx);
+            p.address.update(cx, |s, cx| {
+                s.set_value("https://example.com/typed", window, cx)
+            });
+            p.go_to_address(false, window, cx);
+            p
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://example.com/typed")
+        );
     }
 
     /// The test window has no native handle, so the page never starts; the toolbar still draws.
