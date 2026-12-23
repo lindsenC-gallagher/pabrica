@@ -210,6 +210,8 @@ impl Core {
     pub(super) async fn after(&mut self) {
         let now = self.now();
         self.state.fire_reminders(now);
+        self.state
+            .remind_timesheet(now.with_timezone(&chrono::Local));
         self.state.wake_tasks(now);
         self.expire_confirms(now);
         self.refresh_pools();

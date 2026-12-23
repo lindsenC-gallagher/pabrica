@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{FixedOffset, NaiveTime};
+use chrono::{DateTime, Datelike, Days, FixedOffset, NaiveTime, TimeZone, Weekday};
 use serde::{Deserialize, Serialize};
 
 use crate::ids::*;
@@ -105,7 +105,7 @@ impl NotificationKind {
             MergeReady => "PR approved, green and ready to merge",
             HumanReviewReady => "PR ready for you to review and mark ready",
             RowClosed => "PR merged and its row closed",
-            Reminder => "Todo reminder",
+            Reminder => "Reminder for a todo or the timesheet",
             IntegrationProblem => "Sign-in failed or rate limited",
             WorkItemChanged => "Work item changed state",
             Custom => "Sent by a script or agent (pabrica api notify)",
@@ -257,6 +257,54 @@ impl QuietHours {
         } else {
             t >= self.start || t < self.end
         }
+    }
+}
+
+/// `timesheet` in config.yaml: the weekly reminder to fill in the timesheet, in local time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TimesheetReminder {
+    pub remind: bool,
+    /// `Mon` to `Sun`.
+    pub remind_day: Weekday,
+    #[serde(serialize_with = "hour_minute")]
+    pub remind_at: NaiveTime,
+}
+
+impl Default for TimesheetReminder {
+    fn default() -> Self {
+        Self {
+            remind: true,
+            remind_day: Weekday::Fri,
+            remind_at: NaiveTime::from_hms_opt(16, 0, 0).unwrap_or_default(),
+        }
+    }
+}
+
+/// "16:00", as Settings shows it.
+fn hour_minute<S: serde::Serializer>(t: &NaiveTime, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_str(&t.format("%H:%M"))
+}
+
+impl TimesheetReminder {
+    /// The latest time it was due, at or before `now`.
+    pub fn last_due<Tz: TimeZone>(&self, now: DateTime<Tz>) -> Option<DateTime<Tz>> {
+        let today = now.date_naive();
+        let back = today.weekday().days_since(self.remind_day);
+        [back, back + 7].into_iter().find_map(|days| {
+            let at = today.checked_sub_days(Days::new(days.into()))?;
+            let at = at.and_time(self.remind_at);
+            // A time the clocks skip goes off an hour later.
+            let due = now
+                .timezone()
+                .from_local_datetime(&at)
+                .earliest()
+                .or_else(|| {
+                    let later = at + chrono::Duration::hours(1);
+                    now.timezone().from_local_datetime(&later).earliest()
+                })?;
+            (due <= now).then_some(due)
+        })
     }
 }
 
@@ -485,6 +533,24 @@ mod tests {
         );
         s.dnd_until = Some(now() - chrono::Duration::hours(1));
         assert!(route(&n(NotificationKind::Reminder), &p, &s, now()).in_app);
+    }
+
+    #[test]
+    fn the_timesheet_reminder_defaults_to_friday_at_four_and_finds_its_last_time() {
+        let r: TimesheetReminder = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            serde_json::to_value(r).unwrap(),
+            serde_json::json!({ "remind": true, "remind_day": "Fri", "remind_at": "16:00" })
+        );
+        let nz = FixedOffset::east_opt(13 * 3600).unwrap();
+        let last = |d, h, m| {
+            let now = nz.with_ymd_and_hms(2026, 12, d, h, m, 0).unwrap();
+            r.last_due(now).unwrap().format("%d %H:%M").to_string()
+        };
+        // 18 and 25 December 2026 are Fridays.
+        assert_eq!(last(25, 15, 59), "18 16:00");
+        assert_eq!(last(25, 16, 0), "25 16:00");
+        assert_eq!(last(28, 9, 0), "25 16:00");
     }
 
     #[test]

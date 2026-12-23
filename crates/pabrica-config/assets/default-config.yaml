@@ -115,6 +115,12 @@ devops:
 #   A password goes in the keystore (Settings > Verification), never here.
 verification: {}
 
+# A weekly reminder to fill in the timesheet, in local time. remind_day: Mon to Sun.
+timesheet:
+  remind: true
+  remind_day: Fri
+  remind_at: "16:00"
+
 # Microphone mode: hold Space to ask Claude out loud. Each question opens a new Ask Claude chat.
 #   enabled: off by default. On, the first hold downloads the speech model into <data>/models.
 #   model: tiny.en (78 MB, fastest) | base.en (148 MB) | small.en (488 MB, most accurate).

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use pabrica_core::{
     Appearance, BoardFilter, ConfigProblem, NotifyPrefs, Page, PipelineTemplates, ProviderId,
-    RepoId, SecretKey, TaskKind, default_model,
+    RepoId, SecretKey, TaskKind, TimesheetReminder, default_model,
 };
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +39,8 @@ pub struct Config {
     pub verification: crate::verification::VerificationConfig,
     /// Whole features turned on or off, so a half-built one can stay hidden.
     pub features: FeaturesConfig,
+    /// The weekly reminder to fill in the timesheet.
+    pub timesheet: TimesheetReminder,
     /// Microphone mode: hold Space to ask Claude out loud.
     pub voice: crate::voice::VoiceConfig,
     /// The local endpoint pabrica's browser extension calls.

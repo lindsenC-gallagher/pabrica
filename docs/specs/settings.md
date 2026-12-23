@@ -91,6 +91,10 @@ A control reached by key scrolls into view.
 
 - A control reached with Tab (a switch, a box, a menu button) gets the keyboard cursor's frame round its row, painted over the row so nothing moves. A mouse click shows no frame (`Window::last_input_was_keyboard`). Checked by eye; no test can see paint.
 
+**Timesheet reminder (2026-12-23)**
+
+- Notifications → Timesheet reminder: a switch, the day and the time (`timesheet.remind`, `remind_day`, `remind_at`). On, Friday and 16:00 by default. The rules are in `timesheet.md`.
+
 **Feature switches (2026-12-21)**
 
 - `features:` in config.yaml turns whole features off; each is on unless set to `false`. Today there is one: `features.devops`, the **DevOps page** switch in General.

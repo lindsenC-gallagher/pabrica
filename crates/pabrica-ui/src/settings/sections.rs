@@ -970,6 +970,35 @@ impl SettingsPage {
             window,
             cx,
         ));
+        let day = self.choice(
+            "timesheet.remind_day",
+            enum_text(serde_json::to_value(self.config.timesheet.remind_day)),
+            &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+            cx,
+        );
+        col = col
+            .child(self.section_title("Timesheet reminder", cx))
+            .child(self.switch_row(
+                "timesheet.remind",
+                "Remind me to fill in the timesheet",
+                "Once a week, with a button that opens the Timesheet page. If the PC was asleep or pabrica was closed, it comes when you are back, up to four days late.",
+                cx,
+            ))
+            .child(self.row(
+                "timesheet.remind_day",
+                "Reminder day",
+                "The day of the week it comes.",
+                day,
+                cx,
+            ))
+            .child(self.text_row(
+                "timesheet.remind_at",
+                "Reminder time",
+                "Your local time, such as 16:00.",
+                FieldKind::Time,
+                window,
+                cx,
+            ));
         // Each event: off (never shown), silent (in the feed, already read), in the app, and an OS notification (when pabrica is not in front).
         for group in NotifyGroup::ALL {
             let head = h_flex()

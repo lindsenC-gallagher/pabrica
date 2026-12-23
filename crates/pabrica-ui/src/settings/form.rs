@@ -200,6 +200,8 @@ pub enum FieldKind {
     Keystroke,
     /// Quiet hours as `22:00-07:00`; blank turns them off.
     QuietHours,
+    /// A time of day such as `16:00`.
+    Time,
     /// A comma-separated list of strings; blank is an empty list.
     List,
 }
@@ -229,6 +231,9 @@ pub fn parse_field(kind: FieldKind, raw: &str) -> Result<Value, String> {
                 .collect::<Vec<_>>()
         )),
         FieldKind::QuietHours => parse_quiet_hours(s),
+        FieldKind::Time => chrono::NaiveTime::parse_from_str(s, "%H:%M")
+            .map(|t| json!(t.format("%H:%M").to_string()))
+            .map_err(|_| "Write a time like 16:00.".into()),
         FieldKind::Optional | FieldKind::Plain => Ok(json!(s)),
         FieldKind::Url => {
             let lower = s.to_lowercase();
@@ -635,6 +640,9 @@ pub const CONTROLLED: &[&str] = &[
     "features.rest",
     "features.logs",
     "features.timesheet",
+    "timesheet.remind",
+    "timesheet.remind_day",
+    "timesheet.remind_at",
     "features.prs",
     "voice.enabled",
     "voice.model",
@@ -1054,6 +1062,15 @@ mod tests {
         assert_eq!(v, json!(["Bash(cargo test *)", "Read"]));
         assert_eq!(list_text(&v).unwrap(), "Bash(cargo test *), Read");
         assert_eq!(parse_field(FieldKind::List, ""), Ok(json!([])));
+    }
+
+    #[test]
+    fn a_time_of_day_is_checked_and_loads() {
+        let v = parse_field(FieldKind::Time, " 9:30 ").unwrap();
+        assert_eq!(v, json!("09:30"));
+        assert!(edit(&current(), "timesheet.remind_at", v).is_ok());
+        assert!(parse_field(FieldKind::Time, "4pm").is_err());
+        assert!(parse_field(FieldKind::Time, "").is_err());
     }
 
     #[test]

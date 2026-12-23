@@ -37,7 +37,7 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Timesheet tasks in a custom order (2026-12-22).** "timesheet task custom ordering". Let me set the order the timesheet's tasks show in. Keep the order in the timesheet config. **Done (2026-12-23).** Pick a task in the hours matrix and press `Alt+J` or `Alt+K` to move it down or up. The order is saved, and a OnePlan sync keeps it.
 
-- **Remind me to fill in the timesheet (2026-12-22).** "add setting to remind me to fill in timesheet. default it to every friday 4pm." Add a setting for a repeating reminder that opens the Timesheet page. It defaults to every Friday at 4 pm, local time.
+- **Remind me to fill in the timesheet (2026-12-22).** "add setting to remind me to fill in timesheet. default it to every friday 4pm." Add a setting for a repeating reminder that opens the Timesheet page. It defaults to every Friday at 4 pm, local time. **Done (2026-12-23).** Settings → Notifications → Timesheet reminder sets the day and time, or turns it off. If the PC was asleep or the app was closed, it comes once when you are back, up to four days late.
 
 - **Timesheet config: ignore OnePlan tasks (2026-12-22).** "extend timesheet config to allow ignoring oneplan tasks". Add a list of OnePlan tasks to the timesheet config that matching and autofill skip. This fits with the timesheet rules moving into pabrica's own config (below). **Done (2026-12-23).** `ignore_tasks` in the timesheet config lists the names to skip. Pick a task in the hours matrix and press `x` to ignore it, and again to use it.
 

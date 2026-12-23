@@ -33,6 +33,7 @@ mod sqlite;
 mod state;
 mod temp;
 mod terminal;
+mod timesheet;
 mod usage;
 mod verify;
 mod workspace;

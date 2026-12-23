@@ -110,6 +110,10 @@ pub struct State {
     pub paused: bool,
     pub dnd_until: Option<Timestamp>,
     pub prefs: NotifyPrefs,
+    /// The weekly timesheet reminder; off while the page is.
+    pub timesheet: TimesheetReminder,
+    /// Saved in kv `timesheet.reminded`.
+    pub timesheet_reminded: Option<crate::timesheet::Reminded>,
     pub integrations: IntegrationPrefs,
     pub identities: Vec<Identity>,
     pub health: HashMap<ProviderId, IntegrationHealth>,
@@ -252,6 +256,11 @@ impl State {
             paused,
             dnd_until,
             prefs: NotifyPrefs::default(),
+            timesheet: TimesheetReminder::default(),
+            timesheet_reminded: loaded
+                .kv
+                .get(crate::timesheet::KV)
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
             integrations: IntegrationPrefs::default(),
             identities: Vec::new(),
             health: HashMap::new(),
@@ -373,6 +382,8 @@ impl State {
         };
         self.templates = effective_pipelines(&c.pipelines);
         self.prefs = c.notifications.clone();
+        self.timesheet = c.timesheet;
+        self.timesheet.remind &= c.features.timesheet;
         self.models = ModelTable(c.agents.models.clone());
         self.context_policy = ContextPolicy {
             compact_at: c.agents.context.compact_at as f32,

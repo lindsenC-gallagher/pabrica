@@ -103,6 +103,21 @@ The page has the keys as soon as it opens. They are the same in both key styles,
 
 When the hours box goes away while it has the keys, such as on a click on **This week**, the page takes them back.
 
+## The weekly reminder
+
+A notification, "Fill in your timesheet", comes every Friday at 16:00 local time. Its **Open Timesheet** button opens the page.
+
+- **Settings → Notifications → Timesheet reminder** turns it off or picks another day and time:
+
+  ```yaml
+  timesheet: { remind: true, remind_day: Fri, remind_at: "16:00" }
+  ```
+
+- **PC asleep or app closed:** it comes when you are back, up to four days late. That covers the Tuesday after a long weekend. Later than that, it waits for the next week.
+- **Never twice:** the date it last dealt with is saved (kv `timesheet.reminded`), so a restart does not repeat it.
+- **A first run or a changed setting** waits for the next set time.
+- **`features.timesheet` off** stops it. It counts as a Reminder for quiet hours, do not disturb and the per-kind switches.
+
 ## Reading Outlook
 
 1. Press **Read this week from Outlook**. With no Outlook tab open, the page opens `outlook.office.com/calendar` in a web tab and asks you to sign in, come back, and press again.

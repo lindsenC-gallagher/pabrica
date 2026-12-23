@@ -16,6 +16,7 @@ pabrica tells you when something needs you, so you do not have to watch the boar
 | Human review ready | Action | "Ready for your review: export feature" | Open |
 | You are @mentioned | Action | "Sam mentioned you on #482" | Open, Open in browser |
 | Todo reminder | Action | "Reminder: Send KPIs (due 15:00)" | Open, Done, Snooze |
+| Timesheet reminder, weekly | Action | "Fill in your timesheet" | Open Timesheet, Snooze |
 | Agent failed twice | Warning | "Developer failed on 'Fix CI'" | Open |
 | Sign-in failed or rate limited | Warning | "GitHub token rejected" | Open settings |
 | Work item changed | Info | "1234 moved to Resolved" | Open |
