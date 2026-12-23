@@ -333,6 +333,8 @@ fn a_bundled_secret_cannot_choose_the_host_unseen() {
         "https://cc.local{{x}}/{{token}}",
         "{{x}}cc.local/{{token}}",
         "https:{{x}}/cc.local/{{token}}",
+        "https://{{$randomInt 1 9}}.cc.local/{{token}}",
+        "https://cc.local:{{$timestamp}}/{{token}}",
     ] {
         let env = ENV.replace(
             "\"token\"",

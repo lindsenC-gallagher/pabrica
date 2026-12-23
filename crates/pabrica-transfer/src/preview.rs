@@ -470,7 +470,7 @@ pub(crate) fn destinations(
                     used.borrow_mut().insert(name.to_owned());
                     Some("secret".to_owned())
                 };
-                // One that cannot be filled in, or has a secret in its host, is never sent either.
+                // One that cannot be filled in, or has a secret or dynamic value in its host, is never sent either.
                 if let Ok(sent) = resolve(r, &f.variables, &vars, &note, &dynamic) {
                     let to = origin(&sent.url);
                     out.extend(

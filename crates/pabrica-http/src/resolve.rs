@@ -21,9 +21,9 @@ pub enum ResolveError {
     #[error("variables refer to each other in a loop: {0}")]
     Loop(String),
     #[error(
-        "a keystore secret cannot be part of the address before the path: write the host as text"
+        "a keystore secret or a {{{{$...}}}} value cannot be part of the address before the path: write the host as text"
     )]
-    SecretInHost,
+    HostNotPlain,
 }
 
 /// How deep variables may refer to variables.
@@ -60,6 +60,8 @@ pub(crate) struct Scope<'a> {
     dynamic: &'a Dynamic<'a>,
     pub(crate) unknown: Vec<String>,
     filled: usize,
+    /// Stands in for each dynamic value, to see where they end up.
+    mark: Option<char>,
 }
 
 impl<'a> Scope<'a> {
@@ -76,6 +78,7 @@ impl<'a> Scope<'a> {
             dynamic,
             unknown: Vec::new(),
             filled: 0,
+            mark: None,
         }
     }
 
@@ -89,7 +92,13 @@ impl<'a> Scope<'a> {
         }
         Ok(match find(name, self.file, self.env) {
             None => None,
-            Some(Found::Dynamic) => self.dynamic.value(name),
+            Some(Found::Dynamic) => {
+                let v = self.dynamic.value(name);
+                match self.mark {
+                    Some(m) => v.map(|_| m.to_string()),
+                    None => v,
+                }
+            }
             Some(Found::File(v)) => Some(self.fill(v, depth + 1)?),
             Some(Found::Env(EnvValue::Text(t))) => Some(self.fill(t, depth + 1)?),
             Some(Found::Env(EnvValue::Number(n))) => Some(n.to_string()),
@@ -124,8 +133,9 @@ impl<'a> Scope<'a> {
     }
 }
 
-/// Whether the host ends before the first secret in the URL, so a secret such as `evil.example/`
-/// in `https://{{secret}}@host/` cannot send the request somewhere the file does not show.
+/// Whether the host ends before the first secret or dynamic value in the URL, so a secret such as
+/// `evil.example/` in `https://{{secret}}@host/` cannot send the request somewhere the file does
+/// not show. An import names each host too, and it could not name one that changes per send.
 fn host_is_plain(
     req: &Request,
     file_vars: &[(String, String)],
@@ -135,7 +145,9 @@ fn host_is_plain(
     // A private-use character: one already in the URL only makes this stricter.
     const MARK: char = '\u{f8ff}';
     let mark = |_: &str| Some(MARK.to_string());
-    let url = Scope::new(file_vars, env, &mark, dynamic).fill(&req.url, 0)?;
+    let mut scope = Scope::new(file_vars, env, &mark, dynamic);
+    scope.mark = Some(MARK);
+    let url = scope.fill(&req.url, 0)?;
     let Some((before, _)) = url.split_once(MARK) else {
         return Ok(true);
     };
@@ -164,7 +176,7 @@ pub fn resolve(
     let mut s = Scope::new(file_vars, env, secret, dynamic);
     let url = s.fill(&req.url, 0)?;
     if !host_is_plain(req, file_vars, env, dynamic)? {
-        return Err(ResolveError::SecretInHost);
+        return Err(ResolveError::HostNotPlain);
     }
     let mut headers = Vec::with_capacity(req.headers.len());
     for (k, v) in &req.headers {
@@ -309,7 +321,7 @@ Authorization: Bearer {{token}}
     #[test]
     fn a_secret_fills_the_path_and_query_but_never_the_host() {
         let go = |url: &str| {
-            let f = parse_http(&format!("GET {url}\n")).unwrap();
+            let f = parse_http(&format!("@later = https://x{{{{$guid}}}}\nGET {url}\n")).unwrap();
             resolve(&f.requests[0], &f.variables, &env(), &keystore, &dy())
         };
         for ok in [
@@ -317,6 +329,7 @@ Authorization: Bearer {{token}}
             "HTTPS://x.example?t={{token}}",
             "{{host}}/{{token}}",
             "https://me@x.example:8443/{{token}}",
+            "https://x.example/{{$guid}}?at={{$timestamp}}",
         ] {
             assert!(go(ok).is_ok(), "{ok}");
         }
@@ -331,8 +344,12 @@ Authorization: Bearer {{token}}
             "https:{{token}}//x.example/",
             "https:///{{token}}",
             "x.example/{{token}}",
+            "https://{{$randomInt 1 9}}.x.example/",
+            "https://x.example:{{$timestamp}}/",
+            "https://{{$guid}}@x.example/{{token}}",
+            "{{later}}/",
         ] {
-            assert_eq!(go(bad), Err(ResolveError::SecretInHost), "{bad}");
+            assert_eq!(go(bad), Err(ResolveError::HostNotPlain), "{bad}");
         }
     }
 
