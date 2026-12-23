@@ -27,7 +27,8 @@ impl State {
             return;
         };
         let date = due.date_naive();
-        let last = self.timesheet_reminded;
+        // A date still to come was saved while the clock was ahead.
+        let last = (self.timesheet_reminded).filter(|l| l.date <= now.date_naive());
         if last.is_some_and(|l| l.setting == setting && l.date >= date) {
             return;
         }
@@ -70,7 +71,7 @@ mod tests {
     use pabrica_config::Config;
 
     use super::*;
-    use crate::persist::{Change, Loaded};
+    use crate::persist::{Change, EngineStore as _, Loaded};
 
     /// December 2026 in New Zealand; the 18th and 25th are Fridays.
     fn at(day: u32, hour: u32, minute: u32) -> DateTime<FixedOffset> {
@@ -138,6 +139,31 @@ mod tests {
         let mut s = state(saved(&s), &c);
         s.remind_timesheet(at(28, 9, 5));
         assert_eq!(count(&s), 0);
+    }
+
+    #[tokio::test]
+    async fn closed_on_thursday_and_opened_on_monday_reminds_through_the_real_database() {
+        let clock = std::sync::Arc::new(crate::FakeClock::new(at(24, 9, 0).to_utc()));
+        let store = pabrica_store::Store::open_in_memory().unwrap();
+        let es = crate::SqliteEngineStore::new(store, clock);
+        let c = Config::default();
+        let mut s = state(None, &c);
+        s.remind_timesheet(at(24, 9, 0));
+        es.apply(std::mem::take(&mut s.out.changes)).await.unwrap();
+        let mut s = State::new(es.load().await.unwrap(), &c, at(28, 9, 0).to_utc());
+        s.remind_timesheet(at(28, 9, 0));
+        assert_eq!(count(&s), 1);
+    }
+
+    #[test]
+    fn a_clock_that_was_ahead_does_not_silence_the_weeks_until_then() {
+        let mut s = state(None, &Config::default());
+        s.remind_timesheet(at(31, 9, 0));
+        // Set right again: this Friday still counts, once.
+        s.remind_timesheet(at(23, 9, 0));
+        s.remind_timesheet(at(25, 16, 0));
+        s.remind_timesheet(at(25, 16, 1));
+        assert_eq!(count(&s), 1);
     }
 
     #[test]

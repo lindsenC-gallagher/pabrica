@@ -115,7 +115,7 @@ A notification, "Fill in your timesheet", comes every Friday at 16:00 local time
   ```
 
 - **PC asleep or app closed:** it comes when you are back, up to four days late. That covers the Tuesday after a long weekend. Later than that, it waits for the next week.
-- **Never twice:** the date it last dealt with is saved (kv `timesheet.reminded`), so a restart does not repeat it.
+- **Never twice:** the date it last dealt with is saved (kv `timesheet.reminded`), so a restart does not repeat it. A saved date still to come means the clock was ahead, so it is ignored.
 - **A first run or a changed setting** waits for the next set time.
 - **`features.timesheet` off** stops it. It counts as a Reminder for quiet hours, do not disturb and the per-kind switches.
 

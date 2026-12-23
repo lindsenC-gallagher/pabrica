@@ -72,9 +72,11 @@ fn load(s: &Store) -> Result<Loaded, StoreError> {
         kv::PENDING_PROMPTS,
         kv::SNOOZED_TASKS,
         kv::BOARD_FILTER,
+        kv::YOLO_NUDGED,
         kv::REF_COUNTERS,
         kv::DEMO,
         crate::pagerduty::KV,
+        crate::timesheet::KV,
     ] {
         if let Some(v) = s.kv_get::<serde_json::Value>(key)? {
             kvs.insert(key.to_owned(), v);
@@ -403,6 +405,32 @@ mod tests {
         assert!(l.tasks.is_empty());
         for k in [kv::PAUSED, kv::FOREIGN_PRS, kv::PENDING_PROMPTS] {
             assert!(l.kv.contains_key(k), "{k}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_key_the_state_reads_at_start_comes_back_from_the_database() {
+        let clock = Arc::new(FakeClock::new(chrono::Utc::now()));
+        let es = SqliteEngineStore::new(Store::open_in_memory().unwrap(), clock);
+        let keys = [
+            kv::PAUSED,
+            kv::PINNED,
+            kv::DND,
+            kv::FOREIGN_PRS,
+            kv::PENDING_PROMPTS,
+            kv::SNOOZED_TASKS,
+            kv::BOARD_FILTER,
+            kv::YOLO_NUDGED,
+            kv::REF_COUNTERS,
+            kv::DEMO,
+            crate::pagerduty::KV,
+            crate::timesheet::KV,
+        ];
+        let saved = keys.map(|k| Change::Kv(k.into(), serde_json::json!({})));
+        es.apply(saved.into()).await.unwrap();
+        let l = es.load().await.unwrap();
+        for k in keys {
+            assert!(l.kv.contains_key(k), "{k} is saved but not read at start");
         }
     }
 
