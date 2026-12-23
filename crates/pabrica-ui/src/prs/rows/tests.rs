@@ -280,7 +280,7 @@ fn fixture_page() -> String {
         href: Some("javascript:alert(1)".into()),
         ..Chip::new(Tone::Wait, "Task 9")
     });
-    let cards: serde_json::Map<String, Value> = [1, 2, 3, 5, 6, 8, 10, 11, 12]
+    let cards: serde_json::Map<String, Value> = [1, 2, 3, 5, 6, 8, 10, 11, 12, 14, 15]
         .iter()
         .zip(&cards)
         .map(|(n, c)| {
