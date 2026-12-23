@@ -2,7 +2,7 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
-- **A `retro` skill in this repo (2026-12-23).** "add a skill in this repo called retro that writes notes based on things that ive corrected so many times and you get it wrong". It looks through past sessions for corrections I made more than once, and writes each as a short rule in the notes that every agent reads first. It shows me the notes before it saves them.
+- **A `retro` skill in this repo (2026-12-23).** **Done (2026-12-23):** `.claude/skills/retro`, run with `/retro`. The rules from its first run wait for my answer. "add a skill in this repo called retro that writes notes based on things that ive corrected so many times and you get it wrong". It looks through past sessions for corrections I made more than once, and writes each as a short rule in the notes that every agent reads first. It shows me the notes before it saves them.
 
 - **AB#1234 in a web tab opens the work item (2026-12-23).** "clicking on AB#_____ in webview should be clickable and open the tfs work item for that item in a new tab". On a GitHub page, every `AB#` number, in titles, descriptions, comments and lists, is a link. A click opens the work item in TFS in a new pabrica tab. An `AB#` inside code or a text box is left alone.
 
