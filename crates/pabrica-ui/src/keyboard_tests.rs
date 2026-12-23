@@ -2227,6 +2227,22 @@ fn a_shell_on_a_pr_review_row_fills_the_rows_terminal_tab() {
         settle(cx);
         let b = cx.debug_bounds("detail-terminal").expect("the terminal");
         assert!(b.size.height > gpui::px(200.), "{b:?}");
+
+        // One that fails says why and leaves the button that tries again.
+        let pane = ws.read_with(cx, |w, _| w.detail.as_ref().expect("its pane").0.clone());
+        pane.update(cx, |p, cx| {
+            let term = p.terminal().expect("a shell").clone();
+            let e = crate::terminal::TerminalEvent::Failed("No free clone".into());
+            term.update(cx, |_, cx| cx.emit(e));
+        });
+        settle(cx);
+        pane.read_with(cx, |p, _| {
+            assert_eq!(p.messages().1.as_deref(), Some("No free clone"));
+            assert!(p.terminal().is_none());
+        });
+        cx.simulate_keystrokes("ctrl-t");
+        settle(cx);
+        pane.read_with(cx, |p, _| assert!(p.terminal().is_some(), "tried again"));
     });
 }
 

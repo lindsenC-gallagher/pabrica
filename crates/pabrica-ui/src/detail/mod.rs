@@ -891,7 +891,7 @@ impl DetailPane {
     ) {
         self.tab = TASK_TAB_TERMINAL;
         if self.terminal.is_none() || self.shell {
-            self.start_terminal(TerminalTarget::Session { id }, cx);
+            self.start_terminal(TerminalTarget::Session { id }, window, cx);
         }
         if let Some((term, _)) = &self.terminal {
             term.focus_handle(cx).focus(window, cx);
@@ -923,7 +923,7 @@ impl DetailPane {
         };
         self.tab = tab;
         if !self.shell || self.terminal.is_none() {
-            self.start_terminal(TerminalTarget::Shell { row }, cx);
+            self.start_terminal(TerminalTarget::Shell { row }, window, cx);
         }
         if let Some((term, _)) = &self.terminal {
             term.focus_handle(cx).focus(window, cx);
@@ -931,29 +931,42 @@ impl DetailPane {
         cx.notify();
     }
 
-    fn start_terminal(&mut self, target: TerminalTarget, cx: &mut Context<Self>) {
+    fn start_terminal(
+        &mut self,
+        target: TerminalTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.shell = matches!(target, TerminalTarget::Shell { .. });
         (self.error, self.status, self.action_failed) = (None, None, false);
         let engine = self.engine.clone();
         let term = cx.new(|cx| TerminalView::open(engine, target, cx));
-        let sub = cx.subscribe(&term, |this, _, ev: &TerminalEvent, cx| {
-            match ev {
-                TerminalEvent::Exited { code } => {
-                    this.status = Some(match code {
-                        Some(c) => format!("Terminal exited with code {c}"),
-                        None => "Terminal exited".into(),
-                    })
+        let sub = cx.subscribe_in(
+            &term,
+            window,
+            |this, term, ev: &TerminalEvent, window, cx| {
+                match ev {
+                    TerminalEvent::Exited { code } => {
+                        this.status = Some(match code {
+                            Some(c) => format!("Terminal exited with code {c}"),
+                            None => "Terminal exited".into(),
+                        })
+                    }
+                    // Without the dead terminal, Take over tries again.
+                    TerminalEvent::Failed(e) => {
+                        this.error = Some(e.clone());
+                        this.action_failed = true;
+                        // The keys would go with it, and Ctrl+T would do nothing.
+                        if term.focus_handle(cx).is_focused(window) {
+                            window.focus(&this.focus, cx);
+                        }
+                        this.terminal = None;
+                    }
+                    TerminalEvent::ReleaseFocus => cx.emit(DetailEvent::FocusBoard),
                 }
-                // Without the dead terminal, Take over tries again.
-                TerminalEvent::Failed(e) => {
-                    this.error = Some(e.clone());
-                    this.action_failed = true;
-                    this.terminal = None;
-                }
-                TerminalEvent::ReleaseFocus => cx.emit(DetailEvent::FocusBoard),
-            }
-            cx.notify();
-        });
+                cx.notify();
+            },
+        );
         self.terminal = Some((term, sub));
     }
 

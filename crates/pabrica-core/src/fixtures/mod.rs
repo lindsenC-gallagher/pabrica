@@ -575,6 +575,15 @@ impl FakeState {
                 let id = crate::TerminalId(next);
                 (Reply::Terminal { id }, vec![])
             }
+            // A shell has no session, so its id is one no session terminal gets.
+            TerminalOpen {
+                target: crate::TerminalTarget::Shell { row },
+                ..
+            } => {
+                self.row(&row)?;
+                let id = crate::TerminalId(u64::MAX);
+                (Reply::Terminal { id }, vec![])
+            }
             TerminalInput { .. } | TerminalResize { .. } => (Reply::Ok, vec![]),
             TerminalClose { id } => {
                 if let Some(i) = self.terminals.iter().position(|(t, _)| *t == id) {
