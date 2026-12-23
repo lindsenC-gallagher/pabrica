@@ -246,6 +246,7 @@ pub struct Workspace {
     leader: Option<(&'static str, &'static [leader::Entry])>,
     /// What `app.screen` last heard, so a board redraw does not send it again.
     reported: Option<ScreenContext>,
+    _report: Task<()>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _events: Task<()>,
@@ -593,6 +594,7 @@ impl Workspace {
             had_panel: false,
             leader: None,
             reported: None,
+            _report: Task::ready(()),
             focus,
             _subs: subs,
             _events: watch,

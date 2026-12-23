@@ -100,6 +100,9 @@ pub struct ScreenContext {
     /// Files and boxes with text that closing the window would lose; names only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsaved: Vec<String>,
+    /// Full paths of the files among them, so that their folder is not removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsaved_files: Vec<std::path::PathBuf>,
 }
 
 impl ScreenContext {
@@ -117,6 +120,7 @@ impl ScreenContext {
             tab: None,
             hidden: false,
             unsaved: Vec::new(),
+            unsaved_files: Vec::new(),
         }
     }
 }

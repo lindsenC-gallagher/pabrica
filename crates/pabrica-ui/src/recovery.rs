@@ -111,6 +111,7 @@ pub fn start(file: PathBuf, window: &mut Window, cx: &mut App) {
         Ok(lost) if lost.is_empty() => {}
         Ok(lost) => {
             cx.default_global::<Recovery>().waiting = lost;
+            cx.defer(crate::unsaved::refresh);
             window.defer(cx, offer);
         }
         Err(e) => window.defer(cx, move |window, cx| {
@@ -247,8 +248,16 @@ fn offer(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// The files on disk whose text from the last run has no answer yet.
+pub(crate) fn waiting_files(cx: &App) -> Vec<PathBuf> {
+    let waiting = cx.try_global::<Recovery>().into_iter();
+    let waiting = waiting.flat_map(|r| &r.waiting);
+    waiting.filter_map(crate::detail::files::path_of).collect()
+}
+
 /// Ends the offer: I have the texts or do not want them, so the file goes.
 fn answered(cx: &mut App) -> Vec<Lost> {
+    cx.defer(crate::unsaved::refresh);
     let r = cx.default_global::<Recovery>();
     let _ = std::fs::remove_file(&r.file);
     std::mem::take(&mut r.waiting)
@@ -266,6 +275,7 @@ fn restore(window: &mut Window, cx: &mut App) {
         answered(cx);
         return;
     }
+    cx.defer(crate::unsaved::refresh);
     let r = cx.default_global::<Recovery>();
     r.waiting = left;
     // If this fails, the file still has all of it.

@@ -398,12 +398,16 @@ impl Workspace {
             let c = ctx.clone();
             self.chat_panel.update(cx, |p, cx| p.set_context(c, cx));
         }
-        // After the chat's copy: only the engine needs it, to refuse a quit.
-        ctx.unsaved = crate::unsaved::seen(cx);
+        // After the chat's copy: only the engine needs it, to refuse a quit and keep folders.
+        (ctx.unsaved, ctx.unsaved_files) = crate::unsaved::seen(cx);
         if self.reported.as_ref() != Some(&ctx) {
             self.reported = Some(ctx.clone());
             crate::telemetry::set_page(cx, &format!("{:?}", ctx.page).to_lowercase());
-            self.call(Command::AppScreenSet { context: ctx }, cx);
+            // In place of a report that has not gone yet, so an older one never comes last.
+            let engine = self.engine.clone();
+            self._report = cx.background_spawn(async move {
+                let _ = engine.call(Command::AppScreenSet { context: ctx }).await;
+            });
         }
     }
 

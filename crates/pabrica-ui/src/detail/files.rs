@@ -37,7 +37,9 @@ use crate::ask::{self, Answer};
 #[cfg(test)]
 pub(crate) use files_disk::keep_for_test;
 use files_disk::{Base, Draft, Next, Then, drafts};
-pub(crate) use files_disk::{ROW_KIND, shown as shown_lost, start as start_drafts, unsaved_name};
+pub(crate) use files_disk::{
+    ROW_KIND, path_of, shown as shown_lost, start as start_drafts, unsaved_name,
+};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding,
@@ -1415,6 +1417,12 @@ impl FilesView {
     pub(crate) fn focus_for_test(&self, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.editor.clone().unwrap();
         editor.update(cx, |e, cx| e.focus(window, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_for_test(&self, t: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.editor.clone().unwrap();
+        editor.update(cx, |e, cx| e.replace(t.to_owned(), window, cx));
     }
 
     #[cfg(test)]

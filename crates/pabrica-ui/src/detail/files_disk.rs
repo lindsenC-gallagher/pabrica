@@ -134,6 +134,17 @@ fn lost(
     }
 }
 
+/// The file a kept text is of; `None` for a text that is not from a Files tab.
+pub(crate) fn path_of(l: &crate::recovery::Lost) -> Option<PathBuf> {
+    match l.kind.as_str() {
+        KIND => Some(PathBuf::from(&l.name)),
+        ROW_KIND => Some(PathBuf::from(
+            serde_json::from_str::<RowFile>(&l.name).ok()?.0,
+        )),
+        _ => None,
+    }
+}
+
 /// How the restore question names a text of [`ROW_KIND`].
 pub(crate) fn shown(name: &str) -> Option<String> {
     let (path, _, label) = serde_json::from_str::<RowFile>(name).ok()?;
@@ -187,6 +198,7 @@ pub(super) fn drafts(cx: &mut App) -> Entity<Drafts> {
     let d = cx.new(|_| Drafts::default());
     cx.set_global(KeptDrafts(d.clone()));
     crate::unsaved::watch(&d, cx, |d, _| d.names(), |d, _, cx| d.save(cx));
+    crate::unsaved::watch_files(&d, cx, |d| d.all.keys().map(|k| k.0.clone()).collect());
     crate::unsaved::watch_stray(
         &d,
         cx,
@@ -628,6 +640,10 @@ impl FilesView {
             }
         });
         crate::recovery::keep(&me, cx, Self::lost);
+        crate::unsaved::watch_files(&me, cx, |v| {
+            let open = v.selected.iter().filter(|_| v.dirty);
+            open.cloned().collect()
+        });
         let drafts = drafts(cx);
         cx.observe(&drafts, |_, _, cx| cx.notify()).detach();
     }

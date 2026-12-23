@@ -1,5 +1,6 @@
 //! What would be lost if pabrica closed now. Every editor registers here, and every way out asks.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::ask::{self, Answer};
@@ -97,9 +98,38 @@ fn drop_from_all(only: Option<&Lost>, cx: &mut App) {
     }
 }
 
-/// The names as last seen, for the engine to refuse a quit from the API with.
+/// `None` once its editor is gone.
+type Paths = Box<dyn Fn(&App) -> Option<Vec<PathBuf>>>;
+#[derive(Default)]
+struct Files(Vec<Paths>);
+impl Global for Files {}
+
+/// `paths` gives the files on disk that `editor` has unsaved text of, also when nothing may save
+/// it: the engine keeps their folders. Call it next to [`watch`].
+pub fn watch_files<T: 'static>(
+    editor: &Entity<T>,
+    cx: &mut App,
+    paths: impl Fn(&T) -> Vec<PathBuf> + 'static,
+) {
+    let weak = editor.downgrade();
+    let paths = move |cx: &App| Some(paths(weak.upgrade()?.read(cx)));
+    cx.default_global::<Files>().0.push(Box::new(paths));
+}
+
+fn files(cx: &App) -> Vec<PathBuf> {
+    let all = cx.try_global::<Files>().into_iter().flat_map(|s| &s.0);
+    let mut out: Vec<PathBuf> = all.filter_map(|paths| paths(cx)).flatten().collect();
+    // The last run's, until I say what to do with them.
+    out.extend(crate::recovery::waiting_files(cx));
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The names as last seen, for the engine to refuse a quit from the API with, and the files, for
+/// it to keep their folders.
 #[derive(Default, PartialEq)]
-pub struct Unsaved(pub Vec<String>);
+pub struct Unsaved(pub Vec<String>, pub Vec<PathBuf>);
 impl Global for Unsaved {}
 
 /// The open question, while it is up.
@@ -216,19 +246,22 @@ pub fn names(cx: &App) -> Vec<String> {
     out
 }
 
-/// The names at the last change. Safe while an editor is being updated, unlike [`names`].
-pub fn seen(cx: &App) -> Vec<String> {
+/// The names and files at the last change. Safe while an editor is being updated, unlike [`names`].
+pub fn seen(cx: &App) -> (Vec<String>, Vec<PathBuf>) {
     let last = cx.try_global::<Unsaved>();
-    last.map(|u| u.0.clone()).unwrap_or_default()
+    last.map(|u| (u.0.clone(), u.1.clone())).unwrap_or_default()
 }
 
-fn refresh(cx: &mut App) {
+pub fn refresh(cx: &mut App) {
     let mut all = std::mem::take(cx.default_global::<Sources>());
     all.0.retain(|s| (s.names)(cx).is_some());
     // Any added meanwhile come after.
     let added = std::mem::replace(cx.global_mut::<Sources>(), all);
     cx.global_mut::<Sources>().0.extend(added.0);
-    let now = Unsaved(names(cx));
+    let mut paths = std::mem::take(cx.default_global::<Files>());
+    paths.0.retain(|p| p(cx).is_some());
+    cx.set_global(paths);
+    let now = Unsaved(names(cx), files(cx));
     if *cx.default_global::<Unsaved>() != now {
         cx.set_global(now);
     }

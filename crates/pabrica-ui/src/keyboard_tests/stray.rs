@@ -1,11 +1,12 @@
 //! Unsaved text whose folder is gone is read, copied and deleted without quitting.
 
-use gpui::VisualTestContext;
+use gpui::{AppContext as _, VisualTestContext};
 use pabrica_core::fixtures::FakeState;
+use pabrica_core::{Command, Reply};
 
 use super::answers::{STYLES, dialog_open};
 use super::{big_stack, open_with, settle};
-use crate::detail::files::keep_for_test;
+use crate::detail::files::{FilesView, keep_for_test};
 use crate::keymap;
 
 #[test]
@@ -79,5 +80,43 @@ fn text_whose_folder_is_gone_is_read_copied_and_deleted_without_quitting() {
             assert!(!dialog_open(cx), "{style:?}: none left");
             assert_eq!(names(cx).len(), 1, "the one with a folder is kept");
         }
+    });
+}
+
+/// The engine keeps a folder with one of these files, so it has to hear of each of them.
+#[test]
+fn the_engine_hears_of_every_file_with_unsaved_text() {
+    big_stack(|| {
+        let mut state = FakeState::sample();
+        let row = state.rows[0].id.clone();
+        state.rows.truncate(1);
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, state);
+        let told = |cx: &mut VisualTestContext| {
+            settle(cx);
+            let engine = ws.read_with(cx, |w, _| w.engine.clone());
+            match engine.call_blocking(Command::AppScreen).unwrap() {
+                Reply::Screen(s) => s.unsaved_files,
+                other => panic!("{other:?}"),
+            }
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let file = |n: &str| dir.path().join(n);
+        assert!(told(cx).is_empty());
+        // From a Files tab that closed, also when the text cannot be saved any more.
+        cx.update(|_, cx| keep_for_test(&file("a.txt"), &row, "a", cx));
+        cx.update(|_, cx| keep_for_test(&file("gone/b.txt"), &row, "b", cx));
+        assert_eq!(told(cx), [file("a.txt"), file("gone/b.txt")]);
+        // Open in a Files tab.
+        std::fs::write(file("c.txt"), "c\n").unwrap();
+        let engine = ws.read_with(cx, |w, _| w.engine.clone());
+        let files = cx.update(|_, cx| cx.new(|cx| FilesView::new(engine, row, cx)));
+        settle(cx);
+        files.update_in(cx, |f, w, cx| f.open_for_test(dir.path(), "c.txt", w, cx));
+        settle(cx);
+        assert_eq!(told(cx).len(), 2, "nothing typed in it yet");
+        files.update_in(cx, |f, w, cx| f.type_for_test("x", w, cx));
+        assert_eq!(told(cx).last(), Some(&file("gone/b.txt")));
+        assert!(told(cx).contains(&file("c.txt")));
     });
 }
