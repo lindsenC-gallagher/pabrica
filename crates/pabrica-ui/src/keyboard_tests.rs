@@ -1529,6 +1529,32 @@ fn devops_logs_stays_on_devops() {
 }
 
 #[test]
+fn log_empty_states_wrap_inside_a_narrow_window() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (_ws, cx) = open(&mut app);
+        cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(800.)));
+        for (keys, name) in [
+            (["alt-b", "space l"], "logs-empty"),
+            (["space d", "ctrl-2"], "devops-logs-empty"),
+        ] {
+            for k in keys {
+                cx.simulate_keystrokes(k);
+                settle(cx);
+            }
+            let b = cx
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("{name} is not drawn"));
+            assert!(
+                b.right() <= gpui::px(800.),
+                "{name} ends at {:?}",
+                b.right()
+            );
+        }
+    });
+}
+
+#[test]
 fn the_rest_editor_is_left_with_the_pane_keys_in_any_mode() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();

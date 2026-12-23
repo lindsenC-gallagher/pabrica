@@ -106,13 +106,11 @@ pub fn describe(v: &LogsView) -> String {
 impl Cloud {
     pub fn new(window: &mut Window, cx: &mut Context<LogsPage>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search log groups"));
-        let range = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("60, 45m, 3d or 2026-12-22 09:00 to 12:30")
-        });
+        let range =
+            cx.new(|cx| InputState::new(window, cx).placeholder("60, 45m, 3d or a date range"));
         range.update(cx, |s, cx| s.set_value("60", window, cx));
-        let filter = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("CloudWatch filter (empty reads every line)")
-        });
+        let filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter (empty reads all lines)"));
         Self {
             engine: None,
             form: CloudForm::default(),

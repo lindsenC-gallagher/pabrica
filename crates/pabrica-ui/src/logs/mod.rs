@@ -21,6 +21,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use pabrica_core::{EngineHandle, LogsView};
 use pabrica_logs::filter::{Rule, RuleSet};
@@ -179,11 +180,9 @@ impl LogsPage {
         let settings = LogSettings::load(&dir);
         let bookmarks = Bookmarks::load_from(&bookmarks_path(&dir));
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find (Ctrl+F)"));
-        let jump = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Jump to time (Ctrl+G): 09:15, -1h, now")
-        });
-        let alert =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Alert when a new line matches…"));
+        // A placeholder is cut off, not wrapped, so these fit their boxes; hover for the detail.
+        let jump = cx.new(|cx| InputState::new(window, cx).placeholder("Go to time (Ctrl+G)"));
+        let alert = cx.new(|cx| InputState::new(window, cx).placeholder("Alert on new match"));
         alert.update(cx, |s, cx| s.set_value(settings.alert.clone(), window, cx));
         let mut cloud = cloud::Cloud::new(window, cx);
         cloud.set_engine(engine.clone());
@@ -1212,8 +1211,27 @@ impl LogsPage {
                     .map(|c| div().text_xs().text_color(theme.muted_foreground).child(c)),
             )
             .child(div().w(px(12.0)))
-            .child(div().w(px(240.0)).child(Input::new(&self.jump).small()))
-            .child(div().w(px(220.0)).child(Input::new(&self.alert).small()))
+            .child(
+                div()
+                    .id("logs-jump")
+                    .w(px(240.0))
+                    .tooltip(|w, cx| {
+                        Tooltip::new("Jump to a time: 09:15, -1h or now (Ctrl+G)").build(w, cx)
+                    })
+                    .child(Input::new(&self.jump).small()),
+            )
+            .child(
+                div()
+                    .id("logs-alert")
+                    .w(px(220.0))
+                    .tooltip(|w, cx| {
+                        Tooltip::new(
+                            "While following, marks the tab with ▲ when a new line matches this",
+                        )
+                        .build(w, cx)
+                    })
+                    .child(Input::new(&self.alert).small()),
+            )
             .into_any_element()
     }
 
@@ -1283,7 +1301,9 @@ impl LogsPage {
     fn empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         v_flex()
+            .debug_selector(|| "logs-empty".into())
             .flex_1()
+            .min_w_0()
             .p_6()
             .gap_2()
             .text_color(theme.muted_foreground)

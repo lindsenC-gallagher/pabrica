@@ -2632,7 +2632,14 @@ impl DevopsPage {
                 Some(env) => format!("{env} has no log groups yet. Add them in Settings → DevOps."),
                 None => "No environments yet. Add them in Settings → DevOps.".to_owned(),
             };
-            body = body.child(div().px_3().child(muted(&text, &theme)));
+            body = body.child(
+                div()
+                    .debug_selector(|| "devops-logs-empty".into())
+                    .flex_1()
+                    .min_w_0()
+                    .px_3()
+                    .child(muted(&text, &theme)),
+            );
         } else if let Some((id, result)) = &self.trace {
             let back = Button::new("devops-trace-back")
                 .child(hint("escape"))
@@ -2708,10 +2715,17 @@ impl DevopsPage {
                     .child(self.render_lines("devops-log-lines", result, true, cx)),
             );
         } else {
-            body = body.child(div().px_3().child(muted(
-                "Pick log groups and a time range, then Search. With none picked, it searches them all.",
-                &theme,
-            )));
+            body = body.child(
+                div()
+                    .debug_selector(|| "devops-logs-empty".into())
+                    .flex_1()
+                    .min_w_0()
+                    .px_3()
+                    .child(muted(
+                        "Pick log groups and a time range, then Search. With none picked, it searches them all.",
+                        &theme,
+                    )),
+            );
         }
         v_flex()
             .size_full()

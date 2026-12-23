@@ -46,9 +46,8 @@ impl S3Panel {
     pub fn new(window: &mut Window, cx: &mut Context<LogsPage>) -> Self {
         let place =
             cx.new(|cx| InputState::new(window, cx).placeholder("bucket/prefix, Enter lists it"));
-        let dates = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Changed in: blank, 1d, or 09:00 to 12:30")
-        });
+        let dates =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Changed in: blank, 1d, a range"));
         Self {
             place,
             dates,
