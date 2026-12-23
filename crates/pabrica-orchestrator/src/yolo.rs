@@ -375,6 +375,16 @@ fn looks_absolute(p: &str) -> bool {
         || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
 }
 
+/// `path` as this system spells it: Git Bash writes `C:/x` as `/c/x`.
+pub(crate) fn native(path: &str) -> String {
+    match path.as_bytes() {
+        [b'/', d, b'/', ..] if cfg!(windows) && d.is_ascii_alphabetic() => {
+            format!("{}:{}", *d as char, &path[2..])
+        }
+        _ => path.to_owned(),
+    }
+}
+
 /// True when `path` (relative to `cwd`, or absolute) stays inside `cwd`.
 pub fn inside(path: &str, cwd: &Path) -> bool {
     let norm = |s: &str| {

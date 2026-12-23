@@ -229,7 +229,8 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     let out = cmd
-        .args(["-c", "core.quotepath=off"])
+        // A program the repo's config names as fsmonitor must not run for a look at a diff.
+        .args(["-c", "core.quotepath=off", "-c", "core.fsmonitor=false"])
         .args(args)
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")

@@ -378,13 +378,15 @@ fn scrub(params: &serde_json::Value, longest: usize) -> serde_json::Value {
         Value::String(s) if s.chars().count() > longest => {
             Value::from(format!("({} chars)", s.chars().count()))
         }
+        Value::String(s) => Value::from(hide_logins(s)),
         v => v.clone(),
     }
 }
 
 /// A log line safe to show Claude: tokens, the word after `Bearer` or `Basic`, and the values of
-/// secret-named `key=value` or `"key": "value"` pairs become `(hidden)`.
+/// secret-named `key=value` or `"key": "value"` pairs become `(hidden)`, and so do logins in URLs.
 pub fn scrub_text(line: &str) -> String {
+    let line = &hide_logins(line);
     if !secret_value(line)
         && !line
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -470,7 +472,8 @@ fn hide_logins(text: &str) -> String {
     let mut parts = text.split("://");
     let mut out = parts.next().unwrap_or_default().to_owned();
     for part in parts {
-        let end = part.find(['/', '"', ' ', '?', '#']).unwrap_or(part.len());
+        let ends = |c: char| c.is_whitespace() || matches!(c, '/' | '"' | '?' | '#');
+        let end = part.find(ends).unwrap_or(part.len());
         out.push_str("://");
         match part[..end].rfind('@') {
             Some(at) => out.push_str(&format!("{REDACTED}{}", &part[at..])),
@@ -637,6 +640,29 @@ mod tests {
             scrub_text("token ghp_abcdefghijklmnop1234"),
             "token (hidden)"
         );
+    }
+
+    #[test]
+    fn a_login_in_a_url_is_hidden_in_the_log_and_its_host_is_kept() {
+        for (text, shown) in [
+            (
+                "git clone https://me:hunter2@tfs.example.com/a/b.git done",
+                "git clone https://(hidden)@tfs.example.com/a/b.git done",
+            ),
+            (
+                "https://hunter2@example.com",
+                "https://(hidden)@example.com",
+            ),
+            (
+                "see https://example.com\nwrite to me@example.com",
+                "see https://example.com\nwrite to me@example.com",
+            ),
+            ("https://example.com/@me/a", "https://example.com/@me/a"),
+        ] {
+            assert_eq!(scrub_text(text), shown);
+            let v = scrub_payload(&json!({ "input": { "command": text } }));
+            assert_eq!(v["input"]["command"], shown);
+        }
     }
 
     #[test]

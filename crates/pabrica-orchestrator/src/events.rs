@@ -1351,7 +1351,9 @@ pub(crate) fn own_target(params: &serde_json::Value, task: &Task) -> bool {
 /// A Bash chain that only reads, in the agent's own code and folder.
 fn trusted_read(tool: &str, input: &serde_json::Value, cwd: &std::path::Path) -> bool {
     let command = input.get("command").and_then(|c| c.as_str()).unwrap_or("");
-    tool == "Bash" && crate::shell::is_read_only_in(command, cwd)
+    tool == "Bash"
+        && crate::shell::is_read_only_in(command, cwd)
+        && !crate::shell::starts_repo_programs(command, cwd)
 }
 
 fn input_summary(input: &serde_json::Value) -> String {

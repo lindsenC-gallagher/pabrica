@@ -59,15 +59,70 @@ pub(crate) fn is_path(socket: &str) -> bool {
 /// A bare name is namespaced (a named pipe on Windows); anything with a separator is a path.
 pub(crate) fn to_name(socket: &str) -> io::Result<Name<'_>> {
     if is_path(socket) {
+        #[cfg(unix)]
+        check_folder(std::path::Path::new(socket), &std::env::temp_dir())?;
         socket.to_fs_name::<GenericFilePath>()
     } else {
         socket.to_ns_name::<GenericNamespaced>()
     }
 }
 
+/// Anyone can make the fallback folder in the shared temp folder first, and listen there as me.
+#[cfg(unix)]
+fn check_folder(socket: &std::path::Path, temp: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = temp.join("pabrica");
+    if socket.parent() != Some(&dir) {
+        return Ok(());
+    }
+    let m = match std::fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        m => m?,
+    };
+    // SAFETY: it takes nothing and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    match only_mine(m.is_dir(), m.uid(), m.mode(), me) {
+        true => Ok(()),
+        false => Err(io::Error::other(format!(
+            "{} is not a private folder of yours, so pabrica does not use it. Set {SOCKET_ENV} to another path.",
+            dir.display()
+        ))),
+    }
+}
+
+/// A folder and no link, mine, and nobody else can write in it.
+#[cfg(any(unix, test))]
+fn only_mine(is_dir: bool, owner: u32, mode: u32, me: u32) -> bool {
+    is_dir && owner == me && mode & 0o022 == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fallback_folder_must_be_mine_and_private() {
+        assert!(only_mine(true, 1000, 0o40700, 1000));
+        assert!(!only_mine(false, 1000, 0o120777, 1000), "a link");
+        assert!(!only_mine(true, 1001, 0o40700, 1000), "of someone else");
+        assert!(!only_mine(true, 1000, 0o40777, 1000), "open to all");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fallback_folder_open_to_all_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("pabrica");
+        let socket = dir.join("pabrica.sock");
+        assert!(check_folder(&socket, temp.path()).is_ok(), "not there yet");
+        std::fs::create_dir(&dir).unwrap();
+        let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o700);
+        assert!(check_folder(&socket, temp.path()).is_ok());
+        mode(0o777);
+        assert!(check_folder(&socket, temp.path()).is_err());
+    }
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| {

@@ -71,6 +71,89 @@ pub(crate) fn segments(command: &str) -> Option<Vec<Vec<String>>> {
     Some(out)
 }
 
+/// Whether git, run by a read chain in `cwd`, would start a program that a repo's own config
+/// names: an fsmonitor, a diff or textconv driver, a filter.
+pub fn starts_repo_programs(command: &str, cwd: &std::path::Path) -> bool {
+    let (mut git, mut dirs) = (false, vec![cwd.to_path_buf()]);
+    for words in segments(command).unwrap_or_default() {
+        git |= words.first().is_some_and(|w| w == "git");
+        // Every folder it passes counts, as a `cd` may fail and leave it in the one before.
+        if let [cd, .., to] = &words[..]
+            && cd == "cd"
+        {
+            let next: Vec<_> = dirs
+                .iter()
+                .map(|d| d.join(crate::yolo::native(to)))
+                .collect();
+            dirs.extend(next);
+            dirs.sort();
+            dirs.dedup();
+        }
+        // Far more than a read needs.
+        if dirs.len() > 16 {
+            return true;
+        }
+    }
+    git && dirs.iter().any(|d| d.is_dir() && repo_programs(d))
+}
+
+/// Reads the config only, which starts nothing. When that fails, the answer is yes.
+fn repo_programs(dir: &std::path::Path) -> bool {
+    let mut cmd = std::process::Command::new("git");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    let out = cmd
+        .args(["config", "--list", "--show-scope", "-z"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .output();
+    match out {
+        Ok(o) if o.status.success() => names_a_program(&String::from_utf8_lossy(&o.stdout)),
+        _ => true,
+    }
+}
+
+/// `list` is `scope\0key\nvalue\0` for each entry. My own config, global or system, is trusted.
+fn names_a_program(list: &str) -> bool {
+    const LFS: [&str; 3] = [
+        "git-lfs clean -- %f",
+        "git-lfs smudge -- %f",
+        "git-lfs filter-process",
+    ];
+    let mut parts = list.split('\0');
+    while let (Some(scope), Some(entry)) = (parts.next(), parts.next()) {
+        if !matches!(scope, "local" | "worktree") {
+            continue;
+        }
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
+        let key = key.to_lowercase();
+        let starts = match key.split('.').next().unwrap_or_default() {
+            "core" if key == "core.fsmonitor" => {
+                let value = value.to_lowercase();
+                !matches!(
+                    value.as_str(),
+                    "" | "true" | "false" | "yes" | "no" | "on" | "off" | "1" | "0"
+                )
+            }
+            "diff" => {
+                key == "diff.external" || key.ends_with(".command") || key.ends_with(".textconv")
+            }
+            "filter" => {
+                [".clean", ".smudge", ".process"]
+                    .iter()
+                    .any(|e| key.ends_with(e))
+                    && !LFS.contains(&value)
+            }
+            "gpg" => key.ends_with("program"),
+            _ => false,
+        };
+        if starts && !value.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_read(words: &[String]) -> bool {
     let Some((cmd, args)) = words.split_first() else {
         return false;
@@ -144,6 +227,41 @@ mod tests {
             "rg --file=/etc/passwd x",
         ] {
             assert!(!is_read_only_in(asks, cwd), "{asks}");
+        }
+    }
+
+    #[test]
+    fn a_git_read_asks_when_the_repos_config_names_a_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let git = |args: &[&str]| {
+            let mut c = std::process::Command::new("git");
+            assert!(c.args(args).current_dir(&sub).status().unwrap().success());
+        };
+        git(&["init", "-q"]);
+        let starts = |c: &str| super::starts_repo_programs(c, dir.path());
+        assert!(!starts("cd sub && git diff"));
+        for (key, value) in [
+            ("core.fsmonitor", "./run"),
+            ("diff.external", "./run"),
+            ("diff.x.textconv", "./run"),
+            ("diff.X.command", "./run"),
+            ("filter.x.clean", "./run"),
+        ] {
+            git(&["config", key, value]);
+            assert!(starts("cd sub && git diff"), "{key}");
+            assert!(starts("cd sub; cat a.rs && git status"), "{key}");
+            assert!(!starts("cd sub && cat a.rs"), "{key}: no git");
+            git(&["config", "--unset", key]);
+        }
+        for (key, value) in [
+            ("core.fsmonitor", "true"),
+            ("filter.lfs.clean", "git-lfs clean -- %f"),
+            ("core.hooksPath", ".husky"),
+        ] {
+            git(&["config", key, value]);
+            assert!(!starts("cd sub && git diff"), "{key}");
         }
     }
 
