@@ -1,7 +1,7 @@
 //! Keeps the open file in step with the disk, where agents, git and other editors change it too.
 //! The rules are the REST page's (`rest/disk.rs`), on bytes and off the UI thread.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -64,23 +64,60 @@ pub(super) struct Draft {
     pub base: Base,
     /// Why "Save all" left it unsaved.
     pub refused: Option<String>,
+    /// What its row is called.
+    pub label: String,
 }
 
-/// Unsaved text of files whose Files tab closed, so reopening one brings the edits back.
+/// No row: from the recovery file of an older pabrica, which did not say.
+type Key = (PathBuf, Option<RowId>);
+
+/// Unsaved text of files whose Files tab closed, one for each row, so reopening one brings the
+/// edits back.
 #[derive(Default)]
-pub(super) struct Drafts(HashMap<PathBuf, Draft>);
+pub(super) struct Drafts {
+    all: BTreeMap<Key, Draft>,
+    /// Rows that are closed. Any row takes their texts.
+    gone: HashSet<RowId>,
+}
 
 /// The `kind` of the texts in the recovery file.
 const KIND: &str = "file";
+/// The same with its row: the name is a `RowFile` as JSON.
+pub(crate) const ROW_KIND: &str = "row-file";
+type RowFile = (String, RowId, String);
 
-fn lost(path: &Path, text: String, base: &Base) -> crate::recovery::Lost {
+fn lost(
+    path: &Path,
+    row: Option<&RowId>,
+    label: &str,
+    text: String,
+    base: &Base,
+) -> crate::recovery::Lost {
     // Without a base the save asks, as it does for a text that undo brought back.
     let base = base.bytes.clone().filter(|_| !base.undone);
+    let path = path.to_string_lossy().into_owned();
+    let (kind, name) = match row {
+        Some(row) => (ROW_KIND, json!((path, row, label)).to_string()),
+        None => (KIND, path),
+    };
     crate::recovery::Lost {
-        kind: KIND.into(),
-        name: path.to_string_lossy().into_owned(),
+        kind: kind.into(),
+        name,
         text,
         base: base.and_then(|b| String::from_utf8(b).ok()),
+    }
+}
+
+/// How the restore question names a text of [`ROW_KIND`].
+pub(crate) fn shown(name: &str) -> Option<String> {
+    let (path, _, label) = serde_json::from_str::<RowFile>(name).ok()?;
+    Some(labelled(path, &label))
+}
+
+fn labelled(file: String, label: &str) -> String {
+    match label {
+        "" => file,
+        _ => format!("{file} in {label}"),
     }
 }
 
@@ -101,14 +138,16 @@ pub(super) fn drafts(cx: &mut App) -> Entity<Drafts> {
     cx.set_global(KeptDrafts(d.clone()));
     crate::unsaved::watch(&d, cx, |d, _| d.names(), |d, _, cx| d.save(cx));
     crate::recovery::keep(&d, cx, |d, _| d.lost());
-    crate::recovery::put_back(KIND, &d, cx, |d, lost, _, cx| d.take_back(lost, cx));
+    for kind in [KIND, ROW_KIND] {
+        crate::recovery::put_back(kind, &d, cx, |d, lost, _, cx| d.take_back(lost, cx));
+    }
     d
 }
 
 impl Drafts {
     pub(super) fn lost(&self) -> Vec<crate::recovery::Lost> {
-        let all = self.0.iter();
-        all.map(|(path, d)| lost(path, d.text.clone(), &d.base))
+        let all = self.all.iter();
+        all.map(|((path, row), d)| lost(path, row.as_ref(), &d.label, d.text.clone(), &d.base))
             .collect()
     }
 
@@ -120,61 +159,98 @@ impl Drafts {
     ) -> bool {
         let mut base = Base::default();
         base.set(lost.base.map(String::into_bytes));
+        let (path, row, label) = match lost.kind.as_str() {
+            ROW_KIND => match serde_json::from_str::<RowFile>(&lost.name) {
+                Ok((path, row, label)) => (path, Some(row), label),
+                Err(_) => return false,
+            },
+            _ => (lost.name, None, String::new()),
+        };
         let draft = Draft {
             text: lost.text,
             base,
             refused: None,
+            label,
         };
-        let path = PathBuf::from(lost.name);
-        if self.0.contains_key(&path) {
+        let key = (PathBuf::from(path), row);
+        if self.all.contains_key(&key) {
             return false;
         }
-        self.0.insert(path, draft);
+        self.all.insert(key, draft);
         cx.notify();
         true
     }
 
-    pub fn take(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<Draft> {
+    pub fn put(&mut self, path: &Path, row: &RowId, draft: Draft, cx: &mut Context<Self>) {
+        self.all
+            .insert((path.to_path_buf(), Some(row.clone())), draft);
         cx.notify();
-        self.0.remove(path)
+    }
+
+    /// The row's own text of the file, else one whose row is gone or not known.
+    pub fn take(&mut self, path: &Path, row: &RowId, cx: &mut Context<Self>) -> Option<Draft> {
+        let own = (path.to_path_buf(), Some(row.clone()));
+        let free = |(p, r): &&Key| p == path && r.as_ref().is_none_or(|r| self.gone.contains(r));
+        let key = match self.all.contains_key(&own) {
+            true => own,
+            false => self.all.keys().find(free)?.clone(),
+        };
+        cx.notify();
+        self.all.remove(&key)
+    }
+
+    /// The rows that texts are kept for.
+    pub fn rows(&self) -> HashSet<RowId> {
+        self.all.keys().filter_map(|(_, r)| r.clone()).collect()
+    }
+
+    pub fn set_gone(&mut self, row: RowId, gone: bool) {
+        match gone {
+            true => self.gone.insert(row),
+            false => self.gone.remove(&row),
+        };
     }
 
     fn names(&self) -> Vec<String> {
-        let name = |(path, d): (&PathBuf, &Draft)| match &d.refused {
-            Some(why) => format!("{} ({why})", short_name(path)),
-            None => short_name(path),
+        let name = |((path, _), d): (&Key, &Draft)| {
+            let name = labelled(short_name(path), &d.label);
+            match &d.refused {
+                Some(why) => format!("{name} ({why})"),
+                None => name,
+            }
         };
-        self.0.iter().map(name).collect()
+        self.all.iter().map(name).collect()
     }
 
     /// `text` is on disk now, so a draft of it is not needed. One typed on top of it during the
     /// `save` starts from it; one from another view never saw it.
     fn saved(&mut self, path: &Path, text: &str, save: Option<u64>, cx: &mut Context<Self>) {
-        match self.0.get_mut(path) {
-            Some(d) if d.text == text => drop(self.0.remove(path)),
-            Some(d) if save.is_some() && d.base.during == save => d.base.set(Some(text.into())),
-            _ => return,
+        self.all.retain(|(p, _), d| p != path || d.text != text);
+        for ((p, _), d) in &mut self.all {
+            if p == path && save.is_some() && d.base.during == save {
+                d.base.set(Some(text.into()));
+            }
         }
         cx.notify();
     }
 
     /// Writes each draft. One that would drop another change is kept: opening the file asks.
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        for (path, draft) in &self.0 {
-            let (path, draft) = (path.clone(), draft.clone());
+        for (key, draft) in &self.all {
+            let (key, draft) = (key.clone(), draft.clone());
             cx.spawn(async move |this, cx| {
-                let (p, d) = (path.clone(), draft.clone());
+                let (p, d) = (key.0.clone(), draft.clone());
                 let saved = cx
                     .background_spawn(async move { save_file(&p, &d.text, &d.base, false) })
                     .await;
                 let _ = this.update(cx, |all, cx| {
                     let why = match saved {
-                        Ok(Saved::Done) => return all.saved(&path, &draft.text, None, cx),
+                        Ok(Saved::Done) => return all.saved(&key.0, &draft.text, None, cx),
                         Ok(Saved::Asks(Some(_))) => "changed on disk: open it to choose".into(),
                         Ok(Saved::Asks(None)) => "deleted on disk: open it to choose".into(),
                         Err(e) => format!("could not save: {e}"),
                     };
-                    if let Some(d) = all.0.get_mut(&path) {
+                    if let Some(d) = all.all.get_mut(&key) {
                         d.refused = Some(why);
                         cx.notify();
                     }
@@ -247,6 +323,9 @@ pub(super) fn save_file(
     if base.lossy {
         return Err("the file is not UTF-8 text, so it is read only".into());
     }
+    // Two rows can save one file at once, and the second is to see what the first wrote.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     // My own edits may have made it bigger than the tab opens.
     let disk = read_disk(path, u64::MAX)?;
     if disk.as_deref() == Some(text.as_bytes()) {
@@ -292,7 +371,7 @@ impl FilesView {
     /// The open file, when it has unsaved edits.
     pub(super) fn unsaved_name(&self) -> Vec<String> {
         let open = self.selected.iter().filter(|_| self.dirty);
-        open.map(|p| short_name(p)).collect()
+        open.map(|p| labelled(short_name(p), &self.label)).collect()
     }
 
     /// The open file's unsaved edits, for the recovery file.
@@ -301,7 +380,7 @@ impl FilesView {
             return Vec::new();
         };
         let text = editor.read(cx).value().to_string();
-        vec![lost(path, text, &self.base)]
+        vec![lost(path, Some(&self.row), &self.label, text, &self.base)]
     }
 
     /// Unsaved edits outlive their editor as a draft.
@@ -310,20 +389,15 @@ impl FilesView {
             let text = editor.read(cx).value().to_string();
             let mut base = self.base.clone();
             base.during = self.saving;
+            let draft = Draft {
+                text,
+                base,
+                refused: None,
+                label: self.label.clone(),
+            };
             let path = path.clone();
             self.dirty = false;
-            drafts(cx).update(cx, |d, cx| {
-                let refused = None;
-                d.0.insert(
-                    path,
-                    Draft {
-                        text,
-                        base,
-                        refused,
-                    },
-                );
-                cx.notify();
-            });
+            drafts(cx).update(cx, |d, cx| d.put(&path, &self.row, draft, cx));
         }
     }
 

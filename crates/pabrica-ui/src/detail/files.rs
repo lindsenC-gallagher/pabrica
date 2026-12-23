@@ -34,8 +34,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::ask::{self, Answer};
-pub(crate) use files_disk::start as start_drafts;
 use files_disk::{Base, Draft, Next, drafts};
+pub(crate) use files_disk::{ROW_KIND, shown as shown_lost, start as start_drafts};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding,
@@ -378,6 +378,8 @@ impl gpui::Global for KeysBound {}
 pub struct FilesView {
     engine: EngineHandle,
     row: RowId,
+    /// The row's short ref and title, for the name of an unsaved file.
+    label: String,
     root: Option<PathBuf>,
     untrusted: bool,
     error: Option<String>,
@@ -519,8 +521,26 @@ impl FilesView {
                 Ok(Reply::Config(c)) => crate::keymap::editor_vim_from_config(&c),
                 _ => false,
             };
-            let reply = engine.call(Command::RowFolder { id: row }).await;
+            let reply = engine.call(Command::RowFolder { id: row.clone() }).await;
+            let mut label = String::new();
+            let mut rows = cx.update(|cx| drafts(cx).read(cx).rows());
+            rows.insert(row.clone());
+            for id in rows {
+                let gone = match engine.call(Command::RowGet { id: id.clone() }).await {
+                    Ok(Reply::Row(d)) => {
+                        let r = &d.view.row;
+                        if r.id == row {
+                            label = format!("{} {}", r.short_ref(), r.title);
+                        }
+                        !r.is_open()
+                    }
+                    Err(e) => e.code == ErrorCode::NotFound,
+                    Ok(_) => false,
+                };
+                cx.update(|cx| drafts(cx).update(cx, |d, _| d.set_gone(id, gone)));
+            }
             let _ = this.update(cx, |v, cx| {
+                v.label = label;
                 if vim {
                     v.start_vim(cx);
                 }
@@ -573,6 +593,7 @@ impl FilesView {
         Self {
             engine: engine_kept,
             row: row_kept,
+            label: String::new(),
             root: None,
             untrusted: false,
             error: None,
@@ -875,7 +896,7 @@ impl FilesView {
         self.changes.view = None;
         self.changes.file = None;
         self.changes.gutter = None;
-        let draft = drafts(cx).update(cx, |d, cx| d.take(path, cx));
+        let draft = drafts(cx).update(cx, |d, cx| d.take(path, &self.row, cx));
         self.dirty = draft.is_some();
         if let Some(Draft { text, base, .. }) = draft {
             self._load_task = None;

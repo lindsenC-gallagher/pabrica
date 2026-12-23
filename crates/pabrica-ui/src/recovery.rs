@@ -176,8 +176,10 @@ fn rows(bytes: &[u8]) -> std::io::Result<Vec<OwnedRow>> {
     Ok(serde_json::from_slice(bytes)?)
 }
 
-fn shown(l: &Lost) -> String {
+pub(crate) fn shown(l: &Lost) -> String {
+    use crate::detail::files;
     match l.kind.as_str() {
+        files::ROW_KIND => files::shown_lost(&l.name).unwrap_or_default(),
         // Its name is an id, and its text starts with its title.
         "todo" => format!("the todo \"{}\"", l.text.lines().next().unwrap_or_default()),
         _ => l.name.clone(),

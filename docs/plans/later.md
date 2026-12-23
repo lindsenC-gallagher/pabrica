@@ -6,7 +6,7 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **REST: Make secret does not clear the clipboard (2026-12-23).** If you copied the value before, it is still there. Decide whether pabrica should clear it when the clipboard holds that exact value.
 
-- **Files tab: two rows on one folder keep one unsaved text for each file (2026-12-23).** When both rows have edits to the same file and both tabs close, only the last one's text is kept. Keep one for each row, or ask on the second close.
+- **Files tab: two rows on one folder keep one unsaved text for each file (2026-12-23).** When both rows have edits to the same file and both tabs close, only the last one's text is kept. Keep one for each row, or ask on the second close. **Done (2026-12-23):** one for each row.
 
 - **Tests for what I keep correcting (retro, 2026-12-23).** These rules are written down and still got broken, so each needs a test.
   - **Every button has a key:** a test that fails when a button has none. **Done (2026-12-23).** `every_button_shows_a_key`. Left: sorting a table by its heading has no key, because the library draws that button. `every_page_has_a_shortcut` covers pages only.

@@ -309,26 +309,185 @@ fn closing_the_tab_or_the_row_while_a_save_writes_leaves_no_draft() {
     }
 }
 
+/// Row `n` of the sample board on the same folder, with `a.txt` open.
+fn other_row(tab: &Tab, n: usize, cx: &mut VisualTestContext) -> Tab {
+    let (engine, root) = tab
+        .files
+        .read_with(cx, |f, _| (f.engine.clone(), f.root.clone()));
+    let row = pabrica_core::fixtures::FakeState::sample().rows[n]
+        .id
+        .clone();
+    let files = cx.update(|_, cx| cx.new(|cx| FilesView::new(engine, row, cx)));
+    let other = Tab {
+        files,
+        dir: tempfile::tempdir().unwrap(),
+    };
+    settle(&other, cx);
+    other.files.update(cx, |f, _| f.root = root);
+    reopen(tab, &other, cx);
+    other
+}
+
+fn reopen(folder: &Tab, tab: &Tab, cx: &mut VisualTestContext) {
+    let path = folder.dir.path().join("a.txt");
+    tab.files
+        .update_in(cx, |f, w, cx| f.open_at(path, None, w, cx));
+    settle(tab, cx);
+}
+
+fn close(tab: &Tab, cx: &mut VisualTestContext) {
+    tab.files.update_in(cx, |f, w, cx| f.close_tab(0, w, cx));
+    settle(tab, cx);
+}
+
+#[test]
+fn each_row_on_one_folder_gets_its_own_unsaved_text_back() {
+    with_tab(b"one\n", |tab, cx| {
+        let other = other_row(&tab, 1, cx);
+        tab.type_at_start("A\n", cx);
+        other.type_at_start("B\n", cx);
+        let check = |cx: &mut VisualTestContext| {
+            let names = unsaved(cx);
+            assert_eq!(names.len(), 2, "{names:?}");
+            for t in [&tab, &other] {
+                let label = t.files.read_with(cx, |f, _| f.label.clone());
+                assert!(label.starts_with('R') && label.contains(' '), "{label}");
+                let mine = format!("/a.txt in {label}");
+                assert!(names.iter().any(|n| n.ends_with(&mine)), "{names:?}");
+            }
+        };
+        check(cx);
+        close(&tab, cx);
+        close(&other, cx);
+        check(cx);
+        // A third row has no edits of its own.
+        let third = other_row(&tab, 2, cx);
+        assert_eq!(third.text(cx), "one\n");
+        reopen(&tab, &tab, cx);
+        reopen(&tab, &other, cx);
+        assert_eq!(tab.text(cx), "A\none\n");
+        assert_eq!(other.text(cx), "B\none\n");
+        assert_eq!(unsaved(cx).len(), 2);
+    });
+}
+
+#[test]
+fn a_save_in_one_row_never_drops_the_text_of_another() {
+    with_tab(b"one\n", |tab, cx| {
+        let other = other_row(&tab, 1, cx);
+        tab.type_at_start("A\n", cx);
+        other.type_at_start("B\n", cx);
+        tab.save(cx);
+        // Both are open.
+        other.check(cx);
+        assert!(other.note(cx).contains("changed on disk"));
+        assert_eq!(other.text(cx), "B\none\n");
+        // The other one is closed.
+        close(&other, cx);
+        tab.type_at_start("A2\n", cx);
+        tab.save(cx);
+        reopen(&tab, &other, cx);
+        assert_eq!(other.text(cx), "B\none\n");
+        assert!(other.note(cx).contains("changed on disk"));
+        other.save(cx);
+        assert!(asks(cx));
+        assert_eq!(tab.disk(), b"A2\nA\none\n");
+        other.choose(cx, |_, _, _, _| {});
+
+        // Save all with both closed: one is written, and the other one says why it is not.
+        tab.put("one\n");
+        other.choose(cx, |f, loads, w, cx| f.keep_theirs(loads, None, w, cx));
+        tab.check(cx);
+        tab.type_at_start("A\n", cx);
+        other.type_at_start("B\n", cx);
+        close(&tab, cx);
+        close(&other, cx);
+        cx.update(|_, cx| drafts(cx).update(cx, |d, cx| d.save(cx)));
+        settle(&tab, cx);
+        let (disk, names) = (tab.disk(), unsaved(cx));
+        assert!(disk == b"A\none\n" || disk == b"B\none\n");
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert!(names[0].contains("changed on disk"), "{names:?}");
+    });
+}
+
+#[test]
+fn two_saves_at_once_never_write_over_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    for _ in 0..50 {
+        std::fs::write(&path, "one").unwrap();
+        let base = Base::new(b"one".to_vec());
+        let start = std::sync::Barrier::new(2);
+        let save = |text: &str| {
+            start.wait();
+            files_disk::save_file(&path, text, &base, false).unwrap()
+        };
+        let (a, b) = std::thread::scope(|s| {
+            let (a, b) = (s.spawn(|| save("a")), s.spawn(|| save("b")));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        let done = [&a, &b].map(|s| *s == files_disk::Saved::Done);
+        assert!(done[0] != done[1], "{a:?} {b:?}");
+        let won = if done[0] { "a" } else { "b" };
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), won);
+    }
+}
+
+#[test]
+fn the_text_of_a_closed_row_goes_to_the_next_row_that_opens_the_file() {
+    with_tab(b"one\n", |tab, cx| {
+        let other = other_row(&tab, 1, cx);
+        other.type_at_start("B\n", cx);
+        close(&other, cx);
+        let (engine, id) = other
+            .files
+            .read_with(cx, |f, _| (f.engine.clone(), f.row.clone()));
+        engine.call_blocking(Command::RowClose { id }).unwrap();
+        let third = other_row(&tab, 2, cx);
+        assert_eq!(third.text(cx), "B\none\n");
+    });
+}
+
+#[test]
+fn the_recovery_file_keeps_one_text_for_each_row() {
+    let app = gpui::TestAppContext::single();
+    app.update(|cx| {
+        let path = Path::new("dir/a.txt");
+        let draft = |text: &str, label: &str| Draft {
+            text: text.into(),
+            base: Base::new(b"old".to_vec()),
+            refused: None,
+            label: label.into(),
+        };
+        let (a, b) = (RowId("row_a".into()), RowId("row_b".into()));
+        let d = drafts(cx);
+        d.update(cx, |d, cx| {
+            d.put(path, &a, draft("A", "R1 First"), cx);
+            d.put(path, &b, draft("B", "R2 Second"), cx);
+            let lost = d.lost();
+            let shown: Vec<_> = lost.iter().map(crate::recovery::shown).collect();
+            assert_eq!(shown, ["dir/a.txt in R1 First", "dir/a.txt in R2 Second"]);
+            assert_eq!(d.take(path, &a, cx).unwrap().text, "A");
+            assert_eq!(d.take(path, &b, cx).unwrap().text, "B");
+            // The next start.
+            for l in &lost {
+                assert!(d.take_back(l.clone(), cx) && !d.take_back(l.clone(), cx));
+            }
+            assert_eq!(d.lost(), lost);
+            let back = d.take(path, &b, cx).unwrap();
+            assert_eq!((&*back.text, &*back.label), ("B", "R2 Second"));
+            assert!(!back.base.differs("old"));
+        });
+    });
+}
+
 #[test]
 fn a_draft_from_another_row_on_the_same_folder_still_asks() {
     with_tab(b"one\n", |tab, cx| {
-        let (engine, row, root) = tab
-            .files
-            .read_with(cx, |f, _| (f.engine.clone(), f.row.clone(), f.root.clone()));
-        let files = cx.update(|_, cx| cx.new(|cx| FilesView::new(engine, row, cx)));
-        let other = Tab {
-            files,
-            dir: tempfile::tempdir().unwrap(),
-        };
-        settle(&other, cx);
-        let path = tab.dir.path().join("a.txt");
-        other.files.update_in(cx, |f, w, cx| {
-            f.root = root;
-            f.open_at(path, None, w, cx);
-        });
-        settle(&other, cx);
+        let other = other_row(&tab, 1, cx);
         other.type_at_start("X\n", cx);
-        other.files.update_in(cx, |f, w, cx| f.close_tab(0, w, cx));
+        close(&other, cx);
 
         tab.type_at_start("Y\n", cx);
         tab.save(cx);
@@ -374,7 +533,8 @@ fn save_all_says_why_a_closed_file_is_still_unsaved() {
         settle(&tab, cx);
         let names = unsaved(cx);
         assert!(
-            names[0].ends_with("/a.txt (changed on disk: open it to choose)"),
+            names[0].contains("/a.txt in R")
+                && names[0].ends_with(" (changed on disk: open it to choose)"),
             "{names:?}"
         );
     });
@@ -599,7 +759,7 @@ fn quitting_hears_of_unsaved_files_and_drafts_and_can_save_them() {
         assert!(names(cx).is_empty());
         tab.type_at_start("mine\n", cx);
         assert_eq!(names(cx).len(), 1);
-        assert!(names(cx)[0].ends_with("/a.txt"), "{:?}", names(cx));
+        assert!(names(cx)[0].contains("/a.txt in R"), "{:?}", names(cx));
         // Kept as a draft, with no file open.
         tab.files.update_in(cx, |f, w, cx| f.close_tab(0, w, cx));
         settle(&tab, cx);
@@ -633,7 +793,9 @@ fn a_draft_comes_back_from_the_recovery_file() {
         d.update(cx, |d, cx| {
             assert!(d.take_back(old.clone(), cx) && !d.take_back(old.clone(), cx));
             assert_eq!(d.lost(), [old]);
-            let draft = d.take(std::path::Path::new("a.rs"), cx).unwrap();
+            // An older pabrica did not say which row it is from, so any row takes it.
+            let row = RowId("row_a".into());
+            let draft = d.take(Path::new("a.rs"), &row, cx).unwrap();
             // It knows what it started from, so a save asks about another change.
             assert!(!draft.base.differs("old") && draft.base.differs("mine"));
         });
