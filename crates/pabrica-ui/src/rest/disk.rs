@@ -250,7 +250,10 @@ impl RestPage {
         self.note = Some(format!("Discarded {name}"));
         // The closing question gives the keys back to an editor that is gone.
         if was_open && !self.in_list {
-            self.focus_editor(window, cx);
+            match self.open {
+                Some(_) => self.focus_editor(window, cx),
+                None => window.focus(&self.list_focus, cx),
+            }
         }
     }
 

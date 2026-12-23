@@ -1712,3 +1712,26 @@ fn an_unsaved_file_that_was_never_on_disk_can_be_discarded() {
     let on_disk = std::fs::read_dir(d.path()).unwrap().count();
     assert_eq!(on_disk, 1);
 }
+
+#[test]
+fn discarding_the_only_file_gives_the_keys_to_the_list() {
+    let d = tempfile::tempdir().unwrap();
+    let mut app = gpui::TestAppContext::single();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    page.update_in(cx, |p, window, cx| {
+        p.open_file(ENV_FILE, window, cx);
+        p.focus_editor(window, cx);
+    });
+    let press = |keys: &str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    };
+    press("ctrl-shift-delete", cx);
+    press("alt-d", cx);
+    page.update_in(cx, |p, window, _| {
+        assert!(p.open.is_none() && p.list_focus.is_focused(window));
+    });
+    press("ctrl-alt-n", cx);
+    assert!(page.read_with(cx, |p, _| p.new_file.is_some()));
+}
