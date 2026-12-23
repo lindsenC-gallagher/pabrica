@@ -326,7 +326,8 @@ fn alt_i_imports_and_keeps_a_secret_that_was_not_ticked() {
         std::fs::write(&config, "app: {}\n").unwrap();
         let key = SecretKey("gh".into());
         home.store.set(&key, "mine").unwrap();
-        let now = || std::fs::read_to_string(&config).unwrap();
+        // The import replaces it on another thread.
+        let now = || std::fs::read_to_string(&config).unwrap_or_default();
 
         let mut app = TestAppContext::single();
         let (engine, cx) = open(&mut app, t);

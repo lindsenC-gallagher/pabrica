@@ -62,43 +62,48 @@ pub fn temp_writer(name: &str) -> Option<(&str, u32)> {
     exact.then(|| Some((file, pid.parse().ok()?)))?
 }
 
-/// Puts `tmp` in the place of `path`. On Windows a file that is there keeps its own access rules
-/// and attributes, which a rename would drop.
-fn replace(tmp: &Path, path: &Path) -> std::io::Result<()> {
-    #[cfg(windows)]
-    if path.exists() {
-        use std::os::windows::ffi::OsStrExt as _;
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn ReplaceFileW(
-                replaced: *const u16,
-                replacement: *const u16,
-                backup: *const u16,
-                flags: u32,
-                exclude: *const std::ffi::c_void,
-                reserved: *const std::ffi::c_void,
-            ) -> i32;
-        }
-        let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
-        let (to, from) = (wide(path), wide(tmp));
-        let none = std::ptr::null();
-        // SAFETY: both names are zero-terminated and live through the call; the rest may be null.
-        if unsafe {
-            ReplaceFileW(
-                to.as_ptr(),
-                from.as_ptr(),
-                none,
-                0,
-                none.cast(),
-                none.cast(),
-            )
-        } != 0
-        {
-            return Ok(());
-        }
+/// Gives `to` the access rules and attributes of `from`, as far as the disk keeps them. Not with
+/// ReplaceFileW, which does it too: while that runs, readers find no file or a locked one.
+#[cfg(windows)]
+fn copy_rules(from: &Path, to: &Path) {
+    use std::os::windows::{ffi::OsStrExt as _, fs::MetadataExt as _};
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn GetFileSecurityW(
+            name: *const u16,
+            what: u32,
+            into: *mut u16,
+            bytes: u32,
+            needs: *mut u32,
+        ) -> i32;
+        fn SetFileSecurityW(name: *const u16, what: u32, from: *const u16) -> i32;
     }
-    // A new file, or a disk that cannot swap two.
-    std::fs::rename(tmp, path)
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetFileAttributesW(name: *const u16, attributes: u32) -> i32;
+    }
+    const DACL: u32 = 4;
+    const READ_ONLY: u32 = 1;
+    let Ok(old) = std::fs::metadata(from) else {
+        return;
+    };
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    let (from, to) = (wide(from), wide(to));
+    let mut needs = 0;
+    // SAFETY: both names are zero-terminated and live through the calls, and `rules` has the bytes
+    // it is said to have.
+    unsafe {
+        GetFileSecurityW(from.as_ptr(), DACL, std::ptr::null_mut(), 0, &mut needs);
+        let mut rules = vec![0u16; needs.div_ceil(2) as usize];
+        if GetFileSecurityW(from.as_ptr(), DACL, rules.as_mut_ptr(), needs, &mut needs) != 0 {
+            // "Inherited from the folder" (0x400) is only taken over when asked for (0x100).
+            if let Some(control) = rules.get_mut(1).filter(|c| **c & 0x400 != 0) {
+                *control |= 0x100;
+            }
+            SetFileSecurityW(to.as_ptr(), DACL, rules.as_ptr());
+        }
+        SetFileAttributesW(to.as_ptr(), old.file_attributes() & !READ_ONLY);
+    }
 }
 
 /// Writes through a temp file in the same folder, then renames, so readers never see half a file.
@@ -113,7 +118,9 @@ pub fn write_atomic_if(
     contents: &str,
     still: impl FnOnce() -> bool,
 ) -> std::io::Result<bool> {
-    write_with(path, contents, still, replace)
+    write_with(path, contents, still, |tmp, path| {
+        std::fs::rename(tmp, path)
+    })
 }
 
 fn write_with(
@@ -142,6 +149,8 @@ fn write_with(
     };
     let written = (|| {
         let mut f = std::fs::File::create(&new)?;
+        #[cfg(windows)]
+        copy_rules(path, &new);
         f.write_all(contents.as_bytes())?;
         // A script can still be run.
         #[cfg(unix)]
@@ -185,6 +194,29 @@ mod tests {
         write_atomic(&p, "two").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "two");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_reader_always_finds_the_file_while_it_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.yaml");
+        write_atomic(&p, "text").unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let done = &done;
+        std::thread::scope(|s| {
+            let reader = s.spawn(|| {
+                let mut failed = Vec::new();
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    failed.extend(std::fs::read_to_string(&p).err());
+                }
+                failed
+            });
+            let saved: Vec<_> = (0..200).map(|_| write_atomic(&p, "text")).collect();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            let failed = reader.join().unwrap();
+            assert!(failed.is_empty(), "{} reads: {:?}", failed.len(), failed[0]);
+            assert!(saved.iter().all(|r| r.is_ok()), "{saved:?}");
+        });
     }
 
     #[test]

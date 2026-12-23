@@ -9,7 +9,7 @@ use pabrica_core::ConfigProblem;
 use serde_json::{Map, Value};
 
 use crate::config::{Config, ConfigApi, ConfigChange, ConfigError};
-use crate::watch::{DirWatcher, temp_writer, write_atomic};
+use crate::watch::{DirWatcher, temp_writer, write_atomic, write_atomic_if};
 
 /// The commented file written on first run. It parses to `Config::default()`.
 pub const DEFAULT_CONFIG_YAML: &str = include_str!("../assets/default-config.yaml");
@@ -73,6 +73,17 @@ struct Parsed {
     warnings: Vec<ConfigProblem>,
 }
 
+/// The file's text. Tries for 100 ms: an editor that is saving it can take it away for a moment.
+fn read_settled(path: &Path) -> std::io::Result<String> {
+    for _ in 0..5 {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            return Ok(text);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::fs::read_to_string(path)
+}
+
 /// The newest temp file that a failed write of `path` left beside it.
 fn kept_text(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
@@ -106,17 +117,19 @@ impl ConfigStore {
     /// A file that does not load leaves the defaults active and reports problems; it is not overwritten.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, ConfigError> {
         let path = path.into();
+        let read = read_settled(&path);
         let kept = if path.exists() {
             None
         } else {
             kept_text(&path)
         };
-        let text = match std::fs::read_to_string(&path) {
+        let text = match read {
             Ok(t) => t,
             Err(_) if kept.is_some() => String::new(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                write_atomic(&path, DEFAULT_CONFIG_YAML)?;
-                DEFAULT_CONFIG_YAML.to_owned()
+                // Never over a file that came back just now.
+                write_atomic_if(&path, DEFAULT_CONFIG_YAML, || !path.exists())?;
+                std::fs::read_to_string(&path)?
             }
             Err(e) => return Err(e.into()),
         };
@@ -874,6 +887,24 @@ mod tests {
         assert!(text.starts_with("# pabrica config"));
         assert_eq!(*s.current(), Config::default());
         assert!(s.problems().is_empty());
+    }
+
+    #[test]
+    fn a_file_that_is_away_for_a_moment_is_not_replaced_by_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, away) = (dir.path().join("config.yaml"), dir.path().join("away"));
+        let mine = "orchestrator:\n  max_parallel_agents: 1\n";
+        std::fs::write(&away, mine).unwrap();
+        let s = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                std::fs::rename(&away, &path).unwrap();
+            });
+            ConfigStore::open(&path).unwrap()
+        });
+        assert_eq!(s.current().orchestrator.max_parallel_agents, 1);
+        assert!(s.problems().is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
     }
 
     #[test]
