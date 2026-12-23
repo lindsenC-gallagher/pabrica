@@ -744,24 +744,17 @@ impl SettingsPage {
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, id) = (this.clone(), id.clone());
-            alert
-                .title(format!("Remove {id}?"))
-                .description(
-                    "Its token is removed from the keystore too. Tracked PRs stop updating.",
-                )
-                .ok_text("Remove")
-                .cancel_text("Keep")
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    let id = id.clone();
-                    let _ = this.update(cx, |p, cx| {
-                        let path = provider.list_path();
-                        let items = form::without(&p.value, path, index);
-                        p.set_list(path, items, cx);
-                        p.remove_token(id, cx);
-                    });
-                    true
-                })
+            let alert = alert.title(format!("Remove {id}?")).description(
+                "Its token is removed from the keystore too. Tracked PRs stop updating.",
+            );
+            crate::ask::enter_or_esc(alert, "Remove", "Keep", move |_, cx| {
+                let _ = this.update(cx, |p, cx| {
+                    let path = provider.list_path();
+                    let items = form::without(&p.value, path, index);
+                    p.set_list(path, items, cx);
+                    p.remove_token(id.clone(), cx);
+                });
+            })
         });
     }
 
@@ -777,19 +770,15 @@ impl SettingsPage {
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
-            alert
+            let alert = alert
                 .title(format!("Remove {what}?"))
-                .description("A running session keeps going; nothing new starts for it.")
-                .ok_text("Remove")
-                .cancel_text("Keep")
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    let _ = this.update(cx, |p, cx| {
-                        let items = form::without(&p.value, path, index);
-                        p.set_list(path, items, cx);
-                    });
-                    true
-                })
+                .description("A running session keeps going; nothing new starts for it.");
+            crate::ask::enter_or_esc(alert, "Remove", "Keep", move |_, cx| {
+                let _ = this.update(cx, |p, cx| {
+                    let items = form::without(&p.value, path, index);
+                    p.set_list(path, items, cx);
+                });
+            })
         });
     }
 

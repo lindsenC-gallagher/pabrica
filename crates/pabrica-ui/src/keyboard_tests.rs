@@ -1170,6 +1170,19 @@ fn my_merge_question_is_answered_by_its_buttons_and_esc_but_not_a_stray_enter() 
         assert!(cx.debug_bounds("confirm-Allow once").is_some());
         cx.simulate_keystrokes("escape");
         assert_eq!(answers(cx), [] as [bool; 0], "closed, not answered");
+        // It can open while I type, so a plain letter never answers it.
+        for (mine, keys, want) in [
+            (true, "y", vec![true]),
+            (false, "y", vec![]),
+            (false, "alt-y", vec![true]),
+            (false, "alt-n", vec![false]),
+        ] {
+            ask(mine, cx);
+            cx.simulate_keystrokes(keys);
+            assert_eq!(answers(cx), want, "mine: {mine}, {keys}");
+            cx.update(|window, cx| window.close_all_dialogs(cx));
+            cx.run_until_parked();
+        }
     });
 }
 

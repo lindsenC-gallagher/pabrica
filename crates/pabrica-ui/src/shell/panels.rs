@@ -1,7 +1,5 @@
 //! Side panels, the palette, engine events, screen reports, config and the top bar.
 
-use gpui::prelude::FluentBuilder as _;
-
 use gpui::{
     Context, Focusable, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
@@ -13,6 +11,7 @@ use gpui_component::{
 };
 use pabrica_core::{Appearance, Command, EntityRef, Event, Page, ScreenContext};
 
+use crate::ask::{Answer, Answers};
 use crate::devops::DevopsPage;
 use crate::keymap::{self, ActiveKeys, AskClaude, OpenPalette};
 use crate::palette::kind_label;
@@ -176,33 +175,29 @@ impl Workspace {
     ) {
         let engine = self.engine.clone();
         window.open_alert_dialog(cx, move |alert, window, cx| {
-            let answer = |label: &'static str, allow: bool, for_connection: bool| {
+            let answer = |label: &'static str, key, allow: bool, for_connection: bool| {
                 let (engine, id) = (engine.clone(), id.clone());
-                Button::new(label)
-                    .debug_selector(move || format!("confirm-{label}"))
-                    .label(label)
-                    .when(allow && !for_connection, |b| b.primary())
-                    .on_click(move |_, window, cx| {
-                        let id = id.clone();
-                        let cmd = Command::AppConfirm {
-                            id,
-                            allow,
-                            for_connection,
-                        };
-                        send(&engine, cmd, cx);
-                        window.close_dialog(cx);
-                    })
+                Answer::new(format!("confirm-{label}"), label, key, move |window, cx| {
+                    let id = id.clone();
+                    let cmd = Command::AppConfirm {
+                        id,
+                        allow,
+                        for_connection,
+                    };
+                    send(&engine, cmd, cx);
+                    window.close_dialog(cx);
+                })
             };
-            // They wrap, so a large font or a small window never pushes one out.
-            let mut buttons = h_flex()
-                .w_full()
-                .flex_wrap()
-                .gap_2()
-                .justify_end()
-                .child(answer(text.no, false, false));
+            // Someone else's question can open while I type, so its keys are never plain letters.
+            let (yes, no) = match text.mine {
+                true => ("y", "escape"),
+                false => ("alt-y", "alt-n"),
+            };
+            let mut buttons = vec![answer(text.no, no, false, false)];
             if per_connection {
-                buttons = buttons.child(answer("Allow for 10 minutes", true, true));
+                buttons.push(answer("Allow for 10 minutes", "alt-t", true, true));
             }
+            buttons.push(answer(text.yes, yes, true, false).primary());
             let (engine, id, mine) = (engine.clone(), id.clone(), text.mine);
             alert
                 .title(text.head.clone())
@@ -225,7 +220,7 @@ impl Workspace {
                                 .child(c)
                         })),
                 )
-                .footer(buttons.child(answer(text.yes, true, false)))
+                .footer(Answers(buttons))
                 // Enter off the buttons would close it with no answer sent.
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, _, cx| {

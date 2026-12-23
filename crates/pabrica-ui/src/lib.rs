@@ -4,6 +4,7 @@
 //! S7 terminal; S12 todo, history, markdown; S13 settings and chat.
 
 mod app;
+mod ask;
 mod assets;
 mod board;
 mod chat;

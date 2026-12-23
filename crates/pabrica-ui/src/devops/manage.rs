@@ -343,17 +343,12 @@ impl DevopsPage {
         let name = file_name(&path);
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (me, path) = (me.clone(), path.clone());
-            alert
+            let alert = alert
                 .title(format!("Delete the dashboard {name}?"))
-                .description("The file moves to the backups folder, so it can be put back.")
-                .ok_text("Delete")
-                .cancel_text("Keep")
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    let path = path.clone();
-                    let _ = me.update(cx, |this, cx| this.delete_file(kind, &path, window, cx));
-                    true
-                })
+                .description("The file moves to the backups folder, so it can be put back.");
+            crate::ask::enter_or_esc(alert, "Delete", "Keep", move |window, cx| {
+                let _ = me.update(cx, |this, cx| this.delete_file(kind, &path, window, cx));
+            })
         });
     }
 

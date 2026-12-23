@@ -2,14 +2,11 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    AnyWindowHandle, App, Context, Entity, Global, ParentElement as _, SharedString, Styled as _,
-    Window,
-};
-use gpui_component::button::{Button, ButtonVariants as _};
+use crate::ask::{Answer, Answers};
+use gpui::{AnyWindowHandle, App, Context, Entity, Global, SharedString, Window};
+use gpui_component::WindowExt as _;
 use gpui_component::dialog::{DialogButtonProps, DialogId};
 use gpui_component::input::{InputState, TextareaState};
-use gpui_component::{WindowExt as _, h_flex};
 
 type Names = Box<dyn Fn(&App) -> Option<Vec<String>>>;
 type Save = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -189,33 +186,21 @@ fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
     close_question(window, cx);
     let id = window.open_alert_dialog(cx, move |alert, _, _| {
         let (save, drop_) = (go.clone(), go.clone());
-        let buttons = h_flex()
-            .gap_2()
-            .flex_wrap()
-            .justify_end()
-            .child(
-                Button::new("quit-cancel")
-                    .label("Cancel")
-                    .on_click(|_, window, cx| close_question(window, cx)),
-            )
-            .child(
-                Button::new("quit-drop")
-                    .label("Quit without saving")
-                    .danger()
-                    .on_click(move |_, window, cx| {
-                        close_question(window, cx);
-                        drop_(cx);
-                    }),
-            )
-            .children(can_save.then(|| {
-                Button::new("quit-save")
-                    .label("Save all")
-                    .primary()
-                    .on_click(move |_, window, cx| {
-                        close_question(window, cx);
-                        save_all(save.clone(), window, cx);
-                    })
-            }));
+        let mut buttons = vec![
+            Answer::new("quit-cancel", "Cancel", "escape", close_question),
+            Answer::new("quit-drop", "Quit without saving", "q", move |window, cx| {
+                close_question(window, cx);
+                drop_(cx);
+            })
+            .danger(),
+        ];
+        if can_save {
+            let save = Answer::new("quit-save", "Save all", "s", move |window, cx| {
+                close_question(window, cx);
+                save_all(save.clone(), window, cx);
+            });
+            buttons.push(save.primary());
+        }
         let how = match can_save {
             true => "Save all writes the files, then quits. Text in a box is not a file: send or copy it first.",
             false => "Pabrica cannot save text in a box: send or copy it first.",
@@ -226,7 +211,7 @@ fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
             // Enter only closes this, so it can never drop anything.
             .button_props(DialogButtonProps::default().ok_text("Cancel"))
             .on_close(|_, _, cx| cx.default_global::<Question>().0 = None)
-            .footer(buttons)
+            .footer(Answers(buttons))
     });
     cx.set_global(Question(Some(id)));
 }

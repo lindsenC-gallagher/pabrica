@@ -35,6 +35,7 @@ use pabrica_core::{
 
 pub use session::{PendingPermission, pending_permission};
 
+use crate::ask::{Answer, Answers};
 use crate::keymap::detail as k;
 use crate::panel::{self, Side};
 use crate::reading_cursor::Move;
@@ -1662,11 +1663,7 @@ pub(crate) fn confirm_close_row(
     cx: &mut gpui::App,
     send: impl Fn(Command, &mut gpui::App) + 'static,
 ) {
-    use gpui_component::{
-        WindowExt as _,
-        button::{Button, ButtonVariants as _},
-        h_flex,
-    };
+    use gpui_component::WindowExt as _;
     let working: Vec<String> = row
         .tasks
         .iter()
@@ -1685,29 +1682,20 @@ pub(crate) fn confirm_close_row(
     let label = format!("Closed row {}", crate::undo::quoted(&row.row.title));
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (id, send, label) = (id.clone(), send.clone(), label.clone());
-        let buttons = h_flex()
-            .gap_2()
-            .justify_end()
-            .child(
-                Button::new("row-close-cancel")
-                    .label("Cancel")
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
-            )
-            .child(
-                Button::new("row-close-ok")
-                    .label("Close row")
-                    .danger()
-                    .on_click(move |_, window, cx| {
-                        send(Command::RowClose { id: id.clone() }, cx);
-                        let (send, id) = (send.clone(), id.clone());
-                        crate::undo::push(
-                            label.clone(),
-                            move |cx| send(Command::RowReopen { id }, cx),
-                            cx,
-                        );
-                        window.close_dialog(cx);
-                    }),
-            );
+        let buttons = Answers(vec![
+            Answer::cancel("row-close-cancel"),
+            Answer::new("row-close-ok", "Close row", "y", move |window, cx| {
+                send(Command::RowClose { id: id.clone() }, cx);
+                let (send, id) = (send.clone(), id.clone());
+                crate::undo::push(
+                    label.clone(),
+                    move |cx| send(Command::RowReopen { id }, cx),
+                    cx,
+                );
+                window.close_dialog(cx);
+            })
+            .danger(),
+        ]);
         alert
             .title("Close this row?")
             .description(description.clone())

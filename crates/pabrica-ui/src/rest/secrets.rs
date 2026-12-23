@@ -199,15 +199,12 @@ impl RestPage {
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, m) = (this.clone(), m.clone());
-            alert
-                .confirm()
+            let alert = alert
                 .title(format!("Replace the secret of {} in {}?", m.name, m.env))
-                .description(format!("The keystore already has a value under {}, the entry for {} in {}. No other variable in Environments uses it. Replacing it cannot be undone. Enter replaces it, Esc cancels.", m.key, m.name, m.env))
-                .ok_text("Replace")
-                .on_ok(move |_, window, cx| {
-                    let _ = this.update(cx, |p, cx| p.store(m.clone(), window, cx));
-                    true
-                })
+                .description(format!("The keystore already has a value under {}, the entry for {} in {}. No other variable in Environments uses it. Replacing it cannot be undone.", m.key, m.name, m.env));
+            crate::ask::enter_or_esc(alert, "Replace", "Cancel", move |window, cx| {
+                let _ = this.update(cx, |p, cx| p.store(m.clone(), window, cx));
+            })
         });
     }
 

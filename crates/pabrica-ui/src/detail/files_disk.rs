@@ -6,6 +6,7 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
+use crate::ask::{Answer, Answers};
 
 /// The file to open once a save is through.
 pub(super) type Next = Option<(PathBuf, Option<At>)>;
@@ -505,37 +506,32 @@ impl FilesView {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (theirs, mine) = (this.clone(), this.clone());
             let (disk, next, then) = (disk.clone(), then.clone(), then.clone());
-            let buttons = h_flex()
-                .gap_2()
-                .justify_end()
-                .child(
-                    Button::new("files-disk-cancel")
-                        .label("Cancel")
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                )
-                .when(!gone, |d| {
-                    d.child(
-                        Button::new("files-disk-theirs")
-                            .label("Use the file on disk")
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                let _ = theirs.update(cx, |v, cx| {
-                                    v.keep_theirs(loads, next.clone(), window, cx)
-                                });
-                            }),
-                    )
+            let mut buttons = vec![Answer::cancel("files-disk-cancel")];
+            if !gone {
+                buttons.push(Answer::new(
+                    "files-disk-theirs",
+                    "Use the file on disk",
+                    "d",
+                    move |window, cx| {
+                        window.close_dialog(cx);
+                        let _ = theirs
+                            .update(cx, |v, cx| v.keep_theirs(loads, next.clone(), window, cx));
+                    },
+                ));
+            }
+            let (label, key) = match gone {
+                true => ("Save it again", "s"),
+                false => ("Overwrite with mine", "o"),
+            };
+            buttons.push(
+                Answer::new("files-disk-mine", label, key, move |window, cx| {
+                    window.close_dialog(cx);
+                    let _ = mine.update(cx, |v, cx| {
+                        v.save_over(loads, (*disk).clone(), then.clone(), window, cx)
+                    });
                 })
-                .child(
-                    Button::new("files-disk-mine")
-                        .label(if gone { "Save it again" } else { "Overwrite with mine" })
-                        .danger()
-                        .on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            let _ = mine.update(cx, |v, cx| {
-                                v.save_over(loads, (*disk).clone(), then.clone(), window, cx)
-                            });
-                        }),
-                );
+                .danger(),
+            );
             let why = match (gone, undone) {
                 (true, _) => "Save your text as a new file, or cancel and keep it unsaved.",
                 (_, true) => {
@@ -548,7 +544,7 @@ impl FilesView {
             alert
                 .title(format!("{name} {did} on disk"))
                 .description(why)
-                .footer(buttons)
+                .footer(Answers(buttons))
         });
     }
 

@@ -269,17 +269,12 @@ impl SettingsPage {
         };
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, doomed) = (this.clone(), doomed.clone());
-            alert
+            let alert = alert
                 .title(format!("Delete {what}?"))
-                .description(description)
-                .ok_text("Delete")
-                .cancel_text("Keep")
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    let doomed = doomed.clone();
-                    let _ = this.update(cx, |p, cx| p.delete_dashboard(doomed, cx));
-                    true
-                })
+                .description(description);
+            crate::ask::enter_or_esc(alert, "Delete", "Keep", move |_, cx| {
+                let _ = this.update(cx, |p, cx| p.delete_dashboard(doomed.clone(), cx));
+            })
         });
     }
 

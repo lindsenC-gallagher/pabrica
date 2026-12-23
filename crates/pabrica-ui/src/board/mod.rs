@@ -16,8 +16,6 @@ use gpui::{
     ParentElement, Render, ScrollHandle, Styled, Subscription, Task, Window, px,
 };
 use gpui_component::WindowExt;
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::h_flex;
 use gpui_component::input::{InputEvent, InputState};
 use pabrica_core::{
     Activity, Agent, BoardCounts, BoardFilter, BoardSnapshot, BranchUpdate, Command, EngineError,
@@ -25,6 +23,7 @@ use pabrica_core::{
     TaskId, TaskPatch, TaskStatus, TaskView, Topics,
 };
 
+use crate::ask::{Answer, Answers};
 use crate::detail::{DetailEvent, DetailPane, DetailTarget, ROW_TAB_WI};
 use nav::{Chip, Column, Dir, Grid, Sel, column_widths, scroll_to_show};
 
@@ -876,19 +875,16 @@ impl BoardView {
         let board = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (board, cmd) = (board.clone(), cmd.clone());
-            let buttons = gpui_component::h_flex()
-                .gap_2()
-                .justify_end()
-                .child(gpui_component::button::Button::new("last-task-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                .child(
-                    gpui_component::button::Button::new("last-task-ok")
-                        .label("Close task and row")
-                        .danger()
-                        .on_click(move |_, window, cx| {
-                            let _ = board.update(cx, |b, cx| b.send(vec![cmd.clone()], "Task and row closed", cx));
-                            window.close_dialog(cx);
-                        }),
-                );
+            let buttons = Answers(vec![
+                Answer::cancel("last-task-cancel"),
+                Answer::new("last-task-ok", "Close task and row", "y", move |window, cx| {
+                    let _ = board.update(cx, |b, cx| {
+                        b.send(vec![cmd.clone()], "Task and row closed", cx)
+                    });
+                    window.close_dialog(cx);
+                })
+                .danger(),
+            ]);
             alert
                 .title("Close the row too?")
                 .description("This is the row's last open task. Closing it closes the row; you can reopen it from the graveyard.")
@@ -1019,21 +1015,15 @@ impl BoardView {
         let board = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (board, cmd, done) = (board.clone(), cmd.clone(), done.clone());
-            let buttons = h_flex()
-                .gap_2()
-                .justify_end()
-                .child(
-                    Button::new("drag-cancel")
-                        .label("Cancel")
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                )
-                .child(Button::new("drag-move").label("Move").primary().on_click(
-                    move |_, window, cx| {
-                        let (cmd, done) = (cmd.clone(), done.clone());
-                        let _ = board.update(cx, |b, cx| b.send_drag(cmd, col, done, cx));
-                        window.close_dialog(cx);
-                    },
-                ));
+            let buttons = Answers(vec![
+                Answer::cancel("drag-cancel"),
+                Answer::new("drag-move", "Move", "y", move |window, cx| {
+                    let (cmd, done) = (cmd.clone(), done.clone());
+                    let _ = board.update(cx, |b, cx| b.send_drag(cmd, col, done, cx));
+                    window.close_dialog(cx);
+                })
+                .primary(),
+            ]);
             alert
                 .title(title.clone())
                 .description(description.clone())
