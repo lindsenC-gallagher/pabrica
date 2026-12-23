@@ -158,6 +158,13 @@ impl Found {
     }
 }
 
+const RULES: &str = "version: 1
+timezone: Pacific/Auckland
+tasks:
+  labour: { name: Labour, residual_fill: true }
+  holiday: { name: Holiday, is_public_holiday: true }
+";
+
 fn walk(style: KeymapStyle) -> Found {
     let mut found = Found::default();
     let state = FakeState::sample();
@@ -174,6 +181,17 @@ fn walk(style: KeymapStyle) -> Found {
             found.add(id, b, at);
         }
     };
+    // Never my own folder: the week shows only with a rules file, which a build machine lacks.
+    let dir = tempfile::tempdir().unwrap();
+    let timesheet = ws.read_with(cx, |w, _| w.timesheet.clone());
+    timesheet.update(cx, |p, cx| {
+        p.dir = dir.path().to_path_buf();
+        p.reload(cx);
+    });
+    ws.update_in(cx, |w, window, cx| w.go(Route::Timesheet, window, cx));
+    look("Timesheet, with no rules", cx);
+    std::fs::write(dir.path().join("config.yml"), RULES).unwrap();
+    timesheet.update(cx, |p, cx| p.reload(cx));
     let go = |ws: &Entity<Workspace>, r: Route, cx: &mut VisualTestContext| {
         ws.update_in(cx, |w, window, cx| w.go(r, window, cx));
         settle(cx);
