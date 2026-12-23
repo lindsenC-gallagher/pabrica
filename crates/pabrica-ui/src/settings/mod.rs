@@ -95,6 +95,8 @@ pub struct SettingsPage {
     fields: HashMap<String, Field>,
     /// The field being typed in; a config refresh leaves it alone.
     editing: Option<String>,
+    /// Changes sent to the engine and not answered yet.
+    pending: usize,
     errors: BTreeMap<String, String>,
     paths: Paths,
     /// What the last dashboard delete did, under the DevOps dashboards list.
@@ -174,6 +176,7 @@ impl SettingsPage {
             autostart: None,
             fields: HashMap::new(),
             editing: None,
+            pending: 0,
             errors: BTreeMap::new(),
             paths: Paths::from_system(),
             dashboard_note: None,
@@ -486,6 +489,7 @@ impl SettingsPage {
         match ev {
             InputEvent::Focus => self.editing = Some(key.to_owned()),
             InputEvent::Change => cx.notify(),
+            InputEvent::Blur if crate::unsaved::asking(cx) => {}
             InputEvent::Blur => {
                 self.editing = None;
                 self.commit(key, cx);
@@ -497,15 +501,14 @@ impl SettingsPage {
         }
     }
 
-    /// The field being typed in, when its text is not saved yet.
+    /// The field being typed in, one with a value that was refused, or one still being saved.
     fn unsaved(&self, cx: &gpui::App) -> Vec<String> {
-        let key = self.editing.as_ref();
-        let changed = key.and_then(|k| Some((k, self.fields.get(k)?)));
-        changed
-            .filter(|(k, f)| f.state.text(cx).trim() != text_at(&self.value, k).trim())
-            .map(|_| "a setting".to_owned())
-            .into_iter()
-            .collect()
+        let open = self.editing.iter().chain(self.errors.keys());
+        let changed = open
+            .filter_map(|k| Some((k, self.fields.get(k)?)))
+            .any(|(k, f)| f.state.text(cx).trim() != text_at(&self.value, k).trim());
+        let any = changed || self.pending > 0;
+        any.then(|| "a setting".to_owned()).into_iter().collect()
     }
 
     /// Validates the field's text and, if it changed, sends the patch.
@@ -580,9 +583,12 @@ impl SettingsPage {
 
     fn patch(&mut self, path: String, patch: Value, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
+        self.pending += 1;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let reply = engine.call(Command::ConfigPatch { patch }).await;
             let _ = this.update(cx, |this, cx| {
+                this.pending -= 1;
                 match reply {
                     Ok(Reply::Config(v)) => {
                         this.errors.remove(&path);
@@ -609,6 +615,7 @@ impl SettingsPage {
         };
         let value = f.state.text(cx).trim().to_owned();
         let engine = self.engine.clone();
+        self.pending += 1;
         cx.spawn(async move |this, cx| {
             let reply = engine
                 .call(Command::SecretSet {
@@ -617,6 +624,7 @@ impl SettingsPage {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.pending -= 1;
                 match reply {
                     Ok(_) => {
                         this.errors.remove(&key);
@@ -1461,5 +1469,70 @@ mod tests {
         pub fn error_paths(&self) -> Vec<String> {
             self.errors.keys().cloned().collect()
         }
+    }
+}
+
+#[cfg(test)]
+mod unsaved_tests {
+    use gpui::VisualTestContext;
+    use serde_json::json;
+
+    use super::*;
+
+    const KEY: &str = "ui.pr_inbox_url";
+
+    #[test]
+    fn a_field_counts_until_it_is_saved_and_the_question_saves_nothing() {
+        let mut app = gpui::TestAppContext::single();
+        app.update(gpui_component::init);
+        // Nobody answers, so a save stays under way.
+        let (engine, _inbox) = EngineHandle::channel();
+        let mut page = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let p = cx.new(|cx| SettingsPage::new(engine, window, cx));
+            page = Some(p.clone());
+            gpui_component::Root::new(p, window, cx)
+        });
+        let page = page.unwrap();
+        cx.update(crate::unsaved::guard);
+        let unsaved = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| crate::unsaved::names(cx))
+        };
+        let type_in = |text: &'static str, cx: &mut VisualTestContext| {
+            page.update_in(cx, |p, window, cx| {
+                p.value = json!({ "ui": { "pr_inbox_url": "https://old.example" } });
+                let f = p.field(KEY, FieldKind::Url, window, cx);
+                p.on_input(KEY, &InputEvent::Focus, false, cx);
+                f.update(cx, |f, cx| f.set_value(text, window, cx));
+            });
+        };
+        let blur = |cx: &mut VisualTestContext| {
+            page.update(cx, |p, cx| p.on_input(KEY, &InputEvent::Blur, false, cx));
+        };
+        assert!(unsaved(cx).is_empty());
+        type_in("https://new.example", cx);
+        assert_eq!(unsaved(cx), ["a setting"]);
+
+        // The question takes the keys. That must not save what I may still want to drop.
+        cx.update(|_, cx| crate::unsaved::quit(cx));
+        cx.run_until_parked();
+        blur(cx);
+        assert_eq!(page.read_with(cx, |p, _| p.pending), 0);
+        assert_eq!(unsaved(cx), ["a setting"]);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!cx.update(|_, cx| crate::unsaved::asking(cx)));
+
+        // A refused value is kept and still counts; a good one counts until the engine has it.
+        type_in("not a url", cx);
+        blur(cx);
+        assert!(page.read_with(cx, |p, _| p.pending == 0 && p.errors.contains_key(KEY)));
+        assert_eq!(unsaved(cx), ["a setting"]);
+        type_in("https://new.example", cx);
+        blur(cx);
+        assert_eq!(page.read_with(cx, |p, _| p.pending), 1);
+        assert_eq!(unsaved(cx), ["a setting"]);
     }
 }

@@ -10,7 +10,6 @@ Ideas and leftovers we agreed to park. Newest first.
   - **Behaviour to check on every page:** fetch only while the page is open, a menu with tick boxes does not close on a click, and every model picker offers all models and an effort level.
 
 - **Unfinished work from 2026-12-23, on branches.** Work stopped at 16:40. None of it has been reviewed, and most has not been compiled.
-  - `wip/unsaved-text`: ways the check before quitting can still lose text (New row and New task forms on Cancel, undo after a reload and then an edit on the REST page, a todo that fails to save). **Do this first.**
   - `wip/unfinished-2026-12-23`: everything else that was not committed. Undo after a reload in the Files tab, AB# links. (The target PR on draft cards and Shift+M asking once are done.) It may overlap with the other branches.
   - `wip/ask-claude-web-tab`, then `wip/pr-pane-beside-page`: Ask Claude and the PR pane on web tabs. The button (1e25ffa) was taken out of main, because a draft could post to another PR than the one on screen. Revert that revert first.
   - **CPU panel:** the query is tested. Put it in the overview dashboard once the new version runs.

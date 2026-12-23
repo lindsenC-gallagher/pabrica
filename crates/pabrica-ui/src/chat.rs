@@ -834,6 +834,7 @@ impl ChatPanel {
                 match reply {
                     Ok(Reply::Chat(d)) => {
                         this.convo.load(*d);
+                        this.drop_finished_drafts();
                         this.scroll.scroll_to_bottom();
                     }
                     other => this.convo.error = Some(describe(other)),
@@ -849,7 +850,9 @@ impl ChatPanel {
             return;
         };
         let was_busy = self.convo.busy;
-        if self.convo.apply(&chat, &delta) {
+        let done = self.convo.apply(&chat, &delta);
+        self.drop_finished_drafts();
+        if done {
             // The engine's copy has the final ids and tool call states.
             self.open_chat(chat, cx);
         }
@@ -1017,6 +1020,7 @@ impl ChatPanel {
                     Ok(Reply::Chat(d)) => {
                         this.convo = Conversation::default();
                         this.convo.load(*d);
+                        this.drop_finished_drafts();
                         this.scroll.scroll_to_bottom();
                         if let Some(p) = prompt {
                             this.ask(p, cx);
@@ -1079,6 +1083,17 @@ impl ChatPanel {
         self.ask(prompt, cx);
     }
 
+    /// Lets go of the box of each card that was posted or turned down: it has nothing left to lose.
+    fn drop_finished_drafts(&mut self) {
+        for m in &self.convo.messages {
+            for p in &m.proposals {
+                if matches!(p.state, ProposalState::Posted | ProposalState::Rejected) {
+                    self.drafts.remove(&format!("{}/{}", m.id, p.id));
+                }
+            }
+        }
+    }
+
     /// Makes the edit box of each card still waiting on me.
     fn sync_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for m in &self.convo.messages {
@@ -1094,6 +1109,9 @@ impl ChatPanel {
                     });
                     crate::unsaved::watch_text(&d, "a draft in the chat", cx);
                     self.drafts.insert(key, d);
+                } else if !open {
+                    // Posted or turned down: its box has nothing left to lose.
+                    self.drafts.remove(&key);
                 }
             }
         }
@@ -2229,5 +2247,64 @@ mod plain_words_tests {
             body: String::new(),
         };
         assert!(plain_words_prompt(&d, "x").contains("`pabrica-description`"));
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+
+    /// An edited card counts as unsaved, but not for ever: the API could never quit pabrica again.
+    #[test]
+    fn a_finished_card_is_not_unsaved_text() {
+        for (state, unsaved) in [("failed", true), ("posted", false), ("rejected", false)] {
+            let mut app = gpui::TestAppContext::single();
+            app.update(gpui_component::init);
+            let (engine, _inbox) = EngineHandle::channel();
+            let empty =
+                |_: &mut Window, cx: &mut Context<gpui_component::Root>| cx.new(|_| gpui::Empty);
+            let (_, cx) = app.add_window_view(|window, cx| {
+                let v = empty(window, cx);
+                gpui_component::Root::new(v, window, cx)
+            });
+            let panel = cx.update(|window, cx| cx.new(|cx| ChatPanel::new(engine, window, cx)));
+            let chat = ChatId::from("c1");
+            let card = |state: &str| -> pabrica_core::Proposal {
+                serde_json::from_value(serde_json::json!({
+                    "id": "p1", "state": state,
+                    "action": { "kind": "reply", "body": "draft" },
+                }))
+                .unwrap()
+            };
+            panel.update_in(cx, |p, window, cx| {
+                p.convo.chat = serde_json::from_value(serde_json::json!({
+                    "id": "c1", "title": "t", "session": "s1", "updated_at": "2026-12-23T00:00:00Z",
+                }))
+                .unwrap();
+                p.convo.answer(&chat, Some(&"m1".into())).proposals = vec![card("proposed")];
+                p.sync_drafts(window, cx);
+                let d = p.drafts.values().next().unwrap().clone();
+                d.update(cx, |d, cx| d.set_value("my words", window, cx));
+            });
+            let names = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|_, _| {});
+                cx.update(|_, cx| crate::unsaved::names(cx))
+            };
+            assert_eq!(names(cx), ["a draft in the chat"]);
+            panel.update(cx, |p, cx| {
+                let delta = ChatDeltaKind::Proposal {
+                    message: "m1".into(),
+                    proposal: card(state),
+                };
+                p.on_event(
+                    Event::ChatDelta {
+                        chat: chat.clone(),
+                        delta,
+                    },
+                    cx,
+                );
+            });
+            assert_eq!(names(cx).len() == 1, unsaved, "{state}");
+        }
     }
 }
