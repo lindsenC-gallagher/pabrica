@@ -159,15 +159,17 @@ fn refresh(cx: &mut App) {
     }
 }
 
-/// Makes closing `window` ask first.
+/// Makes closing `window` quit the app, once nothing is unsaved. The window closes in the quit,
+/// so what runs before a quit still finds it open.
 pub fn guard(window: &mut Window, cx: &mut App) {
     cx.set_global(MainWindow(window.window_handle()));
     window.on_window_should_close(cx, |window, cx| {
-        let free = names(cx).is_empty();
-        if !free {
+        if names(cx).is_empty() {
+            cx.quit();
+        } else {
             ask(Rc::new(|cx: &mut App| cx.quit()), window, cx);
         }
-        free
+        false
     });
 }
 

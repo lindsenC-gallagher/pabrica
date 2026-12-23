@@ -46,6 +46,8 @@ pub struct FakeState {
     pub screen: Option<ScreenContext>,
     pub board_filter: BoardFilter,
     pub started_at: Timestamp,
+    /// The open session terminals; nothing runs in them.
+    pub terminals: Vec<(crate::TerminalId, SessionId)>,
 }
 
 impl FakeState {
@@ -67,6 +69,7 @@ impl FakeState {
             templates: PipelineTemplates::default(),
             paused: false,
             screen: None,
+            terminals: Vec::new(),
             board_filter: BoardFilter::default(),
             started_at: now,
         }
@@ -116,6 +119,13 @@ impl FakeState {
             .iter()
             .position(|t| &t.id == id)
             .ok_or_else(|| EngineError::not_found(format!("task {id}")))
+    }
+
+    fn set_session(&mut self, id: &SessionId, to: SessionState) -> Result<(), EngineError> {
+        let s = self.sessions.iter_mut().find(|s| s.id == *id);
+        s.ok_or_else(|| EngineError::not_found(format!("session {id}")))?
+            .state = to;
+        Ok(())
     }
 
     fn todo_mut(&mut self, id: &TodoId) -> Result<&mut Todo, EngineError> {
@@ -551,6 +561,28 @@ impl FakeState {
                 vec![],
             ),
             SessionTranscript { .. } => (Reply::Transcript(Vec::new()), vec![]),
+            TerminalOpen {
+                target: crate::TerminalTarget::Session { id },
+                ..
+            } => {
+                if self.terminals.iter().any(|(_, s)| *s == id) {
+                    let m = "this session is already open in a terminal";
+                    return Err(EngineError::new(ErrorCode::Conflict, m));
+                }
+                self.set_session(&id, SessionState::Interactive)?;
+                let next = self.terminals.last().map_or(0, |(t, _)| t.0 + 1);
+                self.terminals.push((crate::TerminalId(next), id));
+                let id = crate::TerminalId(next);
+                (Reply::Terminal { id }, vec![])
+            }
+            TerminalInput { .. } | TerminalResize { .. } => (Reply::Ok, vec![]),
+            TerminalClose { id } => {
+                if let Some(i) = self.terminals.iter().position(|(t, _)| *t == id) {
+                    let (_, session) = self.terminals.remove(i);
+                    self.set_session(&session, SessionState::Interrupted)?;
+                }
+                (Reply::Ok, vec![])
+            }
             ArtifactAdd(a) => {
                 let row_id = match (&a.row_id, &a.task_id) {
                     (Some(r), _) => r.clone(),
@@ -1160,6 +1192,10 @@ impl FakeEngine {
                         let e = EngineError::new(ErrorCode::Forbidden, "only the app window");
                         let _ = env.reply.send(Err(e));
                         continue;
+                    }
+                    // As the engine: a terminal that a quit closes keeps its session.
+                    if inbox.bus.is_stopping() {
+                        state.terminals.clear();
                     }
                     let result = state.handle(env.command).map(|(reply, events)| {
                         for ev in events {

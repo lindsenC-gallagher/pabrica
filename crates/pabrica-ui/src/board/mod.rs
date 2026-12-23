@@ -678,6 +678,8 @@ impl BoardView {
                         row: row.clone(),
                         title: title.clone(),
                     }),
+                    // Only a session tab sends links out.
+                    DetailEvent::Open(_) => {}
                 });
                 self._subs.push(sub);
                 self.detail = Some(pane);

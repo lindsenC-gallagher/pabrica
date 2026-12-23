@@ -104,6 +104,8 @@ pub enum DetailEvent {
         row: RowId,
         title: String,
     },
+    /// A link in a pane that keeps its own target (`links_out`): open it somewhere else.
+    Open(DetailTarget),
 }
 
 pub struct DetailPane {
@@ -176,6 +178,8 @@ pub struct DetailPane {
     signoff: signoff::SignoffState,
     /// Shown in a tab: fills the page area, no resize edge.
     pub fill: bool,
+    /// Links tell the host with `DetailEvent::Open` and leave this pane's target as it is.
+    pub links_out: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _watch: Task<()>,
@@ -250,6 +254,7 @@ impl DetailPane {
             shell: false,
             signoff: Default::default(),
             fill: false,
+            links_out: false,
             focus: cx.focus_handle(),
             _subs: Vec::new(),
             _watch: watch,
@@ -265,6 +270,10 @@ impl DetailPane {
 
     /// Shows something else in the same pane and records the visit.
     pub fn open(&mut self, target: DetailTarget, cx: &mut Context<Self>) {
+        if self.links_out && self.target != target {
+            cx.emit(DetailEvent::Open(target));
+            return;
+        }
         if self.target != target || self.task.is_none() && self.row.is_none() {
             self.put_typed(cx);
             self.cursor = Default::default();
@@ -856,6 +865,13 @@ impl DetailPane {
         cx.notify();
     }
 
+    /// The Terminal tab without a terminal, saying `why`; its Take over button is there to press.
+    pub fn not_taken_over(&mut self, why: &str, cx: &mut Context<Self>) {
+        self.tab = TASK_TAB_TERMINAL;
+        self.status = Some(why.into());
+        cx.notify();
+    }
+
     /// Ctrl+T: a plain shell in the row's worktree, in the Terminal tab.
     pub fn open_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (row, tab) = match &self.target {
@@ -883,6 +899,7 @@ impl DetailPane {
 
     fn start_terminal(&mut self, target: TerminalTarget, cx: &mut Context<Self>) {
         self.shell = matches!(target, TerminalTarget::Shell { .. });
+        (self.error, self.status, self.action_failed) = (None, None, false);
         let engine = self.engine.clone();
         let term = cx.new(|cx| TerminalView::open(engine, target, cx));
         let sub = cx.subscribe(&term, |this, _, ev: &TerminalEvent, cx| {
@@ -893,7 +910,12 @@ impl DetailPane {
                         None => "Terminal exited".into(),
                     })
                 }
-                TerminalEvent::Failed(e) => this.error = Some(e.clone()),
+                // Without the dead terminal, Take over tries again.
+                TerminalEvent::Failed(e) => {
+                    this.error = Some(e.clone());
+                    this.action_failed = true;
+                    this.terminal = None;
+                }
                 TerminalEvent::ReleaseFocus => cx.emit(DetailEvent::FocusBoard),
             }
             cx.notify();
@@ -948,6 +970,12 @@ impl DetailPane {
     pub(crate) fn type_reply(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.reply_input(window, cx);
         input.update(cx, |i, cx| i.set_value(text.to_owned(), window, cx));
+    }
+
+    /// The lines under the pane: what was done, and what failed.
+    #[cfg(test)]
+    pub(crate) fn messages(&self) -> (Option<String>, Option<String>) {
+        (self.status.clone(), self.error.clone())
     }
 
     #[cfg(test)]

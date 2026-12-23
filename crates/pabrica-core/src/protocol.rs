@@ -2533,6 +2533,13 @@ impl EngineHandle {
         )
     }
 
+    /// Tells the engine the app is about to quit, so a terminal that closes from now on keeps its
+    /// session. Call it before any window closes.
+    pub fn stopping(&self) {
+        let flag = &self.bus.stopping;
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Sends a command and waits for the answer. Works on any executor.
     pub async fn call(&self, command: Command) -> Result<Reply, EngineError> {
         let (reply, rx) = flume::bounded(1);
@@ -2618,6 +2625,7 @@ pub type EventTap = Arc<dyn Fn(&Event) + Send + Sync>;
 pub struct EventBus {
     subs: Arc<Mutex<Vec<Subscriber>>>,
     tap: Arc<Mutex<Option<EventTap>>>,
+    stopping: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl EventBus {
@@ -2632,6 +2640,11 @@ impl EventBus {
         let (tx, rx) = flume::bounded(Self::BUFFER);
         self.lock().push((topics, origin, tx));
         rx
+    }
+
+    /// The app is about to quit; see [`EngineHandle::stopping`].
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Calls `tap` with every event published from now on, by any clone of this bus.

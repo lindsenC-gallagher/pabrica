@@ -443,6 +443,18 @@ impl State {
     /// Sessions cut off by a restart: resume the ones Claude can pick up, requeue the rest.
     pub fn recover(&mut self, now: Timestamp) -> Vec<Launch> {
         let mut launches = Vec::new();
+        // Two taken-over sessions of one task would work in one folder: only its current one is mine.
+        let old: Vec<_> = (self.sessions.iter())
+            .filter(|s| s.state == SessionState::Interactive)
+            .filter(|s| {
+                let task = s.task_id.as_ref().and_then(|t| self.task(t).ok());
+                task.is_some_and(|t| t.session.as_ref() != Some(&s.id))
+            })
+            .map(|s| s.id.clone())
+            .collect();
+        for id in old {
+            self.hand_back(&id, now);
+        }
         for i in 0..self.sessions.len() {
             if !is_running(&self.sessions[i]) {
                 continue;

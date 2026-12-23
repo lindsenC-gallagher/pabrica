@@ -168,7 +168,6 @@ enum Tab {
     Session {
         pane: Entity<DetailPane>,
         session: pabrica_core::SessionId,
-        started: bool,
         _sub: Subscription,
     },
 }
@@ -260,6 +259,12 @@ impl Workspace {
         window.focus(&focus, cx);
         cx.observe_global::<crate::unsaved::Unsaved>(|ws, cx| ws.report_screen(cx))
             .detach();
+        // Before the windows go: a terminal that closes later would give its session away.
+        cx.on_app_quit(|ws, _| {
+            ws.engine.stopping();
+            async {}
+        })
+        .detach();
         let board = cx.new(|cx| BoardView::new(engine.clone(), cx));
         let sidebar = cx.new(|cx| Sidebar::new(engine.clone(), cx));
         let palette = cx.new(|cx| Palette::new(engine.clone(), window, cx));

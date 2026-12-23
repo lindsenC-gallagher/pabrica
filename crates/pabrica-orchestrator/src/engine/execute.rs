@@ -609,11 +609,9 @@ impl Core {
                 size,
             } => match self.container_folder(&id) {
                 Some(folder) => {
-                    let tx = self.tx.clone();
+                    let (tx, deps) = (self.tx.clone(), self.deps.clone());
                     tokio::spawn(async move {
-                        let container = pabrica_agents::devcontainer::attach(&folder)
-                            .await
-                            .map_err(|e| e.to_string());
+                        let container = deps.containers.attach(&folder).await;
                         let _ = tx.send(Internal::TakeOverReady {
                             session: id,
                             container,

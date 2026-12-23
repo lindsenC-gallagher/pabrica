@@ -161,6 +161,8 @@ struct FakeContainers {
     attached: Mutex<Vec<std::path::PathBuf>>,
     started: Mutex<HashMap<std::path::PathBuf, String>>,
     stopped: Mutex<Vec<String>>,
+    /// Makes the next `attach` fail with this error, once.
+    attach_error: Mutex<Option<String>>,
 }
 
 #[async_trait]
@@ -169,6 +171,9 @@ impl crate::Containers for FakeContainers {
         &self,
         folder: &std::path::Path,
     ) -> Result<pabrica_agents::devcontainer::Container, String> {
+        if let Some(e) = self.attach_error.lock().unwrap().take() {
+            return Err(e);
+        }
         self.attached.lock().unwrap().push(folder.into());
         let id = format!("c{}", self.attached.lock().unwrap().len());
         self.started
@@ -935,6 +940,7 @@ mod idle_tests;
 mod models;
 mod restart_tests;
 mod review3;
+mod take_over_tests;
 mod trash_tests;
 mod yolo_tests;
 use chat::*;

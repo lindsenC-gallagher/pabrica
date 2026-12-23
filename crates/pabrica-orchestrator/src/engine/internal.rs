@@ -188,16 +188,25 @@ impl Core {
                 size,
                 reply,
             } => {
-                let r = container
-                    .map_err(|e| EngineError::new(ErrorCode::Internal, e))
-                    .and_then(|c| self.open_session_terminal(session, size, Some(c), now));
+                let r = match container {
+                    Ok(c) => self.open_session_terminal(session, size, Some(c), now),
+                    Err(e) => {
+                        if !self.in_terminal(&session) {
+                            self.state.hand_back(&session, now);
+                        }
+                        Err(EngineError::new(ErrorCode::Internal, e))
+                    }
+                };
                 let _ = reply.send(r);
             }
             Internal::Usage(u) => crate::usage::record(&mut self.state, &self.chats, u, now),
             Internal::Action(a) => self.log.record(a),
             Internal::Limits(l) => self.state.claude_limits.merge(l, now),
             Internal::TerminalGone(id) => {
-                if let Some(s) = self.terminals.remove(&id).and_then(|t| t.session) {
+                // A quit closes every terminal; the sessions are still mine at the next start.
+                if let Some(s) = self.terminals.remove(&id).and_then(|t| t.session)
+                    && !self.bus.is_stopping()
+                {
                     self.state.hand_back(&s, now);
                 }
             }

@@ -338,11 +338,17 @@ impl Workspace {
         let pane = cx.new(|cx| {
             let mut p = DetailPane::new(self.engine.clone(), DetailTarget::Task(task), cx);
             p.fill = true;
+            // Another target here would close the terminal, which hands the session back.
+            p.links_out = true;
             p
         });
         let sub = cx.subscribe_in(&pane, window, |ws, pane, ev: &DetailEvent, window, cx| {
-            if let DetailEvent::OpenFiles { row, title } = ev {
-                return ws.open_files(row.clone(), title.clone(), window, cx);
+            match ev {
+                DetailEvent::OpenFiles { row, title } => {
+                    return ws.open_files(row.clone(), title.clone(), window, cx);
+                }
+                DetailEvent::Open(t) => return ws.go(Route::Entity(t.entity()), window, cx),
+                _ => {}
             }
             let at = (ws.tabs.iter())
                 .position(|t| matches!(t, Tab::Session { pane: p, .. } if p == pane));
@@ -356,23 +362,16 @@ impl Workspace {
         self.tabs.push(Tab::Session {
             pane,
             session,
-            started: false,
             _sub: Subscription::join(sub, titled),
         });
         cx.notify();
     }
 
-    /// The session tab in front starts Claude the first time, and takes the keys every time.
+    /// The session tab in front starts Claude if the session is still mine, and takes the keys.
     /// With none in front, a hidden terminal gives the keys back, else it would take your typing.
     pub(super) fn show_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = self.active_tab.and_then(|i| self.tabs.get_mut(i));
-        let Some(Tab::Session {
-            pane,
-            session,
-            started,
-            ..
-        }) = tab
-        else {
+        let tab = self.active_tab.and_then(|i| self.tabs.get(i));
+        let Some(Tab::Session { pane, session, .. }) = tab else {
             let hidden = self.tabs.iter().any(|t| match t {
                 Tab::Session { pane, .. } => {
                     pane.focus_handle(cx).contains_focused(window, cx)
@@ -385,12 +384,33 @@ impl Workspace {
             }
             return;
         };
-        if std::mem::replace(started, true) {
-            let focus = session_focus(pane.read(cx), cx);
-            return window.focus(&focus, cx);
+        let focus = session_focus(pane.read(cx), cx);
+        window.focus(&focus, cx);
+        let DetailTarget::Task(task) = pane.read(cx).target().clone() else {
+            return;
+        };
+        if pane.read(cx).terminal().is_some() {
+            return;
         }
-        let id = session.clone();
-        pane.update(cx, |p, cx| p.take_over_session(id, window, cx));
+        let (engine, id) = (self.engine.clone(), session.clone());
+        let shown = pane.entity_id();
+        cx.spawn_in(window, async move |ws, cx| {
+            let now = engine.call(Command::TaskGet { id: task }).await;
+            let _ = ws.update_in(cx, |ws, window, cx| {
+                let tab = ws.active_tab.and_then(|i| ws.tabs.get(i));
+                let Some(Tab::Session { pane, .. }) = tab else {
+                    return;
+                };
+                if pane.entity_id() != shown || pane.read(cx).terminal().is_some() {
+                    return;
+                }
+                pane.clone().update(cx, |p, cx| match not_mine(now, &id) {
+                    Some(why) => p.not_taken_over(&why, cx),
+                    None => p.take_over_session(id, window, cx),
+                });
+            });
+        })
+        .detach();
     }
 
     pub(super) fn close_tab(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -588,6 +608,24 @@ pub(super) fn session_title(pane: &DetailPane) -> String {
         return "Task".into();
     };
     format!("{} {} · {}", task.short_ref(), task.title, row.title)
+}
+
+/// Why session `id` must not open in a terminal again: an agent, or nobody, has the task now.
+fn not_mine(
+    task: Result<pabrica_core::Reply, pabrica_core::EngineError>,
+    id: &pabrica_core::SessionId,
+) -> Option<String> {
+    let t = match task {
+        Ok(pabrica_core::Reply::Task(t)) => t,
+        Ok(_) => return Some("The task could not be read".into()),
+        Err(e) => return Some(e.message),
+    };
+    if !t.view.task.is_open() {
+        return Some("This task is closed, so its session was not opened".into());
+    }
+    let mine = (t.session.iter())
+        .any(|s| s.id == *id && s.state == pabrica_core::SessionState::Interactive);
+    (!mine).then(|| "This session was handed back, so it was not opened again".into())
 }
 
 /// What takes the keys in a session tab: its terminal, or the pane once you handed it back.

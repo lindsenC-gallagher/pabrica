@@ -98,7 +98,7 @@ impl State {
         if let Some(t) = task
             && self
                 .task(&t)
-                .is_ok_and(|t| t.status == TaskStatus::InProgress)
+                .is_ok_and(|t| t.status == TaskStatus::InProgress && t.session.as_ref() == Some(id))
         {
             let _ = self.move_task(&t, TaskStatus::Waiting, TransitionCause::Requeue, now);
         }

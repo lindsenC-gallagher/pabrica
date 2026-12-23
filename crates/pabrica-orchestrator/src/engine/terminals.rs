@@ -128,6 +128,11 @@ impl Core {
         });
     }
 
+    /// A live terminal has session `id`.
+    pub(super) fn in_terminal(&self, id: &SessionId) -> bool {
+        (self.terminals.values()).any(|t| t.session.as_ref() == Some(id))
+    }
+
     pub(super) fn open_session_terminal(
         &mut self,
         id: SessionId,
@@ -135,8 +140,7 @@ impl Core {
         container: Option<Container>,
         now: Timestamp,
     ) -> Result<Reply, EngineError> {
-        let held = (self.terminals.values()).any(|t| t.session.as_ref() == Some(&id));
-        let t = self.state.take_over(&id, held, now)?;
+        let t = self.state.take_over(&id, self.in_terminal(&id), now)?;
         let claude = self
             .deps
             .config
