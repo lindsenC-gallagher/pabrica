@@ -130,6 +130,11 @@ fn main() -> anyhow::Result<()> {
                 &paths.data_dir,
                 app.config.clone(),
                 pabrica_config::SystemEnv,
+                // Not `system_secret_store`: a secret from an environment variable is not pabrica's.
+                pabrica_transfer::Vault::new(
+                    pabrica_config::OsKeyring::default(),
+                    pabrica_transfer::SystemHello,
+                ),
             );
             pabrica_ui::run(engine, Some(std::sync::Arc::new(transfer)));
             drop(app);
@@ -158,21 +163,6 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use clap::CommandFactory as _;
-
-    /// Export and import must stay in the window (docs/specs/config-and-secrets.md).
-    #[test]
-    fn the_cli_has_no_export_or_import() {
-        let cli = super::Cli::command();
-        let subs: Vec<_> = cli.get_subcommands().map(|c| c.get_name()).collect();
-        assert_eq!(subs, ["gui", "api"]);
-        let flags: Vec<_> = cli.get_arguments().map(|a| a.get_id().as_str()).collect();
-        assert_eq!(flags, ["fake", "demo", "reset", "at_login", "restarted"]);
-    }
-}
-
 /// With the GUI subsystem there is no console: print to the terminal that ran us, unless output
 /// is already going somewhere (a pipe or a file), which must be left alone.
 #[cfg(windows)]
@@ -193,3 +183,18 @@ fn attach_console() {
 
 #[cfg(not(windows))]
 fn attach_console() {}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory as _;
+
+    /// Export and import must stay in the window (docs/specs/config-and-secrets.md).
+    #[test]
+    fn the_cli_has_no_export_or_import() {
+        let cli = super::Cli::command();
+        let subs: Vec<_> = cli.get_subcommands().map(|c| c.get_name()).collect();
+        assert_eq!(subs, ["gui", "api"]);
+        let flags: Vec<_> = cli.get_arguments().map(|a| a.get_id().as_str()).collect();
+        assert_eq!(flags, ["fake", "demo", "reset", "at_login", "restarted"]);
+    }
+}

@@ -163,6 +163,15 @@ Settings → Data writes the config to one file. Code: the `pabrica-transfer` cr
 - **Where it may go:** not into pabrica's own config or data folder, because the daily backup would copy it.
 - **Only the window can start it:** the window holds a `Transfer` object that no other part has. There is no engine command, API method, UI action or CLI command. The engine and API crates may not depend on `pabrica-transfer`.
 - **Debug switches:** with `PABRICA_E2E_SOCKET_AS_UI` or `PABRICA_UI_DEMO` set, it is off and the dialog says so. The demo steps can press keys, so this check is what stops them.
-- **The action log** gets `config.exported` with the number of files, not where the file went.
+- **The action log** gets `config.exported` with the number of files and the names of the secrets in it. It never gets a value or where the file went.
 
-Tests: `an_export_holds_the_config_files_and_nothing_else`, `the_file_is_private_from_the_start_and_after_the_rename`, `the_debug_switches_turn_it_off`, `only_the_window_and_the_app_depend_on_this_crate`, `no_api_method_exports_imports_or_reads_a_secret`, `no_ui_action_exports_or_imports`, `the_cli_has_no_export_or_import`.
+### Secrets in an export
+
+- **Which ones:** only names pabrica's own config uses (accounts, `pagerduty`, `prometheus:<env>`, `verify:<env>` and the REST environments' keystore references), read from pabrica's own keystore entries. A `PABRICA_SECRET_*` variable does not count.
+- **Windows Hello each time:** `Vault` is the only code here that can read a value. Reading takes an `Allowed`, which only a yes from Windows Hello makes. It covers the names asked for and is used up by that one export. There is no passphrase and no password fallback.
+- **Anything but a clear yes means no secrets and no file:** not set up, no device, turned off by policy, busy, cancelled, too many tries, an unknown answer, an error, or a dialog closed while the prompt was up. Over Remote Desktop the dialog adds that Windows Hello often does not work there.
+- **macOS and Linux:** the box is off and says why.
+- **The secrets in the file are not encrypted.** The dialog says so. pabrica clears its own copies from memory when done.
+- **Limit:** this stops agents and scripts that go through pabrica. A program running as you can read the keystore directly.
+
+Tests: `an_export_holds_the_config_files_and_nothing_else`, `the_file_is_private_from_the_start_and_after_the_rename`, `the_debug_switches_turn_it_off`, `only_the_window_and_the_app_depend_on_this_crate`, `no_api_method_exports_imports_or_reads_a_secret`, `no_ui_action_exports_or_imports`, `no_app_action_can_press_export_but_a_key_can`, `any_answer_but_verified_reads_and_writes_nothing`, `each_export_with_secrets_asks_once_and_one_without_does_not`, `a_dialog_closed_while_hello_is_up_exports_nothing_even_after_a_yes`, `only_pabricas_own_stored_secrets_are_listed_and_by_name`, `the_action_log_names_the_secrets_and_never_their_values`, `the_cli_has_no_export_or_import`.

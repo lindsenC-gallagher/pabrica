@@ -1,12 +1,34 @@
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use gpui::{TestAppContext, VisualTestContext};
-use pabrica_config::{ConfigStore, MapEnv};
+use pabrica_config::{ConfigStore, MapEnv, MemorySecretStore, SecretStore};
 use pabrica_core::fixtures::FakeEngine;
+use pabrica_core::{Command, EngineHandle, Reply, Route, SecretKey};
+use pabrica_transfer::{Hello, Presence, Vault};
 
 use super::*;
-use crate::settings::SettingsPage;
+
+const MARKER: &str = "sk-MARKER-A7f3-never-show-me";
+
+/// Never a real prompt. Counts the times it is asked.
+#[derive(Clone, Default)]
+struct FakeHello(Arc<AtomicUsize>);
+
+impl Hello for FakeHello {
+    fn available(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn ask(&self, _: Option<isize>, _: &str) -> Presence {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Presence::Verified
+    }
+}
 
 struct Home {
     dir: tempfile::TempDir,
+    hello: FakeHello,
 }
 
 impl Home {
@@ -15,18 +37,29 @@ impl Home {
         for d in ["config", "data", "out"] {
             std::fs::create_dir_all(dir.path().join(d)).unwrap();
         }
-        Self { dir }
+        std::fs::write(
+            dir.path().join("config/config.yaml"),
+            "integrations:\n  github:\n    - { id: gh, host: github.com }\n",
+        )
+        .unwrap();
+        Self {
+            dir,
+            hello: Default::default(),
+        }
     }
 
     fn transfer(&self, env: MapEnv) -> Arc<Transfer> {
         let config = self.dir.path().join("config");
-        let store = ConfigStore::open(config.join("config.yaml")).unwrap();
-        Arc::new(Transfer::new(
-            config,
-            self.dir.path().join("data"),
-            store,
-            env,
-        ))
+        let live = ConfigStore::open(config.join("config.yaml")).unwrap();
+        let store = MemorySecretStore::new();
+        store.set(&SecretKey("gh".into()), MARKER).unwrap();
+        let vault = Vault::new(store, self.hello.clone());
+        let data = self.dir.path().join("data");
+        Arc::new(Transfer::new(config, data, live, env, vault))
+    }
+
+    fn asked(&self) -> usize {
+        self.hello.0.load(Ordering::SeqCst)
     }
 
     fn out(&self) -> PathBuf {
@@ -34,32 +67,41 @@ impl Home {
     }
 }
 
-/// Settings on its Data section, with the keys on the section list.
-fn open(app: &mut TestAppContext, t: Arc<Transfer>) -> &mut VisualTestContext {
+/// A whole window on its own engine, on Settings, Data. Goes there by `app.navigate`, as a
+/// socket client can.
+fn open(app: &mut TestAppContext, t: Arc<Transfer>) -> (EngineHandle, &mut VisualTestContext) {
     let engine = FakeEngine::start();
     app.update(|cx| {
         gpui_component::init(cx);
         crate::keymap::bind(cx);
         cx.set_global(Transfers(t));
     });
-    let mut page = None;
+    let e = engine.clone();
     let (_, cx) = app.add_window_view(|window, cx| {
-        let p = cx.new(|cx| SettingsPage::new(engine, window, cx));
-        page = Some(p.clone());
-        gpui_component::Root::new(p, window, cx)
+        let w = cx.new(|cx| crate::Workspace::new(e, window, cx));
+        gpui_component::Root::new(w, window, cx)
     });
-    let page = page.unwrap();
-    cx.update(|window, cx| {
-        page.update(cx, |p, cx| p.show_section(Some("data"), cx));
-        window.focus(&page.focus_handle(cx), cx);
+    let route = Route::Settings(Some("data".into()));
+    send(cx, &engine, Command::AppNavigate { route });
+    (engine, cx)
+}
+
+/// Sends a command as the socket does once `PABRICA_E2E_SOCKET_AS_UI` has let it through.
+fn send(cx: &mut VisualTestContext, engine: &EngineHandle, command: Command) {
+    let done = Arc::new(Mutex::new(false));
+    let (d, e) = (done.clone(), engine.clone());
+    std::thread::spawn(move || {
+        let r = e.call_blocking(command);
+        assert!(matches!(r, Ok(Reply::Ok)), "{r:?}");
+        *d.lock().unwrap() = true;
     });
+    assert!(wait(cx, || *done.lock().unwrap()));
     cx.run_until_parked();
-    cx
 }
 
 /// Runs the app until `done`, since the export runs on a real thread.
 fn wait(cx: &mut VisualTestContext, done: impl Fn() -> bool) -> bool {
-    for _ in 0..200 {
+    for _ in 0..300 {
         cx.run_until_parked();
         if done() {
             return true;
@@ -69,21 +111,128 @@ fn wait(cx: &mut VisualTestContext, done: impl Fn() -> bool) -> bool {
     false
 }
 
-fn pick(cx: &mut VisualTestContext, to: PathBuf) {
+/// Opens the export, ticks the secrets and picks a file: one key press away from Windows Hello.
+fn arm(cx: &mut VisualTestContext, home: &Home) {
+    cx.simulate_keystrokes("e");
+    // The names are looked up on a thread.
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    cx.simulate_keystrokes("s f");
     cx.run_until_parked();
-    cx.simulate_new_path_selection(move |_| Some(to));
+    if cx.did_prompt_for_new_path() {
+        let to = home.out();
+        cx.simulate_new_path_selection(move |_| Some(to));
+    }
     cx.run_until_parked();
 }
 
+/// A whole window overflows the default stack in debug.
+fn big_stack(f: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// The socket with `PABRICA_E2E_SOCKET_AS_UI`, an agent, Ask Claude and a demo step all come
+/// down to a UI action by name. With the dialog one key away from exporting, none of them does it.
 #[test]
-fn e_f_e_exports_from_the_keyboard() {
-    let home = Home::new();
-    let mut app = TestAppContext::single();
-    let cx = open(&mut app, home.transfer(MapEnv::default()));
-    cx.simulate_keystrokes("e f");
-    pick(cx, home.out());
-    cx.simulate_keystrokes("e");
-    assert!(wait(cx, || home.out().exists()));
+fn no_app_action_can_press_export_but_a_key_can() {
+    big_stack(|| {
+        let home = Home::new();
+        let mut app = TestAppContext::single();
+        let (engine, cx) = open(&mut app, home.transfer(MapEnv::default()));
+        arm(cx, &home);
+        let names: Vec<&'static str> = cx.update(|_, cx| {
+            cx.all_action_names()
+                .iter()
+                .copied()
+                .filter(|n| {
+                    // The pages' own actions have nothing in this dialog; some open other programs.
+                    let ns = n.split("::").next().unwrap_or("");
+                    !["pabrica", "demo"].contains(&ns)
+                        && (ns == "settings" || crate::leader::home(n).is_none())
+                        && ![
+                            "board",
+                            "detail",
+                            "devops",
+                            "rest",
+                            "logs",
+                            "timesheet",
+                            "prs",
+                        ]
+                        .contains(&ns)
+                })
+                .collect()
+        });
+        assert!(names.iter().any(|n| n.contains("Confirm")), "{names:?}");
+        for n in names {
+            send(cx, &engine, Command::AppAction { name: n.into() });
+            assert_eq!(home.asked(), 0, "{n} reached Windows Hello");
+        }
+        assert!(!home.out().exists());
+
+        // The proof that the dialog really was armed: the same state and one real key.
+        let mut app = TestAppContext::single();
+        let (_, cx) = open(&mut app, home.transfer(MapEnv::default()));
+        arm(cx, &home);
+        cx.simulate_keystrokes("e");
+        assert!(wait(cx, || home.out().exists()));
+        assert_eq!(home.asked(), 1);
+        let text = std::fs::read_to_string(home.out()).unwrap();
+        assert!(text.contains(MARKER));
+    });
+}
+
+/// The demo steps can press keys, so with their switch set the keys do nothing.
+#[test]
+fn with_a_debug_switch_set_the_keys_do_nothing() {
+    big_stack(|| {
+        for v in ["PABRICA_UI_DEMO", "PABRICA_E2E_SOCKET_AS_UI"] {
+            let home = Home::new();
+            let mut app = TestAppContext::single();
+            let (_, cx) = open(&mut app, home.transfer(MapEnv::default().with(v, "1")));
+            arm(cx, &home);
+            cx.simulate_keystrokes("e");
+            assert!(!wait(cx, || home.asked() > 0 || home.out().exists()), "{v}");
+        }
+    });
+}
+
+/// Every line the window sends to the action log, searched for the value.
+#[test]
+fn the_action_log_names_the_secrets_and_never_their_values() {
+    big_stack(|| {
+        let home = Home::new();
+        let mut app = TestAppContext::single();
+        let (_, cx) = open(&mut app, home.transfer(MapEnv::default()));
+        let (handle, inbox) = EngineHandle::channel();
+        cx.update(|_, cx| crate::telemetry::init(handle, cx));
+        arm(cx, &home);
+        cx.simulate_keystrokes("e");
+        let log = Mutex::new(String::new());
+        for _ in 0..300 {
+            cx.executor().advance_clock(crate::telemetry::EVERY);
+            cx.run_until_parked();
+            for env in inbox.requests.try_iter() {
+                *log.lock().unwrap() += &serde_json::to_string(&env.command).unwrap();
+                let _ = env.reply.send(Ok(Reply::Ok));
+            }
+            if log.lock().unwrap().contains("config.exported") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let log = log.into_inner().unwrap();
+        assert!(log.contains("config.exported"), "{log}");
+        assert!(log.contains(r#""secrets":["gh"]"#), "{log}");
+        assert!(!log.contains(MARKER));
+        assert!(!log.contains("a.pabrica"), "nor where the file went");
+    });
 }
 
 /// `app.action` and the demo steps run any registered action, so there must be none.

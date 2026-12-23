@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 pabrica-config.workspace = true
 pabrica-core.workspace = true
+pabrica-http = { path = "../pabrica-http" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
@@ -18,7 +19,6 @@ zeroize = { version = "1.9", features = ["serde"] }
 [target.'cfg(windows)'.dependencies]
 # The version gpui already uses.
 windows = { version = "0.62.2", features = [
-    "Foundation",
     "Security_Credentials_UI",
     "Win32_Foundation",
     "Win32_Security_Authorization",
@@ -27,6 +27,8 @@ windows = { version = "0.62.2", features = [
     "Win32_System_WinRT",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# Its async results.
+windows-future = "0.3.2"
 
 [dev-dependencies]
 tempfile.workspace = true

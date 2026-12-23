@@ -4,6 +4,9 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use pabrica_config::{Config, pagerduty_secret, prometheus_secret, secret_key_for};
+use pabrica_core::{SecretKey, verify_secret_key};
+
 pub const CONFIG: &str = "config.yaml";
 pub const REST_ENV: &str = "rest/http-client.env.json";
 
@@ -103,6 +106,40 @@ pub fn collect(root: &Path) -> io::Result<(BTreeMap<String, String>, Vec<String>
         files.insert(name, text);
     }
     Ok((files, links))
+}
+
+/// The keystore names `config` and the REST environments file use. Nothing else is ever read.
+pub fn secret_names(config: &Config, rest_env: Option<&str>) -> Vec<SecretKey> {
+    let mut out: Vec<SecretKey> = config
+        .integrations
+        .ids()
+        .iter()
+        .map(secret_key_for)
+        .collect();
+    out.push(pagerduty_secret());
+    out.extend(
+        config
+            .devops
+            .environments
+            .iter()
+            .map(|e| prometheus_secret(&e.name)),
+    );
+    out.extend(
+        config
+            .verification
+            .environments
+            .iter()
+            .map(|e| verify_secret_key(&e.name)),
+    );
+    if let Some(env) = rest_env.and_then(|t| pabrica_http::parse_env(t).ok()) {
+        out.extend(env.0.into_values().flatten().filter_map(|(_, v)| match v {
+            pabrica_http::EnvValue::Secret { keystore } => Some(SecretKey(keystore)),
+            _ => None,
+        }));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.dedup();
+    out
 }
 
 /// Why `dir` is a poor place for the file: synced to a cloud, or inside a git repo.
