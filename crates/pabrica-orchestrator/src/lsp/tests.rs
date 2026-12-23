@@ -664,3 +664,133 @@ async fn opening_a_cpp_file_removes_project_folders_unused_for_30_days_and_follo
         .unwrap();
     assert!(own.join("compile_commands.json").exists());
 }
+
+/// Prepares `Door.cpp` with `Door.vcxproj` (and any `more` files beside it) swapped for these.
+/// It runs on its own thread, so a hang fails the test and does not stop it.
+fn prepare_with(
+    project: &str,
+    more: &[(&str, String)],
+) -> Result<Option<vcxproj::Prepared>, String> {
+    let (tmp, root, env) = vs_repo();
+    let dir = root.join("App").join("Door");
+    std::fs::write(dir.join("Door.vcxproj"), project).unwrap();
+    for (name, text) in more {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let (tx, rx) = flume::bounded(1);
+    std::thread::spawn(move || {
+        let r = vcxproj::prepare(&env, &root, &dir.join("Door.cpp"));
+        let _ = tx.send(r.map_err(|e| e.to_string()));
+        drop(tmp);
+    });
+    rx.recv_timeout(Duration::from_secs(20))
+        .expect("reading the project hangs")
+}
+
+/// A project that builds `Door.cpp`, with `body` first.
+fn with_body(body: &str) -> String {
+    format!(r#"<Project>{body}<ItemGroup><ClCompile Include="Door.cpp" /></ItemGroup></Project>"#)
+}
+
+#[test]
+fn a_sheet_that_imports_itself_is_read_once() {
+    let twice = r#"<Import Project="a.props" /><Import Project="A.props" />"#;
+    let sheet = format!("<Project>{twice}</Project>");
+    let p = prepare_with(&with_body(twice), &[("a.props", sheet)]);
+    assert!(p.unwrap().is_some());
+}
+
+#[test]
+fn a_project_with_too_many_imports_is_given_up() {
+    let body: String = (0..600)
+        .map(|i| format!(r#"<Import Project="{i}.props" />"#))
+        .collect();
+    let e = prepare_with(&with_body(&body), &[]).unwrap_err();
+    assert!(e.contains("Door.vcxproj") && e.contains("files"), "{e}");
+}
+
+#[test]
+fn a_project_whose_settings_keep_growing_is_given_up() {
+    // 24 doublings of 4 bytes are 64 MB; 40 would be 4 TB.
+    let grow = "<A>$(A)$(A)</A>".repeat(24);
+    let body = format!("<PropertyGroup><A>1234</A>{grow}</PropertyGroup>");
+    let e = prepare_with(&with_body(&body), &[]).unwrap_err();
+    assert!(e.contains("Door.vcxproj") && e.contains("settings"), "{e}");
+    let grow = "<A>%(A)%(A)</A>".repeat(24);
+    let body = format!(
+        "<ItemDefinitionGroup><ClCompile><A>1234</A>{grow}</ClCompile></ItemDefinitionGroup>"
+    );
+    assert!(prepare_with(&with_body(&body), &[]).is_err());
+    // A long setting copied to each of many files adds up too.
+    let body = format!(
+        "<ItemDefinitionGroup><ClCompile><A>{}</A></ClCompile></ItemDefinitionGroup><ItemGroup><ClCompile Include=\"{}\" /></ItemGroup>",
+        "x".repeat(100_000),
+        "a.cpp;".repeat(1_000)
+    );
+    assert!(prepare_with(&with_body(&body), &[]).is_err());
+}
+
+#[test]
+fn a_project_with_unclosed_brackets_is_read_in_time() {
+    let body = format!(
+        "<PropertyGroup><A>{}</A></PropertyGroup>",
+        "$(".repeat(400_000)
+    );
+    assert!(prepare_with(&with_body(&body), &[]).unwrap().is_some());
+}
+
+#[test]
+fn a_project_nested_too_deep_is_given_up_and_does_not_end_the_app() {
+    let n = 100_000;
+    let body = format!("{}{}", "<A>".repeat(n), "</A>".repeat(n));
+    let e = prepare_with(&with_body(&body), &[]).unwrap_err();
+    assert!(e.contains("Door.vcxproj") && e.contains("deep"), "{e}");
+    for c in ["!".repeat(n), "(".repeat(n)] {
+        let body = format!(r#"<PropertyGroup Condition="{c}true" />"#);
+        let e = prepare_with(&with_body(&body), &[]).unwrap_err();
+        assert!(e.contains("deep"), "{e}");
+    }
+}
+
+#[tokio::test]
+async fn a_project_given_up_says_so_in_the_tab_and_starts_no_server() {
+    let (_tmp, root, env) = vs_repo();
+    let (hub, launch, _, _, _) = hub();
+    *launch.vs.lock().unwrap() = Some(env);
+    let dir = root.join("App").join("Door");
+    let deep = "<A>".repeat(200) + &"</A>".repeat(200);
+    let row = RowId::from("row_vs");
+    hub.set_root(&row, root);
+    // A good project first; then its file goes bad while the source file is open.
+    let cpp = dir.join("Door.cpp");
+    let st = hub.open(&row, &cpp, String::new()).await;
+    assert!(st.server.is_some());
+    std::fs::write(dir.join("Door.vcxproj"), with_body(&deep)).unwrap();
+    hub.request(&row, &cpp, "textDocument/hover", json!({}))
+        .await
+        .expect("the last good commands still serve");
+    hub.stop(&row);
+    hub.set_root(&row, dir.parent().unwrap().parent().unwrap().into());
+    let starts = launch.starts.load(Ordering::SeqCst);
+    let st = hub.open(&row, &cpp, String::new()).await;
+    let note = st.note.unwrap();
+    assert!(note.contains("Door.vcxproj"), "{note}");
+    assert_eq!(st.server, None);
+    assert_eq!(launch.starts.load(Ordering::SeqCst), starts);
+}
+
+#[test]
+fn nested_groups_across_a_chain_of_sheets_count_together() {
+    let deep = |i: usize| {
+        let import = format!(r#"<Import Project="{i}.props" />"#);
+        "<ImportGroup>".repeat(90) + &import + &"</ImportGroup>".repeat(90)
+    };
+    let names: Vec<String> = (0..99).map(|i| format!("{i}.props")).collect();
+    let sheets: Vec<(&str, String)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), format!("<Project>{}</Project>", deep(i + 1))))
+        .collect();
+    let e = prepare_with(&with_body(&deep(0)), &sheets).unwrap_err();
+    assert!(e.contains("deep"), "{e}");
+}

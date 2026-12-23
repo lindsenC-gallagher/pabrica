@@ -171,7 +171,10 @@ impl Hub {
             return LspStatus::default();
         };
         let ws = if server.id == servers::CPP.id {
-            self.cpp_workspace(row, &root, path).await
+            match self.cpp_workspace(row, &root, path).await {
+                Ok(ws) => ws,
+                Err(why) => return note(&why),
+            }
         } else {
             workspace(server, &root, path)
         };
@@ -199,12 +202,17 @@ impl Hub {
     }
 
     /// clangd's workspace: with the compile commands of the file's Visual Studio project, unless
-    /// the repo brings its own.
-    async fn cpp_workspace(&self, row: &RowId, root: &Path, path: &Path) -> Workspace {
+    /// the repo brings its own. The error says why the project was given up.
+    async fn cpp_workspace(
+        &self,
+        row: &RowId,
+        root: &Path,
+        path: &Path,
+    ) -> Result<Workspace, String> {
         let project = if brings_commands(root, path) {
             None
         } else {
-            self.cpp_project(row, root, path).await
+            self.cpp_project(row, root, path).await?
         };
         if let Some(p) = &project {
             let dir = p.dir.clone();
@@ -220,17 +228,22 @@ impl Hub {
             ],
             None => vec!["--background-index=false".into()],
         };
-        Workspace {
+        Ok(Workspace {
             dir: root.to_path_buf(),
             args,
-        }
+        })
     }
 
-    async fn cpp_project(&self, row: &RowId, root: &Path, path: &Path) -> Option<Prepared> {
+    async fn cpp_project(
+        &self,
+        row: &RowId,
+        root: &Path,
+        path: &Path,
+    ) -> Result<Option<Prepared>, String> {
         let known = self.lock().cpp.get(row).cloned().unwrap_or_default();
         // Stay on a project already in use, so a shared header does not start another server.
         if let Some(p) = known.iter().find(|p| p.lists(path)) {
-            return Some(self.refresh(row, root, p.clone()).await);
+            return Ok(Some(self.refresh(row, root, p.clone()).await));
         }
         self.bus.publish(Event::LspNote {
             row: row.clone(),
@@ -242,7 +255,8 @@ impl Hub {
             launch.vs().map(|env| vcxproj::prepare(&env, &r, &f))
         })
         .await;
-        match found {
+        Ok(match found {
+            Ok(Some(Err(e))) if vcxproj::gave_up(&e) => return Err(e.to_string()),
             Ok(Some(Ok(Some(p)))) => {
                 self.keep(row, p.clone());
                 Some(p)
@@ -252,7 +266,7 @@ impl Hub {
                 None
             }
             _ => known.last().cloned(),
-        }
+        })
     }
 
     fn keep(&self, row: &RowId, p: Prepared) {
@@ -264,12 +278,18 @@ impl Hub {
 
     /// Writes a project's compile commands again when a project file has changed.
     async fn refresh(&self, row: &RowId, root: &Path, p: Prepared) -> Prepared {
-        let (launch, root, old) = (self.launch.clone(), root.to_path_buf(), p.clone());
+        let (launch, root, mut old) = (self.launch.clone(), root.to_path_buf(), p.clone());
         let new = tokio::task::spawn_blocking(move || {
-            old.stale()
-                .then(|| launch.vs())
-                .flatten()
-                .and_then(|env| vcxproj::write(&env, &root, &old.project).ok())
+            if !old.stale() {
+                return None;
+            }
+            let new = vcxproj::write(&launch.vs()?, &root, &old.project);
+            Some(new.unwrap_or_else(|e| {
+                tracing::warn!("compile commands for {}: {e}", old.project.display());
+                // The last good ones stay, and the next request does not read it all again.
+                old.settle();
+                old
+            }))
         })
         .await;
         let Ok(Some(new)) = new else {

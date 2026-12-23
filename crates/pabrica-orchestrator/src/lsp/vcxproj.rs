@@ -1,10 +1,12 @@
 //! Compile commands for clangd, read from Visual Studio projects. The project XML is read here,
 //! never given to MSBuild: evaluating a project can run code, reading it cannot.
 
-use std::collections::{BTreeMap, HashMap};
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::io::{Error, ErrorKind, Result};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::json;
 
@@ -104,6 +106,13 @@ impl Prepared {
     pub fn stale(&self) -> bool {
         self.inputs.iter().any(|(p, s)| stamp(p) != *s)
     }
+
+    /// Keeps the commands as they are until a file changes again.
+    pub fn settle(&mut self) {
+        for (p, s) in &mut self.inputs {
+            *s = stamp(p);
+        }
+    }
 }
 
 /// A project's folder unused this long goes.
@@ -119,7 +128,7 @@ pub fn used(dir: &Path) {
     }
 }
 
-fn mark(dir: &Path) -> std::io::Result<()> {
+fn mark(dir: &Path) -> Result<()> {
     // Some text, as Windows keeps the old time when an empty file is written empty.
     std::fs::write(
         dir.join(MARK),
@@ -151,8 +160,28 @@ fn prune(out: &Path) {
     }
 }
 
+// Limits, all far past a real project. One past them is given up, so a hostile file can neither
+// hang the app nor use up its memory or stack.
+const MAX_FILE: u64 = 2 * 1024 * 1024;
+const MAX_FILES: usize = 500;
+const MAX_TEXT: usize = 32 * 1024 * 1024;
+const MAX_DEPTH: usize = 100;
+const MAX_TIME: Duration = Duration::from_secs(30);
+
+/// Whether `e` says a project went past a limit, in words for the tab.
+pub fn gave_up(e: &Error) -> bool {
+    e.kind() == ErrorKind::InvalidData
+}
+
+/// A project file's text; `None` for one too big, or no plain file.
+fn read_text(p: &Path) -> Option<String> {
+    let m = std::fs::metadata(p).ok()?;
+    (m.is_file() && m.len() <= MAX_FILE).then(|| std::fs::read_to_string(p).ok())?
+}
+
 /// Writes the compile commands of the project that builds `file`; `None` when no project does.
-pub fn prepare(env: &Env, root: &Path, file: &Path) -> std::io::Result<Option<Prepared>> {
+/// The error is for the tab when [`gave_up`].
+pub fn prepare(env: &Env, root: &Path, file: &Path) -> Result<Option<Prepared>> {
     let Some(name) = file.file_name() else {
         return Ok(None);
     };
@@ -166,17 +195,28 @@ pub fn prepare(env: &Env, root: &Path, file: &Path) -> std::io::Result<Option<Pr
             .count()
     };
     projects.sort_by_cached_key(|p| (std::cmp::Reverse(near(p)), p.clone()));
+    let started = Instant::now();
+    let mut bad = None;
     for p in &projects {
-        let Ok(text) = std::fs::read_to_string(p) else {
+        if started.elapsed() > MAX_TIME {
+            let why = "Code navigation is off for this file: finding its Visual Studio project takes too long.";
+            return Err(bad.unwrap_or_else(|| Error::new(ErrorKind::InvalidData, why)));
+        }
+        let Some(text) = read_text(p) else {
             continue;
         };
         if !text.to_lowercase().contains(&name) {
             continue;
         }
-        let done = write(env, root, p)?;
-        if done.lists(file) {
-            return Ok(Some(done));
+        match write(env, root, p) {
+            Ok(done) if done.lists(file) => return Ok(Some(done)),
+            // Another project may still list the file.
+            Err(e) if gave_up(&e) => bad = bad.or(Some(e)),
+            r => drop(r?),
         }
+    }
+    if let Some(e) = bad {
+        return Err(e);
     }
     // Not in any project, e.g. a new header: the project whose folder it is in.
     let own = projects
@@ -209,13 +249,17 @@ fn projects(root: &Path) -> Vec<PathBuf> {
 }
 
 /// Reads one project and writes its `compile_commands.json`.
-pub fn write(env: &Env, root: &Path, project: &Path) -> std::io::Result<Prepared> {
+pub fn write(env: &Env, root: &Path, project: &Path) -> Result<Prepared> {
     let mut hash = std::hash::DefaultHasher::new();
     key(project).hash(&mut hash);
     let stem = project.file_stem().unwrap_or_default().to_string_lossy();
     let dir = env.out.join(format!("{stem}-{:016x}", hash.finish()));
     let mut eval = Eval::new(root, project);
     eval.run();
+    if let Some(why) = eval.limit.get() {
+        let why = format!("Code navigation is off for this file: {stem}.vcxproj {why}.");
+        return Err(Error::new(ErrorKind::InvalidData, why));
+    }
     let cwd = project.parent().unwrap_or(root);
     let commands: Vec<_> = eval
         .sources
@@ -323,7 +367,7 @@ fn arguments(env: &Env, eval: &Eval, cwd: &Path, file: &Path, meta: &Meta) -> Ve
     }
     out.extend(defines.iter().map(|d| format!("/D{d}")));
     out.extend(list(get("undefinepreprocessordefinitions")).map(|d| format!("/U{d}")));
-    let mut seen = Vec::new();
+    let mut seen = HashSet::new();
     let paths = [
         get("additionalincludedirectories"),
         &eval.prop("IncludePath"),
@@ -332,8 +376,7 @@ fn arguments(env: &Env, eval: &Eval, cwd: &Path, file: &Path, meta: &Meta) -> Ve
     .map(str::to_string);
     for d in paths.iter().flat_map(|p| list(p)) {
         let d = normal(cwd, d.trim_matches('"'));
-        if !seen.contains(&key(&d)) {
-            seen.push(key(&d));
+        if seen.insert(key(&d)) {
             out.push(format!("/I{}", d.display()));
         }
     }
@@ -390,8 +433,10 @@ struct Node {
 }
 
 impl Node {
-    fn from_xml(n: roxmltree::Node) -> Self {
-        Self {
+    /// `None` when nested deeper than `levels`.
+    fn from_xml(n: roxmltree::Node, levels: usize) -> Option<Self> {
+        let levels = levels.checked_sub(1)?;
+        Some(Self {
             name: n.tag_name().name().to_string(),
             attrs: n
                 .attributes()
@@ -401,9 +446,9 @@ impl Node {
             children: n
                 .children()
                 .filter(|c| c.is_element())
-                .map(Self::from_xml)
-                .collect(),
-        }
+                .map(|c| Self::from_xml(c, levels))
+                .collect::<Option<_>>()?,
+        })
     }
 
     fn attr(&self, name: &str) -> &str {
@@ -424,6 +469,12 @@ struct Eval {
     sources: Vec<(PathBuf, Meta)>,
     /// Every file read or looked for.
     inputs: Vec<(PathBuf, Stamp)>,
+    /// Their keys: a file counts once, as in MSBuild.
+    seen: HashSet<String>,
+    /// How much more text the settings may grow by.
+    left: Cell<usize>,
+    /// The limit it went past, for the tab.
+    limit: Cell<Option<&'static str>>,
 }
 
 impl Eval {
@@ -436,6 +487,9 @@ impl Eval {
             defaults: Meta::new(),
             sources: vec![],
             inputs: vec![],
+            seen: HashSet::new(),
+            left: Cell::new(MAX_TEXT),
+            limit: Cell::new(None),
         };
         let dir = e.dir();
         let slash = |p: &Path| format!("{}{}", p.display(), std::path::MAIN_SEPARATOR);
@@ -465,6 +519,24 @@ impl Eval {
             e.set(k, v);
         }
         e
+    }
+
+    fn give_up(&self, why: &'static str) {
+        self.limit.set(self.limit.get().or(Some(why)));
+    }
+
+    /// Counts `n` more bytes of settings; false once there are too many.
+    fn grow(&self, n: usize) -> bool {
+        match self.left.get().checked_sub(n) {
+            Some(left) => self.left.set(left),
+            None => self.give_up("has settings that grow too large"),
+        }
+        self.limit.get().is_none()
+    }
+
+    /// Whether a path may be looked at: a server's share could stall, or be sent my logon.
+    fn local(&self, p: &Path) -> bool {
+        !key(p).starts_with("\\\\") || super::client::under(&self.root, p)
     }
 
     fn dir(&self) -> PathBuf {
@@ -516,10 +588,20 @@ impl Eval {
                 if !matches!(c.name.as_str(), "ClCompile" | "ClInclude") || !self.holds(c) {
                     continue;
                 }
+                let mut size: usize = self.defaults.iter().map(|(k, v)| k.len() + v.len()).sum();
+                if !self.grow(size) {
+                    return;
+                }
                 let mut meta = self.defaults.clone();
                 self.settings(c, &mut meta);
+                size = meta.iter().map(|(k, v)| k.len() + v.len()).sum();
+                // What each file's arguments add: its include folders and the fixed ones.
+                size += self.prop("IncludePath").len() + self.prop("ExternalIncludePath").len();
                 let include = self.expand(c.attr("Include"), None);
                 for f in list(&include).filter(|f| !f.contains('*')) {
+                    if !self.grow(size + 1024) {
+                        return;
+                    }
                     self.sources.push((normal(&self.dir(), f), meta.clone()));
                 }
             }
@@ -547,15 +629,32 @@ impl Eval {
     }
 
     fn load(&mut self, file: &Path) -> Option<Node> {
+        if !self.local(file) || !self.seen.insert(key(file)) {
+            return None;
+        }
+        if self.seen.len() > MAX_FILES {
+            self.give_up("imports too many files");
+            return None;
+        }
         self.inputs.push((file.to_path_buf(), stamp(file)));
-        let text = std::fs::read_to_string(file).ok()?;
+        let text = read_text(file)?;
+        if !self.grow(text.len()) {
+            return None;
+        }
         let doc = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')).ok()?;
-        Some(Node::from_xml(doc.root_element()))
+        let node = Node::from_xml(doc.root_element(), MAX_DEPTH);
+        if node.is_none() {
+            self.give_up("nests too deep");
+        }
+        node
     }
 
     /// Properties and imports, in file order; item groups wait until every property is known.
     fn walk(&mut self, node: Node, file: &Path, depth: usize) {
         for c in node.children {
+            if self.limit.get().is_some() {
+                return;
+            }
             self.at(file);
             match c.name.as_str() {
                 "PropertyGroup" if self.holds(&c) => {
@@ -566,7 +665,7 @@ impl Eval {
                         }
                     }
                 }
-                "ImportGroup" if self.holds(&c) => self.walk(c, file, depth),
+                "ImportGroup" if self.holds(&c) => self.walk(c, file, depth + 1),
                 "Import" if self.holds(&c) => {
                     let target = self.expand(c.attr("Project"), None);
                     let base = file.parent().unwrap_or(&self.root).to_path_buf();
@@ -579,9 +678,12 @@ impl Eval {
     }
 
     fn import(&mut self, target: &str, base: &Path, depth: usize) {
-        // A sheet that imports itself must not loop.
-        if depth > 32 || target.is_empty() {
+        if target.is_empty() {
             return;
+        }
+        // Each import, and each group around one, is a level of calls here.
+        if depth > MAX_DEPTH {
+            return self.give_up("nests too deep");
         }
         let Some(vc) = target.strip_prefix(VC_TARGETS) else {
             return self.read(&normal(base, target), depth);
@@ -637,24 +739,36 @@ impl Eval {
     /// left empty rather than run.
     fn expand(&self, s: &str, meta: Option<&Meta>) -> String {
         let mut out = String::new();
+        if !self.grow(s.len()) {
+            return out;
+        }
         let mut rest = s;
         while let Some(i) = rest.find(['$', '%']) {
             out.push_str(&rest[..i]);
             let (sign, tail) = rest[i..].split_at(1);
             let Some(end) = close(tail) else {
+                // Left open: it is plain text to the end. Looking again at each `$(` would hang.
+                if tail.starts_with('(') {
+                    rest = &rest[i..];
+                    break;
+                }
                 out.push_str(sign);
                 rest = tail;
                 continue;
             };
             let name = &tail[1..end];
-            match (sign, meta) {
-                ("$", _) => out.push_str(&self.prop(name)),
+            let value = match (sign, meta) {
+                ("$", _) => self.prop(name),
                 (_, Some(m)) => {
                     let name = name.rsplit('.').next().unwrap_or(name).to_lowercase();
-                    out.push_str(m.get(&name).map(String::as_str).unwrap_or_default());
+                    m.get(&name).cloned().unwrap_or_default()
                 }
-                _ => {}
+                _ => String::new(),
+            };
+            if !self.grow(value.len()) {
+                return String::new();
             }
+            out.push_str(&value);
             rest = &tail[end + 1..];
         }
         out + rest
@@ -690,6 +804,7 @@ fn close(s: &str) -> Option<usize> {
 struct Condition<'a> {
     eval: &'a Eval,
     tokens: std::iter::Peekable<std::vec::IntoIter<String>>,
+    depth: usize,
 }
 
 impl<'a> Condition<'a> {
@@ -712,6 +827,7 @@ impl<'a> Condition<'a> {
         Self {
             eval,
             tokens: tokens.into_iter().peekable(),
+            depth: 0,
         }
     }
 
@@ -738,6 +854,17 @@ impl<'a> Condition<'a> {
     }
 
     fn term(&mut self) -> Option<bool> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            self.eval.give_up("nests too deep");
+            return None;
+        }
+        let v = self.unnested();
+        self.depth -= 1;
+        v
+    }
+
+    fn unnested(&mut self) -> Option<bool> {
         if self.take("!") {
             return self.term().map(|v| !v);
         }
@@ -748,7 +875,8 @@ impl<'a> Condition<'a> {
         if self.take("exists") {
             let ok = self.take("(");
             let p = self.value()?;
-            let found = !p.is_empty() && normal(&self.eval.dir(), &p).exists();
+            let f = normal(&self.eval.dir(), &p);
+            let found = !p.is_empty() && self.eval.local(&f) && f.exists();
             return (ok && self.take(")")).then_some(found);
         }
         let a = self.value()?;
