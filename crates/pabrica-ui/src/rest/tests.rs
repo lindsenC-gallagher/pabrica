@@ -950,7 +950,8 @@ fn a_secret_in_a_http_file_moves_to_the_picked_environment() {
         "{note}"
     );
     assert!(store.lock().unwrap().values.is_empty());
-    make_secret_at(&page, cx, "marker-1");
+    let note = make_secret_at(&page, cx, "marker-1");
+    assert!(note.contains("not in prod, qa now"), "{note}");
     assert_eq!(
         store.lock().unwrap().values["rest:dev:password"],
         "marker-1"

@@ -298,10 +298,28 @@ impl RestPage {
             "Moved {} to the keystore as {}. If this file was ever shared, committed or backed up, the old value is still in that copy: change it where it was issued. Undo starts afresh here, so it cannot bring the value back.",
             m.name, m.key
         );
+        if m.file != ENV_FILE {
+            let without = self.envs_without(&m.name);
+            if !without.is_empty() {
+                note.push_str(&format!(
+                    " {} was for every environment before. It is not in {} now, so a send there fails until you add it.",
+                    m.name,
+                    without.join(", ")
+                ));
+            }
+        }
         if m.value.chars().count() < MIN_HIDDEN {
             note.push_str(" It is too short to hide if a server sends it back.");
         }
         note
+    }
+
+    fn envs_without(&self, name: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(self.dir.join(ENV_FILE)).unwrap_or_default();
+        let envs = pabrica_http::parse_env(&text).unwrap_or_default();
+        let mut names = envs.names();
+        names.retain(|e| envs.vars(e).is_some_and(|v| !v.contains_key(name)));
+        names.into_iter().map(str::to_owned).collect()
     }
 
     /// Makes one change to a file on disk and to its unsaved text, leaving other unsaved edits

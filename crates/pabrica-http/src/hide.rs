@@ -1,5 +1,8 @@
 //! Takes secrets out of text from outside, such as a server's reply, in the forms they come in.
 
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, Input, MatchKind};
 
 use crate::{HIDDEN, looks_secret};
@@ -12,6 +15,8 @@ pub struct Hider {
     needles: Vec<Needle>,
     /// Finds where a needle may start, so only those places are checked in full.
     starts: Option<AhoCorasick>,
+    /// The needles to check at a match of each start.
+    of_start: Vec<Vec<usize>>,
 }
 
 struct Needle {
@@ -28,6 +33,13 @@ enum Form {
 
 /// Enough characters to make a chance match rare.
 const START: usize = 3;
+
+/// Characters compared before a text is given up, about a second of work in a debug build. Only
+/// a text made of beginnings of a secret gets near it.
+const MAX_WORK: usize = 4_000_000;
+
+/// Shown in place of a text that was given up: never the text itself.
+pub const WITHHELD: &str = "This was not shown. So much of it looks like the start of a keystore secret that checking it all would take minutes.";
 
 impl Hider {
     pub fn new(secrets: impl IntoIterator<Item = String>) -> Self {
@@ -51,36 +63,71 @@ impl Hider {
                 base64,
             })
             .collect();
-        let starts: Vec<String> = needles.iter().flat_map(Needle::starts).collect();
+        let mut by_start: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        for (i, n) in needles.iter().enumerate() {
+            for s in n.starts() {
+                by_start
+                    .entry(s.to_ascii_lowercase())
+                    .or_default()
+                    .insert(i);
+            }
+        }
+        let starts: Vec<&String> = by_start.keys().collect();
+        // One place can match a longer start and a shorter one, and only one of them is reported.
+        let of_start = starts.iter().map(|s| {
+            let longer = by_start.range::<String, _>(*s..);
+            let longer = longer.take_while(|(l, _)| l.starts_with(*s));
+            let shorter = s.char_indices().filter_map(|(i, _)| by_start.get(&s[..i]));
+            let all: BTreeSet<_> = longer.map(|(_, n)| n).chain(shorter).flatten().collect();
+            all.into_iter().copied().collect()
+        });
+        let of_start: Vec<Vec<usize>> = of_start.collect();
         Self {
-            needles,
+            of_start,
             starts: AhoCorasickBuilder::new()
                 .ascii_case_insensitive(true)
                 .match_kind(MatchKind::LeftmostFirst)
                 .build(&starts)
                 .ok()
                 .filter(|_| !starts.is_empty()),
+            needles,
         }
     }
 
-    /// `text` with every secret as [`HIDDEN`], and whether there was one.
+    /// `text` with every secret as [`HIDDEN`], and whether there was one. A text that would take
+    /// too long is [`WITHHELD`] whole.
     pub fn hide(&self, text: &str) -> (String, bool) {
-        self.hide_from(text, |at| {
+        let next = |at| {
             let found = self.starts.as_ref()?.find(Input::new(text).range(at..))?;
-            Some(found.start())
-        })
+            Some((
+                found.start(),
+                &self.of_start[found.pattern().as_usize()][..],
+            ))
+        };
+        self.hide_from(text, MAX_WORK, next)
+            .unwrap_or_else(|| (WITHHELD.to_owned(), true))
     }
 
-    /// `next` gives the first place at or after another where a needle may start.
-    fn hide_from(&self, text: &str, next: impl Fn(usize) -> Option<usize>) -> (String, bool) {
+    /// `next` gives the first place at or after another where a needle may start, and which ones.
+    /// `None` once the work passes `limit`.
+    fn hide_from<'a>(
+        &'a self,
+        text: &str,
+        limit: usize,
+        next: impl Fn(usize) -> Option<(usize, &'a [usize])>,
+    ) -> Option<(String, bool)> {
+        let work = Cell::new(0);
         let mut out = String::with_capacity(text.len());
         let (mut at, mut kept) = (0, 0);
-        while let Some(found) = next(at) {
+        while let Some((found, which)) = next(at) {
+            if work.get() > limit {
+                return None;
+            }
             at = found;
-            let end = self
-                .needles
+            let end = which
                 .iter()
-                .filter_map(|n| Some((n.end(text, at)?, n.base64)))
+                .map(|n| &self.needles[*n])
+                .filter_map(|n| Some((n.end(text, at, &work)?, n.base64)))
                 .max();
             let Some((mut end, base64)) = end else {
                 at += text[at..].chars().next().map_or(1, char::len_utf8);
@@ -104,15 +151,16 @@ impl Hider {
             (at, kept) = (end, end);
         }
         out.push_str(&text[kept..]);
-        (out, kept > 0)
+        Some((out, kept > 0))
     }
 }
 
 impl Needle {
     /// Where it ends if it starts at `at`.
-    fn end(&self, text: &str, at: usize) -> Option<usize> {
+    fn end(&self, text: &str, at: usize, work: &Cell<usize>) -> Option<usize> {
         let mut places = vec![at];
         for forms in &self.chars {
+            work.set(work.get() + places.len());
             let mut next = Vec::new();
             for p in places {
                 for end in forms.iter().filter_map(|f| Some(p + f.len_in(&text[p..])?)) {
@@ -328,12 +376,30 @@ mod tests {
                 seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
                 text.push_str(&parts[(seed >> 33) % parts.len()]);
             }
-            let every = |at: usize| (at < text.len()).then_some(at);
-            let slow = h.hide_from(&text, every);
+            let all: Vec<usize> = (0..h.needles.len()).collect();
+            let every = |at: usize| (at < text.len()).then_some((at, &all[..]));
+            let slow = h.hide_from(&text, usize::MAX, every).unwrap();
             assert_eq!(h.hide(&text), slow, "{text}");
             hits += usize::from(slow.1);
         }
         assert!(hits > 1000, "{hits}");
+    }
+
+    /// A server that knows the token could keep a send busy for minutes with its first letters.
+    #[test]
+    fn a_text_made_to_be_slow_is_withheld_whole() {
+        let h = Hider::new(["s3cret-Value/09+x".to_owned()]);
+        for part in ["s3c", "s3cret-Value/09+"] {
+            let mut text = part.repeat((8 << 20) / part.len());
+            text.push_str("s3cret-Value/09+x");
+            let start = std::time::Instant::now();
+            assert_eq!(h.hide(&text), (WITHHELD.to_owned(), true));
+            assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+        }
+        // Ordinary text of that size is shown, secret hidden.
+        let text = "{\"id\":12,\"name\":\"Ann s3 cret\"},".repeat(100_000) + "s3cret-Value/09+x";
+        let (out, any) = h.hide(&text);
+        assert!(any && out.ends_with(HIDDEN) && out.len() > 3_000_000);
     }
 
     #[test]
