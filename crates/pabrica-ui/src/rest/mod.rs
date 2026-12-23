@@ -23,7 +23,10 @@ use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_fl
 use pabrica_core::rest::{RestResponse, RestSend};
 use pabrica_core::{Command, EngineHandle, Reply, SecretKey};
 
-use crate::detail::files::{vim::Vim, vim_editor};
+use crate::detail::files::{
+    vim::{Ask, Vim},
+    vim_editor,
+};
 use crate::keymap::{FocusPaneLeft, FocusPaneNext, FocusPanePrev, FocusPaneRight};
 use crate::shell::PaneStep;
 pub use assist::Assist;
@@ -51,6 +54,7 @@ gpui::actions!(
         ListOpen,
         ListShow,
         Suggest,
+        ShowVariable,
     ]
 );
 
@@ -69,6 +73,8 @@ const NEW_FILE_KEYS: &str = "ctrl-alt-n";
 const RENAME_KEYS: &str = "f2";
 /// VS Code's key for its file list. Vim style also gets here with Ctrl+H.
 const LIST_KEYS: &str = "ctrl-shift-e";
+/// Vim's normal mode has `K` too.
+const VARIABLE_KEYS: &str = "alt-q";
 const SUGGEST_KEYS: &str = "ctrl-space";
 const ENV_KEYS: &str = "alt-e";
 const FILE_KEYS: &str = "alt-f";
@@ -103,6 +109,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("enter", ListOpen, Some(LIST)),
         KeyBinding::new("l", ListShow, Some(LIST)),
         KeyBinding::new(SUGGEST_KEYS, Suggest, c),
+        KeyBinding::new(VARIABLE_KEYS, ShowVariable, c),
         KeyBinding::new(ENV_KEYS, NextEnv, c),
         KeyBinding::new(FILE_KEYS, NextFile, c),
         KeyBinding::new(RAW_KEYS, ToggleRaw, c),
@@ -198,7 +205,7 @@ pub struct RestPage {
     /// The open file's sends, newest first.
     pub(crate) history: Vec<Sent>,
     note: Option<String>,
-    /// Answers the editor's suggestions.
+    /// Answers the editor's suggestions and hover.
     assist: Assist,
     /// Vim keys in the editor, when `Config::editor_vim` says so.
     vim: Option<Vim>,
@@ -293,12 +300,16 @@ impl RestPage {
             return;
         };
         let save = out.save;
+        let hover = out.ask == Some(Ask::Hover);
         // `u` sets the whole text, which sends no change event.
         if vim_editor::carry_out(out, &editor, true, window, cx) {
             self.parse(cx);
         }
         if save {
             self.save(window, cx);
+        }
+        if hover {
+            self.show_variable(window, cx);
         }
         cx.notify();
     }
@@ -377,7 +388,9 @@ impl RestPage {
         if http {
             editor.update(cx, |e, cx| {
                 e.set_highlighter_factory(highlight::factory(), cx);
-                e.lsp_mut().completion_provider = Some(Rc::new(self.assist.clone()));
+                let hooks = Rc::new(self.assist.clone());
+                e.lsp_mut().completion_provider = Some(hooks.clone());
+                e.lsp_mut().hover_provider = Some(hooks);
                 assist::set_up_list(e.lsp_mut());
             });
         }
@@ -856,6 +869,13 @@ impl RestPage {
             env: self.env.clone(),
             secrets: self.secrets.clone(),
         };
+    }
+
+    /// Alt+Q, or `K` in vim's normal mode: what the variable at the cursor is.
+    fn show_variable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(o) = &self.open {
+            o.editor.update(cx, |e, cx| e.show_hover(window, cx));
+        }
     }
 
     /// Ctrl+Space: suggestions at the cursor, without typing.
@@ -1759,6 +1779,7 @@ impl Render for RestPage {
                 cx.listener(|this, _: &FocusPanePrev, w, cx| this.pane_key(PaneStep::Prev, w, cx)),
             )
             .on_action(cx.listener(|this, _: &Suggest, w, cx| this.suggest(w, cx)))
+            .on_action(cx.listener(|this, _: &ShowVariable, w, cx| this.show_variable(w, cx)))
             .on_action(cx.listener(|this, _: &NextEnv, _, cx| this.next_env(cx)))
             .on_action(cx.listener(|this, _: &NextFile, window, cx| this.next_file(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleRaw, _, cx| {

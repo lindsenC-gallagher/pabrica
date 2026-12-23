@@ -133,6 +133,20 @@ pub fn placeholders(text: &str) -> Vec<(Range<usize>, &str)> {
     out
 }
 
+/// The `{{name}}` that byte `offset` is in, unless it is in a comment, where nothing fills in.
+pub fn placeholder_at(text: &str, offset: usize) -> Option<(Range<usize>, &str)> {
+    let (line, kind) = lines(text)
+        .into_iter()
+        .find(|(r, _)| r.start <= offset && offset <= r.end)?;
+    if matches!(kind, LineKind::Comment | LineKind::Separator) {
+        return None;
+    }
+    placeholders(&text[line.clone()])
+        .into_iter()
+        .map(|(r, name)| (line.start + r.start..line.start + r.end, name))
+        .find(|(r, _)| r.contains(&offset))
+}
+
 /// The coloured stretches of one line, in order and not overlapping. The rest is plain.
 pub fn tokens(line: &str, kind: LineKind) -> Vec<(Range<usize>, Token)> {
     if line.len() > MAX_LINE {
@@ -297,6 +311,17 @@ mod tests {
                 ("z\"", String),
             ]
         );
+    }
+
+    #[test]
+    fn a_placeholder_is_found_from_any_of_its_characters() {
+        let text = "# {{c}}\nGET {{a}}/{{ b }}\n";
+        let at = |s: &str| placeholder_at(text, text.find(s).unwrap());
+        assert_eq!(at("{{a"), Some((12..17, "a")));
+        assert_eq!(at("}/{").map(|(_, n)| n), Some("a"));
+        assert_eq!(at("/{").map(|(_, n)| n), None);
+        assert_eq!(at("b }").map(|(_, n)| n), Some("b"));
+        assert_eq!(at("c}"), None, "in a comment");
     }
 
     #[test]

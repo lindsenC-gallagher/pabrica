@@ -657,3 +657,64 @@ fn suggestions_come_while_typing_and_esc_shuts_them_before_leaving_insert_mode()
     cx.simulate_keystrokes("escape");
     assert_eq!(mode(cx), crate::detail::files::vim::Mode::Normal);
 }
+
+#[test]
+fn hovering_a_variable_says_where_it_is_from_and_never_shows_a_secret() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let text = "@api = {{host}}/api\nGET {{api}}/{{token}}/{{password}}/{{nope}}\nA: {{$guid}}\n";
+    std::fs::write(d.path().join("a.http"), text).unwrap();
+    std::fs::write(
+        d.path().join(ENV_FILE),
+        r#"{ "dev": { "host": "https://dev", "password": "hunter2", "token": { "keystore": "rest:dev" } } }"#,
+    )
+    .unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    page.update_in(cx, |p, window, cx| {
+        p.set_vim(true, cx);
+        p.focus_editor(window, cx);
+    });
+    let card = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        page.read_with(cx, |p, cx| {
+            let shown = p.open.as_ref().unwrap().editor.read(cx).hover_popover()?;
+            Some(format!("{:?}", shown.hover.contents))
+        })
+    };
+    let mut on = |name: &str, keys: &str| {
+        let at = text.find(&format!("{{{{{name}")).unwrap() + 2;
+        page.update_in(cx, |p, window, cx| {
+            let e = p.open.as_ref().unwrap().editor.clone();
+            e.update(cx, |e, cx| {
+                let at = gpui_component::input::RopeExt::offset_to_position(e.text(), at);
+                e.set_cursor_position(at, window, cx);
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes(keys);
+        let shown = card(cx).unwrap();
+        // Esc shuts the card and stays in normal mode.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(card(cx), None);
+        shown
+    };
+    let api = on("api", "shift-k");
+    assert!(
+        api.contains("this file") && api.contains("https://dev/api"),
+        "{api}"
+    );
+    assert!(on("host", "alt-q").contains("`dev` environment"));
+    let token = on("token", "shift-k");
+    assert!(
+        token.contains("keystore secret") && token.contains("rest:dev"),
+        "{token}"
+    );
+    let password = on("password", "shift-k");
+    assert!(
+        password.contains("hidden") && !password.contains("hunter2"),
+        "{password}"
+    );
+    assert!(on("nope", "shift-k").contains("**not defined**"));
+    assert!(on("$guid", "shift-k").contains("fresh for each send"));
+}

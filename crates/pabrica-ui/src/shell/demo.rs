@@ -48,6 +48,17 @@ impl Workspace {
                         window.refresh();
                     }
                     Some(("web", url)) => crate::webview::open_here(url, cx),
+                    // `keys:i { {` presses keys inside this window only; no real input.
+                    Some(("keys", keys)) => {
+                        for k in keys.split(' ') {
+                            // Leaked: the parse error borrows its text for good. Debug only.
+                            if let Ok(k) = gpui::Keystroke::parse(k.to_owned().leak()) {
+                                window.defer(cx, move |window, cx| {
+                                    window.dispatch_keystroke(k, cx);
+                                });
+                            }
+                        }
+                    }
                     // `hover:120;250` puts gpui's pointer there, so a tooltip shows; no real input.
                     Some(("hover", at)) => {
                         let (x, y) = at.split_once(';').unwrap_or(("0", "0"));

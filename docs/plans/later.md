@@ -19,7 +19,7 @@ Ideas and leftovers we agreed to park. Newest first.
 - **REST: syntax highlighting and IntelliSense for .http files (2026-12-23).** "for REST, i want syntax highlighting and intellisense for .http file and when i hover on variables". Three parts, all in the REST page's `.http` editor:
   - **Highlighting:** colour methods, URLs, headers, `###` separators, comments, `@name` lines, `{{variables}}` and JSON bodies, in the theme's colours. **Done (2026-12-23).**
   - **IntelliSense:** suggest methods, header names and common values, and after `{{` the variables from the file, the picked environment and the built-in dynamic ones. **Done (2026-12-23).** They come while typing, or with Ctrl+Space.
-  - **Hover on a variable:** show its value and where it comes from (this file, which environment, or a keystore secret). Never show a secret's value, only whether it is set. Say so when a variable is not defined.
+  - **Hover on a variable:** show its value and where it comes from (this file, which environment, or a keystore secret). Never show a secret's value, only whether it is set. Say so when a variable is not defined. **Done (2026-12-23).** By mouse, Alt+Q, or `K` in normal mode.
 
 - **Global search finds GitHub PRs in History by number (2026-12-22).** "allow searching for github prs in global search by id in history". Typing a PR number in the global search (`Space /`), such as `123` or `#123`, lists the matching PRs from History. Opening one opens the PR. **Done (2026-12-23).** `123` or `#123` lists the History PRs with exactly that number first, each with its repo. Enter opens the PR.
 
