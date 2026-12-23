@@ -954,6 +954,97 @@ async fn a_saved_copy_never_undoes_an_approval() {
     }
 }
 
+/// The PR on an open row, with a saved copy from a moment ago.
+async fn row_with_pr(d: PrDetail) -> (H, RowId) {
+    let h = H::new();
+    let p = &h.provider;
+    p.details.lock().unwrap().insert(pr_ref(), d);
+    *p.cached_at.lock().unwrap() = Some(t0() - chrono::Duration::seconds(10));
+    let id = h.feature("a row").await;
+    let patch = RowPatch {
+        pr: Some(Some(pr_ref())),
+        ..Default::default()
+    };
+    h.call(Command::RowUpdate {
+        id: id.clone(),
+        patch,
+    })
+    .await;
+    h.until(|| async { on_row(&h, &id).await.is_some() }).await;
+    (h, id)
+}
+
+async fn on_row(h: &H, id: &RowId) -> Option<PrSnapshot> {
+    let rows = h.board().await.rows;
+    rows.into_iter().find(|r| &r.row.id == id)?.pr
+}
+
+#[tokio::test]
+async fn a_review_that_stops_counting_shows_at_once_and_is_read_once() {
+    for before in [ReviewDecision::Approved, ReviewDecision::ChangesRequested] {
+        for down in [false, true] {
+            let mut d = detail(PrState::Open, "fix", "");
+            d.snapshot.updated_at = t0() - chrono::Duration::hours(1);
+            d.snapshot.review = before;
+            let (h, id) = row_with_pr(d).await;
+            assert_eq!(on_row(&h, &id).await.unwrap().review, before);
+            *h.provider.fail_fresh.lock().unwrap() = down;
+            h.clock.advance(chrono::Duration::seconds(5));
+            let reads = fresh_reads(&h);
+            let review = ReviewDecision::ReviewRequired;
+            if !down {
+                let mut now = detail(PrState::Open, "fix", "");
+                now.snapshot.review = review;
+                now.snapshot.updated_at = h.clock.now();
+                let details = &h.provider.details;
+                details.lock().unwrap().insert(pr_ref(), now);
+            }
+            h.integrate(EventKind::PrReviewDropped { review });
+            h.until(|| async { on_row(&h, &id).await.unwrap().review == review })
+                .await;
+            h.until(|| async { fresh_reads(&h) > reads }).await;
+            for _ in 0..3 {
+                let get = Command::PrGet {
+                    pr: pr_ref(),
+                    fresh: false,
+                };
+                h.call(get).await;
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            assert_eq!(fresh_reads(&h), reads + 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_reopened_pr_with_no_new_commit_is_open_again() {
+    use crate::state::State;
+    // Closed and reopened between two polls that a fresh read fell in.
+    let mut closed = detail(PrState::Closed, "fix", "");
+    closed.snapshot.updated_at = t0() - chrono::Duration::hours(1);
+    let mut s = State::new(Default::default(), &Config::default(), t0());
+    let mut open = detail(PrState::Open, "fix", "");
+    let state = |s: &State| s.pr_snapshot(&pr_ref()).unwrap().state;
+    s.on_pr_detail(closed.clone(), t0());
+    open.from_cache = true;
+    s.on_pr_detail(open.clone(), t0());
+    assert_eq!(state(&s), PrState::Closed, "a saved copy can lag");
+    open.from_cache = false;
+    s.on_pr_detail(open.clone(), t0());
+    assert_eq!(state(&s), PrState::Open);
+
+    let ev = |kind| IntegrationEvent::new(EntityRef::Pr(pr_ref()), kind, t0());
+    s.on_integration(ev(EventKind::PrClosed), t0());
+    s.on_integration(ev(EventKind::PrOpened { draft: true }), t0());
+    let now = s.pr_snapshot(&pr_ref()).unwrap();
+    assert_eq!((now.state, now.draft), (PrState::Open, true));
+
+    s.on_integration(ev(EventKind::PrMerged), t0());
+    s.on_pr_detail(open, t0());
+    s.on_integration(ev(EventKind::PrOpened { draft: false }), t0());
+    assert_eq!(state(&s), PrState::Merged, "a merge is for good");
+}
+
 #[test]
 fn details_go_stale_after_their_window() {
     use crate::engine::{PR_DETAIL_FRESH, WORK_ITEM_DETAIL_FRESH, is_stale};

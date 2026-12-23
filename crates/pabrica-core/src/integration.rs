@@ -38,6 +38,10 @@ pub enum EventKind {
     PrReady,
     PrApproved,
     PrChangesRequested,
+    /// An approval or a request for changes stopped counting, for example dismissed.
+    PrReviewDropped {
+        review: ReviewDecision,
+    },
     /// Approved, green, mergeable and not a draft.
     PrMergeReady {
         head_sha: String,
@@ -147,6 +151,7 @@ impl EventKind {
             EventKind::PrReady => "ready".into(),
             EventKind::PrApproved => "approved".into(),
             EventKind::PrChangesRequested => format!("changes_requested@{}", at.timestamp()),
+            EventKind::PrReviewDropped { .. } => format!("review_dropped@{}", at.timestamp()),
             EventKind::PrMergeReady { head_sha } => format!("merge_ready@{head_sha}"),
             EventKind::PrMerged => "merged".into(),
             EventKind::PrClosed => "closed".into(),

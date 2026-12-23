@@ -145,7 +145,10 @@ impl State {
         }
         if matches!(
             ev.kind,
-            EventKind::PrMerged | EventKind::PrClosed | EventKind::PrOpened { .. }
+            EventKind::PrMerged
+                | EventKind::PrClosed
+                | EventKind::PrOpened { .. }
+                | EventKind::PrReviewDropped { .. }
         ) {
             self.out.effects.push(Effect::FetchPr(pr));
         }
@@ -368,10 +371,16 @@ impl State {
         match kind {
             EventKind::PrMerged => s.state = PrState::Merged,
             EventKind::PrClosed => s.state = PrState::Closed,
+            // Only a closed PR can be opened again.
+            EventKind::PrOpened { draft } if s.state == PrState::Closed => {
+                s.state = PrState::Open;
+                s.draft = *draft;
+            }
             EventKind::PrDraft => s.draft = true,
             EventKind::PrReady => s.draft = false,
             EventKind::PrApproved => s.review = ReviewDecision::Approved,
             EventKind::PrChangesRequested => s.review = ReviewDecision::ChangesRequested,
+            EventKind::PrReviewDropped { review } => s.review = *review,
             EventKind::MergeQueueLeft => s.in_merge_queue = false,
             // Only the poll says when it is no longer behind; till then the card offers Update branch.
             EventKind::BranchBehind { .. } if s.state == PrState::Open => {
@@ -395,9 +404,9 @@ impl State {
         {
             d.snapshot = old.clone();
         }
-        // A cached read can lag a merge we already saw; never reopen the same commit.
+        // A read can lag a merge or close we already saw. Only a fresh one can reopen a closed PR.
         if let Some(old) = self.pr_snapshot(&pr)
-            && old.is_done()
+            && (old.state == PrState::Merged || old.state == PrState::Closed && d.from_cache)
             && !d.snapshot.is_done()
             && old.head_sha == d.snapshot.head_sha
         {

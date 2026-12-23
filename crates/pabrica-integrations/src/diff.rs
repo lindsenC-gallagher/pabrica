@@ -54,12 +54,13 @@ pub fn diff_pr(
             (false, true) => push(EventKind::PrDraft),
             _ => {}
         }
-        if p.review != next.review {
-            match next.review {
-                ReviewDecision::Approved => push(EventKind::PrApproved),
-                ReviewDecision::ChangesRequested => push(EventKind::PrChangesRequested),
-                ReviewDecision::None | ReviewDecision::ReviewRequired => {}
-            }
+        let new = p.review != next.review;
+        let gone = p.approvers.iter().any(|a| !next.approvers.contains(a));
+        match next.review {
+            ReviewDecision::Approved if new => push(EventKind::PrApproved),
+            ReviewDecision::ChangesRequested if new => push(EventKind::PrChangesRequested),
+            review if new || gone => push(EventKind::PrReviewDropped { review }),
+            _ => {}
         }
         // Providers fill `my_review` only on others' PRs, so this never fires on mine.
         match (approved_by_me(p), approved_by_me(next)) {
@@ -382,6 +383,36 @@ mod tests {
             kinds(&base(), &next, &[]),
             vec![EventKind::PrChangesRequested]
         );
+    }
+
+    #[test]
+    fn a_review_that_stops_counting_is_told_once() {
+        let with = |review, approvers: &[&str]| {
+            let mut s = base();
+            s.review = review;
+            s.approvers = approvers.iter().map(|a| a.to_string()).collect();
+            s
+        };
+        use ReviewDecision::*;
+        for (prev, next) in [
+            // Dismissed, or a review was asked for again.
+            (with(Approved, &["ann"]), with(ReviewRequired, &["ann"])),
+            (with(ChangesRequested, &[]), with(ReviewRequired, &[])),
+            (with(ChangesRequested, &[]), with(None, &[])),
+            (with(None, &[]), with(ReviewRequired, &[])),
+            // One of two approvals is gone, and the decision is the same.
+            (with(Approved, &["ann", "bo"]), with(Approved, &["bo"])),
+        ] {
+            let review = next.review;
+            let told = vec![EventKind::PrReviewDropped { review }];
+            assert_eq!(kinds(&prev, &next, &[]), told);
+            assert!(kinds(&next, &next, &[]).is_empty());
+        }
+        let (a, b) = (
+            with(Approved, &["ann", "bo"]),
+            with(Approved, &["bo", "ann"]),
+        );
+        assert!(kinds(&a, &b, &[]).is_empty(), "the order is not news");
     }
 
     #[test]
