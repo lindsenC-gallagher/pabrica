@@ -200,6 +200,8 @@ pub struct State {
     pub detail_seen: HashMap<EntityRef, u64>,
     /// When a poll last told of each PR's review: a read asked before that does not know it.
     pub review_told: HashMap<PrRef, Timestamp>,
+    /// When the last read of each PR was asked: a poll asked before that knows less.
+    pub pr_read: HashMap<PrRef, Timestamp>,
     /// Repos checked out in place, from config.
     pub in_place: HashSet<RepoId>,
     /// Repos whose agents and shells run in their dev container, from config.
@@ -382,6 +384,7 @@ impl State {
                 .unwrap_or_default(),
             detail_seen: HashMap::new(),
             review_told: HashMap::new(),
+            pr_read: HashMap::new(),
             foreign_prs: loaded
                 .kv
                 .get(kv::FOREIGN_PRS)

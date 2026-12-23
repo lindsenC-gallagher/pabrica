@@ -208,8 +208,10 @@ enum Internal {
     },
     /// The host took pabrica's mark-ready request.
     MarkedReady(PrRef),
+    /// What a poll saw of each PR, and when it asked.
+    PolledPrs(Vec<(Timestamp, PrSnapshot)>),
     /// The fresh read between my yes and the merge.
-    MergeChecked(Box<(MergeAsk, Result<PrDetail, EngineError>)>),
+    MergeChecked(Box<(MergeAsk, Result<MergeRead, EngineError>)>),
     /// A merge joined the merge queue; `PrMerged` comes from the poll.
     MergeQueued(PrRef),
     /// A Raise draft PR task's push and PR call ended.
@@ -378,6 +380,9 @@ pub(crate) fn is_stale(
     fetched_at.is_none_or(|t| now - t > max_age)
 }
 
+/// The PR as just read, and which of its checks must pass, by name.
+type MergeRead = (PrDetail, HashMap<String, bool>);
+
 /// A merge I was asked about.
 struct MergeAsk {
     pr: PrRef,
@@ -385,6 +390,10 @@ struct MergeAsk {
     sha: String,
     /// The review the question showed.
     review: Option<ReviewDecision>,
+    /// I asked for it in the window, so I may merge past an optional check that failed.
+    mine: bool,
+    /// The failed checks the question named. `None`: I was not asked yet.
+    told: Option<Vec<String>>,
     reply: ReplyTx,
 }
 
@@ -418,14 +427,18 @@ pub(crate) fn poll_label(id: &ProviderId, round: &Tracked) -> String {
     activity_label("Syncing", id, round)
 }
 
-/// "{verb} 3 PRs, 1 work item from GitHub".
-fn activity_label(verb: &str, id: &ProviderId, round: &Tracked) -> String {
-    let host = match id.0.split(':').next() {
+fn host_name(id: &ProviderId) -> &str {
+    match id.0.split(':').next() {
         Some("github") => "GitHub",
         Some("gitlab") => "GitLab",
         Some("ado") => "Azure DevOps",
         _ => id.0.as_str(),
-    };
+    }
+}
+
+/// "{verb} 3 PRs, 1 work item from GitHub".
+fn activity_label(verb: &str, id: &ProviderId, round: &Tracked) -> String {
+    let host = host_name(id);
     let count = |n: usize, what: &str| match n {
         0 => None,
         1 => Some(format!("1 {what}")),

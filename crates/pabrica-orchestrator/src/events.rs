@@ -413,9 +413,37 @@ impl State {
         self.board_changed(EntityRef::Pr(pr.clone()));
     }
 
+    /// What a poll saw of a PR, after its events. Its own copy can be the same as before while
+    /// mine is not: a detail read saw a change that was undone before the next poll.
+    pub fn on_pr_polled(&mut self, mut seen: PrSnapshot, asked: Timestamp, now: Timestamp) {
+        let pr = seen.pr.clone();
+        if self.pr_read.get(&pr).is_some_and(|read| asked < *read) {
+            return;
+        }
+        let Some(old) = self.prs.iter_mut().find(|s| s.pr == pr) else {
+            return;
+        };
+        seen.updated_at = old.updated_at;
+        if *old == seen || old.state == PrState::Merged {
+            return;
+        }
+        seen.updated_at = now;
+        let was = old.review;
+        *old = seen.clone();
+        if was != seen.review {
+            self.review_told.insert(pr.clone(), now);
+        }
+        self.out.changes.push(Change::Pr(seen));
+        self.board_changed(EntityRef::Pr(pr.clone()));
+        self.review_moved(&pr, Some(was), now);
+    }
+
     /// Fresh PR detail: cache it, link it to a row, maybe track it, maybe close rows.
     pub fn on_pr_detail(&mut self, mut d: PrDetail, now: Timestamp) {
         let pr = d.snapshot.pr.clone();
+        if let (false, Some(asked)) = (d.from_cache, d.fetched_at) {
+            self.pr_read.insert(pr.clone(), asked);
+        }
         // A cached copy from before a poll's news, such as an approval, must not undo it.
         if let Some(old) = self.pr_snapshot(&pr)
             && d.from_cache
@@ -469,7 +497,7 @@ impl State {
                 .iter()
                 .any(|t| t.kind == TaskKind::Merge && t.is_open())
         {
-            let _ = self.approved_merge_sha(&pr, now);
+            let _ = self.approved_merge_sha(&pr, false, now);
         }
         let me = self.me_on(&pr.provider);
         if !me.login.is_empty()

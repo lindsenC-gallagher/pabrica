@@ -1,11 +1,13 @@
 //! The provider trait every host implements. Owned by stream S3.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 
 use crate::http::FetchedImage;
 use pabrica_core::{
     EntityRef, Identity, IntegrationEvent, MergeMethod, PrDetail, PrRef, PrSnapshot, ProviderId,
-    RateState, RemoteHit, WorkItemDetail, WorkItemDraft, WorkItemRef,
+    RateState, RemoteHit, Timestamp, WorkItemDetail, WorkItemDraft, WorkItemRef,
 };
 
 /// What the poller should watch.
@@ -113,6 +115,16 @@ pub trait Provider: Send + Sync {
     /// and stores its snapshot, as a poll would; nothing else (notifications, discovery) runs.
     async fn refresh_pr(&self, _pr: &PrRef) -> Result<Vec<IntegrationEvent>, ProviderError> {
         Err(ProviderError::Unsupported)
+    }
+    /// What the polls since the last call saw of each PR, and when each was asked for. An event
+    /// tells only what changed since the poll before.
+    fn take_polled(&self) -> Vec<(Timestamp, PrSnapshot)> {
+        Vec::new()
+    }
+    /// Whether each check of `pr` must pass before the host lets it merge, by name. A check that
+    /// is not in the answer: the host did not say.
+    async fn required_checks(&self, _pr: &PrRef) -> Result<HashMap<String, bool>, ProviderError> {
+        Ok(HashMap::new())
     }
     /// Makes the next poll take cold PRs and discovery too, not waiting out their intervals.
     fn make_all_due(&self) {}

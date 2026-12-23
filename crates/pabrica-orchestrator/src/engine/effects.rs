@@ -297,6 +297,12 @@ impl Core {
             let v = serde_json::to_value(&self.saved_prompts).unwrap_or_default();
             self.state.kv(crate::state::kv::PENDING_PROMPTS, v);
         }
+        let next = tracked(&self.state);
+        let prs: Vec<PrRef> = next.hot_prs.iter().chain(&next.cold_prs).cloned().collect();
+        let gone = |t: &Tracked| (t.hot_prs.iter().chain(&t.cold_prs)).any(|p| !prs.contains(p));
+        if gone(&self.tracked.borrow()) {
+            self.state.out.changes.push(Change::PolledPrs(prs));
+        }
         let mut out = std::mem::take(&mut self.state.out);
         let now = self.now();
         let changes = std::mem::take(&mut out.changes);

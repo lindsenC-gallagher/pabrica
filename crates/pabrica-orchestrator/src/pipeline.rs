@@ -440,7 +440,7 @@ impl State {
         }
     }
 
-    fn open_merges(&self, pr: &PrRef) -> Vec<TaskId> {
+    pub(crate) fn open_merges(&self, pr: &PrRef) -> Vec<TaskId> {
         self.tasks
             .iter()
             .filter(|t| t.kind == TaskKind::Merge && t.is_open())

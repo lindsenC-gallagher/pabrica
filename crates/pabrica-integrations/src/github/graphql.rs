@@ -295,6 +295,28 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
 }
 "#;
 
+const REQUIRED_CHECKS: &str = r#"
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    commits(last: 1) { nodes { commit { statusCheckRollup {
+      contexts(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes {
+        __typename
+        ... on CheckRun { name isRequired(pullRequestNumber: $number) }
+        ... on StatusContext { context isRequired(pullRequestNumber: $number) }
+    } } } } } }
+  } }
+}
+"#;
+
+/// One page of which checks of `pr` must pass. It is a query of its own, because an error on
+/// `isRequired` drops that check from the answer.
+pub fn required_request(pr: &PrRef, after: Option<&str>) -> serde_json::Value {
+    let mut req = detail_request(pr);
+    req["query"] = REQUIRED_CHECKS.into();
+    req["variables"]["after"] = after.into();
+    req
+}
+
 const COMMENTS_PAGE: &str = r#"
 query($owner: String!, $name: String!, $number: Int!, $after: String!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {

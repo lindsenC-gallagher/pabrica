@@ -8,6 +8,7 @@ fn merge_question(
     method: MergeMethod,
     sha: &str,
     mine: bool,
+    failed: &[String],
 ) -> String {
     let at = format!("{} #{} at {}", pr.repo, pr.number, short(sha));
     let title = snap.map(|s| {
@@ -31,15 +32,13 @@ fn merge_question(
         )],
     };
     if let Some(s) = snap {
-        lines.push(format!(
-            "Checks: {}",
-            match s.checks {
-                CheckRollup::Success => "all pass",
-                CheckRollup::Failure => "some fail",
-                CheckRollup::Pending => "still running",
-                CheckRollup::None => "none",
-            }
-        ));
+        lines.push(match s.checks {
+            _ if !failed.is_empty() => failed.join("\n"),
+            CheckRollup::Success => "Checks: all pass".into(),
+            CheckRollup::Failure => "Checks: some fail".into(),
+            CheckRollup::Pending => "Checks: still running".into(),
+            CheckRollup::None => "Checks: none".into(),
+        });
         lines.push(match (s.review, s.approvers.as_slice()) {
             (ReviewDecision::Approved, []) => "Review: approved".into(),
             (ReviewDecision::Approved, by) => format!("Review: approved by {}", by.join(", ")),
@@ -58,22 +57,63 @@ fn merge_question(
     lines.join("\n")
 }
 
+fn failed_names(d: &PrDetail) -> Vec<&str> {
+    if d.snapshot.checks != CheckRollup::Failure {
+        return Vec::new();
+    }
+    let failed = d.checks.iter().filter(|c| c.state == CheckRollup::Failure);
+    let mut names: Vec<&str> = failed.map(|c| c.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// A line of the merge question for each check that failed.
+fn failed_lines(d: &PrDetail, required: &HashMap<String, bool>) -> Vec<String> {
+    let names = failed_names(d);
+    if names.is_empty() && d.snapshot.checks == CheckRollup::Failure {
+        return vec!["A check failed, and pabrica cannot tell which one.".into()];
+    }
+    let line = |n: &&str| match required.get(*n) {
+        Some(false) => format!("{n} failed, not required"),
+        _ => format!("{n} failed, and pabrica cannot tell if it is required"),
+    };
+    names.iter().map(line).collect()
+}
+
+/// How often, and how long apart, to ask again while the host works out if it can merge.
+const MERGE_TRIES: u32 = 5;
+const MERGE_WAIT: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 2000 });
+
+fn merge_key(pr: &PrRef) -> String {
+    format!("merge:{pr}")
+}
+
+async fn read_for_merge(p: &dyn Provider, ask: &MergeAsk) -> Result<MergeRead, EngineError> {
+    let d = p.pr_detail(&ask.pr, true).await.map_err(remote)?;
+    let required = match ask.mine && d.snapshot.checks == CheckRollup::Failure {
+        // Without an answer the question says that pabrica cannot tell.
+        true => p.required_checks(&ask.pr).await.unwrap_or_default(),
+        false => HashMap::new(),
+    };
+    Ok((d, required))
+}
+
 /// What changed since I was asked, if it must stop the merge.
-fn merge_stop(d: &PrDetail, ask: &MergeAsk) -> Option<String> {
+fn merge_stop(d: &PrDetail, required: &HashMap<String, bool>, ask: &MergeAsk) -> Option<String> {
     let s = &d.snapshot;
+    let mut must = failed_names(d);
+    must.retain(|n| required.get(*n) == Some(&true));
     let asked = ask.review.unwrap_or(ReviewDecision::Approved);
     Some(match s.review {
         _ if s.state == PrState::Merged => "it is already merged".into(),
         _ if s.state == PrState::Closed => "the PR was closed".into(),
         _ if s.head_sha != ask.sha => "it has new commits since you were asked".into(),
-        _ if s.checks == CheckRollup::Failure => {
-            let failed = d.checks.iter().filter(|c| c.state == CheckRollup::Failure);
-            let names: Vec<&str> = failed.map(|c| c.name.as_str()).collect();
-            match names.is_empty() {
-                true => "a check failed".into(),
-                false => format!("a check failed: {}", names.join(", ")),
-            }
-        }
+        _ if !must.is_empty() => format!("a required check failed: {}", must.join(", ")),
+        _ if s.checks == CheckRollup::Failure && !ask.mine => match failed_names(d).join(", ") {
+            names if names.is_empty() => "a check failed".into(),
+            names => format!("a check failed: {names}"),
+        },
         // The question said that there is no approval, and I said yes to that.
         now if now == asked || now == ReviewDecision::Approved => return None,
         ReviewDecision::ChangesRequested => "changes were requested".into(),
@@ -85,17 +125,42 @@ impl Core {
     /// Only the human merges (D11), only the head they approved, after an `app.confirm`.
     pub(super) fn ask_merge(&mut self, pr: PrRef, method: MergeMethod, mine: bool, reply: ReplyTx) {
         let now = self.now();
-        let sha = match self.state.approved_merge_sha(&pr, now) {
+        let snap = self.state.pr_snapshot(&pr);
+        let review = snap.map(|s| s.review);
+        let unsure =
+            |s: &PrSnapshot| s.checks == CheckRollup::Failure || s.mergeable == Mergeable::Unknown;
+        let read_first = mine && snap.is_some_and(unsure);
+        let sha = match self.state.approved_merge_sha(&pr, mine, now) {
             Ok(sha) => sha,
             Err(e) => {
                 let _ = reply.send(Err(e));
                 return;
             }
         };
+        let ask = MergeAsk {
+            pr,
+            method,
+            sha,
+            review,
+            mine,
+            told: None,
+            reply,
+        };
+        // The question names the checks that failed, and is asked only when it can merge.
+        match read_first {
+            true => self.check_merge(ask),
+            false => self.ask_about(ask, Vec::new(), now),
+        }
+    }
+
+    /// The one question before a merge. `failed` are the failed checks it names.
+    fn ask_about(&mut self, mut ask: MergeAsk, failed: Vec<String>, now: Timestamp) {
+        let (pr, method, mine) = (ask.pr.clone(), ask.method, ask.mine);
         let id = NotificationId::new().0;
+        let snap = self.state.pr_snapshot(&pr);
         self.bus.publish(Event::ConfirmRequest {
             id: id.clone(),
-            title: merge_question(self.state.pr_snapshot(&pr), &pr, method, &sha, mine),
+            title: merge_question(snap, &pr, method, &ask.sha, mine, &failed),
             command: Box::new(Command::PrMerge {
                 pr: pr.clone(),
                 method,
@@ -103,39 +168,51 @@ impl Core {
             per_connection: false,
             mine,
         });
-        let review = self.state.pr_snapshot(&pr).map(|s| s.review);
-        let merge = MergeAsk {
-            pr,
-            method,
-            sha,
-            review,
-            reply,
-        };
-        self.confirms.insert(id, (merge, now));
+        ask.told = Some(failed);
+        self.confirms.insert(id, (ask, now));
     }
 
     /// I said yes. The PR is read once more first, because a merge cannot be undone.
-    fn check_merge(&self, ask: MergeAsk) {
+    fn check_merge(&mut self, ask: MergeAsk) {
         let Some(p) = self.provider(&ask.pr.provider) else {
             let e = EngineError::not_found(format!("provider {}", ask.pr.provider));
             let _ = ask.reply.send(Err(e));
             return;
         };
+        let host = host_name(&ask.pr.provider);
+        let label = format!(
+            "Asking {host} if it can merge {}#{}",
+            ask.pr.repo, ask.pr.number
+        );
+        self.set_activity(merge_key(&ask.pr), Some(label));
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let read = p.pr_detail(&ask.pr, true).await.map_err(remote);
+            let mut read = read_for_merge(&*p, &ask).await;
+            for _ in 0..MERGE_TRIES {
+                match &read {
+                    // GitHub needs a moment, for example after another PR in the repo merged.
+                    Ok((d, required))
+                        if d.snapshot.mergeable == Mergeable::Unknown
+                            && merge_stop(d, required, &ask).is_none() => {}
+                    _ => break,
+                }
+                tokio::time::sleep(MERGE_WAIT).await;
+                read = read_for_merge(&*p, &ask).await;
+            }
             let _ = tx.send(Internal::MergeChecked(Box::new((ask, read))));
         });
     }
 
-    /// Merges if the PR is still what I said yes to.
+    /// Merges if the PR is still what I said yes to. Asks me again when another check failed.
     pub(super) fn merge_checked(
         &mut self,
         ask: MergeAsk,
-        read: Result<PrDetail, EngineError>,
+        read: Result<MergeRead, EngineError>,
         now: Timestamp,
     ) {
+        self.set_activity(merge_key(&ask.pr), None);
         let conflict = |why: String| EngineError::new(ErrorCode::Conflict, why);
+        let mut failed = Vec::new();
         let go = match read {
             Err(e) => Err(EngineError::new(
                 e.code,
@@ -144,22 +221,40 @@ impl Core {
                     e.message
                 ),
             )),
-            Ok(d) => {
-                let changed = merge_stop(&d, &ask);
-                self.state.on_pr_detail(d, now);
-                match changed {
+            Ok((d, required)) => {
+                let changed = merge_stop(&d, &required, &ask);
+                failed = failed_lines(&d, &required);
+                self.state.on_pr_detail(d.clone(), now);
+                // A poll can tell of a dismissal while the read runs, so look at what is kept too.
+                let kept = self.state.pr_snapshot(&ask.pr).cloned();
+                let snapshot = kept.unwrap_or_else(|| d.snapshot.clone());
+                let d = PrDetail { snapshot, ..d };
+                let unsure = d.snapshot.mergeable == Mergeable::Unknown
+                    && d.snapshot.review == ReviewDecision::Approved;
+                match changed.or_else(|| merge_stop(&d, &required, &ask)) {
                     Some(why) => Err(conflict(format!("Nothing was merged: {why}"))),
-                    None => self.state.approved_merge_sha(&ask.pr, now).and_then(|sha| {
-                        match sha == ask.sha {
+                    None if unsure => Err(conflict(format!(
+                        "{} is still checking if this PR can merge, so nothing was merged. \
+                         Try again in a moment.",
+                        host_name(&ask.pr.provider)
+                    ))),
+                    None => self
+                        .state
+                        .approved_merge_sha(&ask.pr, ask.mine, now)
+                        .and_then(|sha| match sha == ask.sha {
                             true => Ok(()),
                             false => Err(conflict("The PR head changed".into())),
-                        }
-                    }),
+                        }),
                 }
             }
         };
         if let Err(e) = go {
             let _ = ask.reply.send(Err(e));
+            return;
+        }
+        let known = (ask.told.as_ref()).is_some_and(|t| failed.iter().all(|f| t.contains(f)));
+        if !known {
+            self.ask_about(ask, failed, now);
             return;
         }
         let target = EntityRef::Pr(ask.pr.clone());
@@ -950,5 +1045,45 @@ impl Core {
         Ok(Reply::Attachment {
             url: format!("attachment://{todo}/{file}"),
         })
+    }
+}
+
+#[cfg(test)]
+mod merge_stop_tests {
+    use super::*;
+
+    /// Only I may merge past a check that failed, and only past an optional one.
+    #[test]
+    fn a_client_or_agent_stops_at_any_failed_check() {
+        let mut snapshot = pabrica_core::fixtures::FakeState::sample().prs.remove(0);
+        snapshot.state = PrState::Open;
+        snapshot.checks = CheckRollup::Failure;
+        let d: PrDetail = serde_json::from_value(serde_json::json!({
+            "snapshot": snapshot, "author": "sam", "body_md": "",
+            "checks": [{ "name": "lint-docs", "state": "failure" }],
+            "threads": [], "comments": [], "labels": [], "from_cache": false,
+        }))
+        .unwrap();
+        for (mine, required, stops) in [
+            (false, None, Some("a check failed: lint-docs")),
+            (false, Some(false), Some("a check failed: lint-docs")),
+            (true, None, None),
+            (true, Some(false), None),
+            (true, Some(true), Some("a required check failed: lint-docs")),
+        ] {
+            let (reply, _rx) = flume::bounded(1);
+            let ask = MergeAsk {
+                pr: d.snapshot.pr.clone(),
+                method: MergeMethod::Squash,
+                sha: d.snapshot.head_sha.clone(),
+                review: Some(d.snapshot.review),
+                mine,
+                told: None,
+                reply,
+            };
+            let required = required.map(|r| ("lint-docs".to_owned(), r));
+            let got = merge_stop(&d, &required.into_iter().collect(), &ask);
+            assert_eq!(got.as_deref(), stops, "mine: {mine}");
+        }
     }
 }

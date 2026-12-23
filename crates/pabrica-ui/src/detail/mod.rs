@@ -1247,6 +1247,12 @@ impl DetailPane {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_merge_waits(&mut self, why: &str, cx: &mut Context<Self>) {
+        self.task.as_mut().unwrap().merge_waits = Some(why.into());
+        cx.notify();
+    }
+
+    #[cfg(test)]
     pub(crate) fn show_threads(&mut self, pr: pabrica_core::PrDetail, cx: &mut Context<Self>) {
         self.pr = Some(pr);
         self.set_tab(ROW_TAB_PR, cx);

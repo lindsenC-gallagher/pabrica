@@ -316,6 +316,11 @@ pub(crate) fn event(ev: &Event, at: Timestamp) -> Logged {
             Some(id.clone()),
             json!({ "title": title.lines().next(), "method": command.method(), "per_connection": per_connection, "mine": mine }),
         ),
+        Event::ConfirmEnded { id, why } => line(
+            "event.confirm_ended",
+            Some(id.clone()),
+            json!({ "why": why }),
+        ),
         Event::OrchestratorChanged { state } => line(
             "event.orchestrator_changed",
             None,
@@ -407,6 +412,7 @@ pub(crate) fn change(c: &Change, seen: &mut Seen, at: Timestamp) -> Vec<ActionRe
                 "mergeable": p.mergeable, "threads": p.open_threads, "queued": p.in_merge_queue,
             }),
         ),
+        Change::PolledPrs(prs) => ("pr.polled", String::new(), json!({ "prs": prs.len() })),
         Change::WorkItem(w) => (
             "work_item.saved",
             EntityRef::WorkItem(w.wi.clone()).key(),

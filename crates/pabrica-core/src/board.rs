@@ -233,6 +233,9 @@ pub struct TaskDetail {
     /// Where its agent, take-over and shell run: the dev container or the host, and why.
     #[serde(default)]
     pub runs_in: Option<RunsIn>,
+    /// Why its PR cannot be merged yet, for an open Merge task.
+    #[serde(default)]
+    pub merge_waits: Option<String>,
 }
 
 /// Where a row's agents, take-overs and shells run.

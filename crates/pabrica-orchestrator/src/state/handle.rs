@@ -116,8 +116,10 @@ impl State {
                     .cloned()
                     .collect();
                 let runs_in = Some(self.runs_in(&row));
+                let merge_waits = self.merge_waits(&task);
                 Reply::Task(Box::new(TaskDetail {
                     runs_in,
+                    merge_waits,
                     view: self.source().task_view(task),
                     row,
                     session,

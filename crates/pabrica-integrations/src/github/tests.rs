@@ -1597,3 +1597,65 @@ async fn a_reply_without_a_clear_answer_says_that_it_may_be_posted() {
     let e = provider(&fake).act(act(true)).await.unwrap_err();
     assert!(e.to_string().starts_with("Nothing was posted"), "{e}");
 }
+
+#[tokio::test]
+async fn which_failed_checks_are_required_comes_from_github() {
+    let page = |nodes: Value, more: bool, errors: Value| {
+        let contexts = serde_json::json!({ "nodes": nodes,
+            "pageInfo": { "hasNextPage": more, "endCursor": "c1" } });
+        let commit =
+            serde_json::json!({ "commit": { "statusCheckRollup": { "contexts": contexts } } });
+        let pr = serde_json::json!({ "commits": { "nodes": [commit] } });
+        json(
+            200,
+            &serde_json::json!({ "data": { "repository": { "pullRequest": pr } },
+            "errors": errors })
+            .to_string(),
+        )
+    };
+    let run = |name: &str, required: bool| serde_json::json!({ "__typename": "CheckRun", "name": name, "isRequired": required });
+    let status = serde_json::json!({ "__typename": "StatusContext", "context": "ci/docs", "isRequired": false });
+    let p = pr("acme/web", 12);
+
+    let fake = FakeTransport::new();
+    let first = serde_json::json!([run("build", true), run("lint", false), status]);
+    // Two workflows can have a job of one name: it is required when either is.
+    let second = serde_json::json!([run("lint", true), run("e2e", false)]);
+    fake.on(Method::Post, GQL, page(first, true, serde_json::json!([])))
+        .on(
+            Method::Post,
+            GQL,
+            page(second, false, serde_json::json!([])),
+        );
+    let got = provider(&fake).required_checks(&p).await.unwrap();
+    let want = [
+        ("build", true),
+        ("lint", true),
+        ("ci/docs", false),
+        ("e2e", false),
+    ];
+    assert_eq!(got, want.map(|(n, r)| (n.to_owned(), r)).into());
+
+    // GitHub could not answer for one of them: "not required" is not certain then.
+    let fake = FakeTransport::new();
+    let some = serde_json::json!([run("build", true), run("lint", false), null]);
+    let why = serde_json::json!([{ "message": "Something went wrong" }]);
+    fake.on(Method::Post, GQL, page(some, false, why));
+    let got = provider(&fake).required_checks(&p).await.unwrap();
+    assert_eq!(got, [("build".to_owned(), true)].into());
+}
+
+#[tokio::test]
+async fn a_poll_hands_over_what_it_saw_of_each_pr_once() {
+    let fake = FakeTransport::new();
+    quiet(&fake);
+    fake.on(Method::Post, GQL, copilot_poll());
+    let gh = provider(&fake);
+    let before = chrono::Utc::now();
+    gh.poll(&one_pr()).await.unwrap();
+    let seen = gh.take_polled();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].1.pr, one_pr().hot_prs[0]);
+    assert!(seen[0].0 >= before, "when it was asked");
+    assert!(gh.take_polled().is_empty());
+}

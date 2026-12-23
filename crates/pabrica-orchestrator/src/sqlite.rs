@@ -59,6 +59,9 @@ fn load(s: &Store) -> Result<Loaded, StoreError> {
         todos.push(v.todo);
         reminders.extend(v.reminders);
     }
+    let open = board.rows.iter().filter(|r| r.is_open());
+    let polled: Vec<PrRef> = open.filter_map(|r| r.pr.clone()).collect();
+    forget_polled(s, &polled)?;
     let history = s.history(&HistoryFilter {
         limit: u32::MAX,
         ..Default::default()
@@ -161,6 +164,7 @@ fn apply(s: &Store, c: &Change) -> Result<(), StoreError> {
         Change::Notification(n) => s.upsert_notification(n),
         Change::DeleteNotification(id) => s.delete_notification(id).map(|_| ()),
         Change::Pr(p) => s.put_pr_snapshot(p),
+        Change::PolledPrs(keep) => forget_polled(s, keep),
         Change::WorkItem(w) => s.put_work_item_snapshot(w),
         Change::Kv(k, v) => s.kv_set(k, v),
         Change::Transcript(id, ev) => s.append_session_event(id, ev),
@@ -260,8 +264,31 @@ impl EngineStore for SqliteEngineStore {
 #[derive(Clone)]
 pub struct StoreSnapshots(pub Store);
 
+const POLLED: &str = "pr.seen:";
+
 fn polled_key(pr: &PrRef) -> String {
-    format!("pr.seen:{pr}")
+    format!("{POLLED}{pr}")
+}
+
+fn forget_polled(s: &Store, keep: &[PrRef]) -> Result<(), StoreError> {
+    let keep: Vec<String> = keep.iter().map(polled_key).collect();
+    for key in s.kv_keys(POLLED)? {
+        if !keep.contains(&key) {
+            s.kv_delete(&key)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the Merge task of an open row on `pr` was closed, and not by pabrica for new commits.
+fn merge_was_closed(s: &Store, pr: &PrRef) -> Result<bool, StoreError> {
+    let mut merges = Vec::new();
+    for r in s.rows(false)?.iter().filter(|r| r.pr.as_ref() == Some(pr)) {
+        merges.extend(s.tasks_for_row(&r.id)?);
+    }
+    merges.retain(|t| t.kind == TaskKind::Merge);
+    let by_new_commits = |t: &Task| t.resolution == Some(Resolution::Superseded);
+    Ok(!merges.iter().any(Task::is_open) && merges.iter().any(|t| !by_new_commits(t)))
 }
 
 impl SnapshotStore for StoreSnapshots {
@@ -271,6 +298,10 @@ impl SnapshotStore for StoreSnapshots {
         }
         // Not polled since this copy was split off: tell what still stands, but no old reviews.
         let shared = self.0.pr_snapshot(pr).ok().flatten()?;
+        // I closed its Merge task: merge-ready is no news.
+        if pabrica_core::is_merge_ready(&shared) && merge_was_closed(&self.0, pr).unwrap_or(false) {
+            return Some(shared);
+        }
         Some(PrSnapshot {
             state: PrState::Open,
             checks: CheckRollup::None,
@@ -534,6 +565,76 @@ mod tests {
         assert!(poll(&seen, &s, &[]).is_empty());
         // The older build reads this copy.
         assert_eq!(store.pr_snapshot(&s.pr).unwrap(), Some(s));
+    }
+
+    #[tokio::test]
+    async fn a_poll_copy_goes_when_its_pr_is_no_longer_tracked() {
+        let clock = Arc::new(FakeClock::new(chrono::Utc::now()));
+        let store = Store::open_in_memory().unwrap();
+        let es = SqliteEngineStore::new(store.clone(), clock);
+        let seen = StoreSnapshots(store.clone());
+        let mut all = vec![snap(), snap(), snap()];
+        for (n, s) in all.iter_mut().enumerate() {
+            s.pr.number = n as u64 + 1;
+            seen.put(s);
+        }
+        store.kv_set("pr.other", &1).unwrap();
+        let copies = || store.kv_keys("pr.seen:").unwrap().len();
+        assert_eq!(copies(), 3);
+        let keep = vec![all[0].pr.clone(), all[1].pr.clone()];
+        es.apply(vec![Change::PolledPrs(keep)]).await.unwrap();
+        assert_eq!(copies(), 2);
+
+        // A poll that ended after its row closed left one behind: the next start takes it away.
+        let row = closed_merge_row(&store, &all[0].pr, None);
+        es.load().await.unwrap();
+        assert_eq!(store.kv_keys("pr.seen:").unwrap(), [polled_key(&all[0].pr)]);
+        assert!(row.is_open());
+        for s in &all {
+            assert!(store.pr_snapshot(&s.pr).unwrap().is_some(), "kept");
+        }
+        assert_eq!(store.kv_get::<i32>("pr.other").unwrap(), Some(1));
+    }
+
+    /// An open row on `pr` with one Merge task, closed as `closed` says.
+    fn closed_merge_row(store: &Store, pr: &PrRef, closed: Option<Resolution>) -> Row {
+        let state = pabrica_core::fixtures::FakeState::sample();
+        let mut row = state.rows[0].clone();
+        row.id = RowId::new();
+        (row.state, row.closed_at, row.pr) = (RowState::Open, None, Some(pr.clone()));
+        (row.parent, row.depends_on) = (None, vec![]);
+        store.upsert_row(&row).unwrap();
+        let mut new = NewTask::manual(row.id.clone(), "Merge PR");
+        new.kind = TaskKind::Merge;
+        let mut t = build_tasks(vec![new], &[], chrono::Utc::now(), TaskId::new).remove(0);
+        if closed.is_some() {
+            (t.status, t.resolution) = (TaskStatus::Closed, closed);
+        }
+        store.upsert_task(&t).unwrap();
+        row
+    }
+
+    /// The first poll after the update: a Merge I closed myself must not come back.
+    #[test]
+    fn a_merge_i_closed_is_not_offered_again_by_the_first_poll() {
+        for (closed, offered) in [
+            (Some(Resolution::Done), false),
+            (Some(Resolution::Cancelled), false),
+            // Closed by pabrica for new commits, which are ready now.
+            (Some(Resolution::Superseded), true),
+            (None, true),
+        ] {
+            let store = Store::open_in_memory().unwrap();
+            let mut s = snap();
+            s.review = ReviewDecision::Approved;
+            s.checks = CheckRollup::Success;
+            s.mergeable = Mergeable::Mergeable;
+            store.put_pr_snapshot(&s).unwrap();
+            closed_merge_row(&store, &s.pr, closed);
+            let evs = poll(&StoreSnapshots(store.clone()), &s, &[]);
+            let ready = |k: &EventKind| matches!(k, EventKind::PrMergeReady { .. });
+            assert_eq!(evs.iter().any(ready), offered, "{closed:?}: {evs:?}");
+        }
     }
 
     #[tokio::test]

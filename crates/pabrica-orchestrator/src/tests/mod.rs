@@ -319,6 +319,12 @@ struct FakeProvider {
     detail_reads: Arc<Mutex<Vec<bool>>>,
     /// When set, a non-fresh `pr_detail` answers from a cache fetched at this time.
     cached_at: Arc<Mutex<Option<Timestamp>>>,
+    /// Which checks the host says must pass. Empty: it does not say.
+    required: Arc<Mutex<HashMap<String, bool>>>,
+    /// How many of the next fresh reads say that the host does not know yet if it can merge.
+    unknown_reads: Arc<Mutex<u32>>,
+    /// What the next poll says it saw.
+    polled: Arc<Mutex<Vec<(Timestamp, PrSnapshot)>>>,
     /// Fresh reads fail, like a host that is down.
     fail_fresh: Arc<Mutex<bool>>,
     /// The one work item there is, and how often it was asked for.
@@ -391,6 +397,11 @@ impl Provider for FakeProvider {
             (Some(_), true) => d.body_md = "fresh".into(),
             (None, _) => {}
         }
+        let mut unknown = self.unknown_reads.lock().unwrap();
+        if fresh && *unknown > 0 {
+            *unknown -= 1;
+            d.snapshot.mergeable = Mergeable::Unknown;
+        }
         Ok(d)
     }
     async fn pr_glances(
@@ -419,6 +430,12 @@ impl Provider for FakeProvider {
             .unwrap()
             .push((wi.clone(), draft.clone()));
         Ok(())
+    }
+    fn take_polled(&self) -> Vec<(Timestamp, PrSnapshot)> {
+        std::mem::take(&mut self.polled.lock().unwrap())
+    }
+    async fn required_checks(&self, _pr: &PrRef) -> Result<HashMap<String, bool>, ProviderError> {
+        Ok(self.required.lock().unwrap().clone())
     }
     async fn refresh_pr(&self, _pr: &PrRef) -> Result<Vec<IntegrationEvent>, ProviderError> {
         Ok(std::mem::take(&mut *self.refreshed.lock().unwrap()))

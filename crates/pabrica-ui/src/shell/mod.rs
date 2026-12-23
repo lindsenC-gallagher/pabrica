@@ -188,6 +188,8 @@ struct Preview {
 
 pub struct Workspace {
     engine: EngineHandle,
+    /// The open questions of the engine, and the dialog of each.
+    asked: Vec<(String, gpui_component::dialog::DialogId)>,
     page: Page,
     open: Option<EntityRef>,
     nav: NavStack,
@@ -534,6 +536,7 @@ impl Workspace {
         });
         let mut ws = Self {
             engine,
+            asked: Vec::new(),
             page: Page::Board,
             open: None,
             nav: NavStack::default(),

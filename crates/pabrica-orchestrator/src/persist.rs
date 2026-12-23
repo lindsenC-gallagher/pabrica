@@ -53,6 +53,8 @@ pub enum Change {
     Notification(Notification),
     DeleteNotification(NotificationId),
     Pr(PrSnapshot),
+    /// The PRs polled from now on: what polls saw of any other one is not needed any more.
+    PolledPrs(Vec<PrRef>),
     WorkItem(WorkItemSnapshot),
     Kv(String, serde_json::Value),
     Transcript(SessionId, AgentEventRecord),
@@ -181,6 +183,7 @@ impl EngineStore for MemoryStore {
                 Change::Notification(x) => upsert(&mut s.notifications, x, |r| r.id.clone()),
                 Change::DeleteNotification(id) => s.notifications.retain(|t| t.id != id),
                 Change::Pr(x) => upsert(&mut s.prs, x, |r| r.pr.clone()),
+                Change::PolledPrs(_) => {}
                 Change::WorkItem(x) => upsert(&mut s.work_items, x, |r| r.wi.clone()),
                 Change::Kv(k, v) => {
                     s.kv.insert(k, v);

@@ -90,6 +90,11 @@ impl Core {
                 self.state.session_gone(&session, None, now);
             }
             Internal::Integration(evs) => self.integration(evs),
+            Internal::PolledPrs(all) => {
+                for (asked, s) in all {
+                    self.state.on_pr_polled(s, asked, now);
+                }
+            }
             // A poll that finished as its provider was stopped is stale.
             Internal::PollStarted(id, round) if self.providers.contains_key(&id) => {
                 self.set_activity(poll_key(&id), Some(poll_label(&id, &round)));

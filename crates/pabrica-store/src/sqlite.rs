@@ -141,6 +141,16 @@ impl Store {
         })
     }
 
+    /// Every key that starts with `prefix`.
+    pub fn kv_keys(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        self.read(|c| {
+            let mut st = c.prepare_cached("SELECT key FROM kv WHERE key >= ?1 AND key < ?2")?;
+            let end = format!("{prefix}\u{10ffff}");
+            let keys = st.query_map([prefix, &end], |r| r.get(0))?;
+            Ok(keys.collect::<Result<_, _>>()?)
+        })
+    }
+
     /// Records an integration event key. False if it was already seen.
     pub fn mark_event_seen(&self, key: &str, now: Timestamp) -> Result<bool, StoreError> {
         self.write(|tx| {

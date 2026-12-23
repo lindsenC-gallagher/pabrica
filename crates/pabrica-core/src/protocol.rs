@@ -2326,6 +2326,11 @@ pub enum Event {
         #[serde(default)]
         mine: bool,
     },
+    /// The question `id` needs no answer any more, and why.
+    ConfirmEnded {
+        id: String,
+        why: String,
+    },
     OrchestratorChanged {
         state: OrchestratorState,
     },
@@ -2372,7 +2377,8 @@ impl Event {
             | Event::ShowPod { .. }
             | Event::Action { .. }
             | Event::Focus
-            | Event::ConfirmRequest { .. } => Topic::App,
+            | Event::ConfirmRequest { .. }
+            | Event::ConfirmEnded { .. } => Topic::App,
             Event::OrchestratorChanged { .. } => Topic::Orchestrator,
             Event::Activity { .. } => Topic::Board,
             Event::LspDiagnostics { .. } | Event::LspNote { .. } => Topic::Lsp,
@@ -2387,7 +2393,10 @@ impl Event {
     pub fn ui_only(&self) -> bool {
         matches!(
             self,
-            Event::ConfirmRequest { .. } | Event::LspDiagnostics { .. } | Event::LspNote { .. }
+            Event::ConfirmRequest { .. }
+                | Event::ConfirmEnded { .. }
+                | Event::LspDiagnostics { .. }
+                | Event::LspNote { .. }
         )
     }
 }

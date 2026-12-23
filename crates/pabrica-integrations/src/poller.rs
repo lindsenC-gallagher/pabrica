@@ -41,6 +41,7 @@ impl Default for PollerConfig {
 pub struct PollUpdate {
     pub provider: ProviderId,
     pub events: Vec<IntegrationEvent>,
+    pub polled: Vec<(Timestamp, pabrica_core::PrSnapshot)>,
     pub health: IntegrationHealth,
 }
 
@@ -181,6 +182,7 @@ async fn run(
         let update = PollUpdate {
             provider: id.clone(),
             events,
+            polled: provider.take_polled(),
             health: IntegrationHealth {
                 id: id.clone(),
                 state: health_state(err.as_ref()),

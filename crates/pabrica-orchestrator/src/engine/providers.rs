@@ -362,24 +362,28 @@ impl Core {
                 if !u.events.is_empty() && tx.send(Internal::Integration(u.events)).is_err() {
                     break;
                 }
+                if !u.polled.is_empty() && tx.send(Internal::PolledPrs(u.polled)).is_err() {
+                    break;
+                }
             }
         });
         Some(handle)
     }
 
-    /// A merge nobody confirms within ten minutes is refused, so its caller gets an answer.
+    /// Ends the questions that need no answer any more, so their callers get one.
     pub(super) fn expire_confirms(&mut self, now: Timestamp) {
         let cutoff = now - chrono::Duration::minutes(10);
-        let old: Vec<String> = self
-            .confirms
-            .iter()
-            .filter(|(_, c)| c.1 < cutoff)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in old {
+        let over = |(id, (ask, asked)): (&String, &(MergeAsk, Timestamp))| {
+            let late = (*asked < cutoff).then_some("The merge was not confirmed in time");
+            let gone = self.state.merge_is_over(&ask.pr);
+            Some((id.clone(), gone.or(late)?))
+        };
+        let old: Vec<(String, &str)> = self.confirms.iter().filter_map(over).collect();
+        for (id, why) in old {
             if let Some((ask, _)) = self.confirms.remove(&id) {
-                let msg = "The merge was not confirmed in time";
-                let _ = (ask.reply).send(Err(EngineError::new(ErrorCode::Denied, msg)));
+                let _ = (ask.reply).send(Err(EngineError::new(ErrorCode::Denied, why)));
+                let why = why.into();
+                self.bus.publish(Event::ConfirmEnded { id, why });
             }
         }
         // An API call nobody answers is denied after two minutes.
@@ -394,6 +398,8 @@ impl Core {
             if let Some(a) = self.approvals.remove(&id) {
                 let msg = "Nobody allowed this call in the pabrica window in time";
                 let _ = a.reply.send(Err(EngineError::new(ErrorCode::Denied, msg)));
+                let why = msg.into();
+                self.bus.publish(Event::ConfirmEnded { id, why });
             }
         }
         self.allowed.retain(|_, until| *until > now);

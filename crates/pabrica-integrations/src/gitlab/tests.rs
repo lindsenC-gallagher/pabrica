@@ -1254,3 +1254,22 @@ async fn a_reply_without_a_clear_answer_says_that_it_may_be_posted() {
         assert_eq!(says, maybe, "{note} {put}: {e}");
     }
 }
+
+#[tokio::test]
+async fn which_failed_jobs_are_required_comes_from_the_merge_status() {
+    for (status, build) in [
+        ("ci_must_pass", Some(true)),
+        ("security_policy_pipeline_check", Some(true)),
+        ("mergeable", Some(false)),
+        ("not_approved", None),
+    ] {
+        let fake = FakeTransport::new();
+        let mr = mr42_with(|m| m["detailed_merge_status"] = status.into());
+        fake.on(Method::Get, P42, mr)
+            .on(Method::Get, JOBS_FAILED, ok("jobs_failed_901"));
+        let got = provider(&fake).required_checks(&web42()).await.unwrap();
+        assert_eq!(got.get("unit-tests").copied(), build, "{status}");
+        // `allow_failure: true` in the pipeline.
+        assert_eq!(got.get("e2e-nightly"), Some(&false), "{status}");
+    }
+}

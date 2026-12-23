@@ -69,6 +69,8 @@ pub(super) fn internal_record(m: &Internal, at: Timestamp) -> Option<ActionRecor
                 "work_items": t.work_items.len(), "issues": t.issues.len(),
             }),
         ),
+        // Each one that changes something is logged as it is saved.
+        Internal::PolledPrs(_) => None,
         Internal::Identity(i) => line(Poll, "identity.known", i.provider.to_string(), Value::Null),
         Internal::PrDetail(d) => line(Poll, "pr.detail", pr(&d.snapshot.pr), Value::Null),
         Internal::WorkItemDetail(d) => {

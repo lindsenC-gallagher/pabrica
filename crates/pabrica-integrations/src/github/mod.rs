@@ -117,6 +117,8 @@ struct State {
     seen: crate::provider::SeenKeys,
     /// Events built in a round that later failed; sent with the next good round.
     pending: Vec<IntegrationEvent>,
+    /// Handed over by `take_polled`.
+    polled: Vec<(pabrica_core::Timestamp, pabrica_core::PrSnapshot)>,
     last_cold: Option<Instant>,
     last_discovery: Option<Instant>,
     next_notifications: Option<Instant>,
@@ -291,6 +293,7 @@ impl GithubProvider {
     ) -> Result<Vec<IntegrationEvent>, ProviderError> {
         let mut out = Vec::new();
         for chunk in prs.chunks(self.cfg.batch_size.max(1)) {
+            let asked = chrono::Utc::now();
             let body = serde_json::json!({ "query": graphql::batch_query(chunk, &me.login) });
             let resp: Response<HashMap<String, Option<RepoNode>>> = match self.graphql(&body).await
             {
@@ -316,7 +319,7 @@ impl GithubProvider {
                     state!(self).pending.append(&mut out);
                     return Err(e);
                 }
-                out.extend(self.observe(pr, &node, me)?);
+                out.extend(self.observe(pr, &node, me, asked)?);
                 self.keep_teams(pr, &node, me).await?;
             }
         }
@@ -402,6 +405,7 @@ impl GithubProvider {
         pr: &PrRef,
         node: &PrNode,
         me: &Identity,
+        asked: pabrica_core::Timestamp,
     ) -> Result<Vec<IntegrationEvent>, ProviderError> {
         let mut snap = node.snapshot(pr);
         // Only someone else's PR has a review of mine worth tracking.
@@ -417,6 +421,7 @@ impl GithubProvider {
             &self.cfg.test_check_pattern,
         );
         self.snapshots.put(&snap);
+        state!(self).polled.push((asked, snap.clone()));
         if snap.state == pabrica_core::PrState::Open {
             let target = EntityRef::Pr(pr.clone());
             let threads = node
@@ -841,6 +846,11 @@ impl Provider for GithubProvider {
         }
     }
 
+    fn take_polled(&self) -> Vec<(pabrica_core::Timestamp, pabrica_core::PrSnapshot)> {
+        let st = self.state.lock();
+        st.map_or_else(|_| Vec::new(), |mut s| std::mem::take(&mut s.polled))
+    }
+
     fn has_copy(&self, target: &EntityRef) -> bool {
         let EntityRef::Pr(pr) = target else {
             return false;
@@ -1151,6 +1161,38 @@ impl Provider for GithubProvider {
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    async fn required_checks(&self, pr: &PrRef) -> Result<HashMap<String, bool>, ProviderError> {
+        let mut out = HashMap::new();
+        let mut after: Option<String> = None;
+        let mut sure = true;
+        for _ in 0..MAX_PAGES {
+            let resp: Response<serde_json::Value> = self
+                .graphql(&graphql::required_request(pr, after.as_deref()))
+                .await?;
+            sure &= resp.errors.is_empty();
+            let data = resp.data.unwrap_or_default();
+            let commit = "/repository/pullRequest/commits/nodes/0/commit";
+            let contexts = data.pointer(&format!("{commit}/statusCheckRollup/contexts"));
+            let Some(contexts) = contexts else { break };
+            for c in contexts["nodes"].as_array().into_iter().flatten() {
+                let name = c["name"].as_str().or(c["context"].as_str());
+                if let (Some(name), Some(required)) = (name, c["isRequired"].as_bool()) {
+                    // Two workflows can have a job of one name.
+                    *out.entry(name.to_owned()).or_default() |= required;
+                }
+            }
+            let page = &contexts["pageInfo"];
+            after = page["endCursor"].as_str().map(str::to_owned);
+            if page["hasNextPage"] != true || after.is_none() {
+                break;
+            }
+        }
+        if !sure {
+            out.retain(|_, required| *required);
+        }
+        Ok(out)
     }
 
     async fn refresh_pr(&self, pr: &PrRef) -> Result<Vec<IntegrationEvent>, ProviderError> {

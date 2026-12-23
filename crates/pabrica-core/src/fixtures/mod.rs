@@ -369,6 +369,7 @@ impl FakeState {
                     deps,
                     roster: self.agents.clone(),
                     runs_in: None,
+                    merge_waits: None,
                     history: Vec::new(),
                     runs: self
                         .sessions

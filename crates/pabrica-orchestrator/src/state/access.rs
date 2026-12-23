@@ -93,6 +93,7 @@ impl State {
     pub fn approved_merge_sha(
         &mut self,
         pr: &PrRef,
+        despite_checks: bool,
         now: Timestamp,
     ) -> Result<String, EngineError> {
         let merges: Vec<(TaskId, Option<String>, bool)> = self
@@ -113,14 +114,15 @@ impl State {
             .map(|s| s.head_sha.clone())
             .filter(|h| !h.is_empty());
         // A pipeline Merge has no event key: it approves the head while the PR is still merge-ready.
-        let ready = self
-            .pr_snapshot(pr)
-            .is_some_and(pabrica_core::is_merge_ready);
+        let snap = self.pr_snapshot(pr);
+        // I may merge past an optional check that failed, also when that kept it from being offered.
+        let past = despite_checks && snap.is_some_and(|s| s.checks == CheckRollup::Failure);
+        let ready = snap.is_some_and(|s| pabrica_core::is_merge_ready(&as_asked(s, past)));
         let mut approved = None;
         let mut moved = false;
         for (id, sha, armed) in merges {
             match (&head, sha) {
-                (Some(h), None) if armed && ready => approved = Some(h.clone()),
+                (Some(h), None) if (armed || despite_checks) && ready => approved = Some(h.clone()),
                 (Some(h), Some(s)) if *h != s => {
                     moved = true;
                     let _ = self.move_task(
@@ -136,23 +138,64 @@ impl State {
                 (_, None) => {}
             }
         }
-        let why = self.pr_snapshot(pr).and_then(not_ready);
-        if let (None, false, Some(why)) = (&approved, moved, why) {
-            return Err(EngineError::new(
-                ErrorCode::Conflict,
-                format!("This PR is not ready to merge: {why}"),
-            ));
-        }
         approved.ok_or_else(|| {
-            EngineError::new(
-                ErrorCode::Conflict,
-                format!(
+            let why = match moved {
+                true => format!(
                     "New commits landed after this PR was ready to merge. Merge comes back for \
                      your review when {} is ready.",
                     short_sha(head.as_deref().unwrap_or_default())
                 ),
-            )
+                false => self.why_not_ready(pr, false).unwrap_or_else(|| {
+                    "This PR became ready to merge just now. Try again in a moment.".into()
+                }),
+            };
+            EngineError::new(ErrorCode::Conflict, why)
         })
+    }
+
+    /// Why the open Merge task `t` cannot be merged yet, also on purpose.
+    pub(crate) fn merge_waits(&self, t: &Task) -> Option<String> {
+        if t.kind != TaskKind::Merge || !t.is_open() || merge_sha(t).is_some() {
+            return None;
+        }
+        match self.row(&t.row_id).ok()?.pr.as_ref() {
+            Some(pr) => self.why_not_ready(pr, true),
+            None => Some("This row has no PR to merge yet.".into()),
+        }
+    }
+
+    /// What keeps `pr` from being merged, and the steps of its row that come first.
+    fn why_not_ready(&self, pr: &PrRef, despite_checks: bool) -> Option<String> {
+        let Some(s) = self.pr_snapshot(pr).filter(|s| !s.head_sha.is_empty()) else {
+            return Some("pabrica has not read this PR yet. Refresh it, then try again.".into());
+        };
+        let past = despite_checks && s.checks == CheckRollup::Failure;
+        let mut why = format!(
+            "This PR is not ready to merge: {}.",
+            not_ready(&as_asked(s, past))?
+        );
+        let merges = self.open_merges(pr);
+        let mut first: Vec<&str> = Vec::new();
+        for m in self.tasks.iter().filter(|t| merges.contains(&t.id)) {
+            let deps = self.tasks.iter().filter(|t| m.depends_on.contains(&t.id));
+            first.extend(deps.filter(|t| t.is_open()).map(|t| t.title.as_str()));
+        }
+        if !first.is_empty() {
+            why += &format!(" To do first: {}.", first.join(", "));
+        }
+        Some(why)
+    }
+
+    /// Why a question about merging `pr` needs no answer any more.
+    pub(crate) fn merge_is_over(&self, pr: &PrRef) -> Option<&'static str> {
+        match self.pr_snapshot(pr).map(|s| s.state) {
+            Some(PrState::Merged) => Some("This PR was already merged, so nothing is left to do."),
+            Some(PrState::Closed) => Some("This PR was closed, so nothing was merged."),
+            _ if self.open_merges(pr).is_empty() => {
+                Some("The Merge task was closed, so nothing was merged.")
+            }
+            _ => None,
+        }
     }
 
     pub fn orchestrator(&self) -> OrchestratorState {
@@ -264,6 +307,19 @@ impl State {
     }
 }
 
+/// `s` as I am asked about it: `past` failed checks, and with a host that is still working it out,
+/// because the read before the merge waits for the answer.
+fn as_asked(s: &PrSnapshot, past: bool) -> PrSnapshot {
+    let mut s = s.clone();
+    if past {
+        s.checks = CheckRollup::Success;
+    }
+    if s.mergeable == Mergeable::Unknown {
+        s.mergeable = Mergeable::Mergeable;
+    }
+    s
+}
+
 /// The first thing that keeps a PR from being merge-ready.
 fn not_ready(s: &PrSnapshot) -> Option<&'static str> {
     Some(match s {
@@ -271,7 +327,9 @@ fn not_ready(s: &PrSnapshot) -> Option<&'static str> {
         _ if s.is_done() => "it is not open",
         _ if s.draft => "it is a draft",
         _ if s.review != ReviewDecision::Approved => "it is not approved",
-        _ if s.checks != CheckRollup::Success => "its checks have not all passed",
-        _ => "it conflicts with its base or is behind it",
+        _ if matches!(s.mergeable, Mergeable::Conflict | Mergeable::Behind) => {
+            "it conflicts with its base or is behind it"
+        }
+        _ => "its checks have not all passed",
     })
 }

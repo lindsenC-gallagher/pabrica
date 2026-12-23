@@ -860,7 +860,7 @@ fn actions(
             retry_actions(row, cx)
         }
         (TaskKind::Signoff, true) => signoff_actions(row, t.row.pr.is_some(), cx),
-        (TaskKind::Merge, true) => merge_actions(row, cx),
+        (TaskKind::Merge, true) => merge_actions(row, t, cx),
         (_, true) => open_actions(row, task, cx),
         (_, false) => closed_actions(row, task, cx),
     };
@@ -1134,16 +1134,27 @@ fn signoff_actions(row: Div, pr: bool, cx: &mut Context<DetailPane>) -> Div {
     )
 }
 
-fn merge_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
+fn merge_actions(row: Div, t: &pabrica_core::TaskDetail, cx: &mut Context<DetailPane>) -> Div {
     let pane = cx.entity().downgrade();
-    row.child(
-        Button::new("merge")
+    let ready = t.merge_waits.is_none();
+    // A lost approval has its own box above.
+    let why = t
+        .merge_waits
+        .clone()
+        .filter(|_| t.view.task.waits.is_none());
+    let row = row.children(why.map(|why| {
+        let line = div().w_full().text_sm().text_color(cx.theme().warning);
+        line.child(why).debug_selector(|| "merge-waits".into())
+    }));
+    row.children(ready.then(|| {
+        let merge = Button::new("merge")
             .label("Merge")
             .small()
             .primary()
             .child(crate::keymap::key_hint("Shift+M"))
-            .on_click(cx.listener(|this, _, _, cx| this.merge(cx))),
-    )
+            .on_click(cx.listener(|this, _, _, cx| this.merge(cx)));
+        div().child(merge).debug_selector(|| "merge-button".into())
+    }))
     .child(
         Button::new("not-yet")
             .label("Not yet")

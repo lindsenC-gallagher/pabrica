@@ -9,7 +9,7 @@ mod rest;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -112,6 +112,8 @@ struct State {
     seen: crate::provider::SeenKeys,
     /// Events built in a round that later failed; sent with the next good round.
     pending: Vec<IntegrationEvent>,
+    /// Handed over by `take_polled`.
+    polled: Vec<(pabrica_core::Timestamp, pabrica_core::PrSnapshot)>,
     last_cold: Option<Instant>,
     last_todos: Option<Instant>,
     last_discovery: Option<Instant>,
@@ -290,6 +292,7 @@ impl GitlabProvider {
         pr: &PrRef,
         me: &Identity,
     ) -> Result<Vec<IntegrationEvent>, ProviderError> {
+        let asked = chrono::Utc::now();
         let prev = self.snapshots.get(pr);
         let mut o = match self.observe(pr, prev.as_ref()).await {
             Err(ProviderError::NotFound(_)) => {
@@ -311,6 +314,7 @@ impl GitlabProvider {
             &self.cfg.test_check_pattern,
         );
         self.snapshots.put(&o.snap);
+        state!(self).polled.push((asked, o.snap.clone()));
         if o.snap.state == PrState::Open {
             let target = EntityRef::Pr(pr.clone());
             let threads = o
@@ -695,6 +699,11 @@ impl Provider for GitlabProvider {
         }
     }
 
+    fn take_polled(&self) -> Vec<(pabrica_core::Timestamp, pabrica_core::PrSnapshot)> {
+        let st = self.state.lock();
+        st.map_or_else(|_| Vec::new(), |mut s| std::mem::take(&mut s.polled))
+    }
+
     fn has_copy(&self, target: &EntityRef) -> bool {
         let EntityRef::Pr(pr) = target else {
             return false;
@@ -901,6 +910,29 @@ impl Provider for GitlabProvider {
             .client
             .get_image(target.as_deref().unwrap_or(url), &hosts)
             .await?)
+    }
+
+    /// GitLab requires the pipeline as a whole, and only a job without `allow_failure` fails it.
+    async fn required_checks(&self, pr: &PrRef) -> Result<HashMap<String, bool>, ProviderError> {
+        let mr: rest::Mr = self.get(self.mr_api(pr, "")).await?;
+        let pipeline = match mr.detailed_merge_status.as_deref() {
+            Some("ci_must_pass" | "security_policy_pipeline_check") => Some(true),
+            Some("mergeable") => Some(false),
+            // It names one reason only, so another one can hide the pipeline.
+            _ => None,
+        };
+        let mut out = HashMap::new();
+        for job in self.jobs(&mr, pr, true).await? {
+            let required = if job.allow_failure {
+                Some(false)
+            } else {
+                pipeline
+            };
+            if let Some(required) = required {
+                *out.entry(job.name).or_default() |= required;
+            }
+        }
+        Ok(out)
     }
 
     async fn refresh_pr(&self, pr: &PrRef) -> Result<Vec<IntegrationEvent>, ProviderError> {

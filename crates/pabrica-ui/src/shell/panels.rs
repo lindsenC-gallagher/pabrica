@@ -157,6 +157,13 @@ impl Workspace {
                 let text = confirm_text(&title, command.method(), mine);
                 self.confirm(id, text, per_connection, window, cx)
             }
+            Event::ConfirmEnded { id, why } => {
+                let asked = self.asked.iter().position(|(q, _)| *q == id);
+                if let Some((_, dialog)) = asked.map(|i| self.asked.remove(i)) {
+                    window.close_dialog_by_id(dialog, cx);
+                    window.push_notification(why, cx);
+                }
+            }
             _ => {}
         }
     }
@@ -174,17 +181,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let engine = self.engine.clone();
-        window.open_alert_dialog(cx, move |alert, window, cx| {
+        let (question, ws) = (id.clone(), cx.entity().downgrade());
+        let dialog = window.open_alert_dialog(cx, move |alert, window, cx| {
             let answer = |label: &'static str, key, allow: bool, for_connection: bool| {
-                let (engine, id) = (engine.clone(), id.clone());
+                let (engine, id, ws) = (engine.clone(), id.clone(), ws.clone());
                 let name = format!("confirm-{label}");
                 let run = move |window: &mut Window, cx: &mut gpui::App| {
                     let id = id.clone();
                     let cmd = Command::AppConfirm {
-                        id,
+                        id: id.clone(),
                         allow,
                         for_connection,
                     };
+                    let _ = ws.update(cx, |w, _| w.asked.retain(|(q, _)| *q != id));
                     send(&engine, cmd, cx);
                     window.close_dialog(cx);
                 };
@@ -200,7 +209,8 @@ impl Workspace {
                 buttons.push(answer("Allow for 10 minutes", Some('t'), true, true));
             }
             buttons.push(answer(text.yes, Some('y'), true, false).primary());
-            let (engine, id, mine) = (engine.clone(), id.clone(), text.mine);
+            let (engine, id, ws) = (engine.clone(), id.clone(), ws.clone());
+            let mine = text.mine;
             let alert = alert
                 .title(text.head.clone())
                 .width(px(560.))
@@ -223,6 +233,7 @@ impl Workspace {
                         })),
                 )
                 .on_cancel(move |_, _, cx| {
+                    let _ = ws.update(cx, |w, _| w.asked.retain(|(q, _)| *q != id));
                     if mine {
                         let cmd = Command::AppConfirm {
                             id: id.clone(),
@@ -235,6 +246,7 @@ impl Workspace {
                 });
             ask::answers(alert, buttons)
         });
+        self.asked.push((question, dialog));
     }
 
     /// The tab in front of the page, for `app.screen`, with what it shows.
