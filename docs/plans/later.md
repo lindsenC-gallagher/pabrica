@@ -2,10 +2,10 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
-- **Export the config, secrets included (2026-12-23).** "add a way to export the config, even secrets. need to think of some way to validate this and not callable via api". Proposed, waiting for the user's OK on how to validate:
+- **Export the config, secrets included (2026-12-23).** "add a way to export the config, even secrets. need to think of some way to validate this and not callable via api". **Decided (2026-12-23):** "windows hello should be enough", so no passphrase.
   - **What it writes:** one file with `config.yaml`, themes, dashboards, REST files and timesheet rules. Secrets are a separate tick box, off by default, and the dialog lists their names first.
-  - **Proving it is me:** Windows Hello (face, fingerprint or PIN), asked every time secrets are included, with the Windows password when Hello is not set up. If neither can be checked, secrets are not exported.
-  - **Protecting the file:** with secrets in it, the whole file is encrypted with a passphrase I type twice. pabrica never stores the passphrase and never writes secrets in plain text, not even to a temporary file.
+  - **Proving it is me:** Windows Hello (face, fingerprint or PIN), asked every time secrets are included. If Hello is not set up or cannot be checked, secrets are not exported and the dialog says why.
+  - **The file:** secrets in it are readable, since there is no passphrase. The dialog says so, the file can be read only by my Windows account, and the save box warns when the folder is synced (OneDrive) or inside a git repo.
   - **Not callable via the API:** no API method, no `app.action` name, no CLI command. Only a click or key in Settings starts it. The debug switches `PABRICA_E2E_SOCKET_AS_UI` and `PABRICA_UI_DEMO` must not reach it either (see item 4 of "Security review: API" below). Agents and Ask Claude cannot start it, and the action log records only that an export happened and which names were in it.
   - **Import:** the other half. It checks the file is whole and unchanged, shows what would change, and backs up the current config first. It replaces an existing secret only when I tick it.
   - **Limit:** this stops agents and scripts that go through pabrica. A program running as me on this PC can already read the Windows keystore directly.
