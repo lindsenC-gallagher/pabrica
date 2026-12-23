@@ -1539,7 +1539,8 @@ fn unsaved_edits_come_back_from_the_recovery_file() {
     let (page, cx) = open(&mut app, d.path().to_path_buf());
     page.update_in(cx, |p, window, cx| {
         for l in lost.clone() {
-            p.take_back(l, window, cx);
+            assert!(p.take_back(l.clone(), window, cx));
+            assert!(!p.take_back(l, window, cx), "it has text already");
         }
         let names = |all: Vec<crate::recovery::Lost>| {
             let mut all: Vec<_> = all.into_iter().map(|l| (l.name, l.text)).collect();

@@ -113,7 +113,11 @@ impl Drafts {
     }
 
     /// Newer edits here win.
-    pub(super) fn take_back(&mut self, lost: crate::recovery::Lost, cx: &mut Context<Self>) {
+    pub(super) fn take_back(
+        &mut self,
+        lost: crate::recovery::Lost,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let mut base = Base::default();
         base.set(lost.base.map(String::into_bytes));
         let draft = Draft {
@@ -121,8 +125,13 @@ impl Drafts {
             base,
             refused: None,
         };
-        self.0.entry(PathBuf::from(lost.name)).or_insert(draft);
+        let path = PathBuf::from(lost.name);
+        if self.0.contains_key(&path) {
+            return false;
+        }
+        self.0.insert(path, draft);
         cx.notify();
+        true
     }
 
     pub fn take(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<Draft> {

@@ -175,9 +175,14 @@ impl RestPage {
     }
 
     /// Opens the file with the edits a past run left unsaved. Newer edits here win.
-    pub(super) fn take_back(&mut self, lost: Lost, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn take_back(
+        &mut self,
+        lost: Lost,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.has_unsaved(&lost.name, cx) {
-            return;
+            return false;
         }
         if self.open_name() == Some(&lost.name) {
             self.open = None;
@@ -190,6 +195,7 @@ impl RestPage {
         };
         self.drafts.insert(lost.name.clone(), draft);
         self.open_file(&lost.name, window, cx);
+        true
     }
 
     /// Saves every file with unsaved edits, and stops at one that cannot be saved or needs an answer.

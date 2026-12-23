@@ -25,7 +25,13 @@ pub struct Lost {
 }
 
 type Texts = Box<dyn Fn(&App) -> Vec<Lost>>;
-type PutBack = Rc<dyn Fn(Lost, &mut Window, &mut App)>;
+type PutBack = Rc<dyn Fn(Lost, &mut Window, &mut App) -> bool>;
+
+/// The version of the file. The first one was a bare list with no version.
+const VERSION: u32 = 1;
+
+type Row<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
+type OwnedRow = (String, String, String, Option<String>);
 
 #[derive(Default)]
 struct Recovery {
@@ -55,16 +61,18 @@ pub fn keep<T: 'static>(
     all.push(Box::new(texts));
 }
 
-/// `editor` takes back texts of `kind`, as unsaved edits.
+/// `editor` takes back texts of `kind`, as unsaved edits. It says false when it does not, for
+/// one because it has newer text; I then get the text on the clipboard.
 pub fn put_back<T: 'static>(
     kind: &'static str,
     editor: &Entity<T>,
     cx: &mut App,
-    take: impl Fn(&mut T, Lost, &mut Window, &mut Context<T>) + 'static,
+    take: impl Fn(&mut T, Lost, &mut Window, &mut Context<T>) -> bool + 'static,
 ) {
     let weak = editor.downgrade();
     let take = move |lost: Lost, window: &mut Window, cx: &mut App| {
-        let _ = weak.update(cx, |t, cx| take(t, lost, window, cx));
+        let taken = weak.update(cx, |t, cx| take(t, lost, window, cx));
+        taken.unwrap_or(false)
     };
     let all = &mut cx.default_global::<Recovery>().put_back;
     all.push((kind, Rc::new(take)));
@@ -73,6 +81,11 @@ pub fn put_back<T: 'static>(
 /// I said to lose it.
 pub fn drop_all(cx: &mut App) {
     cx.default_global::<Recovery>().dropped = true;
+}
+
+/// The app did not end after all, so that answer no longer counts.
+pub fn keep_again(cx: &mut App) {
+    cx.default_global::<Recovery>().dropped = false;
 }
 
 /// Writes what is unsaved as the app ends, and offers what the last run left in `file`.
@@ -91,7 +104,7 @@ pub fn start(file: PathBuf, window: &mut Window, cx: &mut App) {
             window.defer(cx, offer);
         }
         Err(e) => window.defer(cx, move |window, cx| {
-            let text = format!("Unsaved text from the last run could not be read: {e}");
+            let text = format!("Unsaved text from the last run could not be read: {e}.");
             window.push_notification(text, cx);
         }),
     }
@@ -105,13 +118,14 @@ fn write(cx: &mut App) {
     if new.is_empty() {
         return;
     }
-    // An offer that got no answer yet must not be written over.
-    let rows: Vec<_> = r.waiting.iter().chain(&new).collect();
-    let rows: Vec<_> = rows
+    // An offer with no answer yet is kept, after the newer text: the first one goes to the editor.
+    let all = new
         .iter()
-        .map(|l| (&l.kind, &l.name, &l.text, &l.base))
+        .chain(r.waiting.iter().filter(|w| !new.contains(w)));
+    let rows: Vec<Row> = all
+        .map(|l| (&*l.kind, &*l.name, &*l.text, l.base.as_deref()))
         .collect();
-    let bytes = serde_json::to_vec(&rows).map_err(std::io::Error::other);
+    let bytes = serde_json::to_vec(&(VERSION, rows)).map_err(std::io::Error::other);
     let saved = bytes.and_then(|b| seal(&b)).and_then(|b| {
         if let Some(dir) = r.file.parent() {
             std::fs::create_dir_all(dir)?;
@@ -127,11 +141,20 @@ fn write(cx: &mut App) {
 
 fn read(file: &Path) -> std::io::Result<Vec<Lost>> {
     let bytes = match std::fs::read(file) {
-        Ok(b) => open(&b)?,
+        Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
-    let rows: Vec<(String, String, String, Option<String>)> = serde_json::from_slice(&bytes)?;
+    let rows = match open(&bytes).and_then(|b| rows(&b)) {
+        Ok(rows) => rows,
+        Err(e) => {
+            // Out of the way, so the next start does not warn again.
+            let bad = file.with_extension("bad");
+            std::fs::rename(file, &bad)?;
+            let why = format!("{e}. The file is kept as {}", bad.display());
+            return Err(std::io::Error::other(why));
+        }
+    };
     let lost = rows.into_iter().map(|(kind, name, text, base)| Lost {
         kind,
         name,
@@ -139,6 +162,16 @@ fn read(file: &Path) -> std::io::Result<Vec<Lost>> {
         base,
     });
     Ok(lost.collect())
+}
+
+fn rows(bytes: &[u8]) -> std::io::Result<Vec<OwnedRow>> {
+    if let Ok((version, rows)) = serde_json::from_slice::<(u32, Vec<OwnedRow>)>(bytes) {
+        return match version {
+            VERSION => Ok(rows),
+            _ => Err(std::io::Error::other("a newer pabrica wrote it")),
+        };
+    }
+    Ok(serde_json::from_slice(bytes)?)
 }
 
 fn shown(l: &Lost) -> String {
@@ -189,18 +222,29 @@ fn answered(cx: &mut App) -> Vec<Lost> {
 }
 
 fn restore(window: &mut Window, cx: &mut App) {
-    let mut boxes = Vec::new();
+    let (mut boxes, mut refused) = (Vec::new(), Vec::new());
     for lost in answered(cx) {
         let all = &cx.default_global::<Recovery>().put_back;
         let take = all.iter().find(|(kind, _)| *kind == lost.kind);
-        match take.map(|(_, take)| take.clone()) {
-            Some(take) => take(lost, window, cx),
-            None => boxes.push(format!("{}:\n{}", lost.name, lost.text)),
+        let take = take.map(|(_, take)| take.clone());
+        if take.is_some_and(|take| take(lost.clone(), window, cx)) {
+            continue;
         }
+        if lost.kind != BOX {
+            refused.push(shown(&lost));
+        }
+        boxes.push(format!("{}:\n{}", shown(&lost), lost.text));
     }
     if !boxes.is_empty() {
         cx.write_to_clipboard(ClipboardItem::new_string(boxes.join("\n\n")));
-        window.push_notification("The text typed in boxes is on the clipboard.", cx);
+        let text = match refused.is_empty() {
+            true => "The text typed in boxes is on the clipboard.".to_owned(),
+            false => format!(
+                "Not put back, because it has newer text or is gone: {}. The older text is on the clipboard.",
+                refused.join(", ")
+            ),
+        };
+        window.push_notification(text, cx);
     }
 }
 
@@ -325,7 +369,14 @@ mod tests {
         let doc = cx.update(|window, cx| {
             let d = cx.new(|_| Doc::default());
             keep(&d, cx, |d, _| d.text.map(lost).into_iter().collect());
-            put_back("doc", &d, cx, |d, lost, _, _| d.back.push(lost));
+            put_back("doc", &d, cx, |d, lost, _, _| {
+                // As the editors do: the first text of a file wins.
+                let free = d.back.is_empty();
+                if free {
+                    d.back.push(lost);
+                }
+                free
+            });
             start(file.to_path_buf(), window, cx);
             d
         });
@@ -382,11 +433,46 @@ mod tests {
             doc.update(cx, |d, _| d.text = Some("two"));
             cx.update(|_, cx| write(cx));
         }
-        assert_eq!(read(&file).unwrap(), [lost("one"), lost("two")]);
+        assert_eq!(read(&file).unwrap(), [lost("two"), lost("one")]);
+        {
+            // The newer text goes to the editor, and the older one is not lost.
+            let copy = d.path().join("copy.bin");
+            std::fs::copy(&file, &copy).unwrap();
+            let mut app = TestAppContext::single();
+            let (doc, cx) = run(&mut app, &copy);
+            press("alt-r", cx);
+            assert_eq!(doc.read_with(cx, |d, _| d.back.clone()), [lost("two")]);
+            let text = cx.read_from_clipboard().and_then(|c| c.text());
+            assert_eq!(text.as_deref(), Some("a.http:\none"));
+        }
         let mut app = TestAppContext::single();
         let (doc, cx) = run(&mut app, &file);
         press("alt-d", cx);
         assert!(!file.exists() && doc.read_with(cx, |d, _| d.back.is_empty()));
+    }
+
+    #[test]
+    fn a_damaged_file_warns_once_and_is_set_aside() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("unsaved.bin");
+        std::fs::write(&file, "not encrypted").unwrap();
+        let mut app = TestAppContext::single();
+        let (_, cx) = run(&mut app, &file);
+        assert!(!asks(cx) && !file.exists());
+        let bad = std::fs::read(file.with_extension("bad")).unwrap();
+        assert_eq!(bad, b"not encrypted");
+    }
+
+    /// Tonight's first version wrote a bare list.
+    #[test]
+    fn a_file_without_a_version_is_still_read() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("unsaved.bin");
+        let old = r#"[["doc","a.http","mine","old"],["box","a reply","hi",null]]"#;
+        std::fs::write(&file, seal(old.as_bytes()).unwrap()).unwrap();
+        let back = read(&file).unwrap();
+        assert_eq!(back[0], lost("mine"));
+        assert_eq!((back[1].kind.as_str(), &back[1].base), (BOX, &None));
     }
 
     #[test]
@@ -422,6 +508,12 @@ mod tests {
             write(cx);
         });
         assert!(!file.exists());
+        // The restart failed, so I am still typing.
+        cx.update(|_, cx| {
+            keep_again(cx);
+            write(cx);
+        });
+        assert!(file.exists());
     }
 
     #[test]

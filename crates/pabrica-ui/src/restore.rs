@@ -78,7 +78,10 @@ fn restart_now(cx: &mut gpui::App) {
     });
     match started {
         Ok(_) => cx.quit(),
-        Err(e) => eprintln!("pabrica: could not restart: {e}"),
+        Err(e) => {
+            crate::recovery::keep_again(cx);
+            eprintln!("pabrica: could not restart: {e}");
+        }
     }
 }
 

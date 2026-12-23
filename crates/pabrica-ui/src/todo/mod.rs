@@ -1035,10 +1035,22 @@ impl TodoPage {
     }
 
     /// As a save that failed: opening the todo shows the text. Newer text here wins.
-    fn take_back(&mut self, lost: crate::recovery::Lost, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((title, body)) = lost.text.split_once('\n') else {
-            return;
+    fn take_back(
+        &mut self,
+        lost: crate::recovery::Lost,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let id = TodoId::from(lost.name);
+        // No list yet means it is still being read, not that the todo is gone.
+        let gone = !self.todos.is_empty() && self.view(&id).is_none();
+        let Some((title, body)) = lost.text.split_once('\n').filter(|_| !gone) else {
+            return false;
         };
+        let newer = self.editor.as_ref().is_some_and(|e| e.id == id && e.dirty);
+        if newer || self.saving.contains_key(&id) {
+            return false;
+        }
         let patch = TodoPatch {
             title: (!title.is_empty()).then(|| title.to_owned()),
             body_md: Some(body.to_owned()),
@@ -1048,14 +1060,14 @@ impl TodoPage {
         let (title, body) = base.split_once('\n').unwrap_or_default();
         let base = (title.to_owned(), body.to_owned());
         let failed = true;
-        self.saving
-            .entry(TodoId::from(lost.name))
-            .or_insert(Saving {
-                patch,
-                failed,
-                base,
-            });
+        let kept = Saving {
+            patch,
+            failed,
+            base,
+        };
+        self.saving.insert(id, kept);
         cx.notify();
+        true
     }
 
     /// The unsaved text of each todo, its title on the first line, for the recovery file.
@@ -2070,7 +2082,14 @@ mod save_tests {
         assert_eq!(lost.len(), 1);
         page.update_in(cx, |p, window, cx| {
             p.editor = None;
-            p.take_back(lost[0].clone(), window, cx);
+            let mut gone = lost[0].clone();
+            gone.name = "todo_9".into();
+            assert!(!p.take_back(gone, window, cx));
+            assert!(p.take_back(lost[0].clone(), window, cx));
+            assert!(
+                !p.take_back(lost[0].clone(), window, cx),
+                "it has text already"
+            );
             assert_eq!(p.lost(cx), lost);
             p.open_todo(id, window, cx);
         });

@@ -628,7 +628,7 @@ fn a_draft_comes_back_from_the_recovery_file() {
             base: Some("old".into()),
         };
         d.update(cx, |d, cx| {
-            d.take_back(old.clone(), cx);
+            assert!(d.take_back(old.clone(), cx) && !d.take_back(old.clone(), cx));
             assert_eq!(d.lost(), [old]);
             let draft = d.take(std::path::Path::new("a.rs"), cx).unwrap();
             // It knows what it started from, so a save asks about another change.
