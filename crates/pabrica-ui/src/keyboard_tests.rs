@@ -1141,6 +1141,47 @@ fn m_and_e_pick_the_chat_model_and_effort() {
     });
 }
 
+/// `a` reassigns on the board and approves in the pane: neither may do the other's job.
+#[test]
+fn a_on_the_board_reassigns_a_plan_and_never_approves_it() {
+    big_stack(|| {
+        use pabrica_core::{BlockReason, Command, Reply, TaskKind, TaskStatus};
+        let mut state = FakeState::sample();
+        let t = (state.tasks.iter_mut())
+            .find(|t| t.kind == TaskKind::HumanReview && t.status == TaskStatus::Waiting)
+            .unwrap();
+        t.kind = TaskKind::Plan;
+        t.status = TaskStatus::Blocked;
+        t.block = Some(BlockReason::PlanReview);
+        t.assignee = Some(pabrica_core::AgentId::me());
+        let plan = t.id.clone();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, state);
+        // The pane shows the plan while the board has the keys.
+        open_detail(&ws, pabrica_core::EntityRef::Task(plan.clone()), cx);
+        let board = ws.read_with(cx, |w, _| w.board.clone());
+        let focus = cx.update(|_, cx| board.focus_handle(cx));
+        cx.update(|w, cx| w.focus(&focus, cx));
+        let task = |cx: &mut VisualTestContext| {
+            let engine = ws.read_with(cx, |w, _| w.engine.clone());
+            let Ok(Reply::Task(t)) = engine.call_blocking(Command::TaskGet { id: plan.clone() })
+            else {
+                panic!("no task");
+            };
+            t.view.task
+        };
+        cx.simulate_keystrokes("a");
+        settle_until(cx, |cx| !task(cx).is_assigned_to_me());
+        let t = task(cx);
+        assert!(!t.is_assigned_to_me(), "a reassigned it");
+        assert_eq!(
+            (t.status, t.block),
+            (TaskStatus::Blocked, Some(BlockReason::PlanReview)),
+            "the plan still waits for me"
+        );
+    });
+}
+
 #[test]
 fn on_a_signoff_b_starts_rejecting_the_first_waiting_decision() {
     big_stack(|| {

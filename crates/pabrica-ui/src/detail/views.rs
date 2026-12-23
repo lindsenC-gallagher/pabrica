@@ -451,7 +451,6 @@ fn assignee_menu(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
         .xsmall()
         .ghost()
         .tooltip("Assign to someone")
-        .child(crate::keymap::key_hint("A"))
         .dropdown_menu(move |mut menu, _, _| {
             for (name, who) in &choices {
                 let (pane, who) = (entity.clone(), who.clone());
@@ -1471,6 +1470,16 @@ fn open_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> gpui::AnyElem
 mod assign_tests {
     use super::*;
     use pabrica_core::fixtures::{FakeState, sample};
+
+    /// `a` approves in the pane, so the Assignee button must not show it.
+    #[test]
+    fn the_assignee_button_shows_no_key() {
+        let src = include_str!("views.rs");
+        let from = src.find("fn assignee_menu(").unwrap();
+        let body = &src[from..from + src[from..].find("\n}\n").unwrap()];
+        assert!(body.contains("Button::new(\"assignee\")"));
+        assert!(!body.contains("key_hint"), "{body}");
+    }
 
     #[test]
     fn the_assignee_menu_offers_pabrica_then_each_agent_and_approvals_only_to_me() {
