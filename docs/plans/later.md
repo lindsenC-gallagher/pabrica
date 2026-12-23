@@ -8,6 +8,7 @@ Ideas and leftovers we agreed to park. Newest first.
   - `webview::pane::tests::the_address_box_selects_all_goes_on_enter_and_esc_puts_the_url_back`
   - `rest::tests::the_list_is_worked_by_key_and_the_editor_follows_its_cursor`
   - **Likely cause:** the first three press Ctrl where text boxes use Cmd on macOS. In the last one, the text box takes `Ctrl+Shift+E` for itself on macOS, so the real key would not work in the REST editor either.
+  - **Two more failed there on `8496f07`,** probably for the same reason, since both press Ctrl+Shift+E: `rest::tests::a_send_from_the_list_is_the_request_under_its_cursor_or_nothing` and `rest::tests::the_lists_cursor_stays_on_its_line_when_the_list_changes`.
 
 - **Export the config, secrets included (2026-12-23).** "add a way to export the config, even secrets. need to think of some way to validate this and not callable via api". **Decided (2026-12-23):** "windows hello should be enough", so no passphrase. **Done (2026-12-23).** Settings, Data has Export config (`e`) and Import config (`i`). Both are off while either debug switch is set. Import does not ask for Windows Hello, because it shows no secret.
   - **What it writes:** one file with `config.yaml`, themes, dashboards, REST files and timesheet rules. Secrets are a separate tick box, off by default, and the dialog lists their names first.
