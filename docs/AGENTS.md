@@ -62,3 +62,18 @@ S0 has finished, so these rules replace "only S0 edits" for shared files:
 
 - **Never use `SendKeys`, `SendInput`, `keybd_event`, AutoHotkey, or any tool that types or clicks into windows.** The user is working on this PC. Keys go to whatever window is in front, not yours. This already typed commands into the user's own window once.
 - To drive the app in a test, use gpui test-support, the `pabrica api` socket, or the debug-only `PABRICA_UI_DEMO` startup script. Screenshots with `PrintWindow` are fine: they only read.
+
+## What I keep correcting
+
+I have asked for each of these three or more times (retro, 2026-12-23). Run `/retro` to update the list.
+
+1. **Give every action a key, show it on the button, and check that it works on that page.** I work by keyboard.
+2. **When you fix something on one page, check every other page for the same fault.** I should not have to report it page by page.
+3. **Look at a screenshot at a small and a normal window size before you call a UI change done.** Broken layouts and cut-off text keep reaching me.
+4. **Make room to type and read.** A box grows for long text, and a form gets a dialog.
+5. **Check the current state on GitHub or TFS before you create a task or show a status.** Rows wait for things that are already answered, approved or ready.
+6. **Give a new side panel everything the others have:** pin, resize, close, full screen and keys.
+7. **When I say "later" or "todo", write it in `docs/plans/later.md` and go on with the current work.** Start it only if I told you to work through `later.md`.
+8. **Say what is running, what is done and what is left, with a time, before I ask.**
+9. **Look for a maintained library before you write it yourself.** Official ones first.
+10. **When a task has a skill, run the skill.** Don't copy its text into a prompt.
