@@ -67,6 +67,10 @@ gpui::actions!(
     ]
 );
 
+/// A todo being dragged: its place in the whole list, and its title.
+#[derive(Clone)]
+struct DragTodo(TodoId, usize, SharedString);
+
 /// One chip under the editor title, in the order they show.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Chip {
@@ -132,6 +136,9 @@ fn bind(cx: &mut App) {
         KeyBinding::new("p", Promote, l),
         KeyBinding::new("alt-up", MoveUp, l),
         KeyBinding::new("alt-down", MoveDown, l),
+        // As for a pin and a row.
+        KeyBinding::new("alt-k", MoveUp, l),
+        KeyBinding::new("alt-j", MoveDown, l),
         KeyBinding::new("shift-d", ToggleDoneSection, l),
         KeyBinding::new("escape", CloseEditor, l),
         KeyBinding::new("escape", Cancel, Some(PROMPT)),
@@ -432,6 +439,11 @@ impl TodoPage {
         .detach();
     }
 
+    #[cfg(test)]
+    pub(crate) fn order_for_test(&self) -> Vec<String> {
+        self.order().into_iter().map(|id| id.0).collect()
+    }
+
     fn order(&self) -> Vec<TodoId> {
         let groups = logic::group(&self.todos, &self.filter, Utc::now(), local_tz());
         logic::nav_order(&groups, self.done_open)
@@ -633,17 +645,44 @@ impl TodoPage {
         .detach();
     }
 
+    /// One place up or down in its section.
     fn reorder(&mut self, up: bool, cx: &mut Context<Self>) {
         let Some(id) = self.sel.clone() else {
             return;
         };
         let groups = logic::group(&self.todos, &self.filter, Utc::now(), local_tz());
-        let Some(moves) = groups
-            .iter()
-            .find_map(|g| logic::reorder(&g.items, &id, up))
-        else {
+        let to = groups.iter().find_map(|g| {
+            let i = g.items.iter().position(|t| t.todo.id == id)?;
+            let to = if up { i.checked_sub(1) } else { Some(i + 1) };
+            to.and_then(|to| g.items.get(to)).map(|t| t.todo.id.clone())
+        });
+        if let Some(to) = to {
+            self.move_to(id, &to, cx);
+        }
+    }
+
+    /// Puts `id` where `target` is, in the same section.
+    fn move_to(&mut self, id: TodoId, target: &TodoId, cx: &mut Context<Self>) {
+        if id == *target {
             return;
+        }
+        let groups = logic::group(&self.todos, &self.filter, Utc::now(), local_tz());
+        let moves = groups.iter().find_map(|g| {
+            let to = g.items.iter().position(|t| t.todo.id == *target)?;
+            (g.section != TodoSection::Done).then(|| logic::place(&g.items, &id, to))?
+        });
+        self.sel = Some(id);
+        let Some(moves) = moves else {
+            self.status = Some("The due date decides the order here".into());
+            return cx.notify();
         };
+        // At once, so a second quick press goes on from here.
+        for t in &mut self.todos {
+            if let Some((_, order)) = moves.iter().find(|(id, _)| *id == t.todo.id) {
+                t.todo.order = *order;
+            }
+        }
+        cx.notify();
         let cmds = moves
             .into_iter()
             .map(|(id, order)| Command::TodoUpdate {
@@ -1510,7 +1549,14 @@ impl TodoPage {
         )
     }
 
-    fn render_line(&self, t: &TodoView, keyed: bool, cx: &Context<Self>) -> impl IntoElement {
+    /// `at` is its place in the whole list.
+    fn render_line(
+        &self,
+        t: &TodoView,
+        at: usize,
+        keyed: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let (now, tz) = (Utc::now(), local_tz());
         let id = t.todo.id.clone();
@@ -1560,6 +1606,25 @@ impl TodoPage {
                 d.border_l_2().border_color(theme.danger)
             })
             .hover(|d| d.bg(theme.secondary))
+            .when(section != TodoSection::Done, |d| {
+                let drag = DragTodo(id.clone(), at, t.todo.title.clone().into());
+                let target = id.clone();
+                d.on_drag(drag, |d, _, _, cx| {
+                    cx.new(|_| crate::sidebar::PinGhost(d.2.clone()))
+                })
+                // The line shows where it lands: above when moving up, below when down.
+                .drag_over::<DragTodo>(move |s, d, _, cx| {
+                    let s = s.border_color(cx.theme().primary);
+                    if d.1 > at {
+                        s.border_t_2()
+                    } else {
+                        s.border_b_2()
+                    }
+                })
+                .on_drop(cx.listener(move |this, d: &DragTodo, _, cx| {
+                    this.move_to(d.0.clone(), &target, cx)
+                }))
+            })
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.sel = Some(click_id.clone());
                 window.focus(&this.focus, cx);
@@ -1624,6 +1689,7 @@ impl TodoPage {
                 },
             ));
         }
+        let mut at = 0;
         for g in &groups {
             let is_done = g.section == TodoSection::Done;
             let open = !is_done || self.done_open;
@@ -1659,7 +1725,8 @@ impl TodoPage {
             );
             if open {
                 for t in &g.items {
-                    list = list.child(self.render_line(t, keyed, cx));
+                    list = list.child(self.render_line(t, at, keyed, cx));
+                    at += 1;
                 }
             }
         }

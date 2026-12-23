@@ -122,6 +122,71 @@ fn a_dragged_pin_takes_the_place_it_is_dropped_on() {
 }
 
 #[test]
+fn a_todo_is_moved_by_mouse_and_by_key_among_those_with_no_date() {
+    use crate::keymap::KeymapStyle;
+    for style in [KeymapStyle::Vim, KeymapStyle::Default] {
+        big_stack(move || {
+            let mut state = FakeState::sample();
+            let one = state.todos[0].clone();
+            state.todos = (["a", "b", "c", "dated"].iter().zip(0..))
+                .map(|(n, order)| pabrica_core::Todo {
+                    id: (*n).into(),
+                    title: (*n).into(),
+                    due_at: (*n == "dated").then(chrono::Utc::now),
+                    done_at: None,
+                    order,
+                    ..one.clone()
+                })
+                .collect();
+            state.reminders.clear();
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = super::keyboard_tests::open_with(&mut app, state);
+            cx.update(|_, cx| crate::keymap::apply(&Default::default(), style, cx));
+            cx.simulate_resize(gpui::size(px(1100.), px(600.)));
+            ws.update_in(cx, |w, window, cx| w.go(Route::Todo, window, cx));
+            settle(cx);
+            let todo = ws.read_with(cx, |w, _| w.todo.clone());
+            let order = |cx: &mut VisualTestContext| {
+                settle(cx);
+                let all = todo.read_with(cx, |t, _| t.order_for_test());
+                all.into_iter().filter(|t| t != "dated").collect::<String>()
+            };
+            let spot = |n: &str| {
+                let name = format!("todo-line-{n}");
+                move |cx: &mut VisualTestContext| at(name, cx).center()
+            };
+            assert_eq!(order(cx), "abc");
+            let from = spot("a")(cx);
+            drag(from, spot("c"), cx);
+            assert_eq!(order(cx), "bca", "{style:?}: down, to the end");
+            let from = spot("a")(cx);
+            drag(from, spot("b"), cx);
+            assert_eq!(order(cx), "abc", "{style:?}: up, to the start");
+            let from = spot("a")(cx);
+            drag(from, spot("dated"), cx);
+            assert_eq!(
+                order(cx),
+                "abc",
+                "{style:?}: a date is not changed by a drag"
+            );
+            for (keys, want) in [
+                ("alt-j", "bac"),
+                ("alt-down", "bca"),
+                ("alt-k", "bac"),
+                ("alt-up", "abc"),
+                ("alt-j alt-j", "bca"),
+            ] {
+                cx.simulate_keystrokes(keys);
+                assert_eq!(order(cx), want, "{style:?} {keys}");
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(200));
+                assert_eq!(order(cx), want, "{style:?} {keys}: as the engine has it");
+            }
+        });
+    }
+}
+
+#[test]
 fn dragging_an_edge_resizes_its_panel() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();

@@ -244,19 +244,26 @@ pub fn link_label(r: &EntityRef, refs: &HashMap<EntityRef, String>) -> String {
     }
 }
 
-/// New `order` values that move `id` one place up or down inside its section.
-pub fn reorder(items: &[&TodoView], id: &TodoId, up: bool) -> Option<[(TodoId, i64); 2]> {
-    let i = items.iter().position(|t| &t.todo.id == id)?;
-    let j = if up { i.checked_sub(1)? } else { i + 1 };
-    let (a, b) = (&items[i].todo, &items.get(j)?.todo);
-    // Equal orders would swap to the same thing, so nudge past the neighbour instead.
-    let (oa, ob) = if a.order == b.order {
-        let o = b.order;
-        if up { (o - 1, o) } else { (o + 1, o) }
-    } else {
-        (b.order, a.order)
-    };
-    Some([(a.id.clone(), oa), (b.id.clone(), ob)])
+/// The new `order` values that put `id` at `to` in its section, only for those that change.
+/// `None` when the due dates, which come first, would not let it be there.
+pub fn place(items: &[&TodoView], id: &TodoId, to: usize) -> Option<Vec<(TodoId, i64)>> {
+    let from = items.iter().position(|t| &t.todo.id == id)?;
+    items.get(to)?;
+    let mut orders: Vec<i64> = items.iter().map(|t| t.todo.order).collect();
+    orders.sort_unstable();
+    // Two with the same order would not have a place of their own.
+    for i in 1..orders.len() {
+        orders[i] = orders[i].max(orders[i - 1] + 1);
+    }
+    let mut new = items.to_vec();
+    let moved = new.remove(from);
+    new.insert(to, moved);
+    if !new.is_sorted_by_key(|t| t.todo.due_at) {
+        return None;
+    }
+    let all = new.iter().zip(orders);
+    let changed = all.filter(|(t, o)| t.todo.order != *o);
+    Some(changed.map(|(t, o)| (t.todo.id.clone(), o)).collect())
 }
 
 /// Right-click Copy on a todo: its title, notes and links, each only when it has them.
@@ -520,18 +527,23 @@ mod tests {
     }
 
     #[test]
-    fn reorder_swaps_or_nudges() {
-        let a = tv("todo_a", "a", None, false, 1);
-        let b = tv("todo_b", "b", None, false, 2);
-        let items = [&a, &b];
-        let [(x, ox), (y, oy)] = reorder(&items, &TodoId::from("todo_b"), true).unwrap();
-        assert_eq!((x.as_str(), ox, y.as_str(), oy), ("todo_b", 1, "todo_a", 2));
-        assert!(reorder(&items, &TodoId::from("todo_a"), true).is_none());
-        assert!(reorder(&items, &TodoId::from("todo_b"), false).is_none());
-
-        let c = tv("todo_c", "c", None, false, 2);
-        let items = [&b, &c];
-        let [(_, ox), (_, oy)] = reorder(&items, &TodoId::from("todo_b"), false).unwrap();
-        assert!(ox > oy, "moving down puts b after c");
+    fn a_todo_is_placed_among_those_with_its_due_date() {
+        let id = TodoId::from;
+        let ids = |v: Vec<(TodoId, i64)>| -> Vec<(String, i64)> {
+            v.into_iter().map(|(i, o)| (i.0, o)).collect()
+        };
+        let [a, b, c] = [("a", 1), ("b", 5), ("c", 5)].map(|(n, o)| tv(n, n, None, false, o));
+        let items = [&a, &b, &c];
+        let to_end = ids(place(&items, &id("a"), 2).unwrap());
+        assert_eq!(to_end, [("b".into(), 1), ("a".into(), 6)]);
+        let up = ids(place(&items, &id("c"), 1).unwrap());
+        assert_eq!(up, [("b".into(), 6)], "c keeps 5, so b goes after it");
+        assert!(place(&items, &id("c"), 3).is_none(), "past the end");
+        let mut later = c.clone();
+        later.todo.due_at = Some(now());
+        assert!(
+            place(&[&a, &later], &id("a"), 1).is_none(),
+            "the date decides"
+        );
     }
 }

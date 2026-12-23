@@ -27,8 +27,8 @@ pub(super) fn pin_icon_url(pin: &pabrica_config::PinConfig) -> String {
 #[derive(Clone)]
 pub(super) struct DragPin(pub(super) usize, pub(super) SharedString);
 
-/// What follows the pointer while a pin is dragged.
-pub(super) struct PinGhost(pub(super) SharedString);
+/// What follows the pointer while a pin or a todo is dragged.
+pub(crate) struct PinGhost(pub(crate) SharedString);
 
 impl Render for PinGhost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
