@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Close tabs with a middle click (2026-12-23).** "tabs should close with middle click". Every kind of tab, web and temporary ones included, closes as its x does. The first tab, the page itself, has no x and does not close.
+
 - **An open PR in a web tab has no Ask Claude and none of the gh-plus features (2026-12-23).** "pr view with a pr open, i dont see the ask claude and the gh plus goodness i asked?". A PR opened from the PRs page is a GitHub web tab. Its toolbar has only back, forward, reload, the address and Open in browser. The features were built on the PR pane (`detail/remote.rs`) and in the browser extension, which web tabs do not load.
   - **Toolbar:** an Ask Claude button on every web tab. On a PR, also one that opens the PR pane beside the page.
   - **PR pane beside the page:** Summarise, Review, findings with Draft comment, summary page, Specs, Check description, Check work item, author and verdict pills, warnings. Use the pane we have. Do not build a second one.
