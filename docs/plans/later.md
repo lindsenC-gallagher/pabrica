@@ -3,6 +3,10 @@
 Ideas and leftovers we agreed to park. Newest first.
 
 - **Use GPUI Kit wherever it fits (2026-12-24).** The user: "are you using gpui kit? component lib? you should". pabrica uses `gpui-component` 1.0.0 for buttons, boxes, menus, dialogs, tooltips and charts. Check every hand-made part against the kit, swap the ones that fit, and move to 1.1.0. Keys, looks and vim cursor stay as they are.
+  - **Checked (2026-12-24).** Move to 1.1.0 first. `gpui` stays at 0.3.0.
+  - **Swap:** the link picker to `Command` (today it does not scroll to its cursor in a long list), the tab strips of the shell, Files and Logs to `TabBar`, and the hand-made small buttons to `Button`.
+  - **Speed, no swap:** draw the file tree with `uniform_list`. It draws up to 5,000 rows each time now. The pod log draws up to 3,000 lines and can use gpui `list`.
+  - **Keep ours:** the sidebar, toasts, side panels, snooze picker, settings rows and the diff view. The kit has no vim cursor, pins, saved widths or folding for them.
 
 - **Files tab: unsaved text whose folder is gone can only be reached by quitting (2026-12-23).** No Files tab can open a file in a folder that does not exist, so the bar with Use it and Delete never shows. Only the quit question offers Copy and Delete. Give such text a place of its own, for example on the row or in a list of unsaved text.
 
