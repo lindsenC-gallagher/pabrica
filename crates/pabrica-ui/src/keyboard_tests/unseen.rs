@@ -1,0 +1,392 @@
+//! A key that decides something acts only on what is on screen, by its id.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gpui::{Entity, Focusable as _, VisualTestContext};
+use pabrica_core::fixtures::FakeState;
+use pabrica_core::{
+    AgentEventRecord, Command, EngineHandle, EntityRef, Reply, TaskId, TaskKind, TaskStatus,
+    TranscriptEvent,
+};
+
+use super::answers::{STYLES, dialog_open, tapped};
+use super::{Workspace, big_stack, open_detail, open_on, open_with, settle};
+use crate::detail::DetailPane;
+use crate::keymap;
+
+type Seen = Arc<Mutex<Vec<String>>>;
+
+/// `test` in both key styles, on the pane of task `id`.
+fn on_task(
+    state: impl Fn() -> (FakeState, TaskId) + Send + 'static,
+    test: impl Fn(&Entity<Workspace>, &Entity<DetailPane>, &Seen, &mut VisualTestContext)
+    + Send
+    + 'static,
+) {
+    big_stack(move || {
+        for style in STYLES {
+            let (state, id) = state();
+            let (engine, seen) = tapped(state);
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open_on(&mut app, engine);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            open_detail(&ws, EntityRef::Task(id), cx);
+            settle(cx);
+            let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+            test(&ws, &pane, &seen, cx);
+        }
+    });
+}
+
+fn press(key: &str, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(key);
+    settle(cx);
+}
+
+fn sent(seen: &Seen, method: &str) -> usize {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.contains(method))
+        .count()
+}
+
+fn a_session() -> (FakeState, TaskId) {
+    let s = FakeState::sample();
+    let t = s
+        .tasks
+        .iter()
+        .find(|t| t.session.is_some())
+        .unwrap()
+        .id
+        .clone();
+    (s, t)
+}
+
+/// A request to run each command, as the session's transcript.
+fn asks(commands: &[&str]) -> Vec<AgentEventRecord> {
+    let ask = |(i, command): (usize, &&str)| AgentEventRecord {
+        seq: i as u64,
+        at: chrono::Utc::now(),
+        event: TranscriptEvent::PermissionRequest {
+            request_id: format!("ask {command}"),
+            tool: "Bash".into(),
+            input: serde_json::json!({ "command": command }),
+        },
+    };
+    commands.iter().enumerate().map(ask).collect()
+}
+
+#[test]
+fn y_allows_only_the_command_on_screen() {
+    big_stack(|| {
+        for style in STYLES {
+            let (state, id) = a_session();
+            let (engine, seen) = tapped(state);
+            // The fake engine has no transcripts.
+            let heard = Arc::new(Mutex::new(asks(&["first"])));
+            let (handle, inbox) = EngineHandle::channel();
+            let transcript = heard.clone();
+            std::thread::spawn(move || {
+                while let Ok(e) = inbox.requests.recv() {
+                    let _ = e.reply.send(match e.command {
+                        Command::SessionTranscript { .. } => {
+                            Ok(Reply::Transcript(transcript.lock().unwrap().clone()))
+                        }
+                        c => engine.call_blocking(c),
+                    });
+                }
+            });
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open_on(&mut app, handle);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            let allowed = || sent(&seen, "session.permission");
+            let wait = |cx: &mut VisualTestContext| {
+                cx.executor().advance_clock(Duration::from_secs(2));
+                settle(cx);
+            };
+            // From Terminal, the first press only shows it: with the keys in the board, and then
+            // in the pane.
+            let board = ws.read_with(cx, |w, _| w.board.clone());
+            let on_board = cx.update(|_, cx| board.focus_handle(cx));
+            board.update(cx, |b, cx| {
+                b.select_entity(&EntityRef::Task(id.clone()), cx)
+            });
+            cx.update(|window, cx| window.focus(&on_board, cx));
+            press("enter", cx);
+            let pane = board.read_with(cx, |b, _| b.detail_pane().expect("the pane opens"));
+            let in_pane = cx.update(|_, cx| pane.focus_handle(cx));
+            wait(cx);
+            for keys in [on_board, in_pane] {
+                assert_eq!(
+                    pane.read_with(cx, |p, _| p.on_tab()),
+                    0,
+                    "it opens on Overview"
+                );
+                pane.update(cx, |p, cx| p.set_tab(2, cx));
+                cx.update(|window, cx| window.focus(&keys, cx));
+                settle(cx);
+                press("y", cx);
+                assert_eq!(allowed(), 0, "{style:?}");
+                assert_eq!(pane.read_with(cx, |p, _| p.on_tab()), 0, "{style:?}");
+                assert!(cx.debug_bounds("permission-buttons").is_some(), "{style:?}");
+            }
+            wait(cx);
+            // A newer one came just before the press, not drawn yet and then just drawn.
+            *heard.lock().unwrap() = asks(&["first", "second"]);
+            pane.update(cx, |p, cx| p.hears(asks(&["first", "second"]), cx));
+            press("y", cx);
+            press("y", cx);
+            assert_eq!(allowed(), 0, "{style:?}: a request nobody read");
+            wait(cx);
+            press("y", cx);
+            assert_eq!(allowed(), 1, "{style:?}");
+            assert_eq!(sent(&seen, "ask second"), 1);
+            assert_eq!(sent(&seen, "ask first"), 0);
+        }
+    });
+}
+
+fn review() -> (FakeState, TaskId) {
+    let s = FakeState::sample();
+    let t = (s.tasks.iter())
+        .find(|t| t.kind == TaskKind::HumanReview && t.status == TaskStatus::Waiting)
+        .unwrap();
+    let id = t.id.clone();
+    (s, id)
+}
+
+#[test]
+fn a_and_b_press_the_buttons_of_a_review_only_when_they_show() {
+    on_task(review, |_, pane, seen, cx| {
+        let done = || sent(seen, "task.close") + sent(seen, "task.reopen");
+        for key in ["a", "b"] {
+            pane.update(cx, |p, cx| p.set_tab(1, cx));
+            settle(cx);
+            press(key, cx);
+            assert_eq!(done(), 0, "{key}");
+            assert_eq!(pane.read_with(cx, |p, _| p.on_tab()), 0, "{key}");
+        }
+        press("a", cx);
+        assert_eq!(done(), 1);
+    });
+}
+
+fn signoff(n: usize) -> (FakeState, TaskId) {
+    let mut s = FakeState::sample();
+    let mut first = s.decisions[0].clone();
+    first.yolo.on_behalf_of_user = true;
+    first.yolo.review = None;
+    let row = first.row_id.clone();
+    let made = (0..n).map(|i| {
+        let mut d = first.clone();
+        d.id = format!("dec_{i}").into();
+        d
+    });
+    s.decisions = made.collect();
+    let t = (s.tasks.iter_mut())
+        .find(|t| t.row_id == row && t.kind == TaskKind::HumanReview)
+        .unwrap();
+    t.kind = TaskKind::Signoff;
+    let id = t.id.clone();
+    (s, id)
+}
+
+#[test]
+fn a_on_a_signoff_with_many_decisions_asks_and_counts_the_unread() {
+    on_task(
+        || signoff(30),
+        |_, _, seen, cx| {
+            press("a", cx);
+            if !dialog_open(cx) {
+                press("a", cx);
+            }
+            assert!(dialog_open(cx) && sent(seen, "task.close") == 0);
+            cx.simulate_accessibility_activation();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let text = cx.update(|w, _| w.debug_a11y_tree_json()).unwrap();
+            assert!(text.contains("Approve all 30 decisions?"));
+            assert!(text.contains("You have not seen 2"), "it counts the unread");
+            press("a", cx);
+            assert_eq!(sent(seen, "task.close"), 0, "a plain letter is no answer");
+            press("alt-a", cx);
+            assert_eq!(sent(seen, "task.close"), 1);
+        },
+    );
+}
+
+#[test]
+fn a_on_a_signoff_with_one_decision_shows_it_first() {
+    on_task(
+        || signoff(1),
+        |_, pane, seen, cx| {
+            pane.update(cx, |p, cx| p.set_tab(1, cx));
+            settle(cx);
+            press("a", cx);
+            assert_eq!(sent(seen, "task.close"), 0);
+            press("a", cx);
+            assert_eq!(sent(seen, "task.close"), 1);
+        },
+    );
+}
+
+#[test]
+fn b_on_a_signoff_shows_the_box_and_keeps_the_note_in_it() {
+    on_task(
+        || signoff(2),
+        |_, pane, _, cx| {
+            let text = |cx: &mut VisualTestContext| pane.read_with(cx, |p, cx| p.reject_note(cx));
+            pane.update(cx, |p, cx| p.set_tab(1, cx));
+            settle(cx);
+            press("b", cx);
+            assert_eq!(text(cx), None, "no box that I cannot see");
+            press("b", cx);
+            cx.simulate_input("too risky");
+            // Out of the box, as a click on the pane does.
+            cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
+            settle(cx);
+            press("b", cx);
+            assert_eq!(text(cx).as_deref(), Some("too risky"));
+            cx.simulate_input(".");
+            assert_eq!(
+                text(cx).as_deref(),
+                Some("too risky."),
+                "the box has the keys"
+            );
+        },
+    );
+}
+
+/// On the Session tab its button opens the terminal, so the key does too.
+#[test]
+fn ctrl_shift_t_closes_nothing_from_another_tab() {
+    on_task(a_session, |_, pane, seen, cx| {
+        press("ctrl-shift-t", cx);
+        let open = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.terminal().is_some());
+        assert!(open(cx));
+        pane.update(cx, |p, cx| p.set_tab(1, cx));
+        cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
+        settle(cx);
+        press("ctrl-shift-t", cx);
+        assert!(open(cx) && !dialog_open(cx));
+        assert_eq!(pane.read_with(cx, |p, _| p.on_tab()), 2);
+        // Text I typed and did not send: it asks. Sent, it does not.
+        cx.simulate_input("half a thought");
+        press("ctrl-shift-t", cx);
+        assert!(open(cx) && dialog_open(cx));
+        press("escape", cx);
+        assert!(open(cx));
+        press("enter", cx);
+        cx.executor().advance_clock(Duration::from_secs(2));
+        press("ctrl-shift-t", cx);
+        assert!(!open(cx), "nothing to lose");
+        assert_eq!(sent(seen, "session.permission"), 0);
+    });
+}
+
+/// The answer is about the shell it was asked for.
+#[test]
+fn the_shell_question_closes_no_later_terminal() {
+    on_task(a_session, |_, pane, _, cx| {
+        pane.update_in(cx, |p, window, cx| p.open_shell(window, cx));
+        settle(cx);
+        press("ctrl-shift-t", cx);
+        assert!(dialog_open(cx));
+        pane.update_in(cx, |p, window, cx| {
+            let asking = window.focused(cx).unwrap();
+            p.close_shell(cx);
+            p.open_shell(window, cx);
+            window.focus(&asking, cx);
+        });
+        settle(cx);
+        press("alt-y", cx);
+        assert!(!dialog_open(cx));
+        assert!(pane.read_with(cx, |p, _| p.terminal().is_some()));
+    });
+}
+
+#[test]
+fn ctrl_e_from_the_title_box_saves_the_title() {
+    big_stack(|| {
+        for style in STYLES {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("mine.yaml");
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open_with(&mut app, FakeState::sample());
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            cx.dispatch_action(keymap::ShowDevops);
+            settle(cx);
+            let page = ws.read_with(cx, |w, _| w.devops.clone());
+            page.update_in(cx, |p, window, cx| {
+                let title = p.list_in_memory(file.clone(), window, cx);
+                window.focus(&title, cx);
+            });
+            settle(cx);
+            press("ctrl-e", cx);
+            let saved = std::fs::read_to_string(&file).unwrap_or_default();
+            assert!(saved.contains("Mine"), "{style:?}: {saved}");
+        }
+    });
+}
+
+#[test]
+fn shift_r_on_a_drafted_reply_brings_the_note_box_into_view() {
+    let drafted = || {
+        let (mut s, id) = review();
+        let t = s.tasks.iter_mut().find(|t| t.id == id).unwrap();
+        (t.kind, t.status) = (TaskKind::AddressComment, TaskStatus::Blocked);
+        t.block = Some(pabrica_core::BlockReason::ReplyDraft);
+        t.body_md = "A line.\n\n".repeat(40);
+        (s, id)
+    };
+    on_task(drafted, |_, pane, _, cx| {
+        cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(600.)));
+        settle(cx);
+        press("shift-r", cx);
+        settle(cx);
+        assert!(pane.read_with(cx, |p, _| p.note_in_view()));
+    });
+}
+
+#[test]
+fn enter_replies_to_the_review_thread_at_the_cursor() {
+    big_stack(|| {
+        for style in STYLES {
+            let state = FakeState::sample();
+            let thread = |i: usize| {
+                serde_json::json!({ "id": format!("T{i}"), "resolved": false, "comments": [{
+                    "id": "c", "author": "ann", "is_bot": false,
+                    "body_md": "Line.\n\n".repeat(20), "created_at": "2026-12-23T00:00:00Z" }] })
+            };
+            let detail = serde_json::json!({ "snapshot": state.prs[0], "author": "", "body_md": "",
+                "checks": [], "comments": [], "threads": [thread(1), thread(2), thread(3)] });
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open_with(&mut app, state);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            open_detail(&ws, EntityRef::Row("row_feature".into()), cx);
+            let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+            pane.update(cx, |p, cx| {
+                p.show_threads(serde_json::from_value(detail).unwrap(), cx)
+            });
+            settle(cx);
+            for key in ["n", "n", "enter"] {
+                press(key, cx);
+                settle(cx);
+            }
+            let to = |cx: &mut VisualTestContext| {
+                pane.read_with(cx, |p, _| p.replies_to().map(str::to_owned))
+            };
+            assert_eq!(to(cx).as_deref(), Some("T2"), "{style:?}");
+            // With text in it, another thread's Reply goes back to it.
+            cx.simulate_input("half a line");
+            for key in ["escape", "n", "enter"] {
+                press(key, cx);
+                settle(cx);
+            }
+            assert_eq!(to(cx).as_deref(), Some("T2"), "{style:?}");
+            let text = pane.read_with(cx, |p, cx| p.typed_thread_reply(cx));
+            assert_eq!(text.as_deref(), Some("half a line"), "{style:?}");
+        }
+    });
+}

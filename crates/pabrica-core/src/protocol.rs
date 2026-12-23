@@ -862,6 +862,7 @@ pub const SOCKET_ACTIONS: &[&str] = &[
     "detail::OpenFolds",
     "detail::CloseFolds",
     "detail::NextThread",
+    "detail::ReplyThread",
     "detail::PrevThread",
     "detail::ResolvedThreads",
     "detail::Translations",

@@ -2,15 +2,17 @@
 //! for the next pane on the same thing.
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, EntityId, Focusable as _, Global, Pixels,
-    WeakEntity, Window,
+    App, AppContext as _, Context, Entity, EntityId, Focusable as _, Global, WeakEntity, Window,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::input::{InputEvent, TextareaState};
 use pabrica_core::{ArtifactKind, BlockReason, ReplyPost};
 
 use super::{DetailPane, DetailTarget, questions, signoff, thread_reply};
-use crate::reading_cursor::bring_into_view;
+
+/// The two boxes whose text a key can send, for [`DetailPane::seen`].
+pub(super) const MY_REPLY: &str = "my reply";
+pub(super) const MY_NOTE: &str = "my note";
 
 /// The text boxes of one target.
 #[derive(Default)]
@@ -36,8 +38,6 @@ pub(super) struct Post {
     pub note: bool,
     /// My text, once a key has shown me that it is not the agent's.
     read: Option<String>,
-    /// Where the box was last drawn.
-    pub at: Option<Bounds<Pixels>>,
 }
 
 impl Post {
@@ -49,7 +49,6 @@ impl Post {
             newer: false,
             note: false,
             read: None,
-            at: None,
         }
     }
 
@@ -316,39 +315,12 @@ impl DetailPane {
 
     /// Before a key sends the reply or my note: false when its box was not all in view. It is now.
     pub(super) fn text_shown(&mut self, cx: &mut Context<Self>) -> bool {
-        let reply = self.reply_draft().is_some();
-        let at = match &mut self.post {
-            Some(p) if reply => p.at.take(),
-            _ => self.note_at.take(),
+        let id = match self.reply_draft().is_some() {
+            true => MY_REPLY,
+            false => MY_NOTE,
         };
-        if self.tab == 0 && at.is_some_and(|b| bring_into_view(&self.body_scroll, b)) {
-            return true;
-        }
-        if self.tab != 0 {
-            self.set_tab(0, cx);
-        }
-        self.show_text = true;
-        self.status = Some("Read the text that goes out, then press the key again".into());
-        cx.notify();
-        false
-    }
-
-    pub(super) fn post_drawn(&mut self, b: Bounds<Pixels>) {
-        if let Some(p) = &mut self.post {
-            p.at = Some(b);
-        }
-        self.text_drawn(b);
-    }
-
-    pub(super) fn note_drawn(&mut self, b: Bounds<Pixels>) {
-        self.note_at = Some(b);
-        self.text_drawn(b);
-    }
-
-    fn text_drawn(&mut self, b: Bounds<Pixels>) {
-        if std::mem::take(&mut self.show_text) {
-            bring_into_view(&self.body_scroll, b);
-        }
+        let say = "Read the text that goes out, then press the key again";
+        self.seen(id, Some(0), say, cx)
     }
 
     /// The first key that posts a text I changed says so: I may have typed a note to the agent.
@@ -378,7 +350,7 @@ impl DetailPane {
             p.note = true;
         }
         self.set_tab(0, cx);
-        self.show_text = true;
+        self.show_next(MY_NOTE);
         let input = self.reply_input(window, cx);
         input.update(cx, |s, cx| s.focus(window, cx));
     }

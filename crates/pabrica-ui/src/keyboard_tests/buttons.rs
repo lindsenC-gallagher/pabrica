@@ -97,6 +97,14 @@ fn answered(shown: &str, cx: &mut VisualTestContext) -> bool {
         .map_while(|k: String| gpui::Keystroke::parse(k.leak()).ok())
         .collect();
     cx.update(|window, cx| {
+        // A terminal takes every other key.
+        let typing = window
+            .context_stack()
+            .iter()
+            .any(|c| c.contains("Terminal"));
+        if typing && !(keys.first()).is_some_and(|k| crate::terminal::for_app(k, window, cx)) {
+            return false;
+        }
         let bindings = cx.key_bindings().borrow().all_bindings_for_input(&keys);
         { bindings }
             .iter()
@@ -225,6 +233,13 @@ fn walk(style: KeymapStyle) -> Found {
         look(&format!("Settings {}", s.slug()), cx);
     }
     go(&ws, Route::Board, cx);
+    // With the keys on a card.
+    let board = ws.read_with(cx, |w, _| w.board.clone());
+    let card = EntityRef::Task(state.tasks[0].id.clone());
+    board.update(cx, |b, cx| b.select_entity(&card, cx));
+    cx.update(|window, cx| window.focus(&board.focus_handle(cx), cx));
+    settle(cx);
+    look("a card", cx);
     let rows = state.rows.iter().map(|r| EntityRef::Row(r.id.clone()));
     let tasks = state.tasks.iter().map(|t| EntityRef::Task(t.id.clone()));
     for e in rows.chain(tasks) {
@@ -234,6 +249,19 @@ fn walk(style: KeymapStyle) -> Found {
             cx.simulate_keystrokes("]");
         }
     }
+    // A shell and a session, with the keys in the terminal.
+    open_detail(&ws, EntityRef::Row("row_feature".into()), cx);
+    let pane =
+        |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+    pane(cx).update_in(cx, |p, window, cx| p.open_shell(window, cx));
+    look("a shell", cx);
+    pane(cx).update(cx, |p, cx| p.close_shell(cx));
+    let task = state.tasks.iter().find(|t| t.session.is_some()).unwrap();
+    open_detail(&ws, EntityRef::Task(task.id.clone()), cx);
+    cx.simulate_keystrokes("ctrl-shift-t");
+    look("a session in a terminal", cx);
+    pane(cx).update(cx, |p, cx| p.hand_back(cx));
+    settle(cx);
     cx.simulate_keystrokes("escape escape");
     let engine = ws.read_with(cx, |w, _| w.engine.clone());
     dialogs(&ws, &state, &mut look, cx);
@@ -547,7 +575,7 @@ fn every_button_shows_a_key() {
 }
 
 /// The id of the element with the keys.
-fn focused(cx: &mut VisualTestContext) -> Option<String> {
+pub(super) fn focused(cx: &mut VisualTestContext) -> Option<String> {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let json = cx.update(|window, _| window.debug_a11y_tree_json())?;
     let tree: serde_json::Value = serde_json::from_str(&json).unwrap();

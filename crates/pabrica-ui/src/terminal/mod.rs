@@ -5,4 +5,6 @@ mod keys;
 mod view;
 
 pub(crate) use view::TERMINAL_FONTS;
+#[cfg(test)]
+pub(crate) use view::for_app;
 pub use view::{TerminalEvent, TerminalView};

@@ -352,6 +352,32 @@ impl DevopsPage {
         cx.notify();
     }
 
+    /// The list with one log dashboard, saved in `path`.
+    #[cfg(test)]
+    pub(crate) fn list_in_memory(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::FocusHandle {
+        let title = input("Mine", "Title", window, cx);
+        let focus = gpui::Focusable::focus_handle(title.read(cx), cx);
+        self.view = pabrica_core::DevopsView::Dashboards;
+        self.cfg.dashboards = vec![pabrica_config::Dashboard {
+            name: "Old".into(),
+            ..Default::default()
+        }];
+        self.log_paths = vec![path.clone()];
+        self.manage = Some(Manage {
+            rows: vec![(DashKind::Logs, path, title)],
+            editor: None,
+            note: None,
+            _subs: Vec::new(),
+        });
+        cx.notify();
+        focus
+    }
+
     pub(crate) fn editing(&self) -> bool {
         self.manage.as_ref().is_some_and(|m| m.editor.is_some())
     }
@@ -363,6 +389,13 @@ impl DevopsPage {
 
     /// Out of the editor, or of the whole panel when `all`. Asks first when the form has edits.
     fn close_manage(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A title is saved as its box loses the keys, and here the box goes first.
+        for (kind, path, title) in self.retitled(cx) {
+            self.rename_file(kind, &path, &title, cx);
+        }
+        if !self.retitled(cx).is_empty() {
+            return cx.notify();
+        }
         let Some(name) = self.edited(cx).map(|e| file_name(&e.path)) else {
             return self.drop_manage(all, cx);
         };

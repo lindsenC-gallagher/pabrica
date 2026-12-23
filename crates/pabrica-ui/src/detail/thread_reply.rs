@@ -3,17 +3,17 @@
 //! posts on Post. Posting goes through `pr.reply`, which only the app window may send.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use pabrica_core::{Command, ReviewThreadView};
 
+use super::drawn::drawn;
 use super::views::markdown;
 use super::{DetailPane, DetailTarget, ROW_TAB_PR};
-use crate::reading_cursor::{bring_into_view, mark};
 
 /// The one reply being written, on the thread `thread`.
 pub(crate) struct ThreadReply {
@@ -23,15 +23,21 @@ pub(crate) struct ThreadReply {
     pub(super) draft: Option<String>,
     pub(super) sending: bool,
     pub(super) error: Option<String>,
-    /// Where the last draw put the draft, and that a key asked to see it first.
-    at: Option<gpui::Bounds<gpui::Pixels>>,
-    show: bool,
 }
 
 impl ThreadReply {
+    #[cfg(test)]
+    pub(super) fn thread(&self) -> &str {
+        &self.thread
+    }
+
     pub(super) fn has_text(&self, cx: &gpui::App) -> bool {
         self.draft.is_some() || !self.input.read(cx).value().trim().is_empty()
     }
+}
+
+fn draft_id(thread: &str) -> String {
+    format!("draft {thread}")
 }
 
 /// What Post does with the box's text.
@@ -69,6 +75,24 @@ impl DetailPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // One reply at a time: a new one never drops what I typed.
+        if let Some(r) = self.thread_reply.as_ref().filter(|r| r.has_text(cx)) {
+            let (open, input) = (r.thread.clone(), r.input.clone());
+            let threads = self.pr.as_ref().map(|pr| &pr.threads);
+            let at = threads.and_then(|t| t.iter().position(|t| t.id == open));
+            if let Some(at) = at {
+                self.jump_to_thread(at, window, cx);
+                if self
+                    .thread_reply
+                    .as_ref()
+                    .is_some_and(|r| r.draft.is_none())
+                {
+                    input.update(cx, |s, cx| s.focus(window, cx));
+                }
+                self.status = Some("Finish or drop the reply you have here first".into());
+                return cx.notify();
+            }
+        }
         let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("Write a reply"));
         crate::unsaved::watch_text(&input, self.on_this("a reply to a review comment"), cx);
         self.relisten = true;
@@ -79,8 +103,6 @@ impl DetailPane {
             draft: None,
             sending: false,
             error: None,
-            at: None,
-            show: false,
         });
         cx.notify();
     }
@@ -186,18 +208,11 @@ impl DetailPane {
 
     /// Before a key posts or drops the draft: false when it was not on screen. It is now.
     pub(super) fn draft_shown(&mut self, cx: &mut Context<Self>) -> bool {
-        let at = self.thread_reply.as_mut().and_then(|r| r.at.take());
-        if let (DetailTarget::Row(_), true) = (&self.target, self.tab != ROW_TAB_PR) {
-            self.set_tab(ROW_TAB_PR, cx);
-        } else if at.is_some_and(|b| bring_into_view(&self.body_scroll, b)) {
-            return true;
-        }
-        if let Some(r) = &mut self.thread_reply {
-            r.show = true;
-        }
-        self.status = Some("Read your reply, then press the key again".into());
-        cx.notify();
-        false
+        let Some(id) = self.thread_reply.as_ref().map(|r| draft_id(&r.thread)) else {
+            return false;
+        };
+        let tab = matches!(self.target, DetailTarget::Row(_)).then_some(ROW_TAB_PR);
+        self.seen(&id, tab, "Read your reply, then press the key again", cx)
     }
 
     /// `text` in each box that a key can send from: my reply on a thread, or the task's.
@@ -220,25 +235,6 @@ impl DetailPane {
         }
     }
 
-    /// Each draw starts here: what it does not draw is not on screen.
-    pub(super) fn forget_drawn(&mut self) {
-        if let Some(r) = &mut self.thread_reply {
-            r.at = None;
-        }
-        self.signoff.at = None;
-    }
-
-    fn draft_drawn(&mut self, b: gpui::Bounds<gpui::Pixels>) {
-        let Some(r) = &mut self.thread_reply else {
-            return;
-        };
-        r.at = Some(b);
-        // It scrolls on the frame that first has it: the PR may still load when its tab opens.
-        if std::mem::take(&mut r.show) {
-            bring_into_view(&self.body_scroll, b);
-        }
-    }
-
     /// Discard or Cancel: nothing is posted.
     pub(super) fn discard_thread_reply(&mut self, cx: &mut Context<Self>) {
         self.thread_reply = None;
@@ -256,19 +252,15 @@ pub(super) fn reply_area(
     let theme = cx.theme();
     let Some(r) = pane.thread_reply.as_ref().filter(|r| r.thread == t.id) else {
         let id = t.id.clone();
-        return div()
-            .id(("th-reply-open", i))
-            .px_2()
-            .py_1()
-            .border_1()
-            .border_color(theme.border)
-            .rounded(theme.radius)
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .cursor_text()
-            .hover(|s| s.border_color(theme.ring))
+        // The hint shows on the thread that Enter replies to.
+        let here = pane.thread_here == Some(i);
+        return Button::new(("th-reply-open", i))
+            .label("Reply...")
+            .when(here, |b| b.child(crate::keymap::key_hint("Enter")))
+            .when(!here, |b| b.tooltip("N and P go to a thread, then Enter"))
+            .small()
+            .outline()
             .on_click(cx.listener(move |p, _, w, cx| p.open_thread_reply(id.clone(), w, cx)))
-            .child("Reply...")
             .into_any_element();
     };
     let error = r.error.clone().map(|e| {
@@ -285,7 +277,7 @@ pub(super) fn reply_area(
             .border_color(theme.warning)
             .rounded(theme.radius)
             .relative()
-            .child(mark(cx, DetailPane::draft_drawn))
+            .child(drawn(draft_id(&r.thread), cx))
             .child(
                 div()
                     .text_xs()

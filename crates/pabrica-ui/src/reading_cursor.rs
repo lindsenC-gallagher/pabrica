@@ -24,10 +24,10 @@ gpui::actions!(
 );
 
 /// Tells `V` where the `relative` element it is in was drawn.
-pub fn mark<V: 'static>(
+pub fn mark<V: 'static, F: Fn(&mut V, gpui::Bounds<Pixels>) + 'static>(
     cx: &Context<V>,
-    set: fn(&mut V, gpui::Bounds<Pixels>),
-) -> impl IntoElement + use<V> {
+    set: F,
+) -> impl IntoElement + use<V, F> {
     let view = cx.entity().downgrade();
     gpui::canvas(
         move |b, _, cx| {
@@ -39,17 +39,22 @@ pub fn mark<V: 'static>(
     .size_full()
 }
 
-/// Whether `b`, as last drawn, shows in `scroll`. If it does not, it scrolls there. Of one that
-/// is too tall, the end must show.
-pub fn bring_into_view(scroll: &ScrollHandle, b: gpui::Bounds<Pixels>) -> bool {
+/// Whether `b`, as last drawn, shows in `scroll`. Of one that is too tall, the end must show.
+pub fn in_view(scroll: &ScrollHandle, b: gpui::Bounds<Pixels>) -> bool {
     let (view, slack) = (scroll.bounds(), px(1.));
-    let tall = b.size.height > view.size.height;
-    let shown = if tall {
+    if b.size.height > view.size.height {
         b.bottom() <= view.bottom() + slack && b.bottom() >= view.center().y
     } else {
         b.top() >= view.top() - slack && b.bottom() <= view.bottom() + slack
-    };
+    }
+}
+
+/// [`in_view`]. If it is not, it scrolls there.
+pub fn bring_into_view(scroll: &ScrollHandle, b: gpui::Bounds<Pixels>) -> bool {
+    let shown = in_view(scroll, b);
     if !shown {
+        let view = scroll.bounds();
+        let tall = b.size.height > view.size.height;
         let up = !tall && b.top() < view.top();
         let by = if up {
             view.top() - b.top()

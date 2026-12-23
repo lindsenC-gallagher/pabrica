@@ -4,17 +4,17 @@ use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext, Bounds, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Styled, Window, div,
+    AppContext, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Styled,
+    Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
-use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Sizable, WindowExt as _, h_flex, v_flex};
 use pabrica_core::{Command, Decision, DecisionId, Reply, RowId, Significance, TaskId};
 
 use super::DetailPane;
+use super::drawn::drawn;
 use super::views::{chip, long_chip};
-use crate::reading_cursor::{bring_into_view, mark};
 
 /// What the Signoff view needs beyond the task: the row's decisions and its task titles.
 #[derive(Default)]
@@ -24,15 +24,16 @@ pub(super) struct SignoffState {
     /// The decision whose reject note is being written.
     pub rejecting: Option<DecisionId>,
     pub note: Option<Entity<InputState>>,
-    /// Where the last draw put the decision the keys act on, and that a key asked to see it first.
-    pub at: Option<Bounds<Pixels>>,
-    show: bool,
 }
 
 impl SignoffState {
     pub fn has_text(&self, cx: &gpui::App) -> bool {
         (self.note.iter()).any(|n| !n.read(cx).value().trim().is_empty())
     }
+}
+
+fn card_id(d: &DecisionId) -> String {
+    format!("decision {d}")
 }
 
 /// Decisions made on my behalf, most significant first.
@@ -76,24 +77,58 @@ impl DetailPane {
         .detach();
     }
 
-    /// Before a key accepts the first decision: false when it was not on screen whole. It is now.
-    pub(super) fn decision_shown(&mut self, cx: &mut Context<Self>) -> bool {
-        let at = self.signoff.at.take();
-        if self.tab != 0 {
-            self.set_tab(0, cx);
-        } else if at.is_some_and(|b| bring_into_view(&self.body_scroll, b)) {
-            return true;
-        }
-        self.signoff.show = true;
-        self.status = Some("Read the decision, then press the key again".into());
-        cx.notify();
-        false
+    /// Before a key acts on a decision: false when it was not on screen whole. It is now.
+    pub(super) fn decision_shown(&mut self, id: &DecisionId, cx: &mut Context<Self>) -> bool {
+        let say = "Read the decision, then press the key again";
+        self.seen(&card_id(id), Some(0), say, cx)
     }
 
-    fn decision_drawn(&mut self, b: Bounds<Pixels>) {
-        self.signoff.at = Some(b);
-        if std::mem::take(&mut self.signoff.show) {
-            bring_into_view(&self.body_scroll, b);
+    /// The decisions that wait for me, in the order drawn.
+    pub(super) fn undecided(&self) -> Vec<DecisionId> {
+        let ds = ordered(&self.signoff.decisions).into_iter();
+        ds.filter(|d| d.awaits_signoff())
+            .map(|d| d.id.clone())
+            .collect()
+    }
+
+    /// `a` on a Signoff: a few decisions at once are asked about, as not all fit on the screen.
+    pub(super) fn approve_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.undecided();
+        match ids.as_slice() {
+            [] if self.buttons_shown(cx) => self.approve(cx),
+            [one] if self.decision_shown(one, cx) => self.approve(cx),
+            [] | [_] => {}
+            _ if self.buttons_shown(cx) => {
+                let cards: Vec<String> = ids.iter().map(card_id).collect();
+                let unread = match self.unread(&cards).len() {
+                    0 => "You have seen all of them.".to_owned(),
+                    1 => "You have not seen 1 of them yet.".to_owned(),
+                    n => format!("You have not seen {n} of them yet."),
+                };
+                let ready = match self.task.as_ref().is_some_and(|t| t.row.pr.is_some()) {
+                    true => " and marks the PR ready",
+                    false => "",
+                };
+                let (title, why) = (
+                    format!("Approve all {} decisions?", ids.len()),
+                    format!("{unread} It also closes the Signoff{ready}."),
+                );
+                let (me, target) = (cx.entity().downgrade(), self.target.clone());
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    let (me, target, ids) = (me.clone(), target.clone(), ids.clone());
+                    let alert = alert.title(title.clone()).description(why.clone());
+                    crate::ask::one_act(alert, "Approve all", 'a', "Go back", move |_, cx| {
+                        let _ = me.update(cx, |p, cx| {
+                            if p.target == target && p.undecided() == ids {
+                                return p.approve(cx);
+                            }
+                            p.status = Some("The decisions changed, so nothing was sent".into());
+                            cx.notify();
+                        });
+                    })
+                });
+            }
+            _ => {}
         }
     }
 
@@ -119,6 +154,17 @@ impl DetailPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let texted = self.signoff.has_text(cx);
+        if let (Some(on), Some(note)) = (&self.signoff.rejecting, &self.signoff.note)
+            && (*on == id || texted)
+        {
+            if *on != id {
+                let say = "You have a note on another decision. Send or cancel it first";
+                self.status = Some(say.into());
+            }
+            note.update(cx, |s, cx| s.focus(window, cx));
+            return cx.notify();
+        }
         let what = self.on_this("a sign-off note");
         self.relisten = true;
         let note = self
@@ -138,6 +184,12 @@ impl DetailPane {
         });
         self.signoff.rejecting = Some(id);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reject_note(&self, cx: &gpui::App) -> Option<String> {
+        let note = self.signoff.note.as_ref()?;
+        Some(note.read(cx).value().to_string())
     }
 
     pub(super) fn reject(&mut self, cx: &mut Context<Self>) {
@@ -235,9 +287,7 @@ pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> i
             .child(line("Made by:", format!("{}{task}", d.made_by)));
         let id = d.id.clone();
         let keyed = first.as_ref() == Some(&id);
-        if keyed {
-            card = card.relative().child(mark(cx, DetailPane::decision_drawn));
-        }
+        card = card.relative().child(drawn(card_id(&id), cx));
         card = match &d.yolo.review {
             Some(r) if r.accepted => card.child(chip("Accepted", theme.success)),
             Some(r) => card.child(long_chip(

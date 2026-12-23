@@ -21,6 +21,9 @@ use super::grid::{self, Emulator, Palette, Span};
 use super::keys::{KeyAction, encode_key, encode_paste, key_action};
 use crate::theme::PabricaColors;
 
+/// Claude redraws its spinner many times a second while it works.
+const WORKING: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// What the host pane hears from a terminal.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TerminalEvent {
@@ -57,6 +60,10 @@ pub struct TerminalView {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Ctrl+\ came last, so Ctrl+N now releases focus.
     release_prefix: bool,
+    /// Text typed since the last Enter.
+    typed: bool,
+    /// When the program last wrote something.
+    heard: Option<std::time::Instant>,
     _intercept: Subscription,
     _watch: Task<()>,
 }
@@ -176,8 +183,28 @@ impl TerminalView {
             cell: size_of_cell(px(8.), px(16.)),
             bounds: Rc::new(Cell::new(Bounds::default())),
             release_prefix: false,
+            typed: false,
+            heard: None,
             _intercept: intercept,
             _watch: watch,
+        }
+    }
+
+    pub fn ended(&self) -> bool {
+        self.exited.is_some()
+    }
+
+    /// What closing the terminal would lose, as far as its screen tells.
+    pub fn would_lose(&self, cx: &App) -> Option<&'static str> {
+        let now = cx.background_executor().now();
+        let fresh = |t: std::time::Instant| now.saturating_duration_since(t) < WORKING;
+        match (self.exited, self.typed, self.heard.is_some_and(fresh)) {
+            (Some(_), ..) => None,
+            (_, true, _) => Some("You typed text that you did not send. It is lost."),
+            (_, _, true) => {
+                Some("Claude is still working. What it does now stops, and its agent carries on.")
+            }
+            _ => None,
         }
     }
 
@@ -191,6 +218,7 @@ impl TerminalView {
             match ev {
                 Event::TerminalOutput { bytes, .. } => {
                     self.screen.process(&bytes);
+                    self.heard = Some(cx.background_executor().now());
                     // Input waits in the console until the prompt reads it, so the first output is soon enough.
                     if let Some(text) = self.pretype.take() {
                         self.send(text.into_bytes());
@@ -268,10 +296,19 @@ impl TerminalView {
                 self.send(vec![0x1c]);
             }
         }
+        if for_app(k, window, cx) {
+            return false;
+        }
         match key_action(k, mode.contains(TermMode::APP_CURSOR)) {
             KeyAction::Send(bytes) => {
                 if self.exited.is_some() {
                     return false;
+                }
+                match bytes.as_slice() {
+                    // Enter sends it. Ctrl+C and Ctrl+U clear it.
+                    b"\r" | [0x03] | [0x15] => self.typed = false,
+                    [first, ..] if *first >= b' ' && *first != 0x7f => self.typed = true,
+                    _ => {}
                 }
                 self.screen.scroll_to_bottom();
                 self.screen.clear_selection();
@@ -286,6 +323,7 @@ impl TerminalView {
             KeyAction::Paste => {
                 let text = cx.read_from_clipboard().and_then(|c| c.text());
                 if let Some(text) = text.filter(|_| self.exited.is_none()) {
+                    self.typed = true;
                     self.screen.scroll_to_bottom();
                     self.send(encode_paste(
                         &text,
@@ -581,6 +619,21 @@ impl Render for TerminalView {
                     .child(b)
             }))
     }
+}
+
+/// The key shown on Hand back and Close shell, over the terminal: a program cannot tell it from
+/// Ctrl+T anyway.
+pub(crate) fn for_app(k: &Keystroke, window: &Window, cx: &App) -> bool {
+    use crate::keymap::detail::TakeOver;
+    let bound = |b: &gpui::KeyBinding| b.action().partial_eq(&TakeOver);
+    let bindings = cx.key_bindings();
+    (k.modifiers.control || k.modifiers.alt)
+        && window.is_action_available(&TakeOver, cx)
+        && (bindings
+            .borrow()
+            .all_bindings_for_input(std::slice::from_ref(k))
+            .iter())
+        .any(bound)
 }
 
 #[cfg(test)]

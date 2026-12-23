@@ -15,12 +15,13 @@ use pabrica_core::{
     role_for,
 };
 
+use super::drawn::{buttons_id, drawn, permission_id};
 use super::session::{LineKind, lines};
+use super::typed::{MY_NOTE, MY_REPLY};
 use super::{
     DetailEvent, DetailPane, DetailTarget, ROW_TAB_PR, ROW_TAB_TERMINAL, ROW_TAB_TIMELINE,
     ROW_TAB_WI, remote, timeline,
 };
-use crate::reading_cursor::mark;
 use crate::theme::status_color;
 
 pub(super) fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
@@ -471,10 +472,9 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
                         .child(crate::keymap::key_hint("Ctrl+Shift+T"))
                         .small()
                         .ghost()
-                        .on_click(cx.listener(|this, _, _, cx| match this.shell() {
-                            true => this.close_shell(cx),
-                            false => this.hand_back(cx),
-                        })),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.leave_terminal(window, cx)),
+                        ),
                 ),
         )
         .child(
@@ -598,7 +598,9 @@ fn task_overview(
     }
     let mut body = v_flex().gap_1().child(meta);
 
-    if let Some(why) = task.why() {
+    if let Some(p) = pane.pending() {
+        body = body.child(permission_card(&p, cx).mt_2());
+    } else if let Some(why) = task.why() {
         let color = match task.block {
             Some(_) => theme.danger,
             None => theme.warning,
@@ -834,9 +836,10 @@ fn actions(
     reply: Option<Entity<TextareaState>>,
     cx: &mut Context<DetailPane>,
 ) -> Div {
-    let row = h_flex().gap_2().pt_2().flex_wrap();
+    let row = h_flex().gap_2().pt_2().flex_wrap().relative();
     let Some(t) = &pane.task else { return row };
     let task = &t.view.task;
+    let row = row.child(drawn(buttons_id(task), cx));
     let open = task.status != TaskStatus::Closed;
     // One fn per arm: a debug build gives every builder temporary its own slot, and as one fn
     // this frame reached 640 KB and overflowed the 1 MB main thread stack.
@@ -868,7 +871,7 @@ fn actions(
     let noted = goes.is_some();
     let row = match (goes, &reply) {
         (Some(goes), Some(reply)) => {
-            let input = v_flex().relative().child(mark(cx, DetailPane::note_drawn));
+            let input = v_flex().relative().child(drawn(MY_NOTE.into(), cx));
             let input = input.child(Textarea::new(reply).h(px(72.0)));
             with_box(row, goes, input, cx)
         }
@@ -889,7 +892,7 @@ fn actions(
         let input = v_flex()
             .relative()
             .gap_2()
-            .child(mark(cx, DetailPane::post_drawn))
+            .child(drawn(MY_REPLY.into(), cx))
             .children(changed.map(|c| div().text_sm().text_color(cx.theme().warning).child(c)))
             .child(Textarea::new(&post.input).h(px(160.0)).disabled(sending))
             .child(muted(POST_ADDS, cx));
@@ -900,7 +903,7 @@ fn actions(
                     .relative()
                     .gap_2()
                     .items_start()
-                    .child(mark(cx, DetailPane::note_drawn))
+                    .child(drawn(MY_NOTE.into(), cx))
                     .child(Textarea::new(r).h(px(72.0)))
                     .child(
                         Button::new("note-send")
@@ -1305,45 +1308,7 @@ fn task_session(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoEle
     }
 
     if let Some(p) = pane.pending() {
-        body = body.child(
-            v_flex()
-                .p_2()
-                .gap_2()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.danger)
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.danger)
-                        .child(format!("Wants to run {}:", p.tool)),
-                )
-                .child(command_block("perm-input", &p.input, cx))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("allow")
-                                .label("Allow")
-                                .small()
-                                .primary()
-                                .child(crate::keymap::key_hint("Y"))
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.answer_permission(true, cx)),
-                                ),
-                        )
-                        .child(
-                            Button::new("deny")
-                                .label("Deny")
-                                .small()
-                                .danger()
-                                .child(crate::keymap::key_hint("Shift+N"))
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.answer_permission(false, cx)),
-                                ),
-                        ),
-                ),
-        );
+        body = body.child(permission_card(&p, cx));
     } else if let Some(BlockReason::PermissionRequest { tool, detail }) = &t.view.task.block {
         body = body
             .child(
@@ -1634,6 +1599,47 @@ pub(super) fn muted(text: impl Into<SharedString>, cx: &Context<DetailPane>) -> 
         .text_sm()
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
+}
+
+/// What the agent wants to run, with Allow and Deny: on Overview, where a task opens, and on Session.
+fn permission_card(p: &super::PendingPermission, cx: &Context<DetailPane>) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .relative()
+        .child(drawn(permission_id(p), cx))
+        .p_2()
+        .gap_2()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.danger)
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme.danger)
+                .child(format!("Wants to run {}:", p.tool)),
+        )
+        .child(command_block("perm-input", &p.input, cx))
+        .child(
+            h_flex()
+                .debug_selector(|| "permission-buttons".into())
+                .gap_2()
+                .child(
+                    Button::new("allow")
+                        .label("Allow")
+                        .small()
+                        .primary()
+                        .child(crate::keymap::key_hint("Y"))
+                        .on_click(cx.listener(|this, _, _, cx| this.answer_permission(true, cx))),
+                )
+                .child(
+                    Button::new("deny")
+                        .label("Deny")
+                        .small()
+                        .danger()
+                        .child(crate::keymap::key_hint("Shift+N"))
+                        .on_click(cx.listener(|this, _, _, cx| this.answer_permission(false, cx))),
+                ),
+        )
 }
 
 /// The whole command a permission request asks for: every line, monospace, scrollable.

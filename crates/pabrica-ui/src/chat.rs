@@ -505,6 +505,13 @@ impl Conversation {
 
 type ReadScreen = dyn Fn(&gpui::App) -> Option<ScreenContext>;
 
+/// What the last draw put where, by id: a key acts on that one only.
+type DrawnAt = Option<(String, gpui::Bounds<gpui::Pixels>)>;
+
+fn card_id((message, card): &(MessageId, String)) -> String {
+    format!("{message}/{card}")
+}
+
 /// The Ask Claude side panel.
 pub struct ChatPanel {
     engine: EngineHandle,
@@ -536,8 +543,8 @@ pub struct ChatPanel {
     /// The question was spoken: read the first sentence of its answer aloud.
     speak_answer: bool,
     /// Where the draft card and the call that the keys act on were last drawn.
-    card_at: Option<gpui::Bounds<gpui::Pixels>>,
-    call_at: Option<gpui::Bounds<gpui::Pixels>>,
+    card_at: DrawnAt,
+    call_at: DrawnAt,
 }
 
 impl EventEmitter<ChatPanelEvent> for ChatPanel {}
@@ -559,6 +566,19 @@ impl ChatPanel {
         } else {
             window.dispatch_action(Box::new(crate::keymap::Dismiss), cx);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn typed(&self, cx: &gpui::App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_in(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |s, cx| {
+            s.set_value(text.to_owned(), window, cx);
+            s.focus(window, cx);
+        });
     }
 
     fn start_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1496,7 +1516,10 @@ impl ChatPanel {
                 let keyed = self.keyed_card().is_some_and(|(m, c)| m == msg && c == c1);
                 let (msg3, c3) = (msg.clone(), p.id.clone());
                 if keyed {
-                    let mark = crate::reading_cursor::mark(cx, |p, b| p.card_at = Some(b));
+                    let id = (msg.clone(), c1.clone());
+                    let mark = crate::reading_cursor::mark(cx, move |p: &mut Self, b| {
+                        p.card_at = Some((card_id(&id), b))
+                    });
                     card = card.relative().child(mark);
                 }
                 card = card.child(
@@ -1593,7 +1616,10 @@ impl ChatPanel {
             .border_color(theme.warning)
             .relative()
             .when(keyed, |d| {
-                d.child(crate::reading_cursor::mark(cx, |p, b| p.call_at = Some(b)))
+                let id = call.call_id.clone();
+                d.child(crate::reading_cursor::mark(cx, move |p: &mut Self, b| {
+                    p.call_at = Some((id.clone(), b))
+                }))
             })
             .child(div().text_sm().child("Claude wants to make a change:"))
             .child(line)
@@ -1625,9 +1651,10 @@ impl ChatPanel {
     }
 
     /// Before a key acts on a card: false when it was not on screen whole. The view goes there.
-    fn shown(&self, at: Option<gpui::Bounds<gpui::Pixels>>, cx: &mut Context<Self>) -> bool {
+    fn shown(&self, at: DrawnAt, id: &str, cx: &mut Context<Self>) -> bool {
         cx.notify();
-        at.is_some_and(|b| crate::reading_cursor::bring_into_view(&self.scroll, b))
+        let at = at.filter(|(drawn, _)| drawn == id);
+        at.is_some_and(|(_, b)| crate::reading_cursor::bring_into_view(&self.scroll, b))
     }
 
     /// The draft card the keys act on: on the message at the cursor, or else the oldest open one.
@@ -1644,6 +1671,13 @@ impl ChatPanel {
         here.or_else(|| self.convo.messages.iter().find_map(open))
     }
 
+    /// [`Self::keyed_card`], when it is the very card on screen.
+    fn card_shown(&mut self, cx: &mut Context<Self>) -> Option<(MessageId, String)> {
+        let at = self.card_at.take();
+        self.keyed_card()
+            .filter(|c| self.shown(at, &card_id(c), cx))
+    }
+
     /// Asks the `i`th suggestion of an empty chat. False when there is none.
     fn suggest(&mut self, i: usize, cx: &mut Context<Self>) -> bool {
         let q = suggestions(self.context().as_ref()).into_iter().nth(i);
@@ -1656,11 +1690,12 @@ impl ChatPanel {
     }
 
     fn answer_first(&mut self, allow: bool, cx: &mut Context<Self>) {
-        if !self.shown(self.call_at, cx) {
-            return;
-        }
         let waiting = self.convo.pending_confirms();
-        if let Some(id) = waiting.first().map(|c| c.call_id.clone()) {
+        let Some(id) = waiting.first().map(|c| c.call_id.clone()) else {
+            return;
+        };
+        let at = self.call_at.take();
+        if self.shown(at, &id, cx) {
             self.confirm(id, allow, cx);
         }
     }
@@ -1952,17 +1987,17 @@ impl Render for ChatPanel {
         .on_action(cx.listener(|p, _: &AllowCall, _, cx| p.answer_first(true, cx)))
         .on_action(cx.listener(|p, _: &DenyCall, _, cx| p.answer_first(false, cx)))
         .on_action(cx.listener(|p, _: &PostDraft, _, cx| {
-            if let Some((m, c)) = p.keyed_card().filter(|_| p.shown(p.card_at, cx)) {
+            if let Some((m, c)) = p.card_shown(cx) {
                 p.decide_card(m, c, true, cx)
             }
         }))
         .on_action(cx.listener(|p, _: &RejectDraft, _, cx| {
-            if let Some((m, c)) = p.keyed_card().filter(|_| p.shown(p.card_at, cx)) {
+            if let Some((m, c)) = p.card_shown(cx) {
                 p.decide_card(m, c, false, cx)
             }
         }))
         .on_action(cx.listener(|p, _: &PlainWords, _, cx| {
-            if let Some((m, c)) = p.keyed_card().filter(|_| p.shown(p.card_at, cx)) {
+            if let Some((m, c)) = p.card_shown(cx) {
                 p.plain_words(m, c, cx)
             }
         }))

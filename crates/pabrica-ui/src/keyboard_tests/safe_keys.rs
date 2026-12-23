@@ -111,10 +111,18 @@ fn a_key_that_works_everywhere_never_acts_for_me() {
             assert!(keys.contains(&"ctrl-alt-enter".to_owned()), "{keys:?}");
             let restore = ws.read_with(cx, |w, _| w.restore.clone());
             let mut wrong = Vec::new();
-            for n in notes() {
+            let chat = ws.read_with(cx, |w, _| w.chat_panel.clone());
+            let all = notes();
+            // Once more with the keys in a text box: the first notice is enough there.
+            let typing = all.first().cloned().map(|n| (n, true));
+            for (n, typing) in all.into_iter().map(|n| (n, false)).chain(typing) {
                 assert!(acts(&n.actions[0].command), "{n:?}");
                 for key in &keys {
                     cx.update(|window, cx| window.close_all_dialogs(cx));
+                    if typing {
+                        cx.dispatch_action(keymap::NewChat);
+                        chat.update_in(cx, |c, window, cx| c.type_in("half a line", window, cx));
+                    }
                     let toasts = ws.read_with(cx, |w, _| w.toasts.clone());
                     toasts.update(cx, |t, cx| t.push(n.clone(), cx));
                     restore.update(cx, |r, cx| r.offer(damaged(), cx));
@@ -128,6 +136,12 @@ fn a_key_that_works_everywhere_never_acts_for_me() {
                     let bad: Vec<Command> = sent.filter(acts).collect();
                     if !bad.is_empty() {
                         wrong.push(format!("{key} with {:?}: {bad:?}", n.kind));
+                    }
+                    // A plain letter is text there.
+                    let letter = !key.contains("ctrl") && !key.contains("alt");
+                    let text = chat.read_with(cx, |c, cx| c.typed(cx));
+                    if typing && !letter && text != "half a line" {
+                        wrong.push(format!("{key} changed the text"));
                     }
                 }
             }
@@ -272,29 +286,77 @@ fn m_a_shows_the_decision_before_it_accepts_it() {
     });
 }
 
+/// Typing in the terminal: its own button's key gets out, and the program sees none of it.
 #[test]
-fn ctrl_shift_t_asks_before_it_closes_a_shell() {
+fn ctrl_shift_t_works_from_inside_the_terminal_and_asks_before_it_closes_a_shell() {
     big_stack(|| {
         for style in STYLES {
+            let (engine, seen) = tapped(FakeState::sample());
             let mut app = gpui::TestAppContext::single();
-            let (ws, cx) = open_with(&mut app, FakeState::sample());
+            let (ws, cx) = open_on(&mut app, engine);
             cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
             open_detail(&ws, EntityRef::Row("row_feature".into()), cx);
             let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
             pane.update_in(cx, |p, window, cx| p.open_shell(window, cx));
             settle(cx);
+            let term = pane.read_with(cx, |p, _| p.terminal().unwrap().clone());
             let open =
                 |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.terminal().is_some());
-            assert!(open(cx), "the shell opens");
-            // As after Ctrl+\ Ctrl+N: the shell itself takes this key.
-            cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
+            let typing = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| term.focus_handle(cx).is_focused(window))
+            };
+            let typed = || {
+                seen.lock()
+                    .unwrap()
+                    .join("\n")
+                    .matches("terminal.input")
+                    .count()
+            };
+            assert!(typing(cx), "the shell opens with the keys");
+            cx.simulate_keystrokes("ctrl-t");
+            settle(cx);
+            let before = typed();
+            assert!(before > 0 && !dialog_open(cx), "Ctrl+T is the program's");
+
+            for (answer, still) in [("escape", true), ("alt-y", false)] {
+                cx.simulate_keystrokes("ctrl-shift-t");
+                settle(cx);
+                assert!(open(cx) && dialog_open(cx), "it asks, in {style:?}");
+                cx.simulate_keystrokes(answer);
+                settle(cx);
+                assert!(!dialog_open(cx));
+                assert_eq!(open(cx), still, "{answer} in {style:?}");
+                assert_eq!(typing(cx), still, "{answer} in {style:?}");
+            }
+            assert_eq!(typed(), before, "the shell got a key meant for pabrica");
+        }
+    });
+}
+
+#[test]
+fn ctrl_shift_t_hands_a_session_back_from_inside_its_terminal() {
+    big_stack(|| {
+        for style in STYLES {
+            let state = FakeState::sample();
+            let task = (state.tasks.iter()).find(|t| t.session.is_some());
+            let task = task.unwrap().id.clone();
+            let (engine, seen) = tapped(state);
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open_on(&mut app, engine);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            open_detail(&ws, EntityRef::Task(task), cx);
             cx.simulate_keystrokes("ctrl-shift-t");
             settle(cx);
-            assert!(open(cx), "the shell is still there");
-            assert!(dialog_open(cx), "it asks");
-            cx.simulate_keystrokes("alt-y");
+            let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+            let term = pane.read_with(cx, |p, _| p.terminal().expect("a terminal").clone());
+            assert!(cx.update(|window, cx| term.focus_handle(cx).is_focused(window)));
+            cx.simulate_keystrokes("ctrl-shift-t");
             settle(cx);
-            assert!(!open(cx) && !dialog_open(cx));
+            assert!(
+                pane.read_with(cx, |p, _| p.terminal().is_none()),
+                "{style:?}"
+            );
+            assert!(!seen.lock().unwrap().join("\n").contains("terminal.input"));
         }
     });
 }

@@ -223,6 +223,7 @@ pub mod detail {
             Reopen,
             NextThread,
             PrevThread,
+            ReplyThread,
             HandBack,
             CloseRow,
             Assign,
@@ -1185,6 +1186,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(detail::CloseFolds),
         DETAIL_GROUP,
         "Fold the bot comments again",
+        false,
+    ),
+    s(
+        "enter",
+        Some(DETAIL),
+        || Box::new(detail::ReplyThread),
+        DETAIL_GROUP,
+        "PR tab: reply in the review thread at the cursor",
         false,
     ),
     s(

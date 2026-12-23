@@ -5,6 +5,7 @@ pub(crate) mod caret;
 mod checks;
 #[cfg(test)]
 pub(crate) mod cut_tests;
+mod drawn;
 pub(crate) mod files;
 mod ghplus;
 #[cfg(test)]
@@ -42,6 +43,7 @@ use pabrica_core::{
     TerminalTarget, Topic, Topics, WorkItemDetail, WorkItemRef, WorkItemSnapshot,
 };
 
+use drawn::{buttons_id, permission_id};
 pub use session::{PendingPermission, pending_permission};
 
 use crate::ask::{self, Answer};
@@ -140,9 +142,6 @@ pub struct DetailPane {
     thread_reply: Option<thread_reply::ThreadReply>,
     /// The body's scroll, and the vim reading cursor in it.
     body_scroll: gpui::ScrollHandle,
-    /// Where the note box was last drawn, and that a key asked to see the text first.
-    note_at: Option<gpui::Bounds<gpui::Pixels>>,
-    show_text: bool,
     cursor: crate::reading_cursor::ReadingCursor,
     /// The markdown blocks drawn, which the character cursor moves over.
     docs: caret::DocsCell,
@@ -156,6 +155,8 @@ pub struct DetailPane {
     pub(super) heads: Vec<gpui::Pixels>,
     /// Each open review thread drawn last paint, as (thread index, window y), for `n` and `p`.
     pub(super) thread_marks: Vec<(usize, gpui::Pixels)>,
+    /// The open thread at the cursor, which Enter replies to.
+    pub(super) thread_here: Option<usize>,
     /// The first ADO integration (id, project), so a PR's `AB#` names a work item.
     ado: Option<(String, String)>,
     pub(crate) wi: Option<WorkItemDetail>,
@@ -200,6 +201,8 @@ pub struct DetailPane {
     shell: bool,
     /// The Signoff view of a YOLO row (U9).
     signoff: signoff::SignoffState,
+    /// What a key may decide on.
+    drawn: drawn::Drawn,
     /// Shown in a tab: fills the page area, no resize edge.
     pub fill: bool,
     /// Links tell the host with `DetailEvent::Open` and leave this pane's target as it is.
@@ -255,8 +258,6 @@ impl DetailPane {
             show_resolved_threads: false,
             thread_reply: None,
             body_scroll: gpui::ScrollHandle::new(),
-            note_at: None,
-            show_text: false,
             cursor: Default::default(),
             docs: Default::default(),
             caret: None,
@@ -264,6 +265,7 @@ impl DetailPane {
             want_x: None,
             heads: Vec::new(),
             thread_marks: Vec::new(),
+            thread_here: None,
             ado: None,
             wi: None,
             ghplus: Default::default(),
@@ -289,6 +291,7 @@ impl DetailPane {
             terminal: None,
             shell: false,
             signoff: Default::default(),
+            drawn: Default::default(),
             fill: false,
             links_out: false,
             focus: cx.focus_handle(),
@@ -377,6 +380,26 @@ impl DetailPane {
         let origin = self.body_scroll.bounds().origin.y + self.body_scroll.offset().y;
         let ys = self.thread_marks.iter();
         ys.map(|(i, y)| (*i, f32::from(*y - origin))).collect()
+    }
+
+    /// The last open thread that starts above the cursor, or else the first one.
+    fn thread_at_cursor(&self) -> Option<usize> {
+        let ys = self.thread_ys();
+        let above = ys.iter().rev().find(|(_, y)| *y <= self.cursor.y + 1.);
+        above.or(ys.first()).map(|(i, _)| *i)
+    }
+
+    /// `Enter` on the PR tab. On a button that Tab went to, Enter presses that button.
+    fn reply_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return cx.propagate();
+        }
+        let threads = self.pr.as_ref().map(|pr| &pr.threads);
+        let at = self.thread_at_cursor().and_then(|i| threads?.get(i));
+        match at.map(|t| t.id.clone()) {
+            Some(id) => self.open_thread_reply(id, window, cx),
+            None => cx.propagate(),
+        }
     }
 
     /// A line in the PR tab's jump list: the cursor and view to that thread.
@@ -878,6 +901,30 @@ impl DetailPane {
         pending_permission(&self.transcript)
     }
 
+    /// A key answers only the request on screen. One that just came has not been read.
+    pub fn answer_permission_by_key(&mut self, allow: bool, cx: &mut Context<Self>) {
+        let Some(id) = self.pending().map(|p| permission_id(&p)) else {
+            return self.answer_permission(allow, cx);
+        };
+        let (read, say) = (
+            self.had_time(&id, cx),
+            "Read what it wants to run, then press the key again",
+        );
+        // Overview and Session show it.
+        let tab = match self.tab {
+            TASK_TAB_SESSION => TASK_TAB_SESSION,
+            _ => 0,
+        };
+        if !self.seen(&id, Some(tab), say, cx) {
+            return;
+        }
+        if !read {
+            self.status = Some(say.into());
+            return cx.notify();
+        }
+        self.answer_permission(allow, cx);
+    }
+
     pub fn answer_permission(&mut self, allow: bool, cx: &mut Context<Self>) {
         let (Some(p), Some(session)) = (
             self.pending(),
@@ -911,6 +958,14 @@ impl DetailPane {
             cx.notify();
             return;
         };
+        // The tab shows one terminal, so my Claude takes the place of the shell.
+        if self.terminal.is_some() && self.shell {
+            let then = |p: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+                p.close_shell(cx);
+                p.take_over(w, cx);
+            };
+            return self.ask_close_shell(then, window, cx);
+        }
         self.take_over_session(id, window, cx);
     }
 
@@ -1189,6 +1244,17 @@ impl DetailPane {
     #[cfg(test)]
     pub(crate) fn reply_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.send_reply(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn show_threads(&mut self, pr: pabrica_core::PrDetail, cx: &mut Context<Self>) {
+        self.pr = Some(pr);
+        self.set_tab(ROW_TAB_PR, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replies_to(&self) -> Option<&str> {
+        Some(self.thread_reply.as_ref()?.thread())
     }
 
     #[cfg(test)]
@@ -1472,12 +1538,30 @@ impl DetailPane {
         if task.status == TaskStatus::Closed {
             return;
         }
+        // A note that goes out has a check of its own, on its text.
+        let buttons = match task.kind {
+            TaskKind::HumanReview => yes || !self.has_note(cx),
+            TaskKind::Plan => task.block == Some(BlockReason::PlanReview) && !self.has_note(cx),
+            TaskKind::TriageComment => {
+                task.status == TaskStatus::Blocked
+                    && task.block != Some(BlockReason::ReplyDraft)
+                    && !(yes && self.has_note(cx))
+            }
+            _ => false,
+        };
+        if buttons && !self.buttons_shown(cx) {
+            return;
+        }
+        let Some(t) = &self.task else { return };
+        let task = &t.view.task;
         match task.kind {
             TaskKind::HumanReview if yes => self.approve(cx),
             TaskKind::HumanReview => self.send_back(cx),
-            TaskKind::Signoff if yes => self.approve(cx),
+            TaskKind::Signoff if yes => self.approve_all(window, cx),
             TaskKind::Signoff => {
-                if let Some(id) = self.first_decision() {
+                if let Some(id) = self.first_decision()
+                    && self.decision_shown(&id, cx)
+                {
                     self.start_reject(id, window, cx);
                 }
             }
@@ -1487,6 +1571,19 @@ impl DetailPane {
             TaskKind::TriageComment if task.status == TaskStatus::Blocked => self.triage(yes, cx),
             _ => {}
         }
+    }
+
+    /// Before `a` or `b` presses one of the task's buttons: false when they were not in view.
+    fn buttons_shown(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.task.as_ref().map(|t| buttons_id(&t.view.task)) else {
+            return false;
+        };
+        self.seen(
+            &id,
+            Some(0),
+            "Look at the task, then press the key again",
+            cx,
+        )
     }
 
     /// Shift+M: merges a Merge task's PR. The engine asks first, showing the PR (`app.confirm`).
@@ -1869,6 +1966,7 @@ impl Render for DetailPane {
             self.load(cx);
         }
         self.heads.clear();
+        self.thread_here = self.thread_at_cursor();
         self.thread_marks.clear();
         self.docs.borrow_mut().begin();
         let theme = cx.theme().clone();
@@ -2013,8 +2111,12 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::NextTab, _, cx| this.step_tab(true, cx)))
             .on_action(cx.listener(|this, _: &k::PrevTab, _, cx| this.step_tab(false, cx)))
             .on_action(cx.listener(|this, _: &k::OpenShell, w, cx| this.open_shell(w, cx)))
-            .on_action(cx.listener(|this, _: &k::Allow, _, cx| this.answer_permission(true, cx)))
-            .on_action(cx.listener(|this, _: &k::Deny, _, cx| this.answer_permission(false, cx)))
+            .on_action(
+                cx.listener(|this, _: &k::Allow, _, cx| this.answer_permission_by_key(true, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &k::Deny, _, cx| this.answer_permission_by_key(false, cx)),
+            )
             .on_action(cx.listener(|this, _: &k::FocusReply, w, cx| this.focus_reply(w, cx)))
             .on_action(cx.listener(|this, _: &k::CloseTask, _, cx| this.close_task(cx)))
             .on_action(cx.listener(|this, _: &k::HandBack, w, cx| {
@@ -2040,6 +2142,7 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::Reopen, _, cx| this.reopen(cx)))
             .on_action(cx.listener(|this, _: &k::OpenFolds, _, cx| this.fold_bots(true, cx)))
             .on_action(cx.listener(|this, _: &k::CloseFolds, _, cx| this.fold_bots(false, cx)))
+            .on_action(cx.listener(|this, _: &k::ReplyThread, w, cx| this.reply_thread(w, cx)))
             .on_action(cx.listener(|this, _: &k::NextThread, w, cx| this.step_thread(true, w, cx)))
             .on_action(cx.listener(|this, _: &k::PrevThread, w, cx| this.step_thread(false, w, cx)))
             .on_action(cx.listener(|_, _: &k::Close, window, cx| {

@@ -46,7 +46,9 @@ A button with words shows its key on itself. An icon shows it in the tooltip. In
 **What a key never does (2026-12-23)**
 
 - **A key that works everywhere** never allows, approves, posts, merges, closes or deletes, as it may be meant for what you type in. `Ctrl+Alt+Enter` opens the item of the newest toast, and leaves Allow, Merge and Approve plan to a click. It ignores a press in the first second after a toast comes.
-- **A key that posts or accepts** first shows what it acts on. When that was off screen, the first press only brings it into view.
+- **A key that decides** (allow, deny, approve, accept, reject, post, discard, send back) acts only on the exact item on screen, by its id. When that is not in view, the first press goes there and does nothing else. When it changed since it was drawn, the press only shows the new one. A command to allow must have been on screen for a second. The card with the command, Allow and Deny is on Overview, where a task opens, and on Session. In the detail pane every such key goes through `DetailPane::seen` (`detail/drawn.rs`).
+- **`A` on a Signoff** with one decision shows it first. With more it asks, and says how many you have not seen.
+- **`Ctrl+Shift+T`** closes or hands back only on the Terminal tab, also while you type in the terminal. On other tabs it opens the terminal, as the button there says. Handing back asks first when you typed text that you did not send, or when Claude wrote something in the last second.
 - **A key that would lose something asks first:** `Ctrl+Shift+T` before it closes a plain shell, `Ctrl+E` and `Esc` before they drop dashboard edits, `Ctrl+Alt+B` before it restores a backup. The answer needs Alt.
 - Tests: `keyboard_tests/safe_keys.rs` and `no_key_sends_text_that_is_on_another_tab`.
 

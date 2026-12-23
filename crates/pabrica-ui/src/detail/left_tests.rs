@@ -5,6 +5,7 @@ use pabrica_core::{BlockReason, PrSnapshot, QuestionItem};
 
 use gpui_component::WindowExt as _;
 
+use super::typed::{MY_NOTE, MY_REPLY};
 use super::*;
 
 thread_local! {
@@ -549,7 +550,7 @@ fn a_reply_scrolled_out_of_view_is_shown_before_a_key_posts_it() {
     on_pane(state, target, |engine, pane, cx| {
         pane.update_in(cx, |p, window, cx| {
             refuse(p);
-            let (view, at) = (p.body_scroll.bounds(), p.post.as_ref().unwrap().at.unwrap());
+            let (view, at) = (p.body_scroll.bounds(), p.drawn_at(MY_REPLY).unwrap());
             let away = match at.top() < view.center().y {
                 true => -p.body_scroll.max_offset().y,
                 false => gpui::px(0.),
@@ -563,7 +564,7 @@ fn a_reply_scrolled_out_of_view_is_shown_before_a_key_posts_it() {
         settle(engine, cx);
         pane.update_in(cx, |p, window, cx| {
             assert_eq!(p.error, None, "nothing is sent while I cannot see it");
-            let (view, at) = (p.body_scroll.bounds(), p.post.as_ref().unwrap().at.unwrap());
+            let (view, at) = (p.body_scroll.bounds(), p.drawn_at(MY_REPLY).unwrap());
             assert!(at.top() >= view.top() && at.bottom() <= view.bottom() + gpui::px(1.));
             p.decide(true, window, cx);
         });
@@ -693,7 +694,7 @@ fn shift_r_never_types_in_the_reply_that_is_posted() {
             assert_eq!(p.tab, 0);
             assert_eq!(in_box(p, cx), draft);
             assert_eq!(p.typed_reply(cx), "check the blue door");
-            assert!(p.note_at.is_some(), "its box is on screen");
+            assert!(p.drawn_at(MY_NOTE).is_some(), "its box is on screen");
             // `e` goes to the end of the reply.
             p.edit(window, cx);
         });

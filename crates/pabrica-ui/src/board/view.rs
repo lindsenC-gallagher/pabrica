@@ -406,10 +406,10 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                         this.with_detail(cx, |d, cx| d.focus_reply(window, cx))
                     }))
                     .on_action(cx.listener(|this, _: &Allow, _, cx| {
-                        this.with_detail(cx, |d, cx| d.answer_permission(true, cx))
+                        this.with_detail(cx, |d, cx| d.answer_permission_by_key(true, cx))
                     }))
                     .on_action(cx.listener(|this, _: &Deny, _, cx| {
-                        this.with_detail(cx, |d, cx| d.answer_permission(false, cx))
+                        this.with_detail(cx, |d, cx| d.answer_permission_by_key(false, cx))
                     }))
                     .on_action(cx.listener(|this, _: &FilterAssignedToMe, _, cx| {
                         this.toggle_chip(Chip::AssignedToMe, cx)

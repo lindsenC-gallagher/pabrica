@@ -7,7 +7,10 @@ use gpui_component::WindowExt as _;
 use pabrica_core::ghplus::PrSkillKind;
 use pabrica_core::{BlockReason, Command, EntityRef, TaskKind, TaskStatus, WorkItemRef};
 
-use super::{DetailPane, DetailTarget, checks, remote, signoff, snooze, views};
+use super::{
+    DetailPane, DetailTarget, ROW_TAB_TERMINAL, TASK_TAB_TERMINAL, checks, remote, signoff, snooze,
+    views,
+};
 use crate::keymap::detail as k;
 use crate::link_picker::{Item, open_titled};
 
@@ -17,13 +20,17 @@ pub(super) fn bind(pane: Stateful<Div>, cx: &mut Context<DetailPane>) -> Statefu
     pane.on_action(cx.listener(|p, _: &k::CloseRow, w, cx| p.close_row(w, cx)))
         .on_action(cx.listener(|p, _: &k::Assign, w, cx| p.pick_agent(w, cx)))
         .on_action(cx.listener(|p, _: &k::TakeOver, w, cx| {
-            if p.terminal().is_some() && p.shell() {
-                p.ask_close_shell(w, cx);
-            } else if p.terminal().is_some() {
-                p.hand_back(cx);
-                w.focus(&p.focus, cx);
-            } else {
-                p.take_over(w, cx)
+            let tab = match p.target {
+                DetailTarget::Row(_) => ROW_TAB_TERMINAL,
+                _ => TASK_TAB_TERMINAL,
+            };
+            match p.terminal() {
+                Some(_) if p.tab == tab => p.leave_terminal(w, cx),
+                Some(t) if matches!(p.target, DetailTarget::Row(_)) => {
+                    w.focus(&t.focus_handle(cx), cx);
+                    p.set_tab(tab, cx);
+                }
+                _ => p.take_over(w, cx),
             }
         }))
         .on_action(cx.listener(|p, _: &k::NotYet, w, cx| p.pick_snooze(w, cx)))
@@ -31,7 +38,7 @@ pub(super) fn bind(pane: Stateful<Div>, cx: &mut Context<DetailPane>) -> Statefu
         .on_action(cx.listener(|p, _: &k::DropText, w, cx| p.drop_text(w, cx)))
         .on_action(cx.listener(|p, _: &k::AcceptDecision, _, cx| {
             if let Some(id) = p.first_decision()
-                && p.decision_shown(cx)
+                && p.decision_shown(&id, cx)
             {
                 p.accept(id, cx)
             }
@@ -63,16 +70,69 @@ pub(super) fn bind(pane: Stateful<Div>, cx: &mut Context<DetailPane>) -> Statefu
 }
 
 impl DetailPane {
+    /// Close shell or Hand back, over the terminal. Asks before something in it is lost.
+    pub(super) fn leave_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shell() {
+            let after = |p: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+                p.close_shell(cx);
+                w.focus(&p.focus, cx);
+            };
+            // One that ended has nothing in it to lose.
+            return match self.terminal().is_some_and(|t| t.read(cx).ended()) {
+                true => after(self, window, cx),
+                false => self.ask_close_shell(after, window, cx),
+            };
+        }
+        let back = |p: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+            p.hand_back(cx);
+            w.focus(&p.focus, cx);
+        };
+        let Some(why) = self.terminal().and_then(|t| t.read(cx).would_lose(cx)) else {
+            return back(self, window, cx);
+        };
+        self.ask_terminal(
+            "Hand back your session?",
+            why,
+            "Hand back",
+            back,
+            window,
+            cx,
+        );
+    }
+
     /// Something may still run in the shell, such as a build.
-    fn ask_close_shell(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let me = cx.entity().downgrade();
+    pub(super) fn ask_close_shell(
+        &self,
+        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Copy + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let why = "What runs in it stops.";
+        self.ask_terminal("Close the shell?", why, "Close shell", then, window, cx);
+    }
+
+    /// The answer is about the terminal that is open now, and no later one.
+    fn ask_terminal(
+        &self,
+        title: &'static str,
+        why: &'static str,
+        yes: &'static str,
+        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Copy + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (me, asked) = (
+            cx.entity().downgrade(),
+            self.terminal().map(|t| t.entity_id()),
+        );
         window.open_alert_dialog(cx, move |alert, _, _| {
             let me = me.clone();
-            let alert = (alert.title("Close the shell?")).description("What runs in it stops.");
-            crate::ask::one_act(alert, "Close shell", 'y', "Keep it", move |w, cx| {
+            let alert = alert.title(title).description(why);
+            crate::ask::one_act(alert, yes, 'y', "Keep it", move |w, cx| {
                 let _ = me.update(cx, |p, cx| {
-                    p.close_shell(cx);
-                    w.focus(&p.focus, cx);
+                    if p.terminal().map(|t| t.entity_id()) == asked {
+                        then(p, w, cx)
+                    }
                 });
             })
         });
