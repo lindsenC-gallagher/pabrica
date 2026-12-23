@@ -501,7 +501,9 @@ impl LogsPage {
                         });
                         match at {
                             Some(i) => this.show_tab(i, cx),
-                            None => this.open_path(&path, cx),
+                            None => {
+                                this.open_path(&path, cx);
+                            }
                         }
                         this.with_active(cx, |t| t.go_to_line(line));
                     })),

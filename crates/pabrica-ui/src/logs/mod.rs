@@ -432,16 +432,14 @@ impl LogsPage {
 
     /// Opens a log: a live file with rotated parts beside it is joined with them, a lone `.gz`
     /// is unpacked, and anything else is mapped as it is.
-    pub fn open_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub fn open_path(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
         if let Some(i) = self.tabs.iter().position(|t| {
             let d = &t.read(cx).doc;
             d.path == path || d.joined_from.as_deref() == Some(path)
         }) {
             self.show_tab(i, cx);
-            return;
+            return true;
         }
-        self.settings.opened(path);
-        let _ = self.settings.save(&self.dir);
         let parts = if concat::is_gzipped(path) {
             vec![concat::Part {
                 path: path.to_path_buf(),
@@ -455,20 +453,27 @@ impl LogsPage {
         } else {
             Vec::new()
         };
-        if !parts.is_empty() {
+        let tab = if !parts.is_empty() {
             let out = match scratch::new_output_file("pabrica-joined") {
                 Ok((p, _)) => p,
                 Err(e) => {
                     self.status = Some(format!("Could not make a scratch file: {e}"));
-                    return cx.notify();
+                    cx.notify();
+                    return false;
                 }
             };
             let j = join::Join::start(parts, out.clone());
             self.joins.push((j, path.to_path_buf()));
-            self.open_document(&out, Some(path), None, cx);
-            return;
+            self.open_document(&out, Some(path), None, cx)
+        } else {
+            self.open_document(path, None, None, cx)
+        };
+        // Only a file that opened goes under Recent.
+        if tab.is_some() {
+            self.settings.opened(path);
+            let _ = self.settings.save(&self.dir);
         }
-        self.open_document(path, None, None, cx);
+        tab.is_some()
     }
 
     /// Opens `path` as a tab, named after `named_as` when it stands for another file.
@@ -777,8 +782,10 @@ impl LogsPage {
     pub fn apply_view(&mut self, view: LogsView, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(file) = view.file.as_deref().filter(|f| !f.trim().is_empty()) {
             self.cloud_open = false;
-            self.open_path(Path::new(file.trim()), cx);
-            self.status = Some(format!("Opened by Ask Claude or the API: {file}"));
+            // A file that cannot open leaves its error in the status.
+            if self.open_path(Path::new(file.trim()), cx) {
+                self.status = Some(format!("Opened by Ask Claude or the API: {file}"));
+            }
             return cx.notify();
         }
         self.cloud_open = true;
@@ -1440,5 +1447,42 @@ impl Render for LogsPage {
                     .children(self.side.map(|s| self.render_side(s, cx))),
             )
             .child(self.status_bar(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_does_not_exist_shows_its_error_and_stays_out_of_recent() {
+        let run = std::thread::Builder::new()
+            .stack_size(4 * 1024 * 1024)
+            .spawn(|| {
+                let engine = pabrica_core::fixtures::FakeEngine::start();
+                let mut app = gpui::TestAppContext::single();
+                app.update(gpui_component::init);
+                let (page, cx) =
+                    app.add_window_view(|window, cx| LogsPage::new(engine, window, cx));
+                let dir = tempfile::tempdir().unwrap();
+                let (good, gone) = (dir.path().join("a.log"), dir.path().join("nope.log"));
+                std::fs::write(&good, "one\n").unwrap();
+                page.update_in(cx, |p, window, cx| {
+                    p.dir = dir.path().join("settings");
+                    p.settings = LogSettings::default();
+                    let mut open = |file: &Path, cx: &mut Context<LogsPage>| {
+                        let view = LogsView {
+                            file: Some(file.display().to_string()),
+                            ..LogsView::default()
+                        };
+                        p.apply_view(view, window, cx);
+                        p.status.clone().unwrap_or_default()
+                    };
+                    assert!(open(&good, cx).starts_with("Opened by"));
+                    assert!(open(&gone, cx).starts_with("Could not open"));
+                    assert_eq!(p.settings.recent_files, [good]);
+                });
+            });
+        run.unwrap().join().unwrap();
     }
 }
