@@ -68,6 +68,9 @@ jobs:
       - *linux-libraries
       - *cache
       - run: cargo build --release --locked
+      - name: tsgo is beside the app
+        shell: bash
+        run: test -f target/release/tsgo/VERSION
       - uses: actions/upload-artifact@v4
         with:
           name: pabrica-${{ runner.os }}

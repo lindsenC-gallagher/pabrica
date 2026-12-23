@@ -47,6 +47,13 @@ pub fn bundle(bin_dir: &Path, cache: &Path, os: &str, arch: &str) -> Result<Path
         }
     }
     std::fs::write(&marker, want).map_err(|e| e.to_string())?;
+    // Dated old like the files beside it: newer than this build, it would make cargo link the app again next time.
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+    std::fs::File::options()
+        .write(true)
+        .open(&marker)
+        .and_then(|f| f.set_modified(old))
+        .map_err(|e| e.to_string())?;
     Ok(dest.join(exe))
 }
 

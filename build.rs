@@ -64,9 +64,13 @@ fn bundle_tsgo() {
         return;
     }
     let var = |k: &str| std::env::var(k).unwrap_or_default();
-    // OUT_DIR is <target>/<profile>/build/pabrica-<hash>/out.
+    // OUT_DIR is <target>/<profile>/build/..., and what follows build differs between cargo versions.
     let out = std::path::PathBuf::from(var("OUT_DIR"));
-    let (Some(bin), Some(target)) = (out.ancestors().nth(3), out.ancestors().nth(4)) else {
+    let build = out.ancestors().find(|p| p.ends_with("build"));
+    let Some(bin) = build.and_then(|p| p.parent()) else {
+        return;
+    };
+    let Some(target) = bin.parent() else {
         return;
     };
     // Missing, it makes the script run again, so a deleted bundle comes back.

@@ -17,8 +17,8 @@ if (!$used.Count) { throw 'cargo listed no builds, so its folder layout must hav
 
 # Restored folders keep their old time, so a folder newer than the checkout was built by this job.
 $checkout = (Get-Item Cargo.toml).LastWriteTime
-# rust-cache leaves out the workspace's own crates.
-$builds = Get-Item target/*/build/*/* | Where-Object { $_.Parent.Name -notlike 'pabrica*' }
+# rust-cache leaves out the workspace's own crates. A build's folder is named by its hash.
+$builds = Get-Item target/*/build/*/* | Where-Object { $_.Parent.Name -notlike 'pabrica*' -and $_.Name -match '^[0-9a-f]{16}$' }
 $old = @($builds | Where-Object { !$used["$($_.Parent.Parent.Parent.Name)/$($_.Parent.Name)/$($_.Name)"] })
 $new = @($builds | Where-Object LastWriteTime -gt $checkout)
 $old | Remove-Item -Recurse -Force
