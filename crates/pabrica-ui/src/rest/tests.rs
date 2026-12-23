@@ -1539,8 +1539,7 @@ fn unsaved_edits_come_back_from_the_recovery_file() {
     let (page, cx) = open(&mut app, d.path().to_path_buf());
     page.update_in(cx, |p, window, cx| {
         for l in lost.clone() {
-            assert!(p.take_back(l.clone(), window, cx));
-            assert!(!p.take_back(l, window, cx), "it has text already");
+            assert!(p.take_back(l, window, cx));
         }
         let names = |all: Vec<crate::recovery::Lost>| {
             let mut all: Vec<_> = all.into_iter().map(|l| (l.name, l.text)).collect();
@@ -1553,4 +1552,49 @@ fn unsaved_edits_come_back_from_the_recovery_file() {
     });
     assert!(asks(cx));
     assert!(std::fs::read_to_string(&a).unwrap().contains("theirs"));
+}
+
+/// It can hold a password, so it never goes to the clipboard.
+#[test]
+fn older_text_of_a_file_comes_back_as_a_file_of_its_own() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("a.http"), LISTED).unwrap();
+    std::fs::write(d.path().join("a (recovered).http"), LISTED).unwrap();
+    let mut app = gpui::TestAppContext::single();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    let lost = |name: &str, text: &str| crate::recovery::Lost {
+        kind: disk::KIND.into(),
+        name: name.into(),
+        text: text.into(),
+        base: Some(LISTED.into()),
+    };
+    page.update_in(cx, |p, window, cx| {
+        for text in [
+            "GET https://new\n",
+            "GET https://old\n",
+            "GET https://older\n",
+        ] {
+            assert!(p.take_back(lost("a.http", text), window, cx));
+        }
+        for text in ["{}", "{ }"] {
+            assert!(p.take_back(lost(ENV_FILE, text), window, cx));
+        }
+        let names = p.unsaved(cx);
+        assert!(names.contains(&"a.http (REST)".into()));
+        for name in [
+            "a (recovered 2).http",
+            "a (recovered 3).http",
+            "http-client.env (recovered).http",
+        ] {
+            assert!(names.contains(&format!("{name} (REST)")), "{names:?}");
+            assert!(p.files.contains(&name.to_owned()));
+            assert!(!d.path().join(name).exists());
+        }
+        p.open_file("a (recovered 2).http", window, cx);
+        assert_eq!(p.text(cx).as_deref(), Some("GET https://old\n"));
+        p.save(window, cx);
+    });
+    assert!(!asks(cx));
+    let saved = std::fs::read_to_string(d.path().join("a (recovered 2).http"));
+    assert_eq!(saved.unwrap(), "GET https://old\n");
 }

@@ -526,6 +526,9 @@ fn typed_hours_count_as_unsaved_until_enter() {
     });
     cx.run_until_parked();
     assert_eq!(unsaved(cx), ["timesheet hours"]);
+    let lost = page.read_with(cx, |p, cx| p.lost(cx));
+    assert_eq!(lost[0].text, "1.5");
+    assert!(lost[0].name.ends_with("labour on 21 Dec 2026"));
     page.update(cx, |p, cx| p.apply_hours(cx));
     assert!(unsaved(cx).is_empty());
 }

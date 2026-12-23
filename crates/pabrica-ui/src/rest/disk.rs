@@ -174,7 +174,8 @@ impl RestPage {
         open.into_iter().chain(drafts).collect()
     }
 
-    /// Opens the file with the edits a past run left unsaved. Newer edits here win.
+    /// Opens the file with the edits a past run left unsaved. Next to newer edits here, they come
+    /// back as a new unsaved file: the text can hold a secret, so it goes nowhere else.
     pub(super) fn take_back(
         &mut self,
         lost: Lost,
@@ -182,7 +183,17 @@ impl RestPage {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.has_unsaved(&lost.name, cx) {
-            return false;
+            let draft = Draft {
+                text: lost.text,
+                saved: None,
+                replaced: Vec::new(),
+                undone: false,
+            };
+            self.drafts
+                .insert(self.recovered_name(&lost.name, cx), draft);
+            self.files = self.all_files(cx);
+            cx.notify();
+            return true;
         }
         if self.open_name() == Some(&lost.name) {
             self.open = None;
@@ -196,6 +207,19 @@ impl RestPage {
         self.drafts.insert(lost.name.clone(), draft);
         self.open_file(&lost.name, window, cx);
         true
+    }
+
+    /// `a (recovered).http` for `a.http`, or the first such name that is free.
+    fn recovered_name(&self, name: &str, cx: &App) -> String {
+        let stem = Path::new(name).file_stem().unwrap_or_default();
+        let stem = stem.to_string_lossy();
+        let mut new = format!("{stem} (recovered){EXT}");
+        let mut n = 2;
+        while self.has_unsaved(&new, cx) || self.dir.join(&new).exists() {
+            new = format!("{stem} (recovered {n}){EXT}");
+            n += 1;
+        }
+        new
     }
 
     /// Saves every file with unsaved edits, and stops at one that cannot be saved or needs an answer.

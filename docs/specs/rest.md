@@ -96,7 +96,7 @@ Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Setti
   - The file stays open and selected, with its cursor, unsaved edits and history. A rename does not save the file.
   - `.http` is added when you leave it out. A name in use, or one Windows cannot hold (`con`, `a|b`), is refused with the reason under the box. Another file is never overwritten.
   - Changing only the case works (`cc.http` to `CC.http`). The environments file keeps its name.
-- **Unsaved edits** stay when you open another file. The file shows ` *` in the list until you open it again and save it. They are lost when pabrica closes.
+- **Unsaved edits** stay when you open another file. The file shows ` *` in the list until you open it again and save it. Closing pabrica asks first, and a Windows logoff keeps them for the next start.
 - **Changed by something else** (an editor, git, OneDrive): pabrica watches the folder.
   - With no unsaved edits, the page shows the new text and keeps your cursor, and a note says so.
   - With unsaved edits, yours stay, and a note says the file changed or was deleted.

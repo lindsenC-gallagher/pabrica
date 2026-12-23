@@ -265,8 +265,10 @@ impl TodoPage {
                 .collect()
         };
         crate::unsaved::watch(&cx.entity(), cx, names, |p, window, cx| {
-            p.save_editor(window, cx);
-            p.send_failed(window, cx);
+            // One question at a time.
+            if !p.save_editor(window, cx) {
+                p.send_failed(window, cx);
+            }
         });
         crate::recovery::keep(&cx.entity(), cx, Self::lost);
         crate::recovery::put_back("todo", &cx.entity(), cx, Self::take_back);
@@ -865,8 +867,12 @@ impl TodoPage {
                 && e.title.read(cx).value().trim() == t.todo.title.trim()
                 && e.body.read(cx).value().as_ref() == t.todo.body_md
         };
-        if let Some(body) = self.editor.as_ref().filter(same).map(|e| e.body.clone()) {
-            body.update(cx, |s, cx| s.focus(window, cx));
+        if self.editor.as_ref().is_some_and(|e| same(&e))
+            && let Some(e) = &mut self.editor
+        {
+            e.dirty = failed;
+            e.base = base;
+            e.body.update(cx, |s, cx| s.focus(window, cx));
             return cx.notify();
         }
         let title = cx.new(|cx| {
@@ -927,24 +933,32 @@ impl TodoPage {
         cx.notify();
     }
 
-    fn save_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(e) = &mut self.editor else {
-            return;
+    /// True when it asks. Until I answer, the editor is still unsaved and has its old base.
+    fn save_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(e) = self.editor.as_ref().filter(|e| e.dirty) else {
+            return false;
         };
-        if !e.dirty {
-            return;
-        }
-        e.dirty = false;
         let title = e.title.read(cx).value().trim().to_string();
         let patch = TodoPatch {
             title: (!title.is_empty()).then_some(title),
             body_md: Some(e.body.read(cx).value().to_string()),
             ..Default::default()
         };
-        let id = e.id.clone();
-        let mine = with(&e.base, &patch);
-        let base = std::mem::replace(&mut e.base, mine);
-        self.save_or_ask(id, patch, base, window, cx);
+        let (id, base) = (e.id.clone(), e.base.clone());
+        let mine = with(&base, &patch);
+        let asks = self.save_or_ask(id.clone(), patch, base, window, cx);
+        if !asks {
+            self.editor_saved(&id, mine);
+        }
+        asks
+    }
+
+    /// The open editor's text is on its way to the engine.
+    fn editor_saved(&mut self, id: &TodoId, text: Text) {
+        if let Some(e) = self.editor.as_mut().filter(|e| e.id == *id) {
+            e.dirty = false;
+            e.base = text;
+        }
     }
 
     /// Saves, unless something else changed the todo since `base`. True when it asks.
@@ -1030,6 +1044,7 @@ impl TodoPage {
     fn keep_mine(&mut self, id: &TodoId, cx: &mut Context<Self>) {
         self.error = None;
         if let Some(s) = self.saving.remove(id) {
+            self.editor_saved(id, with(&s.base, &s.patch));
             self.save_patch(id.clone(), s.patch, s.base, cx);
         }
     }
@@ -1703,7 +1718,9 @@ impl TodoPage {
             .on_action(
                 cx.listener(|this, _: &CloseEditor, window, cx| this.close_editor(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &Save, window, cx| this.save_editor(window, cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| {
+                this.save_editor(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleView, _, cx| this.toggle_view(cx)))
             .on_action(cx.listener(|this, _: &FocusTitle, w, cx| this.focus_title(w, cx)))
             .w(gpui::relative(0.6))
@@ -2143,6 +2160,73 @@ mod save_tests {
             answer(&held, Ok(Reply::Ok), cx);
             assert!(!unsaved(cx));
         }
+    }
+
+    /// Cancelling must not make the text look saved.
+    #[test]
+    fn cancelling_the_question_keeps_the_open_todo_unsaved() {
+        let mut app = TestAppContext::single();
+        let (page, held, cx) = page(&mut app);
+        let id = page.read_with(cx, |p, _| p.todos[0].todo.id.clone());
+        let asks = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.has_active_dialog(cx))
+        };
+        let cancel = |cx: &mut VisualTestContext| cx.update(|w, cx| w.close_all_dialogs(cx));
+        page.update(cx, |p, _| p.todos[0].todo.body_md = "theirs".into());
+        for _ in 0..2 {
+            page.update_in(cx, |p, window, cx| p.save_editor(window, cx));
+            assert!(asks(cx) && unsaved(cx));
+            cancel(cx);
+        }
+        // Opened again and closed: it asks too.
+        page.update_in(cx, |p, window, cx| {
+            p.open_todo(id.clone(), window, cx);
+            p.close_editor(window, cx);
+        });
+        assert!(asks(cx) && unsaved(cx));
+        cancel(cx);
+        page.update_in(cx, |p, window, cx| {
+            p.open_todo(id.clone(), window, cx);
+            p.save_editor(window, cx);
+            p.keep_mine(&id, cx);
+        });
+        cancel(cx);
+        answer(&held, Ok(Reply::Ok), cx);
+        assert!(!unsaved(cx) && held.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn save_all_asks_once_about_a_todo_changed_elsewhere() {
+        let mut app = TestAppContext::single();
+        let (page, held, cx) = page(&mut app);
+        page.update(cx, |p, _| p.todos[0].todo.body_md = "theirs".into());
+        cx.update(|w, cx| crate::unsaved::save_all(std::rc::Rc::new(|_: &mut App| {}), w, cx));
+        cx.run_until_parked();
+        assert!(cx.update(|w, cx| w.has_active_dialog(cx)));
+        cx.update(|w, cx| w.close_dialog(cx));
+        cx.run_until_parked();
+        assert!(!cx.update(|w, cx| w.has_active_dialog(cx)), "one question");
+        assert!(unsaved(cx) && held.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn restored_text_that_the_open_todo_already_shows_is_unsaved() {
+        let mut app = TestAppContext::single();
+        let (page, held, cx) = page(&mut app);
+        let lost = page.read_with(cx, |p, cx| p.lost(cx))[0].clone();
+        page.update_in(cx, |p, window, cx| p.save_editor(window, cx));
+        answer(&held, Ok(Reply::Ok), cx);
+        page.update_in(cx, |p, window, cx| {
+            p.todos[0].todo.body_md = "theirs".into();
+            assert!(p.take_back(lost, window, cx));
+            let id = p.todos[0].todo.id.clone();
+            p.open_todo(id, window, cx);
+            assert!(p.editor.as_ref().unwrap().dirty);
+            p.close_editor(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|w, cx| w.has_active_dialog(cx)) && unsaved(cx));
     }
 
     #[test]

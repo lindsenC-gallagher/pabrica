@@ -522,8 +522,8 @@ pub struct ChatPanel {
     /// Ask Claude's model and effort, from `agents.chat_model` and `agents.chat_effort`.
     pub(crate) model: String,
     pub(crate) effort: Option<String>,
-    /// The edit box of each card waiting on me, by `message/card`.
-    drafts: std::collections::HashMap<String, Entity<TextareaState>>,
+    /// The edit box of each card waiting on me, and its chat, by `message/card`.
+    drafts: std::collections::HashMap<String, (ChatId, Entity<TextareaState>)>,
     /// The question was spoken: read the first sentence of its answer aloud.
     speak_answer: bool,
 }
@@ -727,6 +727,23 @@ impl ChatPanel {
         };
         panel.load_latest(cx);
         panel.load_model(cx);
+        // No event says that a chat was deleted.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+                let look = |p: &mut Self, cx: &mut Context<Self>| {
+                    if !p.drafts.is_empty() {
+                        p.refresh_chats(cx);
+                    }
+                };
+                if this.update(cx, look).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         panel
     }
 
@@ -846,6 +863,11 @@ impl ChatPanel {
         cx.spawn(async move |this, cx| {
             if let Ok(Reply::Chats(c)) = engine.call(Command::ChatList).await {
                 let _ = this.update(cx, |this, cx| {
+                    // Listed before and not now: deleted. One that was never listed may be newer.
+                    let gone = |id: &ChatId| {
+                        this.chats.iter().any(|x| x.id == *id) && !c.iter().any(|x| x.id == *id)
+                    };
+                    this.drafts.retain(|_, (chat, _)| !gone(chat));
                     this.chats = c;
                     cx.notify();
                 });
@@ -1138,7 +1160,7 @@ impl ChatPanel {
         let body = self
             .drafts
             .get(&key)
-            .map(|d| d.read(cx).value().trim().to_owned());
+            .map(|(_, d)| d.read(cx).value().trim().to_owned());
         self.call(
             Command::ChatApprove {
                 chat,
@@ -1164,7 +1186,7 @@ impl ChatPanel {
         };
         let draft = self.drafts.get(&format!("{message}/{card}")).map_or_else(
             || p.action.body().to_owned(),
-            |d| d.read(cx).value().trim().to_owned(),
+            |(_, d)| d.read(cx).value().trim().to_owned(),
         );
         let prompt = plain_words_prompt(&p.action, &draft);
         self.decide_card(message, card, false, cx);
@@ -1196,7 +1218,7 @@ impl ChatPanel {
                         s
                     });
                     crate::unsaved::watch_text(&d, "a draft in the chat", cx);
-                    self.drafts.insert(key, d);
+                    self.drafts.insert(key, (m.chat.clone(), d));
                 } else if !open {
                     // Posted or turned down: its box has nothing left to lose.
                     self.drafts.remove(&key);
@@ -1417,7 +1439,7 @@ impl ChatPanel {
             .child(head);
         let open = matches!(p.state, ProposalState::Proposed | ProposalState::Failed);
         match self.drafts.get(&key).filter(|_| open) {
-            Some(draft) => {
+            Some((_, draft)) => {
                 card = card.child(Textarea::new(draft).h(px(140.0)));
                 if let Some(e) = &p.error {
                     card = card.child(div().text_xs().text_color(theme.danger).child(e.clone()));
@@ -2356,6 +2378,54 @@ mod plain_words_tests {
 mod draft_tests {
     use super::*;
 
+    /// Nothing tells the window that a chat was deleted, but the next list of chats lacks it.
+    #[test]
+    fn a_draft_goes_with_its_deleted_chat() {
+        let mut app = gpui::TestAppContext::single();
+        app.update(gpui_component::init);
+        let (engine, inbox) = EngineHandle::channel();
+        std::thread::spawn(move || {
+            while let Ok(r) = inbox.requests.recv() {
+                let _ = r.reply.send(Ok(match r.command {
+                    Command::ChatList => Reply::Chats(Vec::new()),
+                    _ => Reply::Ok,
+                }));
+            }
+        });
+        let (panel, cx) = app.add_window_view(|window, cx| ChatPanel::new(engine, window, cx));
+        cx.run_until_parked();
+        let chat: Chat = serde_json::from_value(serde_json::json!({
+            "id": "c1", "title": "t", "session": "s1", "updated_at": "2026-12-23T00:00:00Z",
+        }))
+        .unwrap();
+        let mut names =
+            |listed: bool| {
+                panel.update_in(cx, |p, window, cx| {
+                let card = serde_json::json!({
+                    "id": "p1", "state": "proposed", "action": { "kind": "reply", "body": "draft" },
+                });
+                p.convo.chat = Some(chat.clone());
+                let m = p.convo.answer(&chat.id, Some(&"m1".into()));
+                m.proposals = vec![serde_json::from_value(card).unwrap()];
+                p.sync_drafts(window, cx);
+                let (_, d) = p.drafts.values().next().unwrap().clone();
+                d.update(cx, |d, cx| d.set_value("my words", window, cx));
+                p.convo = Conversation::default();
+                p.chats = if listed { vec![chat.clone()] } else { Vec::new() };
+                p.refresh_chats(cx);
+            });
+                for _ in 0..40 {
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                cx.update(|_, _| {});
+                cx.update(|_, cx| crate::unsaved::names(cx))
+            };
+        // A chat newer than the list is not a deleted one.
+        assert_eq!(names(false), ["a draft in the chat"]);
+        assert!(names(true).is_empty());
+    }
+
     /// An edited card counts as unsaved, but not for ever: the API could never quit pabrica again.
     #[test]
     fn a_finished_card_is_not_unsaved_text() {
@@ -2387,7 +2457,7 @@ mod draft_tests {
                 .unwrap();
                 p.convo.answer(&chat, Some(&"m1".into())).proposals = vec![card("proposed")];
                 p.sync_drafts(window, cx);
-                let d = p.drafts.values().next().unwrap().clone();
+                let (_, d) = p.drafts.values().next().unwrap().clone();
                 d.update(cx, |d, cx| d.set_value("my words", window, cx));
             });
             let names = |cx: &mut gpui::VisualTestContext| {

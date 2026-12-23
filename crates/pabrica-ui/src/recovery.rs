@@ -63,7 +63,7 @@ pub fn keep<T: 'static>(
 }
 
 /// `editor` takes back texts of `kind`, as unsaved edits. It says false when it does not, for
-/// one because it has newer text; I then get the text on the clipboard.
+/// one because it has newer text; the text is then kept in the file until I copy it.
 pub fn put_back<T: 'static>(
     kind: &'static str,
     editor: &Entity<T>,
@@ -123,21 +123,22 @@ fn write(cx: &mut App) {
     let all = new
         .iter()
         .chain(r.waiting.iter().filter(|w| !new.contains(w)));
-    let rows: Vec<Row> = all
-        .map(|l| (&*l.kind, &*l.name, &*l.text, l.base.as_deref()))
-        .collect();
-    let bytes = serde_json::to_vec(&(VERSION, rows)).map_err(std::io::Error::other);
-    let saved = bytes.and_then(|b| seal(&b)).and_then(|b| {
-        if let Some(dir) = r.file.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = r.file.with_extension("tmp");
-        std::fs::write(&tmp, b)?;
-        std::fs::rename(&tmp, &r.file)
-    });
-    if let Err(e) = saved {
+    if let Err(e) = store(&r.file, all) {
         eprintln!("unsaved text was not kept: {e}");
     }
+}
+
+fn store<'a>(file: &Path, texts: impl Iterator<Item = &'a Lost>) -> std::io::Result<()> {
+    let rows: Vec<Row> = texts
+        .map(|l| (&*l.kind, &*l.name, &*l.text, l.base.as_deref()))
+        .collect();
+    let bytes = seal(&serde_json::to_vec(&(VERSION, rows))?)?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = file.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, file)
 }
 
 fn read(file: &Path) -> std::io::Result<Vec<Lost>> {
@@ -193,7 +194,7 @@ fn offer(window: &mut Window, cx: &mut App) {
         let alert = alert
             .title("Restore unsaved text?")
             .description(format!(
-                "Pabrica closed with this unsaved: {list}. Restore puts files and todos back as unsaved edits, and copies text typed in a box to the clipboard. Later asks again at the next start."
+                "Pabrica closed with this unsaved: {list}. Restore puts files and todos back as unsaved edits, and then offers to copy the rest. Later asks again at the next start."
             ))
 ;
         ask::answers(
@@ -215,7 +216,7 @@ fn offer(window: &mut Window, cx: &mut App) {
     });
 }
 
-/// Ends the offer: the texts are taken back or not wanted, so the file goes.
+/// Ends the offer: I have the texts or do not want them, so the file goes.
 fn answered(cx: &mut App) -> Vec<Lost> {
     let r = cx.default_global::<Recovery>();
     let _ = std::fs::remove_file(&r.file);
@@ -223,31 +224,55 @@ fn answered(cx: &mut App) -> Vec<Lost> {
 }
 
 fn restore(window: &mut Window, cx: &mut App) {
-    let (mut boxes, mut refused) = (Vec::new(), Vec::new());
-    for lost in answered(cx) {
+    let mut left = std::mem::take(&mut cx.default_global::<Recovery>().waiting);
+    left.retain(|lost| {
         let all = &cx.default_global::<Recovery>().put_back;
         let take = all.iter().find(|(kind, _)| *kind == lost.kind);
         let take = take.map(|(_, take)| take.clone());
-        if take.is_some_and(|take| take(lost.clone(), window, cx)) {
-            continue;
-        }
-        if lost.kind != BOX {
-            refused.push(shown(&lost));
-        }
-        boxes.push(format!("{}:\n{}", shown(&lost), lost.text));
+        !take.is_some_and(|take| take(lost.clone(), window, cx))
+    });
+    if left.is_empty() {
+        answered(cx);
+        return;
     }
-    if !boxes.is_empty() {
-        cx.write_to_clipboard(ClipboardItem::new_string(boxes.join("\n\n")));
-        // It is shown until I close it: nothing else has this text now.
-        let text = match refused.is_empty() {
-            true => "The text typed in boxes is on the clipboard.".to_owned(),
-            false => format!(
-                "Not put back, because it has newer text or is gone: {}. The older text is on the clipboard.",
-                refused.join(", ")
-            ),
-        };
-        window.push_notification(Notification::info(text).autohide(false), cx);
+    let r = cx.default_global::<Recovery>();
+    r.waiting = left;
+    // If this fails, the file still has all of it.
+    if let Err(e) = store(&r.file, r.waiting.iter()) {
+        eprintln!("the recovery file was not updated: {e}");
     }
+    offer_copy(window, cx);
+}
+
+/// For text no editor takes back. It can hold a secret, so only my own key copies it.
+fn offer_copy(window: &mut Window, cx: &mut App) {
+    let mut names: Vec<String> = cx
+        .default_global::<Recovery>()
+        .waiting
+        .iter()
+        .map(shown)
+        .collect();
+    names.dedup();
+    let list = names.join(", ");
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let alert = alert.title("Copy the rest?").description(format!(
+            "Not put back, because it was typed in a box, is gone, or has newer text: {list}. Copy puts the text on the clipboard and deletes the recovery file. Later keeps it and asks again at the next start."
+        ));
+        ask::answers(
+            alert,
+            vec![
+                Answer::no("recover-copy-later", "Later", |window, cx| window.close_dialog(cx)),
+                Answer::new("recover-copy", "Copy", 'c', |window, cx| {
+                    window.close_dialog(cx);
+                    let texts = answered(cx);
+                    let texts = texts.iter().map(|l| format!("{}:\n{}", shown(l), l.text));
+                    let text = texts.collect::<Vec<_>>().join("\n\n");
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                })
+                .primary(),
+            ],
+        )
+    });
 }
 
 #[cfg(windows)]
@@ -437,15 +462,19 @@ mod tests {
         }
         assert_eq!(read(&file).unwrap(), [lost("two"), lost("one")]);
         {
-            // The newer text goes to the editor, and the older one is not lost.
+            // The newer text goes to the editor, and the older one waits for me to copy it.
             let copy = d.path().join("copy.bin");
             std::fs::copy(&file, &copy).unwrap();
             let mut app = TestAppContext::single();
             let (doc, cx) = run(&mut app, &copy);
             press("alt-r", cx);
             assert_eq!(doc.read_with(cx, |d, _| d.back.clone()), [lost("two")]);
+            assert!(asks(cx) && cx.read_from_clipboard().is_none());
+            assert_eq!(read(&copy).unwrap(), [lost("one")]);
+            press("alt-c", cx);
             let text = cx.read_from_clipboard().and_then(|c| c.text());
             assert_eq!(text.as_deref(), Some("a.http:\none"));
+            assert!(!copy.exists() && !asks(cx));
         }
         let mut app = TestAppContext::single();
         let (doc, cx) = run(&mut app, &file);
@@ -519,16 +548,26 @@ mod tests {
     }
 
     #[test]
-    fn text_from_a_box_goes_to_the_clipboard() {
+    fn text_from_a_box_is_kept_until_i_copy_it() {
         let mut app = TestAppContext::single();
         let d = tempfile::tempdir().unwrap();
-        let (_, cx) = run(&mut app, &d.path().join("unsaved.bin"));
+        let file = d.path().join("unsaved.bin");
+        let (doc, cx) = run(&mut app, &file);
         cx.update(|window, cx| {
             let mut l = lost("my reply");
             (l.kind, l.name) = (BOX.into(), "a reply".into());
             cx.default_global::<Recovery>().waiting = vec![l];
             restore(window, cx);
         });
+        // Not now: it is still there, also after another logoff.
+        press("escape", cx);
+        assert!(!asks(cx) && cx.read_from_clipboard().is_none());
+        doc.update(cx, |d, _| d.text = Some("newer"));
+        cx.update(|_, cx| write(cx));
+        assert_eq!(read(&file).unwrap().len(), 2);
+        cx.update(restore);
+        press("alt-c", cx);
+        assert!(!file.exists());
         let text = cx.read_from_clipboard().and_then(|c| c.text());
         assert_eq!(text.as_deref(), Some("a reply:\nmy reply"));
     }

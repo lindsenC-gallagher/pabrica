@@ -1623,6 +1623,8 @@ impl DevopsPage {
             return;
         }
         self.last_dashboard = Some(ix);
+        // A title that could not be saved was for the other dashboard.
+        self.name_typed = false;
         self.metrics_pick = None;
         self.load_panels(ix, cx);
     }
@@ -1633,17 +1635,18 @@ impl DevopsPage {
             return;
         };
         let name = self.dash_name.read(cx).value().trim().to_owned();
-        match self.cfg.dashboards.get_mut(ix) {
-            Some(d) if !name.is_empty() && d.name != name => d.name = name,
+        match self.cfg.dashboards.get(ix) {
+            Some(d) if !name.is_empty() && d.name != name => {}
             _ => return,
         }
-        self.save_log(ix, cx);
+        self.name_typed = !self.save_name(ix, name, cx);
         cx.notify();
     }
 
     fn delete_dashboard(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.delete_log(ix, cx) {
             self.panels.clear();
+            self.name_typed = false;
             self.last_dashboard = None;
             self.fetch(cx);
         }
@@ -1756,7 +1759,8 @@ impl DevopsPage {
             }
             Some(ix) if ix < self.cfg.dashboards.len() => {
                 let name = self.cfg.dashboards[ix].name.clone();
-                if self.dash_name.read(cx).value().as_ref() != name.as_str()
+                if !self.name_typed
+                    && self.dash_name.read(cx).value().as_ref() != name.as_str()
                     && !self.dash_name.read(cx).focus_handle(cx).is_focused(window)
                 {
                     self.dash_name

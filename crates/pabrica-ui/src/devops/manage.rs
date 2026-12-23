@@ -274,21 +274,36 @@ impl DevopsPage {
     }
 
     /// Writes log dashboard `ix` to its file; a new one gets a file named after it.
-    pub(super) fn save_log(&mut self, ix: usize, cx: &mut Context<Self>) {
+    /// False when that failed.
+    pub(super) fn save_log(&mut self, ix: usize, cx: &mut Context<Self>) -> bool {
         let Some(d) = self.cfg.dashboards.get(ix) else {
-            return;
+            return false;
         };
         if ix >= self.log_paths.len() {
             self.log_paths
                 .push(pabrica_config::new_dashboard_path(&dir(), &d.name));
         }
         let Some(path) = self.log_paths.get(ix) else {
-            return;
+            return false;
         };
-        if let Err(e) = pabrica_config::save_log_dashboard(path, d) {
+        let saved = pabrica_config::save_log_dashboard(path, d);
+        let ok = saved.is_ok();
+        if let Err(e) = saved {
             self.error = Some(format!("Could not save the dashboard: {e}"));
         }
         cx.notify();
+        ok
+    }
+
+    /// Gives log dashboard `ix` a new name. When that is not saved it has its old one again, so
+    /// the typed one still counts as unsaved.
+    pub(super) fn save_name(&mut self, ix: usize, name: String, cx: &mut Context<Self>) -> bool {
+        let old = std::mem::replace(&mut self.cfg.dashboards[ix].name, name);
+        let ok = self.save_log(ix, cx);
+        if !ok {
+            self.cfg.dashboards[ix].name = old;
+        }
+        ok
     }
 
     /// Moves log dashboard `ix`'s file to the backups folder. False when there is none.
@@ -382,8 +397,7 @@ impl DevopsPage {
                 if self.cfg.dashboards[ix].name == title {
                     return;
                 }
-                self.cfg.dashboards[ix].name = title.to_owned();
-                self.save_log(ix, cx);
+                self.save_name(ix, title.to_owned(), cx);
             }
             DashKind::Prometheus => {
                 let Some((_, Ok(d))) = self.metric_files.iter().find(|(p, _)| p == path) else {
@@ -978,6 +992,52 @@ mod tests {
         // A save that is refused keeps the form.
         page.update_in(cx, |p, window, cx| p.save_unsaved(window, cx));
         assert_eq!(names(cx), ["the dashboard api.yaml"]);
+    }
+
+    /// The file is a folder, so the save fails and nothing is written.
+    #[test]
+    fn a_dashboard_title_that_is_not_saved_still_counts() {
+        let mut app = gpui::TestAppContext::single();
+        app.update(gpui_component::init);
+        let engine = pabrica_core::fixtures::FakeEngine::start();
+        let (page, cx) = app.add_window_view(|window, cx| DevopsPage::new(engine, window, cx));
+        cx.run_until_parked();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_path_buf();
+        page.update_in(cx, |p, window, cx| {
+            p.log_paths = vec![path.clone()];
+            p.cfg.dashboards = vec![pabrica_config::Dashboard {
+                name: "Old".into(),
+                panels: Vec::new(),
+            }];
+            // In the manage panel.
+            let title = input("New", "Title", window, cx);
+            p.manage = Some(Manage {
+                rows: vec![(DashKind::Logs, path, title)],
+                editor: None,
+                note: None,
+                _subs: Vec::new(),
+            });
+            p.save_unsaved(window, cx);
+            assert_eq!(p.unsaved(cx), ["a dashboard title"]);
+            // On the dashboard itself.
+            p.manage = None;
+            p.last_dashboard = Some(0);
+            p.dash_name
+                .update(cx, |b, cx| b.set_value("New", window, cx));
+            p.name_typed = true;
+            p.save_unsaved(window, cx);
+            assert_eq!(p.unsaved(cx), ["a dashboard title"]);
+            assert_eq!(p.cfg.dashboards[0].name, "Old");
+            assert!(p.error.is_some());
+            p.view = pabrica_core::DevopsView::Dashboards;
+            window.focus(&p.focus, cx);
+            cx.notify();
+        });
+        // Drawing the page leaves my title in the box.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let typed = page.read_with(cx, |p, cx| p.dash_name.read(cx).value());
+        assert_eq!(typed.as_ref(), "New");
     }
 
     #[test]

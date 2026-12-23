@@ -184,12 +184,39 @@ impl TimesheetPage {
         };
         page.reload(cx);
         let names = |p: &Self, _: &App| {
-            let typed = p.typed && (p.selected.is_some() || p.cell.is_some());
-            let names = typed.then(|| "timesheet hours".to_owned());
+            let names = p.typing().map(|_| "timesheet hours".to_owned());
             names.into_iter().collect()
         };
+        crate::recovery::keep(&cx.entity(), cx, Self::lost);
         crate::unsaved::watch(&cx.entity(), cx, names, |p, _, cx| p.apply_hours(cx));
         page
+    }
+
+    /// What the hours typed and not applied are for.
+    fn typing(&self) -> Option<String> {
+        if !self.typed {
+            return None;
+        }
+        if let Some((task, date)) = &self.cell {
+            return Some(format!("{} on {}", self.task_name(task), long_date(*date)));
+        }
+        let key = self.selected.as_ref()?;
+        let row = self.rows().into_iter().find(|r| r.key == *key);
+        Some(row.map_or_else(
+            || "an event".to_owned(),
+            |r| format!("\"{}\" on {}", r.event.subject, long_date(r.event.date)),
+        ))
+    }
+
+    /// For the recovery file.
+    fn lost(&self, cx: &App) -> Vec<crate::recovery::Lost> {
+        let hours = self.typing().map(|what| crate::recovery::Lost {
+            kind: crate::recovery::BOX.into(),
+            name: format!("the timesheet hours for {what}"),
+            text: self.hours.read(cx).value().to_string(),
+            base: None,
+        });
+        hours.into_iter().collect()
     }
 
     /// Reads the rules file and the week again, as on each visit.

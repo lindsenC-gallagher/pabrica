@@ -270,13 +270,30 @@ impl SettingsPage {
         .detach();
     }
 
+    /// The keystore names of the sites and environments in the config.
+    fn token_ids(&self) -> Vec<SecretKey> {
+        let c = &self.config;
+        let sites = c.integrations.ids();
+        let envs = verification::secret_keys(&c.verification.environments);
+        sites.iter().map(secret_key_for).chain(envs).collect()
+    }
+
     /// Takes a new config from the engine and drops fields whose text is now stale.
     fn apply_config(&mut self, value: Value, cx: &mut Context<Self>) {
+        let mut removed = self.token_ids();
         match serde_json::from_value::<Config>(value.clone()) {
             Ok(c) => self.config = c,
             Err(e) => self.notice = Some(format!("The engine's config does not parse here: {e}")),
         }
         self.value = value;
+        // No box shows a removed site's token any more, so it must not count as unsaved.
+        let now = self.token_ids();
+        removed.retain(|id| !now.contains(id));
+        for id in removed {
+            let key = format!("token:{}", id.0);
+            self.fields.remove(&key);
+            self.errors.remove(&key);
+        }
         let stale: Vec<String> = self
             .fields
             .iter()
@@ -297,16 +314,7 @@ impl SettingsPage {
     }
 
     fn load_integrations(&mut self, cx: &mut Context<Self>) {
-        let keys: Vec<SecretKey> = self
-            .config
-            .integrations
-            .ids()
-            .iter()
-            .map(secret_key_for)
-            .chain(verification::secret_keys(
-                &self.config.verification.environments,
-            ))
-            .collect();
+        let keys = self.token_ids();
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let secrets = engine.call(Command::SecretStatus { keys }).await;
@@ -1576,6 +1584,31 @@ mod unsaved_tests {
         });
         sent(cx);
         assert_eq!(text(token, cx), None);
+    }
+
+    #[test]
+    fn a_refused_token_goes_with_its_site() {
+        let mut app = gpui::TestAppContext::single();
+        app.update(gpui_component::init);
+        let (engine, _inbox) = EngineHandle::channel();
+        let (page, cx) = app.add_window_view(|window, cx| SettingsPage::new(engine, window, cx));
+        let key = "token:github:github.com";
+        let none = serde_json::to_value(Config::default()).unwrap();
+        let mut one = none.clone();
+        one["integrations"]["github"] =
+            json!([{ "id": "github:github.com", "host": "github.com" }]);
+        page.update_in(cx, |p, window, cx| {
+            p.apply_config(one.clone(), cx);
+            assert_eq!(p.config.integrations.github.len(), 1);
+            let f = p.field(key, FieldKind::Optional, window, cx);
+            f.update(cx, |f, cx| f.set_value("hunter2", window, cx));
+            p.errors.insert(key.into(), "the keyring is locked".into());
+            p.apply_config(one, cx);
+            assert_eq!(p.unsaved(cx), ["a setting"]);
+            p.apply_config(none, cx);
+            assert!(p.unsaved(cx).is_empty());
+            assert!(!p.fields.contains_key(key) && !p.errors.contains_key(key));
+        });
     }
 
     #[test]
