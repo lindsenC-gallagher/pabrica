@@ -159,18 +159,160 @@ fn screen_context_names_the_open_item() {
     assert_eq!(screen_context(Page::Todo, None).summary, "Todo");
 }
 
-/// Every action `app.action` refuses from the socket exists, so a rename cannot drop it silently.
+/// A rename must not leave a dead name in the list that says what the API may run.
 #[test]
-fn every_window_only_action_is_registered() {
+fn every_socket_action_is_registered() {
     let app = gpui::TestAppContext::single();
     app.update(|cx| {
         let names = cx.all_action_names();
-        for name in pabrica_core::WINDOW_ONLY_ACTIONS {
+        for name in pabrica_core::SOCKET_ACTIONS {
             assert!(names.contains(name), "{name} is not an action");
         }
-        assert!(
-            names.contains(&"ui::Cancel"),
-            "dialogs answer to ui:: actions"
-        );
+    });
+}
+
+/// Every action of ours is marked: open to the API (`SOCKET_ACTIONS`) or for the window only.
+/// Added an action? Put it in one list. Unmarked, the API refuses it, and this test fails.
+#[test]
+fn every_action_is_marked_for_the_api_or_the_window() {
+    const WINDOW_ONLY: &[&str] = &[
+        "board::Allow",
+        "board::CloseRow",
+        "board::CloseTask",
+        "board::Deny",
+        "board::MoveRowDown",
+        "board::MoveRowUp",
+        "board::MoveTaskDown",
+        "board::MoveTaskUp",
+        "board::OpenHere",
+        "board::OpenInBrowser",
+        "board::OpenInSystemBrowser",
+        "board::OpenShell",
+        "board::Reassign",
+        "board::ReopenTask",
+        "board::SplitRow",
+        "board::StartTask",
+        "board::ToggleHold",
+        "board::UpdateBranch",
+        "caret::Yank",
+        "chat::NextEffort",
+        "chat::NextModel",
+        "chat::OpenLinkOutside",
+        // Enter on the chat's cursor: it opens a link there.
+        "chat::StartTyping",
+        "demo::OpenDemoControls",
+        "detail::Allow",
+        "detail::Approve",
+        "detail::Close",
+        "detail::CloseTask",
+        "detail::Deny",
+        "detail::Edit",
+        "detail::Files",
+        "detail::LeaveInput",
+        "detail::Merge",
+        "detail::OpenHere",
+        "detail::OpenInBrowser",
+        "detail::OpenInSystemBrowser",
+        "detail::OpenShell",
+        "detail::Reopen",
+        "detail::SendBack",
+        "detail::StartOver",
+        "detail::StartTask",
+        "detail::TryAgain",
+        "devops::AckIncident",
+        "devops::DeleteDashboard",
+        "devops::NewDashboard",
+        "devops::NextEnv",
+        "devops::NextRegion",
+        "devops::NextTab",
+        "devops::OpenColumns",
+        "devops::PrevEnv",
+        "devops::PrevRegion",
+        "devops::PrevTab",
+        "devops::ResolveIncident",
+        "devops::SaveToDashboard",
+        "devops::SignIn",
+        "devops::ToggleFavourites",
+        "devops::TogglePodDock",
+        "files::FindHere",
+        "files::FindInFiles",
+        "files::FindReferences",
+        "files::NextProblem",
+        "files::NextTab",
+        "files::PeekDefinition",
+        "files::PrevProblem",
+        "files::PrevTab",
+        "files::QuickOpen",
+        "files::QuickPick",
+        "files::SaveFile",
+        "files::SymbolInFile",
+        "files::SymbolInRepo",
+        "files::ToggleChanges",
+        "files::ToggleOutline",
+        "files::ToggleWrap",
+        "files::TreeOpen",
+        "history::ClearAll",
+        "history::ClearOld",
+        "history::Open",
+        "history::OpenInBrowser",
+        "history::OpenInSystemBrowser",
+        "links::Open",
+        "list::MoveDown",
+        "list::MoveUp",
+        "list::TogglePin",
+        "logs::CopyLines",
+        "logs::OpenFile",
+        "pabrica::AskAbout",
+        "pabrica::AskText",
+        "pabrica::CloseAppTab",
+        "pabrica::Leader",
+        "pabrica::NarrowPanel",
+        "pabrica::OpenPageInBrowser",
+        "pabrica::ToggleModalDetail",
+        "pabrica::TogglePinDetail",
+        "pabrica::ToggleSidebar",
+        "pabrica::UndoDelete",
+        "pabrica::WidenPanel",
+        "pabrica::ZoomIn",
+        "pabrica::ZoomOut",
+        "pabrica::ZoomReset",
+        "palette::Open",
+        "rest::Save",
+        "rest::SaveResponse",
+        "rest::Send",
+        "snooze_picker::Pick",
+        "timesheet::AlwaysThisTask",
+        "timesheet::ConfirmFill",
+        // Enter: it picks the task under the cursor.
+        "timesheet::EditHours",
+        "timesheet::FillOneplan",
+        "timesheet::LeaveOut",
+        "timesheet::MoveTaskDown",
+        "timesheet::MoveTaskUp",
+        "timesheet::NextDayType",
+        "timesheet::ReadOutlook",
+        "timesheet::SyncTasks",
+        "timesheet::UndoMyChanges",
+        "todo::ChipOpen",
+        "todo::ChipRemove",
+        "todo::Delete",
+        "todo::OpenLink",
+    ];
+    let space = |name: &str| name.split("::").next().unwrap_or_default().to_owned();
+    let marked = || pabrica_core::SOCKET_ACTIONS.iter().chain(WINDOW_ONLY);
+    let ours: std::collections::HashSet<_> = marked().map(|n| space(n)).collect();
+    let app = gpui::TestAppContext::single();
+    app.update(|cx| {
+        let names = cx.all_action_names();
+        for name in names.iter().filter(|n| ours.contains(&space(n))) {
+            let times = marked().filter(|m| *m == name).count();
+            assert_eq!(
+                times, 1,
+                "{name} must be in one list, SOCKET_ACTIONS or WINDOW_ONLY"
+            );
+        }
+        for name in WINDOW_ONLY {
+            assert!(names.contains(name), "{name} is not an action");
+        }
     });
 }

@@ -145,10 +145,10 @@ impl Core {
             ));
         }
         if let Command::AppAction { name } = command
-            && pabrica_core::window_only_action(name)
+            && !pabrica_core::socket_action(name)
         {
             return Some(format!(
-                "app.action {name} only works from the pabrica window; call the API method it uses instead"
+                "app.action {name} is not open to the API; call the API method it uses instead, or do it in the window"
             ));
         }
         // Typing into a local shell runs anything: the window only (the user's ask, 2026-12-20).

@@ -37,7 +37,15 @@ Inside an agent session the CLI sends `PABRICA_SESSION_ID` and `PABRICA_SESSION_
 
 A call with no session token can read anything. A few writes wait until you answer a card in the pabrica window: `config.patch`, `secret.set`, `secret.delete`, `terminal.*`, and any write to a task or row an agent is working on. The card offers **Allow once**, **Allow this connection for 10 minutes** and **Deny**. With no answer in about two minutes the call fails with `denied`. A `config.patch` card lists every key the patch changes.
 
-`app.action` refuses, with `forbidden`, the UI actions that would do what a direct call may not: approve, merge, allow or deny an agent, close, reopen, start, move or reassign a task or row, open a shell, update a branch, change an incident, send a REST request, and answer a dialog (`ui::` actions). Call the method itself instead, such as `row.close`. Moving around, showing pages, zoom and filters work as before.
+`app.action` runs only the UI actions listed in `SOCKET_ACTIONS` (`crates/pabrica-core/src/protocol.rs`) and answers `forbidden` for any other name. Showing pages and tabs, moving the selection, filters, refresh, opening a new row or task form, most todo edits, marking notifications and `pabrica::Quit` work. These do not:
+
+- **Work and approvals:** approve, merge, allow or deny an agent, close, reopen, start, move or reassign a task or row, update a branch, change an incident, open a shell.
+- **Sending and scripts:** send a REST request, read Outlook, sync or fill OnePlan.
+- **Settings:** zoom, panel sizes and pins, the DevOps environment, region and dashboards, the chat model, timesheet edits. A direct `config.patch` waits for your OK, so a key press may not skip it.
+- **Files and deletes:** save a file, use the code search and language server in the Files tab, delete a todo, clear history.
+- **Links and dialogs:** open a link, pick from the search list or a picker, press Enter or a dialog's button.
+
+Call the method itself instead, such as `row.close`.
 
 ## Watch the board
 
@@ -1336,7 +1344,7 @@ pabrica api app.navigate '{"route":{"target":{"kind":"row","ref":"row_feature"},
 
 #### `app.action`
 
-Run a named UI action in the window, as its key would, such as pabrica::ShowTodo or board::CloseRow. Changes state. Not from an agent session or a chat.
+Run a named UI action in the window, as its key would, such as pabrica::ShowTodo or board::NewRow. Changes state. Not from an agent session or a chat.
 
 ```sh
 pabrica api app.action '{"name":"pabrica::ShowTodo"}'

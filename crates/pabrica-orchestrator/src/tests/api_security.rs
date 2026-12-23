@@ -68,7 +68,7 @@ async fn terminal_output_goes_only_to_the_window() {
 }
 
 #[tokio::test]
-async fn app_action_refuses_window_only_actions_from_the_socket() {
+async fn app_action_from_the_socket_runs_only_listed_actions() {
     let h = H::new();
     let act = |name: &str| Command::AppAction { name: name.into() };
     let sock = h.engine.for_socket();
@@ -77,11 +77,30 @@ async fn app_action_refuses_window_only_actions_from_the_socket() {
         "board::OpenShell",
         "detail::Approve",
         "ui::Cancel",
+        // Enter in a focused text box or list confirms it.
+        "input::Enter",
+        "menu::Confirm",
+        // Ends in config.patch, which waits for my OK.
+        "pabrica::ZoomIn",
+        "devops::NextEnv",
+        "timesheet::FillOneplan",
+        "history::ClearAll",
+        "links::Open",
+        // Enter by another name: opens the link under the cursor, picks a task.
+        "chat::StartTyping",
+        "timesheet::EditHours",
+        // Not listed yet, as a new action would be.
+        "board::BrandNew",
     ] {
         let err = sock.call(act(name)).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::Forbidden, "{name}");
     }
-    for name in ["pabrica::ShowTodo", "pabrica::ZoomIn", "board::SelectDown"] {
+    for name in [
+        "pabrica::ShowTodo",
+        "pabrica::Quit",
+        "board::NewRow",
+        "todo::Undo",
+    ] {
         assert_eq!(sock.call(act(name)).await, Ok(Reply::Ok), "{name}");
     }
     assert_eq!(h.engine.call(act("detail::CloseTask")).await, Ok(Reply::Ok));
