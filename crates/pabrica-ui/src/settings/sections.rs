@@ -827,7 +827,7 @@ impl SettingsPage {
             Some(h) => {
                 let when = h
                     .last_poll
-                    .map(|t| format!(", last poll {}", crate::local_time(t, "%H:%M")))
+                    .map(|t| format!(", last poll {}", clock(t, chrono::Utc::now())))
                     .unwrap_or_default();
                 let who = h
                     .identity
@@ -843,7 +843,7 @@ impl SettingsPage {
                             h.rate
                                 .as_ref()
                                 .and_then(|r| r.paused_until.or(r.reset_at))
-                                .map(|t| format!(" until {}", crate::local_time(t, "%H:%M")))
+                                .map(|t| format!(" until {}", clock(t, chrono::Utc::now())))
                                 .unwrap_or_default()
                         ),
                         theme.warning,
@@ -1810,5 +1810,38 @@ mod copy_tests {
         assert_eq!(got[1], ("Copy help", "How many".to_owned()));
         assert_eq!(got[3].1, "3");
         assert_eq!(super::copy_items("x.y", "X", "", None).len(), 2);
+    }
+}
+
+/// The time on this PC's clock, with the date when it is not today's.
+fn clock(t: pabrica_core::Timestamp, now: pabrica_core::Timestamp) -> String {
+    let day = |t| crate::local_time(t, "%F");
+    crate::local_time(
+        t,
+        if day(t) == day(now) {
+            "%H:%M"
+        } else {
+            "%-d %b %H:%M"
+        },
+    )
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use chrono::{Duration, Local, TimeZone as _, Utc};
+
+    #[test]
+    fn a_time_on_another_day_shows_its_date() {
+        let at = |d, h, m| {
+            let t = Local.with_ymd_and_hms(2026, 12, d, h, m, 0).unwrap();
+            t.with_timezone(&Utc)
+        };
+        let now = at(23, 0, 10);
+        assert_eq!(super::clock(at(23, 0, 5), now), "00:05");
+        assert_eq!(
+            super::clock(now - Duration::minutes(20), now),
+            "22 Dec 23:50"
+        );
+        assert_eq!(super::clock(at(24, 1, 0), at(23, 23, 0)), "24 Dec 01:00");
     }
 }
