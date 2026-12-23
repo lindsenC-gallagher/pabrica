@@ -49,6 +49,46 @@ fn a_filter_box_keeps_its_width_and_the_last_button_shows_on_a_narrow_page() {
 }
 
 #[test]
+fn a_click_on_ask_claude_over_a_page_never_reaches_the_page() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        for route in [Route::Board, Route::Devops(Some(DevopsView::Kubernetes))] {
+            ws.update_in(cx, |w, window, cx| w.go(route.clone(), window, cx));
+            with_chat(&ws, false, cx);
+            let chat = ws.read_with(cx, |w, _| w.chat_panel.clone());
+            for _ in 0..2 {
+                // Off the box, then back: this is what once left it dead.
+                ws.update_in(cx, |w, window, cx| w.focus_page(window, cx));
+                let b = at("chat-box", cx);
+                let place = gpui::point(b.left() + px(40.), b.top() + px(16.));
+                cx.simulate_click(place, Default::default());
+                settle(cx);
+                let inside = cx.update(|w, cx| {
+                    let input = chat.read(cx).input.clone();
+                    input.read(cx).focus_handle(cx).is_focused(w)
+                });
+                assert!(inside, "{route:?}: the box has the keys");
+            }
+            cx.simulate_keystrokes("h i");
+            let typed = chat.read_with(cx, |c, cx| c.input.read(cx).value());
+            assert!(typed.ends_with("hi"), "{route:?}: {typed}");
+            chat.update_in(cx, |c, window, cx| {
+                c.input.update(cx, |i, cx| i.set_value("", window, cx))
+            });
+            let new = at("chat-new", cx).center();
+            cx.simulate_click(new, Default::default());
+            settle(cx);
+            assert!(
+                !cx.update(|w, cx| w.has_active_dialog(cx)),
+                "{route:?}: + opened the page's own form"
+            );
+            assert!(ws.read_with(cx, |w, _| w.chat_open), "{route:?}");
+        }
+    });
+}
+
+#[test]
 fn each_summary_names_the_task_it_came_from() {
     big_stack(|| {
         let mut state = FakeState::sample();

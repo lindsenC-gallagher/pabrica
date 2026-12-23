@@ -1210,6 +1210,7 @@ impl ChatPanel {
                 menu
             });
         let new = Button::new("chat-new")
+            .debug_selector(|| "chat-new".into())
             .icon(IconName::Plus)
             .tooltip(format!("New chat  {new_keys}"))
             .ghost()
@@ -1674,6 +1675,7 @@ impl ChatPanel {
             )
             .child(
                 v_flex()
+                    .debug_selector(|| "chat-box".into())
                     .rounded_xl()
                     .border_1()
                     .border_color(theme.border)
