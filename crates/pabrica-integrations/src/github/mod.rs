@@ -197,7 +197,6 @@ impl GithubProvider {
         format!("{}{path}", self.cfg.api_base)
     }
 
-    /// A GraphQL mutation whose only answer that matters is its first error.
     /// GitHub posts by the thread's id alone, so a thread of another PR is refused here.
     async fn thread_is_on(&self, thread: &str, pr: &PrRef) -> Result<(), ProviderError> {
         let resp: Response<serde_json::Value> = self
@@ -223,6 +222,7 @@ impl GithubProvider {
         )))
     }
 
+    /// A GraphQL mutation whose only answer that matters is its first error.
     async fn mutate(&self, body: &serde_json::Value) -> Result<ActOutcome, ProviderError> {
         let resp: Response<serde_json::Value> = self.graphql(body).await?;
         match resp.errors.first() {
