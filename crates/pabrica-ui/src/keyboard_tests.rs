@@ -758,6 +758,64 @@ fn todo_chips_and_title_are_reached_by_key() {
     });
 }
 
+/// Promotes a todo, adds a task to the new row if `work`, presses `u`: the row's state, and if the todo still links to it.
+fn undo_a_promote(work: bool) -> (pabrica_core::RowState, bool) {
+    use pabrica_core::{Command, EntityRef, Reply, TodoId};
+    let mut app = gpui::TestAppContext::single();
+    let (ws, cx) = open(&mut app);
+    let (todo, engine) = ws.read_with(cx, |w, _| (w.todo.clone(), w.engine.clone()));
+    let id = TodoId::from("todo_kpis");
+    cx.simulate_keystrokes("space t");
+    settle(cx);
+    todo.update(cx, |t, _| t.sel = Some(id.clone()));
+    cx.simulate_keystrokes("p");
+    settle(cx);
+    // The page refetches 100 ms after the change event.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    settle(cx);
+    let links = || {
+        let list = Command::TodoList {
+            filter: Default::default(),
+        };
+        let Ok(Reply::Todos(all)) = engine.call_blocking(list) else {
+            panic!("no todos");
+        };
+        let found = all.into_iter().find(|t| t.todo.id == id);
+        found.unwrap().todo.links
+    };
+    let Some(EntityRef::Row(row)) = links().pop() else {
+        panic!("p linked no row");
+    };
+    let get = || match engine.call_blocking(Command::RowGet { id: row.clone() }) {
+        Ok(Reply::Row(d)) => d,
+        other => panic!("{other:?}"),
+    };
+    if work {
+        let task = pabrica_core::NewTask::manual(row.clone(), "Ask Sam");
+        engine.call_blocking(Command::TaskCreate(task)).unwrap();
+    }
+    cx.simulate_keystrokes("space b space t");
+    settle(cx);
+    cx.simulate_keystrokes("u");
+    settle(cx);
+    let linked = links().contains(&EntityRef::Row(row.clone()));
+    (get().view.row.state, linked)
+}
+
+#[test]
+fn u_undoes_a_promote_until_the_new_row_has_a_task() {
+    big_stack(|| {
+        use pabrica_core::RowState;
+        assert_eq!(undo_a_promote(false), (RowState::Closed, false));
+        assert_eq!(
+            undo_a_promote(true),
+            (RowState::Open, true),
+            "the task is kept"
+        );
+    });
+}
+
 #[test]
 fn g_x_picks_a_work_item_link_and_z_o_unfolds_bot_comments() {
     big_stack(|| {

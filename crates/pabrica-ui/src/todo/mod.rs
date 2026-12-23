@@ -434,11 +434,34 @@ impl TodoPage {
             return;
         }
         if let Some(UndoStep::Promoted { todo, row }) = self.undo.take() {
-            // Close the new row and drop the todo's link to it.
-            let rid = row.clone();
-            self.send(vec![Command::RowClose { id: rid }], "Promote undone", cx);
-            self.remove_link(todo, EntityRef::Row(row), cx);
+            self.undo_promote(todo, row, cx);
         }
+    }
+
+    /// Closes the new row and drops the todo's link to it, unless the row has tasks: it starts with none.
+    fn undo_promote(&mut self, todo: TodoId, row: pabrica_core::RowId, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let got = engine.call(Command::RowGet { id: row.clone() }).await;
+            let _ = this.update(cx, |this, cx| {
+                match got {
+                    Ok(Reply::Row(d)) if !d.view.tasks.is_empty() => {
+                        this.status = Some(
+                            "Undo left the promoted row open: it has tasks now. Close it on the board."
+                                .into(),
+                        );
+                    }
+                    Ok(_) => {
+                        let close = Command::RowClose { id: row.clone() };
+                        this.send(vec![close], "Promote undone", cx);
+                        this.remove_link(todo, EntityRef::Row(row), cx);
+                    }
+                    Err(e) => this.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// `s`: asks how long, then moves the due date there.
