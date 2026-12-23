@@ -17,7 +17,7 @@ use super::{PAGE_MIN_W, Workspace, pr_from_url, side_panel};
 /// The pane of one PR. Kept while a web tab is on that PR; text typed in it outlives it.
 pub(super) struct PrBeside {
     pr: PrRef,
-    pane: Entity<DetailPane>,
+    pub(super) pane: Entity<DetailPane>,
     _sub: Subscription,
 }
 
@@ -104,12 +104,11 @@ impl Workspace {
                 p
             });
             let sub = cx.subscribe_in(&pane, window, |ws, _, ev: &DetailEvent, window, cx| {
-                match ev {
-                    DetailEvent::OpenFiles { row, title } => {
-                        return ws.open_files(row.clone(), title.clone(), window, cx);
-                    }
-                    DetailEvent::Close => ws.show_pr_pane(false, window, cx),
-                    _ => {}
+                if ws.leads_elsewhere(ev, window, cx) {
+                    return;
+                }
+                if *ev == DetailEvent::Close {
+                    ws.show_pr_pane(false, window, cx);
                 }
                 ws.focus_page(window, cx);
             });

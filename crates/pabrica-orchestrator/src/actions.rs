@@ -511,6 +511,10 @@ pub(crate) fn effect(e: &crate::state::Effect, at: Timestamp) -> ActionRecord {
             r.id.to_string(),
             Value::Null,
         ),
+        Effect::PutFolderBack(r) => {
+            let name = "workspace.put_back".into();
+            (ActionKind::StateChange, name, r.id.to_string(), Value::Null)
+        }
         Effect::PushBranch(r) => (
             ActionKind::StateChange,
             "branch.push".into(),

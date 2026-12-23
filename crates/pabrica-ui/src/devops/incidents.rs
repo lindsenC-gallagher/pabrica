@@ -1,13 +1,13 @@
 //! The PagerDuty keys. Others are on call, so a key acts only on the incident it was drawn on.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{Bounds, Context, IntoElement, Pixels, ScrollHandle, Styled as _, Window};
 use gpui_component::WindowExt as _;
 use pabrica_core::{Command, DevopsView, Incident, IncidentStatus};
 
 use super::{DevopsPage, incident_step_allowed};
-use crate::reading_cursor::bring_into_view;
+use crate::reading_cursor::{Move, bring_into_view};
 
 /// The incident the keys act on, by id: its place changes each time the list loads.
 #[derive(Default)]
@@ -18,6 +18,10 @@ pub(super) struct Cursor {
     at: HashMap<String, (IncidentStatus, Bounds<Pixels>)>,
     /// The next draw of this one scrolls to it.
     go: Option<String>,
+    /// Those PagerDuty did not answer for yet.
+    sending: HashSet<String>,
+    /// The list was asked for while it loaded, so that one is out of date.
+    pub again: bool,
 }
 
 impl Cursor {
@@ -58,6 +62,22 @@ impl DevopsPage {
             return None;
         };
         list.iter().find(|i| i.id == id)
+    }
+
+    /// The reading cursor's keys, on this list.
+    pub(super) fn move_incident(&mut self, m: Move, cx: &mut Context<Self>) {
+        let by = match m {
+            Move::Lines(n) => n as isize,
+            Move::HalfPages(n) => n as isize * 5,
+            Move::Top => -10_000,
+            Move::Bottom => 10_000,
+            Move::To(_) => return,
+        };
+        if m == Move::Bottom && self.pd.id.is_none() {
+            // From nothing, the first step only selects the first.
+            self.step_incident(1, cx);
+        }
+        self.step_incident(by, cx);
     }
 
     /// With no incident selected, either way selects the first.
@@ -123,11 +143,10 @@ impl DevopsPage {
             crate::ask::one_act(alert, "Resolve", 'r', "Cancel", move |_, cx| {
                 let _ = me.update(cx, |this, cx| {
                     // The list may have loaded again while the question was open.
-                    let open = this.incident(&id).map(|i| i.status);
-                    if open.is_some_and(|s| incident_step_allowed(s, IncidentStatus::Resolved)) {
+                    if this.incident(&id).is_some() {
                         this.set_incident(id.clone(), IncidentStatus::Resolved, cx);
                     } else {
-                        this.error = Some("That incident is no longer open.".into());
+                        this.error = Some("It is no longer in this list. Nothing was sent.".into());
                         cx.notify();
                     }
                 });
@@ -142,17 +161,29 @@ impl DevopsPage {
         status: IncidentStatus,
         cx: &mut Context<Self>,
     ) {
-        if status == IncidentStatus::Resolved && self.pd.id.as_ref() == Some(&id) {
-            self.pd.id = None;
+        if !self.pd.sending.insert(id.clone()) {
+            return;
         }
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
-            let got = engine.call(Command::IncidentSetStatus { id, status }).await;
+            let c = Command::IncidentSetStatus {
+                id: id.clone(),
+                status,
+            };
+            let got = engine.call(c).await;
             let _ = this.update(cx, |this, cx| {
+                this.pd.sending.remove(&id);
                 match got {
-                    Ok(_) => this.load_incidents(cx),
+                    Ok(_) => {
+                        this.error = None;
+                        if status == IncidentStatus::Resolved && this.pd.id.as_ref() == Some(&id) {
+                            this.pd.id = None;
+                        }
+                    }
                     Err(e) => this.error = Some(e.message),
                 }
+                // After an error too: PagerDuty may have done it.
+                this.load_incidents(cx);
                 cx.notify();
             });
         })

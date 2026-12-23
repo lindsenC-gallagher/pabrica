@@ -48,6 +48,8 @@ pub struct FakeState {
     pub started_at: Timestamp,
     /// The open session terminals; nothing runs in them.
     pub terminals: Vec<(crate::TerminalId, SessionId)>,
+    /// Notes that wait for a task's agent.
+    pub notes: std::collections::HashMap<TaskId, String>,
 }
 
 impl FakeState {
@@ -70,6 +72,7 @@ impl FakeState {
             paused: false,
             screen: None,
             terminals: Vec::new(),
+            notes: Default::default(),
             board_filter: BoardFilter::default(),
             started_at: now,
         }
@@ -368,6 +371,7 @@ impl FakeState {
                     artifacts,
                     deps,
                     roster: self.agents.clone(),
+                    note_waits: self.notes.get(&id).cloned(),
                     runs_in: None,
                     merge_waits: None,
                     history: Vec::new(),
@@ -395,6 +399,10 @@ impl FakeState {
                 let i = self.task_index(&id)?;
                 patch.apply(&mut self.tasks[i]);
                 settle(&mut self.tasks);
+                (Reply::Ok, board(vec![EntityRef::Task(id)]))
+            }
+            TaskDropNote { id } => {
+                self.notes.remove(&id);
                 (Reply::Ok, board(vec![EntityRef::Task(id)]))
             }
             TaskAssign { id, agent } => {

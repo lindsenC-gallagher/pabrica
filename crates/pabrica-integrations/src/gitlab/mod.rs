@@ -726,6 +726,7 @@ impl Provider for GitlabProvider {
         let o = self.observe(pr, prev.as_ref()).await?;
         let url = &o.mr.web_url;
         let (threads, notes): (Vec<_>, Vec<_>) = o.discussions.iter().partition(|d| d.is_thread());
+        let jobs = self.jobs(&o.mr, pr, false).await?;
         let detail = PrDetail {
             author: o
                 .mr
@@ -734,12 +735,8 @@ impl Provider for GitlabProvider {
                 .map(|a| a.username.clone())
                 .unwrap_or_default(),
             body_md: rest::absolute_uploads(o.mr.description.as_deref().unwrap_or_default(), url),
-            checks: self
-                .jobs(&o.mr, pr, false)
-                .await?
-                .iter()
-                .map(rest::Job::check)
-                .collect(),
+            checks_cut: jobs.len() >= 100 * MAX_PAGES,
+            checks: jobs.iter().map(rest::Job::check).collect(),
             threads: threads.iter().map(|d| d.view(url)).collect(),
             comments: notes
                 .iter()
@@ -916,13 +913,15 @@ impl Provider for GitlabProvider {
     async fn required_checks(&self, pr: &PrRef) -> Result<HashMap<String, bool>, ProviderError> {
         let mr: rest::Mr = self.get(self.mr_api(pr, "")).await?;
         let pipeline = match mr.detailed_merge_status.as_deref() {
-            Some("ci_must_pass" | "security_policy_pipeline_check") => Some(true),
+            Some("ci_must_pass" | "ci_still_running" | "security_policy_pipeline_check") => {
+                Some(true)
+            }
             Some("mergeable") => Some(false),
             // It names one reason only, so another one can hide the pipeline.
             _ => None,
         };
         let mut out = HashMap::new();
-        for job in self.jobs(&mr, pr, true).await? {
+        for job in self.jobs(&mr, pr, false).await? {
             let required = if job.allow_failure {
                 Some(false)
             } else {

@@ -214,7 +214,9 @@ fn no_question_has_a_plain_key_or_enter_for_a_risky_answer() {
             let ends = ["\n    }\n", "\n}\n"].map(|e| rest.find(e).unwrap_or(rest.len()));
             let body = &rest[..ends[0].min(ends[1])];
             assert!(
-                body.contains("ask::answers(") || body.contains("ask::one_act("),
+                ["ask::answers(", "ask::answers_from(", "ask::one_act("]
+                    .iter()
+                    .any(|a| body.contains(a)),
                 "{file}: a question without ask.rs\n{body}"
             );
             for own in [".on_ok(", ".footer(", ".on_key_down(", ".ok_text("] {

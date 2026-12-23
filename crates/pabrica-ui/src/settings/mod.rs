@@ -111,6 +111,8 @@ pub struct SettingsPage {
     /// The section body, so Tab, j and k stay among its controls.
     body: FocusHandle,
     scroll: gpui::ScrollHandle,
+    /// Of the section list.
+    sections: gpui::ScrollHandle,
     /// Focus containers around rows, by config path, so a row reached by key scrolls into view.
     stops: std::cell::RefCell<HashMap<String, FocusHandle>>,
     /// Set by a key move; the row holding focus scrolls into view on the next paint.
@@ -186,6 +188,7 @@ impl SettingsPage {
             focus: cx.focus_handle(),
             body: cx.focus_handle(),
             scroll: gpui::ScrollHandle::new(),
+            sections: gpui::ScrollHandle::new(),
             stops: Default::default(),
             reveal: Default::default(),
             heads: Default::default(),
@@ -1169,8 +1172,14 @@ impl SettingsPage {
                     }
                 }
             }
-            "down" | "j" if at + 1 < shown.len() => self.section = shown[at + 1],
-            "up" | "k" if at > 0 => self.section = shown[at - 1],
+            "down" | "j" if at + 1 < shown.len() => {
+                self.section = shown[at + 1];
+                self.sections.scroll_to_item(at + 1);
+            }
+            "up" | "k" if at > 0 => {
+                self.section = shown[at - 1];
+                self.sections.scroll_to_item(at - 1);
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -1210,7 +1219,11 @@ impl SettingsPage {
             .border_r_1()
             .border_color(theme.border)
             .child(Input::new(&self.filter).small().cleanable(true))
-            .child(list)
+            .child(crate::hover_scroll::hover_scroll_list(
+                "settings-sections",
+                &self.sections,
+                list,
+            ))
             .child(
                 div()
                     .text_xs()

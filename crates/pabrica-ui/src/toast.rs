@@ -189,8 +189,9 @@ fn still_open(toast: &Notification, all: &[Notification]) -> bool {
 /// How wide a toast is, and how far it sits from an edge.
 const TOAST_W: f32 = 380.0;
 const TOAST_GAP: f32 = 16.0;
-/// The status bar's height, with a little air: cards sit above it, the lone line on it.
+/// The status bar's height, with a little air: cards sit above it, the folded line on it.
 const STATUS_BAR: f32 = 36.0;
+const LINE_W: f32 = 320.0;
 
 /// Opens the notifications panel.
 pub type FeedFn = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -262,9 +263,8 @@ pub fn keep_clear() -> impl IntoElement {
     .inset_0()
 }
 
-/// Draws `stack` bottom right, left of any marked pane. Goes after the panes, whose places it
-/// needs. With no room beside a pane it is one line on the status bar. `page_left` is where the
-/// sidebar ends.
+/// Draws the cards of `stack` bottom right, left of any marked pane, and its folded line on the
+/// status bar. Goes after the panes, whose places it needs. `page_left` is where the sidebar ends.
 pub fn layer(stack: Entity<ToastStack>, page_left: Pixels) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
@@ -276,23 +276,34 @@ pub fn layer(stack: Entity<ToastStack>, page_left: Pixels) -> impl IntoElement {
             panes.retain(|(w, _)| *w != id);
             let tight = edge - bounds.left() - page_left < px(TOAST_W + 2.0 * TOAST_GAP);
             stack.update(cx, |s, _| s.tight = tight);
-            let drawn = stack.clone();
-            let mut el = stack.into_any_element();
-            let size = el.layout_as_root(AvailableSpace::min_size(), window, cx);
-            let (right, up) = if tight {
-                (bounds.right(), px(2.0))
-            } else {
-                (edge, px(STATUS_BAR))
-            };
-            let at = gpui::point(
-                right - px(TOAST_GAP) - size.width,
-                bounds.bottom() - up - size.height,
-            );
-            drawn.update(cx, |s, _| s.at = Bounds::new(at, size));
-            el.prepaint_at(at, window, cx);
-            el
+            let line = stack.update(cx, |s, cx| s.line(cx));
+            // With no room the cards are folded, so only undo toasts are left to draw.
+            let right = if tight { bounds.right() } else { edge };
+            let parts = [
+                (Some(stack.clone().into_any_element()), right, STATUS_BAR),
+                (line, bounds.right(), 2.0),
+            ];
+            let mut at = [Bounds::default(); 2];
+            let mut els = Vec::new();
+            for (i, (el, right, up)) in parts.into_iter().enumerate() {
+                let Some(mut el) = el else { continue };
+                let size = el.layout_as_root(AvailableSpace::min_size(), window, cx);
+                let place = gpui::point(
+                    right - px(TOAST_GAP) - size.width,
+                    bounds.bottom() - px(up) - size.height,
+                );
+                at[i] = Bounds::new(place, size);
+                el.prepaint_at(place, window, cx);
+                els.push(el);
+            }
+            stack.update(cx, |s, _| s.at = at);
+            els
         },
-        |_, mut el, window, cx| el.paint(window, cx),
+        |_, els, window, cx| {
+            for mut el in els {
+                el.paint(window, cx);
+            }
+        },
     )
     .absolute()
     .inset_0()
@@ -309,8 +320,8 @@ pub struct ToastStack {
     came: Option<std::time::Instant>,
     /// No room beside the open pane: see [`fold`].
     tight: bool,
-    /// Where the stack was last drawn.
-    at: Bounds<Pixels>,
+    /// Where the cards and the folded line were last drawn.
+    at: [Bounds<Pixels>; 2],
     hovered: Option<NotificationId>,
     /// The pointer is on one of the hovered toast's buttons: it stays opaque so you can read it.
     on_button: bool,
@@ -323,7 +334,7 @@ impl ToastStack {
             open,
             feed,
             tight: false,
-            at: Bounds::default(),
+            at: Default::default(),
             items: Vec::new(),
             came: None,
             hovered: None,
@@ -468,17 +479,22 @@ impl ToastStack {
 
     /// Whether a press at `p` lands on a toast.
     pub fn covers(&self, p: gpui::Point<Pixels>) -> bool {
-        self.at.contains(&p)
+        self.at.iter().any(|b| b.contains(&p))
+    }
+
+    /// How much of the status bar's right end the folded line takes.
+    pub fn line_width(&self) -> Pixels {
+        match fold(&self.items, self.tight).1.is_empty() {
+            true => px(0.0),
+            false => px(LINE_W + TOAST_GAP),
+        }
     }
 
     /// The folded toasts: the one that matters most, how many more, and a click for all of them.
-    fn line(
-        &self,
-        folded: &[Notification],
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let n = lead(folded)?;
-        let (text, more) = line_text(folded)?;
+    fn line(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let folded = fold(&self.items, self.tight).1;
+        let n = lead(&folded)?;
+        let (text, more) = line_text(&folded)?;
         let theme = cx.theme();
         let feed = self.feed.clone();
         let key = crate::keymap::ActiveKeys::get(cx)
@@ -489,11 +505,12 @@ impl ToastStack {
             h_flex()
                 .id("toast-line")
                 .debug_selector(|| "toast-line".into())
-                .w_full()
+                .w(px(LINE_W))
+                .h(px(22.0))
                 .gap_2()
                 .px_2()
-                .when(!self.tight, |l| l.py_2().text_sm().shadow_lg())
-                .when(self.tight, |l| l.h(px(22.0)).text_xs())
+                .text_xs()
+                .text_color(theme.foreground)
                 .rounded_lg()
                 .border_1()
                 .border_color(theme.warning)
@@ -542,7 +559,8 @@ impl ToastStack {
                             cx.stop_propagation();
                             s.dismiss(&id, cx);
                         })),
-                ),
+                )
+                .into_any_element(),
         )
     }
 
@@ -561,7 +579,7 @@ impl ToastStack {
             let keys = crate::keymap::ActiveKeys::get(cx).label(a);
             crate::keymap::key_hint(&keys.unwrap_or_default())
         };
-        let mut row = h_flex().gap_2().mt_1();
+        let mut row = h_flex().flex_wrap().gap_2().mt_1();
         let all = buttons(n);
         let keyed = all.iter().position(only_goes).filter(|_| front);
         for (i, b) in all.into_iter().enumerate() {
@@ -571,6 +589,7 @@ impl ToastStack {
             };
             let of = n.clone();
             let button = Button::new(SharedString::from(format!("toast-{}-{i}", n.id.0)))
+                .debug_selector(move || format!("toast-button-{i}"))
                 .label(label)
                 .small()
                 .on_click(cx.listener(move |s, _, window, cx| {
@@ -590,6 +609,7 @@ impl ToastStack {
         let snooze_id = n.id.clone();
         row = row.child(
             Button::new(SharedString::from(format!("toast-snooze-{}", n.id.0)))
+                .debug_selector(|| "toast-snooze".into())
                 .label("Snooze…")
                 .small()
                 .ghost()
@@ -678,8 +698,7 @@ impl Render for ToastStack {
             .w(px(TOAST_W))
             .gap_2()
             .debug_selector(|| "toasts".into());
-        let (cards, folded) = fold(&self.items, self.tight);
-        for n in &cards {
+        for n in &fold(&self.items, self.tight).0 {
             let card = self.card(n, cx);
             stack = stack.child(
                 div()
@@ -689,12 +708,9 @@ impl Render for ToastStack {
                     .child(cover::mark()),
             );
         }
-        // Undo toasts sit under the cards, newest last. The folded line is the corner itself.
+        // Undo toasts sit under the cards, newest last.
         if let Some(undo) = crate::undo::current(cx) {
             stack = stack.child(div().relative().child(undo).child(cover::mark()));
-        }
-        if let Some(line) = self.line(&folded, cx) {
-            stack = stack.child(div().relative().child(line).child(cover::mark()));
         }
         stack
     }

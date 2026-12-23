@@ -802,6 +802,8 @@ impl DevopsPage {
             .child(
                 h_flex()
                     .gap_2()
+                    // The buttons go under the text in a narrow window.
+                    .flex_wrap()
                     .child(
                         div()
                             .flex_1()
@@ -939,10 +941,40 @@ impl DevopsPage {
                     .child(Input::new(&p.query).small()),
             );
         }
-        v_flex()
+        // Save and the error stay above the panels as they scroll.
+        let fields = v_flex()
             .id("devops-editor")
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(label("Title"))
+                    .child(div().w(px(320.)).child(Input::new(&e.title).small())),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(label("Range"))
+                    .child(div().w(px(100.)).child(Input::new(&e.range).small()))
+                    .child(label("Refresh (s)"))
+                    .child(div().w(px(100.)).child(Input::new(&e.refresh).small())),
+            )
+            .child(panels)
+            .child(
+                h_flex().child(
+                    Button::new("editor-add")
+                        .label("Add panel")
+                        .child(crate::keymap::key_hint("Ctrl+N"))
+                        .small()
+                        .outline()
+                        .on_click(cx.listener(|this, _, window, cx| this.add_panel(window, cx))),
+                ),
+            );
+        v_flex()
+            .size_full()
             .px_3()
             .py_2()
             .gap_2()
@@ -981,26 +1013,7 @@ impl DevopsPage {
                     .clone()
                     .map(|err| div().text_sm().text_color(theme.danger).child(err)),
             )
-            .child(h_flex().gap_2().child(label("Title")).child(div().w(px(320.)).child(Input::new(&e.title).small())))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(label("Range"))
-                    .child(div().w(px(100.)).child(Input::new(&e.range).small()))
-                    .child(label("Refresh (s)"))
-                    .child(div().w(px(100.)).child(Input::new(&e.refresh).small())),
-            )
-            .child(panels)
-            .child(
-                h_flex().child(
-                    Button::new("editor-add")
-                        .label("Add panel")
-                            .child(crate::keymap::key_hint("Ctrl+N"))
-                        .small()
-                        .outline()
-                        .on_click(cx.listener(|this, _, window, cx| this.add_panel(window, cx))),
-                ),
-            )
+            .child(fields)
             .into_any_element()
     }
 }

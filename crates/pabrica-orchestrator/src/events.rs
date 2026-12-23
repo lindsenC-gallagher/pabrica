@@ -735,18 +735,18 @@ impl State {
             })
             .observe(&ev);
         // Claude has the note once it says anything for it. The end of a compaction says nothing.
-        let heard = matches!(
-            ev,
+        let heard = match &ev {
             AgentEvent::Started { .. }
-                | AgentEvent::AssistantText(_)
-                | AgentEvent::ToolUse { .. }
-                | AgentEvent::PermissionRequest { .. }
-                | AgentEvent::Question { .. }
-                | AgentEvent::TurnEnded {
-                    is_error: false,
-                    ..
-                }
-        );
+            | AgentEvent::AssistantText(_)
+            | AgentEvent::ToolUse { .. }
+            | AgentEvent::PermissionRequest { .. }
+            | AgentEvent::Question { .. } => true,
+            // A session that never started had an error of its own, such as a lost conversation.
+            AgentEvent::TurnEnded { is_error, .. } => {
+                !is_error || session.state != SessionState::Starting
+            }
+            _ => false,
+        };
         if heard && !self.compacting.contains(id) {
             self.note_arrived(id);
         }
@@ -1713,6 +1713,7 @@ mod behind_tests {
         let i = s.row_index(&row).unwrap();
         s.rows[i].pr = Some(pr.clone());
         s.prs.push(PrSnapshot {
+            host: Default::default(),
             pr: pr.clone(),
             title: "Export".into(),
             state: PrState::Open,

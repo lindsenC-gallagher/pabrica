@@ -403,7 +403,7 @@ pub struct FilesView {
     note: Option<String>,
     tree_scroll: ScrollHandle,
     /// The tree when it has the keys, its cursor row, and where Esc hands them back.
-    pub(super) tree_focus: gpui::FocusHandle,
+    pub(crate) tree_focus: gpui::FocusHandle,
     pub(super) tree_cursor: usize,
     leave_to: Option<gpui::FocusHandle>,
     lsp: LspState,
@@ -1364,6 +1364,35 @@ impl FilesView {
         }));
     }
 
+    #[cfg(test)]
+    pub(crate) fn open_for_test(
+        &mut self,
+        root: &Path,
+        rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.root = Some(root.to_owned());
+        self.open_at(root.join(rel), None, window, cx);
+        self.start_vim(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn focus_for_test(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.editor.clone().unwrap();
+        editor.update(cx, |e, cx| e.focus(window, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn text_for_test(&self, cx: &App) -> String {
+        self.editor.as_ref().unwrap().read(cx).value().to_string()
+    }
+
+    fn editor_keyed(&self, window: &Window, cx: &App) -> bool {
+        let editor = self.editor.iter();
+        { editor }.any(|e| e.focus_handle(cx).is_focused(window))
+    }
+
     /// In normal mode the editor takes no typing; vim edits it instead.
     fn vim_holds_keys(&self) -> bool {
         vim_editor::holds_keys(self.vim.as_ref())
@@ -1948,6 +1977,7 @@ impl Render for FilesView {
                             .min_w_0()
                             .h_full()
                             .relative()
+                            .when(self.vim_holds_keys(), |d| d.key_context(vim_editor::NORMAL))
                             .map(|d| match &self.endings {
                                 Some(e) => e.around(d),
                                 None => d,
@@ -2067,6 +2097,24 @@ impl Render for FilesView {
             .on_action(cx.listener(Self::find_references))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::use_unsaved))
+            .on_action(
+                cx.listener(|v, _: &crate::keymap::FocusPaneLeft, window, cx| {
+                    match v.editor_keyed(window, cx) {
+                        true => window.focus(&v.tree_focus, cx),
+                        false => cx.propagate(),
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_action(
+                cx.listener(|v, _: &crate::keymap::FocusPaneRight, window, cx| {
+                    match v.editor.clone().filter(|_| v.tree_focus.is_focused(window)) {
+                        Some(e) => e.update(cx, |e, cx| e.focus(window, cx)),
+                        None => cx.propagate(),
+                    }
+                    cx.notify();
+                }),
+            )
             .on_action(cx.listener(Self::leave_unsaved))
             .on_action(cx.listener(Self::delete_unsaved))
             .on_action(cx.listener(Self::quick_open))

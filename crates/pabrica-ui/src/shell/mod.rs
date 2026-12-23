@@ -164,7 +164,7 @@ enum Tab {
     },
     /// The DevOps pod pane, moved out of the page.
     Pod(Entity<crate::devops::PodTab>),
-    /// A session taken over before the last restart. Claude starts when the tab is first shown.
+    /// A session I have. One from before the last restart starts Claude when the tab is first shown.
     Session {
         pane: Entity<DetailPane>,
         session: pabrica_core::SessionId,
@@ -188,8 +188,7 @@ struct Preview {
 
 pub struct Workspace {
     engine: EngineHandle,
-    /// The open questions of the engine, and the dialog of each.
-    asked: Vec<(String, gpui_component::dialog::DialogId)>,
+    asked: panels::Questions,
     page: Page,
     open: Option<EntityRef>,
     nav: NavStack,
@@ -206,6 +205,8 @@ pub struct Workspace {
     settings: Entity<SettingsPage>,
     /// Detail of the entity opened from search, history or a toast.
     detail: Option<(Entity<DetailPane>, Subscription)>,
+    /// Panes on this screen where my Claude runs. Kept, so that no way to close a pane ends it.
+    with_claude: Vec<Entity<DetailPane>>,
     /// Panes with text half typed, closed by the chat or the notifications.
     aside: Vec<(Entity<DetailPane>, Subscription)>,
     /// The chat or the notifications were open in the last frame.
@@ -337,6 +338,13 @@ impl Workspace {
                 window,
                 |this, _, ev: &crate::board::OpenFiles, window, cx| {
                     this.open_files(ev.row.clone(), ev.title.clone(), window, cx)
+                },
+            ),
+            cx.subscribe_in(
+                &board,
+                window,
+                |this, _, ev: &crate::board::ShowSession, window, cx| {
+                    this.show_session_of(&ev.0, window, cx);
                 },
             ),
             cx.subscribe(&board, |this, _, _: &crate::board::DetailOpened, cx| {
@@ -534,9 +542,16 @@ impl Workspace {
                 }
             }
         });
+        // What had the keys is no longer drawn, such as the board under a new tab: no key works then.
+        cx.on_focus_lost(window, |ws, window, cx| {
+            if !ws.terminal_has_keys(window, cx) {
+                ws.focus_page(window, cx);
+            }
+        })
+        .detach();
         let mut ws = Self {
             engine,
-            asked: Vec::new(),
+            asked: Default::default(),
             page: Page::Board,
             open: None,
             nav: NavStack::default(),
@@ -570,6 +585,7 @@ impl Workspace {
             restore,
             feed_open: false,
             chat_open: false,
+            with_claude: Vec::new(),
             aside: Vec::new(),
             had_panel: false,
             leader: None,
@@ -822,6 +838,10 @@ mod mouse_tests;
 #[cfg(test)]
 mod narrow_tests;
 #[cfg(test)]
+mod room_tests;
+#[cfg(test)]
 mod session_tests;
+#[cfg(test)]
+mod vim_tests;
 #[cfg(test)]
 mod web_tests;

@@ -319,12 +319,28 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **A reopened PR of someone else has no row (2026-12-23, from a review).** When someone else's PR is closed, its review row closes. If the author opens the PR again, no row comes back unless the host asks for my review again. Decide whether to open the old row again or make a new one.
 
+- **Small things left from the demo walk (2026-12-23, from a walk through every page in both key styles).** The shot names are files in the walk's `shots` folder. The larger ones of that walk are fixed.
+  - **Stale messages:** the pane still says "Allowed" or "Conflict" after the state moved on (wp2-n, xc2). A Merge question stays open after the PR was merged elsewhere (xc2).
+  - **REST Discard** says the wrong thing for a file that was deleted outside pabrica (vr8-wide).
+  - **Counts:** the Board badge counts tasks, and "Blocked on me" counts rows (42-later-n).
+  - **"Syncing 2 work items"** shows nearly all the time, and takes room from the footer's keys (vm6-note).
+  - **Cut placeholders:** the Todo editor and the pods filter (73-edittodo, 03-Devops-s).
+  - **Board at 1100 x 600:** the sidebar hides the queue, the agents and the notification icons (02-board-s). With a pane open the filter toolbar is about 185 px high (10-row1-s).
+  - **New row** opens with the keys on Kind, not Title (wx1).
+  - **Files:** `:q` does nothing and says nothing (vf3c), and the toolbar buttons show no keys (81-long).
+  - **`Space n P`** with the feed closed changes the pin and shows nothing (vn2-pin).
+  - **Post reply** also resolves the thread, and only a tooltip says so (46-postreply).
+  - **Raw names** on artifacts: "ReviewReport: Comment verdict", "Summary: Summary" (45-triage-n).
+  - **A stray highlight band** behind the chips on Overview and Session (13-row3).
+  - **`G` and `g g` on the board** do not jump to the last and first row, as they do in every list: `g` is the graveyard there. Decide whether vim style should move the graveyard to `Space w g` only.
+  - **One waiting toast** keeps its card until you close it, so it can still cover cards. Two or more fold into the status bar.
+- **Reorder todos by dragging (2026-12-23).** Todos cannot be dragged to another place in their list. Rows, cards and pins can.
 - **A pipeline that begins with a pabrica step (2026-12-23).** When the very first step is one pabrica runs itself, such as Raise draft PR, it can start before "Start at" closes the earlier steps. The default pipelines are not affected. Close the earlier steps before the first settle (`State::start_at` in `pipeline.rs`).
 
 ## Put off on 2026-12-23, to keep to one or two features at a time
 
 - **Memory as a percentage.** Of the limit, or of the node without one, like CPU. Hovering a chart line shows the raw usage too, for memory and CPU ("62 %, 1.2 of 2 GiB"). The user asked for this.
-- **Buttons for a Fill in TFS draft.** A bug row with a work item waits for ever, because the window has no way to approve the draft. Write to Azure DevOps, Send back and Discard.
+- **Buttons for a Fill in TFS draft.** A bug row with a work item waits for ever, because the window has no way to approve the draft. Write to Azure DevOps, Send back and Discard. The approval has to send the id of the draft on screen as `note`, so a newer draft is never written unread.
 - **Layout fixes from the demo walk,** and the shown page taking the keys back when what had them goes away (a web tab opened by key from the board).
 - **Vim keys in the Files editor:** Ctrl+H, Space, Shift+H, Shift+L and Ctrl+W.
 - **Folder removal, before anyone switches it on:** long paths, a clone whose remote branch is gone, a kill between rename and delete, skip-worktree files, submodules. A renamed row must keep its folder.

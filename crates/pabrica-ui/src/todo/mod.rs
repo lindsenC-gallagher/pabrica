@@ -442,7 +442,8 @@ impl TodoPage {
         let order = self.order();
         self.sel = logic::step(&order, self.sel.as_ref(), delta);
         if let Some(i) = self.sel.as_ref().and_then(|s| self.child_index(s)) {
-            self.scroll.scroll_to_item(i);
+            // The first todo brings the title of its group along.
+            self.scroll.scroll_to_item(if i == 1 { 0 } else { i });
         }
         cx.notify();
     }
@@ -1582,7 +1583,6 @@ impl TodoPage {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .vertical_scrollbar(&self.scroll)
             .px_3()
             .pb_3();
         if groups.is_empty() {
@@ -1633,7 +1633,8 @@ impl TodoPage {
                 }
             }
         }
-        list
+        // Last, as `scroll_to_item` counts it among the lines.
+        list.vertical_scrollbar(&self.scroll)
     }
 
     fn render_editor(&self, e: &Editor, keyed: bool, cx: &Context<Self>) -> impl IntoElement {

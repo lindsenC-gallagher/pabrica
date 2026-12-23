@@ -125,6 +125,9 @@ pub enum Command {
     /// "Not yet" on a Merge task: hide it from the queue and notifications until `until`.
     #[serde(rename = "task.snooze")]
     TaskSnooze { id: TaskId, until: Timestamp },
+    /// The human drops the note that waits for the task's agent, so no start sends it.
+    #[serde(rename = "task.drop_note")]
+    TaskDropNote { id: TaskId },
     /// The human picks who does a task: an agent id, `me` (no agent picks it up), or `null`
     /// to let the orchestrator choose. Agents may not call it.
     #[serde(rename = "task.assign")]
@@ -1188,6 +1191,11 @@ impl Command {
         m("task.start", "Start a task assigned to you", Access::Write),
         m("task.snooze", "Snooze a task until a time", Access::Write),
         m(
+            "task.drop_note",
+            "Drop the note that waits for a task's agent, so it is never sent",
+            Access::AgentDenied,
+        ),
+        m(
             "task.assign",
             "Assign a task to an agent or me, or null to let the orchestrator pick",
             Access::AgentDenied,
@@ -1759,6 +1767,7 @@ impl Command {
             TaskReply { .. } => "task.reply",
             TaskRetry { .. } => "task.retry",
             TaskSnooze { .. } => "task.snooze",
+            TaskDropNote { .. } => "task.drop_note",
             TaskAssign { .. } => "task.assign",
             TaskMove { .. } => "task.move",
             TaskTriage { .. } => "task.triage",
@@ -2558,6 +2567,9 @@ pub struct EngineHandle {
     token: Option<String>,
     connection: Option<u64>,
 }
+
+/// The first connection number of the browser extension's calls. Socket clients count up from 0.
+pub const FROM_EXTENSION: u64 = 1 << 40;
 
 /// The engine's end: requests to answer and the bus to publish on.
 pub struct EngineInbox {

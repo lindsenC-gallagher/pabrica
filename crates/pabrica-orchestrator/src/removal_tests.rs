@@ -86,9 +86,21 @@ impl Repos {
     }
 
     async fn remove(&self, row: &Row, pr_head: Option<&str>) -> Result<(), WorkspaceError> {
-        let repo = Some(&self.repo);
-        self.ws.remove(row, repo, pr_head, false).await?;
-        self.ws.delete_removed(row, repo, false).await
+        self.remove_as(row, Some(&self.repo), pr_head, false).await
+    }
+
+    /// As the engine does it.
+    async fn remove_as(
+        &self,
+        row: &Row,
+        repo: Option<&RepoConfig>,
+        pr_head: Option<&str>,
+        untrusted: bool,
+    ) -> Result<(), WorkspaceError> {
+        self.ws.undo_removal(row, repo, untrusted).await?;
+        let saved = (self.ws.check_removal(row, repo, pr_head, untrusted)).await?;
+        self.ws.remove(row, repo, &saved, untrusted).await?;
+        self.ws.delete_removed(row, repo, untrusted).await
     }
 
     /// The folder is kept as it was, and the reason names `what`.
@@ -287,25 +299,31 @@ async fn a_repo_inside_the_folder_is_looked_at_too() {
         .await;
     git(&inner, &["push", "-q"]).await;
 
-    let e = (r.ws.remove(&row, Some(&r.repo), None, true)).await;
+    let e = r.remove_as(&row, Some(&r.repo), None, true).await;
     assert!(
         matches!(&e, Err(WorkspaceError::Kept { why, .. }) if why.contains("a git repo in deps")),
         "{e:?}"
     );
     r.gone(&row, None).await;
 
-    // A row with no repo: a plain folder goes, one with my commits in a repo does not.
+    // A row with no repo: only what a repo in it has pushed may go.
     let row = a_row("Scratch");
     let dir = r.ws.ensure(&row, None, false, None).await.unwrap().path;
     let inner = dir.join("tool");
     let i = inner.to_string_lossy().to_string();
     git(r.dir.path(), &["clone", "-q", &origin, &i]).await;
     std::fs::write(inner.join("new.rs"), "").unwrap();
-    let e = r.ws.remove(&row, None, None, false).await;
+    let e = r.remove_as(&row, None, None, false).await;
     assert!(matches!(&e, Err(WorkspaceError::Kept { .. })), "{e:?}");
     std::fs::remove_file(inner.join("new.rs")).unwrap();
-    r.ws.remove(&row, None, None, false).await.unwrap();
-    r.ws.delete_removed(&row, None, false).await.unwrap();
+    std::fs::write(dir.join("findings.md"), "mine").unwrap();
+    let e = r.remove_as(&row, None, None, false).await;
+    assert!(
+        matches!(&e, Err(WorkspaceError::Kept { why, .. }) if why == "it has files (findings.md)"),
+        "{e:?}"
+    );
+    std::fs::remove_file(dir.join("findings.md")).unwrap();
+    r.remove_as(&row, None, None, false).await.unwrap();
     assert!(!dir.exists());
 }
 
@@ -378,11 +396,14 @@ async fn a_removal_that_was_cut_off_goes_on_at_the_next_try() {
         // After them, with half of the files deleted.
         let moved = aside(&dir, &row);
         std::fs::rename(&dir, &moved).unwrap();
+        let there = moved.to_string_lossy();
         if isolation == Worktree {
-            let moved = moved.to_string_lossy();
-            git(&r.repo.path, &["worktree", "repair", &moved]).await;
+            git(&r.repo.path, &["worktree", "repair", &there]).await;
         }
         std::fs::rename(&moved, checked(&dir, &row)).unwrap();
+        if isolation == Worktree {
+            git(&r.repo.path, &["worktree", "remove", &there]).await;
+        }
         std::fs::remove_file(checked(&dir, &row).join("code.rs")).unwrap();
         r.gone(&row, None).await;
         // Both at once: the folder that was not checked yet is looked at, and not deleted unseen.
@@ -396,6 +417,173 @@ async fn a_removal_that_was_cut_off_goes_on_at_the_next_try() {
         std::fs::create_dir_all(checked(&dir, &row)).unwrap();
         assert!(r.folder(&row).await.join("code.rs").exists());
         r.gone(&row, None).await;
+    }
+}
+
+#[tokio::test]
+async fn a_row_that_opens_after_a_cut_off_removal_gets_its_work_back() {
+    for isolation in [Worktree, Clone] {
+        let r = Repos::new(isolation).await;
+        let row = a_row("Opened again");
+        let dir = r.folder(&row).await;
+        let mine = commit_in(&dir, "mine").await;
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        let moved = aside(&dir, &row);
+        std::fs::rename(&dir, &moved).unwrap();
+        // What was made at the old place meanwhile, with nothing in it.
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(r.folder(&row).await, dir);
+        assert!(dir.join("notes.txt").exists());
+        assert_eq!(git(&dir, &["rev-parse", "HEAD"]).await, mine);
+        r.nothing_left_beside(&dir, 1);
+
+        // The setting is off by now, so nothing else puts it back.
+        std::fs::rename(&dir, &moved).unwrap();
+        (r.ws.undo_removal(&row, Some(&r.repo), false))
+            .await
+            .unwrap();
+        assert!(dir.join("notes.txt").exists());
+
+        if isolation == Worktree {
+            // Cut off just before git was told.
+            std::fs::rename(&dir, &moved).unwrap();
+            let there = moved.to_string_lossy();
+            git(&r.repo.path, &["worktree", "repair", &there]).await;
+            std::fs::rename(&moved, checked(&dir, &row)).unwrap();
+            assert_eq!(r.folder(&row).await, dir);
+            assert!(dir.join("notes.txt").exists());
+            r.nothing_left_beside(&dir, 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_row_with_a_new_title_keeps_its_folder() {
+    for isolation in [Worktree, Clone] {
+        let r = Repos::new(isolation).await;
+        let mut row = a_row("Old title");
+        let dir = r.folder(&row).await;
+        row.branch = Some(git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await);
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        row.title = "A new title".into();
+        assert_eq!(r.folder(&row).await, dir);
+        r.nothing_left_beside(&dir, 1);
+        assert_ne!(r.folder(&a_row("Old title")).await, dir);
+        let e = r.remove(&row, None).await;
+        assert!(matches!(&e, Err(WorkspaceError::Kept { .. })), "{e:?}");
+    }
+    let r = Repos::new(Worktree).await;
+    let mut row = a_row("Scratch");
+    let dir = r.ws.ensure(&row, None, false, None).await.unwrap().path;
+    row.title = "Other".into();
+    assert_eq!(
+        r.ws.ensure(&row, None, false, None).await.unwrap().path,
+        dir
+    );
+}
+
+#[tokio::test]
+async fn a_new_file_on_a_very_long_path_keeps_the_folder() {
+    let r = Repos::new(Worktree).await;
+    let row = a_row("Deep");
+    let dir = r.folder(&row).await;
+    let mut deep = dir.clone();
+    while deep.as_os_str().len() < 330 {
+        deep.push("a-folder-with-a-long-name-in-it");
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("notes.txt"), "mine").unwrap();
+    r.kept(&row, None, "uncommitted changes").await;
+    std::fs::remove_dir_all(dir.join("a-folder-with-a-long-name-in-it")).unwrap();
+    r.gone(&row, None).await;
+}
+
+#[tokio::test]
+async fn a_changed_file_that_git_was_told_to_skip_keeps_the_folder() {
+    let r = Repos::new(Worktree).await;
+    let row = a_row("Marked");
+    let dir = r.folder(&row).await;
+    std::fs::write(dir.join("code.rs"), "mine").unwrap();
+    for (on, off) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        git(&dir, &["update-index", on, "code.rs"]).await;
+        assert_eq!(git(&dir, &["status", "--porcelain"]).await, "");
+        r.kept(&row, None, "not to look at (code.rs)").await;
+        git(&dir, &["update-index", off, "code.rs"]).await;
+    }
+    git(&dir, &["checkout", "-q", "code.rs"]).await;
+    // Not on disk, as in a sparse checkout: nothing to lose.
+    git(&dir, &["update-index", "--skip-worktree", "code.rs"]).await;
+    std::fs::remove_file(dir.join("code.rs")).unwrap();
+    r.gone(&row, None).await;
+}
+
+#[tokio::test]
+async fn a_clone_is_the_only_copy_once_its_branch_is_gone_from_the_host() {
+    let r = Repos::new(Clone).await;
+    let row = a_row("Branch deleted");
+    let dir = r.folder(&row).await;
+    let own = git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+    commit_in(&dir, "pushed once").await;
+    git(&dir, &["push", "-q", "-u", "origin", &own]).await;
+    let theirs = format!("refs/heads/{own}");
+    git(&r.origin(), &["update-ref", "-d", &theirs]).await;
+    // A prune with refspecs like these would delete my branches and tags.
+    let all = [
+        "config",
+        "--add",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/heads/*",
+    ];
+    git(&dir, &all).await;
+    git(&dir, &["config", "fetch.pruneTags", "true"]).await;
+    git(&dir, &["tag", "mine"]).await;
+    r.kept(&row, None, "1 commit that is not pushed").await;
+    assert_eq!(git(&dir, &["tag"]).await, "mine");
+    assert!(!git(&dir, &["branch", "--list", &own]).await.is_empty());
+    git(&dir, &["tag", "-d", "mine"]).await;
+
+    // The host cannot be asked.
+    let origin = r.origin();
+    std::fs::rename(&origin, origin.with_extension("away")).unwrap();
+    let e = r.remove(&row, None).await;
+    assert!(matches!(&e, Err(WorkspaceError::Stuck { .. })), "{e:?}");
+    std::fs::rename(origin.with_extension("away"), &origin).unwrap();
+    assert!(dir.join("code.rs").exists());
+
+    git(&dir, &["push", "-q", "origin", &own]).await;
+    r.gone(&row, None).await;
+}
+
+#[tokio::test]
+async fn commits_in_a_submodule_keep_the_folder_also_when_it_is_not_checked_out() {
+    for isolation in [Clone, Worktree] {
+        let r = Repos::new(isolation).await;
+        let row = a_row("Submodule");
+        let dir = r.folder(&row).await;
+        let origin = r.origin().to_string_lossy().to_string();
+        let file = ["-c", "protocol.file.allow=always"];
+        let add = ["submodule", "--quiet", "add", &origin, "lib"];
+        git(&dir, &[&file[..], &add].concat()).await;
+        let head = commit_in(&dir, "with a submodule").await;
+        let to = format!("{head}:refs/heads/sub");
+        git(&dir, &["push", "-q", &origin, &to]).await;
+        if isolation == Worktree {
+            r.kept(&row, Some(&head), "a submodule").await;
+            continue;
+        }
+        let lib = dir.join("lib");
+        git(&lib, &["checkout", "-q", "-b", "fix"]).await;
+        commit_in(&lib, "a fix in it").await;
+        git(&lib, &["checkout", "-q", "main"]).await;
+        git(&dir, &["submodule", "--quiet", "deinit", "lib"]).await;
+        r.kept(&row, Some(&head), "not pushed on fix in the submodule lib")
+            .await;
+        let module = dir.join(".git").join("modules").join("lib");
+        git(&module, &["update-ref", "-d", "refs/heads/fix"]).await;
+        r.gone(&row, Some(&head)).await;
     }
 }
 

@@ -48,6 +48,12 @@ Every other call asks, such as `row.create`, `task.close`, `plan.approve`, `orch
 
 The card says what the call does and what follows from it, for example "An agent then builds, pushes and raises a draft PR." It also names a push or a step that pabrica does as you on GitHub, GitLab or Azure DevOps. One call gets one card, with **Allow once**, **Allow for 10 minutes** (every request on this connection) and **Deny**. Each run of `pabrica api` is a new connection. If you deny it, the call fails with `denied` and "The user denied this call in the pabrica window". With no answer in about two minutes it also fails with `denied`. A `config.patch` card lists every key the patch changes.
 
+- **Always asks:** settings, secrets, terminals, YOLO and anything that already asks an agent get no **Allow for 10 minutes**, and an earlier one does not cover them.
+- **Your yes is for what the card said.** If that changed before you answered, the call fails with `conflict`.
+- **Limits:** one client can have 3 calls waiting for you, and all clients together 10. The next call fails at once with `rule`.
+- **Text from the call** shows as a quote on one line, cut at 200 characters. A reply for a review thread shows in full.
+- **The browser extension** opens a chat, sends to it and runs a PR skill with no card. A write to a host still asks.
+
 A reply on a review thread and a Fill in TFS draft wait every time, also on a connection you allowed. Their card shows the text. If it changed before you answer, the call fails with `conflict`. While one of them waits for you, `artifact.add` cannot replace it, unless its own agent still runs. To approve a Fill in TFS draft you have read, put the id of its artifact in `note`: another draft then gives `conflict`.
 
 `app.action` runs only the UI actions listed in `SOCKET_ACTIONS` (`crates/pabrica-core/src/protocol.rs`) and answers `forbidden` for any other name. Showing pages and tabs, moving the selection, filters, refresh, opening a new row or task form, most todo edits, marking notifications and `pabrica::Quit` work. `pabrica::Quit` answers `forbidden` while the window has unsaved text, and names it; no call can force it. `app.screen` lists the same names in `unsaved`. These do not work:
@@ -333,6 +339,14 @@ Snooze a task until a time. Changes state.
 
 ```sh
 pabrica api task.snooze '{"id":"task_3","until":"1970-01-01T00:00:00Z"}'
+```
+
+#### `task.drop_note`
+
+Drop the note that waits for a task's agent, so it is never sent. Changes state. Not from an agent session; a chat always asks first.
+
+```sh
+pabrica api task.drop_note '{"id":"task_3"}'
 ```
 
 #### `task.assign`

@@ -67,6 +67,8 @@ gpui::actions!(
 pub const CONTEXT: &str = "RestPage";
 /// Around the file's editor and the response's: the pane keys work in here (`keymap::PANES`).
 const EDITOR_CONTEXT: &str = "RestEditor";
+/// With [`vim_editor::NORMAL`].
+const EDITOR_NORMAL: &str = "RestEditor VimNormal";
 /// The list has the keys; the rename box inside it takes plain typing.
 const LIST: &str = "RestList && !Input";
 /// The new file name, rename and secret boxes: Esc closes them.
@@ -1714,9 +1716,11 @@ impl RestPage {
         };
         let ok = (200..300).contains(&r.status);
         let summary = h_flex()
+            .flex_none()
+            .flex_wrap()
             .px_3()
             .py_1()
-            .gap_3()
+            .gap_x_3()
             .text_sm()
             .border_b_1()
             .border_color(theme.border)
@@ -1739,12 +1743,18 @@ impl RestPage {
             .child(
                 div()
                     .min_w_0()
+                    .max_w_full()
                     .truncate()
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(r.request.clone()),
             )
-            .child(div().flex_1())
+            .child(div().flex_1());
+        let buttons = h_flex()
+            .debug_selector(|| "rest-response-buttons".into())
+            .max_w_full()
+            .flex_wrap()
+            .gap_1()
             .child(
                 Button::new("rest-save-response")
                     .label("Save body")
@@ -1784,6 +1794,7 @@ impl RestPage {
                         cx.notify();
                     })),
             );
+        let summary = summary.child(buttons);
         let body: gpui::AnyElement = if self.show_headers {
             let mut list = v_flex()
                 .id("rest-resp-headers")
@@ -1949,10 +1960,14 @@ impl Render for RestPage {
                 ))
                 .into_any_element(),
         };
+        // What does not fit beside the mode goes on a line below, never past the edge.
         let mut status = h_flex()
+            .debug_selector(|| "rest-status".into())
+            .flex_none()
+            .flex_wrap()
             .px_3()
             .py_1()
-            .gap_3()
+            .gap_x_3()
             .text_xs()
             .text_color(theme.muted_foreground);
         if let Some(v) = self.vim.as_ref().filter(|_| self.open.is_some()) {
@@ -1964,10 +1979,15 @@ impl Render for RestPage {
             );
         }
         if let Some(e) = &self.parse_error {
-            status = status.child(div().text_color(theme.danger).child(e.clone()));
+            status = status.child(div().max_w_full().text_color(theme.danger).child(e.clone()));
         }
         if let Some(n) = &self.note {
-            status = status.child(n.clone());
+            status = status.child(
+                div()
+                    .debug_selector(|| "rest-note".into())
+                    .max_w_full()
+                    .child(n.clone()),
+            );
         }
         let response = self.response_pane(window, cx);
         let new_file = self.new_file.as_ref().map(|(input, _)| {
@@ -2066,7 +2086,10 @@ impl Render for RestPage {
                                 .flex_1()
                                 .min_h_0()
                                 .relative()
-                                .key_context(EDITOR_CONTEXT)
+                                .key_context(match vim_editor::holds_keys(self.vim.as_ref()) {
+                                    true => EDITOR_NORMAL,
+                                    false => EDITOR_CONTEXT,
+                                })
                                 .child(editor)
                                 .child(crate::theme::focus_ring(ring(Pane::Editor), cx)),
                         )

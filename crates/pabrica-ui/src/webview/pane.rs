@@ -589,11 +589,15 @@ impl WebPane {
 
     /// Gives the page the keys, as a click in it does.
     pub fn focus_page(&self) {
+        #[cfg(test)]
+        PAGE_HAS_KEYS.set(true);
         self.with_view(|v| v.focus());
     }
 
     /// Takes the keys back from the page.
     pub fn release_keys(&self) {
+        #[cfg(test)]
+        PAGE_HAS_KEYS.set(false);
         self.with_view(|v| v.focus_parent());
     }
 
@@ -938,6 +942,12 @@ impl Render for WebPane {
                     .child(body),
             )
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests have no native view: who was given the keys last, the page or the app.
+    pub(crate) static PAGE_HAS_KEYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Tests of the shell set this: a test window has no native view, and the tab would close.

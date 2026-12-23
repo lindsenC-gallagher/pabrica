@@ -1401,6 +1401,31 @@ fn a_rewrite_of_the_whole_text_keeps_the_line_endings_it_can() {
 }
 
 #[test]
+fn visual_mode_deletes_letters_and_lines_and_esc_drops_the_selection() {
+    with_tab(b"one two\nthree\nfour\n", |tab, cx| {
+        Keys::VimNormal.on(&tab, cx);
+        press("v l l d", &tab, cx);
+        assert_eq!(tab.text(cx), " two\nthree\nfour\n");
+        press("j shift-v d", &tab, cx);
+        assert_eq!(tab.text(cx), " two\nfour\n");
+        press("v l escape x", &tab, cx);
+        let after = tab.text(cx);
+        assert_eq!(
+            after.len(),
+            " two\nfour\n".len() - 1,
+            "one letter: {after:?}"
+        );
+    });
+    // Without vim the same letters are text.
+    with_tab(b"one\n", |tab, cx| {
+        Keys::Default.on(&tab, cx);
+        cx.simulate_input("vd");
+        settle(&tab, cx);
+        assert_eq!(tab.text(cx), "vdone\n");
+    });
+}
+
+#[test]
 fn indenting_lines_keeps_their_line_endings() {
     const MIXED: &str = "a\r\nb\nc\r\nd\r\n";
     with_tab(MIXED.as_bytes(), |tab, cx| {
@@ -1414,4 +1439,23 @@ fn indenting_lines_keeps_their_line_endings() {
         cx.simulate_keystrokes("ctrl-z");
         assert_eq!(tab.text(cx), MIXED);
     });
+}
+
+#[test]
+fn ctrl_h_and_ctrl_l_move_between_the_editor_and_the_tree_outside_insert_mode() {
+    for mode in KEYS {
+        with_tab(b"one\n", move |tab, cx| {
+            mode.on(&tab, cx);
+            let in_tree = |cx: &mut VisualTestContext| {
+                cx.update(|w, cx| tab.files.read(cx).tree_focus.is_focused(w))
+            };
+            press("ctrl-h", &tab, cx);
+            assert_eq!(in_tree(cx), mode == Keys::VimNormal, "{mode:?}");
+            if mode == Keys::VimNormal {
+                press("ctrl-l", &tab, cx);
+                assert!(cx.update(|w, cx| tab.files.read(cx).editor_keyed(w, cx)));
+            }
+            assert_eq!(tab.text(cx), "one\n");
+        });
+    }
 }

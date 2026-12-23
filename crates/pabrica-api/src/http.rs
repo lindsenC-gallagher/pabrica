@@ -217,8 +217,8 @@ pub async fn read_request<R: AsyncReadExt + Unpin>(r: &mut R) -> Result<HttpRequ
     Ok(req)
 }
 
-/// Numbers the extension's requests for the C7 "allow this connection" card.
-static NEXT: AtomicU64 = AtomicU64::new(1 << 40);
+/// Numbers the extension's requests, so the engine knows them from other socket calls.
+static NEXT: AtomicU64 = AtomicU64::new(pabrica_core::FROM_EXTENSION);
 
 /// Answers one request. The engine handle is a plain socket client with no session.
 pub async fn handle(
@@ -667,6 +667,36 @@ mod tests {
             )
         );
         assert!(!r.headers.iter().any(|(_, v)| v == "*"), "no wildcard CORS");
+    }
+
+    #[tokio::test]
+    async fn only_a_checked_call_reaches_the_engine_as_the_extensions() {
+        let (engine, inbox) = EngineHandle::channel();
+        let dir = tempfile::tempdir().unwrap();
+        let s = settings(dir.path().to_path_buf());
+        let good = "x".repeat(64);
+        let send = json!({ "method": "chat.send", "params": { "chat": "chat_1", "text": "Hi" } });
+        let send = send.to_string();
+        let fifth = json!({ "method": "row.close", "params": { "id": "row_1" } }).to_string();
+        let mut elsewhere = post(&send, &good);
+        elsewhere.headers[1].1 = "https://evil.example".into();
+        for (r, status) in [
+            (elsewhere, 403),
+            (post(&send, "wrong"), 401),
+            (post(&fifth, &good), 403),
+        ] {
+            assert_eq!(handle(&r, &s, &engine).await.status, status);
+            assert!(inbox.requests.is_empty(), "{status}");
+        }
+        let answer = std::thread::spawn(move || {
+            let e = inbox.requests.recv().unwrap();
+            let _ = e.reply.send(Ok(Reply::Ok));
+            (e.origin, e.session, e.connection)
+        });
+        assert_eq!(handle(&post(&send, &good), &s, &engine).await.status, 200);
+        let (origin, session, connection) = answer.join().unwrap();
+        assert_eq!((origin, session), (pabrica_core::Origin::Socket, None));
+        assert!(connection.unwrap() >= pabrica_core::FROM_EXTENSION);
     }
 
     /// Sends one good call to a server that uses `check`, and gives the whole answer.

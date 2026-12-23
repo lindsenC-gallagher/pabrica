@@ -53,13 +53,33 @@ pub trait Workspaces: Send + Sync {
         untrusted: bool,
         clone: Option<&Path>,
     ) -> Result<Workspace, WorkspaceError>;
-    /// Takes the folder out of use, unless it holds uncommitted work, or commits that are neither
-    /// pushed nor on `pr_head`, the head of the row's PR on its host. Frees a pool clone.
+    /// Puts the folder back that a removal had renamed when it was cut off.
+    async fn undo_removal(
+        &self,
+        _row: &Row,
+        _repo: Option<&RepoConfig>,
+        _untrusted: bool,
+    ) -> Result<(), WorkspaceError> {
+        Ok(())
+    }
+    /// Looks for work that a removal would lose, and asks the host what it has. May take minutes.
+    /// Returns commits the host has, for `remove`. `pr_head`: the head of the row's PR there.
+    async fn check_removal(
+        &self,
+        _row: &Row,
+        _repo: Option<&RepoConfig>,
+        pr_head: Option<&str>,
+        _untrusted: bool,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        Ok(pr_head.map(Into::into).into_iter().collect())
+    }
+    /// Takes the folder out of use, unless it has work that is neither pushed nor in `saved`.
+    /// Frees a pool clone. Talks to no host.
     async fn remove(
         &self,
         row: &Row,
         repo: Option<&RepoConfig>,
-        pr_head: Option<&str>,
+        saved: &[String],
         untrusted: bool,
     ) -> Result<(), WorkspaceError>;
     /// Deletes the files of a folder that `remove` took out of use. May take minutes.
@@ -165,9 +185,13 @@ pub fn row_slug(row: &Row) -> String {
         s = s.replace("--", "-");
     }
     let s: String = s.trim_matches('-').chars().take(40).collect();
+    format!("{}-{}", s.trim_end_matches('-'), slug_tail(row))
+}
+
+/// The part of [`row_slug`] that a new title does not change.
+pub(crate) fn slug_tail(row: &Row) -> &str {
     let id = row.id.as_str();
-    let tail = &id[id.len().saturating_sub(6)..];
-    format!("{}-{tail}", s.trim_end_matches('-'))
+    &id[id.len().saturating_sub(6)..]
 }
 
 /// Worktrees under `<data>/worktrees/<repo>/<row-slug>`, using the `git` CLI.
@@ -391,14 +415,20 @@ impl GitWorkspaces {
     }
 
     pub(crate) fn place(&self, row: &Row, repo: Option<&RepoConfig>) -> PathBuf {
-        match repo {
-            Some(r) => self
-                .root
-                .join("worktrees")
-                .join(r.id.as_str())
-                .join(row_slug(row)),
-            None => self.root.join("scratch").join(row_slug(row)),
+        let all = match repo {
+            Some(r) => self.root.join("worktrees").join(r.id.as_str()),
+            None => self.root.join("scratch"),
+        };
+        let path = all.join(row_slug(row));
+        if path.exists() {
+            return path;
         }
+        // The row may have had another title when its folder was made.
+        let end = format!("-{}", slug_tail(row));
+        let made = std::fs::read_dir(&all).into_iter().flatten().flatten();
+        made.map(|e| e.path())
+            .find(|p| p.is_dir() && p.to_string_lossy().ends_with(&end))
+            .unwrap_or(path)
     }
 
     /// [`safe_env`] for an untrusted row, naming every filter driver git config knows; else empty.
@@ -454,6 +484,18 @@ pub(crate) fn sandboxed(repo: Option<&RepoConfig>, untrusted: bool) -> Option<Re
         r.isolation = Isolation::Worktree;
     }
     Some(r)
+}
+
+/// The repo and trust for the folder a row had to itself. `None`: it had a pool clone or the repo's own folder.
+fn removable(
+    row: &Row,
+    repo: Option<&RepoConfig>,
+    untrusted: bool,
+) -> Option<(Option<RepoConfig>, bool)> {
+    let untrusted = untrusted || row.kind == pabrica_core::RowKind::PrReview;
+    let repo = sandboxed(repo, untrusted);
+    let shared = |r: &RepoConfig| !r.pool.is_empty() || r.isolation == Isolation::InPlace;
+    (!repo.as_ref().is_some_and(shared)).then_some((repo, untrusted))
 }
 
 /// Fetches, then puts a pool clone on `branch`: the local branch if there is one, so its commits
@@ -572,6 +614,22 @@ impl Git<'_> {
     pub(crate) async fn run(self, cwd: &Path, args: &[&str]) -> Result<String, WorkspaceError> {
         run_git(cwd, args, self.0).await
     }
+
+    /// Any warning is an error too, for a look that must see everything.
+    pub(crate) async fn run_strict(
+        self,
+        cwd: &Path,
+        args: &[&str],
+    ) -> Result<String, WorkspaceError> {
+        let (out, warned) = git_output(git_limit(args), cwd, args, self.0).await?;
+        match warned.is_empty() {
+            true => Ok(out),
+            false => Err(WorkspaceError::Git(format!(
+                "git {}: {warned}",
+                args.join(" ")
+            ))),
+        }
+    }
 }
 
 const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
@@ -666,6 +724,16 @@ async fn run_git_for(
     args: &[&str],
     env: &[(String, String)],
 ) -> Result<String, WorkspaceError> {
+    Ok(git_output(limit, cwd, args, env).await?.0)
+}
+
+/// What git printed, and what it said on stderr.
+async fn git_output(
+    limit: std::time::Duration,
+    cwd: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+) -> Result<(String, String), WorkspaceError> {
     let mut cmd = Command::new("git");
     // No console window per git call: the app has none of its own to share.
     #[cfg(windows)]
@@ -688,13 +756,14 @@ async fn run_git_for(
         )));
     };
     let out = out?;
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_owned();
+    let said = text(&out.stderr);
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        Ok((text(&out.stdout), said))
     } else {
         Err(WorkspaceError::Git(format!(
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
+            "git {}: {said}",
+            args.join(" ")
         )))
     }
 }
@@ -907,6 +976,9 @@ impl Workspaces for GitWorkspaces {
         let env = self.git_env(repo, untrusted).await?;
         let g = Git(&env);
         let Some(repo) = repo else {
+            if !path.exists() {
+                self.settle(row, None, g).await?;
+            }
             tokio::fs::create_dir_all(&path).await?;
             let brief = if review {
                 Some(match (row.pr.as_ref(), pr_head_ref(row)) {
@@ -973,6 +1045,10 @@ impl Workspaces for GitWorkspaces {
             return check_out_in_place(row, repo, branch).await;
         }
         let empty = |d: &Path| std::fs::read_dir(d).is_ok_and(|mut d| d.next().is_none());
+        if !path.exists() || empty(&path) {
+            // The row opened again after a removal was cut off, and its work is in that folder.
+            self.settle(row, Some(repo), g).await?;
+        }
         if path.exists() && !empty(&path) {
             // What a removal that stopped halfway left has no code, and may be the last copy of a file.
             if !crate::removal::is_checkout(g, &path).await {
@@ -1122,16 +1198,39 @@ impl Workspaces for GitWorkspaces {
         })
     }
 
-    async fn remove(
+    async fn undo_removal(
+        &self,
+        row: &Row,
+        repo: Option<&RepoConfig>,
+        untrusted: bool,
+    ) -> Result<(), WorkspaceError> {
+        match removable(row, repo, untrusted) {
+            Some((repo, untrusted)) => self.undo(row, repo.as_ref(), untrusted).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn check_removal(
         &self,
         row: &Row,
         repo: Option<&RepoConfig>,
         pr_head: Option<&str>,
         untrusted: bool,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        let saved = pr_head.map(Into::into).into_iter().collect();
+        match removable(row, repo, untrusted) {
+            Some((repo, untrusted)) => self.look(row, repo.as_ref(), saved, untrusted).await,
+            None => Ok(saved),
+        }
+    }
+
+    async fn remove(
+        &self,
+        row: &Row,
+        repo: Option<&RepoConfig>,
+        saved: &[String],
+        untrusted: bool,
     ) -> Result<(), WorkspaceError> {
-        let untrusted = untrusted || row.kind == pabrica_core::RowKind::PrReview;
-        let repo = sandboxed(repo, untrusted);
-        let repo = repo.as_ref();
         // A pool clone is my own folder: never deleted, only freed.
         if let Some(r) = repo.filter(|r| !r.pool.is_empty()) {
             if let Some(p) = self.held_clone(row) {
@@ -1140,9 +1239,9 @@ impl Workspaces for GitWorkspaces {
             self.with_pool(|m| m.remove(&row.id));
             return Ok(());
         }
-        match repo {
-            Some(r) if r.isolation == Isolation::InPlace => Ok(()),
-            _ => self.give_up(row, repo, pr_head, untrusted).await,
+        match removable(row, repo, untrusted) {
+            Some((repo, untrusted)) => self.give_up(row, repo.as_ref(), saved, untrusted).await,
+            None => Ok(()),
         }
     }
 
@@ -1152,10 +1251,9 @@ impl Workspaces for GitWorkspaces {
         repo: Option<&RepoConfig>,
         untrusted: bool,
     ) -> Result<(), WorkspaceError> {
-        let untrusted = untrusted || row.kind == pabrica_core::RowKind::PrReview;
-        match sandboxed(repo, untrusted) {
-            Some(r) if !r.pool.is_empty() || r.isolation == Isolation::InPlace => Ok(()),
-            repo => self.delete_checked(row, repo.as_ref()).await,
+        match removable(row, repo, untrusted) {
+            Some((repo, _)) => self.delete_checked(row, repo.as_ref()).await,
+            None => Ok(()),
         }
     }
 
@@ -1472,7 +1570,7 @@ mod tests {
         assert_eq!(Some(head), wb.branch);
         // Ensuring again is a no-op.
         assert_eq!(ws.ensure(&a, Some(&repo), false, None).await.unwrap(), wa);
-        ws.remove(&a, Some(&repo), None, false).await.unwrap();
+        ws.remove(&a, Some(&repo), &[], false).await.unwrap();
         assert!(!wa.path.exists());
     }
 
@@ -1563,13 +1661,13 @@ mod tests {
         let a = row("Keep me");
         let w = ws.ensure(&a, Some(&repo), false, None).await.unwrap();
         std::fs::write(w.path.join("wip.txt"), "half done").unwrap();
-        let kept = ws.remove(&a, Some(&repo), None, false).await.unwrap_err();
+        let kept = ws.remove(&a, Some(&repo), &[], false).await.unwrap_err();
         assert!(kept.to_string().contains("uncommitted"), "{kept}");
         git(&w.path, &["add", "."]).await.unwrap();
         let mut args = commit.to_vec();
         args.extend(["-m", "wip"]);
         git(&w.path, &args).await.unwrap();
-        let kept = ws.remove(&a, Some(&repo), None, false).await.unwrap_err();
+        let kept = ws.remove(&a, Some(&repo), &[], false).await.unwrap_err();
         assert!(
             kept.to_string().contains("1 commit that is not pushed"),
             "{kept}"
@@ -1577,7 +1675,7 @@ mod tests {
         assert!(w.path.exists());
         // A merged PR's squashed commits are safe on the host.
         let head = git(&w.path, &["rev-parse", "HEAD"]).await.unwrap();
-        ws.remove(&a, Some(&repo), Some(&head), false)
+        ws.remove(&a, Some(&repo), std::slice::from_ref(&head), false)
             .await
             .unwrap();
         assert!(!w.path.exists());
@@ -1654,7 +1752,7 @@ mod tests {
             .unwrap();
         assert_eq!(remote, sha);
         // With the commit on origin, the folder is safe to delete.
-        ws.remove(&a, Some(&repo), None, false).await.unwrap();
+        ws.remove(&a, Some(&repo), &[], false).await.unwrap();
 
         // The default branch is never pushed, even when a row names it.
         let mut main_row = row("On main");
@@ -1830,7 +1928,7 @@ mod tests {
         let w = ws.ensure(&r, Some(&repo), false, None).await.unwrap();
         assert_ne!(w.path, repo_path);
         assert!(w.path.join(".git").exists());
-        ws.remove(&r, Some(&repo), None, false).await.unwrap();
+        ws.remove(&r, Some(&repo), &[], false).await.unwrap();
         assert!(!w.path.exists());
     }
 
@@ -2050,7 +2148,7 @@ mod tests {
                 .brief
                 .is_some()
         );
-        ws.remove(&r, Some(&repo), None, false).await.unwrap();
+        ws.remove(&r, Some(&repo), &[], false).await.unwrap();
         assert!(!w.path.exists());
     }
 
@@ -2178,7 +2276,7 @@ mod tests {
             .unwrap();
         let pushed = ws.push(&r, Some(&repo), true).await.unwrap();
         assert!(matches!(pushed, PushOutcome::Pushed { .. }), "{pushed:?}");
-        ws.remove(&r, Some(&repo), None, true).await.unwrap();
+        ws.remove(&r, Some(&repo), &[], true).await.unwrap();
         assert!(ran().is_empty(), "ran: {:?}", ran());
         // My own row still runs my hooks.
         assert!(
@@ -2329,11 +2427,11 @@ mod tests {
         assert_eq!(slots.held.len(), 2);
 
         // Removing frees the clone without deleting it, back on main when clean.
-        ws.remove(&a, Some(&repo), None, false).await.unwrap();
+        ws.remove(&a, Some(&repo), &[], false).await.unwrap();
         assert!(clones[1].join(".git").exists());
         assert_eq!(head(&clones[1]).await, "main");
         std::fs::write(clones[2].join("wip.txt"), "half done").unwrap();
-        ws.remove(&b, Some(&repo), None, false).await.unwrap();
+        ws.remove(&b, Some(&repo), &[], false).await.unwrap();
         assert_eq!(Some(head(&clones[2]).await), wb.branch);
         assert!(ws.pool(&repo, &open).unwrap().held.is_empty());
 

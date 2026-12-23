@@ -1261,9 +1261,6 @@ impl ChatPanel {
                     });
                     crate::unsaved::watch_text(&d, "a draft in the chat", cx);
                     self.drafts.insert(key, (m.chat.clone(), d));
-                } else if !open {
-                    // Posted or turned down: its box has nothing left to lose.
-                    self.drafts.remove(&key);
                 }
             }
         }
@@ -1925,7 +1922,6 @@ impl Render for ChatPanel {
             .min_w(px(0.0))
             .min_h(px(0.0))
             .overflow_y_scroll()
-            .vertical_scrollbar(&self.scroll)
             .gap_3();
         if self.convo.messages.is_empty() {
             list = list.child(self.empty_state(cx));
@@ -2067,7 +2063,8 @@ impl Render for ChatPanel {
         .gap_3()
         .relative()
         .child(self.header(cx))
-        .child(list)
+        // Last in the list, as `scroll_to_item` counts it among the children.
+        .child(list.vertical_scrollbar(&self.scroll))
         .child(self.composer(cx))
         .child(crate::theme::focus_ring(keyed, cx))
     }

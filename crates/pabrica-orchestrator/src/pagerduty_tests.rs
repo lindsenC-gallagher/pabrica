@@ -184,7 +184,7 @@ async fn set_status_signs_as_the_user_and_refuses_triggered() {
     assert_eq!(sets[0].2.as_deref(), Some("sam@acme.test"));
     assert_eq!(sets[1].2.as_deref(), Some("oncall@acme.test"));
     assert_eq!(sets[1].1, IncidentStatus::Resolved);
-    let err = set_status(&fake, &cfg, "Q1", IncidentStatus::Triggered)
+    let (err, _) = set_status(&fake, &cfg, "Q1", IncidentStatus::Triggered)
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidParams);

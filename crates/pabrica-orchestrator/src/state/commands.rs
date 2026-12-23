@@ -333,8 +333,8 @@ impl State {
                 "the note is empty",
             ));
         }
+        // Nothing is posted: the agent runs again with my note, and its next draft waits for me.
         if task.block == Some(BlockReason::ReplyDraft) {
-            // Nothing is posted: the agent runs again with my note, and its next draft waits for me.
             let i = self.task_index(id)?;
             self.tasks[i].assignee = None;
             self.save_task(i);
@@ -486,6 +486,29 @@ impl State {
         if !later.is_empty() {
             self.pending_prompt.insert(task, later.to_owned());
         }
+    }
+
+    /// The note of `id` that no agent has and that is not on its way to one.
+    pub(crate) fn note_waits(&self, id: &TaskId) -> Option<&str> {
+        let note = self
+            .pending_prompt
+            .get(id)
+            .filter(|n| *n != RESUME_PROMPT)?;
+        let sent = self.sent_notes.values().any(|(t, _)| t == id);
+        (!sent).then_some(note)
+    }
+
+    pub(super) fn drop_note(&mut self, id: &TaskId) -> Result<(), EngineError> {
+        let i = self.task_index(id)?;
+        if self.note_waits(id).is_none() {
+            return Err(EngineError::new(
+                ErrorCode::Conflict,
+                "no note waits on this task: its agent has it, or it was dropped",
+            ));
+        }
+        self.pending_prompt.remove(id);
+        self.save_task(i);
+        Ok(())
     }
 
     /// The session that would have taken a saved note is gone: queue the task for another start.

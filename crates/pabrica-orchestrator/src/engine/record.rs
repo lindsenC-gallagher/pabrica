@@ -115,6 +115,7 @@ pub(super) fn internal_record(m: &Internal, at: Timestamp) -> Option<ActionRecor
             result.as_ref().err(),
         ),
         Internal::WorkspaceLeft(row) => line(State, "workspace.left", row.to_string(), Value::Null),
+        Internal::WorkspaceBack(row) => line(State, "workspace.back", row.to_string(), Value::Null),
         Internal::WorkspaceStuck { row, why } => {
             failed(State, "workspace.stuck", row.id.to_string(), Some(why))
         }
@@ -186,7 +187,7 @@ pub(super) fn internal_record(m: &Internal, at: Timestamp) -> Option<ActionRecor
             a.error = r.as_ref().err().cloned();
             Some(a)
         }
-        Internal::PollPagerDuty => {
+        Internal::PagerDutyAfter(_) => {
             line(Poll, "pagerduty.poll_now", "pagerduty".into(), Value::Null)
         }
         Internal::DevopsChecked(list) => line(

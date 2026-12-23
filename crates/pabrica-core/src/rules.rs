@@ -2070,6 +2070,7 @@ mod tests {
 
     fn snap(state: PrState) -> PrSnapshot {
         PrSnapshot {
+            host: Default::default(),
             pr: pr_ref(),
             title: "t".into(),
             state,

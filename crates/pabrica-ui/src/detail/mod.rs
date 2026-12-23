@@ -115,8 +115,23 @@ pub enum DetailEvent {
         row: RowId,
         title: String,
     },
-    /// A link in a pane that keeps its own target (`links_out`): open it somewhere else.
+    /// Something else to open, from a pane that keeps its own target: a session tab, or a pane
+    /// where my Claude runs.
     Open(DetailTarget),
+    /// Go to the tab where my Claude of this task runs.
+    ShowSession(TaskId),
+}
+
+/// The tasks whose session has a tab of its own, so the board and other panes can lead there.
+#[derive(Default)]
+pub(crate) struct SessionTabs(pub Vec<TaskId>);
+
+impl gpui::Global for SessionTabs {}
+
+impl SessionTabs {
+    pub(crate) fn has(task: &TaskId, cx: &gpui::App) -> bool {
+        cx.try_global::<Self>().is_some_and(|t| t.0.contains(task))
+    }
 }
 
 pub struct DetailPane {
@@ -196,6 +211,8 @@ pub struct DetailPane {
     title_edit: Option<Entity<InputState>>,
     /// The taken-over session; dropping it hands the session back.
     terminal: Option<(Entity<TerminalView>, Subscription)>,
+    /// The session `terminal` was opened on.
+    claude: Option<pabrica_core::SessionId>,
     /// The row's Files tab, made when first shown.
     /// The terminal is a plain shell (Ctrl+T), not a taken-over session.
     shell: bool,
@@ -289,6 +306,7 @@ impl DetailPane {
             desc_edit: None,
             title_edit: None,
             terminal: None,
+            claude: None,
             shell: false,
             signoff: Default::default(),
             drawn: Default::default(),
@@ -309,7 +327,7 @@ impl DetailPane {
 
     /// Shows something else in the same pane and records the visit.
     pub fn open(&mut self, target: DetailTarget, cx: &mut Context<Self>) {
-        if self.links_out && self.target != target {
+        if (self.links_out || self.claude(cx).is_some()) && self.target != target {
             cx.emit(DetailEvent::Open(target));
             return;
         }
@@ -449,12 +467,14 @@ impl DetailPane {
             return false;
         };
         let keep_x = matches!(m, caret::Motion::Up | caret::Motion::Down);
-        let want = self.want_x.filter(|_| keep_x);
+        // From the pane's edge, as the pane moves when the window changes size.
+        let left = self.body_scroll.bounds().left();
+        let want = self.want_x.filter(|_| keep_x).map(|x| x + left);
         let Some((to, x)) = self.docs.borrow_mut().step(&c, m, want, cx) else {
             return false;
         };
         self.caret = Some(to);
-        self.want_x = x;
+        self.want_x = x.map(|x| x - left);
         self.show_caret(cx);
         cx.notify();
         true
@@ -949,8 +969,26 @@ impl DetailPane {
         self.run(vec![cmd], if allow { "Allowed" } else { "Denied" }, cx);
     }
 
+    /// The session of my Claude that runs in this pane. The pane then keeps its task.
+    pub(crate) fn claude(&self, cx: &gpui::App) -> Option<pabrica_core::SessionId> {
+        let runs = |(t, _): &(Entity<TerminalView>, Subscription)| !t.read(cx).ended();
+        let open = !self.shell && self.terminal.as_ref().is_some_and(runs);
+        self.claude.clone().filter(|_| open)
+    }
+
+    /// The task, when its session is open in a tab and this pane is another one.
+    pub(super) fn in_own_tab(&self, cx: &gpui::App) -> Option<TaskId> {
+        match &self.target {
+            DetailTarget::Task(t) if !self.links_out && SessionTabs::has(t, cx) => Some(t.clone()),
+            _ => None,
+        }
+    }
+
     /// Opens `claude --resume` on the task's session in the Terminal tab and focuses it.
     pub fn take_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(task) = self.in_own_tab(cx) {
+            return cx.emit(DetailEvent::ShowSession(task));
+        }
         let session = self
             .task
             .as_ref()
@@ -987,6 +1025,16 @@ impl DetailPane {
             term.focus_handle(cx).focus(window, cx);
         }
         cx.notify();
+    }
+
+    /// Its terminal tab is on show and has the keys.
+    pub(crate) fn terminal_keyed(&self, window: &Window, cx: &gpui::App) -> bool {
+        let term = self.terminal.as_ref().map(|(t, _)| t.focus_handle(cx));
+        let tab = match self.target {
+            DetailTarget::Row(_) => ROW_TAB_TERMINAL,
+            _ => TASK_TAB_TERMINAL,
+        };
+        self.tab == tab && term.is_some_and(|t| t.is_focused(window))
     }
 
     /// I have this task's Claude session.
@@ -1148,6 +1196,7 @@ impl DetailPane {
             TerminalTarget::Session { id } => Some(id.clone()),
             _ => None,
         };
+        self.claude = session.clone();
         (self.error, self.status, self.action_failed) = (None, None, false);
         let engine = self.engine.clone();
         let term = cx.new(|cx| TerminalView::open(engine, target, cx));
@@ -1669,6 +1718,14 @@ impl DetailPane {
     }
 
     fn close_task(&mut self, cx: &mut Context<Self>) {
+        // Closing a Signoff accepts what waits in it, and only Approve shows that first.
+        if self.signoff_unknown(cx) {
+            return;
+        }
+        if self.is_open_signoff() && !self.undecided().is_empty() {
+            self.status = Some("Decisions wait here. Approve or reject them to close it.".into());
+            return cx.notify();
+        }
         let closed = pabrica_core::TaskStatus::Closed;
         let asked =
             (self.task.as_ref()).and_then(|t| crate::board::nav::closes_mine(&t.view, closed));

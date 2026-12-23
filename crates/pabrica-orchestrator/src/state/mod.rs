@@ -37,6 +37,8 @@ pub enum Effect {
     /// Close the terminal I had this session in: its task moved on.
     CloseTerminal(SessionId),
     RemoveWorkspace(Row),
+    /// Undo a removal that was cut off.
+    PutFolderBack(Row),
     /// Push the row's branch to `origin` after a develop or fix task (E2E).
     PushBranch(Row),
     Toast(Notification),
@@ -148,6 +150,8 @@ pub struct State {
     pub remove_again_at: HashMap<RowId, Timestamp>,
     /// `orchestrator.remove_folders`.
     pub remove_folders: bool,
+    /// With it off: rows where a cut-off removal was looked for.
+    pub put_back: HashSet<RowId>,
     /// Repos whose rows borrow a clone of mine.
     pub pooled: HashSet<RepoId>,
     /// Rows a terminal of mine is opening on, once for each terminal.
@@ -329,6 +333,7 @@ impl State {
                 .unwrap_or_default(),
             remove_again_at: HashMap::new(),
             remove_folders: false,
+            put_back: HashSet::new(),
             pooled: HashSet::new(),
             opening: Vec::new(),
             removing: HashSet::new(),

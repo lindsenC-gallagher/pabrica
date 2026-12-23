@@ -22,6 +22,7 @@ use super::*;
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::detail::all_away(cx);
+        cx.defer_in(window, |ws, window, cx| ws.keep_sessions(window, cx));
         let layout = panel::panels(cx);
         // Tabs switch in many places; a change in what is in front reports the screen once.
         let front = self.front_tab(cx).map(|t| t.0);
@@ -303,9 +304,12 @@ impl Render for Workspace {
             .when(!in_tab, |p| p.child(self.limits.clone()))
             .child(self.restore.clone())
             .child(main);
-        let hints = self.page == Page::Board && !in_tab;
+        let keys = self.footer_keys(window, cx);
         let lights = Sidebar::service_lights(&self.sidebar, cx);
-        let status = crate::board::status_bar(self.board.read(cx), hints, lights, cx);
+        let status = {
+            let taken = self.toasts.read(cx).line_width();
+            crate::board::status_bar(self.board.read(cx), keys, lights, taken, cx)
+        };
         crate::telemetry::panels(
             cx,
             &[

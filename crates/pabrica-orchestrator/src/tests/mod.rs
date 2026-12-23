@@ -142,6 +142,11 @@ struct FakeWorkspaces {
     remove_delay: Mutex<Duration>,
     /// Makes the next `remove` fail with this error, once.
     remove_error: Mutex<Option<WorkspaceError>>,
+    undo_error: Mutex<Option<WorkspaceError>>,
+    /// The rows a cut-off removal was looked for.
+    put_back: Mutex<Vec<RowId>>,
+    /// How long the host takes to say what it has.
+    check_delay: Mutex<Duration>,
     /// The PR head each `remove` was given.
     pr_heads: Mutex<Vec<Option<String>>>,
     /// The rows whose clone was not free, at each look at the pool.
@@ -232,16 +237,39 @@ impl Workspaces for Arc<FakeWorkspaces> {
             env: Vec::new(),
         })
     }
+    async fn undo_removal(
+        &self,
+        row: &Row,
+        _repo: Option<&RepoConfig>,
+        _untrusted: bool,
+    ) -> Result<(), WorkspaceError> {
+        self.put_back.lock().unwrap().push(row.id.clone());
+        match self.undo_error.lock().unwrap().take() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+    async fn check_removal(
+        &self,
+        _row: &Row,
+        _repo: Option<&RepoConfig>,
+        pr_head: Option<&str>,
+        _untrusted: bool,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        let delay = *self.check_delay.lock().unwrap();
+        tokio::time::sleep(delay).await;
+        Ok(pr_head.map(Into::into).into_iter().collect())
+    }
     async fn remove(
         &self,
         row: &Row,
         _repo: Option<&RepoConfig>,
-        pr_head: Option<&str>,
+        saved: &[String],
         _untrusted: bool,
     ) -> Result<(), WorkspaceError> {
         let delay = *self.remove_delay.lock().unwrap();
         tokio::time::sleep(delay).await;
-        self.pr_heads.lock().unwrap().push(pr_head.map(Into::into));
+        self.pr_heads.lock().unwrap().push(saved.first().cloned());
         if let Some(e) = self.remove_error.lock().unwrap().take() {
             return Err(e);
         }
@@ -522,7 +550,9 @@ fn pr_ref() -> PrRef {
 
 fn detail(state: PrState, branch: &str, body: &str) -> PrDetail {
     PrDetail {
+        checks_cut: false,
         snapshot: PrSnapshot {
+            host: Default::default(),
             pr: pr_ref(),
             title: "Login fix".into(),
             state,
@@ -607,15 +637,16 @@ struct H {
 }
 
 /// Records the tokens and proxy it is given; "bad" is refused at sign-in. Its PagerDuty client
-/// counts polls in `.1` and finds no incidents.
+/// counts polls in `.1` and has the incidents of `.2`.
 #[derive(Clone, Default)]
 #[allow(clippy::type_complexity)]
 struct FakeConnector(
     Arc<Mutex<Vec<(ProviderId, String, Option<String>)>>>,
     Arc<std::sync::atomic::AtomicUsize>,
+    pagerduty_engine::Desk,
 );
 
-struct FakePagerDuty(Arc<std::sync::atomic::AtomicUsize>);
+struct FakePagerDuty(Arc<std::sync::atomic::AtomicUsize>, pagerduty_engine::Desk);
 
 #[async_trait]
 impl pabrica_integrations::pagerduty::IncidentSource for FakePagerDuty {
@@ -624,7 +655,7 @@ impl pabrica_integrations::pagerduty::IncidentSource for FakePagerDuty {
         _q: &pabrica_integrations::pagerduty::IncidentQuery,
     ) -> Result<Vec<Incident>, pabrica_integrations::pagerduty::PdError> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Vec::new())
+        Ok(self.1.poll().await)
     }
 
     async fn incident(
@@ -639,10 +670,10 @@ impl pabrica_integrations::pagerduty::IncidentSource for FakePagerDuty {
     async fn set_status(
         &self,
         id: &str,
-        _status: IncidentStatus,
+        status: IncidentStatus,
         _from: Option<&str>,
     ) -> Result<Incident, pabrica_integrations::pagerduty::PdError> {
-        self.incident(id).await
+        self.1.set(id, status)
     }
 
     async fn owner(
@@ -663,7 +694,7 @@ impl Connector for FakeConnector {
         Arc<dyn pabrica_integrations::pagerduty::IncidentSource>,
         pabrica_integrations::pagerduty::PdError,
     > {
-        Ok(Arc::new(FakePagerDuty(self.1.clone())))
+        Ok(Arc::new(FakePagerDuty(self.1.clone(), self.2.clone())))
     }
 
     fn connect(
@@ -1021,6 +1052,7 @@ mod ghplus_tests;
 mod idle_tests;
 mod merge_tests;
 mod models;
+mod pagerduty_engine;
 mod restart_tests;
 mod review3;
 mod take_over_tests;

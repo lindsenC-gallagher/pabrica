@@ -327,6 +327,7 @@ mod tests {
 
     fn base() -> PrSnapshot {
         PrSnapshot {
+            host: Default::default(),
             pr: PrRef {
                 provider: "github:github.com".into(),
                 repo: "o/r".into(),

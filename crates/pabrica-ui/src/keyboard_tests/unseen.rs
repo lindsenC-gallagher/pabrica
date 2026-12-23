@@ -6,13 +6,14 @@ use std::time::Duration;
 use gpui::{Entity, Focusable as _, VisualTestContext};
 use pabrica_core::fixtures::FakeState;
 use pabrica_core::{
-    AgentEventRecord, Command, EngineHandle, EntityRef, Reply, TaskId, TaskKind, TaskStatus,
+    AgentEventRecord, Command, EngineHandle, EntityRef, Reply, Route, TaskId, TaskKind, TaskStatus,
     TranscriptEvent,
 };
 
 use super::answers::{STYLES, dialog_open, tapped};
 use super::{Workspace, big_stack, open_detail, open_on, open_with, settle};
-use crate::detail::DetailPane;
+use crate::board::nav::Sel;
+use crate::detail::{DetailPane, DetailTarget};
 use crate::keymap;
 
 type Seen = Arc<Mutex<Vec<String>>>;
@@ -232,6 +233,7 @@ fn a_signoff_whose_decisions_did_not_load_cannot_be_approved() {
                 press("a", cx);
                 press("alt-a", cx);
             }
+            press("c", cx);
             assert_eq!(sent(&seen, "task.close"), 0, "{style:?}");
             *fails.lock().unwrap() = false;
             press("r", cx);
@@ -320,6 +322,40 @@ fn a_on_a_signoff_with_one_decision_shows_it_first() {
             assert_eq!(sent(seen, "task.close"), 0);
             press("a", cx);
             assert_eq!(sent(seen, "task.close"), 1);
+        },
+    );
+}
+
+/// Closing it accepts what waits, so `c` leaves that to Approve, in the pane and on the board.
+#[test]
+fn c_never_closes_a_signoff_with_decisions_that_wait() {
+    on_task(
+        || signoff(1),
+        |ws, pane, seen, cx| {
+            press("c", cx);
+            assert_eq!(sent(seen, "task.close"), 0);
+            let said = pane.read_with(cx, |p, _| p.messages().0.unwrap_or_default());
+            assert!(said.contains("Decisions wait"), "{said}");
+
+            let id = pane.read_with(cx, |p, _| p.task_and_row().unwrap().0.id.clone());
+            ws.update_in(cx, |w, window, cx| w.go(Route::Board, window, cx));
+            settle(cx);
+            let board = ws.read_with(cx, |w, _| w.board.clone());
+            board.update_in(cx, |b, window, cx| {
+                b.select(Sel::Task(id.clone()), cx);
+                window.focus(&b.focus_handle(cx), cx);
+            });
+            settle(cx);
+            press("c", cx);
+            settle(cx);
+            assert_eq!(sent(seen, "task.close"), 0);
+            let open = board
+                .read_with(cx, |b, _| b.detail_pane())
+                .expect("it opens");
+            assert_eq!(
+                open.read_with(cx, |p, _| p.target().clone()),
+                DetailTarget::Task(id)
+            );
         },
     );
 }

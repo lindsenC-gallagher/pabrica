@@ -103,6 +103,9 @@ pub fn describe(v: &LogsView) -> String {
     }
 }
 
+/// Five rows of the log group or object list.
+pub(super) const LIST_MIN_H: f32 = 130.0;
+
 impl Cloud {
     pub fn new(window: &mut Window, cx: &mut Context<LogsPage>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search log groups"));
@@ -431,14 +434,37 @@ impl LogsPage {
         }
     }
 
-    pub(super) fn next_source(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn next_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.cloud_open {
             self.cloud.source = match self.cloud.source {
                 Source::CloudWatch => Source::S3,
                 Source::S3 => Source::CloudWatch,
             };
+            self.focus_cloud(window, cx);
             cx.notify();
         }
+    }
+
+    /// Puts the keys in the panel's first box, so a typed letter never runs a page key.
+    pub(super) fn focus_cloud(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = match self.cloud.source {
+            Source::CloudWatch => &self.cloud.search,
+            Source::S3 => &self.s3.place,
+        };
+        first.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// What the first box of CloudWatch and of S3 has in it.
+    #[cfg(test)]
+    pub(crate) fn first_boxes(&self, cx: &gpui::App) -> [String; 2] {
+        [&self.cloud.search, &self.s3.place].map(|i| i.read(cx).value().to_string())
+    }
+
+    /// The view settings that single letters switch.
+    #[cfg(test)]
+    pub(crate) fn toggles(&self) -> [bool; 3] {
+        let s = &self.settings;
+        [s.wrap, s.expand_json, s.show_gap]
     }
 
     #[cfg(test)]
@@ -457,6 +483,7 @@ impl LogsPage {
         }
     }
 
+    /// The panel on the left. In a short window it scrolls, and its list keeps five rows.
     pub(super) fn render_cloud(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let c = &self.cloud;
@@ -487,8 +514,9 @@ impl LogsPage {
                 .small()
                 .ghost()
                 .selected(source == s)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.cloud.source = s;
+                    this.focus_cloud(window, cx);
                     cx.notify();
                 }))
         };
@@ -500,6 +528,9 @@ impl LogsPage {
         if source == Source::S3 {
             let body = self.render_s3(cx);
             return v_flex()
+                .id("logs-s3")
+                .debug_selector(|| "logs-panel".into())
+                .overflow_y_scroll()
                 .w(px(340.0))
                 .flex_none()
                 .h_full()
@@ -606,6 +637,9 @@ impl LogsPage {
         };
         let mode = c.form.mode;
         v_flex()
+            .id("logs-cloudwatch")
+            .debug_selector(|| "logs-panel".into())
+            .overflow_y_scroll()
             .w(px(340.0))
             .flex_none()
             .h_full()
@@ -619,12 +653,14 @@ impl LogsPage {
             .child(
                 div()
                     .id("logs-groups")
+                    .debug_selector(|| "logs-list".into())
                     .flex_1()
-                    .min_h_0()
+                    .min_h(px(LIST_MIN_H))
                     .overflow_y_scroll()
                     .child(list),
             )
             .child(muted(&what, &theme))
+            .child(Input::new(&c.filter).small())
             .child(
                 h_flex()
                     .gap_1()
@@ -634,6 +670,7 @@ impl LogsPage {
             .child(
                 h_flex()
                     .gap_1()
+                    .flex_wrap()
                     .child(
                         Button::new("logs-mode-filter")
                             .label("Filter")
@@ -658,16 +695,15 @@ impl LogsPage {
                                 cx.notify();
                             })),
                     )
-                    .child(crate::keymap::key_hint("Alt+M")),
-            )
-            .child(Input::new(&c.filter).small())
-            .child(
-                Button::new("logs-read")
-                    .label(if c.busy { "Reading…" } else { "Read" })
-                    .child(crate::keymap::key_hint("Ctrl+Enter"))
-                    .small()
-                    .primary()
-                    .on_click(cx.listener(|this, _, _, cx| this.read_cloud(cx))),
+                    .child(crate::keymap::key_hint("Alt+M"))
+                    .child(
+                        Button::new("logs-read")
+                            .label(if c.busy { "Reading…" } else { "Read" })
+                            .child(crate::keymap::key_hint("Ctrl+Enter"))
+                            .small()
+                            .primary()
+                            .on_click(cx.listener(|this, _, _, cx| this.read_cloud(cx))),
+                    ),
             )
             .children(c.error.clone().map(|e| {
                 div()

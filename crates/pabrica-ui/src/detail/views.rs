@@ -405,6 +405,7 @@ fn runs_in(pane: &DetailPane) -> Option<&'static str> {
 fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement {
     let has_session = pane.task.as_ref().is_some_and(|t| t.session.is_some());
     let Some(term) = pane.terminal().cloned() else {
+        let in_tab = pane.in_own_tab(cx).is_some();
         let hand_back = pane.mine().then(|| {
             Button::new("hand-back-closed")
                 .debug_selector(|| "hand-back-closed".into())
@@ -418,7 +419,9 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
             .gap_2()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child(if pane.mine() {
+            .child(if in_tab {
+                "You have this session, in a tab of its own."
+            } else if pane.mine() {
                 "You have this session, but it is not open in a terminal."
             } else if has_session {
                 "Take over runs `claude --resume` on this session in a terminal you can type in."
@@ -432,7 +435,9 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
                     .gap_2()
                     .child(
                         Button::new("take-over-tab")
-                            .label(if pane.mine() {
+                            .label(if in_tab {
+                                "Go to its tab"
+                            } else if pane.mine() {
                                 "Try again"
                             } else {
                                 "Take over"
@@ -457,18 +462,24 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
                 .py_1()
                 .gap_2()
                 .justify_between()
+                // The button goes under the line in a narrow pane, so the line can be read.
+                .flex_wrap()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(div().flex_1().min_w_0().child({
-                    let what = if pane.shell() {
-                        "A shell in this row's worktree. Close ends it."
+                .child(div().flex_1().min_w(px(240.)).child({
+                    let (what, more) = if pane.shell() {
+                        ("A shell in this row's worktree.", "Close ends it.")
                     } else {
-                        "You have this session. Hand back to let the agent carry on."
+                        (
+                            "You have this session.",
+                            "Hand back lets the agent carry on.",
+                        )
                     };
-                    match runs_in(pane) {
-                        Some(w) => format!("{what}  {w}."),
-                        None => what.to_owned(),
-                    }
+                    one_line(match runs_in(pane) {
+                        Some(w) => format!("{what} {w}. {more}"),
+                        None => format!("{what} {more}"),
+                    })
+                    .debug_selector(|| "terminal-line".into())
                 }))
                 .child(
                     Button::new("hand-back")
@@ -619,7 +630,7 @@ fn task_overview(
                 .p_2()
                 .rounded_md()
                 .border_1()
-                .border_color(theme.danger)
+                .border_color(color)
                 .text_sm()
                 .text_color(color)
                 .child(why)
@@ -627,6 +638,9 @@ fn task_overview(
         );
     }
 
+    if let Some(note) = &t.note_waits {
+        body = body.child(note_waits(note, cx));
+    }
     body = body.child(task_actions(pane, reply, cx));
 
     let mention = task.kind == TaskKind::ClaudeMention;
@@ -797,6 +811,41 @@ fn description(pane: &DetailPane, body_md: &str, cx: &mut Context<DetailPane>) -
         .child(head)
         .child(Textarea::new(&input).h(px(160.0)))
         .child(buttons)
+}
+
+/// What a key looks for on screen before it drops the note.
+pub(super) const NOTE_WAITS: &str = "note waits";
+
+/// A note no agent has yet, for me to drop.
+fn note_waits(note: &str, cx: &mut Context<DetailPane>) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    v_flex()
+        .relative()
+        .mt_2()
+        .p_2()
+        .gap_1()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .text_sm()
+        .child(super::drawn::drawn(NOTE_WAITS.into(), cx))
+        .child(muted(
+            "This note waits. It goes to the agent when it starts next.",
+            cx,
+        ))
+        .child(note.to_owned())
+        .child(
+            h_flex().child(
+                Button::new("drop-note")
+                    .label("Drop note")
+                    .xsmall()
+                    .outline()
+                    .child(crate::keymap::key_hint("M N"))
+                    .tooltip("The agent never gets this note")
+                    .on_click(cx.listener(|this, _, _, cx| this.drop_note(cx))),
+            ),
+        )
+        .debug_selector(|| "note-waits".into())
 }
 
 /// The buttons of a task, under what became of the reply it posted.

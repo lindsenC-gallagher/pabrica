@@ -9,7 +9,7 @@ The task detail pane can show the task's Claude Code session in a real terminal.
 - **Session tab (default)** shows the transcript of the headless session: assistant text, tool calls, a reply box, and Allow / Deny on permission requests.
 - **"Take over in terminal"** opens the Terminal tab. pabrica pauses the headless driver and runs `claude --resume <id>` in a pseudo-terminal (PTY) in the row's workspace.
 - **The terminal behaves like a normal one**: colours, cursor, scrollback, resize, copy with `Ctrl+Shift+C`, paste with `Ctrl+Shift+V`. All other keys go to Claude while the terminal has focus. `Ctrl+\` `Ctrl+N` returns focus to the app (Neovim's terminal keys; decision K1). `Ctrl+Shift+Esc` does too where the OS lets it through, which Windows does not.
-- **"Hand back to agent"**, or closing the tab, ends the PTY. The session goes back to the orchestrator, which resumes it headless when a slot is free.
+- **"Hand back"**, or closing the session's own app tab, ends the PTY. Nothing else you do on the board ends it: when you open another card or close the pane, the session goes on in a tab of its own. The session goes back to the orchestrator, which resumes it headless when a slot is free.
 - **While you hold a session** its task shows In progress with your avatar next to the agent's, and it counts against the work-in-progress limit.
 - **A plain shell** can be opened in the row's workspace from the row detail (`Ctrl+T`), for a quick `git status`. On Windows it is PowerShell 7 (`pwsh.exe` on PATH), else `COMSPEC`; elsewhere `SHELL`.
 
@@ -94,7 +94,7 @@ Done (S7):
 Left:
 
 - **Engine side (S8):** handle the `terminal.*` commands with `spawn_pty`, pause the headless driver first (acceptance criterion 4), hold output until the view's first `terminal.resize`, and kill every PTY on shutdown.
-- **Detail pane:** done. The task Terminal tab hosts the view (`DetailPane::take_over`, `hand_back`). "Take over in terminal" on the Session tab opens it. Exited and Failed show in the pane footer, ReleaseFocus hands focus back. Switching tabs keeps the terminal; opening another target or "Hand back" drops it.
+- **Detail pane:** done. The task Terminal tab hosts the view (`DetailPane::take_over`, `hand_back`). "Take over in terminal" on the Session tab opens it. Exited and Failed show in the pane footer, ReleaseFocus hands focus back. Switching tabs keeps the terminal. "Hand back" drops it, and opening another target moves it to a tab.
 - **Not built:** mouse reporting to programs, IME composition, answers to colour queries (OSC 10/11 with `?`), the kitty keyboard protocol, a plain-shell `Ctrl+T` binding (done 2026-12-17: `Ctrl+T` on the board opens a shell in the row's folder, in the task or row Terminal tab). Ctrl+Shift+Esc never reaches the app on Windows, because the OS opens Task Manager.
 - **After a crash or reboot (2026-12-22):** a taken-over session stays Interactive with its task In progress, and no headless agent takes it back. "Take over" opens `claude --resume <id>` again in the session's own folder; closing it hands back as usual. Test: `a_task_taken_over_in_the_terminal_opens_there_again_after_a_restart`.
 - **`Ctrl+Shift+T` in the terminal (2026-12-23):** the key on Close shell and Hand back goes to pabrica, and the program does not see it. To a program it is the same as `Ctrl+T`. `Ctrl+W` still goes to the program, so `Ctrl+\ Ctrl+N` comes before it to close a tab.
@@ -112,6 +112,7 @@ Left:
   - **A move or a close ends the session.** The window asks first (`Alt+Y`). The engine then closes the terminal, and the tab says what happened. Take over opens the conversation again.
   - **Agents, chats and socket clients** cannot move, close, reassign or complete a task while you have its session. Your own Claude in that terminal can still complete it.
   - **Claude ends by itself:** the session goes back to the agents after 15 seconds, so a Windows sign-out does not hand it over. Closing the terminal hands it back at once.
+  - **Leaving the card does not end your Claude.** Its pane, with the terminal and what you typed in it, moves to a tab when another card, a link, the chat, a search or a page takes its place, or when you close it (`Workspace::keep_sessions`). A message says so. A click or `Enter` on the card, a notification and the search all go to that tab, so a session never has two terminals. When `j` and `k` pass over the card, its pane says that the session is in a tab, with Go to its tab (`Ctrl+Shift+T`).
   - **A link in a session tab** opens in the detail pane beside the board, and the session goes on.
   - Tests: `take_over_tests.rs` (engine) and `session_tests.rs` (window).
 - **Dev containers (2026-12-18):** for a repo with `devcontainer`, `Ctrl+T` opens `bash` and "Take over" runs `claude --resume` inside the clone's dev container, with `docker exec -it` (`PtySpec::in_container`). The take-over attaches off the engine loop and comes back as `Internal::TakeOverReady`.

@@ -337,12 +337,14 @@ fn toggle(set: &mut BTreeSet<String>, line: &str) {
 }
 
 impl Render for ImportForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let off = self.transfer.is_none();
         let line = |t: String, color| div().text_sm().text_color(color).child(t);
         let changes = (self.import.as_ref()).map(|i| i.preview().clone());
         let changes = changes.map(|p| self.preview(&p, cx));
+        // The rest of the dialog, so its button shows in a low window too.
+        let list_h = (window.viewport_size().height - px(300.0)).clamp(px(120.0), px(380.0));
         v_flex()
             .key_context(crate::ask::CONTEXT)
             .track_focus(&self.focus)
@@ -373,7 +375,7 @@ impl Render for ImportForm {
             )
             .children(changes.map(|c| {
                 div()
-                    .h(px(380.0))
+                    .h(list_h)
                     .flex()
                     .flex_col()
                     .child(crate::hover_scroll::hover_scroll(

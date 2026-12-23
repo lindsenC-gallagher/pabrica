@@ -163,6 +163,9 @@ impl Core {
             Internal::WorkspaceLeft(row) => {
                 self.state.workspace_left(&row);
             }
+            Internal::WorkspaceBack(row) => {
+                self.state.removing.remove(&row);
+            }
             Internal::WorkspaceStuck { row, why } => self.state.workspace_stuck(&row, why, now),
             Internal::WorkspaceKept { row, path, why } => {
                 self.state.workspace_left(&row.id);
@@ -284,14 +287,25 @@ impl Core {
                 self.chats
                     .posted(&chat, &message, &proposal, action, result);
             }
-            Internal::Incidents(polled) => self.state.on_pagerduty(polled, now),
+            Internal::Incidents(polled) => {
+                if self.pagerduty.finished() {
+                    self.state.on_pagerduty(polled, now);
+                } else {
+                    self.poll_pagerduty(now);
+                }
+            }
             Internal::Shifts(polled) => {
                 self.state.on_shifts(polled, now);
                 self.state
                     .check_shifts(&self.deps.config.current().pagerduty, now);
             }
-            Internal::PollPagerDuty => {
+            Internal::PagerDutyAfter(after) => {
                 self.pagerduty.soon();
+                if let crate::pagerduty::After::Changed(incident, reply) = after {
+                    // Before the reply: the window reads the list as soon as it has it.
+                    self.state.on_incident_changed(*incident, now);
+                    let _ = reply.send(Ok(Reply::Ok));
+                }
                 self.poll_pagerduty(now);
             }
             Internal::DevopsChecked(list) => self.state.on_devops_checked(list),

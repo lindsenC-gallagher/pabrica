@@ -24,7 +24,7 @@ use pabrica_core::{
 };
 
 use crate::ask::{self, Answer};
-use crate::detail::{DetailEvent, DetailPane, DetailTarget, ROW_TAB_WI};
+use crate::detail::{DetailEvent, DetailPane, DetailTarget, ROW_TAB_WI, SessionTabs};
 use nav::{Chip, Column, Dir, Grid, Sel, column_widths, scroll_to_show};
 
 pub struct BoardView {
@@ -41,6 +41,8 @@ pub struct BoardView {
     expanded: HashSet<RowId>,
     /// Virtualised lanes: only rows in view are laid out (acceptance 9).
     lanes: ListState,
+    /// The selection moved: the next draw brings it into view.
+    cursor_moved: bool,
     /// Sideways scroll of the grid when its columns do not fit.
     hscroll: ScrollHandle,
     agents: Vec<Agent>,
@@ -118,6 +120,11 @@ pub struct OpenFiles {
 
 impl gpui::EventEmitter<OpenFiles> for BoardView {}
 
+/// Go to the tab where my Claude of this task runs.
+pub struct ShowSession(pub TaskId);
+
+impl gpui::EventEmitter<ShowSession> for BoardView {}
+
 impl Focusable for BoardView {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
         self.focus.clone()
@@ -189,6 +196,7 @@ impl BoardView {
             slides: HashMap::new(),
             slide_seq: 0,
             lanes: ListState::new(0, ListAlignment::Top, px(400.0)),
+            cursor_moved: false,
             hscroll: ScrollHandle::new(),
             agents: Vec::new(),
             detail: None,
@@ -382,6 +390,39 @@ impl BoardView {
         });
     }
 
+    /// Goes in the selected card. The heights above are guesses, so once it is drawn, the lanes
+    /// scroll until it shows.
+    fn cursor_mark(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let me = cx.entity().downgrade();
+        gpui::canvas(
+            move |b, _, cx| {
+                // The list is in use while it draws.
+                cx.defer(move |cx| {
+                    let _ = me.update(cx, |this, cx| this.show_cursor(b, cx));
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
+    fn show_cursor(&mut self, b: gpui::Bounds<gpui::Pixels>, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.cursor_moved) {
+            return;
+        }
+        let view = self.lanes.viewport_bounds();
+        let by = if b.top() < view.top() || b.size.height > view.size.height {
+            b.top() - view.top()
+        } else {
+            (b.bottom() - view.bottom()).max(px(0.))
+        };
+        if by != px(0.) {
+            self.lanes.scroll_by(by);
+            cx.notify();
+        }
+    }
+
     /// Scrolls the grid sideways so grid column `col` is in view.
     fn reveal_column(&self, col: usize, scale: f32) {
         let view_w = f32::from(self.hscroll.bounds().size.width);
@@ -565,7 +606,7 @@ impl BoardView {
         out
     }
 
-    fn selected_row(&self) -> Option<RowId> {
+    pub(crate) fn selected_row(&self) -> Option<RowId> {
         self.grid()?.row_of(self.sel.as_ref()?)
     }
 
@@ -600,6 +641,7 @@ impl BoardView {
         if let Some(grid) = self.grid() {
             if let Some((ix, card)) = grid.place(&sel) {
                 self.reveal_card(ix, card);
+                self.cursor_moved = true;
             }
             if let Some(col) = grid.column(&sel) {
                 self.reveal_column(col, crate::panel::text_scale(cx));
@@ -639,7 +681,15 @@ impl BoardView {
             return;
         }
         self.select(sel, cx);
-        self.open_selected(cx);
+        self.open_or_show_session(cx);
+    }
+
+    /// Opens the selected card. One whose Claude has a tab of its own leads there.
+    fn open_or_show_session(&mut self, cx: &mut Context<Self>) {
+        match self.selected_task().filter(|t| SessionTabs::has(t, cx)) {
+            Some(task) => cx.emit(ShowSession(task)),
+            None => self.open_selected(cx),
+        }
     }
 
     fn open_selected(&mut self, cx: &mut Context<Self>) {
@@ -683,6 +733,15 @@ impl BoardView {
     }
 
     #[cfg(test)]
+    pub(crate) fn first_not_mine(&self) -> Option<TaskId> {
+        let rows = self.snapshot.iter().flat_map(|s| &s.rows);
+        let mut tasks = rows.flat_map(|r| &r.tasks);
+        tasks
+            .find(|t| t.session.is_none() && t.task.is_open())
+            .map(|t| t.task.id.clone())
+    }
+
+    #[cfg(test)]
     pub(crate) fn first_queued(&self) -> Option<TaskId> {
         let rows = self.snapshot.iter().flat_map(|s| &s.rows);
         let mut tasks = rows.flat_map(|r| &r.tasks);
@@ -710,8 +769,18 @@ impl BoardView {
         self.send(vec![cmd], "Trying again", cx);
     }
 
-    /// The selected card's own session, or the one it waits for, when I have it.
-    fn hand_back(&mut self, cx: &mut Context<Self>) {
+    /// The session of mine that cards wait for, when there is only one. Its key then works from any card.
+    fn only_mine(&self) -> Option<pabrica_core::SessionId> {
+        let rows = self.snapshot.iter().flat_map(|s| &s.rows);
+        let mut mine = rows
+            .flat_map(|r| &r.tasks)
+            .filter_map(|t| t.waits_on.as_ref()?.yours.as_ref());
+        let first = mine.next()?;
+        mine.all(|s| s == first).then(|| first.clone())
+    }
+
+    /// What the key hands back: the selected card's own session, or the one it waits for, when I have it.
+    pub(crate) fn hands_back(&self) -> Option<pabrica_core::SessionId> {
         let on = self.selected_task().and_then(|id| {
             let (_, t) = self.task_view(&id)?;
             match nav::mine(t) {
@@ -719,7 +788,11 @@ impl BoardView {
                 false => t.waits_on.as_ref()?.yours.clone(),
             }
         });
-        if let Some(id) = on {
+        on.or_else(|| self.only_mine())
+    }
+
+    fn hand_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.hands_back() {
             self.hand_back_session(id, cx);
         }
     }
@@ -735,12 +808,12 @@ impl BoardView {
 
     pub(crate) fn show_task(&mut self, id: TaskId, cx: &mut Context<Self>) {
         self.select(Sel::Task(id), cx);
-        self.open_selected(cx);
+        self.open_or_show_session(cx);
     }
 
     /// Enter: opens the selection and moves the keys into its pane.
     fn open_selected_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_selected(cx);
+        self.open_or_show_session(cx);
         if let Some(d) = &self.detail {
             window.focus(&d.focus_handle(cx), cx);
         }
@@ -752,7 +825,10 @@ impl BoardView {
         tab: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        match &self.detail {
+        // A pane where my Claude runs keeps its task. The shell gives it a tab once it is not here.
+        let other = (self.detail.as_ref().map(|d| d.read(cx)))
+            .is_some_and(|d| d.claude(cx).is_some() && d.target() != &target);
+        match self.detail.as_ref().filter(|_| !other) {
             Some(d) => d.update(cx, |d, cx| {
                 if d.target() != &target {
                     d.open(target, cx);
@@ -761,7 +837,9 @@ impl BoardView {
             None => {
                 let engine = self.engine.clone();
                 let pane = cx.new(|cx| DetailPane::new(engine, target, cx));
-                let sub = cx.subscribe(&pane, |this, _, ev: &DetailEvent, cx| match ev {
+                let sub = cx.subscribe(&pane, |this, pane, ev: &DetailEvent, cx| match ev {
+                    // It has gone to a tab, which listens to it.
+                    _ if this.detail.as_ref() != Some(&pane) => {}
                     DetailEvent::Close => this.close_detail(cx),
                     // A floating pane hides once focus goes back to the board.
                     DetailEvent::FocusBoard if !crate::panel::panels(cx).detail.pinned => {
@@ -772,8 +850,8 @@ impl BoardView {
                         row: row.clone(),
                         title: title.clone(),
                     }),
-                    // Only a session tab sends links out.
-                    DetailEvent::Open(_) => {}
+                    DetailEvent::Open(target) => this.open_detail(target.clone(), None, cx),
+                    DetailEvent::ShowSession(task) => cx.emit(ShowSession(task.clone())),
                 });
                 self._subs.push(sub);
                 self.detail = Some(pane);
@@ -803,6 +881,15 @@ impl BoardView {
                 d.update(cx, |d, _| d.away = true);
                 self.aside.push(d);
             }
+            cx.notify();
+        }
+    }
+
+    /// The pane goes on in a tab.
+    pub(crate) fn give_away(&mut self, pane: &Entity<DetailPane>, cx: &mut Context<Self>) {
+        self.aside.retain(|p| p != pane);
+        if self.detail.as_ref() == Some(pane) {
+            self.detail = None;
             cx.notify();
         }
     }
@@ -1012,6 +1099,12 @@ impl BoardView {
         let Some(id) = self.selected_task() else {
             return;
         };
+        // Its decisions show in the pane only, and closing it accepts them.
+        let signoff =
+            |t: &pabrica_core::Task| t.kind == pabrica_core::TaskKind::Signoff && t.is_open();
+        if self.task_view(&id).is_some_and(|(_, t)| signoff(&t.task)) {
+            return self.open_selected_focused(window, cx);
+        }
         let ends_row = self
             .task_view(&id)
             .is_some_and(|(r, _)| nav::closing_ends_row(r, &id));
@@ -1413,6 +1506,11 @@ impl BoardView {
         self.filter.include_closed = !self.filter.include_closed;
         self.filter_changed(cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn graveyard_shown(&self) -> bool {
+        self.filter.include_closed
     }
 
     /// Shows only rows of `kind`, or every kind for `None`; keeps the other filters.

@@ -9,8 +9,11 @@ mod assets;
 mod board;
 mod chat;
 mod copy;
+#[cfg(test)]
+mod cursor_walk;
 mod detail;
 mod devops;
+mod form_frame;
 mod history;
 mod hover_scroll;
 mod kept;

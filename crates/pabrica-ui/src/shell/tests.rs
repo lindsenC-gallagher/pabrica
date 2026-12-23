@@ -245,6 +245,7 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "detail::SummaryPage",
         "detail::DraftComment",
         "detail::DraftReply",
+        "detail::DropNote",
         "devops::NewPrometheus",
         "devops::OpenFolder",
         "devops::OpenPagerduty",

@@ -267,6 +267,11 @@ impl Vim {
         self.search.as_deref().map(|p| (p, self.whole))
     }
 
+    /// Not in the middle of a command, a search or typing.
+    pub fn idle(&self) -> bool {
+        matches!(self.mode, Mode::Normal | Mode::Visual { .. }) && self.pending.is_empty()
+    }
+
     fn normal(&mut self, key: &str, text: &str, cur: usize) -> Out {
         if key != "escape" && self.digit(key) {
             return Out::handled();

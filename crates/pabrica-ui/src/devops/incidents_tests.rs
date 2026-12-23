@@ -13,6 +13,10 @@ use IncidentStatus::{Acknowledged, Resolved, Triggered};
 struct Desk {
     list: Vec<Incident>,
     sent: Vec<(String, IncidentStatus)>,
+    /// The next change fails with this.
+    fails: Option<String>,
+    /// While true, a change gets no answer.
+    waits: bool,
 }
 
 type Pager = Arc<Mutex<Desk>>;
@@ -34,7 +38,8 @@ fn incident(n: u64) -> Incident {
     }
 }
 
-/// Answers `incident.list` and `incident.set_status`, and drops what is resolved, as PagerDuty does.
+/// Answers as the engine does: its list has a change before the reply. That side is tested in
+/// `pagerduty_engine.rs`.
 fn engine(pager: Pager) -> EngineHandle {
     let (handle, inbox) = EngineHandle::channel();
     std::thread::spawn(move || {
@@ -44,11 +49,30 @@ fn engine(pager: Pager) -> EngineHandle {
                 Command::IncidentList => Ok(Reply::Incidents(p.list.clone())),
                 Command::IncidentSetStatus { id, status } => {
                     p.sent.push((id.clone(), status));
+                    if let Some(text) = p.fails.take() {
+                        drop(p);
+                        let _ = env
+                            .reply
+                            .send(Err(EngineError::new(ErrorCode::Remote, text)));
+                        continue;
+                    }
+                    if p.waits {
+                        drop(p);
+                        let pager = pager.clone();
+                        std::thread::spawn(move || {
+                            while pager.lock().unwrap().waits {
+                                std::thread::sleep(std::time::Duration::from_millis(2));
+                            }
+                            pager.lock().unwrap().list.retain(|i| i.id != id);
+                            let _ = env.reply.send(Ok(Reply::Ok));
+                        });
+                        continue;
+                    }
                     p.list.retain(|i| i.id != id || status != Resolved);
                     for i in p.list.iter_mut().filter(|i| i.id == id) {
                         i.status = status;
                     }
-                    Ok(Reply::Incidents(p.list.clone()))
+                    Ok(Reply::Ok)
                 }
                 _ => Err(EngineError::new(ErrorCode::NotFound, "not in this test")),
             };
@@ -212,6 +236,88 @@ fn an_answer_that_comes_after_the_incident_closed_sends_nothing() {
         press("alt-r", cx);
         assert!(!asks(cx));
         assert_eq!(sent(pager), []);
+        let said = page.read_with(cx, |p, _| p.error.clone());
+        let text = "It is no longer in this list. Nothing was sent.";
+        assert_eq!(said.as_deref(), Some(text));
+    });
+}
+
+fn picked(page: &Entity<DevopsPage>, cx: &mut VisualTestContext) -> Option<String> {
+    page.read_with(cx, |p, _| p.pd.id.clone())
+}
+
+#[test]
+fn j_k_and_the_arrows_move_the_incident_cursor() {
+    on_call(3, |page, _, cx| {
+        for (down, up) in [("j", "k"), ("down", "up"), ("alt-down", "alt-up")] {
+            for first in [down, up] {
+                page.update(cx, |p, _| p.pd.id = None);
+                press(first, cx);
+                assert_eq!(picked(page, cx).as_deref(), Some("Q1"), "{first}");
+            }
+            press(down, cx);
+            press(down, cx);
+            press(down, cx);
+            assert_eq!(picked(page, cx).as_deref(), Some("Q3"), "{down}");
+            press(up, cx);
+            assert_eq!(picked(page, cx).as_deref(), Some("Q2"), "{up}");
+        }
+        page.update(cx, |p, _| p.pd.id = None);
+        press("shift-g", cx);
+        assert_eq!(picked(page, cx).as_deref(), Some("Q3"));
+        press("g g", cx);
+        assert_eq!(picked(page, cx).as_deref(), Some("Q1"));
+    });
+}
+
+#[test]
+fn a_refusal_keeps_the_selection_and_the_next_success_clears_the_error() {
+    on_call(2, |page, pager, cx| {
+        let said = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.error.clone());
+        press("j", cx);
+        for text in ["PagerDuty refused the token", "it may still have done this"] {
+            pager.lock().unwrap().fails = Some(text.into());
+            press("ctrl-shift-r", cx);
+            press("alt-r", cx);
+            assert_eq!(said(cx).as_deref(), Some(text));
+            assert_eq!(picked(page, cx).as_deref(), Some("Q1"), "{text}");
+        }
+        press("ctrl-shift-a", cx);
+        assert_eq!(said(cx), None);
+        assert_eq!(picked(page, cx).as_deref(), Some("Q1"));
+    });
+}
+
+#[test]
+fn the_selection_is_kept_until_the_answer_and_a_second_press_sends_nothing() {
+    on_call(2, |page, pager, cx| {
+        press("j", cx);
+        pager.lock().unwrap().waits = true;
+        press("ctrl-shift-r", cx);
+        press("alt-r", cx);
+        assert_eq!(picked(page, cx).as_deref(), Some("Q1"));
+        press("ctrl-shift-a", cx);
+        assert_eq!(sent(pager), [("Q1".to_owned(), Resolved)]);
+        pager.lock().unwrap().waits = false;
+        settle(cx);
+        assert_eq!(picked(page, cx), None);
+    });
+}
+
+#[test]
+fn a_click_on_a_button_is_for_the_incident_it_was_pressed_on() {
+    on_call(2, |page, pager, cx| {
+        press("j", cx);
+        let at = cx.debug_bounds("pd-steps Q1").unwrap();
+        let ack = gpui::point(at.left() + px(20.), at.center().y);
+        cx.simulate_mouse_down(ack, gpui::MouseButton::Left, Default::default());
+        // Another incident comes in under the mouse before the button is up.
+        pager.lock().unwrap().list.insert(0, incident(9));
+        pager.lock().unwrap().list.remove(1);
+        load(page, cx);
+        cx.simulate_mouse_up(ack, gpui::MouseButton::Left, Default::default());
+        settle(cx);
+        assert_eq!(sent(pager), [], "no click on another one");
     });
 }
 

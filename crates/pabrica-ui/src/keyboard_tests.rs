@@ -14,10 +14,16 @@ mod merge;
 mod answers;
 #[path = "keyboard_tests/buttons.rs"]
 mod buttons;
+#[path = "keyboard_tests/cursor.rs"]
+mod cursor;
+#[path = "keyboard_tests/forms.rs"]
+mod forms;
 #[path = "keyboard_tests/notes.rs"]
 mod notes;
 #[path = "keyboard_tests/safe_keys.rs"]
 mod safe_keys;
+#[path = "keyboard_tests/shared.rs"]
+mod shared;
 #[path = "keyboard_tests/typed.rs"]
 mod typed;
 #[path = "keyboard_tests/unseen.rs"]
@@ -348,7 +354,10 @@ pub(super) fn settle(cx: &mut VisualTestContext) {
 }
 
 /// Settles until `done` holds or 60 s pass, for work on threads other than the engine's.
-fn settle_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+pub(super) fn settle_until(
+    cx: &mut VisualTestContext,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     settle(cx);
     while !done(cx) && std::time::Instant::now() < end {
@@ -1137,7 +1146,7 @@ fn a_approves_a_review_shift_c_reopens_and_shift_m_asks_once_to_merge() {
             let text = super::panels::confirm_text("Merge \"Fix login\"?", "pr.merge", true);
             w.confirm("c1".into(), text, false, window, cx);
         });
-        cx.run_until_parked();
+        settle_question(cx);
         assert!(dialog(cx));
         cx.simulate_keystrokes("enter");
         assert!(dialog(cx), "a stray Enter does not merge");
@@ -1205,6 +1214,16 @@ fn every_confirm_button_is_inside_the_dialog_at_any_size() {
     });
 }
 
+/// Waits until a question that came up by itself takes answers.
+fn settle_question(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    let half = std::time::Duration::from_millis(500);
+    cx.executor().advance_clock(half);
+    cx.run_until_parked();
+    // It slides in, so its buttons are elsewhere until it is drawn again.
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
 /// Every answer sent for a confirm: Merge and Cancel, Esc, and Enter off the buttons.
 #[test]
 fn my_merge_question_is_answered_by_its_buttons_and_esc_but_not_a_stray_enter() {
@@ -1219,7 +1238,7 @@ fn my_merge_question_is_answered_by_its_buttons_and_esc_but_not_a_stray_enter() 
                 let text = super::panels::confirm_text("Merge \"Fix login\"?", "pr.merge", mine);
                 w.confirm("c1".into(), text, !mine, window, cx);
             });
-            cx.run_until_parked();
+            settle_question(cx);
         };
         let answers = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
@@ -1593,6 +1612,7 @@ fn n_and_p_step_between_open_review_threads() {
             comments: vec![comment(&"A long review note. ".repeat(30))],
         };
         let detail = pabrica_core::PrDetail {
+            checks_cut: false,
             snapshot,
             author: "sam".into(),
             body_md: "The change.".into(),
@@ -1789,8 +1809,10 @@ fn toasts_keep_clear_of_the_open_pane_and_chat() {
             push(id, cx);
         }
         let four = at("toast-line", cx);
-        assert!(four.size.height < gpui::px(60.), "four fold: {four:?}");
-        assert!(four.right() <= pane.left(), "{four:?} over {pane:?}");
+        assert!(four.top() >= pane.bottom(), "{four:?} over {pane:?}");
+        assert!(four.top() >= gpui::px(700. - 36.), "over cards: {four:?}");
+        let keys = at("footer-keys", cx);
+        assert!(keys.right() <= four.left(), "{four:?} over {keys:?}");
         // The big view leaves no room beside it: the line sits on the status bar.
         cx.update(crate::panel::toggle_modal);
         settle(cx);
@@ -2470,5 +2492,59 @@ fn a_middle_click_closes_any_app_tab_but_the_first() {
         let term = at(cx, "tab-term");
         simulate(term, None, cx);
         assert!(ws.read_with(cx, |w, _| w.term.is_none() && !w.term_active));
+    });
+}
+
+/// Space opens the leader menu from the editor's normal mode, and the menu gets the next key.
+#[test]
+fn the_leader_and_the_tab_keys_work_from_the_files_editor_in_normal_mode() {
+    big_stack(|| {
+        let state = FakeState::sample();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one two\n").unwrap();
+        let id = state.rows[0].id.clone();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, state);
+        open_detail(&ws, pabrica_core::EntityRef::Row(id), cx);
+        cx.simulate_keystrokes("f");
+        settle(cx);
+        let tabs =
+            |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| (w.tabs.len(), w.active_tab));
+        assert_eq!(tabs(cx), (1, Some(0)));
+        let files = ws.read_with(cx, |w, _| match &w.tabs[0] {
+            super::Tab::Files { view, .. } => view.clone(),
+            _ => panic!("no Files tab"),
+        });
+        files.update_in(cx, |f, window, cx| {
+            f.open_for_test(dir.path(), "a.txt", window, cx)
+        });
+        settle(cx);
+        files.update_in(cx, |f, window, cx| f.focus_for_test(window, cx));
+        settle(cx);
+        cx.simulate_keystrokes("i space escape");
+        settle(cx);
+        let text = |cx: &mut VisualTestContext| files.read_with(cx, |f, cx| f.text_for_test(cx));
+        assert_eq!(text(cx), " one two\n", "insert mode types it");
+        assert!(ws.read_with(cx, |w, _| w.leader.is_none()));
+        cx.simulate_keystrokes("shift-h");
+        settle(cx);
+        assert_eq!(tabs(cx).1, None, "Shift+H goes to the tab before");
+
+        cx.simulate_keystrokes("shift-l");
+        settle(cx);
+        assert_eq!(tabs(cx).1, Some(0));
+        let tree = files.read_with(cx, |f, _| f.tree_focus.clone());
+        assert_eq!(focused(cx), Some(tree), "the tab gets the keys");
+        files.update_in(cx, |f, window, cx| f.focus_for_test(window, cx));
+        cx.simulate_keystrokes("space");
+        settle(cx);
+        assert!(
+            ws.read_with(cx, |w, _| w.leader.is_some()),
+            "the leader menu"
+        );
+        cx.simulate_keystrokes("x");
+        settle(cx);
+        assert_eq!(text(cx), " one two\n", "x went to the menu");
+        assert_eq!(tabs(cx), (0, None), "Space X closes the tab");
     });
 }

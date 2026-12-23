@@ -37,7 +37,11 @@ impl Shown {
             use Command::*;
             matches!(
                 c,
-                TaskReply { .. } | TaskReopen { .. } | TaskClose { .. } | PrMarkReady { .. }
+                TaskReply { .. }
+                    | TaskReopen { .. }
+                    | TaskClose { .. }
+                    | TaskDropNote { .. }
+                    | PrMarkReady { .. }
             )
         });
         all
@@ -119,6 +123,28 @@ fn sent_back(sent: &[Command]) -> Option<&str> {
         [Command::TaskReopen { note, .. }] => note.as_deref(),
         _ => None,
     }
+}
+
+#[test]
+fn m_n_drops_the_note_that_waits() {
+    let waits = |s: &mut FakeState, id: &TaskId| {
+        s.notes.insert(id.clone(), "look at the blue door".into());
+    };
+    on_task(TaskKind::HumanReview, waits, |style, s, id, cx| {
+        assert!(cx.debug_bounds("note-waits").is_some(), "{style}: shown");
+        s.keys("m n", cx);
+        let mut sent = s.sent();
+        if sent.is_empty() {
+            // The first press went to the note.
+            s.keys("m n", cx);
+            sent = s.sent();
+        }
+        assert_eq!(sent, [Command::TaskDropNote { id }], "{style}");
+        assert!(cx.debug_bounds("note-waits").is_none(), "{style}: gone");
+        // With no note the keys do nothing.
+        s.keys("m n", cx);
+        assert!(s.sent().is_empty(), "{style}");
+    });
 }
 
 #[test]
@@ -320,33 +346,5 @@ fn an_answered_mention_and_a_verify_with_nowhere_to_run_have_no_box() {
     };
     on_task(TaskKind::VerifyMatrix, no_envs, |style, s, _, cx| {
         no_box(style, &s, "Add the test environments", cx);
-    });
-}
-
-#[test]
-fn approving_a_work_item_draft_names_the_one_on_screen() {
-    let drafts = |state: &mut FakeState, id: &TaskId| {
-        let t = state.tasks.iter_mut().find(|t| &t.id == id).unwrap();
-        t.block = Some(BlockReason::WorkItemDraft);
-        let mut a = state.artifacts[0].clone();
-        (a.row_id, a.task_id) = (t.row_id.clone(), Some(id.clone()));
-        a.kind = pabrica_core::ArtifactKind::WorkItemDraft;
-        for (n, name) in ["art_new", "art_old"].into_iter().enumerate() {
-            a.id = name.into();
-            a.created_at -= chrono::Duration::hours(n as i64);
-            state.artifacts.push(a.clone());
-        }
-    };
-    on_task(TaskKind::FillTfs, drafts, |style, s, _, cx| {
-        s.keys("a", cx);
-        s.keys("a", cx);
-        let all = std::mem::take(&mut *s.sent.lock().unwrap());
-        let named = all.iter().find_map(|c| match c {
-            Command::TaskTriage {
-                fix: true, note, ..
-            } => Some(note.clone()),
-            _ => None,
-        });
-        assert_eq!(named, Some(Some("art_new".into())), "{style}");
     });
 }

@@ -888,6 +888,7 @@ impl Provider for GithubProvider {
             author: node.author_login(),
             body_md: node.body.clone().unwrap_or_default(),
             checks: node.checks(),
+            checks_cut: node.next_cursor(Part::Checks).is_some(),
             threads: node.thread_views(),
             comments: node.comments(),
             labels: node.labels.iter().map(|l| l.name.clone()).collect(),

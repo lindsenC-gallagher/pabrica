@@ -80,6 +80,21 @@ pub fn links_in(md: &str) -> Vec<(String, String)> {
     out
 }
 
+/// About what one line of the dialog holds.
+const LABEL_CHARS: usize = 44;
+
+/// `text` in at most `max` characters, cut in the middle: a path's end names the file.
+fn cut_middle(text: &str, max: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max {
+        return text.to_owned();
+    }
+    let head = max / 4;
+    let tail = chars.len() - (max - head - 1);
+    let part = |c: &[char]| c.iter().collect::<String>();
+    format!("{}…{}", part(&chars[..head]), part(&chars[tail..]))
+}
+
 struct Bound;
 impl Global for Bound {}
 
@@ -210,7 +225,10 @@ impl Render for LinkPicker {
                     .truncate()
                     .map(|d| crate::theme::keyboard_cursor(d, here, true, cx))
                     .on_click(cx.listener(move |p, _, w, cx| p.run(n, w, cx)))
-                    .child(SharedString::from(format!("{num}{}", self.items[i].label))),
+                    .child(SharedString::from(format!(
+                        "{num}{}",
+                        cut_middle(&self.items[i].label, LABEL_CHARS)
+                    ))),
             );
         }
         let len = shown.len();
@@ -278,6 +296,16 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn a_long_path_is_cut_in_the_middle_and_keeps_its_file_name() {
+        let path = "C:/Users/me/AppData/Local/Temp/a/very/long/way/down/sample.log";
+        let cut = cut_middle(path, LABEL_CHARS);
+        assert_eq!(cut.chars().count(), LABEL_CHARS);
+        assert!(cut.starts_with("C:/Users/me"), "{cut}");
+        assert!(cut.ends_with("/way/down/sample.log"), "{cut}");
+        assert_eq!(cut_middle("short.log", LABEL_CHARS), "short.log");
     }
 
     #[test]

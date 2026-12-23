@@ -228,6 +228,20 @@ pub enum PrState {
     Closed,
 }
 
+/// What the host itself says about merging a PR now, with all its rules.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostMerge {
+    /// Nothing, or nothing that `Mergeable` does not say.
+    #[default]
+    Silent,
+    /// Still working it out.
+    Checking,
+    Allows,
+    /// Why not, in plain words.
+    Refuses(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mergeable {
@@ -307,6 +321,8 @@ pub struct PrSnapshot {
     /// Who approved it, by their latest review.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approvers: Vec<String>,
+    #[serde(default)]
+    pub host: HostMerge,
 }
 
 impl PrSnapshot {
@@ -403,6 +419,9 @@ pub struct PrDetail {
     pub author: String,
     pub body_md: String,
     pub checks: Vec<CheckRun>,
+    /// It has more checks than pabrica reads.
+    #[serde(default)]
+    pub checks_cut: bool,
     pub threads: Vec<ReviewThreadView>,
     pub comments: Vec<Comment>,
     #[serde(default)]

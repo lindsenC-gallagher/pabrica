@@ -429,6 +429,40 @@ fn every_toolbar_button_fits_beside_the_sidebar_at_the_smallest_window() {
     }
 }
 
+#[test]
+fn the_status_and_the_response_buttons_fit_beside_the_sidebar_at_the_smallest_window() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = folder();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    page.update_in(cx, |p, window, cx| {
+        let line = p.rows[1].line;
+        p.jump_to(line, window, cx);
+        p.send(cx);
+    });
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if !page.read_with(cx, |p, _| p.busy) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    page.update(cx, |p, cx| {
+        assert!(p.response.is_some());
+        p.note = Some("demo.http is on disk or has no unsaved text. ".repeat(5));
+        cx.notify();
+    });
+    cx.simulate_resize(gpui::size(px(800.0), px(490.0)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    for name in ["rest-response-buttons", "rest-note"] {
+        let b = cx.debug_bounds(name).expect(name);
+        assert!(
+            b.right() <= px(800.0) && b.bottom() <= px(490.0),
+            "{name}: {b:?}"
+        );
+    }
+}
+
 fn past(request: &str) -> Sent {
     Sent {
         at_ms: 0,

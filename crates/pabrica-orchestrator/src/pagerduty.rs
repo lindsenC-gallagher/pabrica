@@ -42,13 +42,20 @@ pub fn handles(c: &Command) -> bool {
     )
 }
 
-/// Answers an incident command. Calls to PagerDuty run on their own task; `poll_now` runs
-/// after an acknowledge or resolve, so the list catches up at once.
+/// What the engine does after an acknowledge or resolve.
+pub enum After {
+    /// Takes in the incident as PagerDuty has it now, then replies.
+    Changed(Box<Incident>, ReplyTx),
+    /// It may have gone through: ask PagerDuty.
+    Unsure,
+}
+
+/// Answers an incident command. Calls to PagerDuty run on their own task.
 pub fn command(
     incidents: &Incidents,
     c: Command,
     deps: PdDeps,
-    poll_now: impl FnOnce() + Send + 'static,
+    after: impl FnOnce(After) + Send + 'static,
     reply: ReplyTx,
 ) {
     match c {
@@ -57,14 +64,22 @@ pub fn command(
         }
         Command::IncidentSetStatus { id, status } => {
             tokio::spawn(async move {
-                let r = match connect(&deps, None) {
-                    Ok(src) => set_status(&*src, &deps.config.pagerduty, &id, status).await,
-                    Err(e) => Err(e),
+                let src = match connect(&deps, None) {
+                    Ok(src) => src,
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                        return;
+                    }
                 };
-                if r.is_ok() {
-                    poll_now();
+                match set_status(&*src, &deps.config.pagerduty, &id, status).await {
+                    Ok(incident) => after(After::Changed(Box::new(incident), reply)),
+                    Err((e, unsure)) => {
+                        if unsure {
+                            after(After::Unsure);
+                        }
+                        let _ = reply.send(Err(e));
+                    }
                 }
-                let _ = reply.send(r);
             });
         }
         Command::PagerdutyTest { token } => {
@@ -122,17 +137,19 @@ fn remote(e: PdError) -> EngineError {
     EngineError::new(ErrorCode::Remote, e.to_string())
 }
 
+/// The incident as PagerDuty has it now, or the error and whether it may have gone through.
 pub(crate) async fn set_status(
     src: &dyn IncidentSource,
     cfg: &PagerDutyConfig,
     id: &str,
     status: IncidentStatus,
-) -> Result<Reply, EngineError> {
+) -> Result<Incident, (EngineError, bool)> {
     if status == IncidentStatus::Triggered {
-        return Err(EngineError::new(
+        let e = EngineError::new(
             ErrorCode::InvalidParams,
             "status must be acknowledged or resolved",
-        ));
+        );
+        return Err((e, false));
     }
     // A user token speaks for its user; an account key needs `from_email`.
     let from = match &cfg.from_email {
@@ -144,8 +161,16 @@ pub(crate) async fn set_status(
     };
     src.set_status(id, status, from.as_deref())
         .await
-        .map(|_| Reply::Ok)
-        .map_err(remote)
+        .map_err(|e| match e {
+            // No answer, or one from something in between.
+            PdError::Other(_) | PdError::Status { status: 500.., .. } => {
+                let text = format!(
+                    "PagerDuty gave no clear answer, so it may still have done this. Check it there before you try again. ({e})"
+                );
+                (EngineError::new(ErrorCode::Remote, text), true)
+            }
+            e => (remote(e), false),
+        })
 }
 
 pub(crate) async fn test(src: &dyn IncidentSource) -> Result<Reply, EngineError> {
@@ -232,14 +257,24 @@ pub struct Poller {
     session: Arc<tokio::sync::Mutex<Session>>,
     /// When the next on-call shift read is due.
     next_shifts: Option<Timestamp>,
+    /// A poll runs, and whether an incident was changed since it started.
+    running: bool,
+    outdated: bool,
     /// Its own session, so a shift read never delays an incident poll.
     shift_session: Arc<tokio::sync::Mutex<Session>>,
 }
 
 impl Poller {
-    /// Polls at the next tick, e.g. after an acknowledge or resolve.
+    /// Polls at the next tick, after an acknowledge or resolve. A poll that runs is out of date.
     pub fn soon(&mut self) {
         self.next = None;
+        self.outdated = self.running;
+    }
+
+    /// A poll finished. False when its list is from before my acknowledge or resolve.
+    pub fn finished(&mut self) -> bool {
+        self.running = false;
+        !std::mem::take(&mut self.outdated)
     }
 
     /// Starts a poll when one is due and none is running. Reads the config each time, so a
@@ -259,6 +294,7 @@ impl Poller {
         };
         let every = chrono::Duration::from_std(pd.poll_every()).unwrap_or(chrono::Duration::MAX);
         self.next = now.checked_add_signed(every);
+        self.running = true;
         tokio::spawn(async move {
             let s = &mut *session;
             let result = match s.client(&deps) {
@@ -267,6 +303,8 @@ impl Poller {
                     .map_err(|e| e.to_string()),
                 Err(e) => Err(e),
             };
+            // Free before the engine hears of it, as it may poll again at once.
+            drop(session);
             send(result);
         });
     }
@@ -333,6 +371,14 @@ impl State {
                     now,
                 );
             }
+        }
+    }
+
+    /// An incident I acknowledged or resolved, as PagerDuty has it now. One that left the list, as
+    /// it no longer matches the filters, is not put back.
+    pub(crate) fn on_incident_changed(&mut self, incident: Incident, now: Timestamp) {
+        if self.incidents.contains_key(&incident.id) {
+            self.on_incidents(vec![incident], false, now);
         }
     }
 

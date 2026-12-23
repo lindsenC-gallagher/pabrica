@@ -1,5 +1,10 @@
 use super::*;
 
+/// How many calls may wait for my answer: of one client, and of all together, as each
+/// `pabrica api` run is a client of its own.
+const CARDS_PER_CLIENT: usize = 3;
+const CARDS_IN_ALL: usize = 10;
+
 impl Core {
     /// The demo window's commands (U6). Refused unless this engine runs the demo profile.
     pub(super) fn demo(&mut self, cmd: DemoCommand, now: Timestamp) -> Result<Reply, EngineError> {
@@ -464,18 +469,43 @@ impl Core {
         }
         let mut command = self.decision_defaults(command, session.as_ref());
         let now = self.now();
+        let outside = origin == Origin::Socket && !socket_acts_as_window() && session.is_none();
+        // The todo at the cursor may be another one by the time I answer.
+        if outside
+            && let Command::AppAction { name } = &command
+            && name == "todo::Promote"
+        {
+            let focus = self.state.screen.as_ref().and_then(|s| s.focus.clone());
+            let Some(EntityRef::Todo(id)) = focus else {
+                let why = "no todo is selected in the window; call todo.promote with its id";
+                let _ = reply.send(Err(EngineError::new(ErrorCode::Rule, why)));
+                return;
+            };
+            command = Command::TodoPromote { id };
+        }
         let sends = self.state.host_write(&command);
-        let as_me = sends.as_ref().is_some_and(|(_, as_me)| *as_me);
+        // I pressed a button of the browser extension, whose endpoint checked the call.
+        let button = connection.is_some_and(|c| c >= pabrica_core::FROM_EXTENSION)
+            && sends.is_none()
+            && super::outside::extension_button(&command);
+        let each_time =
+            sends.is_some_and(|(_, as_me)| as_me) || super::outside::asks_each_time(&command);
         // A socket client without a session token may be an agent's escaped child (WMI, Task
         // Scheduler, COM), so trust-sensitive writes wait for my OK in the window (DECISIONS C7).
-        if origin == Origin::Socket
-            && !socket_acts_as_window()
-            && session.is_none()
+        if outside
+            && !button
             && let Some(what) = self.needs_approval(&command)
-            && (as_me
+            && (each_time
                 || !connection.is_some_and(|c| self.allowed.get(&c).is_some_and(|t| *t > now)))
         {
-            let per_connection = connection.is_some() && !as_me;
+            let all = self.approvals.values();
+            let mine = all.filter(|a| a.connection == connection).count();
+            if mine >= CARDS_PER_CLIENT || self.approvals.len() >= CARDS_IN_ALL {
+                let why = "too many calls wait for the user already; wait for an answer first";
+                let _ = reply.send(Err(EngineError::new(ErrorCode::Rule, why)));
+                return;
+            }
+            let per_connection = connection.is_some() && !each_time;
             // What I read on the card is what goes out, even if the draft changes meanwhile.
             let reply_text = self.state.posts_reply(&command);
             if let Command::TaskTriage { note, .. } = &mut command
@@ -498,7 +528,7 @@ impl Core {
                     connection,
                     reply,
                     asked: now,
-                    sends,
+                    what,
                 },
             );
             return;
@@ -522,9 +552,14 @@ impl Core {
 
     /// Runs the commands I allowed since the last message.
     pub(super) async fn run_approved(&mut self) {
-        for (command, reply, sends) in std::mem::take(&mut self.approved) {
-            if self.state.host_write(&command) != sends {
-                let why = "what this would send changed after you read it; ask again";
+        for (command, reply, what) in std::mem::take(&mut self.approved) {
+            let refused = self.ui_only(&command);
+            if let Some(why) = refused.or_else(|| self.takes_mine(None, &command)) {
+                let _ = reply.send(Err(EngineError::new(ErrorCode::Forbidden, why)));
+                continue;
+            }
+            if self.needs_approval(&command).as_ref() != Some(&what) {
+                let why = "what this would do changed after the user read the card; ask again";
                 let _ = reply.send(Err(EngineError::new(ErrorCode::Conflict, why)));
                 continue;
             }
@@ -547,7 +582,10 @@ impl Core {
             } else {
                 "store a secret"
             };
-            return Some(format!("{what}\n{}", s("key").unwrap_or("")));
+            return Some(format!(
+                "{what}\n{}",
+                super::outside::quote(s("key").unwrap_or(""))
+            ));
         }
         // Every key, so a harmful one cannot hide past a cut (security review 2026-12-21).
         if let Command::ConfigPatch { patch } = command {

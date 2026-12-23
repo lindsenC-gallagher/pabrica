@@ -66,6 +66,13 @@ pub(super) fn bind(pane: Stateful<Div>, cx: &mut Context<DetailPane>) -> Statefu
         }))
         .on_action(cx.listener(|p, _: &k::DraftComment, w, cx| p.draft_comment(w, cx)))
         .on_action(cx.listener(|p, _: &k::DraftReply, w, cx| p.draft_reply(w, cx)))
+        .on_action(cx.listener(|p, _: &k::DropNote, _, cx| {
+            let waits = p.task.as_ref().is_some_and(|t| t.note_waits.is_some());
+            let say = "Read the note, then press the key again";
+            if waits && p.seen(views::NOTE_WAITS, Some(0), say, cx) {
+                p.drop_note(cx)
+            }
+        }))
 }
 
 impl DetailPane {
@@ -312,6 +319,12 @@ impl DetailPane {
             false => self.discard_thread_reply(cx),
         }
         true
+    }
+
+    pub(super) fn drop_note(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = &self.task else { return };
+        let id = t.view.task.id.clone();
+        self.run(vec![Command::TaskDropNote { id }], "Note dropped", cx);
     }
 
     /// A finished agent task, done again from the start. False when this is not one.

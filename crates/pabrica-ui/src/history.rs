@@ -149,6 +149,7 @@ fn bind(cx: &mut App) {
     }
     cx.set_global(Bound);
     let c = Some(CONTEXT);
+    cx.bind_keys(crate::keymap::jump_bindings(CONTEXT));
     cx.bind_keys([
         KeyBinding::new("up", SelectPrev, c),
         KeyBinding::new("k", SelectPrev, c),
@@ -308,7 +309,9 @@ impl HistoryPage {
         }
         // Day headers sit between entries, so the child index runs ahead of the entry index.
         let headers = day_groups(&self.entries[..=next], chrono::Utc::now(), local_tz()).len();
-        self.scroll.scroll_to_item(next + headers);
+        // The first visit brings the title of its day along.
+        self.scroll
+            .scroll_to_item(if next == 0 { 0 } else { next + headers });
         cx.notify();
     }
 
@@ -482,7 +485,6 @@ impl Render for HistoryPage {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .vertical_scrollbar(&self.scroll)
             .px_3()
             .pb_3();
         if self.entries.is_empty() {
@@ -606,6 +608,11 @@ impl Render for HistoryPage {
                     .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
                     .on_action(cx.listener(|this, _: &Open, _, cx| this.open(cx)))
                     .map(|d| crate::reading_cursor::on_sections(d, cx, Self::jump_day))
+                    .map(|d| {
+                        crate::keymap::on_jumps(d, cx, |this: &mut Self, j, _, cx| {
+                            this.step(j.delta(), cx)
+                        })
+                    })
                     .on_action(
                         cx.listener(|this, _: &OpenInBrowser, _, cx| {
                             this.open_in_browser(false, cx)
@@ -643,7 +650,8 @@ impl Render for HistoryPage {
                         cx.listener(|this, _: &ClearAll, _, cx| this.clear_history(None, cx)),
                     )
                     .relative()
-                    .child(list)
+                    // Last in the list, as `scroll_to_item` counts it among the children.
+                    .child(list.vertical_scrollbar(&self.scroll))
                     .child(crate::theme::focus_ring(keyed, cx)),
             )
             .children(footer)

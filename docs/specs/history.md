@@ -12,7 +12,7 @@ This spec also covers the sidebar, because recent items live there.
 
 - **Pages** at the top: Board, Todo, History, Settings. Each has a shortcut: `Alt+B`, `Alt+T`, `Alt+H` and `Alt+S` (not inside the terminal, where Alt+letter goes to the shell).
 - **Badges**: Board shows the count of tasks blocked on you, in red. Todo shows overdue plus due today.
-- **Recent** below the pages: the last 15 distinct things you opened, newest first. Each line has an icon for its kind (row, task, PR, work item, todo), a short title and, for PRs and work items, a state dot.
+- **Recent** below the pages: the last 15 distinct things you opened, newest first. Each line has an icon for its kind (row, task, PR, work item, todo), a short title and, for PRs and work items, a state dot. A task's title has its row's after it ("Human review · Door schedule editor"), here and in search. Test: `search_and_recent_name_the_row_of_each_task`.
 - **Pinned** above Recent: right-click a recent item, or press `p`, to pin it. Pinned items stay until unpinned.
 - **Footer**: queue state (running or paused, with a toggle), agents busy out of the limit ("2 / 3"), the "Ask Claude" button and the search button.
 - **Collapse** the sidebar to icons with `Ctrl+B`.
@@ -34,7 +34,7 @@ A button with words shows its key on itself. An icon shows it in the tooltip. In
 | PRs page | `Alt+Home` back to the inbox |
 | Board | `E` try a failed task again, `Alt+E` resume the queue a card waits for |
 | New row | `Alt+1` to `Alt+6` pick the kind, `Alt+O` open the row that exists, `Ctrl+Enter` create |
-| Detail pane | `Shift+X` close the row, `Shift+A` pick the agent, `Ctrl+Shift+T` take over or hand back, `Ctrl+Shift+H` hand back a session with no terminal open, `Ctrl+Shift+H` hand back a session with no terminal open, `Shift+Esc` drop what you type |
+| Detail pane | `Shift+X` close the row, `Shift+A` pick the agent, `Ctrl+Shift+T` take over or hand back, `Ctrl+Shift+H` hand back a session with no terminal open, `Shift+Esc` drop what you type, `m n` drop the note that waits for the agent |
 | Detail pane, a task | `M Z` snooze a merge, `M O` what it waits on, `M A` accept the first decision |
 | Detail pane, a PR | `M D` check the description, `M W` check the work item, `M S` summarise, `M R` review, `M P` summary page, `M T` resolved threads, `M L` translations, `M C` draft a comment, `M Y` draft a reply |
 | My waiting reply | `A` post, `E` edit, `B` throw away |
@@ -50,7 +50,7 @@ A button with words shows its key on itself. An icon shows it in the tooltip. In
 - **`A` on a Signoff** with one decision shows it first. With more it asks, and says how many you have not seen.
 - **`Ctrl+Shift+T`** closes or hands back only on the Terminal tab, also while you type in the terminal. On other tabs it opens the terminal, as the button there says. Handing back asks first when you typed text that you did not send, or when Claude wrote something in the last second.
 - **A key that would lose something asks first:** `Ctrl+Shift+T` before it closes a plain shell, `Ctrl+E` and `Esc` before they drop dashboard edits, `Ctrl+Alt+B` before it restores a backup. The answer needs Alt.
-- Tests: `keyboard_tests/safe_keys.rs` and `no_key_sends_text_that_is_on_another_tab`.
+- Tests: `keyboard_tests/safe_keys.rs`, `keyboard_tests/unseen.rs` and `no_key_sends_text_that_is_on_another_tab`.
 
 DevOps and Logs have their own tables in [devops.md](devops.md) and [logs.md](logs.md).
 
@@ -85,6 +85,7 @@ Vim style keeps every default key and adds these. None of them fire in a text bo
 | `Space` in a popover or menu | Works the control or item with the keys, so the leader does not open there. Loading the config keeps the Enter and Space rules of the library. Tests: `space_ticks_a_box_in_a_popover_and_leaves_it_open_once_the_config_is_loaded`, `space_hides_the_column_at_the_cursor_once_the_config_is_loaded`, `loading_the_config_keeps_every_key_the_library_turned_off`. |
 | `Space` | Leader: a which-key menu in the bottom-right corner. Press a listed key to run it. `+` entries open a group. `Esc` or any other key closes it. It lists only what fits the page on show: `N` (new row) on the board only, and `w` only on a page with its own menu. Inside a group a label drops the group name ("mentions", not "Notifications: mentions"). Tests: `board_keys_show_and_work_only_on_the_board`, `a_group_s_entries_do_not_repeat_its_name`. |
 
+- **Leader menu size (2026-12-23)**: the menu takes as many columns as it needs to show its title and every entry in the window, and scrolls when even that is too little (`leader::columns`). Test: `the_leader_menu_shows_its_title_and_every_entry`.
 - **Leader menu**: `/` search, `a` Ask Claude, `c` new chat, `b` `t` `h` `s` pages, `n` notifications, `q` pause or resume the queue, `e` collapse the sidebar, `p` pin the detail pane, `?` all shortcuts, `x` close the tab, `r` +Recent (1 to 9), `w` +Board (hold, new row, split, closed tasks, graveyard), `z` +Zoom. It is built from the shortcut table (`leader::ROOT`), so labels match.
 - **Moved keys**: `Ctrl+B` is Back, so the sidebar collapses with `Space E`. `Shift+H` is pane left, so the board's hold toggle is `Space W H`. `Shift+K` is the previous pane, so board row info is `Shift+I` or `Space W I`.
 - **Space on the Todo list** opens the leader. `x` still marks a todo done.

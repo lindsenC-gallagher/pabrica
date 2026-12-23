@@ -61,6 +61,8 @@ impl State {
                 .push(Effect::Control(id.clone(), AgentControl::Stop));
         }
         self.pending_questions.remove(id);
+        // Nobody hears whether Claude read it, so the note waits for the hand back.
+        self.sent_notes.remove(id);
         self.gone_at.remove(id);
         if let Some(m) = self.session_mut(id) {
             m.state = SessionState::Interactive;
@@ -283,6 +285,7 @@ impl State {
     /// A removal failed: it is tried again later, and I hear of it once.
     pub(crate) fn workspace_stuck(&mut self, row: &Row, why: String, now: Timestamp) {
         self.removing.remove(&row.id);
+        self.put_back.remove(&row.id);
         self.remove_again_at
             .insert(row.id.clone(), now + REMOVE_AGAIN_AFTER);
         let target = EntityRef::Row(row.id.clone());
@@ -323,10 +326,21 @@ impl State {
             // A pool clone is only freed, so the setting is not about it.
             let off = !self.remove_folders
                 && !(row.repo.as_ref()).is_some_and(|r| self.pooled.contains(r));
-            if !(used.contains(&id) || later || off) {
-                self.removing.insert(id);
-                (self.out.effects).push(Effect::RemoveWorkspace(row));
+            if used.contains(&id) || later || (off && self.put_back.contains(&id)) {
+                continue;
             }
+            let effect = match off {
+                true => {
+                    self.put_back.insert(id.clone());
+                    Effect::PutFolderBack(row)
+                }
+                false => {
+                    self.put_back.remove(&id);
+                    Effect::RemoveWorkspace(row)
+                }
+            };
+            self.removing.insert(id);
+            self.out.effects.push(effect);
         }
     }
 

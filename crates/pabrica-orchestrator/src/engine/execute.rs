@@ -8,7 +8,7 @@ fn merge_question(
     method: MergeMethod,
     sha: &str,
     mine: bool,
-    failed: &[String],
+    open: &[String],
 ) -> String {
     let at = format!("{} #{} at {}", pr.repo, pr.number, short(sha));
     let title = snap.map(|s| {
@@ -33,7 +33,7 @@ fn merge_question(
     };
     if let Some(s) = snap {
         lines.push(match s.checks {
-            _ if !failed.is_empty() => failed.join("\n"),
+            _ if !open.is_empty() => open.join("\n"),
             CheckRollup::Success => "Checks: all pass".into(),
             CheckRollup::Failure => "Checks: some fail".into(),
             CheckRollup::Pending => "Checks: still running".into(),
@@ -57,28 +57,69 @@ fn merge_question(
     lines.join("\n")
 }
 
-fn failed_names(d: &PrDetail) -> Vec<&str> {
-    if d.snapshot.checks != CheckRollup::Failure {
+/// Whether a check failed or still runs, so the question names it.
+fn has_open_checks(s: &PrSnapshot) -> bool {
+    matches!(s.checks, CheckRollup::Failure | CheckRollup::Pending)
+}
+
+fn check_names(d: &PrDetail, state: CheckRollup) -> Vec<&str> {
+    if !has_open_checks(&d.snapshot) {
         return Vec::new();
     }
-    let failed = d.checks.iter().filter(|c| c.state == CheckRollup::Failure);
-    let mut names: Vec<&str> = failed.map(|c| c.name.as_str()).collect();
+    let hits = d.checks.iter().filter(|c| c.state == state);
+    let mut names: Vec<&str> = hits.map(|c| c.name.as_str()).collect();
     names.sort_unstable();
     names.dedup();
     names
 }
 
-/// A line of the merge question for each check that failed.
-fn failed_lines(d: &PrDetail, required: &HashMap<String, bool>) -> Vec<String> {
-    let names = failed_names(d);
-    if names.is_empty() && d.snapshot.checks == CheckRollup::Failure {
-        return vec!["A check failed, and pabrica cannot tell which one.".into()];
+/// A line of the merge question for each check that failed or still runs.
+fn open_lines(d: &PrDetail, required: &HashMap<String, bool>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (state, is) in [
+        (CheckRollup::Failure, "failed"),
+        (CheckRollup::Pending, "is still running"),
+    ] {
+        let names = check_names(d, state);
+        if names.is_empty() && d.snapshot.checks == state {
+            lines.push(format!("A check {is}, and pabrica cannot tell which one."));
+        }
+        lines.extend(names.iter().map(|n| match required.get(*n) {
+            Some(false) => format!("{n} {is}, not required"),
+            _ => format!("{n} {is}, and pabrica cannot tell if it is required"),
+        }));
     }
-    let line = |n: &&str| match required.get(*n) {
-        Some(false) => format!("{n} failed, not required"),
-        _ => format!("{n} failed, and pabrica cannot tell if it is required"),
-    };
-    names.iter().map(line).collect()
+    if d.checks_cut {
+        lines.push("pabrica could not read all checks.".into());
+    }
+    lines
+}
+
+/// The first open check that stops a merge: a required one, or any when I am not the one who asks.
+fn check_stop(d: &PrDetail, required: &HashMap<String, bool>, mine: bool) -> Option<String> {
+    for (state, is) in [
+        (CheckRollup::Failure, "failed"),
+        (CheckRollup::Pending, "is still running"),
+    ] {
+        let names = check_names(d, state);
+        let must = names.iter().filter(|n| required.get(**n) == Some(&true));
+        let must: Vec<&str> = must.copied().collect();
+        if !must.is_empty() {
+            return Some(format!("a required check {is}: {}", must.join(", ")));
+        }
+        if !mine && !names.is_empty() {
+            return Some(format!("a check {is}: {}", names.join(", ")));
+        }
+        if !mine && d.snapshot.checks == state {
+            return Some(format!("a check {is}"));
+        }
+    }
+    (!mine && d.checks_cut).then(|| "pabrica could not read all checks".into())
+}
+
+fn still_checking(s: &PrSnapshot) -> bool {
+    s.host == HostMerge::Checking
+        || (s.host == HostMerge::Silent && s.mergeable == Mergeable::Unknown)
 }
 
 /// How often, and how long apart, to ask again while the host works out if it can merge.
@@ -91,7 +132,7 @@ fn merge_key(pr: &PrRef) -> String {
 
 async fn read_for_merge(p: &dyn Provider, ask: &MergeAsk) -> Result<MergeRead, EngineError> {
     let d = p.pr_detail(&ask.pr, true).await.map_err(remote)?;
-    let required = match ask.mine && d.snapshot.checks == CheckRollup::Failure {
+    let required = match ask.mine && has_open_checks(&d.snapshot) {
         // Without an answer the question says that pabrica cannot tell.
         true => p.required_checks(&ask.pr).await.unwrap_or_default(),
         false => HashMap::new(),
@@ -102,18 +143,17 @@ async fn read_for_merge(p: &dyn Provider, ask: &MergeAsk) -> Result<MergeRead, E
 /// What changed since I was asked, if it must stop the merge.
 fn merge_stop(d: &PrDetail, required: &HashMap<String, bool>, ask: &MergeAsk) -> Option<String> {
     let s = &d.snapshot;
-    let mut must = failed_names(d);
-    must.retain(|n| required.get(*n) == Some(&true));
+    if s.state == PrState::Open
+        && s.head_sha == ask.sha
+        && let Some(why) = check_stop(d, required, ask.mine)
+    {
+        return Some(why);
+    }
     let asked = ask.review.unwrap_or(ReviewDecision::Approved);
     Some(match s.review {
         _ if s.state == PrState::Merged => "it is already merged".into(),
         _ if s.state == PrState::Closed => "the PR was closed".into(),
         _ if s.head_sha != ask.sha => "it has new commits since you were asked".into(),
-        _ if !must.is_empty() => format!("a required check failed: {}", must.join(", ")),
-        _ if s.checks == CheckRollup::Failure && !ask.mine => match failed_names(d).join(", ") {
-            names if names.is_empty() => "a check failed".into(),
-            names => format!("a check failed: {names}"),
-        },
         // The question said that there is no approval, and I said yes to that.
         now if now == asked || now == ReviewDecision::Approved => return None,
         ReviewDecision::ChangesRequested => "changes were requested".into(),
@@ -127,8 +167,7 @@ impl Core {
         let now = self.now();
         let snap = self.state.pr_snapshot(&pr);
         let review = snap.map(|s| s.review);
-        let unsure =
-            |s: &PrSnapshot| s.checks == CheckRollup::Failure || s.mergeable == Mergeable::Unknown;
+        let unsure = |s: &PrSnapshot| has_open_checks(s) || s.mergeable == Mergeable::Unknown;
         let read_first = mine && snap.is_some_and(unsure);
         let sha = match self.state.approved_merge_sha(&pr, mine, now) {
             Ok(sha) => sha,
@@ -146,21 +185,21 @@ impl Core {
             told: None,
             reply,
         };
-        // The question names the checks that failed, and is asked only when it can merge.
+        // The question names the open checks, and is asked only when it can merge.
         match read_first {
             true => self.check_merge(ask),
             false => self.ask_about(ask, Vec::new(), now),
         }
     }
 
-    /// The one question before a merge. `failed` are the failed checks it names.
-    fn ask_about(&mut self, mut ask: MergeAsk, failed: Vec<String>, now: Timestamp) {
+    /// The one question before a merge. `open` are its lines about checks.
+    fn ask_about(&mut self, mut ask: MergeAsk, open: Vec<String>, now: Timestamp) {
         let (pr, method, mine) = (ask.pr.clone(), ask.method, ask.mine);
         let id = NotificationId::new().0;
         let snap = self.state.pr_snapshot(&pr);
         self.bus.publish(Event::ConfirmRequest {
             id: id.clone(),
-            title: merge_question(snap, &pr, method, &ask.sha, mine, &failed),
+            title: merge_question(snap, &pr, method, &ask.sha, mine, &open),
             command: Box::new(Command::PrMerge {
                 pr: pr.clone(),
                 method,
@@ -168,7 +207,7 @@ impl Core {
             per_connection: false,
             mine,
         });
-        ask.told = Some(failed);
+        ask.told = Some(open);
         self.confirms.insert(id, (ask, now));
     }
 
@@ -192,7 +231,7 @@ impl Core {
                 match &read {
                     // GitHub needs a moment, for example after another PR in the repo merged.
                     Ok((d, required))
-                        if d.snapshot.mergeable == Mergeable::Unknown
+                        if still_checking(&d.snapshot)
                             && merge_stop(d, required, &ask).is_none() => {}
                     _ => break,
                 }
@@ -203,7 +242,7 @@ impl Core {
         });
     }
 
-    /// Merges if the PR is still what I said yes to. Asks me again when another check failed.
+    /// Merges if the PR is still what I said yes to. Asks me again when another check is open.
     pub(super) fn merge_checked(
         &mut self,
         ask: MergeAsk,
@@ -212,7 +251,7 @@ impl Core {
     ) {
         self.set_activity(merge_key(&ask.pr), None);
         let conflict = |why: String| EngineError::new(ErrorCode::Conflict, why);
-        let mut failed = Vec::new();
+        let mut open = Vec::new();
         let go = match read {
             Err(e) => Err(EngineError::new(
                 e.code,
@@ -223,21 +262,22 @@ impl Core {
             )),
             Ok((d, required)) => {
                 let changed = merge_stop(&d, &required, &ask);
-                failed = failed_lines(&d, &required);
                 self.state.on_pr_detail(d.clone(), now);
                 // A poll can tell of a dismissal while the read runs, so look at what is kept too.
                 let kept = self.state.pr_snapshot(&ask.pr).cloned();
                 let snapshot = kept.unwrap_or_else(|| d.snapshot.clone());
                 let d = PrDetail { snapshot, ..d };
-                let unsure = d.snapshot.mergeable == Mergeable::Unknown
-                    && d.snapshot.review == ReviewDecision::Approved;
+                open = open_lines(&d, &required);
+                let host = host_name(&ask.pr.provider);
                 match changed.or_else(|| merge_stop(&d, &required, &ask)) {
                     Some(why) => Err(conflict(format!("Nothing was merged: {why}"))),
-                    None if unsure => Err(conflict(format!(
-                        "{} is still checking if this PR can merge, so nothing was merged. \
-                         Try again in a moment.",
-                        host_name(&ask.pr.provider)
+                    None if still_checking(&d.snapshot) => Err(conflict(format!(
+                        "{host} is still checking if this PR can merge, so nothing was merged. \
+                         Try again in a moment."
                     ))),
+                    None if let HostMerge::Refuses(why) = &d.snapshot.host => Err(conflict(
+                        format!("{host} does not merge this PR yet: {why}. Nothing was merged."),
+                    )),
                     None => self
                         .state
                         .approved_merge_sha(&ask.pr, ask.mine, now)
@@ -252,9 +292,9 @@ impl Core {
             let _ = ask.reply.send(Err(e));
             return;
         }
-        let known = (ask.told.as_ref()).is_some_and(|t| failed.iter().all(|f| t.contains(f)));
+        let known = (ask.told.as_ref()).is_some_and(|t| open.iter().all(|l| t.contains(l)));
         if !known {
-            self.ask_about(ask, failed, now);
+            self.ask_about(ask, open, now);
             return;
         }
         let target = EntityRef::Pr(ask.pr.clone());
@@ -298,6 +338,7 @@ impl Core {
                 let new = |h: &SearchHit| hits.iter().all(|x| x.target != h.target);
                 let found: Vec<_> = found.into_iter().filter(new).collect();
                 hits.extend(found);
+                self.state.name_rows(&mut hits);
                 Ok(Reply::SearchHits(hits))
             }
             SearchRemote { text, providers } => {
@@ -384,7 +425,7 @@ impl Core {
                         if for_connection && let Some(c) = a.connection {
                             self.allowed.insert(c, now + chrono::Duration::minutes(10));
                         }
-                        self.approved.push((a.command, a.reply, a.sends));
+                        self.approved.push((a.command, a.reply, a.what));
                     }
                 }
                 Ok(Reply::Ok)
@@ -688,16 +729,10 @@ impl Core {
             }
             c if crate::pagerduty::handles(&c) => {
                 let tx = self.tx.clone();
-                let poll_now = move || {
-                    let _ = tx.send(Internal::PollPagerDuty);
+                let after = move |a| {
+                    let _ = tx.send(Internal::PagerDutyAfter(a));
                 };
-                crate::pagerduty::command(
-                    &self.state.incidents,
-                    c,
-                    self.pd_deps(),
-                    poll_now,
-                    reply,
-                );
+                crate::pagerduty::command(&self.state.incidents, c, self.pd_deps(), after, reply);
                 return;
             }
             c if crate::devops::handles(&c) => {

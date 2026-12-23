@@ -461,19 +461,22 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
     )
 }
 
-/// The window's bottom bar: the board's busy line, errors and status, plus the board's keys
-/// when `hints`. The shell draws it across the whole window, so side panels never cover it.
+/// The window's bottom bar: the board's busy line, errors and status, plus the `keys` of the pane
+/// that has them, most useful first. The shell draws it across the whole window, so side panels never cover it.
+/// `taken` is what the folded toasts cover at its right end.
 pub(crate) fn status_bar(
     this: &BoardView,
-    hints: bool,
+    keys: &[&str],
     lights: gpui::AnyElement,
+    taken: gpui::Pixels,
     cx: &gpui::App,
 ) -> Div {
     let theme = cx.theme();
     let mut footer = h_flex()
         .flex_none()
         .w_full()
-        .px_3()
+        .pl_3()
+        .pr(px(12.0) + taken)
         .py_1()
         .gap_3()
         .text_xs()
@@ -497,17 +500,28 @@ pub(crate) fn status_bar(
     if let Some(s) = &this.status {
         footer = footer.child(selectable("status-text", s, theme.muted_foreground));
     }
-    footer = footer.child(div().flex_1());
-    if hints {
-        // Vim style has no Alt or Ctrl keys: rank and shell live under the leader.
-        let text = if crate::keymap::ActiveKeys::get(cx).vim() {
-            "hjkl move · Enter open · n row · t task · c close · dd close row · Space w k/j rank · Space w t shell · Space menu"
-        } else {
-            "hjkl move · Enter open · n row · t task · c close · Alt+↑↓ rank · Ctrl+T shell"
-        };
-        footer = footer.child(div().text_color(theme.muted_foreground).child(text));
+    // One line high and wrapping, so a key that does not fit is left out whole.
+    let mut line = h_flex()
+        .debug_selector(|| "footer-keys".into())
+        .flex_1()
+        .min_w_0()
+        .h(gpui::rems(1.0))
+        .line_height(gpui::rems(1.0))
+        .overflow_hidden()
+        .flex_wrap()
+        .justify_end()
+        .text_color(theme.muted_foreground);
+    for (i, k) in keys.iter().enumerate() {
+        let dot = if i > 0 { " · " } else { "" };
+        line = line.child(
+            div()
+                .debug_selector(move || format!("footer-key-{i}"))
+                .flex_none()
+                .whitespace_nowrap()
+                .child(format!("{dot}{k}")),
+        );
     }
-    footer
+    footer.child(line)
 }
 
 /// Status bar text you can select and copy, drawn as escaped markdown so it shows as typed.
@@ -699,7 +713,13 @@ fn lane(this: &BoardView, index: usize, view: &RowView, cx: &mut Context<BoardVi
         line = line.child(cell);
     }
     // Held rows and the graveyard are dimmed; both stay openable.
-    if view.row.hold || !view.row.is_open() {
+    // The line with the cursor is not, so the cursor shows in full.
+    let here = match &this.sel {
+        Some(Sel::Row(id)) => *id == view.row.id,
+        Some(Sel::Task(id)) => view.tasks.iter().any(|t| t.task.id == *id),
+        None => false,
+    };
+    if !here && (view.row.hold || !view.row.is_open()) {
         line.opacity(0.55).into_any_element()
     } else {
         line.into_any_element()
@@ -1131,6 +1151,8 @@ fn row_header(
             }
         })
         .on_click(cx.listener(move |this, _, _, cx| this.click(Sel::Row(click_id.clone()), cx)))
+        .relative()
+        .children(selected.then(|| this.cursor_mark(cx)))
         .child(
             h_flex()
                 .gap_2()
@@ -1196,6 +1218,8 @@ fn card(
     let color = status_color(t.task.status, cx);
     let id = t.task.id.clone();
     let selected = is_selected(this, &Sel::Task(id.clone()));
+    // Beside a pane that has the keys, the card's own do something else.
+    let keyed = selected && this.keyed;
     let blocked = t.task.status == TaskStatus::Blocked;
     let answered = t.task.status == TaskStatus::Answered;
     let who = t.assignee_name.clone();
@@ -1259,7 +1283,10 @@ fn card(
             .max_w_full()
             .accessibility_label(label.clone())
             .child(div().min_w_0().truncate().child(label))
-            .when(selected, |b| b.child(crate::keymap::key_hint("A")))
+            .when(keyed, |b| {
+                let key = crate::keymap::key_hint("A");
+                b.child(div().debug_selector(|| "card-key".into()).child(key))
+            })
             .xsmall()
             .ghost()
             .tooltip("Who does it")
@@ -1328,6 +1355,8 @@ fn card(
             this.drop_on_card(d.0.clone(), drop_id.clone(), window, cx)
         }))
         .on_click(cx.listener(move |this, _, _, cx| this.click(Sel::Task(click_id.clone()), cx)))
+        .relative()
+        .children(selected.then(|| this.cursor_mark(cx)))
         .child(div().text_sm().child(title))
         .child(meta);
     if let Some(s) = &t.session {
@@ -1378,7 +1407,7 @@ fn card(
                         move || format!("retry-{}", id.0)
                     })
                     .label("Try again")
-                    .when(selected, |b| b.child(crate::keymap::key_hint("E")))
+                    .when(keyed, |b| b.child(crate::keymap::key_hint("E")))
                     .xsmall()
                     .ghost()
                     .tooltip("Resume the same session. Open the task to add a note or start over.")
@@ -1410,7 +1439,7 @@ fn card(
                             move || format!("resume-{}", id.0)
                         })
                         .label("Resume")
-                        .when(selected, |b| b.child(crate::keymap::key_hint("Alt+E")))
+                        .when(keyed, |b| b.child(crate::keymap::key_hint("Alt+E")))
                         .xsmall()
                         .ghost()
                         .tooltip("Resume the queue")
@@ -1420,6 +1449,7 @@ fn card(
     }
     if let Some((wait_id, on)) = t.waiting_for.clone().zip(t.waits_on.as_ref()) {
         let (name, yours) = (on.name.clone(), on.yours.clone());
+        let back_key = this.keyed && yours.is_some() && yours == this.hands_back();
         card = card.child(
             h_flex()
                 .gap_x_1()
@@ -1439,7 +1469,7 @@ fn card(
                             move || format!("waits-{}", id.0)
                         })
                         .label(name.clone())
-                        .when(selected, |b| b.child(crate::keymap::key_hint("W")))
+                        .when(keyed, |b| b.child(crate::keymap::key_hint("W")))
                         .xsmall()
                         .ghost()
                         .tooltip(match &on.repo {
@@ -1464,16 +1494,18 @@ fn card(
                     Button::new(SharedString::from(back.clone()))
                         .debug_selector(move || back.clone())
                         .label("Hand back")
-                        .when(selected, |b| {
-                            b.child(crate::keymap::key_hint("Ctrl+Shift+H"))
-                        })
                         .xsmall()
                         .ghost()
-                        .tooltip("Closes your Claude, so an agent can start here")
+                        .tooltip("Closes your Claude, so an agent can start here  Ctrl+Shift+H")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.hand_back_session(session.clone(), cx)
                         }))
+                }))
+                // Beside the button and not in it, so a narrow card shows it on the next line.
+                .children(back_key.then(|| {
+                    let hint = crate::keymap::key_hint("Ctrl+Shift+H");
+                    div().debug_selector(|| "back-key".into()).child(hint)
                 })),
         );
     }

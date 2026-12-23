@@ -20,7 +20,7 @@ The Logs page reads local log files, CloudWatch log groups and S3 log objects in
 
 ## Read CloudWatch
 
-1. Press **CloudWatch** (`Alt+C`). The panel lists the DevOps environments that have an AWS profile or log groups.
+1. Press **CloudWatch** (`Alt+C`). The keys go to the panel's first box, and so they do after `Alt+N`. The panel lists the DevOps environments that have an AWS profile or log groups.
 2. Pick an environment. Its log groups load through `devops.log_groups` (DescribeLogGroups), starred first, then by name.
 3. Click ☆ to star a group. Stars are saved per environment in `devops.log_stars`. A region target (`integration/US`) uses its environment's stars.
 4. Tick the groups to read. With none ticked, the starred groups are read; with no stars, the environment's configured `log_groups`.
@@ -138,4 +138,6 @@ The UI is in `crates/pabrica-ui/src/logs/`. It draws only the rows on screen and
 - 2026-12-22: the view layer, `devops.log_groups` with stars, `logs.set_view`, and the Logs page.
 - 2026-12-22: S3 sources (`logs.s3_list`, `logs.s3_read`, `aws-sdk-s3`, demo bucket), CloudFront joined-file test, the AWS console link, ranges as in the dashboards' picker, Ask Claude on the Summary panel, and the `features.logs` engine gate.
 - 2026-12-23: a file that cannot open (from `logs.set_view`, a chat or Recent) shows its error in the status, and only a file that opened goes under Recent. Test: `a_file_that_does_not_exist_shows_its_error_and_stays_out_of_recent`.
+- 2026-12-23: the CloudWatch and S3 panel stands beside the toolbar, so its list keeps at least five rows in a 1100 x 600 window. In a window lower than 720 px the toolbar shows two rows and scrolls, and a panel that is still too tall scrolls too. Opening the panel puts the keys in its first box, and closing it gives them back to the page. Test: `the_logs_lists_keep_five_rows_and_the_keys_go_to_the_first_box`.
+- 2026-12-23: a long path under Recent is cut in the middle, so the file name shows. The filter still matches the whole path. Test: `a_long_path_is_cut_in_the_middle_and_keeps_its_file_name`.
 - 2026-12-23: a find hit takes its own text colour, so it can be read on a red error line. Test: `a_find_hit_does_not_keep_the_red_of_an_error_line`.

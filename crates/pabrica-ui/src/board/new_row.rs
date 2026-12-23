@@ -1,5 +1,6 @@
 //! The new-row dialog: kind, title, details, repo, PR or work item link, where it starts, YOLO, hold.
 
+use crate::form_frame::form_frame;
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, px,
@@ -521,7 +522,7 @@ impl NewRowForm {
 }
 
 impl Render for NewRowForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut kinds = h_flex().gap_1().flex_wrap();
         for (i, k) in RowKind::ALL.into_iter().enumerate() {
             let b = Button::new(("nr-kind", i))
@@ -568,11 +569,6 @@ impl Render for NewRowForm {
 
         let steps = start_steps_in(self.kind, &self.pipelines);
         let mut col = v_flex()
-            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
-                if this.key(&ev.keystroke, cx) {
-                    cx.stop_propagation();
-                }
-            }))
             .gap_3()
             .p_4()
             .w_full()
@@ -658,34 +654,28 @@ impl Render for NewRowForm {
                     cx.notify();
                 })),
         );
-        col = col.child(switches);
-        if let Some(e) = &self.error {
-            col = col.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(e.clone()),
-            );
-        }
-        col.child(
-            h_flex()
-                .gap_2()
-                .justify_end()
-                .child(
-                    Button::new("nr-cancel")
-                        .label("Cancel")
-                        .child(crate::keymap::key_hint("Esc"))
-                        .ghost()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(NewRowEvent::Cancel))),
-                )
-                .child(
-                    Button::new("nr-create")
-                        .label("Add row")
-                        .child(crate::keymap::key_hint("Ctrl+Enter"))
-                        .primary()
-                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                ),
-        )
+        col = col.child(switches.debug_selector(|| "form-last".into()));
+        let buttons = vec![
+            Button::new("nr-cancel")
+                .label("Cancel")
+                .child(crate::keymap::key_hint("Esc"))
+                .ghost()
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(NewRowEvent::Cancel)))
+                .into_any_element(),
+            Button::new("nr-create")
+                .label("Add row")
+                .child(crate::keymap::key_hint("Ctrl+Enter"))
+                .primary()
+                .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
+                .into_any_element(),
+        ];
+        let error = self.error.as_deref();
+        let form = form_frame(col, error, buttons, window, cx);
+        form.on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+            if this.key(&ev.keystroke, cx) {
+                cx.stop_propagation();
+            }
+        }))
     }
 }
 

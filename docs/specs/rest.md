@@ -181,6 +181,8 @@ Rules:
 - **Limits:** 30 seconds, 32 MB body. GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS.
 - **Secrets:** set one on the page, or with `pabrica api secret.set '{"key":"rest:dev","value":"..."}'`.
 
+- **Small windows (2026-12-23):** a long status under the editor wraps, and the response's buttons take a second line. Test: `the_status_and_the_response_buttons_fit_beside_the_sidebar_at_the_smallest_window`.
+
 ## Not built yet
 
 - **Following redirects** on request.

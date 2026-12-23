@@ -61,7 +61,7 @@ async fn a_tokenless_socket_client_needs_my_ok_for_trust_sensitive_writes() {
         title.starts_with("An API client wants to change your settings"),
         "{title}"
     );
-    assert!(per_connection);
+    assert!(!per_connection, "settings ask each time");
     h.call(confirm(id, true, false)).await;
     assert_eq!(call.await.unwrap(), Ok(Reply::Ok));
 
@@ -81,7 +81,6 @@ async fn a_tokenless_socket_client_needs_my_ok_for_trust_sensitive_writes() {
     assert_eq!(call.await.unwrap().unwrap_err().code, ErrorCode::Denied);
     assert_eq!(h.task(&owned).await.status, TaskStatus::InProgress);
 
-    // Allowed for this connection: later calls on it pass, another connection still asks.
     let call = spawn(
         &sock,
         Command::SecretSet {
@@ -91,10 +90,17 @@ async fn a_tokenless_socket_client_needs_my_ok_for_trust_sensitive_writes() {
     );
     let (id, title, _) = next_confirm(&h).await;
     assert!(!title.contains("t0k"), "never shows the secret: {title}");
+    h.call(confirm(id, true, false)).await;
+    assert!(call.await.unwrap().is_ok());
+
+    // Allowed for this connection: later calls on it pass, another connection still asks.
+    let call = spawn(&sock, Command::ChatCreate);
+    let (id, _, per_connection) = next_confirm(&h).await;
+    assert!(per_connection);
     h.call(confirm(id, true, true)).await;
     assert!(call.await.unwrap().is_ok());
-    let again = tokio::time::timeout(Duration::from_secs(2), sock.call(patch())).await;
-    assert_eq!(again.unwrap(), Ok(Reply::Ok));
+    let again = tokio::time::timeout(Duration::from_secs(2), sock.call(Command::ChatCreate)).await;
+    assert!(again.unwrap().is_ok());
     let other = spawn(&h.engine.for_socket().with_connection(8), patch());
     next_confirm(&h).await;
 
@@ -1357,6 +1363,42 @@ async fn searching_a_pasted_link_finds_the_pr_then_its_rows() {
     let hits = search().await;
     assert_eq!(hits[1].target, EntityRef::Row(RowId(id)));
     assert_eq!(hits[1].kind, SearchKind::Row);
+}
+
+#[tokio::test]
+async fn search_and_recent_name_the_row_of_each_task() {
+    let h = H::new();
+    let row = h.feature("Door schedule editor").await;
+    let task = h
+        .tasks()
+        .await
+        .into_iter()
+        .find(|t| t.row_id == row)
+        .unwrap();
+    let target = EntityRef::Task(task.id.clone());
+    let named = format!("{} · Door schedule editor", task.title);
+    for (text, title) in [
+        (task.title.clone(), named.clone()),
+        (task.short_ref(), format!("{} {named}", task.short_ref())),
+    ] {
+        let q = SearchQuery {
+            text,
+            kinds: vec![SearchKind::Task],
+            limit: 50,
+        };
+        let Reply::SearchHits(hits) = h.call(Command::Search(q)).await else {
+            panic!()
+        };
+        assert_eq!(
+            hits.iter().find(|x| x.target == target).unwrap().title,
+            title
+        );
+    }
+    h.call(Command::HistoryRecord { target }).await;
+    let Reply::Recent(r) = h.call(Command::HistoryRecent { limit: 15 }).await else {
+        panic!()
+    };
+    assert_eq!(r[0].title, named);
 }
 
 #[tokio::test]

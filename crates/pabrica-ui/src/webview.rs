@@ -15,9 +15,9 @@ pub mod keys;
 mod pane;
 mod work_items;
 
-#[cfg(test)]
-pub(crate) use pane::KeepTabs;
 pub use pane::{CloseTab, NewTab, WebPane};
+#[cfg(test)]
+pub(crate) use pane::{KeepTabs, PAGE_HAS_KEYS};
 
 /// Hosts that are always code hosts, with or without an account for them.
 const KNOWN: &[&str] = &["github.com", "gitlab.com", "dev.azure.com"];

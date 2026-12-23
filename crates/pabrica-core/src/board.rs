@@ -230,6 +230,9 @@ pub struct TaskDetail {
     /// Every session that ran it, oldest first, with model and effort.
     #[serde(default)]
     pub runs: Vec<Session>,
+    /// A note for its agent that no agent has yet. The next start sends it.
+    #[serde(default)]
+    pub note_waits: Option<String>,
     /// Where its agent, take-over and shell run: the dev container or the host, and why.
     #[serde(default)]
     pub runs_in: Option<RunsIn>,

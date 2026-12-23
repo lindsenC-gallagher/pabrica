@@ -16,7 +16,7 @@ use gpui_component::{
 use pabrica_core::{Command, EntityRef, Route, RowId};
 
 use crate::detail::files::FilesView;
-use crate::detail::{DetailEvent, DetailPane};
+use crate::detail::{DetailEvent, DetailPane, SessionTabs};
 use crate::middle_click::middle_click;
 use crate::webview::{CloseTab, NewTab, WebPane};
 
@@ -153,6 +153,11 @@ impl Workspace {
         let Some(target) = detail_target(Some(&e)) else {
             return self.go(Route::Entity(e), window, cx);
         };
+        if let EntityRef::Task(task) = &e
+            && self.show_session_of(task, window, cx)
+        {
+            return;
+        }
         self.call(Command::HistoryRecord { target: e.clone() }, cx);
         // One temp tab at a time: the preview replaces a terminal tab.
         self.leave_term(cx);
@@ -162,8 +167,8 @@ impl Workspace {
             p
         });
         let sub = cx.subscribe_in(&pane, window, |ws, _, ev: &DetailEvent, window, cx| {
-            if let DetailEvent::OpenFiles { row, title } = ev {
-                return ws.open_files(row.clone(), title.clone(), window, cx);
+            if ws.leads_elsewhere(ev, window, cx) {
+                return;
             }
             if *ev == DetailEvent::Close {
                 ws.close_preview(cx);
@@ -335,20 +340,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pane = cx.new(|cx| {
-            let mut p = DetailPane::new(self.engine.clone(), DetailTarget::Task(task), cx);
+        let target = DetailTarget::Task(task);
+        let pane = cx.new(|cx| DetailPane::new(self.engine.clone(), target, cx));
+        self.session_tab(pane, session, window, cx);
+    }
+
+    fn session_tab(
+        &mut self,
+        pane: Entity<DetailPane>,
+        session: pabrica_core::SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        pane.update(cx, |p, cx| {
             p.fill = true;
             // Another target here would close the terminal, which hands the session back.
             p.links_out = true;
-            p
+            p.away = false;
+            cx.notify();
         });
         let sub = cx.subscribe_in(&pane, window, |ws, pane, ev: &DetailEvent, window, cx| {
-            match ev {
-                DetailEvent::OpenFiles { row, title } => {
-                    return ws.open_files(row.clone(), title.clone(), window, cx);
-                }
-                DetailEvent::Open(t) => return ws.go(Route::Entity(t.entity()), window, cx),
-                _ => {}
+            if ws.leads_elsewhere(ev, window, cx) {
+                return;
             }
             let at = (ws.tabs.iter())
                 .position(|t| matches!(t, Tab::Session { pane: p, .. } if p == pane));
@@ -365,6 +378,119 @@ impl Workspace {
             _sub: Subscription::join(sub, titled),
         });
         cx.notify();
+    }
+
+    /// A pane asked for something that opens in another place.
+    pub(super) fn leads_elsewhere(
+        &mut self,
+        ev: &DetailEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match ev {
+            DetailEvent::OpenFiles { row, title } => {
+                self.open_files(row.clone(), title.clone(), window, cx)
+            }
+            DetailEvent::Open(t) => self.go(Route::Entity(t.entity()), window, cx),
+            DetailEvent::ShowSession(task) => {
+                self.show_session_of(task, window, cx);
+            }
+            DetailEvent::Close | DetailEvent::FocusBoard => return false,
+        }
+        true
+    }
+
+    /// The panes on this screen that are not in a session tab.
+    fn panes(&self, cx: &gpui::App) -> Vec<Entity<DetailPane>> {
+        let board = self.board.read(cx).detail_pane();
+        let mut all: Vec<_> = board.into_iter().collect();
+        all.extend(self.detail.iter().map(|d| d.0.clone()));
+        all.extend(self.preview.iter().map(|p| p.pane.clone()));
+        all.extend(self.pr_panes.iter().map(|p| p.pane.clone()));
+        all
+    }
+
+    /// After each frame: my Claude in a pane that is no longer on the screen goes on in a tab.
+    pub(super) fn keep_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panes = self.panes(cx);
+        for p in &panes {
+            if !self.with_claude.contains(p) && p.read(cx).claude(cx).is_some() {
+                self.with_claude.push(p.clone());
+            }
+        }
+        for pane in std::mem::take(&mut self.with_claude) {
+            let Some(session) = pane.read(cx).claude(cx) else {
+                continue;
+            };
+            if panes.contains(&pane) {
+                self.with_claude.push(pane);
+                continue;
+            }
+            self.move_to_tab(&pane, session, window, cx);
+            struct Moved;
+            let on = pane.read(cx).task_and_row().map(|(t, _)| t.short_ref());
+            let say = Notification::info(format!(
+                "Your Claude session on {} goes on in a tab of its own. Ctrl+Tab goes to it. Hand back there gives it to the agent.",
+                on.unwrap_or_else(|| "this task".into())
+            ));
+            window.push_notification(say.id::<Moved>(), cx);
+        }
+        let mine = |t: &Tab| match t {
+            Tab::Session { pane, .. } => match pane.read(cx).target() {
+                DetailTarget::Task(t) => Some(t.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let tasks: Vec<_> = self.tabs.iter().filter_map(mine).collect();
+        if cx.default_global::<SessionTabs>().0 != tasks {
+            cx.set_global(SessionTabs(tasks));
+            cx.notify();
+        }
+    }
+
+    fn move_to_tab(
+        &mut self,
+        pane: &Entity<DetailPane>,
+        session: pabrica_core::SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let had_keys = pane.focus_handle(cx).contains_focused(window, cx)
+            || session_focus(pane.read(cx), cx).is_focused(window);
+        self.with_claude.retain(|p| p != pane);
+        self.aside.retain(|(p, _)| p != pane);
+        self.detail.take_if(|d| d.0 == *pane);
+        self.preview.take_if(|p| p.pane == *pane);
+        self.board.update(cx, |b, cx| b.give_away(pane, cx));
+        self.session_tab(pane.clone(), session, window, cx);
+        if had_keys {
+            self.focus_page(window, cx);
+        }
+    }
+
+    /// Goes to the tab with my session of `task`. One in a pane gets its tab first.
+    pub(super) fn show_session_of(
+        &mut self,
+        task: &pabrica_core::TaskId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let on = DetailTarget::Task(task.clone());
+        let here = self.with_claude.iter().find(|p| *p.read(cx).target() == on);
+        if let Some(pane) = here.cloned()
+            && let Some(session) = pane.read(cx).claude(cx)
+        {
+            self.move_to_tab(&pane, session, window, cx);
+        }
+        let at = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t, Tab::Session { pane, .. } if *pane.read(cx).target() == on));
+        if at.is_some() {
+            self.switch_tab(at, cx);
+        }
+        at.is_some()
     }
 
     /// The session tab in front starts Claude if the session is still mine, and takes the keys.

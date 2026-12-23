@@ -119,6 +119,7 @@ pub fn examples() -> Vec<Command> {
             id: task(),
             until: chrono::DateTime::UNIX_EPOCH,
         },
+        TaskDropNote { id: task() },
         TaskAssign {
             id: task(),
             agent: Some("developer".into()),

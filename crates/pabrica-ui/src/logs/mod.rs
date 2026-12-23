@@ -33,6 +33,8 @@ use pabrica_logs::{MatchKind, Matcher, concat};
 
 use viewer::{LogTab, ViewOpts};
 
+use crate::keymap::Jump;
+
 gpui::actions!(
     logs,
     [
@@ -88,6 +90,9 @@ gpui::actions!(
 /// The page's key context.
 pub const CONTEXT: &str = "LogsPage";
 const TICK: Duration = Duration::from_millis(120);
+/// In a window lower than this, the toolbar shows two rows and scrolls.
+const SHORT: f32 = 720.0;
+const TOOLS_H: f32 = 64.0;
 
 struct Bound;
 impl gpui::Global for Bound {}
@@ -100,7 +105,9 @@ fn bind(cx: &mut App) {
     cx.set_global(Bound);
     let c = Some(CONTEXT);
     let rows = Some("LogsPage && !Input");
+    cx.bind_keys(crate::keymap::jump_bindings("LogsPage && !Input"));
     cx.bind_keys([
+        K::new("/", FocusFind, rows),
         K::new("ctrl-o", OpenFile, c),
         K::new("ctrl-f", FocusFind, c),
         K::new("f3", FindNext, c),
@@ -326,10 +333,14 @@ impl LogsPage {
         self.save_settings(cx)
     }
 
-    fn toggle_cloud(&mut self, cx: &mut Context<Self>) {
+    fn toggle_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cloud_open = !self.cloud_open;
         if self.cloud_open {
             self.cloud.load(cx);
+            self.focus_cloud(window, cx);
+        } else {
+            // The box that had the keys is gone.
+            window.focus(&self.focus, cx);
         }
         cx.notify();
     }
@@ -1073,7 +1084,7 @@ impl LogsPage {
                     "Browse the log groups of a DevOps environment",
                     "Alt+C",
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_cloud(cx))),
+                .on_click(cx.listener(|this, _, w, cx| this.toggle_cloud(w, cx))),
             )
             .child(
                 tool(
@@ -1448,8 +1459,9 @@ fn dirs_home() -> PathBuf {
 }
 
 impl Render for LogsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let short = window.viewport_size().height < px(SHORT);
         let main: AnyElement = match self.active_tab() {
             None => self.empty_state(cx),
             Some(t) => {
@@ -1519,6 +1531,14 @@ impl Render for LogsPage {
             .on_action(cx.listener(|this, _: &PageUp, _, cx| {
                 this.with_active(cx, |t| t.page(false));
             }))
+            .map(|d| {
+                crate::keymap::on_jumps(d, cx, |this: &mut Self, j, _, cx| {
+                    this.with_active(cx, |t| match j {
+                        Jump::First | Jump::Last => t.scroll_by(j.delta()),
+                        Jump::HalfDown | Jump::HalfUp => t.step(j.delta()),
+                    });
+                })
+            })
             .on_action(cx.listener(|this, _: &Top, _, cx| {
                 this.with_active(cx, |t| t.scroll_by(isize::MIN / 2));
             }))
@@ -1526,7 +1546,7 @@ impl Render for LogsPage {
                 this.with_active(cx, |t| t.scroll_by(isize::MAX / 2));
             }))
             .on_action(cx.listener(|this, _: &ToggleFollow, _, cx| this.toggle_follow(cx)))
-            .on_action(cx.listener(|this, _: &ToggleCloud, _, cx| this.toggle_cloud(cx)))
+            .on_action(cx.listener(|this, _: &ToggleCloud, w, cx| this.toggle_cloud(w, cx)))
             .on_action(cx.listener(|this, _: &PickRecent, w, cx| this.pick_recent(w, cx)))
             .on_action(cx.listener(|this, _: &MergeOpen, _, cx| this.merge_open(cx)))
             .on_action(cx.listener(|this, _: &SaveShownToFile, _, cx| this.export(cx)))
@@ -1573,7 +1593,7 @@ impl Render for LogsPage {
                 this.set_find(cx, |t| t.find_regex = !t.find_regex)
             }))
             .on_action(cx.listener(|this, _: &NextEnv, w, cx| this.next_env(w, cx)))
-            .on_action(cx.listener(|this, _: &NextSource, _, cx| this.next_source(cx)))
+            .on_action(cx.listener(|this, _: &NextSource, w, cx| this.next_source(w, cx)))
             .on_action(cx.listener(|this, _: &ToggleMode, _, cx| this.toggle_mode(cx)))
             .on_action(cx.listener(|this, _: &FindCase, _, cx| {
                 this.set_find(cx, |t| t.find_case = !t.find_case)
@@ -1583,7 +1603,10 @@ impl Render for LogsPage {
             }))
             .on_action(cx.listener(|this, _: &Read, _, cx| this.read(cx)))
             .on_action(cx.listener(|this, _: &AskAboutLog, w, cx| this.ask_claude(w, cx)))
-            .on_action(cx.listener(|this, _: &Escape, _, cx| {
+            .on_action(cx.listener(|this, _: &Escape, w, cx| {
+                if !this.focus.is_focused(w) {
+                    return w.focus(&this.focus, cx);
+                }
                 this.with_active(cx, |t| t.doc.detail_line = None);
             }))
             .on_action(cx.listener(|this, _: &CopyLines, _, cx| {
@@ -1597,17 +1620,35 @@ impl Render for LogsPage {
                 }
             }))
             .child(h_flex().px_3().pt_2().gap_2().child(self.tab_strip(cx)))
-            .child(self.toolbar(cx))
-            .child(self.find_bar(cx))
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .border_t_1()
-                    .border_color(theme.border)
+                    // Beside the toolbar, so the panel's list has the page's height.
                     .when(self.cloud_open, |d| d.child(self.render_cloud(cx)))
-                    .child(main)
-                    .children(self.side.map(|s| self.render_side(s, cx))),
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(
+                                div()
+                                    .id("logs-tools")
+                                    .flex_none()
+                                    .when(short, |d| d.max_h(px(TOOLS_H)).overflow_y_scroll())
+                                    .child(self.toolbar(cx)),
+                            )
+                            .child(self.find_bar(cx))
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .border_t_1()
+                                    .border_color(theme.border)
+                                    .child(main)
+                                    .children(self.side.map(|s| self.render_side(s, cx))),
+                            ),
+                    ),
             )
             .child(self.status_bar(cx))
     }

@@ -232,6 +232,7 @@ mod tests {
         snapshot.draft = false;
         snapshot.approvers.clear();
         PrDetail {
+            checks_cut: false,
             snapshot,
             author: "sam".into(),
             body_md: String::new(),

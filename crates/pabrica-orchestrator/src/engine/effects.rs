@@ -382,17 +382,31 @@ impl Core {
                     let cfg = deps.config.current();
                     let repo = row.repo.as_ref().and_then(|r| cfg.repo(r)).cloned();
                     let (ws, repo) = (&deps.workspaces, repo.as_ref());
-                    let mut removed = {
-                        let _g = lock.lock().await;
-                        ws.remove(&row, repo, pr_head.as_deref(), untrusted).await
+                    let pooled = repo.is_some_and(|r| !r.pool.is_empty());
+                    // Asking the host and deleting a big folder take long, and agents that start need the lock.
+                    let removed = async {
+                        {
+                            let _g = lock.lock().await;
+                            ws.undo_removal(&row, repo, untrusted).await?;
+                        }
+                        let head = pr_head.as_deref();
+                        let saved = ws.check_removal(&row, repo, head, untrusted).await?;
+                        {
+                            let _g = lock.lock().await;
+                            // I may have switched it off meanwhile.
+                            if !pooled && !deps.config.current().orchestrator.remove_folders {
+                                return Ok(false);
+                            }
+                            ws.remove(&row, repo, &saved, untrusted).await?;
+                        }
+                        ws.delete_removed(&row, repo, untrusted).await?;
+                        Ok(true)
                     };
-                    if removed.is_ok() {
-                        // Outside the lock: deleting a big folder must not stop agents from starting.
-                        removed = ws.delete_removed(&row, repo, untrusted).await;
-                    }
+                    let removed = removed.await;
                     let row = Box::new(row);
                     let _ = tx.send(match removed {
-                        Ok(()) => Internal::WorkspaceLeft(row.id),
+                        Ok(true) => Internal::WorkspaceLeft(row.id),
+                        Ok(false) => Internal::WorkspaceBack(row.id),
                         Err(crate::WorkspaceError::Kept { path, why }) => {
                             Internal::WorkspaceKept { row, path, why }
                         }
@@ -401,6 +415,24 @@ impl Core {
                             tracing::warn!("the folder of {}: {why}", row.id);
                             Internal::WorkspaceStuck { row, why }
                         }
+                    });
+                });
+            }
+            Effect::PutFolderBack(row) => {
+                let (deps, tx) = (self.deps.clone(), self.tx.clone());
+                let untrusted = self.state.untrusted(&row);
+                let lock = self.setup_lock.clone();
+                tokio::spawn(async move {
+                    let cfg = deps.config.current();
+                    let repo = row.repo.as_ref().and_then(|r| cfg.repo(r)).cloned();
+                    let _g = lock.lock().await;
+                    let back = (deps.workspaces).undo_removal(&row, repo.as_ref(), untrusted);
+                    let _ = tx.send(match back.await {
+                        Ok(()) => Internal::WorkspaceBack(row.id),
+                        Err(e) => Internal::WorkspaceStuck {
+                            row: Box::new(row),
+                            why: e.to_string(),
+                        },
                     });
                 });
             }

@@ -188,6 +188,8 @@ enum Internal {
     },
     /// A closed row's folder is gone, or its clone is free.
     WorkspaceLeft(RowId),
+    /// Its folder is where it was, and nothing is removed while the setting is off.
+    WorkspaceBack(RowId),
     /// Its folder has work in it, so it is mine to look at.
     WorkspaceKept {
         row: Box<Row>,
@@ -249,8 +251,8 @@ enum Internal {
     Incidents(crate::pagerduty::Polled),
     /// A PagerDuty on-call shift read finished.
     Shifts(crate::pagerduty::ShiftsPolled),
-    /// An acknowledge or resolve went through: poll PagerDuty now.
-    PollPagerDuty,
+    /// An acknowledge or resolve went through, or may have.
+    PagerDutyAfter(crate::pagerduty::After),
     /// A `devops.*` call reached these clusters and sources (status bar lights).
     DevopsChecked(Vec<IntegrationHealth>),
     ChatGone {
@@ -296,8 +298,8 @@ struct Approval {
     connection: Option<u64>,
     reply: ReplyTx,
     asked: Timestamp,
-    /// What it writes to a host, as I read it.
-    sends: Option<HostWrite>,
+    /// What the card says. My yes is for this.
+    what: String,
 }
 
 struct Core {
@@ -335,7 +337,7 @@ struct Core {
     /// Connections I allowed, until when.
     allowed: HashMap<u64, Timestamp>,
     /// Calls I allowed, run after the current message.
-    approved: Vec<(Command, ReplyTx, Option<HostWrite>)>,
+    approved: Vec<(Command, ReplyTx, String)>,
     /// Background work in flight, by key, for `Event::Activity`.
     activities: std::collections::BTreeMap<String, String>,
     /// Details being refreshed from their host in the background.

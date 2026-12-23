@@ -49,6 +49,13 @@ async fn asked_and_gone(h: &H) -> TaskId {
 }
 
 impl H {
+    async fn note_waits(&self, id: &TaskId) -> Option<String> {
+        let Reply::Task(d) = self.call(Command::TaskGet { id: id.clone() }).await else {
+            panic!("no task");
+        };
+        d.note_waits
+    }
+
     async fn send_note(&self, id: &TaskId) {
         self.call(Command::TaskReply {
             id: id.clone(),
@@ -172,6 +179,81 @@ async fn a_note_to_a_running_agent_that_dies_is_sent_again_only_if_it_was_not_re
         h.sessions(2).await;
         let p = h.driver.spec(1).prompt;
         assert_eq!(p.contains(NOTE), !read, "{p}");
+    }
+}
+
+/// The API was overloaded, say: Claude read the note, and the turn failed after it.
+#[tokio::test]
+async fn a_turn_that_ends_with_an_error_has_read_the_note() {
+    let h = H::new();
+    let id = asked(&h).await;
+    h.send_note(&id).await;
+    h.control_sent(
+        0,
+        |c| matches!(c, AgentControl::UserMessage(m) if m == NOTE),
+    )
+    .await;
+    let overloaded = AgentEvent::TurnEnded {
+        is_error: true,
+        last_text: "API Error: overloaded".into(),
+    };
+    h.driver.emit(0, overloaded);
+    h.driver.emit(0, gone());
+    h.retry_after_crash(&id).await;
+    h.sessions(2).await;
+    assert_eq!(h.driver.spec(1).prompt, "Continue where you stopped.");
+}
+
+#[tokio::test]
+async fn a_note_sent_just_before_i_take_over_goes_once_after_the_hand_back() {
+    // Handed back in the middle of the work, after its Claude asked something, and dropped.
+    for (asks, drops) in [(false, false), (true, false), (false, true), (true, true)] {
+        let h = H::new();
+        let id = asked(&h).await;
+        let session = h.task(&id).await.session.unwrap();
+        h.send_note(&id).await;
+        assert_eq!(h.note_waits(&id).await, None, "it is on its way");
+        let Reply::Terminal { id: terminal } = h
+            .call(Command::TerminalOpen {
+                target: TerminalTarget::Session { id: session },
+                size: PtySize { rows: 24, cols: 80 },
+            })
+            .await
+        else {
+            panic!("no terminal");
+        };
+        if asks {
+            h.call(Command::TaskBlock {
+                id: id.clone(),
+                question: "Which side?".into(),
+                questions: vec![],
+            })
+            .await;
+        }
+        assert_eq!(h.note_waits(&id).await.as_deref(), Some(NOTE), "{asks}");
+        let drop_note = Command::TaskDropNote { id: id.clone() };
+        if drops {
+            h.call(drop_note.clone()).await;
+            assert_eq!(h.note_waits(&id).await, None);
+            h.engine.call(drop_note).await.unwrap_err();
+        }
+        h.call(Command::TerminalClose { id: terminal }).await;
+        let pty = h.ptys.0.lock().unwrap().remove(0);
+        drop(pty.output);
+        pty.exited.send(None).unwrap();
+        if asks && drops {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(h.driver.count(), 1, "it still waits for my answer");
+            continue;
+        }
+        h.sessions(2).await;
+        let p = h.driver.spec(1).prompt;
+        assert_eq!(p.matches(NOTE).count(), usize::from(!drops), "{asks}: {p}");
+        h.driver.emit(1, started());
+        h.driver.emit(1, gone());
+        h.retry_after_crash(&id).await;
+        h.sessions(3).await;
+        assert_eq!(h.driver.spec(2).prompt, "Continue where you stopped.");
     }
 }
 

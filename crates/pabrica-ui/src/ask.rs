@@ -1,9 +1,12 @@
 //! The buttons of a question: each shows its key, and the key works from anywhere in the dialog.
 //!
 //! A question can open while I type, so only a cancel has a plain key (Esc). Every other answer
-//! takes Alt and a letter, pressed afresh, and Enter answers nothing.
+//! takes Alt and a letter, pressed afresh, and Enter answers nothing. A question that comes up by
+//! itself, or when the one above it closes, takes no answer for half a second: the key was
+//! meant for the one before.
 
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, InteractiveElement as _, IntoElement, KeyBinding, KeyBindingContextPredicate,
@@ -16,6 +19,13 @@ use gpui_component::dialog::AlertDialog;
 use gpui_component::h_flex;
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+
+const SETTLE: Duration = Duration::from_millis(500);
+
+/// A question on top since `since` takes no answer yet.
+pub fn too_early(since: Instant, cx: &App) -> bool {
+    cx.background_executor().now().duration_since(since) < SETTLE
+}
 
 /// The only two kinds of key an answer can have.
 #[derive(Clone, Copy, PartialEq)]
@@ -87,7 +97,18 @@ impl Answer {
 
 /// Puts the answers in `alert`. Enter does nothing: it may be meant for what I was typing.
 pub fn answers(alert: AlertDialog, buttons: Vec<Answer>) -> AlertDialog {
-    alert.footer(Answers(buttons)).on_ok(|_, _, _| false)
+    answers_from(alert, buttons, None)
+}
+
+/// The same, for a question that came up by itself at `opened`.
+pub fn answers_from(
+    alert: AlertDialog,
+    buttons: Vec<Answer>,
+    opened: Option<Instant>,
+) -> AlertDialog {
+    alert
+        .footer(Answers(buttons, opened))
+        .on_ok(|_, _, _| false)
 }
 
 /// A question with one act, on Alt and `letter`. Esc closes it.
@@ -150,7 +171,15 @@ pub fn alt(ev: &KeyDownEvent) -> Option<&str> {
 
 /// The footer of a question dialog.
 #[derive(IntoElement)]
-struct Answers(Vec<Answer>);
+struct Answers(Vec<Answer>, Option<Instant>);
+
+/// If the question has the keys, and since when, if another one had them before.
+#[derive(Default)]
+struct Top {
+    now: bool,
+    before: bool,
+    since: Option<Instant>,
+}
 
 impl RenderOnce for Answers {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -167,6 +196,22 @@ impl RenderOnce for Answers {
             let to = focus.clone();
             window.defer(cx, move |window, cx| window.focus(&to, cx));
         }
+        let top = window.use_keyed_state("on-top", cx, |_, _| Top::default());
+        let has_keys = focus.contains_focused(window, cx);
+        let clock = cx.background_executor().now();
+        top.update(cx, |t, _| {
+            if has_keys && !t.now && t.before {
+                t.since = Some(clock);
+            }
+            t.now = has_keys;
+            t.before |= has_keys;
+        });
+        let opened = self.1;
+        let early = Rc::new(move |cx: &App| {
+            let since = [opened, top.read(cx).since];
+            since.into_iter().flatten().any(|at| too_early(at, cx))
+        });
+        let on_key = early.clone();
         let keys: Vec<_> = self.0.iter().map(|a| (a.key, a.run.clone())).collect();
         // They wrap, so a large font or a small window never pushes one out.
         h_flex()
@@ -184,17 +229,23 @@ impl RenderOnce for Answers {
                     .find(|(key, _)| matches!(key, Key::Alt(c) if letter == c.to_string()));
                 if let Some((_, run)) = hit {
                     cx.stop_propagation();
-                    run(window, cx);
+                    if !on_key(cx) {
+                        run(window, cx);
+                    }
                 }
             })
             .children(self.0.into_iter().map(|a| {
-                let (id, run) = (a.id, a.run);
+                let (id, run, early) = (a.id, a.run, early.clone());
                 Button::new(id.clone())
                     .debug_selector(move || id.to_string())
                     .label(a.label)
                     .with_variant(a.variant)
                     .child(crate::keymap::key_hint(&shown(a.key)))
-                    .on_click(move |_, window, cx| run(window, cx))
+                    .on_click(move |_, window, cx| {
+                        if !early(cx) {
+                            run(window, cx)
+                        }
+                    })
             }))
     }
 }

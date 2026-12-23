@@ -22,7 +22,7 @@ const MAX_READ: usize = 200;
 
 pub struct S3Panel {
     /// `bucket/prefix`.
-    place: Entity<InputState>,
+    pub(super) place: Entity<InputState>,
     /// Blank lists every date; else as the CloudWatch range box.
     dates: Entity<InputState>,
     listing: Option<Result<S3Listing, String>>,
@@ -468,7 +468,6 @@ impl LogsPage {
         };
         v_flex()
             .flex_1()
-            .min_h_0()
             .gap_2()
             .child(
                 h_flex()
@@ -494,8 +493,9 @@ impl LogsPage {
             .child(
                 div()
                     .id("logs-s3-list")
+                    .debug_selector(|| "logs-list".into())
                     .flex_1()
-                    .min_h_0()
+                    .min_h(gpui::px(super::cloud::LIST_MIN_H))
                     .overflow_y_scroll()
                     .child(list),
             )

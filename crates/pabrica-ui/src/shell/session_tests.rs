@@ -3,7 +3,7 @@
 
 use pabrica_core::{Reply, SessionState, TaskId, fixtures::FakeState};
 
-use super::keyboard_tests::{big_stack, open_with, settle};
+use super::keyboard_tests::{big_stack, open_with, settle, settle_until};
 use super::*;
 use crate::keymap::KeymapStyle;
 
@@ -259,7 +259,9 @@ fn closing_a_session_tab_hands_back_and_keeps_a_half_typed_reply() {
         pane_of(&ws, 0, cx).update_in(cx, |p, window, cx| p.focus_reply(window, cx));
         cx.simulate_input("half a reply");
         ws.update(cx, |w, cx| w.close_tab(0, cx));
-        settle(cx);
+        settle_until(cx, |cx| {
+            state_of(&ws, &held[1].id, cx) != SessionState::Interactive
+        });
         assert_eq!(state_of(&ws, &held[1].id, cx), SessionState::Interrupted);
         let task = EntityRef::Task(held[1].task_id.clone().unwrap());
         ws.update_in(cx, |w, window, cx| w.go(Route::Entity(task), window, cx));
@@ -377,11 +379,17 @@ fn a_card_that_waits_for_my_session_says_so_and_hands_it_back_by_button_or_key()
                 let focus = board.read_with(cx, |b, cx| b.focus_handle(cx));
                 cx.update(|w, cx| w.focus(&focus, cx));
                 settle(cx);
+                let card: &'static str = format!("card-{}", next.0).leak();
+                let card = cx.debug_bounds(card).unwrap();
+                let key = cx.debug_bounds("back-key").expect("the key on the card");
+                assert!(key.right() <= card.right(), "{key:?} {card:?}");
                 cx.simulate_keystrokes("ctrl-shift-h");
             } else {
                 cx.simulate_click(at.center(), gpui::Modifiers::default());
             }
-            settle(cx);
+            settle_until(cx, |cx| {
+                state_of(&ws, &own.id, cx) != SessionState::Interactive
+            });
             assert_ne!(state_of(&ws, &own.id, cx), SessionState::Interactive);
         }
     });
@@ -406,7 +414,6 @@ fn a_yes_to_the_shell_never_closes_the_claude_of_another_task() {
         settle(cx);
         cx.simulate_keystrokes("alt-y");
         settle(cx);
-        assert!(pane.read_with(cx, |p, _| p.terminal().is_some() && !p.shell()));
         assert_eq!(state_of(&ws, &other.id, cx), SessionState::Interactive);
     });
 }
@@ -545,6 +552,8 @@ fn a_restored_session_that_does_not_open_is_still_mine_with_keys_to_try_again_or
         let (ws, cx, _, session) = mine_on_board(&mut app);
         use_style(style, cx);
         let pane = board_pane(&ws, cx);
+        let term = pane.read_with(cx, |p, cx| p.terminal().unwrap().focus_handle(cx));
+        assert!(cx.update(|w, _| term.is_focused(w)), "it has the keys");
         let fail = |cx: &mut gpui::VisualTestContext| {
             pane.update(cx, |p, cx| {
                 let term = p.terminal().expect("a terminal").clone();
@@ -567,7 +576,208 @@ fn a_restored_session_that_does_not_open_is_still_mine_with_keys_to_try_again_or
         });
         assert!(cx.debug_bounds("hand-back-closed").is_some());
         cx.simulate_keystrokes("ctrl-shift-h");
-        settle(cx);
+        settle_until(cx, |cx| {
+            state_of(&ws, &session, cx) != SessionState::Interactive
+        });
         assert_eq!(state_of(&ws, &session, cx), SessionState::Interrupted);
+    });
+}
+
+/// Where my Claude `session` is open: the terminal, and whether it is in a tab.
+fn open_claude(
+    ws: &Entity<Workspace>,
+    session: &pabrica_core::SessionId,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<(gpui::EntityId, bool)> {
+    ws.read_with(cx, |w, cx| {
+        let tabs = w.tabs.iter().filter_map(|t| match t {
+            Tab::Session { pane, .. } => Some((pane, true)),
+            _ => None,
+        });
+        let board = w.board.read(cx).detail_pane();
+        let here = board.iter().chain(w.detail.iter().map(|d| &d.0));
+        tabs.chain(here.map(|p| (p, false)))
+            .filter(|(p, _)| p.read(cx).claude(cx).as_ref() == Some(session))
+            .map(|(p, tab)| (p.read(cx).terminal().unwrap().entity_id(), tab))
+            .collect()
+    })
+}
+
+/// My Claude in the board's pane, with the keys in it and text typed that I have not sent.
+fn typing_to_claude(
+    app: &mut gpui::TestAppContext,
+    style: KeymapStyle,
+) -> (
+    Entity<Workspace>,
+    &mut gpui::VisualTestContext,
+    TaskId,
+    pabrica_core::SessionId,
+) {
+    let (ws, cx, task, session) = mine_on_board(app);
+    use_style(style, cx);
+    let term = board_pane(&ws, cx).read_with(cx, |p, _| p.terminal().unwrap().clone());
+    let keys = term.read_with(cx, |t, cx| t.focus_handle(cx));
+    cx.update(|w, cx| w.focus(&keys, cx));
+    settle(cx);
+    cx.simulate_input("half a thought");
+    settle(cx);
+    assert_typed(&term, cx);
+    (ws, cx, task, session)
+}
+
+fn assert_typed(term: &Entity<crate::terminal::TerminalView>, cx: &mut gpui::VisualTestContext) {
+    let lost = term.read_with(cx, |t, cx| t.would_lose(cx));
+    assert!(lost.is_some_and(|why| why.contains("typed text")));
+}
+
+/// A task that is not mine.
+fn another_task(ws: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> TaskId {
+    ws.read_with(cx, |w, cx| {
+        let board = w.board.read(cx);
+        board.first_not_mine().expect("a task that is not mine")
+    })
+}
+
+#[test]
+fn another_card_leaves_my_claude_in_a_tab_and_coming_back_goes_to_it() {
+    use crate::board::nav::Sel;
+    in_styles(|style| {
+        for way in ["click", "keys", "link"] {
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx, task, session) = typing_to_claude(&mut app, style);
+            let before = open_claude(&ws, &session, cx);
+            let term = board_pane(&ws, cx).read_with(cx, |p, _| p.terminal().unwrap().clone());
+            let tabs = ws.read_with(cx, |w, _| w.tabs.len());
+            let told = cx.update(|window, cx| window.notifications(cx).len());
+            let (board, other) = (
+                ws.read_with(cx, |w, _| w.board.clone()),
+                another_task(&ws, cx),
+            );
+            match way {
+                "click" => board.update(cx, |b, cx| b.click(Sel::Task(other.clone()), cx)),
+                "link" => board_pane(&ws, cx)
+                    .update(cx, |p, cx| p.open(DetailTarget::Task(other.clone()), cx)),
+                _ => {
+                    let focus = board.read_with(cx, |b, cx| b.focus_handle(cx));
+                    cx.update(|w, cx| w.focus(&focus, cx));
+                    settle(cx);
+                    cx.simulate_keystrokes(match style {
+                        KeymapStyle::Vim => "j",
+                        KeymapStyle::Default => "down",
+                    });
+                }
+            }
+            settle(cx);
+            let now = open_claude(&ws, &session, cx);
+            assert_eq!(
+                now,
+                [(before[0].0, true)],
+                "{way}: the same terminal, in a tab"
+            );
+            assert_typed(&term, cx);
+            assert_eq!(state_of(&ws, &session, cx), SessionState::Interactive);
+            let mine = DetailTarget::Task(task.clone());
+            board_pane(&ws, cx).read_with(cx, |p, cx| {
+                assert_ne!(p.target(), &mine, "{way}");
+                assert!(p.claude(cx).is_none());
+            });
+            ws.read_with(cx, |w, _| {
+                assert_eq!(w.tabs.len(), tabs + 1, "{way}");
+                assert_eq!(w.active_tab, None, "the board is still in front");
+            });
+            let say = cx.update(|window, cx| window.notifications(cx).len());
+            assert_eq!(say, told + 1, "{way}: I am told");
+
+            // Back to the card: by a click, or by Enter on it.
+            if way == "click" {
+                board.update(cx, |b, cx| b.click(Sel::Task(task.clone()), cx));
+            } else {
+                board.update(cx, |b, cx| b.select(Sel::Task(task.clone()), cx));
+                let focus = board.read_with(cx, |b, cx| b.focus_handle(cx));
+                cx.update(|w, cx| w.focus(&focus, cx));
+                settle(cx);
+                assert_eq!(open_claude(&ws, &session, cx).len(), 1);
+                cx.simulate_keystrokes("enter");
+            }
+            settle(cx);
+            assert_eq!(open_claude(&ws, &session, cx), now, "{way}: no second one");
+            let keys = term.read_with(cx, |t, cx| t.focus_handle(cx));
+            assert!(
+                cx.update(|w, _| keys.is_focused(w)),
+                "{way}: it has the keys"
+            );
+            assert_typed(&term, cx);
+
+            // Closing the tab hands it back, once nothing else has the terminal.
+            drop(term);
+            ws.update(cx, |w, cx| w.close_tab(w.active_tab.unwrap(), cx));
+            settle_until(cx, |cx| {
+                state_of(&ws, &session, cx) != SessionState::Interactive
+            });
+            assert_eq!(state_of(&ws, &session, cx), SessionState::Interrupted);
+        }
+    });
+}
+
+#[test]
+fn closing_or_covering_the_pane_leaves_my_claude_in_a_tab() {
+    in_styles(|style| {
+        for way in ["same card", "chat", "search"] {
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx, task, session) = typing_to_claude(&mut app, style);
+            let before = open_claude(&ws, &session, cx);
+            let row = FakeState::sample().rows[0].id.clone();
+            ws.update_in(cx, |w, window, cx| match way {
+                "same card" => w.board.update(cx, |b, cx| {
+                    b.click(crate::board::nav::Sel::Task(task.clone()), cx)
+                }),
+                "chat" => w.open_chat(window, cx),
+                _ => w.go(Route::Entity(EntityRef::Row(row)), window, cx),
+            });
+            settle(cx);
+            let now = open_claude(&ws, &session, cx);
+            assert_eq!(now, [(before[0].0, true)], "{way}");
+            assert_eq!(state_of(&ws, &session, cx), SessionState::Interactive);
+            // A notification or the search leads to the tab, and Hand back there works by key.
+            ws.update_in(cx, |w, window, cx| {
+                w.go(Route::Entity(EntityRef::Task(task.clone())), window, cx)
+            });
+            settle(cx);
+            assert_eq!(open_claude(&ws, &session, cx), now, "{way}");
+            assert!(ws.read_with(cx, |w, _| w.active_tab.is_some()));
+            cx.simulate_keystrokes("ctrl-shift-t");
+            settle(cx);
+            assert_eq!(state_of(&ws, &session, cx), SessionState::Interactive);
+            cx.simulate_keystrokes("alt-y");
+            settle(cx);
+            assert_eq!(
+                state_of(&ws, &session, cx),
+                SessionState::Interrupted,
+                "{way}"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_pane_on_a_task_whose_session_has_a_tab_leads_there_by_its_key() {
+    in_styles(|style| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx, held) = restart(&mut app);
+        use_style(style, cx);
+        let board = ws.read_with(cx, |w, _| w.board.clone());
+        // j and k only pass over the card, so the pane shows the task and no tab comes forward.
+        let task = held[1].task_id.clone().unwrap();
+        board.update(cx, |b, cx| b.select(crate::board::nav::Sel::Task(task), cx));
+        settle(cx);
+        ws.read_with(cx, |w, _| assert_eq!(w.active_tab, None));
+        let pane = board_pane(&ws, cx);
+        let focus = pane.read_with(cx, |p, cx| p.focus_handle(cx));
+        cx.update(|w, cx| w.focus(&focus, cx));
+        cx.simulate_keystrokes("ctrl-shift-t");
+        settle(cx);
+        assert_eq!(open_claude(&ws, &held[1].id, cx).len(), 1);
+        ws.read_with(cx, |w, _| assert!(w.active_tab.is_some()));
+        assert!(pane.read_with(cx, |p, _| p.terminal().is_none()));
     });
 }

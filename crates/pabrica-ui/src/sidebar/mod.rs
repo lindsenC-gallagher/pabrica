@@ -231,6 +231,10 @@ pub struct Sidebar {
     health: Vec<pabrica_core::IntegrationHealth>,
     active: Vec<ActiveAgent>,
     recent_scroll: gpui::ScrollHandle,
+    /// The pages scroll too, in a window too low for them.
+    nav_scroll: gpui::ScrollHandle,
+    /// The cursor moved, so the next draw brings its line into view.
+    cursor_moved: bool,
     agents_scroll: gpui::ScrollHandle,
     /// The token menu is open.
     token_open: bool,
@@ -298,6 +302,8 @@ impl Sidebar {
             queue: None,
             active: Vec::new(),
             recent_scroll: gpui::ScrollHandle::new(),
+            nav_scroll: gpui::ScrollHandle::new(),
+            cursor_moved: false,
             agents_scroll: gpui::ScrollHandle::new(),
             roster: Vec::new(),
             container_agents: Default::default(),
@@ -630,7 +636,8 @@ impl Sidebar {
                     })
                     .when(self.sub == Some(i), |d| {
                         let (fill, edge) = crate::theme::cursor_colors(focused, cx);
-                        d.bg(fill).border_1().border_color(edge)
+                        let d = d.bg(fill).border_1().border_color(edge);
+                        d.relative().child(self.cursor_mark(cx))
                     })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.set_board_kind(kind, cx);
@@ -679,7 +686,8 @@ impl Sidebar {
                     })
                     .when(self.sub == Some(i), |d| {
                         let (fill, edge) = crate::theme::cursor_colors(focused, cx);
-                        d.bg(fill).border_1().border_color(edge)
+                        let d = d.bg(fill).border_1().border_color(edge);
+                        d.relative().child(self.cursor_mark(cx))
                     })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.set_devops_view(view, cx);
@@ -800,6 +808,7 @@ impl Sidebar {
         match sub_step(self.sub, self.sub_len(self.cursor, cx), true) {
             Some(n) => {
                 self.sub = Some(n);
+                self.cursor_moved = true;
                 cx.notify();
             }
             None => self.go_to(self.shown_from(self.cursor + 1, true), cx),
@@ -818,6 +827,7 @@ impl Sidebar {
     fn step_up(&mut self, cx: &mut Context<Self>) {
         if self.sub.is_some() {
             self.sub = sub_step(self.sub, self.sub_len(self.cursor, cx), false);
+            self.cursor_moved = true;
             return cx.notify();
         }
         self.go_to(self.shown_from(self.cursor.saturating_sub(1), false), cx);
@@ -846,8 +856,18 @@ impl Sidebar {
     fn go_to(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.sub = None;
         self.cursor = ix.min(self.len().saturating_sub(1));
+        self.cursor_moved = true;
         self.scroll_to_cursor(cx);
         cx.notify();
+    }
+
+    /// Goes in the page line or submenu entry with the cursor.
+    fn cursor_mark(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        crate::reading_cursor::mark(cx, |s: &mut Self, b| {
+            if std::mem::take(&mut s.cursor_moved) {
+                crate::reading_cursor::bring_into_view(&s.nav_scroll, b);
+            }
+        })
     }
 
     /// The index of the first recent item.

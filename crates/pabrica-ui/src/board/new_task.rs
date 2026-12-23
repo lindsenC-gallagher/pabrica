@@ -1,13 +1,14 @@
 //! The new-task dialog: a title, a prompt for the agent, and who does it.
 
+use crate::form_frame::form_frame;
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Styled, Subscription, Window, div, px,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Sizable, v_flex};
 use pabrica_core::{Agent, AgentId, NewTask, RowId};
 
 pub enum NewTaskEvent {
@@ -167,7 +168,7 @@ impl NewTaskForm {
 }
 
 impl Render for NewTaskForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity().downgrade();
         let current = self.assignee.clone();
         let choices: Vec<(Option<AgentId>, String)> =
@@ -179,6 +180,7 @@ impl Render for NewTaskForm {
                 )
                 .collect();
         let who = Button::new("nt-who")
+            .debug_selector(|| "form-last".into())
             .label(self.who())
             .outline()
             .small()
@@ -197,7 +199,7 @@ impl Render for NewTaskForm {
                 }
                 menu
             });
-        let mut col = v_flex()
+        let col = v_flex()
             .gap_3()
             .p_4()
             .w_full()
@@ -221,33 +223,22 @@ impl Render for NewTaskForm {
                 who,
                 cx,
             ));
-        if let Some(e) = &self.error {
-            col = col.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(e.clone()),
-            );
-        }
-        col.child(
-            h_flex()
-                .gap_2()
-                .justify_end()
-                .child(
-                    Button::new("nt-cancel")
-                        .label("Cancel")
-                        .child(crate::keymap::key_hint("Esc"))
-                        .ghost()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(NewTaskEvent::Cancel))),
-                )
-                .child(
-                    Button::new("nt-create")
-                        .label("Add task")
-                        .child(crate::keymap::key_hint("Ctrl+Enter"))
-                        .primary()
-                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                ),
-        )
+        let buttons = vec![
+            Button::new("nt-cancel")
+                .label("Cancel")
+                .child(crate::keymap::key_hint("Esc"))
+                .ghost()
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(NewTaskEvent::Cancel)))
+                .into_any_element(),
+            Button::new("nt-create")
+                .label("Add task")
+                .child(crate::keymap::key_hint("Ctrl+Enter"))
+                .primary()
+                .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
+                .into_any_element(),
+        ];
+        let error = self.error.as_deref();
+        form_frame(col, error, buttons, window, cx)
     }
 }
 

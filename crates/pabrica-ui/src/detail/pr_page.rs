@@ -364,8 +364,6 @@ pub(super) fn merge_box(d: &PrDetail, cx: &Context<DetailPane>) -> Div {
                 .children(c.summary.clone().map(|s| {
                     one_line(s)
                         .flex_1()
-                        .min_w_0()
-                        .truncate()
                         .text_xs()
                         .text_color(theme.muted_foreground)
                 })),
@@ -410,6 +408,7 @@ mod tests {
 
     fn snap() -> PrSnapshot {
         PrSnapshot {
+            host: Default::default(),
             pr: PrRef {
                 provider: "github:github.com".into(),
                 repo: "o/r".into(),
@@ -522,6 +521,7 @@ mod tests {
             url: None,
         };
         let d = PrDetail {
+            checks_cut: false,
             snapshot: snap(),
             author: "ada".into(),
             body_md: String::new(),

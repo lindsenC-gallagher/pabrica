@@ -551,11 +551,17 @@ impl State {
         use Command::*;
         if let Some(text) = self.posts_reply(command) {
             return Some((
-                format!("post this on a review thread, as you\n{text}"),
+                format!(
+                    "post this on a review thread, as you\n{}",
+                    crate::engine::outside::quoted_lines(&text)
+                ),
                 true,
             ));
         }
-        let title = |id: &RowId| self.row(id).map_or(String::new(), |r| r.title.clone());
+        let title = |id: &RowId| {
+            let title = self.row(id).map_or("", |r| &r.title);
+            crate::engine::outside::quote(title)
+        };
         match command {
             TaskTriage { id, fix: true, .. } if self.task(id).ok()?.kind == TaskKind::FillTfs => {
                 let draft = serde_json::to_string_pretty(&self.draft_of(id)?).ok()?;

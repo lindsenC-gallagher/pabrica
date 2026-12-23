@@ -235,10 +235,8 @@ fn walk(style: KeymapStyle) -> Found {
     go(&ws, Route::Board, cx);
     // With the keys on a card.
     let board = ws.read_with(cx, |w, _| w.board.clone());
-    let card = EntityRef::Task(state.tasks[0].id.clone());
-    board.update(cx, |b, cx| b.select_entity(&card, cx));
     cx.update(|window, cx| window.focus(&board.focus_handle(cx), cx));
-    settle(cx);
+    cx.simulate_keystrokes("j k l");
     look("a card", cx);
     let rows = state.rows.iter().map(|r| EntityRef::Row(r.id.clone()));
     let tasks = state.tasks.iter().map(|t| EntityRef::Task(t.id.clone()));

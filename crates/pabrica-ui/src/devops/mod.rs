@@ -856,6 +856,7 @@ impl DevopsPage {
 
     fn load_incidents(&mut self, cx: &mut Context<Self>) {
         if self.incidents_busy {
+            self.pd.again = true;
             return;
         }
         self.incidents_busy = true;
@@ -865,6 +866,9 @@ impl DevopsPage {
             let got = engine.call(Command::IncidentList).await;
             let _ = this.update(cx, |this, cx| {
                 this.incidents_busy = false;
+                if std::mem::take(&mut this.pd.again) {
+                    return this.load_incidents(cx);
+                }
                 this.incidents = Some(match got {
                     Ok(Reply::Incidents(list)) => Ok(list),
                     Ok(other) => Err(format!("Unexpected reply: {other:?}")),
@@ -1389,9 +1393,12 @@ impl DevopsPage {
         }
     }
 
-    /// Moves the reading cursor: in the Logs results on the Logs tab, else in the pod log, where
+    /// Selects on PagerDuty. Else it moves the reading cursor: in the Logs results on the Logs tab, else in the pod log, where
     /// up stops following and `G` follows again.
     fn move_log_cursor(&mut self, m: Move, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view == DevopsView::Pagerduty {
+            return self.move_incident(m, cx);
+        }
         if self.view == DevopsView::Logs {
             let first = match self.trace.as_ref().map(|(_, r)| r).or(self.logs.as_ref()) {
                 Some(Ok(r)) if !r.lines.is_empty() => r.errors.len(),
@@ -1978,7 +1985,7 @@ impl DevopsPage {
         let status = inc.status;
         let high = inc.urgency == pabrica_core::IncidentUrgency::High;
         let mut row = h_flex()
-            .id(("devops-pd-incident", i))
+            .id(SharedString::from(format!("devops-pd-{}", inc.id)))
             .relative()
             .child(incidents::drawn(inc, cx))
             // Too narrow for one line, the buttons take a second one, so the title is read whole.
@@ -2014,9 +2021,9 @@ impl DevopsPage {
             )
             .child(
                 div()
+                    .debug_selector(|| "pd-title".into())
                     .flex_1()
-                    .min_w_0()
-                    .truncate()
+                    .min_w(px(280.0))
                     .child(sel(("devops-pd-title", i), inc.numbered_title())),
             )
             .child(
@@ -2029,10 +2036,14 @@ impl DevopsPage {
         let id = inc.id.clone();
         let selected = self.pd.id.as_ref() == Some(&id);
         row = crate::theme::keyboard_cursor(row, selected, self.keyed, cx);
+        let mut steps = h_flex()
+            .debug_selector(|| format!("pd-steps {id}"))
+            .ml_auto()
+            .gap_3();
         if incident_step_allowed(status, IncidentStatus::Acknowledged) {
             let id = id.clone();
-            row = row.child(
-                Button::new(SharedString::from(format!("devops-pd-ack-{i}")))
+            steps = steps.child(
+                Button::new(SharedString::from(format!("devops-pd-ack-{id}")))
                     .label("Acknowledge")
                     .xsmall()
                     .ghost()
@@ -2043,8 +2054,8 @@ impl DevopsPage {
             );
         }
         if incident_step_allowed(status, IncidentStatus::Resolved) {
-            row = row.child(
-                Button::new(SharedString::from(format!("devops-pd-resolve-{i}")))
+            steps = steps.child(
+                Button::new(SharedString::from(format!("devops-pd-resolve-{id}")))
                     .label("Resolve")
                     .xsmall()
                     .ghost()
@@ -2055,12 +2066,13 @@ impl DevopsPage {
             );
         }
         let (title, pd_id, url) = (inc.title.clone(), inc.id.clone(), inc.url.clone());
-        row.context_menu(move |menu, _, _| {
-            menu.item(copy_item("Copy title", title.clone()))
-                .item(copy_item("Copy incident id", pd_id.clone()))
-                .item(copy_item("Copy link", url.clone()))
-        })
-        .into_any_element()
+        row.child(steps)
+            .context_menu(move |menu, _, _| {
+                menu.item(copy_item("Copy title", title.clone()))
+                    .item(copy_item("Copy incident id", pd_id.clone()))
+                    .item(copy_item("Copy link", url.clone()))
+            })
+            .into_any_element()
     }
 
     fn render_pods(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -2333,23 +2345,31 @@ impl DevopsPage {
             })
             .px_3()
             .py_2()
-            .gap_2()
+            .gap_x_2()
+            .gap_y_1()
+            // Beside the table there is no room for both: the name takes the first line.
+            .flex_wrap()
             .border_b_1()
             .border_color(theme.border)
             .child(
                 div()
+                    .debug_selector(|| "pod-title".into())
                     .flex_1()
-                    .min_w_0()
-                    .truncate()
+                    .min_w(gpui::relative(0.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(sel("devops-pod-title", title)),
-            )
+            );
+        let buttons = h_flex()
+            .debug_selector(|| "pod-buttons".into())
+            .max_w_full()
+            .flex_wrap()
+            .gap_1()
             .when(!self.pod_in_tab, |h| {
                 h.child(
                     Button::new("devops-pod-tab")
                         .label("In a tab")
                         .child(hint("alt-x"))
-                        .small()
+                        .xsmall()
                         .ghost()
                         .tooltip(
                             "Open the pod in an app tab of its own; closing the tab docks it again",
@@ -2366,7 +2386,7 @@ impl DevopsPage {
                         } else {
                             "Dock at bottom"
                         })
-                        .small()
+                        .xsmall()
                         .ghost()
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_pod_dock(cx))),
                 )
@@ -2375,10 +2395,11 @@ impl DevopsPage {
                 Button::new("devops-pod-close")
                     .child(hint("escape"))
                     .label("Close")
-                    .small()
+                    .xsmall()
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.close_pod(cx))),
             );
+        let header = header.child(buttons);
         let mut info = v_flex()
             .id("devops-pod-info")
             .max_h(px(240.0))
@@ -2420,7 +2441,8 @@ impl DevopsPage {
                     info = info.child(
                         h_flex()
                             .id(("devops-container", i))
-                            .gap_3()
+                            .flex_wrap()
+                            .gap_x_3()
                             .text_sm()
                             .child(
                                 div()
@@ -2436,12 +2458,7 @@ impl DevopsPage {
                                     .when(bad, |d| d.text_color(theme.danger))
                                     .child(sel(("devops-container-state", i), state)),
                             )
-                            .child(
-                                div()
-                                    .w(px(80.0))
-                                    .flex_none()
-                                    .child(format!("{} restarts", c.restarts)),
-                            )
+                            .child(div().flex_none().child(format!("{} restarts", c.restarts)))
                             .child(
                                 div()
                                     .flex_1()
@@ -2474,7 +2491,7 @@ impl DevopsPage {
                             .gap_3()
                             .text_sm()
                             .items_start()
-                            .child(div().w(px(60.0)).flex_none().child(when))
+                            .child(div().w(gpui::rems(5.0)).flex_none().child(when))
                             .child(
                                 div()
                                     .w(px(130.0))
@@ -3580,6 +3597,72 @@ mod kube_view_tests {
             node: None,
             labels: [("app".to_owned(), "doors-api".to_owned())].into(),
         }
+    }
+
+    /// What is left of the smallest window beside the sidebar.
+    #[test]
+    fn an_incidents_title_and_the_pod_panes_buttons_fit_the_smallest_window() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let engine = pabrica_core::fixtures::FakeEngine::start();
+                let mut app = gpui::TestAppContext::single();
+                app.update(gpui_component::init);
+                let (page, cx) =
+                    app.add_window_view(|window, cx| DevopsPage::new(engine, window, cx));
+                let size = gpui::size(px(850.), px(490.));
+                cx.simulate_resize(size);
+                cx.run_until_parked();
+                let pod = pod(
+                    "alarms-worker-5f8d7c9b8-xyz12",
+                    "CrashLoopBackOff",
+                    "0/1",
+                    14,
+                );
+                page.update(cx, |p, cx| {
+                    p.loaded = true;
+                    p.view = DevopsView::Pagerduty;
+                    p.incidents = Some(Ok(vec![Incident {
+                        id: "Q1".into(),
+                        number: 1042,
+                        title: "alarms-worker: queue is not reachable".into(),
+                        status: IncidentStatus::Triggered,
+                        urgency: pabrica_core::IncidentUrgency::High,
+                        service: pabrica_core::IncidentService {
+                            id: "S1".into(),
+                            name: "alarms-worker".into(),
+                        },
+                        url: String::new(),
+                        created_at: chrono::Utc::now(),
+                        assignees: Vec::new(),
+                    }]));
+                    cx.notify();
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let title = cx.debug_bounds("pd-title").unwrap();
+                let steps = cx.debug_bounds("pd-steps Q1").unwrap();
+                assert!(title.size.width >= px(280.), "{title:?}");
+                assert!(steps.right() <= size.width, "{steps:?}");
+
+                page.update(cx, |p, cx| {
+                    p.view = DevopsView::Kubernetes;
+                    p.pods = Some(PodList {
+                        pods: vec![pod.clone()],
+                        errors: Vec::new(),
+                    });
+                    p.sync_table(cx);
+                    p.select_row(0, cx);
+                    cx.notify();
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let title = cx.debug_bounds("pod-title").unwrap();
+                let buttons = cx.debug_bounds("pod-buttons").unwrap();
+                assert!(title.size.width >= px(200.), "{title:?}");
+                assert!(title.right() <= size.width, "{title:?}");
+                assert!(buttons.right() <= size.width, "{buttons:?}");
+            })
+            .unwrap();
+        run.join().unwrap();
     }
 
     /// A service expands to its two pods, a pod opens the pane on the right with a coloured log,

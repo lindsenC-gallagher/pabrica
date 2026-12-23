@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use pabrica_config::{Isolation, RepoConfig};
 use pabrica_core::Row;
 
-use crate::workspace::{Git, GitWorkspaces, WorkspaceError, pr_head_ref, row_slug};
+use crate::workspace::{Git, GitWorkspaces, WorkspaceError, pr_head_ref, slug_tail};
 
 /// What is in a folder that a removal would lose, in words that follow "it has".
 type Found = Vec<String>;
@@ -16,9 +16,7 @@ const RENAME_TRIES: u32 = 4;
 /// Where a folder is while it is checked for the last time, beside its own place. Short, so no
 /// path in it gets longer.
 fn aside(path: &Path, row: &Row) -> PathBuf {
-    let slug = row_slug(row);
-    let tail = slug.rsplit('-').next().unwrap_or(&slug);
-    path.with_file_name(format!("~{tail}"))
+    path.with_file_name(format!("~{}", slug_tail(row)))
 }
 
 /// The name of a folder that passed every check, so only deleting it is left.
@@ -35,42 +33,103 @@ fn stuck(path: &Path, why: impl std::fmt::Display) -> WorkspaceError {
     }
 }
 
+/// The repo whose worktree the folder is.
+fn main_of(repo: Option<&RepoConfig>) -> Option<&Path> {
+    repo.filter(|r| r.isolation == Isolation::Worktree)
+        .map(|r| r.path.as_path())
+}
+
 impl GitWorkspaces {
+    /// Puts a folder back that a removal had renamed when it was cut off.
+    pub(crate) async fn undo(
+        &self,
+        row: &Row,
+        repo: Option<&RepoConfig>,
+        untrusted: bool,
+    ) -> Result<(), WorkspaceError> {
+        let path = self.place(row, repo);
+        if !aside(&path, row).exists() && !checked(&path, row).exists() {
+            return Ok(());
+        }
+        let env = self.git_env(repo, untrusted).await?;
+        self.settle(row, repo, Git(&env)).await
+    }
+
+    pub(crate) async fn settle(
+        &self,
+        row: &Row,
+        repo: Option<&RepoConfig>,
+        g: Git<'_>,
+    ) -> Result<(), WorkspaceError> {
+        let path = self.place(row, repo);
+        let (aside, checked) = (aside(&path, row), checked(&path, row));
+        let main = main_of(repo);
+        if let Some(main) = main.filter(|_| checked.exists() && !aside.exists()) {
+            // Files are deleted only once git has dropped its entry, so this one still has them all.
+            let known = g.run(main, &["worktree", "list", "--porcelain"]).await?;
+            let mut known = known.lines().filter_map(|l| l.strip_prefix("worktree "));
+            if known.any(|w| Path::new(w).file_name() == aside.file_name()) {
+                put_back(g, Some(main), &checked, &path).await?;
+            }
+        }
+        if aside.exists() {
+            put_back(g, main, &aside, &path).await?;
+        }
+        Ok(())
+    }
+
+    /// Checks the row's folder, with the help of the host. Returns `saved` and what the host has.
+    pub(crate) async fn look(
+        &self,
+        row: &Row,
+        repo: Option<&RepoConfig>,
+        saved: Vec<String>,
+        untrusted: bool,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        // It passed every check of an earlier try, also when the folder beside it is kept now.
+        self.delete_checked(row, repo).await?;
+        let path = self.place(row, repo);
+        if !tokio::fs::try_exists(&path).await? {
+            return Ok(saved);
+        }
+        let env = self.git_env(repo, untrusted).await?;
+        let mut look = Look {
+            g: Git(&env),
+            row,
+            repo,
+            saved,
+            online: true,
+            untrusted,
+        };
+        look.keep_if_needed(&path, &path).await?;
+        Ok(look.saved)
+    }
+
     /// Checks the row's folder and takes it out of use. [`Self::delete_checked`] deletes it.
     pub(crate) async fn give_up(
         &self,
         row: &Row,
         repo: Option<&RepoConfig>,
-        pr_head: Option<&str>,
+        saved: &[String],
         untrusted: bool,
     ) -> Result<(), WorkspaceError> {
         let path = self.place(row, repo);
         let (aside, checked) = (aside(&path, row), checked(&path, row));
         let env = self.git_env(repo, untrusted).await?;
         let g = Git(&env);
-        let main = repo
-            .filter(|r| r.isolation == Isolation::Worktree)
-            .map(|r| r.path.as_path());
-        if tokio::fs::try_exists(&aside).await? {
-            // An earlier removal was cut off between its two checks.
-            put_back(g, main, &aside, &path).await?;
-        }
-        if tokio::fs::try_exists(&checked).await? {
-            // An earlier removal passed its checks and then stopped.
-            if let Some(main) = main {
-                let gone = ["worktree", "remove", &aside.to_string_lossy()];
-                let _ = g.run(main, &gone).await;
-            }
-            self.delete_checked(row, repo).await?;
-        }
+        let main = main_of(repo);
+        self.settle(row, repo, g).await?;
+        // An earlier removal passed its checks and then stopped.
+        self.delete_checked(row, repo).await?;
         if !tokio::fs::try_exists(&path).await? {
             return Ok(());
         }
-        let look = Look {
+        let mut look = Look {
             g,
             row,
             repo,
-            pr_head,
+            saved: saved.to_vec(),
+            online: false,
             untrusted,
         };
         look.keep_if_needed(&path, &path).await?;
@@ -137,6 +196,8 @@ async fn put_back(
     from: &Path,
     path: &Path,
 ) -> Result<(), WorkspaceError> {
+    // Only when it is empty.
+    let _ = tokio::fs::remove_dir(path).await;
     if tokio::fs::try_exists(path).await? {
         return Err(stuck(from, format!("{} is there too", path.display())));
     }
@@ -161,14 +222,16 @@ struct Look<'a> {
     g: Git<'a>,
     row: &'a Row,
     repo: Option<&'a RepoConfig>,
-    /// The head of the row's PR on its host. A squash merge leaves its commits on no branch there.
-    pr_head: Option<&'a str>,
+    /// Commits the host has, such as the head of the row's PR. A squash merge leaves it on no branch there.
+    saved: Vec<String>,
+    /// Whether to ask the host.
+    online: bool,
     untrusted: bool,
 }
 
 impl Look<'_> {
     /// `now` is where the folder is, `home` the path I know it by.
-    async fn keep_if_needed(&self, now: &Path, home: &Path) -> Result<(), WorkspaceError> {
+    async fn keep_if_needed(&mut self, now: &Path, home: &Path) -> Result<(), WorkspaceError> {
         let found = self.found(now).await.map_err(|e| stuck(home, e))?;
         if found.is_empty() {
             return Ok(());
@@ -179,7 +242,7 @@ impl Look<'_> {
         })
     }
 
-    async fn found(&self, folder: &Path) -> Result<Found, WorkspaceError> {
+    async fn found(&mut self, folder: &Path) -> Result<Found, WorkspaceError> {
         let mut found = Found::new();
         let top = folder.join(".git").exists();
         if top || self.repo.is_some() {
@@ -193,9 +256,16 @@ impl Look<'_> {
             found.extend(self.in_repo(folder, folder, true).await?);
         }
         let dir = folder.to_path_buf();
-        let inner = tokio::task::spawn_blocking(move || inner_repos(&dir))
+        let (inner, loose) = tokio::task::spawn_blocking(move || inner_repos(&dir))
             .await
             .map_err(std::io::Error::other)??;
+        if !loose.is_empty() {
+            // The folder of a row with no repo: nothing else has these.
+            found.push(format!(
+                "files ({})",
+                names(loose.iter().map(String::as_str))
+            ));
+        }
         for repo in inner {
             let name = repo
                 .strip_prefix(folder)
@@ -214,7 +284,12 @@ impl Look<'_> {
     }
 
     /// `top`: the row's own checkout, where the PR and the repo in config tell what is saved.
-    async fn in_repo(&self, dir: &Path, folder: &Path, top: bool) -> Result<Found, WorkspaceError> {
+    async fn in_repo(
+        &mut self,
+        dir: &Path,
+        folder: &Path,
+        top: bool,
+    ) -> Result<Found, WorkspaceError> {
         let g = self.g;
         let mut found = Found::new();
         let dirs = [
@@ -232,25 +307,34 @@ impl Look<'_> {
         let worktree = own != common && !common.canonicalize()?.starts_with(folder.canonicalize()?);
 
         let status = [
+            "-c",
+            "core.longpaths=true",
             "status",
             "--porcelain",
             "--untracked-files=normal",
             "--ignore-submodules=none",
         ];
-        let changed = g.run(dir, &status).await?;
+        let changed = g.run_strict(dir, &status).await?;
         if !changed.is_empty() {
             // The output is trimmed, so the first line may lack its leading space.
-            let names: Vec<&str> = changed
+            let changed = changed
                 .lines()
                 .filter_map(|l| l.trim_start().split_once(' '))
-                .map(|(_, name)| name.trim())
-                .collect();
-            let more = match names.len().saturating_sub(3) {
-                0 => String::new(),
-                n => format!(" and {n} more"),
-            };
-            let first = names.iter().take(3).copied().collect::<Vec<_>>();
-            found.push(format!("uncommitted changes ({}{more})", first.join(", ")));
+                .map(|(_, name)| name.trim());
+            found.push(format!("uncommitted changes ({})", names(changed)));
+        }
+        // `status` says nothing about files with these marks. One that is not there loses nothing.
+        let marked = g.run_strict(dir, &["ls-files", "-v", "-z"]).await?;
+        let marked: Vec<&str> = marked
+            .split('\0')
+            .filter_map(|l| l.split_once(' '))
+            .filter(|(mark, _)| *mark == "S" || mark.chars().any(char::is_lowercase))
+            .map(|(_, name)| name)
+            .filter(|name| dir.join(name).symlink_metadata().is_ok())
+            .collect();
+        if !marked.is_empty() {
+            let marked = names(marked.into_iter());
+            found.push(format!("files git was told not to look at ({marked})"));
         }
         if ["rebase-merge", "rebase-apply"]
             .iter()
@@ -261,10 +345,23 @@ impl Look<'_> {
         if own.join("locked").exists() {
             found.push("a lock from `git worktree lock`".into());
         }
+        let modules = git_folders(&own.join("modules"))?;
+        if worktree && !modules.is_empty() {
+            // Its paths break when the folder is renamed, and git does not remove such a worktree.
+            found.push("a submodule, which pabrica does not delete".into());
+        }
         if !worktree {
-            if !g.run(dir, &["stash", "list"]).await?.is_empty() {
-                found.push("a stash".into());
+            for m in &modules {
+                let name = m.strip_prefix(own.join("modules")).unwrap_or(m).display();
+                if self.untrusted {
+                    found.push(format!("a submodule ({name})"));
+                    continue;
+                }
+                let stash = self.stash(m).await?;
+                let more = (stash.into_iter()).chain(self.unpushed(m, false, false).await?);
+                found.extend(more.map(|f| format!("{f} in the submodule {name}")));
             }
+            found.extend(self.stash(dir).await?);
             let others = std::fs::read_dir(common.join("worktrees"));
             if others.is_ok_and(|mut d| d.next().is_some()) {
                 found.push("a worktree that depends on it".into());
@@ -274,9 +371,37 @@ impl Look<'_> {
         Ok(found)
     }
 
+    async fn stash(&self, dir: &Path) -> Result<Option<String>, WorkspaceError> {
+        let refs = self.g.run(dir, &["for-each-ref", "refs/stash"]).await?;
+        Ok((!refs.is_empty()).then(|| "a stash".into()))
+    }
+
+    /// Fetches what every remote has now, into refs that only this check uses.
+    async fn ask_remotes(&self, dir: &Path) -> Result<(), WorkspaceError> {
+        for remote in self.g.run(dir, &["remote"]).await?.lines() {
+            // No other ref changes: with the refspecs in config a prune may delete my own branches.
+            let fetch = [
+                "fetch",
+                "-q",
+                "--prune",
+                "--no-prune-tags",
+                "--no-tags",
+                "--refmap=",
+                "--no-write-fetch-head",
+                "--no-auto-maintenance",
+                "--recurse-submodules=no",
+                remote,
+                &format!("+refs/heads/*:refs/pabrica/now/{remote}/heads/*"),
+                &format!("+refs/tags/*:refs/pabrica/now/{remote}/tags/*"),
+            ];
+            self.g.run(dir, &fetch).await?;
+        }
+        Ok(())
+    }
+
     /// Commits that are on no remote, in the checkout and, in a clone, on every branch and tag.
     async fn unpushed(
-        &self,
+        &mut self,
         dir: &Path,
         worktree: bool,
         top: bool,
@@ -306,7 +431,7 @@ impl Look<'_> {
                     .map(|(sha, name)| (sha.to_owned(), name.to_owned())),
             );
         }
-        let mut saved = Vec::new();
+        let mut saved = if top { self.saved.clone() } else { Vec::new() };
         if top && worktree {
             // What the base branch of the main repo has is kept there.
             if let Some(r) = self.repo {
@@ -320,20 +445,22 @@ impl Look<'_> {
                 saved.extend(log.ok().and_then(|l| Some(l.lines().last()?.to_owned())));
             }
         }
-        if let Some(head) = self.pr_head.filter(|_| top) {
-            saved.extend(commit(g, dir, head).await);
+        let mut risky = self.risky(dir, &tips, &saved, worktree, top).await?;
+        if self.online && !worktree && !risky.is_empty() {
+            // The refs of a remote here may be old: its branch may be gone there.
+            self.ask_remotes(dir).await?;
+            risky = self.risky(dir, &tips, &saved, worktree, top).await?;
         }
-        let mut risky = ahead(g, dir, &tips, &saved).await?;
-        if !risky.is_empty()
+        if self.online
             && top
+            && !risky.is_empty()
             && let Some(head) = pr_head_ref(self.row)
             && g.run(dir, &["fetch", "-q", "origin", &head]).await.is_ok()
+            && let Some(sha) = commit(g, dir, "FETCH_HEAD").await
         {
-            saved.extend(commit(g, dir, "FETCH_HEAD").await);
-            risky = ahead(g, dir, &tips, &saved).await?;
-        }
-        if top && !worktree {
-            risky = self.not_elsewhere(dir, risky).await;
+            self.saved.push(sha.clone());
+            saved.push(sha);
+            risky = self.risky(dir, &tips, &saved, worktree, top).await?;
         }
         let Some(most) = risky.iter().map(|(n, _)| *n).max() else {
             return Ok(None);
@@ -356,28 +483,49 @@ impl Look<'_> {
         Ok(Some(format!("{most} {what} not pushed{on}")))
     }
 
-    /// Without the refs whose commits the repo in config has too, or whose tag is on origin.
-    async fn not_elsewhere(&self, dir: &Path, risky: Vec<(u64, String)>) -> Vec<(u64, String)> {
+    /// The tips with commits that nothing outside the folder has, and how many.
+    async fn risky(
+        &self,
+        dir: &Path,
+        tips: &[(String, String)],
+        saved: &[String],
+        worktree: bool,
+        top: bool,
+    ) -> Result<Vec<(u64, String)>, WorkspaceError> {
+        let mut known = Vec::new();
+        for sha in saved {
+            known.extend(commit(self.g, dir, sha).await);
+        }
+        let risky = ahead(self.g, dir, tips, &known, worktree).await?;
+        let Some(source) = self.repo.filter(|_| top && !worktree) else {
+            return Ok(risky);
+        };
+        // The repo a clone came from may have them too, on a branch or tag of its own.
         let mut left = Vec::new();
         for (n, name) in risky {
-            let Some(sha) = commit(self.g, dir, &name).await else {
-                left.push((n, name));
-                continue;
-            };
-            let has = ["for-each-ref", "--count=1", "--contains", &sha];
-            let in_source = match self.repo {
-                Some(r) => (self.g.run(&r.path, &has).await).is_ok_and(|s| !s.is_empty()),
+            let args = ["for-each-ref", "--count=1", "--contains"];
+            let has = match commit(self.g, dir, &name).await {
+                Some(sha) => {
+                    let args = [&args[..], &[&sha, "refs/heads", "refs/tags"]].concat();
+                    (self.g.run(&source.path, &args).await).is_ok_and(|s| !s.is_empty())
+                }
                 None => false,
             };
-            let tag = ["ls-remote", "origin", &name, &format!("{name}^{{}}")];
-            let on_origin = !in_source
-                && name.starts_with("refs/tags/")
-                && (self.g.run(dir, &tag).await).is_ok_and(|s| s.contains(&sha));
-            if !in_source && !on_origin {
+            if !has {
                 left.push((n, name));
             }
         }
-        left
+        Ok(left)
+    }
+}
+
+/// The first three, and how many more there are.
+fn names<'a>(all: impl Iterator<Item = &'a str>) -> String {
+    let all: Vec<&str> = all.collect();
+    let first = all.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+    match all.len().saturating_sub(3) {
+        0 => first,
+        n => format!("{first} and {n} more"),
     }
 }
 
@@ -388,18 +536,21 @@ async fn commit(g: Git<'_>, dir: &Path, name: &str) -> Option<String> {
         .ok()
 }
 
-/// The tips with commits that are neither on a remote nor in `saved`, and how many.
+/// The tips with commits that are neither on a remote nor in `saved`, and how many. Only for a
+/// worktree do its refs of a remote count: they are in the main repo, which is not deleted.
 async fn ahead(
     g: Git<'_>,
     dir: &Path,
     tips: &[(String, String)],
     saved: &[String],
+    worktree: bool,
 ) -> Result<Vec<(u64, String)>, WorkspaceError> {
     let count = async |shas: Vec<&str>| {
         let mut args = vec!["rev-list", "--count"];
         args.extend(shas);
-        // `refs/pabrica` is the fetched base and head of a review with no repo in config.
-        args.extend(["--not", "--remotes", "--glob=refs/pabrica"]);
+        // `refs/pabrica` is what I fetched: the base and head of a review, and `ask_remotes`.
+        args.extend(["--not", "--glob=refs/pabrica"]);
+        args.extend(worktree.then_some("--remotes"));
         args.extend(saved.iter().map(String::as_str));
         let n = g.run(dir, &args).await?;
         (n.parse::<u64>()).map_err(|_| WorkspaceError::Git(format!("rev-list said {n}")))
@@ -420,17 +571,51 @@ async fn ahead(
     Ok(out)
 }
 
-/// The git repos inside `folder`, without the one it is. Links are not followed.
-fn inner_repos(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let (mut found, mut todo) = (Vec::new(), vec![folder.to_path_buf()]);
-    while let Some(dir) = todo.pop() {
+/// The git repos inside `folder`, without the one it is, and the files outside all of them. Links
+/// are not followed.
+fn inner_repos(folder: &Path) -> std::io::Result<(Vec<PathBuf>, Vec<String>)> {
+    let (mut found, mut loose) = (Vec::new(), Vec::new());
+    let mut todo = vec![(folder.to_path_buf(), false)];
+    while let Some((dir, in_repo)) = todo.pop() {
+        let repo = dir.join(".git").symlink_metadata().is_ok();
+        if repo && dir != folder {
+            found.push(dir.clone());
+        }
+        let in_repo = in_repo || repo;
         for entry in std::fs::read_dir(&dir)? {
             let entry = entry?;
+            let path = entry.path();
             if entry.file_name() == ".git" {
-                if dir != folder {
-                    found.push(dir.clone());
-                }
-            } else if entry.file_type()?.is_dir() {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                todo.push((path, in_repo));
+            } else if !in_repo {
+                let name = path.strip_prefix(folder).unwrap_or(&path);
+                loose.push(name.display().to_string());
+            }
+        }
+    }
+    found.sort();
+    loose.sort();
+    Ok((found, loose))
+}
+
+/// The git folders of submodules, also of ones that are not checked out.
+fn git_folders(modules: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let (mut found, mut todo) = (Vec::new(), vec![modules.to_path_buf()]);
+    while let Some(dir) = todo.pop() {
+        if !dir.exists() {
+            continue;
+        }
+        if dir.join("HEAD").exists() && dir.join("objects").exists() {
+            todo.push(dir.join("modules"));
+            found.push(dir);
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
                 todo.push(entry.path());
             }
         }

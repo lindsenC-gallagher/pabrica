@@ -2,8 +2,8 @@
 
 use pabrica_core::ghplus::Asked;
 use pabrica_core::{
-    CheckRollup, CheckRun, Comment, Mergeable, MyReview, MyReviewState, PrRef, PrSnapshot, PrState,
-    ReviewDecision, ReviewThreadView, Timestamp,
+    CheckRollup, CheckRun, Comment, HostMerge, Mergeable, MyReview, MyReviewState, PrRef,
+    PrSnapshot, PrState, ReviewDecision, ReviewThreadView, Timestamp,
 };
 use serde::Deserialize;
 
@@ -698,7 +698,13 @@ impl PrNode {
             ("MERGEABLE", _) => Mergeable::Mergeable,
             _ => Mergeable::Unknown,
         };
+        let host = match self.merge_state_status.as_deref() {
+            _ if mergeable == Mergeable::Unknown => HostMerge::Checking,
+            Some("CLEAN" | "UNSTABLE" | "HAS_HOOKS") => HostMerge::Allows,
+            _ => HostMerge::Silent,
+        };
         PrSnapshot {
+            host,
             pr: pr.clone(),
             title: self.title.clone(),
             state: match self.state.as_str() {

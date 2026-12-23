@@ -51,6 +51,22 @@ pub(super) fn confirm_text(title: &str, method: &str, mine: bool) -> ConfirmText
     }
 }
 
+/// A question of the engine, as its dialog shows it.
+struct Card {
+    id: String,
+    text: ConfirmText,
+    per_connection: bool,
+}
+
+/// The questions of the engine: one on screen, the others wait behind it.
+#[derive(Default)]
+pub(super) struct Questions {
+    shown: Option<(String, gpui_component::dialog::DialogId)>,
+    waiting: std::collections::VecDeque<Card>,
+    /// How many wait. The dialog is built while the workspace draws, so it cannot ask it.
+    behind: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
 impl Workspace {
     /// Opens the feed on `group` (`None` for all); the same group again closes it.
     pub(super) fn open_feed(
@@ -158,10 +174,16 @@ impl Workspace {
                 self.confirm(id, text, per_connection, window, cx)
             }
             Event::ConfirmEnded { id, why } => {
-                let asked = self.asked.iter().position(|(q, _)| *q == id);
-                if let Some((_, dialog)) = asked.map(|i| self.asked.remove(i)) {
+                if let Some((_, dialog)) = self.asked.shown.take_if(|(q, _)| *q == id) {
                     window.close_dialog_by_id(dialog, cx);
                     window.push_notification(why, cx);
+                    self.next_card(window, cx);
+                } else if let Some(i) = self.asked.waiting.iter().position(|c| c.id == id)
+                    && let Some(card) = self.asked.waiting.remove(i)
+                {
+                    self.count_cards(window);
+                    // I never saw this one, so the message names it.
+                    window.push_notification(format!("{}\n{why}", card.text.head), cx);
                 }
             }
             _ => {}
@@ -171,7 +193,7 @@ impl Workspace {
     /// Asks you to allow a command an API client or agent wants to run, e.g. a merge. An API
     /// client's call can also be allowed for its whole connection, for 10 minutes (DECISIONS C7).
     /// Closing the dialog leaves it unanswered; the engine denies it after a while. Esc on my
-    /// own question answers no at once.
+    /// own question answers no at once. One question shows at a time.
     pub(super) fn confirm(
         &mut self,
         id: String,
@@ -180,8 +202,50 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let engine = self.engine.clone();
+        let card = Card {
+            id,
+            text,
+            per_connection,
+        };
+        self.asked.waiting.push_back(card);
+        if self.asked.shown.is_none() || !window.has_active_dialog(cx) {
+            self.next_card(window, cx);
+        }
+        self.count_cards(window);
+    }
+
+    fn count_cards(&self, window: &mut Window) {
+        self.asked.behind.set(self.asked.waiting.len());
+        window.refresh();
+    }
+
+    /// The question `id` has its answer, or I closed it: the next one shows.
+    fn card_done(ws: &gpui::WeakEntity<Self>, id: String, window: &mut Window, cx: &mut gpui::App) {
+        let ws = ws.clone();
+        // Its dialog closes after this, and would take the new one with it.
+        window.defer(cx, move |window, cx| {
+            let _ = ws.update(cx, |w, cx| {
+                if w.asked.shown.take_if(|(q, _)| *q == id).is_some() {
+                    w.next_card(window, cx);
+                }
+            });
+        });
+    }
+
+    fn next_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.asked.shown = None;
+        let Some(card) = self.asked.waiting.pop_front() else {
+            return;
+        };
+        self.count_cards(window);
+        let Card {
+            id,
+            text,
+            per_connection,
+        } = card;
+        let (engine, behind) = (self.engine.clone(), self.asked.behind.clone());
         let (question, ws) = (id.clone(), cx.entity().downgrade());
+        let opened = cx.background_executor().now();
         let dialog = window.open_alert_dialog(cx, move |alert, window, cx| {
             let answer = |label: &'static str, key, allow: bool, for_connection: bool| {
                 let (engine, id, ws) = (engine.clone(), id.clone(), ws.clone());
@@ -193,9 +257,9 @@ impl Workspace {
                         allow,
                         for_connection,
                     };
-                    let _ = ws.update(cx, |w, _| w.asked.retain(|(q, _)| *q != id));
                     send(&engine, cmd, cx);
                     window.close_dialog(cx);
+                    Self::card_done(&ws, id, window, cx);
                 };
                 match key {
                     Some(letter) => Answer::new(name, label, letter, run),
@@ -211,6 +275,11 @@ impl Workspace {
             buttons.push(answer(text.yes, Some('y'), true, false).primary());
             let (engine, id, ws) = (engine.clone(), id.clone(), ws.clone());
             let mine = text.mine;
+            let more = match behind.get() {
+                0 => None,
+                1 => Some("1 more question waits behind this one.".to_owned()),
+                n => Some(format!("{n} more questions wait behind this one.")),
+            };
             let alert = alert
                 .title(text.head.clone())
                 .width(px(560.))
@@ -230,10 +299,16 @@ impl Workspace {
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(c)
-                        })),
+                        }))
+                        .children(
+                            more.map(|m| div().debug_selector(|| "confirm-more".into()).child(m)),
+                        ),
                 )
-                .on_cancel(move |_, _, cx| {
-                    let _ = ws.update(cx, |w, _| w.asked.retain(|(q, _)| *q != id));
+                .on_cancel(move |_, window, cx| {
+                    if ask::too_early(opened, cx) {
+                        return false;
+                    }
+                    Self::card_done(&ws, id.clone(), window, cx);
                     if mine {
                         let cmd = Command::AppConfirm {
                             id: id.clone(),
@@ -244,9 +319,9 @@ impl Workspace {
                     }
                     true
                 });
-            ask::answers(alert, buttons)
+            ask::answers_from(alert, buttons, Some(opened))
         });
-        self.asked.push((question, dialog));
+        self.asked.shown = Some((question, dialog));
     }
 
     /// The tab in front of the page, for `app.screen`, with what it shows.

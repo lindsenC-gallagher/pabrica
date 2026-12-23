@@ -240,7 +240,8 @@ pub mod detail {
             ResolvedThreads,
             Translations,
             DraftComment,
-            DraftReply
+            DraftReply,
+            DropNote
         ]
     );
 }
@@ -1364,6 +1365,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         "PR: draft a reply to the thread at the cursor",
         false,
     ),
+    s(
+        "m n",
+        Some(DETAIL),
+        || Box::new(detail::DropNote),
+        DETAIL_GROUP,
+        "Drop the note that waits for the agent",
+        false,
+    ),
     // From inside the terminal too, so its keys do not trap you there.
     s(
         "ctrl-shift-t",
@@ -1613,9 +1622,12 @@ pub const FILES_GROUP: &str = "Files";
 pub const VIM_GROUP: &str = "Vim";
 /// Vim keys stay out of text boxes and the terminal, which need the plain letters and Space.
 const NOT_TYPING: &str = "!Input && !Terminal";
-/// Moving between panes also works from the REST page's editors, which hold the keys all the time.
+/// Moving between panes also works from the REST page's editors, which hold the keys all the time,
+/// and from a code editor in vim's normal mode.
 /// Matched on the editor itself, so Ctrl+H beats its Replace.
-const PANES: &str = "(!Input && !Terminal) || (RestEditor > Input)";
+const PANES: &str = "(!Input && !Terminal) || (RestEditor > Input) || (VimNormal > Input)";
+/// App keys that mean nothing to the editor's own vim, so they work from its normal mode too.
+const NOT_INSERTING: &str = "(!Input && !Terminal) || (VimNormal > Input)";
 /// Back and forward, except in the text panes where Ctrl+F and Ctrl+B page the text.
 const NOT_PAGING: &str = "!Input && !Terminal && !Detail && !ChatPanel && !KeySheet";
 /// A web tab or the PRs page: not the board, whose `d d` and `u` win, nor a pane with its own `d` and `u`.
@@ -1659,7 +1671,7 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "shift-h",
-        Some(NOT_TYPING),
+        Some(NOT_INSERTING),
         || Box::new(PrevAppTab),
         VIM_GROUP,
         "Previous tab",
@@ -1667,7 +1679,7 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "shift-l",
-        Some(NOT_TYPING),
+        Some(NOT_INSERTING),
         || Box::new(NextAppTab),
         VIM_GROUP,
         "Next tab",
@@ -1733,7 +1745,7 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
     s(
         "space",
         // In a popover or a menu it works what has the keys.
-        Some("!Input && !Terminal && !PopoverContent && !PopupMenu"),
+        Some("(!Input && !Terminal && !PopoverContent && !PopupMenu) || (VimNormal > Input)"),
         || Box::new(Leader),
         VIM_GROUP,
         "Leader menu",
@@ -1783,6 +1795,8 @@ pub fn bind(cx: &mut App) {
     // As in any menu: Space picks too, where the library has only Enter.
     let pick = gpui_component::dialog::Confirm { secondary: false };
     cx.bind_keys([KeyBinding::new("space", pick, Some("PopupMenu"))]);
+    let tabs = crate::form_frame::tab_keys(cx);
+    cx.bind_keys(tabs);
     cx.on_action(|_: &Quit, cx| crate::unsaved::quit(cx));
     cx.on_action(|_: &UndoDelete, cx| {
         crate::undo::undo_last(cx);

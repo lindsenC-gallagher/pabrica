@@ -98,6 +98,22 @@ const fn group(key: &'static str, label: &'static str, entries: &'static [Entry]
     }
 }
 
+/// A menu row's height, and how wide a column is at least and at most, at the normal text size.
+pub const ROW_H: f32 = 26.0;
+const COL_W: (f32, f32) = (216.0, 300.0);
+
+/// How many columns the menu needs so its `own` entries and the `page`'s fit in `w` x `h`, and how
+/// wide each is.
+pub fn columns(own: usize, page: usize, w: f32, h: f32) -> (usize, f32) {
+    let most = ((w / (COL_W.0 + 8.0)) as usize).max(2);
+    let tall = |cols: usize| {
+        let rows = own.div_ceil(cols) + page.div_ceil(cols) + usize::from(page > 0);
+        rows as f32 * (ROW_H + 2.0)
+    };
+    let cols = (2..most).find(|c| tall(*c) <= h).unwrap_or(most);
+    (cols, (w / cols as f32 - 8.0).clamp(COL_W.0, COL_W.1))
+}
+
 /// The menu Space opens.
 pub static ROOT: &[Entry] = &[
     run("/", "pabrica::OpenPalette"),

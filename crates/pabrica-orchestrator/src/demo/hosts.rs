@@ -325,6 +325,7 @@ fn seeded_detail(s: PrSnapshot, now: Timestamp) -> PrDetail {
         })
         .collect();
     PrDetail {
+        checks_cut: false,
         author: author.into(),
         body_md: body.into(),
         checks,
@@ -540,6 +541,7 @@ impl Provider for DemoGithub {
         };
         let facts = self.facts(&pr, &new.head, &new.base).await;
         let s = PrSnapshot {
+            host: Default::default(),
             pr: pr.clone(),
             title: new.title.clone(),
             state: PrState::Open,

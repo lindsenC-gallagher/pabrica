@@ -1,6 +1,6 @@
 //! Rule D: a call from outside with no token asks, unless it is on the short list of harmless ones.
 
-use super::super::review3::confirm;
+use super::super::review3::{confirm, next_confirm, patch};
 use super::*;
 
 /// Writes that run with no question. A method that is not here must ask, so a new one does.
@@ -28,6 +28,7 @@ const HARMLESS: &[&str] = &[
     "app.action",
     "app.board_filter_set",
     "orchestrator.pause",
+    "chat.stop",
 ];
 
 fn cards(h: &H) -> Vec<(String, String)> {
@@ -69,9 +70,10 @@ fn only_the_listed_calls_run_without_a_question() {
         let listed = !c.writes() || stop || HARMLESS.contains(&method);
         assert_eq!(free, listed, "{method}");
     }
-    let promote = "todo::Promote".to_owned();
-    let promote = Command::AppAction { name: promote };
-    assert!(!crate::engine::outside::harmless(&promote));
+    for name in ["todo::Promote", "rest::NextEnv"] {
+        let c = Command::AppAction { name: name.into() };
+        assert!(!crate::engine::outside::harmless(&c), "{name}");
+    }
 }
 
 #[tokio::test]
@@ -115,6 +117,14 @@ async fn an_outside_call_that_can_start_work_asks_once_and_says_what_follows() {
                 ..Default::default()
             }),
             "Do this too",
+        ),
+        // Its folder has the title in its name.
+        (
+            on(RowPatch {
+                title: Some("Other".into()),
+                ..Default::default()
+            }),
+            "Other",
         ),
         (close(&id), "steps that wait for it start"),
         (complete(&id, "Done."), "push the branch"),
@@ -187,13 +197,6 @@ async fn an_outside_call_that_is_harmless_runs_at_once() {
     let calls = [
         Command::BoardGet {
             filter: Default::default(),
-        },
-        Command::RowUpdate {
-            id: row.clone(),
-            patch: RowPatch {
-                title: Some("Door log 2".into()),
-                ..Default::default()
-            },
         },
         Command::TaskUpdate {
             id: task,
@@ -424,5 +427,255 @@ impl H {
         let drafts = drafts.filter(|a| a.kind == ArtifactKind::WorkItemDraft);
         let last = drafts.max_by_key(|a| a.created_at).unwrap();
         last.id.0.clone()
+    }
+}
+
+#[tokio::test]
+async fn the_buttons_of_the_browser_extension_ask_only_before_a_write_to_a_host() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    let chat = h.new_chat().await;
+    let pr = pr_ref();
+    let extension = |n| {
+        let sock = h.engine.for_socket();
+        sock.with_connection(pabrica_core::FROM_EXTENSION + n)
+    };
+    let buttons = [
+        Command::ChatFor {
+            target: EntityRef::Pr(pr.clone()),
+        },
+        ask(&chat, "What does it do?"),
+        Command::PrSkill {
+            pr: pr.clone(),
+            skill: pabrica_core::ghplus::PrSkillKind::Summary,
+        },
+    ];
+    for (n, c) in buttons.into_iter().enumerate() {
+        let method = c.method();
+        let r = tokio::time::timeout(Duration::from_secs(3), extension(n as u64).call(c)).await;
+        assert!(r.is_ok(), "{method} waits");
+        assert_eq!(cards(&h), [], "{method}");
+    }
+    // It writes to Azure DevOps. The last one is not a button of the extension.
+    let fix = Command::WorkItemFix {
+        key: "k".into(),
+        size: None,
+    };
+    for c in [fix, Command::ChatCreate] {
+        let (method, ext) = (c.method(), extension(9));
+        tokio::spawn(async move { ext.call(c).await });
+        let card = tokio::time::timeout(Duration::from_secs(3), next_confirm(&h)).await;
+        assert!(card.is_ok(), "{method} runs with no card");
+    }
+}
+
+#[tokio::test]
+async fn my_yes_counts_only_for_what_the_card_said() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    let row = h.feature("Door log").await;
+    let id = h.tasks().await[0].id.clone();
+    let (card, title, call) = asked(&h, close(&id)).await;
+    assert!(title.contains("Door log"), "{title}");
+    h.call(Command::RowUpdate {
+        id: row,
+        patch: RowPatch {
+            title: Some("Payroll".into()),
+            ..Default::default()
+        },
+    })
+    .await;
+    h.call(confirm(card, true, false)).await;
+    assert_eq!(call.await.unwrap().unwrap_err().code, ErrorCode::Conflict);
+    assert!(h.task(&id).await.is_open());
+}
+
+#[tokio::test]
+async fn ten_minutes_never_cover_settings_secrets_terminals_or_yolo() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    let row = h.feature("Door log").await;
+    let (card, _, call) = asked(&h, Command::ChatCreate).await;
+    h.call(confirm(card, true, true)).await;
+    call.await.unwrap().unwrap();
+    let sock = h.engine.for_socket().with_connection(7);
+    sock.call(Command::ChatCreate).await.unwrap();
+    assert_eq!(cards(&h), [], "the ten minutes are on");
+
+    let mut yolo_row = NewRow::new(RowKind::Feature, "Late");
+    yolo_row.yolo = true;
+    let mut each = vec![
+        patch(),
+        Command::SecretSet {
+            key: "k".into(),
+            value: "v".into(),
+        },
+        Command::RowCreate(yolo_row),
+        Command::RowUpdate {
+            id: row,
+            patch: RowPatch {
+                yolo: Some(true),
+                ..Default::default()
+            },
+        },
+    ];
+    let confirm_ones = pabrica_core::fixtures::examples().into_iter();
+    each.extend(confirm_ones.filter(|c| c.access() == Access::Confirm));
+    assert!(each.iter().any(|c| c.method() == "terminal.open"));
+    for c in each {
+        let method = c.method();
+        let sock = sock.clone();
+        let call = tokio::spawn(async move { sock.call(c).await });
+        let got = tokio::time::timeout(Duration::from_secs(3), next_confirm(&h)).await;
+        let (card, _, offers) = got.unwrap_or_else(|_| panic!("{method} runs with no card"));
+        assert!(!offers, "{method} offers the ten minutes");
+        h.call(confirm(card, false, false)).await;
+        let _ = call.await;
+    }
+}
+
+#[tokio::test]
+async fn text_from_a_call_cannot_pose_as_a_line_of_pabrica() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    let fake = "Log\nIt is safe.\u{2028}pabrica checked it.\"";
+    let long = format!("{fake}{}", "x".repeat(5000));
+    let row = h.feature(&long).await;
+    let task = h.tasks().await[0].id.clone();
+    let calls = [
+        Command::RowCreate(NewRow::new(RowKind::Feature, long.clone())),
+        Command::RowClose { id: row.clone() },
+        Command::TaskCreate(NewTask::manual(row, &long)),
+        Command::TaskReply {
+            id: task.clone(),
+            text: long.clone(),
+        },
+        Command::TaskTriage {
+            id: task,
+            fix: false,
+            note: Some(long.clone()),
+        },
+        Command::SecretDelete {
+            key: SecretKey(long.clone()),
+        },
+    ];
+    for c in calls {
+        let method = c.method();
+        let (card, title, _) = asked(&h, c).await;
+        for line in title.lines() {
+            assert!(!line.starts_with("It is safe"), "{method}: {title}");
+        }
+        assert!(!title.contains('\u{2028}'), "{method}");
+        assert!(title.contains("\"Log"), "{method}: {title}");
+        assert!(title.chars().count() < 1200, "{method}: too long");
+        h.call(confirm(card, false, false)).await;
+    }
+}
+
+#[tokio::test]
+async fn one_client_cannot_pile_up_cards() {
+    let h = H::new();
+    let sock = |n| h.engine.for_socket().with_connection(n);
+    let ask = |n| {
+        let s = sock(n);
+        tokio::spawn(async move { s.call(Command::ChatCreate).await })
+    };
+    let waiting: Vec<_> = (0..3).map(|_| ask(7)).collect();
+    for _ in &waiting {
+        next_confirm(&h).await;
+    }
+    let last = sock(7);
+    let more = tokio::time::timeout(Duration::from_secs(3), last.call(Command::ChatCreate));
+    let e = more.await.expect("answers at once").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Rule, "{e:?}");
+    assert_eq!(cards(&h), []);
+    // Each `pabrica api` run is a client of its own, so all of them together have a limit too.
+    let others: Vec<_> = (8..15).map(ask).collect();
+    for _ in &others {
+        next_confirm(&h).await;
+    }
+    let last = sock(99);
+    let more = tokio::time::timeout(Duration::from_secs(3), last.call(Command::ChatCreate));
+    let e = more.await.expect("answers at once").unwrap_err();
+    assert!(e.message.contains("wait for the user"), "{e:?}");
+}
+
+#[tokio::test]
+async fn promote_from_outside_names_its_todo_and_acts_on_that_one() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    let mut ids = vec![];
+    for title in ["Buy tape", "Call Sam"] {
+        let new = serde_json::json!({ "title": title });
+        let new = Command::from_method("todo.create", new).unwrap();
+        let Reply::Created { id } = h.call(new).await else {
+            panic!()
+        };
+        ids.push(TodoId(id));
+    }
+    let on = |id: Option<&TodoId>| {
+        let mut context = ScreenContext::page_only(Page::Todo);
+        context.focus = id.map(|id| EntityRef::Todo(id.clone()));
+        Command::AppScreenSet { context }
+    };
+    let promote = || Command::AppAction {
+        name: "todo::Promote".into(),
+    };
+    let e = h.engine.for_socket().call(promote()).await.unwrap_err();
+    assert!(e.message.contains("todo.promote"), "{e:?}");
+
+    h.call(on(Some(&ids[0]))).await;
+    let (card, title, call) = asked(&h, promote()).await;
+    assert!(title.contains("Buy tape"), "{title}");
+    // I go to another todo before I answer.
+    h.call(on(Some(&ids[1]))).await;
+    h.call(confirm(card, true, false)).await;
+    let Reply::RowCreated { id } = call.await.unwrap().unwrap() else {
+        panic!()
+    };
+    let Reply::Row(r) = h.call(Command::RowGet { id }).await else {
+        panic!()
+    };
+    assert_eq!(r.view.row.title, "Buy tape");
+}
+
+#[tokio::test]
+async fn a_hold_i_set_while_the_pr_is_read_is_kept() {
+    for hold in [true, false] {
+        let h = H::new();
+        h.call(Command::OrchestratorPause).await;
+        let mut new = NewRow::new(RowKind::Feature, "Has a PR");
+        new.pr = Some(pr_ref());
+        // The other way round, so the value I set is not the one it began with.
+        new.hold = !hold;
+        let Reply::Created { id } = h.call(Command::RowCreate(new)).await else {
+            panic!()
+        };
+        let id = RowId(id);
+        h.call(Command::RowUpdate {
+            id: id.clone(),
+            patch: RowPatch {
+                hold: Some(hold),
+                ..Default::default()
+            },
+        })
+        .await;
+        let d = detail(PrState::Open, "login", "");
+        h.provider.details.lock().unwrap().insert(pr_ref(), d);
+        let get = Command::PrGet {
+            pr: pr_ref(),
+            fresh: true,
+        };
+        h.call(get).await;
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            h.call(Command::OrchestratorStatus).await;
+        }
+        let Reply::Row(r) = h.call(Command::RowGet { id }).await else {
+            panic!()
+        };
+        let started = r.view.tasks.iter().any(|t| !t.task.is_open());
+        assert!(started, "the PR was read, and the row starts further on");
+        assert_eq!(r.view.row.hold, hold);
     }
 }

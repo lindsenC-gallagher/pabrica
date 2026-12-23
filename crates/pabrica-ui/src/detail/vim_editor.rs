@@ -11,6 +11,9 @@ pub fn holds_keys(vim: Option<&Vim>) -> bool {
     vim.is_some_and(|v| v.mode != Mode::Insert)
 }
 
+/// The key context around an editor whose vim is out of insert mode, for the app's own vim keys.
+pub const NORMAL: &str = "VimNormal";
+
 /// One key from an interceptor, ahead of the editor's own bindings. None when it is not vim's: a
 /// Ctrl or Alt key, insert mode typing, or the editor has no focus. Pass the answer to [`carry_out`].
 pub fn press(
@@ -31,6 +34,10 @@ pub fn press(
         (k, _) => k,
     };
     if vim.mode == Mode::Insert && key != "escape" {
+        return None;
+    }
+    // The leader menu and the app's tabs, which vim style has on keys this vim has no use for.
+    if matches!(key, " " | "H" | "L") && vim.idle() && crate::keymap::ActiveKeys::get(cx).vim() {
         return None;
     }
     // Esc shuts the editor's list or hover, and leaves insert mode with the same press.

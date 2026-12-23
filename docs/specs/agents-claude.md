@@ -110,7 +110,7 @@ What this does not cover:
 
 1. **The token.** A call with an agent's token is held to that session's task and row (or to what a chat may do).
 2. **Where the caller runs.** A client in an agent's job or under its process must send the token. A client that is gone or cannot be opened counts as unknown and must send one too, while any agent runs.
-3. **Your OK in the window.** A call with no token, which is what an escaped process looks like, may read everything. But `config.patch`, `secret.set`, `secret.delete`, `terminal.*` and any write to a task or row a running agent owns wait for a card in the window: Allow once, Allow for 10 minutes (every request on that connection), or Deny. No answer in two minutes is a deny. The window itself is never asked.
+3. **Your OK in the window.** A call with no token, which is what an escaped process looks like, may read everything. But `config.patch`, `secret.set`, `secret.delete`, `terminal.*` and any write to a task or row a running agent owns wait for a card in the window: Allow once, Allow for 10 minutes (every request on that connection, but never settings, secrets, terminals or YOLO), or Deny. No answer in two minutes is a deny. The window itself is never asked.
 4. **No fetches for agents.** `image.get` sends my token to the provider, and `web.icon` and `web.title` reach any URL, so all three are `ReadNoSession`: refused for agent and chat sessions. `image.get` only fetches upload and attachment routes.
 5. **Chats cannot approve themselves.** `chat.confirm` and `chat.set_allow_writes` only work from the window, and `app.action` never works from a chat. A chat that tries one is denied at once, with no card.
 

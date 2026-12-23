@@ -3,8 +3,8 @@
 use gpui::prelude::FluentBuilder as _;
 
 use gpui::{
-    Action, AppContext, Context, FocusHandle, Focusable, IntoElement, ParentElement, Styled,
-    Window, div, px,
+    Action, AppContext, Context, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    ParentElement, StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 use gpui_component::{ActiveTheme, h_flex, kbd::Kbd, v_flex};
 use pabrica_core::{EntityRef, Page, Route};
@@ -24,8 +24,16 @@ use crate::sidebar::{self};
 
 use super::*;
 
+/// What is around the leader menu's entries, from the window's top to its bottom.
+const LEADER_ROUND: f32 = 104.0;
+
 impl Workspace {
     pub(super) fn show(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        if let Route::Entity(EntityRef::Task(task)) = &route
+            && self.show_session_of(task, window, cx)
+        {
+            return;
+        }
         // Any page change shows the app; the tabs stay open.
         self.active_tab = None;
         self.active_pin = None;
@@ -57,8 +65,8 @@ impl Workspace {
         self.detail = detail_target(self.open.as_ref()).map(|target| {
             let pane = cx.new(|cx| DetailPane::new(self.engine.clone(), target, cx));
             let sub = cx.subscribe_in(&pane, window, |this, _, ev: &DetailEvent, window, cx| {
-                if let DetailEvent::OpenFiles { row, title } = ev {
-                    return this.open_files(row.clone(), title.clone(), window, cx);
+                if this.leads_elsewhere(ev, window, cx) {
+                    return;
                 }
                 // FocusBoard only moves focus, so a released terminal keeps its pane.
                 if *ev == DetailEvent::Close {
@@ -148,8 +156,25 @@ impl Workspace {
         }
     }
 
+    /// The keys are for a terminal on show, also while its pane still loads and does not draw it.
+    pub(super) fn terminal_has_keys(&self, window: &Window, cx: &Context<Self>) -> bool {
+        let pane = match self.active_tab.and_then(|i| self.tabs.get(i)) {
+            Some(super::Tab::Session { pane, .. }) => Some(pane.clone()),
+            Some(_) => None,
+            None => (self.detail.as_ref().map(|d| d.0.clone()))
+                .or_else(|| self.board.read(cx).detail_pane())
+                .filter(|_| self.page == Page::Board || self.detail.is_some()),
+        };
+        pane.is_some_and(|p| p.read(cx).terminal_keyed(window, cx))
+    }
+
     /// Hands focus back to the page on show, so its own keys (the board's hjkl, d d) work again.
     pub(super) fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(super::Tab::Files { view, .. }) = self.active_tab.and_then(|i| self.tabs.get(i))
+        {
+            let back = self.focus.clone();
+            return view.update(cx, |f, cx| f.focus_tree(back, window, cx));
+        }
         match self.page {
             _ if self.active_tab.is_some() || self.preview.is_some() => {
                 window.focus(&self.focus, cx)
@@ -271,10 +296,13 @@ impl Workspace {
             self.ask_claude(window, cx);
         } else if is(&keymap::NextAppTab) {
             self.step_tab(true, cx);
+            self.focus_page(window, cx);
         } else if is(&keymap::PrevAppTab) {
             self.step_tab(false, cx);
+            self.focus_page(window, cx);
         } else if is(&keymap::CloseAppTab) {
             self.close_shown_tab(cx);
+            self.focus_page(window, cx);
         } else if is(&NewChat) {
             self.open_chat(window, cx);
             self.chat_panel.update(cx, |c, cx| c.new_chat(cx));
@@ -401,16 +429,27 @@ impl Workspace {
         let theme = cx.theme();
         let page = leader::w_menu(self.focused_panel(window, cx), self.page)
             .filter(|_| std::ptr::eq(menu, leader::ROOT));
-        let mut items = h_flex().flex_wrap().gap_1().w(px(440.0));
         // The root lists this page's keys too, under `w`.
         let page_items = page.map(|(name, entries)| (name, entries.iter().map(move |e| (e, true))));
-        let rows = menu
+        let rows: Vec<_> = menu
             .iter()
             .filter(|e| !(page.is_some() && e.key == "w") && e.shows_on(self.page))
             .map(|e| (e, false))
-            .chain(page_items.into_iter().flat_map(|(_, it)| it));
+            .chain(page_items.into_iter().flat_map(|(_, it)| it))
+            .collect();
+        let of_page = rows.iter().filter(|r| r.1).count();
+        let scale = panel::text_scale(cx);
+        let room = (window.viewport_size() - gpui::size(px(80.0), px(LEADER_ROUND)))
+            .map(|p| f32::from(p) / scale);
+        let (cols, col_w) = leader::columns(rows.len() - of_page, of_page, room.width, room.height);
+        let mut items = h_flex()
+            .flex_wrap()
+            .gap_x_2()
+            .gap_y_0p5()
+            .w(gpui::rems(cols as f32 * (col_w + 8.0) / 16.0));
+        let last = rows.len();
         let mut in_page = false;
-        for (e, of_page) in rows {
+        for (i, (e, of_page)) in rows.into_iter().enumerate() {
             if of_page && !in_page {
                 in_page = true;
                 let name = page.map_or("", |p| p.0);
@@ -425,7 +464,9 @@ impl Workspace {
             }
             items = items.child(
                 h_flex()
-                    .w(px(216.0))
+                    .when(i + 1 == last, |d| d.debug_selector(|| "leader-last".into()))
+                    .w(gpui::rems(col_w / 16.0))
+                    .h(gpui::rems(leader::ROW_H / 16.0))
                     .gap_2()
                     .text_sm()
                     .child(Kbd::label(display_keys(e.key)))
@@ -438,6 +479,7 @@ impl Workspace {
             );
         }
         let head = h_flex()
+            .debug_selector(|| "leader-title".into())
             .justify_between()
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
             .child(
@@ -458,7 +500,13 @@ impl Workspace {
                 .rounded_md()
                 .shadow_lg()
                 .child(head)
-                .child(items)
+                .child(
+                    div()
+                        .id("leader-items")
+                        .max_h(window.viewport_size().height - px(LEADER_ROUND))
+                        .overflow_y_scroll()
+                        .child(items),
+                )
                 .into_any_element(),
         )
     }
@@ -474,6 +522,93 @@ impl Workspace {
             Pane::Right
         } else {
             Pane::Page
+        }
+    }
+
+    /// The status bar's keys: those of the pane that has the focus, most useful first.
+    pub(super) fn footer_keys(
+        &self,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> &'static [&'static str] {
+        let vim = crate::keymap::ActiveKeys::get(cx).vim();
+        let panel = self.focused_panel(window, cx);
+        let pane = (self.pr_beside(cx))
+            .or_else(|| self.detail.as_ref().map(|d| d.0.clone()))
+            .or_else(|| self.board.read(cx).detail_pane());
+        let terminal = pane.and_then(|p| p.read(cx).terminal().cloned());
+        if terminal.is_some_and(|t| t.focus_handle(cx).is_focused(window)) {
+            return &["Ctrl+\\ Ctrl+N leave the terminal"];
+        }
+        if window.has_focused_input(cx) {
+            return match panel {
+                // In the default style Esc closes the chat from its box too.
+                Some(leader::Panel::Chat) if !vim => &["Esc close"],
+                _ => &["Esc leave the box"],
+            };
+        }
+        match (self.current_pane(window, cx), panel) {
+            (_, Some(leader::Panel::Detail)) if vim => &[
+                "j k line",
+                "[ ] tabs",
+                "Esc close",
+                "Space menu",
+                "Ctrl+H page",
+                "d u half page",
+                "g x links",
+            ],
+            (_, Some(leader::Panel::Detail)) => &[
+                "j k line",
+                "[ ] tabs",
+                "Esc close",
+                "d u half page",
+                "g x links",
+            ],
+            (_, Some(leader::Panel::Feed)) => &[
+                "j k move",
+                "Enter open",
+                "Esc close",
+                "h l tabs",
+                "x dismiss",
+                "s snooze",
+                "Shift+A all read",
+            ],
+            (_, Some(leader::Panel::Chat)) => &[
+                "j k move",
+                "Enter type",
+                "Esc close",
+                "m model",
+                "e effort",
+                "y copy",
+            ],
+            (Pane::Sidebar, _) => &["j k move", "Enter open", "p pin", "g g top", "Shift+G end"],
+            _ if self.page != Page::Board
+                || self.active_tab.is_some()
+                || self.preview.is_some() =>
+            {
+                &[]
+            }
+            // Vim style has no Alt or Ctrl keys: rank and shell are under the leader.
+            _ if vim => &[
+                "hjkl move",
+                "Enter open",
+                "Space menu",
+                "n row",
+                "t task",
+                "c close",
+                "dd close row",
+                "Space w k/j rank",
+                "Space w t shell",
+            ],
+            _ => &[
+                "hjkl move",
+                "Enter open",
+                "n row",
+                "t task",
+                "c close",
+                "Alt+↑↓ rank",
+                "Ctrl+T shell",
+            ],
         }
     }
 

@@ -31,6 +31,11 @@ impl State {
                 }
                 let old_pr = self.rows[i].pr.clone();
                 let old_yolo = self.rows[i].yolo;
+                // What I set now is also what it gets when its PR has been read.
+                if let (Some(hold), Some(then)) = (patch.hold, self.auto_start_pending.get_mut(&id))
+                {
+                    *then = hold;
+                }
                 patch.apply(&mut self.rows[i]);
                 if let Some(p) = &self.rows[i].pr
                     && old_pr.as_ref() != Some(p)
@@ -119,6 +124,7 @@ impl State {
                 let merge_waits = self.merge_waits(&task);
                 Reply::Task(Box::new(TaskDetail {
                     runs_in,
+                    note_waits: self.note_waits(&id).map(str::to_owned),
                     merge_waits,
                     view: self.source().task_view(task),
                     row,
@@ -287,6 +293,10 @@ impl State {
             }
             TaskSnooze { id, until } => {
                 self.snooze_task(&id, until, now)?;
+                Reply::Ok
+            }
+            TaskDropNote { id } => {
+                self.drop_note(&id)?;
                 Reply::Ok
             }
             TaskMove { id, to } => {

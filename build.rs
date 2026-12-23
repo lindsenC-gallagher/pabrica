@@ -21,6 +21,10 @@ fn main() {
         embed_resource::compile("assets/pabrica.rc", embed_resource::NONE)
             .manifest_optional()
             .unwrap();
+        // Windows gives 1 MB, and a debug build draws big forms with more. Linux and macOS give 8.
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-arg-bins=/STACK:16777216");
+        }
     }
 }
 

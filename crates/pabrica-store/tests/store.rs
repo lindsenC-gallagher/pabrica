@@ -506,6 +506,7 @@ fn remote_snapshots_and_details_round_trip() {
     assert_eq!(s.work_item_snapshots().unwrap().len(), st.work_items.len());
 
     let pr = PrDetail {
+        checks_cut: false,
         snapshot: st.prs[0].clone(),
         author: "sam".into(),
         body_md: "Adds the flux capacitor".into(),

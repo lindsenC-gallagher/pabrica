@@ -246,6 +246,8 @@ impl Docs {
             } else {
                 b.top() - h / 2.
             };
+            // The column may be past the edge of a pane that got narrower.
+            let x = x.min(vb.right() - px(1.));
             while y > vb.top() && y < vb.bottom() {
                 if let Some(n) = self.hit(&c.doc, point(x, y), cx)
                     && let Some(nb) = self.bounds(&n, cx)
@@ -265,7 +267,8 @@ impl Docs {
                 } else {
                     vb.bottom() - px(2.)
                 };
-                if let Some(n) = self.hit(&d, point(x, y), cx) {
+                let at = point(x.min(vb.right() - px(1.)), y);
+                if let Some(n) = self.hit(&d, at, cx) {
                     return Some((n, Some(x)));
                 }
             }

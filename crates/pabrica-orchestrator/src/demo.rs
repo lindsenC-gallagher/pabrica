@@ -310,14 +310,31 @@ impl crate::Workspaces for DemoWorkspaces {
     ) -> Result<crate::Workspace, crate::WorkspaceError> {
         self.0.ensure(row, repo, untrusted, clone).await
     }
-    async fn remove(
+    async fn undo_removal(
+        &self,
+        row: &pabrica_core::Row,
+        repo: Option<&pabrica_config::RepoConfig>,
+        untrusted: bool,
+    ) -> Result<(), crate::WorkspaceError> {
+        self.0.undo_removal(row, repo, untrusted).await
+    }
+    async fn check_removal(
         &self,
         row: &pabrica_core::Row,
         repo: Option<&pabrica_config::RepoConfig>,
         pr_head: Option<&str>,
         untrusted: bool,
+    ) -> Result<Vec<String>, crate::WorkspaceError> {
+        (self.0.check_removal(row, repo, pr_head, untrusted)).await
+    }
+    async fn remove(
+        &self,
+        row: &pabrica_core::Row,
+        repo: Option<&pabrica_config::RepoConfig>,
+        saved: &[String],
+        untrusted: bool,
     ) -> Result<(), crate::WorkspaceError> {
-        self.0.remove(row, repo, pr_head, untrusted).await
+        self.0.remove(row, repo, saved, untrusted).await
     }
     async fn delete_removed(
         &self,

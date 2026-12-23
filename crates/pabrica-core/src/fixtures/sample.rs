@@ -566,6 +566,7 @@ pub fn state(now: Timestamp) -> FakeState {
 
     let prs = vec![
         PrSnapshot {
+            host: Default::default(),
             pr: pr(42),
             title: "Door schedule editor".into(),
             state: PrState::Open,
@@ -584,6 +585,7 @@ pub fn state(now: Timestamp) -> FakeState {
             my_review: None,
         },
         PrSnapshot {
+            host: Default::default(),
             pr: pr(57),
             title: "Add retry policy".into(),
             state: PrState::Open,
@@ -713,6 +715,7 @@ pub fn state(now: Timestamp) -> FakeState {
         tasks: b.tasks,
         agents: agents(),
         sessions,
+        notes: Default::default(),
         artifacts: vec![Artifact {
             id: ArtifactId::from("art_plan"),
             row_id: RowId::from("row_feature"),

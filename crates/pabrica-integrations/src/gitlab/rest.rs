@@ -1,7 +1,7 @@
 //! REST v4 response shapes and their mapping onto the shared `PrSnapshot`.
 
 use pabrica_core::{
-    CheckRollup, CheckRun, Comment, Mergeable, PrRef, PrSnapshot, PrState, ProviderId,
+    CheckRollup, CheckRun, Comment, HostMerge, Mergeable, PrRef, PrSnapshot, PrState, ProviderId,
     ReviewDecision, ReviewThreadView, Timestamp,
 };
 use serde::Deserialize;
@@ -334,6 +334,38 @@ impl Mr {
         }
     }
 
+    /// What GitLab says about merging, apart from conflicts and a rebase.
+    fn host(&self) -> HostMerge {
+        let Some(mergeable) = self.mergeable() else {
+            return HostMerge::Checking;
+        };
+        let why = match self.detailed_merge_status.as_deref() {
+            _ if mergeable == Mergeable::Mergeable => return HostMerge::Allows,
+            _ if mergeable != Mergeable::Unknown => return HostMerge::Silent,
+            Some("ci_must_pass") => "its pipeline has to pass first",
+            Some("ci_still_running") => "its pipeline is still running",
+            Some("commits_status") => "its branch is gone or has no commits",
+            Some("discussions_not_resolved") => "some threads are not resolved",
+            Some("draft_status") => "it is a draft",
+            Some("jira_association_missing") => "its title or description has to name a Jira issue",
+            Some("locked_lfs_files") => "it changes LFS files that someone else has locked",
+            Some("locked_paths") => "it changes files that someone else has locked",
+            Some("merge_request_blocked") => "another merge request has to be merged first",
+            Some("merge_time") => "it can be merged only after a set time",
+            Some("not_approved") => "it still needs an approval",
+            Some("not_open") => "it is not open",
+            Some("requested_changes") => "changes were requested",
+            Some("security_policy_pipeline_check") => {
+                "every pipeline of its last commit has to pass first"
+            }
+            Some("security_policy_violations") => "it breaks a security policy",
+            Some("status_checks_must_pass") => "its status checks have not all passed",
+            Some("title_regex") => "its title does not follow the rule of the project",
+            other => return HostMerge::Refuses(other.unwrap_or_default().replace('_', " ")),
+        };
+        HostMerge::Refuses(why.into())
+    }
+
     fn review(&self, approvals: &Approvals) -> ReviewDecision {
         // `approved` is true with zero rules and zero approvals, so someone must have approved.
         if approvals.approved && !approvals.approved_by.is_empty() {
@@ -361,6 +393,7 @@ impl Mr {
                 .map_or(Mergeable::Unknown, |p| p.mergeable)
         });
         PrSnapshot {
+            host: self.host(),
             pr: pr.clone(),
             title: self.title.clone(),
             state: match self.state.as_str() {

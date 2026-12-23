@@ -98,6 +98,11 @@ impl DetailPane {
             .collect()
     }
 
+    pub(super) fn is_open_signoff(&self) -> bool {
+        let task = self.task.as_ref().map(|t| &t.view.task);
+        task.is_some_and(|t| t.kind == TaskKind::Signoff && t.is_open())
+    }
+
     /// True, with a message, for a Signoff whose decisions are not here: it cannot be approved.
     pub(super) fn signoff_unknown(&mut self, cx: &mut Context<Self>) -> bool {
         let kind = self.task.as_ref().map(|t| t.view.task.kind);

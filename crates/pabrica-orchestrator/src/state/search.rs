@@ -77,6 +77,21 @@ impl State {
         }
     }
 
+    /// `title`, with the row's title after a task's: "Human review" alone could be any row's.
+    fn with_row(&self, target: &EntityRef, title: &str) -> String {
+        match self.subtitle_of(target) {
+            Some(row) if matches!(target, EntityRef::Task(_)) => format!("{title} · {row}"),
+            _ => title.to_owned(),
+        }
+    }
+
+    /// Names the row in every task hit.
+    pub fn name_rows(&self, hits: &mut [SearchHit]) {
+        for h in hits {
+            h.title = self.with_row(&h.target, &h.title);
+        }
+    }
+
     pub(super) fn recent(&self, limit: u32) -> Vec<RecentItem> {
         let mut entries: Vec<&HistoryEntry> = self.history.iter().collect();
         entries.sort_by_key(|h| std::cmp::Reverse(h.visited_at));
@@ -87,7 +102,7 @@ impl State {
             }
             out.push(RecentItem {
                 target: h.target.clone(),
-                title: h.title.clone(),
+                title: self.with_row(&h.target, &h.title),
                 state: match &h.target {
                     EntityRef::Pr(pr) => self.pr_snapshot(pr).map(PrSnapshot::remote_state),
                     _ => None,

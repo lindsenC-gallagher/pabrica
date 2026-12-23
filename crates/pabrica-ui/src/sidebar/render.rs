@@ -135,8 +135,10 @@ impl Render for Sidebar {
             }
             if page == self.page && !self.tab_front {
                 let t = cx.theme();
+                // The cursor's fill shows over it.
+                let cursor = focused && i == self.cursor && self.sub.is_none();
                 row = row
-                    .bg(t.sidebar_accent)
+                    .when(!cursor, |r| r.bg(t.sidebar_accent))
                     .text_color(t.sidebar_accent_foreground)
                     .font_weight(FontWeight::SEMIBOLD);
             }
@@ -149,6 +151,7 @@ impl Render for Sidebar {
             }
         }
 
+        let has_recent = !collapsed && !(self.pins.is_empty() && self.recent.is_empty());
         let mut recent = v_flex().gap_0p5();
         if !self.pins.is_empty() && !collapsed {
             recent = recent.child(self.section_head(Fold::Pinned, cx));
@@ -289,12 +292,23 @@ impl Render for Sidebar {
             .border_r_1()
             .border_color(theme.sidebar_border)
             .child(title)
-            .child(nav)
-            .child(crate::hover_scroll::hover_scroll_list(
-                "sidebar-recent",
-                &self.recent_scroll,
-                recent,
-            ))
+            .child(
+                div()
+                    .id("sidebar-nav")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.nav_scroll)
+                    .child(nav),
+            )
+            .child(
+                crate::hover_scroll::hover_scroll_list(
+                    "sidebar-recent",
+                    &self.recent_scroll,
+                    recent,
+                )
+                // A title and two lines always show, so the cursor has somewhere to be.
+                .when(has_recent, |d| d.min_h(gpui::rems(6.)).flex_shrink_0()),
+            )
             .child(self.footer(focused, cx))
             .child(crate::theme::focus_ring(focused, cx));
         let root = keymap::on_jumps(root, cx, |s, j: Jump, _, cx| {
@@ -345,6 +359,9 @@ impl Sidebar {
         if i == self.cursor && self.sub.is_none() {
             let (fill, edge) = crate::theme::cursor_colors(focused, cx);
             row = row.bg(fill).border_color(edge);
+            if i < Page::ALL.len() {
+                row = row.relative().child(self.cursor_mark(cx));
+            }
         }
         row
     }

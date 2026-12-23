@@ -155,6 +155,49 @@ async fn a_removal_and_a_folder_that_is_made_wait_for_each_other() {
 }
 
 #[tokio::test]
+async fn a_slow_host_does_not_hold_up_agents_and_switching_it_off_then_stops_the_removal() {
+    let mut cfg = config();
+    let h = H::with(
+        Arc::new(MemoryStore::new()),
+        LiveDriver::default(),
+        cfg.clone(),
+    );
+    *h.ws.check_delay.lock().unwrap() = Duration::from_secs(1);
+    h.row_with_an_ending_agent().await;
+    let other = h.feature("Other").await;
+    h.driver.emit(0, EXITED);
+    h.until(|| async { h.ws.put_back.lock().unwrap().len() == 1 })
+        .await;
+    let folder = h.engine.call(Command::RowFolder { id: other });
+    let folder = tokio::time::timeout(Duration::from_millis(700), folder).await;
+    assert!(folder.expect("not until the host has answered").is_ok());
+    cfg.orchestrator.remove_folders = false;
+    h.config.set(cfg);
+    h.board().await;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    assert_eq!(h.tried(), 0);
+}
+
+#[tokio::test]
+async fn i_hear_of_a_folder_that_could_not_be_put_back() {
+    let mut cfg = config();
+    cfg.orchestrator.remove_folders = false;
+    let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
+    *h.ws.undo_error.lock().unwrap() = Some(WorkspaceError::Stuck {
+        path: "/ws/~abc123".into(),
+        why: "a program may still use it".into(),
+    });
+    h.row_with_an_ending_agent().await;
+    h.driver.emit(0, EXITED);
+    h.until(|| async { h.told("is still there").await == 1 })
+        .await;
+    h.clock.advance(chrono::Duration::minutes(11));
+    h.board().await;
+    h.until(|| async { h.ws.put_back.lock().unwrap().len() == 2 })
+        .await;
+}
+
+#[tokio::test]
 async fn with_the_setting_off_folders_are_kept_and_a_clone_is_still_freed() {
     let mut cfg = config();
     cfg.orchestrator = Default::default();
@@ -165,8 +208,12 @@ async fn with_the_setting_off_folders_are_kept_and_a_clone_is_still_freed() {
     );
     h.row_with_an_ending_agent().await;
     h.driver.emit(0, EXITED);
+    let undone = |h: &H| h.ws.put_back.lock().unwrap().len();
+    h.until(|| async { undone(&h) == 1 }).await;
+    h.board().await;
     a_moment().await;
-    assert_eq!(h.tried(), 0);
+    // It only looked for a cut-off removal, once.
+    assert_eq!((h.tried(), undone(&h)), (0, 1));
     cfg.orchestrator.remove_folders = true;
     h.config.set(cfg.clone());
     h.until(|| async { h.gone() == 1 }).await;
