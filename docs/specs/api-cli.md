@@ -131,7 +131,7 @@ Quit, closing the window and the restart after a restore all go through `crates/
 - **A box that saves when it loses the keys** does not do so while the question is up (`asking`), so **Quit without saving** saves nothing.
 - **Not covered:** Windows logging off or shutting down (`later.md`), and a timesheet hours box.
 
-Tests: `quitting_asks_only_while_something_is_unsaved`, `save_all_goes_only_when_everything_was_saved`, `typed_text_counts_until_it_is_sent`, `the_question_leaves_the_form_it_is_about_open`, `save_all_works_with_a_form_open`, `a_todo_counts_as_unsaved_until_the_engine_has_it`, `opening_a_todo_again_shows_what_i_typed`, `a_finished_card_is_not_unsaved_text`, `a_field_counts_until_it_is_saved_and_the_question_saves_nothing`, `a_save_that_fails_after_the_editor_closed_keeps_the_text`, `every_unsaved_file_is_named_and_saved_before_quitting`, `a_socket_client_cannot_quit_over_unsaved_text`.
+Tests: `quitting_asks_only_while_something_is_unsaved`, `save_all_goes_only_when_everything_was_saved`, `typed_text_counts_until_it_is_sent`, `the_question_leaves_the_form_it_is_about_open`, `save_all_works_with_a_form_open`, `a_todo_counts_as_unsaved_until_the_engine_has_it`, `opening_a_todo_again_shows_what_i_typed`, `opening_the_open_todo_again_selects_it_and_shows_a_newer_text`, `a_finished_card_is_not_unsaved_text`, `a_field_counts_until_it_is_saved_and_the_question_saves_nothing`, `a_save_that_fails_after_the_editor_closed_keeps_the_text`, `every_unsaved_file_is_named_and_saved_before_quitting`, `a_socket_client_cannot_quit_over_unsaved_text`.
 
 ## Acceptance criteria
 

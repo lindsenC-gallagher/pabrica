@@ -819,7 +819,8 @@ impl TodoPage {
 
     /// Opens a todo in the editor and records the visit. The shell calls this for `Route::Entity(Todo)`.
     pub fn open_todo(&mut self, id: TodoId, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(e) = self.editor.as_ref().filter(|e| e.id == id) {
+        if let Some(e) = self.editor.as_ref().filter(|e| e.id == id && e.dirty) {
+            self.sel = Some(id);
             e.body.update(cx, |s, cx| s.focus(window, cx));
             return cx.notify();
         }
@@ -1849,6 +1850,27 @@ mod save_tests {
         });
         assert_eq!(body(cx).as_ref(), "new text");
         assert!(!unsaved(cx));
+    }
+
+    #[test]
+    fn opening_the_open_todo_again_selects_it_and_shows_a_newer_text() {
+        let mut app = TestAppContext::single();
+        let (page, held, cx) = page(&mut app);
+        let id = page.read_with(cx, |p, _| p.todos[0].todo.id.clone());
+        page.update_in(cx, |p, window, cx| {
+            p.sel = Some("todo_2".into());
+            p.open_todo(id.clone(), window, cx);
+            assert_eq!(p.sel, Some(id.clone()));
+            p.save_editor(cx);
+        });
+        answer(&held, Ok(Reply::Ok), cx);
+        // `todo.update` from elsewhere, with nothing unsaved here.
+        let body = page.update_in(cx, |p, window, cx| {
+            p.todos[0].todo.body_md = "newer".into();
+            p.open_todo(id, window, cx);
+            p.editor.as_ref().unwrap().body.read(cx).value()
+        });
+        assert_eq!(body.as_ref(), "newer");
     }
 
     #[test]
