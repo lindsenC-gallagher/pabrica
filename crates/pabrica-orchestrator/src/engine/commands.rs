@@ -437,6 +437,11 @@ impl Core {
             .or_else(|| {
                 let s = session.as_ref()?;
                 let typed = typed.and_then(Result::ok);
+                if self.chats.by_session(s).is_some()
+                    && let Some(why) = self.no_plan(&command)
+                {
+                    return Some(why.to_owned());
+                }
                 let must_ask = self.state.chat_asks(&command);
                 self.chats.refuses(s, &command, typed, must_ask)
             })
@@ -494,6 +499,8 @@ impl Core {
         // Scheduler, COM), so trust-sensitive writes wait for my OK in the window (DECISIONS C7).
         if outside
             && !button
+            // It asks with the whole plan.
+            && !matches!(command, Command::WorkItemChange { .. })
             && let Some(what) = self.needs_approval(&command)
             && (each_time
                 || !connection.is_some_and(|c| self.allowed.get(&c).is_some_and(|t| *t > now)))
@@ -540,14 +547,51 @@ impl Core {
                 command,
                 Command::TaskMove { .. } | Command::TaskClose { .. } | Command::RowClose { .. }
             );
+        let mine = origin == Origin::Ui && session.is_none();
+        let chat = session.as_ref().and_then(|s| self.chats.by_session(s));
+        self.from_chat = chat.is_some();
         match command {
-            Command::PrMerge { pr, method } => {
-                let mine = origin == Origin::Ui && session.is_none();
-                self.ask_merge(pr, method, mine, reply);
-            }
+            Command::PrMerge { pr, method } => self.ask_merge(pr, method, mine, reply),
+            Command::WorkItemChange { items } => self.change_work_items(items, chat, mine, reply),
             command => self.execute(command, reply).await,
         }
+        self.from_chat = false;
         self.state.may_close = false;
+    }
+
+    /// Why a chat may not make this call: it can write to TFS with no plan for me to read.
+    fn no_plan(&self, command: &Command) -> Option<&'static str> {
+        let writes = match command {
+            Command::WorkItemFix { .. } => true,
+            Command::TaskTriage { id, fix: true, .. } => {
+                (self.state.task(id)).is_ok_and(|t| t.kind == TaskKind::FillTfs)
+            }
+            Command::TerminalInput { bytes, .. } => {
+                let hosts = crate::tfs_routes::hosts(&self.deps.config.current());
+                crate::tfs_routes::names_tfs(&String::from_utf8_lossy(bytes), &hosts)
+            }
+            _ => false,
+        };
+        writes.then_some(crate::tfs_routes::USE_PLAN)
+    }
+
+    /// What a permission request of a chat gets, before any card. `call` is its `pabrica api` call.
+    pub(super) fn chat_ruling(
+        &self,
+        call: Option<(String, serde_json::Value)>,
+        tool: &str,
+        input: &serde_json::Value,
+    ) -> crate::tfs_routes::Ruling {
+        use crate::tfs_routes::{self, Ruling};
+        let Some((method, params)) = call else {
+            let cwd = self.deps.options.data_dir.join("chat");
+            let hosts = tfs_routes::hosts(&self.deps.config.current());
+            return tfs_routes::rule(tool, input, &cwd, &hosts);
+        };
+        let c = Command::from_method(&method, params).ok();
+        let c = c.and_then(|c| self.state.resolve_short_refs(c).ok());
+        c.and_then(|c| self.no_plan(&c))
+            .map_or(Ruling::Usual, Ruling::Refuse)
     }
 
     /// Runs the commands I allowed since the last message.

@@ -61,6 +61,7 @@ impl Core {
                 untrusted: false,
                 skill_plugin: None,
                 allowed_tools: Vec::new(),
+                ask_first: crate::tfs_routes::ASK_FIRST.map(String::from).into(),
                 env: vec![
                     ("PABRICA_CHAT_ID".into(), l.chat.0.clone()),
                     ("PABRICA_SESSION_ID".into(), l.session.0.clone()),

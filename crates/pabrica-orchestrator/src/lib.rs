@@ -34,6 +34,7 @@ mod sqlite;
 mod state;
 mod temp;
 mod terminal;
+mod tfs_routes;
 mod timesheet;
 mod usage;
 mod verify;

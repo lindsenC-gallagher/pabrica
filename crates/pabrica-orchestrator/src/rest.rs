@@ -12,7 +12,7 @@ use pabrica_http::{
     Body, Dynamic, EnvValue, EnvVars, Hider, hide_plain, parse_env, parse_http, resolve,
 };
 use pabrica_integrations::{
-    HttpRequest, HttpTransport, Method, ReqwestTransport, TransportOptions,
+    HttpError, HttpRequest, HttpResponse, HttpTransport, Method, ReqwestTransport, TransportOptions,
 };
 
 type ReplyTx = flume::Sender<Result<Reply, EngineError>>;
@@ -75,11 +75,36 @@ pub fn spawn(
     config: Arc<Config>,
     dir: PathBuf,
     secrets: Option<Arc<dyn SecretStore>>,
+    // The Azure DevOps hosts a chat may only read from.
+    read_only: Option<Vec<String>>,
     reply: ReplyTx,
 ) {
     tokio::spawn(async move {
-        let _ = reply.send(run(command, &config, &dir, secrets.as_deref()).await);
+        let _ = reply.send(run(command, &config, &dir, secrets.as_deref(), read_only).await);
     });
+}
+
+/// Refuses a write to Azure DevOps, looked at once the variables of the request are filled in.
+struct ReadOnlyTfs<'a> {
+    inner: &'a dyn HttpTransport,
+    hosts: Vec<String>,
+}
+
+#[async_trait::async_trait]
+impl HttpTransport for ReadOnlyTfs<'_> {
+    async fn send(&self, req: HttpRequest) -> Result<HttpResponse, HttpError> {
+        self.send_raw(req, MAX_BODY).await
+    }
+
+    async fn send_raw(&self, req: HttpRequest, max: usize) -> Result<HttpResponse, HttpError> {
+        let reads = matches!(req.method, Method::Get | Method::Head | Method::Options);
+        // Azure DevOps takes another method from a header.
+        let other = (req.headers.iter()).any(|(k, _)| k.to_lowercase().contains("method-override"));
+        if (!reads || other) && crate::tfs_routes::names_tfs(&req.url, &self.hosts) {
+            return Err(HttpError::Transport(crate::tfs_routes::USE_PLAN.into()));
+        }
+        self.inner.send_raw(req, max).await
+    }
 }
 
 async fn run(
@@ -87,6 +112,7 @@ async fn run(
     config: &Config,
     dir: &Path,
     secrets: Option<&dyn SecretStore>,
+    read_only: Option<Vec<String>>,
 ) -> Result<Reply, EngineError> {
     let Command::RestSend(q) = command else {
         return Err(EngineError::unsupported(command.method()));
@@ -102,9 +128,17 @@ async fn run(
         ..Default::default()
     })
     .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))?;
-    send(&q, dir, secrets, &http)
-        .await
-        .map(|r| Reply::Rest(Box::new(r)))
+    let sent = match read_only {
+        Some(hosts) => {
+            let http = ReadOnlyTfs {
+                inner: &http,
+                hosts,
+            };
+            send(&q, dir, secrets, &http).await
+        }
+        None => send(&q, dir, secrets, &http).await,
+    };
+    sent.map(|r| Reply::Rest(Box::new(r)))
 }
 
 fn invalid(m: impl Into<String>) -> EngineError {
@@ -282,7 +316,6 @@ mod tests {
     use std::sync::Mutex;
 
     use pabrica_config::MemorySecretStore;
-    use pabrica_integrations::{HttpError, HttpResponse};
 
     use super::*;
 
@@ -430,6 +463,32 @@ Content-Type: application/json
     }
 
     #[tokio::test]
+    async fn a_chat_reads_from_azure_devops_and_writes_nothing_there() {
+        let d = folder();
+        let text = "### a\nGET https://tfs.example.com/x\n\n### b\nPATCH https://{{h}}/x\n\n{}\n\n### c\nGET https://tfs.example.com/x\nX-HTTP-Method-Override: PATCH\n\n### d\nPOST https://other.example.com/x\n\n{}\n";
+        std::fs::write(
+            d.path().join("t.http"),
+            text.replace("{{h}}", "TFS.example.com"),
+        )
+        .unwrap();
+        let fake = Fake::default();
+        let http = ReadOnlyTfs {
+            inner: &fake,
+            hosts: vec!["tfs.example.com".into()],
+        };
+        for (request, goes) in [(0, true), (1, false), (2, false), (3, true)] {
+            let q = RestSend {
+                file: "t.http".into(),
+                request,
+                ..Default::default()
+            };
+            let r = send(&q, d.path(), None, &http).await;
+            assert_eq!(r.is_ok(), goes, "{request}: {r:?}");
+        }
+        assert_eq!(fake.sent.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn a_secret_the_server_sends_back_is_hidden_in_the_reply_and_in_errors() {
         const MARK: &str = "mark/er+77";
         let d = folder();
@@ -529,9 +588,15 @@ Content-Type: application/json
         let mut config = Config::default();
         config.features.rest = false;
         let d = folder();
-        let e = run(Command::RestSend(q("create")), &config, d.path(), None)
-            .await
-            .unwrap_err();
+        let e = run(
+            Command::RestSend(q("create")),
+            &config,
+            d.path(),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e.code, ErrorCode::Unsupported);
     }
 }

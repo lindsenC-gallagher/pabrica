@@ -94,6 +94,8 @@ pub struct SessionSpec {
     pub skill_plugin: Option<PathBuf>,
     /// Permission rules passed as `--allowedTools`; ignored for untrusted sessions.
     pub allowed_tools: Vec<String>,
+    /// Tools that always send a permission request, above any rule, skill or hook that allows them.
+    pub ask_first: Vec<String>,
     pub env: Vec<(String, String)>,
     /// Run `claude` inside this dev container instead of on the host.
     pub container: Option<crate::devcontainer::Container>,
@@ -511,6 +513,10 @@ pub fn claude_args(spec: &SessionSpec) -> Vec<String> {
         if !spec.allowed_tools.is_empty() {
             a.extend(["--allowedTools".into(), spec.allowed_tools.join(",")]);
         }
+        if !spec.ask_first.is_empty() {
+            let rules = serde_json::json!({ "permissions": { "ask": spec.ask_first } });
+            a.extend(["--settings".into(), rules.to_string()]);
+        }
     }
     if !spec.system_append.is_empty() {
         a.extend(["--append-system-prompt".into(), spec.system_append.clone()]);
@@ -623,9 +629,20 @@ mod tests {
             untrusted: false,
             skill_plugin: None,
             allowed_tools: Vec::new(),
+            ask_first: Vec::new(),
             env: vec![],
             container: None,
         }
+    }
+
+    #[test]
+    fn a_chat_makes_its_shell_and_azure_devops_tools_ask_above_my_allow_rules() {
+        let mut s = spec();
+        assert!(!claude_args(&s).contains(&"--settings".to_owned()));
+        s.ask_first = vec!["Bash".into(), "mcp__*tfs*".into()];
+        let a = claude_args(&s);
+        let i = a.iter().position(|x| x == "--settings").unwrap();
+        assert_eq!(a[i + 1], r#"{"permissions":{"ask":["Bash","mcp__*tfs*"]}}"#);
     }
 
     #[test]

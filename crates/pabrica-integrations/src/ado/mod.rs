@@ -28,9 +28,13 @@ use crate::http::{
     Auth, CachedClient, CachedRequest, HttpCache, HttpError, HttpTransport, Method,
     ReqwestTransport, TransportOptions,
 };
-use crate::provider::{ActOutcome, Provider, ProviderAction, ProviderError, Tracked};
+use crate::provider::{
+    ActOutcome, Provider, ProviderAction, ProviderError, Tracked, WorkItemFields,
+};
 
-use wire::{AdoComment, CommentList, ConnectionData, ItemList, WiqlResult, WorkItem};
+use wire::{
+    AdoComment, CommentList, ConnectionData, ItemList, Person, WiqlResult, WorkItem, person,
+};
 pub use wire::{WorkItemLink, ab_refs, html_to_markdown, parse_work_item_id};
 
 /// Open items: excludes the closed states of the Agile, Scrum, CMMI and Basic processes.
@@ -175,6 +179,39 @@ macro_rules! state {
 }
 
 impl AdoProvider {
+    /// The one write, after the operations in `ops`. The comment goes in as `System.History`,
+    /// which every server version takes in the same PATCH.
+    async fn patch(
+        &self,
+        wi: &WorkItemRef,
+        mut ops: Vec<serde_json::Value>,
+        draft: &WorkItemDraft,
+    ) -> Result<(), ProviderError> {
+        let fields = draft.fields.iter();
+        ops.extend(fields.map(
+            |(f, v)| serde_json::json!({ "op": "add", "path": format!("/fields/{f}"), "value": v }),
+        ));
+        if let Some(c) = draft.comment.as_ref().filter(|c| !c.trim().is_empty()) {
+            ops.push(
+                serde_json::json!({ "op": "add", "path": "/fields/System.History", "value": c }),
+            );
+        }
+        let url = format!(
+            "{}/_apis/wit/workitems/{}?api-version={}",
+            self.cfg.base_url, wi.id, self.cfg.api_version
+        );
+        let body = serde_json::Value::Array(ops);
+        self.client
+            .send_as(
+                Method::Patch,
+                &url,
+                Some(&body),
+                "application/json-patch+json",
+            )
+            .await?;
+        Ok(())
+    }
+
     pub fn new(cfg: AdoConfig, client: CachedClient, store: Arc<dyn WorkItemStore>) -> Self {
         Self {
             cfg,
@@ -844,37 +881,45 @@ impl Provider for AdoProvider {
         Err(ProviderError::Unsupported)
     }
 
-    /// The one write: a Fill in TFS draft I approved. The comment goes in as `System.History`,
-    /// which every server version takes in the same PATCH.
+    async fn work_item_fields(&self, wi: &WorkItemRef) -> Result<WorkItemFields, ProviderError> {
+        let req = CachedRequest::new(self.item_url(wi.id));
+        let item: WorkItem = self.client.get_json(req).await?.value;
+        let text = |v: &serde_json::Value| match v {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Object(_) => match person(v) {
+                Some(Person {
+                    display,
+                    unique: Some(u),
+                    ..
+                }) => format!("{display} <{u}>"),
+                Some(p) => p.display,
+                None => v.to_string(),
+            },
+            other => other.to_string(),
+        };
+        let fields = item.fields.iter().map(|(k, v)| (k.clone(), text(v)));
+        Ok(WorkItemFields {
+            rev: item.rev,
+            fields: fields.filter(|(_, v)| !v.is_empty()).collect(),
+        })
+    }
+
+    async fn change_work_item(
+        &self,
+        wi: &WorkItemRef,
+        rev: u32,
+        draft: &WorkItemDraft,
+    ) -> Result<(), ProviderError> {
+        let test = serde_json::json!({ "op": "test", "path": "/rev", "value": rev });
+        self.patch(wi, vec![test], draft).await
+    }
+
     async fn update_work_item(
         &self,
         wi: &WorkItemRef,
         draft: &WorkItemDraft,
     ) -> Result<(), ProviderError> {
-        let mut ops: Vec<serde_json::Value> = draft
-            .fields
-            .iter()
-            .map(|(f, v)| serde_json::json!({ "op": "add", "path": format!("/fields/{f}"), "value": v }))
-            .collect();
-        if let Some(c) = draft.comment.as_ref().filter(|c| !c.trim().is_empty()) {
-            ops.push(
-                serde_json::json!({ "op": "add", "path": "/fields/System.History", "value": c }),
-            );
-        }
-        let url = format!(
-            "{}/_apis/wit/workitems/{}?api-version={}",
-            self.cfg.base_url, wi.id, self.cfg.api_version
-        );
-        let body = serde_json::Value::Array(ops);
-        self.client
-            .send_as(
-                Method::Patch,
-                &url,
-                Some(&body),
-                "application/json-patch+json",
-            )
-            .await?;
-        Ok(())
+        self.patch(wi, Vec::new(), draft).await
     }
 
     async fn my_item_facts(

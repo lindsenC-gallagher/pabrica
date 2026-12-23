@@ -153,6 +153,10 @@ impl Core {
                 let (ask, read) = *m;
                 self.merge_checked(ask, read, now)
             }
+            Internal::PlanRead(m) => {
+                let (ask, read) = *m;
+                self.plan_read(ask, read, now)
+            }
             Internal::MergeQueued(pr) => self.state.on_merge_queued(&pr, now),
             Internal::PrRaised { task, result } => self.state.on_pr_raised(&task, result, now),
             Internal::ReplyPosted { task, reply } => self.state.on_reply_posted(&task, reply, now),
@@ -261,14 +265,27 @@ impl Core {
                     let a = crate::actions::tool_call(actor, None, name, summary, now);
                     self.state.out.changes.push(Change::Action(a));
                 }
-                self.chats.must_ask = match &event {
-                    AgentEvent::PermissionRequest { tool, input, .. } => {
-                        let command = input.get("command").and_then(serde_json::Value::as_str);
-                        crate::chat::shell_api_call(tool, command.unwrap_or_default())
-                            .is_some_and(|(m, p)| self.state.chat_asks_api(&m, p))
+                if let AgentEvent::PermissionRequest {
+                    request_id,
+                    tool,
+                    input,
+                } = &event
+                {
+                    let command = input.get("command").and_then(serde_json::Value::as_str);
+                    let call = crate::chat::chat_call(tool, command.unwrap_or_default());
+                    if let Some((m, p)) = &call
+                        && m == "workitem.change"
+                    {
+                        if self.chats.is_current(&chat, epoch) {
+                            self.plan_for_chat(chat, request_id.clone(), p);
+                        }
+                        return;
                     }
-                    _ => false,
-                };
+                    self.chats.must_ask = call
+                        .as_ref()
+                        .is_some_and(|(m, p)| self.state.chat_asks_api(m, p.clone()));
+                    self.chats.ruling = self.chat_ruling(call, tool, input);
+                }
                 self.chats.on_event(&chat, epoch, event, now)
             }
             Internal::CardPosted {

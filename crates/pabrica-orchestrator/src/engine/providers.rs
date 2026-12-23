@@ -402,6 +402,7 @@ impl Core {
                 self.bus.publish(Event::ConfirmEnded { id, why });
             }
         }
+        self.end_plans(now);
         self.allowed.retain(|_, until| *until > now);
     }
 

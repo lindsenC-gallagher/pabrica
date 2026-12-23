@@ -267,6 +267,13 @@ pub fn examples() -> Vec<Command> {
             key: "estimate-1234".into(),
             size: Some(3.0),
         },
+        WorkItemChange {
+            items: vec![crate::WorkItemChange {
+                wi: sample::work_item(1234),
+                fields: [("System.State".to_owned(), "Active".to_owned())].into(),
+                comment: Some("The fix is in review.".into()),
+            }],
+        },
         InboxGet,
         InboxRows {
             prs: vec![sample::pr(42)],

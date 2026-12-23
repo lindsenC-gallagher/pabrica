@@ -430,6 +430,10 @@ impl Core {
                 }
                 Ok(Reply::Ok)
             }
+            AppConfirm { id, allow, .. } if self.plans.contains_key(&id) => {
+                self.plan_answered(&id, allow);
+                Ok(Reply::Ok)
+            }
             AppConfirm { id, allow, .. } => match self.confirms.remove(&id) {
                 Some((ask, _)) => {
                     if allow {
@@ -749,7 +753,8 @@ impl Core {
             c if crate::rest::handles(&c) => {
                 let dir = pabrica_config::rest_dir(&self.deps.options.config_dir);
                 let cfg = self.deps.config.current();
-                crate::rest::spawn(c, cfg, dir, self.deps.secrets.clone(), reply);
+                let refuse = self.from_chat.then(|| crate::tfs_routes::hosts(&cfg));
+                crate::rest::spawn(c, cfg, dir, self.deps.secrets.clone(), refuse, reply);
                 return;
             }
             ActionsList(f) => {

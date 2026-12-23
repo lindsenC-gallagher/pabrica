@@ -360,6 +360,8 @@ struct FakeProvider {
     work_item_reads: Arc<Mutex<u32>>,
     /// Every `update_work_item` call.
     wi_writes: Arc<Mutex<Vec<(WorkItemRef, WorkItemDraft)>>>,
+    /// The fields of each work item `workitem.change` may write, by id.
+    wi_fields: Arc<Mutex<HashMap<u64, pabrica_integrations::WorkItemFields>>>,
     /// What each `pr_glances` call asked for.
     glance_asks: Arc<Mutex<Vec<Vec<PrRef>>>>,
     /// How many times `make_all_due` ran.
@@ -447,6 +449,26 @@ impl Provider for FakeProvider {
                 asked: pabrica_core::ghplus::Asked::Me,
             })
             .collect())
+    }
+    async fn work_item_fields(
+        &self,
+        wi: &WorkItemRef,
+    ) -> Result<pabrica_integrations::WorkItemFields, ProviderError> {
+        let all = self.wi_fields.lock().unwrap();
+        let found = all.get(&wi.id).cloned();
+        found.ok_or_else(|| ProviderError::NotFound(wi.to_string()))
+    }
+    async fn change_work_item(
+        &self,
+        wi: &WorkItemRef,
+        rev: u32,
+        draft: &WorkItemDraft,
+    ) -> Result<(), ProviderError> {
+        let now = self.work_item_fields(wi).await?;
+        if now.rev != rev || draft.fields.values().any(|v| v == "Broken") {
+            return Err(ProviderError::Http("400 rule".into()));
+        }
+        self.update_work_item(wi, draft).await
     }
     async fn update_work_item(
         &self,
@@ -1053,6 +1075,7 @@ mod idle_tests;
 mod merge_tests;
 mod models;
 mod pagerduty_engine;
+mod plan_tests;
 mod restart_tests;
 mod review3;
 mod take_over_tests;

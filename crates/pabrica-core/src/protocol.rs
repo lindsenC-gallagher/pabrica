@@ -323,6 +323,11 @@ pub enum Command {
         #[serde(default)]
         size: Option<f64>,
     },
+    /// Changes fields of work items and comments on them, after I say yes to the whole plan.
+    #[serde(rename = "workitem.change")]
+    WorkItemChange {
+        items: Vec<crate::model::WorkItemChange>,
+    },
     /// Runs a summary or review on a PR: a task on its row, or a new PR review row.
     #[serde(rename = "pr.skill")]
     PrSkill {
@@ -1369,6 +1374,11 @@ impl Command {
             Access::Confirm,
         ),
         m(
+            "workitem.change",
+            "Change fields of work items and comment on them, all in one call. The person sees one plan with every old and new value and the full comments, and it runs only after their yes. `fields` takes reference names such as System.State, `comment` is markdown. It cannot create items or links",
+            Access::Confirm,
+        ),
+        m(
             "inbox.get",
             "Every open PR on the board, coloured from my point of view, worst first",
             Access::Read,
@@ -1811,6 +1821,7 @@ impl Command {
             WorkItemGet { .. } => "workitem.get",
             WorkItemChecks => "workitem.checks",
             WorkItemFix { .. } => "workitem.fix",
+            WorkItemChange { .. } => "workitem.change",
             PrSkill { .. } => "pr.skill",
             PrFindings { .. } => "pr.findings",
             PrPage { .. } => "pr.page",

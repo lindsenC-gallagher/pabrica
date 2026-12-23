@@ -515,6 +515,44 @@ async fn an_approved_draft_patches_the_fields_and_the_history() {
 }
 
 #[tokio::test]
+async fn a_planned_change_reads_the_fields_and_writes_only_that_revision() {
+    let fake = FakeTransport::new();
+    let read = format!("{BASE}/_apis/wit/workitems/100?$expand=relations&api-version=7.0");
+    let item = json!({ "id": 100, "rev": 7, "fields": {
+        "System.Title": "Door locks", "System.Reason": "",
+        "Microsoft.VSTS.Scheduling.StoryPoints": 3.0,
+        "System.AssignedTo": { "displayName": "Sam Example", "uniqueName": "EXAMPLE\\sam" }
+    }});
+    let write = format!("{BASE}/_apis/wit/workitems/100?api-version=7.0");
+    fake.on(Method::Get, &read, json(200, &item.to_string()))
+        .on(
+            Method::Patch,
+            &write,
+            json(200, r#"{"id":100,"rev":8,"fields":{}}"#),
+        );
+    let p = provider(&fake);
+    let now = p.work_item_fields(&wi(100)).await.unwrap();
+    assert_eq!(now.rev, 7);
+    let f = |k: &str| now.fields.get(k).map(String::as_str);
+    assert_eq!(f("System.AssignedTo"), Some("Sam Example <EXAMPLE\\sam>"));
+    assert_eq!(f("Microsoft.VSTS.Scheduling.StoryPoints"), Some("3.0"));
+    assert_eq!(f("System.Reason"), None);
+
+    let mut draft = WorkItemDraft::default();
+    draft.fields.insert("System.State".into(), "Active".into());
+    p.change_work_item(&wi(100), now.rev, &draft).await.unwrap();
+    let sent = fake.requests().pop().unwrap();
+    let body: Value = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        body,
+        json!([
+            { "op": "test", "path": "/rev", "value": 7 },
+            { "op": "add", "path": "/fields/System.State", "value": "Active" }
+        ])
+    );
+}
+
+#[tokio::test]
 async fn api_5_0_reads_the_revision_keyed_comments() {
     let fake = FakeTransport::new();
     let item = format!("{BASE}/_apis/wit/workitems/100?$expand=relations&api-version=5.0");

@@ -12,6 +12,7 @@ use pabrica_integrations::{Provider, ProviderAction};
 use serde_json::{Value, json};
 
 use crate::persist::{Change, StoredChat};
+use crate::tfs_routes::Ruling;
 
 /// Methods a chat may never run without asking, even with changes allowed.
 pub(crate) fn always_ask(method: &str) -> bool {
@@ -65,6 +66,10 @@ struct Run {
     /// Calls I allowed on a card, as command JSON: each good for one matching call from the
     /// chat's session, until the turn ends.
     passes: Vec<Value>,
+    /// Requests to run a `workitem.change` whose plan I have not answered, with their call id.
+    planning: HashMap<String, String>,
+    /// Plans I said yes to, each good for one call until the turn ends.
+    plans: Vec<(Vec<WorkItemChange>, String)>,
 }
 
 pub struct Chats {
@@ -77,6 +82,8 @@ pub struct Chats {
     pub footer: String,
     /// Whether the call the next event asks about needs my OK in every chat (`State::chat_asks`).
     pub must_ask: bool,
+    /// What the next permission request gets before any card.
+    pub(crate) ruling: Ruling,
     /// Cards being posted now, so a second click does not post twice.
     posting: std::collections::HashSet<String>,
     /// Chats answering my `@claude` comment, and whether the answer posts with no click (YOLO).
@@ -112,6 +119,7 @@ impl Chats {
             fresh_at: pabrica_agents::ContextPolicy::default().fresh_at,
             footer: ai_footer("opus", None),
             must_ask: false,
+            ruling: Ruling::Usual,
             posting: Default::default(),
             answering: HashMap::new(),
         }
@@ -421,6 +429,10 @@ impl Chats {
         if command.access().chat_denied() {
             return Some(format!("{method} does not work from a chat"));
         }
+        // It asks me with the whole plan, or finds the plan I said yes to.
+        if matches!(command, Command::WorkItemChange { .. }) {
+            return None;
+        }
         let free = self.list[i].detail.chat.allow_writes && !always_ask(method) && !must_ask;
         if !command.writes() || free {
             return None;
@@ -435,6 +447,84 @@ impl Chats {
                 "{method} from a chat needs the user's OK: run it as a plain `pabrica api` command so they get a card"
             )),
         }
+    }
+
+    pub fn is_current(&self, id: &ChatId, epoch: u64) -> bool {
+        let run = self.runs.get(id);
+        run.is_some_and(|r| r.epoch == epoch && r.answer.is_some())
+    }
+
+    /// Claude's request to run a `workitem.change` waits while I read its plan. Its card has no
+    /// Allow button, because the answer is on the plan.
+    pub fn plan_started(&mut self, id: &ChatId, request: &str, params: &Value) {
+        let existing = self.answer_mut(id).and_then(|m| {
+            let mut calls = m.tool_calls.iter().rev();
+            calls
+                .find(|c| {
+                    c.state == ToolCallState::Running
+                        && ["workitem.change", "Bash", "PowerShell"].contains(&c.method.as_str())
+                })
+                .map(|c| c.call_id.clone())
+        });
+        let call_id = existing.unwrap_or_else(|| self.new_call_id(id));
+        if let Some(r) = self.runs.get_mut(id) {
+            r.planning.insert(request.to_owned(), call_id.clone());
+        }
+        self.push_call(
+            id,
+            ToolCallView {
+                call_id,
+                method: "workitem.change".into(),
+                params: params.clone(),
+                state: ToolCallState::Running,
+            },
+        );
+    }
+
+    pub fn plans_wait(&self, id: &ChatId, request: &str) -> bool {
+        (self.runs.get(id)).is_some_and(|r| r.planning.contains_key(request))
+    }
+
+    pub fn plan_allowed(
+        &mut self,
+        id: &ChatId,
+        request: &str,
+        items: Vec<WorkItemChange>,
+        plan: String,
+    ) {
+        let Some(r) = self.runs.get_mut(id) else {
+            return;
+        };
+        if r.planning.remove(request).is_some() {
+            r.plans.push((items, plan));
+            self.answer_request(id, request, true, None);
+        }
+    }
+
+    pub fn plan_refused(&mut self, id: &ChatId, request: &str, why: String) {
+        let call = (self.runs.get_mut(id)).and_then(|r| r.planning.remove(request));
+        if let Some(call) = call {
+            self.answer_request(id, request, false, Some(why));
+            self.set_call_state(id, &call, ToolCallState::Denied);
+        }
+    }
+
+    /// The plan I said yes to for these changes, once.
+    pub fn take_plan(&mut self, id: &ChatId, items: &[WorkItemChange]) -> Option<String> {
+        let plans = &mut self.runs.get_mut(id)?.plans;
+        let at = plans.iter().position(|(i, _)| i == items)?;
+        Some(plans.remove(at).1)
+    }
+
+    fn answer_request(&mut self, id: &ChatId, request: &str, allow: bool, note: Option<String>) {
+        self.out.controls.push((
+            id.clone(),
+            AgentControl::PermissionReply {
+                request_id: request.to_owned(),
+                allow,
+                note,
+            },
+        ));
     }
 
     pub fn launched(&mut self, id: &ChatId, epoch: u64) -> bool {
@@ -473,6 +563,8 @@ impl Chats {
         run.starting = false;
         run.permissions.clear();
         run.passes.clear();
+        run.planning.clear();
+        run.plans.clear();
         run.question = None;
         if run.answer.is_some() {
             self.finish(id, Some("Claude stopped unexpectedly.".into()), now);
@@ -558,8 +650,15 @@ impl Chats {
 
     /// Reads run at once; changes wait for me unless the chat allows them.
     fn permission(&mut self, id: &ChatId, i: usize, request_id: String, tool: &str, input: Value) {
+        match std::mem::take(&mut self.ruling) {
+            Ruling::Usual => {}
+            Ruling::Allow => return self.answer_request(id, &request_id, true, None),
+            Ruling::Refuse(why) => {
+                return self.answer_request(id, &request_id, false, Some(why.into()));
+            }
+        }
         let command = input.get("command").and_then(Value::as_str).unwrap_or("");
-        let call = shell_api_call(tool, command);
+        let call = chat_call(tool, command);
         let allow = match &call {
             Some((method, _)) => match Command::METHODS.iter().find(|m| m.name == method) {
                 Some(m) if !m.writes => true,
@@ -705,6 +804,7 @@ impl Chats {
         run.live = false;
         run.starting = false;
         run.permissions.clear();
+        run.planning.clear();
         let c = &mut self.list[i];
         c.seed = Some(chat_summary(&c.detail.messages));
         c.claude_session_id = None;
@@ -931,6 +1031,8 @@ impl Chats {
         if let Some(r) = self.runs.get_mut(id) {
             r.permissions.clear();
             r.passes.clear();
+            r.planning.clear();
+            r.plans.clear();
         }
         self.list[i].answering = None;
         self.list[i].detail.chat.updated_at = now;
@@ -983,6 +1085,16 @@ its parameters. Example: `pabrica api board.get '{\"filter\":{\"blocked\":true}}
 the person to allow them, unless they allowed changes for this chat. If one is denied, \
 say so and do not try it again another way.
 - Merging always needs the person's confirmation. Never merge unless they ask.
+- Every change in TFS or Azure DevOps (a state, any field, a comment) goes through one \
+`workitem.change` call that holds the whole request, all work items together. The person gets one \
+plan with every old and new value and the full comments, and it runs only after their yes. pabrica \
+refuses every other way from here: azure-devops write tools, curl, `az`, scripts. Read the work item \
+first with `workitem.get`. A comment is markdown, a rich text field is HTML. Send the JSON in a \
+heredoc from the Bash tool, exactly like this, so quotes and line breaks in the text are fine:
+pabrica api workitem.change - <<'EOF'
+{\"items\":[{\"wi\":{\"provider\":\"ado:work\",\"project\":\"Doors\",\"id\":1234},\"fields\":{\"System.State\":\"Active\"},\"comment\":\"The fix is in review.\"}]}
+EOF
+If they deny a plan, ask what to change. Do not send it again as it was.
 - Each message starts with a JSON block that describes the person's screen. Use it to \
 work out what \"this\" or \"here\" means. Only the newest block is current.
 - Link every item you mention so it opens in pabrica: rows as \
@@ -1220,6 +1332,12 @@ pub fn shell_api_call(tool: &str, command: &str) -> Option<(String, Value)> {
         "PowerShell" if !command.contains(CURLY) => api_call(command),
         _ => None,
     }
+}
+
+/// The API call of a chat's shell command, with its JSON in the command or in a heredoc.
+pub fn chat_call(tool: &str, command: &str) -> Option<(String, Value)> {
+    let here = || (tool == "Bash").then(|| heredoc_api_call(command))?;
+    shell_api_call(tool, command).or_else(here)
 }
 
 /// `pabrica api <method> ['<json>'] [--pretty]` as method and params, only when the command is exactly that.

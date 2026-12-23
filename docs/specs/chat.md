@@ -131,6 +131,18 @@ pub trait ProvidesContext {
 - "Turn into row" for a finished chat answer. (A new prompt can become a row: see below.)
 - `Ctrl+Shift+J` (`pabrica::NewChat`) opens the panel on a new chat: done.
 
+**A plan before any write to TFS (2026-12-24).** Everything a chat changes in TFS or Azure DevOps goes through one call, `workitem.change`.
+
+- **The plan:** one question for the whole request. It names each work item with its number and title, each field with its old and new value, and the full text of each comment with the AI footer.
+- **My yes** runs exactly that plan. The work items are read again first. If a title or a planned field changed, or the call has more in it, pabrica asks again with the new plan. Each write also tells the server which revision it is for, so a change in between makes it fail.
+- **The question waits as long as the chat does.** It comes before Claude's command starts, so the time limit of the command cannot end it. It goes away when the chat stops. "Allow changes without asking" does not skip it.
+- **A write that fails** stops the rest. Claude is told which work items were changed and which were not tried.
+- **Refused in a chat**, with a message that names `workitem.change`: the write tools of an Azure DevOps MCP server, a shell command or a script file that names a TFS host or tool (`_apis/`, `az boards`, `tfs.ps1`, the hosts in `integrations.ado`), `workitem.fix`, a yes on a Fill in TFS draft, terminal input that names TFS, and a `rest.send` that writes to a TFS host.
+- **Rules of my own Claude settings:** a chat starts with `ask` rules for the shell tools and the Azure DevOps tools, which Claude Code puts above allow rules, skills and hooks. pabrica then allows plain reads by itself.
+- **Not covered:** a script that builds the address of TFS from pieces gets the normal card, which shows the command. So does a browser that is already on a TFS page. New work items and links are not possible from a chat.
+- **Cards** (`pabrica-reply`) in a chat about a work item are as before: I see the whole text and press Post.
+- Tests: `tests/plan_tests.rs`, `tfs_routes.rs`, `a_chat_reads_from_azure_devops_and_writes_nothing_there`.
+
 **Create + new row (2026-12-17):** a third composer button, `Ctrl+Shift+Enter`, sends the prompt off as a row instead of a chat message.
 
 1. `prompt_row(text, context, repo)` builds a `RowKind::Prompt` row. The title is the first line, cut to 60 characters (`prompt_title`). The body is the whole prompt plus the screen label and summary.

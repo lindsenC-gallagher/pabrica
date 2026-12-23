@@ -50,6 +50,7 @@ pub fn resume_spec(
         untrusted: false,
         skill_plugin: None,
         allowed_tools: Vec::new(),
+        ask_first: Vec::new(),
         env: Vec::new(),
         container: None,
     })

@@ -89,6 +89,7 @@ fn spec(resume: Option<&str>) -> SessionSpec {
         untrusted: false,
         skill_plugin: None,
         allowed_tools: Vec::new(),
+        ask_first: Vec::new(),
         env: vec![],
         container: None,
     }

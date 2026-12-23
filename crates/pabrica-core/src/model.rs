@@ -805,6 +805,19 @@ impl WorkItemDraft {
     }
 }
 
+/// What one work item of a `workitem.change` gets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkItemChange {
+    pub wi: crate::refs::WorkItemRef,
+    /// Field reference name, e.g. `System.State`, to its new value. A rich text field takes HTML.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, String>,
+    /// A new comment, in markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
 /// A choice recorded on a row, so later phases know why.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Decision {

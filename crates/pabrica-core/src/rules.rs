@@ -926,8 +926,47 @@ pub fn check_params(cmd: &crate::protocol::Command) -> Result<(), EngineError> {
         {
             bad("actor must be me, agent, ask_claude, integration, api or system")
         }
+        WorkItemChange { items } => check_changes(items),
         _ => Ok(()),
     }
+}
+
+/// As many work items as one question can show and I can read.
+const MAX_CHANGES: usize = 20;
+
+fn check_changes(items: &[crate::model::WorkItemChange]) -> Result<(), EngineError> {
+    let bad = |m: String| Err(EngineError::new(ErrorCode::InvalidParams, m));
+    if items.is_empty() || items.len() > MAX_CHANGES {
+        return bad(format!("give 1 to {MAX_CHANGES} work items"));
+    }
+    for (i, c) in items.iter().enumerate() {
+        let n = c.wi.id;
+        let same =
+            |o: &crate::model::WorkItemChange| o.wi.id == n && o.wi.provider == c.wi.provider;
+        if items[..i].iter().any(same) {
+            return bad(format!(
+                "work item {n} is there twice; put its changes together"
+            ));
+        }
+        if c.comment.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            return bad(format!("the comment on {n} is blank"));
+        }
+        if c.fields.is_empty() && c.comment.is_none() {
+            return bad(format!("work item {n} has no change"));
+        }
+        for f in c.fields.keys() {
+            let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+            if !f.contains('.') || !f.chars().all(plain) {
+                return bad(format!(
+                    "{f:?} is not a field reference name, such as System.State"
+                ));
+            }
+            if f.eq_ignore_ascii_case("System.History") {
+                return bad("put a comment in `comment`, not in System.History".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A reminder "before due" needs a todo with a due date, or it never fires.
@@ -2231,6 +2270,36 @@ mod tests {
         for kind in [TaskKind::Merge, TaskKind::HumanReview, TaskKind::Signoff] {
             t.kind = kind;
             assert_eq!(check_move(&t, Waiting), Ok(MoveStep::Reopen), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_work_item_change_must_name_each_item_once_and_change_something() {
+        use crate::model::WorkItemChange;
+        let one = |id, field: &str, comment: Option<&str>| WorkItemChange {
+            wi: crate::fixtures::sample::work_item(id),
+            fields: (!field.is_empty())
+                .then(|| (field.to_owned(), "x".to_owned()))
+                .into_iter()
+                .collect(),
+            comment: comment.map(str::to_owned),
+        };
+        let ok = |items| check_params(&crate::protocol::Command::WorkItemChange { items }).is_ok();
+        assert!(ok(vec![
+            one(1, "System.State", None),
+            one(2, "", Some("Hi"))
+        ]));
+        for bad in [
+            vec![],
+            vec![one(1, "", None)],
+            vec![one(1, "", Some("  "))],
+            vec![one(1, "System.State", None), one(1, "", Some("Hi"))],
+            vec![one(1, "System.History", None)],
+            vec![one(1, "System.State/../../rev", None)],
+            vec![one(1, "State", None)],
+            (1..=21).map(|n| one(n, "System.State", None)).collect(),
+        ] {
+            assert!(!ok(bad.clone()), "{bad:?}");
         }
     }
 

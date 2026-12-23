@@ -157,6 +157,19 @@ pub trait Provider: Send + Sync {
     ) -> Result<pabrica_core::ghplus::MineFacts, ProviderError> {
         Err(ProviderError::Unsupported)
     }
+    /// The fields of a work item as the host has them now, for a plan of changes.
+    async fn work_item_fields(&self, _wi: &WorkItemRef) -> Result<WorkItemFields, ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
+    /// As `update_work_item`, but only while the item is still at revision `rev`.
+    async fn change_work_item(
+        &self,
+        _wi: &WorkItemRef,
+        _rev: u32,
+        _draft: &WorkItemDraft,
+    ) -> Result<(), ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
     /// Writes a work item draft I approved: its fields, then its comment.
     async fn update_work_item(
         &self,
@@ -165,6 +178,13 @@ pub trait Provider: Send + Sync {
     ) -> Result<(), ProviderError> {
         Err(ProviderError::Unsupported)
     }
+}
+
+/// A work item's fields by reference name, as text. An empty field is not there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkItemFields {
+    pub rev: u32,
+    pub fields: std::collections::BTreeMap<String, String>,
 }
 
 /// What a provider action did. A merge on a branch with a merge queue only joins the queue.

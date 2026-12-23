@@ -520,7 +520,9 @@ async fn ten_minutes_never_cover_settings_secrets_terminals_or_yolo() {
         },
     ];
     let confirm_ones = pabrica_core::fixtures::examples().into_iter();
-    each.extend(confirm_ones.filter(|c| c.access() == Access::Confirm));
+    // `workitem.change` asks with its own plan (plan_tests).
+    let own = |c: &Command| matches!(c, Command::WorkItemChange { .. });
+    each.extend(confirm_ones.filter(|c| c.access() == Access::Confirm && !own(c)));
     assert!(each.iter().any(|c| c.method() == "terminal.open"));
     for c in each {
         let method = c.method();

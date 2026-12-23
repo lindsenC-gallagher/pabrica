@@ -1119,7 +1119,7 @@ async fn my_note_sends_the_draft_back_and_the_next_one_waits_for_me() {
 
 impl H {
     /// A Fill in TFS task whose draft waits for me.
-    async fn fill_tfs(&self) -> TaskId {
+    pub(super) async fn fill_tfs(&self) -> TaskId {
         let row = self.feature("Fill").await;
         let mut new = NewTask::manual(row, "Fill in");
         new.kind = TaskKind::FillTfs;

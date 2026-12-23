@@ -737,6 +737,14 @@ Make the fix of one workitem.checks finding, found again from fresh data; `size`
 pabrica api workitem.fix '{"key":"estimate-1234","size":3.0}'
 ```
 
+#### `workitem.change`
+
+Change fields of work items and comment on them, all in one call. The person sees one plan with every old and new value and the full comments, and it runs only after their yes. `fields` takes reference names such as System.State, `comment` is markdown. It cannot create items or links. Changes state. Not from an agent session; an API client without a session waits for your OK in the window.
+
+```sh
+pabrica api workitem.change '{"items":[{"comment":"The fix is in review.","fields":{"System.State":"Active"},"wi":{"id":1234,"project":"Doors","provider":"ado:work"}}]}'
+```
+
 ### inbox
 
 #### `inbox.get`

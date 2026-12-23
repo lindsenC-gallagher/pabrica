@@ -9,7 +9,9 @@ use async_trait::async_trait;
 use pabrica_core::fixtures::{FakeState, sample};
 use pabrica_core::*;
 use pabrica_integrations::diff::{default_test_pattern, diff_pr};
-use pabrica_integrations::{ActOutcome, NewPr, Provider, ProviderAction, ProviderError, Tracked};
+use pabrica_integrations::{
+    ActOutcome, NewPr, Provider, ProviderAction, ProviderError, Tracked, WorkItemFields,
+};
 
 use crate::Clock;
 use crate::sim::DEMO_LOGIN;
@@ -799,6 +801,31 @@ impl Provider for DemoAdo {
 
     fn rate(&self) -> RateState {
         RateState::default()
+    }
+
+    async fn work_item_fields(&self, wi: &WorkItemRef) -> Result<WorkItemFields, ProviderError> {
+        Ok(self.with_item(wi, |item| {
+            let d = &item.detail;
+            let pairs = [
+                ("System.Title", &d.snapshot.title),
+                ("System.State", &d.snapshot.state),
+                ("System.Description", &d.description_md),
+                ("Microsoft.VSTS.TCM.ReproSteps", &d.repro_md),
+            ];
+            WorkItemFields {
+                rev: d.snapshot.rev,
+                fields: pairs.map(|(k, v)| (k.to_owned(), v.clone())).into(),
+            }
+        }))
+    }
+
+    async fn change_work_item(
+        &self,
+        wi: &WorkItemRef,
+        _rev: u32,
+        draft: &WorkItemDraft,
+    ) -> Result<(), ProviderError> {
+        self.update_work_item(wi, draft).await
     }
 
     async fn update_work_item(

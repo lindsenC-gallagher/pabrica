@@ -176,6 +176,7 @@ impl Core {
                     cfg.allowed_tools(l.row.repo.as_ref()),
                 ]
                 .concat(),
+                ask_first: Vec::new(),
                 env: vec![
                     ("PABRICA_TASK_ID".into(), l.task.id.0.clone()),
                     ("PABRICA_ROW_ID".into(), l.row.id.0.clone()),

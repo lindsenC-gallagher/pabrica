@@ -34,6 +34,7 @@ mod idle;
 mod internal;
 mod language;
 pub(crate) mod outside;
+mod plans;
 mod providers;
 mod record;
 mod terminals;
@@ -214,6 +215,13 @@ enum Internal {
     PolledPrs(Vec<(Timestamp, PrSnapshot)>),
     /// The fresh read between my yes and the merge.
     MergeChecked(Box<(MergeAsk, Result<MergeRead, EngineError>)>),
+    /// The work items of a `workitem.change`, as their host has them now.
+    PlanRead(
+        Box<(
+            plans::PlanAsk,
+            Result<Vec<pabrica_integrations::WorkItemFields>, EngineError>,
+        )>,
+    ),
     /// A merge joined the merge queue; `PrMerged` comes from the poll.
     MergeQueued(PrRef),
     /// A Raise draft PR task's push and PR call ended.
@@ -311,6 +319,10 @@ struct Core {
     tracked: watch::Sender<Tracked>,
     /// Merges waiting for the human to confirm, with when each was asked.
     confirms: HashMap<String, (MergeAsk, Timestamp)>,
+    /// Plans of work item changes waiting for my answer, with when each was asked.
+    plans: HashMap<String, (plans::PlanAsk, Timestamp)>,
+    /// The command that runs now came from a chat.
+    from_chat: bool,
     last_orch: Option<OrchestratorState>,
     /// `pending_prompt` as last saved, so a note to an agent survives a restart.
     saved_prompts: HashMap<TaskId, String>,
@@ -535,6 +547,8 @@ async fn run(
         controls: HashMap::new(),
         tracked,
         confirms: HashMap::new(),
+        plans: HashMap::new(),
+        from_chat: false,
         last_orch: None,
         saved_prompts: HashMap::new(),
         setup_lock: Arc::new(tokio::sync::Mutex::new(())),
