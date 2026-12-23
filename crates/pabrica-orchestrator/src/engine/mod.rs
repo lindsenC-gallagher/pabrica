@@ -199,6 +199,8 @@ enum Internal {
     },
     /// The host took pabrica's mark-ready request.
     MarkedReady(PrRef),
+    /// The fresh read between my yes and the merge.
+    MergeChecked(Box<(MergeAsk, Result<PrDetail, EngineError>)>),
     /// A merge joined the merge queue; `PrMerged` comes from the poll.
     MergeQueued(PrRef),
     /// A Raise draft PR task's push and PR call ended.
@@ -295,7 +297,7 @@ struct Core {
     controls: HashMap<SessionId, flume::Sender<AgentControl>>,
     tracked: watch::Sender<Tracked>,
     /// Merges waiting for the human to confirm, with when each was asked.
-    confirms: HashMap<String, (PrRef, MergeMethod, String, ReplyTx, Timestamp)>,
+    confirms: HashMap<String, (MergeAsk, Timestamp)>,
     last_orch: Option<OrchestratorState>,
     /// `pending_prompt` as last saved, so a note to an agent survives a restart.
     saved_prompts: HashMap<TaskId, String>,
@@ -365,6 +367,16 @@ pub(crate) fn is_stale(
     max_age: chrono::Duration,
 ) -> bool {
     fetched_at.is_none_or(|t| now - t > max_age)
+}
+
+/// A merge I was asked about.
+struct MergeAsk {
+    pr: PrRef,
+    method: MergeMethod,
+    sha: String,
+    /// The review the question showed.
+    review: Option<ReviewDecision>,
+    reply: ReplyTx,
 }
 
 /// Shared with the tasks that fetch.

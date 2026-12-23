@@ -461,7 +461,10 @@ async fn no_route_ends_the_claude_i_have_open_or_starts_an_agent_beside_it() {
         (TaskKind::MarkReady, EventKind::PrMerged),
         (TaskKind::CheckReply, EventKind::PrClosed),
         (TaskKind::ReReview, EventKind::PrMerged),
-        (TaskKind::ReReview, EventKind::PrApproved),
+        (
+            TaskKind::ReReview,
+            EventKind::PrApproved { approvers: vec![] },
+        ),
         (
             TaskKind::ReReview,
             EventKind::MyApproved { head_sha: sha() },
@@ -469,7 +472,7 @@ async fn no_route_ends_the_claude_i_have_open_or_starts_an_agent_beside_it() {
         (TaskKind::FixCi, ci_passed()),
         (TaskKind::FixCi, EventKind::PrMerged),
         (TaskKind::FixCi, EventKind::PrClosed),
-        (TaskKind::FixCi, EventKind::PrApproved),
+        (TaskKind::FixCi, EventKind::PrApproved { approvers: vec![] }),
         (TaskKind::FixCi, EventKind::PrReady),
         (TaskKind::FixCi, EventKind::MergeQueueLeft),
         (TaskKind::FixCi, ci_failed("def")),

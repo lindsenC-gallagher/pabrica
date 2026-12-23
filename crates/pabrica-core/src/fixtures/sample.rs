@@ -123,6 +123,7 @@ impl Builder {
             seq: self.tasks.len() as u64 + 1,
             from_bot: false,
             reply: None,
+            waits: None,
         });
         id
     }

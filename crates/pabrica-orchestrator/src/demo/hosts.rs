@@ -882,7 +882,12 @@ mod tests {
             .map(|e| e.kind)
             .collect();
         assert!(kinds.contains(&EventKind::PrReady), "{kinds:?}");
-        assert!(kinds.contains(&EventKind::PrApproved), "{kinds:?}");
+        assert!(
+            kinds
+                .iter()
+                .any(|k| matches!(k, EventKind::PrApproved { .. })),
+            "{kinds:?}"
+        );
         assert!(
             kinds
                 .iter()

@@ -858,6 +858,7 @@ impl Provider for GithubProvider {
                 ..c.value
             });
         }
+        let asked = chrono::Utc::now();
         let resp: Response<graphql::DetailData> =
             self.graphql(&graphql::detail_request(pr)).await?;
         // GitHub says why (no access, SSO, rate) in `errors`; keep it in the message.
@@ -881,7 +882,7 @@ impl Provider for GithubProvider {
             comments: node.comments(),
             labels: node.labels.iter().map(|l| l.name.clone()).collect(),
             from_cache: false,
-            fetched_at: Some(chrono::Utc::now()),
+            fetched_at: Some(asked),
             size: node.size(),
             team_reviewers: Some(node.team_reviewers()),
         };

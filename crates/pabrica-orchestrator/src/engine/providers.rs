@@ -373,13 +373,13 @@ impl Core {
         let old: Vec<String> = self
             .confirms
             .iter()
-            .filter(|(_, c)| c.4 < cutoff)
+            .filter(|(_, c)| c.1 < cutoff)
             .map(|(id, _)| id.clone())
             .collect();
         for id in old {
-            if let Some((_, _, _, reply, _)) = self.confirms.remove(&id) {
+            if let Some((ask, _)) = self.confirms.remove(&id) {
                 let msg = "The merge was not confirmed in time";
-                let _ = reply.send(Err(EngineError::new(ErrorCode::Denied, msg)));
+                let _ = (ask.reply).send(Err(EngineError::new(ErrorCode::Denied, msg)));
             }
         }
         // An API call nobody answers is denied after two minutes.

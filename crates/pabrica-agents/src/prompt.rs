@@ -474,6 +474,7 @@ mod tests {
             seq: 42,
             from_bot: false,
             reply: None,
+            waits: None,
         }
     }
 

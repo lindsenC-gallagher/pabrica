@@ -572,7 +572,11 @@ fn task_overview(
     }
     let mut body = v_flex().gap_1().child(meta);
 
-    if let Some(block) = &task.block {
+    if let Some(why) = task.why() {
+        let color = match task.block {
+            Some(_) => theme.danger,
+            None => theme.warning,
+        };
         body = body.child(
             div()
                 .mt_2()
@@ -581,8 +585,9 @@ fn task_overview(
                 .border_1()
                 .border_color(theme.danger)
                 .text_sm()
-                .text_color(theme.danger)
-                .child(block.summary()),
+                .text_color(color)
+                .child(why)
+                .debug_selector(|| "task-why".into()),
         );
     }
 

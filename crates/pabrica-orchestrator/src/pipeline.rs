@@ -315,6 +315,7 @@ impl State {
             if &t.row_id == row
                 && t.kind == TaskKind::Merge
                 && t.is_open()
+                && t.waits.is_none()
                 && t.origin == TaskOrigin::Pipeline
                 && t.url.is_none()
             {
@@ -326,6 +327,49 @@ impl State {
         if armed {
             self.settle_all(now);
         }
+    }
+
+    /// The PR's review may have changed from `was`. A Merge task is offered only while the PR is
+    /// approved, and the reviews an approval closed are open again once it is gone.
+    pub(crate) fn review_moved(&mut self, pr: &PrRef, was: Option<ReviewDecision>, now: Timestamp) {
+        let Some(s) = self.pr_snapshot(pr).filter(|s| !s.is_done()).cloned() else {
+            return;
+        };
+        if was == Some(ReviewDecision::Approved) && s.review != ReviewDecision::Approved {
+            self.reopen_skipped_reviews(pr, now);
+        }
+        if s.in_merge_queue {
+            return;
+        }
+        for id in self.open_merges(pr) {
+            let Ok(i) = self.task_index(&id) else {
+                continue;
+            };
+            let t = &self.tasks[i];
+            let offered = t.url.is_some() || matches!(t.origin, TaskOrigin::Event { .. });
+            let waits = match s.review {
+                _ if !offered => continue,
+                ReviewDecision::ChangesRequested => {
+                    Some("Waiting for approval. Changes were requested.")
+                }
+                ReviewDecision::Approved
+                    if t.waits.is_none() || pabrica_core::is_merge_ready(&s) =>
+                {
+                    None
+                }
+                ReviewDecision::Approved => Some("Approved again. Waiting until it can be merged."),
+                _ => Some("Waiting for approval. The last one no longer counts."),
+            };
+            if t.waits.as_deref() == waits {
+                continue;
+            }
+            self.tasks[i].waits = waits.map(str::to_owned);
+            self.save_task(i);
+            if waits.is_some() && self.tasks[i].status != TaskStatus::Waiting {
+                let _ = self.move_task(&id, TaskStatus::Waiting, TransitionCause::Requeue, now);
+            }
+        }
+        self.settle_all(now);
     }
 
     /// The merge joined the PR's merge queue: the Merge task waits for it, and closes on `PrMerged`.
@@ -900,6 +944,32 @@ impl State {
             .collect();
         for id in skip {
             self.engine_close(&id, Resolution::Superseded, now);
+        }
+    }
+}
+
+impl State {
+    /// The approval that closed these is gone. One that ran, or that I closed, is left closed.
+    fn reopen_skipped_reviews(&mut self, pr: &PrRef, now: Timestamp) {
+        let on_pr = |id: &RowId| {
+            self.row(id).is_ok_and(|r| {
+                r.is_open() && r.kind == RowKind::PrReview && r.pr.as_ref() == Some(pr)
+            })
+        };
+        let skipped = |t: &Task| {
+            let mut all = self.task_status.iter().filter(|c| c.task_id == t.id);
+            let ran = all.clone().any(|c| c.to == TaskStatus::InProgress);
+            !ran && all.next_back().is_some_and(|c| c.by == "pabrica")
+        };
+        let back: Vec<TaskId> = (self.tasks.iter())
+            .filter(|t| matches!(t.kind, TaskKind::PrSummary | TaskKind::CodeReview))
+            .filter(|t| t.resolution == Some(Resolution::Superseded) && !t.is_open())
+            .filter(|t| on_pr(&t.row_id) && skipped(t))
+            .map(|t| t.id.clone())
+            .collect();
+        for id in back {
+            let by = Some("pabrica".to_owned());
+            let _ = self.move_task_as(&id, TaskStatus::Waiting, TransitionCause::Reopen, by, now);
         }
     }
 }

@@ -115,10 +115,12 @@ impl State {
             .pr_snapshot(pr)
             .is_some_and(pabrica_core::is_merge_ready);
         let mut approved = None;
+        let mut moved = false;
         for (id, sha, armed) in merges {
             match (&head, sha) {
                 (Some(h), None) if armed && ready => approved = Some(h.clone()),
                 (Some(h), Some(s)) if *h != s => {
+                    moved = true;
                     let _ = self.move_task(
                         &id,
                         TaskStatus::Closed,
@@ -131,6 +133,13 @@ impl State {
                 (_, Some(s)) => approved = Some(s),
                 (_, None) => {}
             }
+        }
+        let why = self.pr_snapshot(pr).and_then(not_ready);
+        if let (None, false, Some(why)) = (&approved, moved, why) {
+            return Err(EngineError::new(
+                ErrorCode::Conflict,
+                format!("This PR is not ready to merge: {why}"),
+            ));
         }
         approved.ok_or_else(|| {
             EngineError::new(
@@ -251,4 +260,16 @@ impl State {
             },
         ));
     }
+}
+
+/// The first thing that keeps a PR from being merge-ready.
+fn not_ready(s: &PrSnapshot) -> Option<&'static str> {
+    Some(match s {
+        _ if pabrica_core::is_merge_ready(s) => return None,
+        _ if s.is_done() => "it is not open",
+        _ if s.draft => "it is a draft",
+        _ if s.review != ReviewDecision::Approved => "it is not approved",
+        _ if s.checks != CheckRollup::Success => "its checks have not all passed",
+        _ => "it conflicts with its base or is behind it",
+    })
 }

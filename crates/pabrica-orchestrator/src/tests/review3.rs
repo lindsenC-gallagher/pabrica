@@ -906,7 +906,7 @@ async fn a_review_request_is_read_although_the_pr_failed_a_moment_ago() {
 #[tokio::test]
 async fn a_saved_copy_never_undoes_an_approval() {
     for approval in [
-        EventKind::PrApproved,
+        EventKind::PrApproved { approvers: vec![] },
         EventKind::PrMergeReady {
             head_sha: "abc".into(),
         },
@@ -999,7 +999,10 @@ async fn a_review_that_stops_counting_shows_at_once_and_is_read_once() {
                 let details = &h.provider.details;
                 details.lock().unwrap().insert(pr_ref(), now);
             }
-            h.integrate(EventKind::PrReviewDropped { review });
+            h.integrate(EventKind::PrReviewDropped {
+                review,
+                approvers: vec![],
+            });
             h.until(|| async { on_row(&h, &id).await.unwrap().review == review })
                 .await;
             h.until(|| async { fresh_reads(&h) > reads }).await;
@@ -1592,7 +1595,7 @@ async fn review_again_closes_once_anyone_approves() {
             .any(|t| t.kind == TaskKind::ReReview && t.is_open())
     };
     h.until(open).await;
-    h.integrate(EventKind::PrApproved);
+    h.integrate(EventKind::PrApproved { approvers: vec![] });
     h.until(|| async {
         h.tasks()
             .await

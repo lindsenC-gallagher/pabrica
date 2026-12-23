@@ -463,6 +463,11 @@ impl Provider for FakeProvider {
         Ok(if queued {
             ActOutcome::Queued
         } else {
+            if let Some(ProviderAction::Merge { pr, .. }) = self.actions.lock().unwrap().last()
+                && let Some(d) = self.details.lock().unwrap().get_mut(pr)
+            {
+                d.snapshot.state = PrState::Merged;
+            }
             ActOutcome::Done
         })
     }
@@ -978,6 +983,7 @@ mod demo_tests;
 mod flows;
 mod ghplus_tests;
 mod idle_tests;
+mod merge_tests;
 mod models;
 mod restart_tests;
 mod review3;

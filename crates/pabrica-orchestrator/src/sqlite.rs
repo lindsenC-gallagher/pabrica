@@ -254,17 +254,36 @@ impl EngineStore for SqliteEngineStore {
     }
 }
 
-/// S3's poller keeps its last PR snapshots in the database.
+/// What the last poll saw of each PR. Only polls write it: a detail read that shared it would hide
+/// its changes from the next poll.
 #[derive(Clone)]
 pub struct StoreSnapshots(pub Store);
 
+fn polled_key(pr: &PrRef) -> String {
+    format!("pr.seen:{pr}")
+}
+
 impl SnapshotStore for StoreSnapshots {
     fn get(&self, pr: &PrRef) -> Option<PrSnapshot> {
-        self.0.pr_snapshot(pr).ok().flatten()
+        if let Some(s) = self.0.kv_get(&polled_key(pr)).ok().flatten() {
+            return Some(s);
+        }
+        // Not polled since this copy was split off: tell what still stands, but no old reviews.
+        let shared = self.0.pr_snapshot(pr).ok().flatten()?;
+        Some(PrSnapshot {
+            state: PrState::Open,
+            checks: CheckRollup::None,
+            mergeable: Mergeable::Unknown,
+            ..shared
+        })
     }
 
     fn put(&self, snap: &PrSnapshot) {
-        if let Err(e) = self.0.put_pr_snapshot(snap) {
+        let both = self.0.batch(|s| {
+            s.put_pr_snapshot(snap)?;
+            s.kv_set(&polled_key(&snap.pr), snap)
+        });
+        if let Err(e) = both.and_then(|r| r) {
             tracing::warn!("could not save the snapshot of {}: {e}", snap.pr);
         }
     }
@@ -319,6 +338,202 @@ mod tests {
     use super::*;
     use crate::FakeClock;
     use std::sync::Arc;
+
+    fn snap() -> PrSnapshot {
+        let mut s = pabrica_core::fixtures::FakeState::sample().prs[0].clone();
+        s.state = PrState::Open;
+        s.draft = false;
+        s.review = ReviewDecision::ReviewRequired;
+        s.checks = CheckRollup::Pending;
+        s.mergeable = Mergeable::Unknown;
+        s.my_review = None;
+        s.in_merge_queue = false;
+        s.approvers.clear();
+        s
+    }
+
+    fn poll(seen: &StoreSnapshots, next: &PrSnapshot, failed: &[String]) -> Vec<EventKind> {
+        let tests = pabrica_integrations::diff::default_test_pattern();
+        let prev = seen.get(&next.pr);
+        let evs = pabrica_integrations::diff::diff_pr(prev.as_ref(), next, failed, &tests);
+        seen.put(next);
+        evs.into_iter().map(|e| e.kind).collect()
+    }
+
+    /// Every event a poll finds by comparing, with a detail read that saw the change first.
+    #[test]
+    fn a_detail_read_never_hides_a_change_from_the_poll() {
+        type Change = fn(&mut PrSnapshot);
+        type Is = fn(&EventKind) -> bool;
+        let approved: Change = |s| {
+            s.my_review = Some(MyReview {
+                state: MyReviewState::Approved,
+                commit: None,
+            })
+        };
+        let none: Change = |_| {};
+        let all: Vec<(&str, Change, Change, Is)> = vec![
+            (
+                "merged",
+                none,
+                |s| s.state = PrState::Merged,
+                |k| matches!(k, EventKind::PrMerged),
+            ),
+            (
+                "closed",
+                none,
+                |s| s.state = PrState::Closed,
+                |k| matches!(k, EventKind::PrClosed),
+            ),
+            (
+                "opened",
+                |s| s.state = PrState::Closed,
+                |s| s.state = PrState::Open,
+                |k| matches!(k, EventKind::PrOpened { .. }),
+            ),
+            (
+                "queue left",
+                |s| s.in_merge_queue = true,
+                |s| s.in_merge_queue = false,
+                |k| matches!(k, EventKind::MergeQueueLeft),
+            ),
+            (
+                "ready",
+                |s| s.draft = true,
+                |s| s.draft = false,
+                |k| matches!(k, EventKind::PrReady),
+            ),
+            (
+                "draft",
+                none,
+                |s| s.draft = true,
+                |k| matches!(k, EventKind::PrDraft),
+            ),
+            (
+                "approved",
+                none,
+                |s| s.review = ReviewDecision::Approved,
+                |k| matches!(k, EventKind::PrApproved { .. }),
+            ),
+            (
+                "changes requested",
+                none,
+                |s| s.review = ReviewDecision::ChangesRequested,
+                |k| matches!(k, EventKind::PrChangesRequested { .. }),
+            ),
+            (
+                "review dropped",
+                |s| s.review = ReviewDecision::Approved,
+                |s| s.review = ReviewDecision::ReviewRequired,
+                |k| matches!(k, EventKind::PrReviewDropped { .. }),
+            ),
+            (
+                "an approver gone",
+                |s| s.approvers = vec!["ann".into(), "bo".into()],
+                |s| s.approvers = vec!["bo".into()],
+                |k| matches!(k, EventKind::PrReviewDropped { .. }),
+            ),
+            (
+                "my approval reset",
+                approved,
+                |s| s.my_review = None,
+                |k| matches!(k, EventKind::MyApprovalReset { .. }),
+            ),
+            ("i approved", none, approved, |k| {
+                matches!(k, EventKind::MyApproved { .. })
+            }),
+            (
+                "ci failed",
+                none,
+                |s| s.checks = CheckRollup::Failure,
+                |k| matches!(k, EventKind::CiFailed { .. }),
+            ),
+            (
+                "tests failed",
+                none,
+                |s| s.checks = CheckRollup::Failure,
+                |k| matches!(k, EventKind::TestsFailed { .. }),
+            ),
+            (
+                "ci passed",
+                none,
+                |s| s.checks = CheckRollup::Success,
+                |k| matches!(k, EventKind::CiPassed { .. }),
+            ),
+            (
+                "conflict",
+                none,
+                |s| s.mergeable = Mergeable::Conflict,
+                |k| matches!(k, EventKind::MergeConflict { .. }),
+            ),
+            (
+                "behind",
+                none,
+                |s| s.mergeable = Mergeable::Behind,
+                |k| matches!(k, EventKind::BranchBehind { .. }),
+            ),
+            (
+                "merge ready",
+                none,
+                |s| {
+                    s.review = ReviewDecision::Approved;
+                    s.checks = CheckRollup::Success;
+                    s.mergeable = Mergeable::Mergeable;
+                },
+                |k| matches!(k, EventKind::PrMergeReady { .. }),
+            ),
+        ];
+        let failed = ["build".to_owned(), "unit-tests".to_owned()];
+        for (name, before, change, is) in all {
+            let store = Store::open_in_memory().unwrap();
+            let seen = StoreSnapshots(store.clone());
+            let mut s = snap();
+            before(&mut s);
+            poll(&seen, &s, &[]);
+            change(&mut s);
+            // A detail never knows my own review.
+            let detail = PrSnapshot {
+                my_review: None,
+                ..s.clone()
+            };
+            store.put_pr_snapshot(&detail).unwrap();
+            let evs = poll(&seen, &s, &failed);
+            assert_eq!(evs.iter().filter(|k| is(k)).count(), 1, "{name}: {evs:?}");
+            for _ in 0..2 {
+                store.put_pr_snapshot(&detail).unwrap();
+                let again = poll(&seen, &s, &failed);
+                assert!(again.is_empty(), "{name} again: {again:?}");
+            }
+        }
+    }
+
+    /// The first poll after the update has only the copy that polls and details shared.
+    #[test]
+    fn the_first_poll_after_the_update_tells_what_still_stands_once() {
+        let store = Store::open_in_memory().unwrap();
+        let seen = StoreSnapshots(store.clone());
+        // A detail saw the failure first, so the old build never told.
+        let mut s = snap();
+        s.checks = CheckRollup::Failure;
+        s.review = ReviewDecision::Approved;
+        store.put_pr_snapshot(&s).unwrap();
+        let failed = ["build".to_owned()];
+        let evs = poll(&seen, &s, &failed);
+        assert!(
+            matches!(&evs[..], [EventKind::CiFailed { .. }]),
+            "no old approval or review: {evs:?}"
+        );
+        assert!(poll(&seen, &s, &failed).is_empty());
+
+        let mut s = snap();
+        s.pr.number += 1;
+        s.state = PrState::Merged;
+        store.put_pr_snapshot(&s).unwrap();
+        assert_eq!(poll(&seen, &s, &[]), [EventKind::PrMerged]);
+        assert!(poll(&seen, &s, &[]).is_empty());
+        // The older build reads this copy.
+        assert_eq!(store.pr_snapshot(&s.pr).unwrap(), Some(s));
+    }
 
     #[tokio::test]
     async fn round_trips_through_sqlite() {

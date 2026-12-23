@@ -102,6 +102,7 @@ impl State {
     }
 
     fn on_pr_event(&mut self, pr: PrRef, ev: IntegrationEvent, now: Timestamp) {
+        let was = self.pr_snapshot(&pr).map(|s| s.review);
         self.apply_to_snapshot(&pr, &ev.kind, now);
         let rows: Vec<RowId> = self
             .rows
@@ -139,6 +140,7 @@ impl State {
         for row in &rows {
             self.apply_to_row(row, &ev, now);
         }
+        self.review_moved(&pr, was, now);
         // Ready for review, by pabrica or by me on the host. Back to draft reopens nothing.
         if ev.kind == EventKind::PrReady {
             self.on_pr_ready(&pr, now);
@@ -239,7 +241,7 @@ impl State {
                 self.close_kind(row_id, TaskKind::ReReview, Resolution::Done, now)
             }
             // Someone else approved: my re-approval is no longer needed.
-            EventKind::PrApproved => {
+            EventKind::PrApproved { .. } => {
                 self.skip_if_approved(row_id, now);
                 self.close_kind(row_id, TaskKind::ReReview, Resolution::Superseded, now)
             }
@@ -378,9 +380,18 @@ impl State {
             }
             EventKind::PrDraft => s.draft = true,
             EventKind::PrReady => s.draft = false,
-            EventKind::PrApproved => s.review = ReviewDecision::Approved,
-            EventKind::PrChangesRequested => s.review = ReviewDecision::ChangesRequested,
-            EventKind::PrReviewDropped { review } => s.review = *review,
+            EventKind::PrApproved { approvers } => {
+                s.review = ReviewDecision::Approved;
+                s.approvers = approvers.clone();
+            }
+            EventKind::PrChangesRequested { approvers } => {
+                s.review = ReviewDecision::ChangesRequested;
+                s.approvers = approvers.clone();
+            }
+            EventKind::PrReviewDropped { review, approvers } => {
+                s.review = *review;
+                s.approvers = approvers.clone();
+            }
             EventKind::MergeQueueLeft => s.in_merge_queue = false,
             // Only the poll says when it is no longer behind; till then the card offers Update branch.
             EventKind::BranchBehind { .. } if s.state == PrState::Open => {
@@ -390,6 +401,14 @@ impl State {
         }
         s.updated_at = now;
         let s = s.clone();
+        if matches!(
+            kind,
+            EventKind::PrApproved { .. }
+                | EventKind::PrChangesRequested { .. }
+                | EventKind::PrReviewDropped { .. }
+        ) {
+            self.review_told.insert(pr.clone(), now);
+        }
         self.out.changes.push(Change::Pr(s));
         self.board_changed(EntityRef::Pr(pr.clone()));
     }
@@ -411,6 +430,13 @@ impl State {
             && old.head_sha == d.snapshot.head_sha
         {
             d.snapshot.state = old.state;
+        }
+        let was = self.pr_snapshot(&pr).map(|s| s.review);
+        // Asked before a poll told of a dismissal, and answered after it.
+        if let (Some(asked), Some(told), Some(was)) = (d.fetched_at, self.review_told.get(&pr), was)
+            && asked < *told
+        {
+            d.snapshot.review = was;
         }
         let changed = self.pr_snapshot(&pr) != Some(&d.snapshot);
         if changed {
@@ -482,6 +508,7 @@ impl State {
             self.skip_if_approved(row, now);
             self.check_close(row, now);
         }
+        self.review_moved(&pr, was, now);
         if d.snapshot.state == PrState::Open && !d.snapshot.draft {
             self.close_mark_ready_done(&pr, now);
         }
@@ -1424,6 +1451,7 @@ mod tests {
             seq: 0,
             from_bot: false,
             reply: None,
+            waits: None,
         };
         assert_eq!(issue_url_of(&task), Some(URL));
     }
@@ -1495,6 +1523,7 @@ mod tests {
             seq: 0,
             from_bot: false,
             reply: None,
+            waits: None,
         };
         let (rs, rt) = review_state();
         let call = r#"pabrica api task.complete '{"id":"task_2","summary":"x"}'"#;
@@ -1672,14 +1701,18 @@ mod behind_tests {
         s.resolve_behind(&pr, now);
         let changes = IntegrationEvent::new(
             EntityRef::Pr(pr.clone()),
-            EventKind::PrChangesRequested,
+            EventKind::PrChangesRequested { approvers: vec![] },
             now,
         );
         s.on_integration(changes, now);
         let review = |s: &State| s.pr_snapshot(&pr).unwrap().review;
         assert_eq!(review(&s), ReviewDecision::ChangesRequested);
         s.on_integration(
-            IntegrationEvent::new(EntityRef::Pr(pr.clone()), EventKind::PrApproved, now),
+            IntegrationEvent::new(
+                EntityRef::Pr(pr.clone()),
+                EventKind::PrApproved { approvers: vec![] },
+                now,
+            ),
             now,
         );
         assert_eq!(

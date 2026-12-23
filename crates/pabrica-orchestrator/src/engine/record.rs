@@ -119,6 +119,12 @@ pub(super) fn internal_record(m: &Internal, at: Timestamp) -> Option<ActionRecor
             failed(Host, "pr.mark_ready_failed", pr(p), Some(error))
         }
         Internal::MarkedReady(p) => line(Host, "pr.marked_ready", pr(p), Value::Null),
+        Internal::MergeChecked(m) => failed(
+            Host,
+            "pr.merge_checked",
+            pr(&m.0.pr),
+            m.1.as_ref().err().map(|e| &e.message),
+        ),
         Internal::MergeQueued(p) => line(Host, "pr.merge_queued", pr(p), Value::Null),
         Internal::PrRaised { task, result } => {
             failed(Host, "pr.raised", task.to_string(), result.as_ref().err())

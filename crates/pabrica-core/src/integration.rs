@@ -36,11 +36,20 @@ pub enum EventKind {
     },
     PrDraft,
     PrReady,
-    PrApproved,
-    PrChangesRequested,
+    /// `approvers` in the review events: who approves it now.
+    PrApproved {
+        #[serde(default)]
+        approvers: Vec<String>,
+    },
+    PrChangesRequested {
+        #[serde(default)]
+        approvers: Vec<String>,
+    },
     /// An approval or a request for changes stopped counting, for example dismissed.
     PrReviewDropped {
         review: ReviewDecision,
+        #[serde(default)]
+        approvers: Vec<String>,
     },
     /// Approved, green, mergeable and not a draft.
     PrMergeReady {
@@ -149,8 +158,8 @@ impl EventKind {
             EventKind::PrOpened { .. } => "opened".into(),
             EventKind::PrDraft => "draft".into(),
             EventKind::PrReady => "ready".into(),
-            EventKind::PrApproved => "approved".into(),
-            EventKind::PrChangesRequested => format!("changes_requested@{}", at.timestamp()),
+            EventKind::PrApproved { .. } => "approved".into(),
+            EventKind::PrChangesRequested { .. } => format!("changes_requested@{}", at.timestamp()),
             EventKind::PrReviewDropped { .. } => format!("review_dropped@{}", at.timestamp()),
             EventKind::PrMergeReady { head_sha } => format!("merge_ready@{head_sha}"),
             EventKind::PrMerged => "merged".into(),

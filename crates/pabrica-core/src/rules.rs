@@ -176,6 +176,7 @@ pub fn build_tasks(
             seq: first_seq + i as u64 - 1,
             from_bot: n.from_bot,
             reply: None,
+            waits: None,
         });
     }
     out
@@ -234,6 +235,7 @@ pub fn needs_me(task: &Task, all: &[Task]) -> Option<BlockReason> {
         TaskKind::Signoff => Some(BlockReason::Signoff),
         // A pipeline Merge is shown from the start but waits for merge-ready, which sets its url.
         TaskKind::Merge if task.origin == TaskOrigin::Pipeline && task.url.is_none() => None,
+        TaskKind::Merge if task.waits.is_some() => None,
         TaskKind::Merge => Some(BlockReason::MergeDecision),
         TaskKind::Mention => Some(BlockReason::Mention {
             url: task.url.clone().unwrap_or_default(),
@@ -1492,6 +1494,14 @@ mod tests {
         t[m].url = Some("https://github.com/o/r/pull/1".into());
         assert_eq!(settle(&mut t), vec![t[m].id.clone()]);
         assert_eq!(t[m].block, Some(BlockReason::MergeDecision));
+        assert_eq!(t[m].why().as_deref(), Some("Ready to merge"));
+
+        // The approval is gone.
+        t[m].status = TaskStatus::Waiting;
+        t[m].block = None;
+        t[m].waits = Some("Waiting for approval.".into());
+        assert!(settle(&mut t).is_empty());
+        assert_eq!(t[m].why().as_deref(), Some("Waiting for approval."));
     }
 
     #[test]

@@ -311,7 +311,7 @@ async fn transitions_through_ready_approved_green_and_merged() {
         kinds(&gh.poll(&t).await.unwrap()),
         vec![
             EventKind::PrReady,
-            EventKind::PrApproved,
+            EventKind::PrApproved { approvers: vec![] },
             EventKind::CiPassed {
                 head_sha: "a1b2c3d".into()
             },

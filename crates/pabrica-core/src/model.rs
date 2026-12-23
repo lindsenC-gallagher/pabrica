@@ -147,6 +147,9 @@ pub struct Task {
     /// What became of the reply to the review thread, once pabrica was told to post it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<ReplyPost>,
+    /// Why an open Merge task is not offered, shown on its card: the PR lost its approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<String>,
 }
 
 /// A reply on a review thread is posted only once the host confirms it.
@@ -179,6 +182,12 @@ impl Task {
     /// The handle I type in chat, e.g. `T42`.
     pub fn short_ref(&self) -> String {
         crate::ShortRef::Task(self.seq).to_string()
+    }
+
+    /// The line on its card: what it needs from me, or what it waits for.
+    pub fn why(&self) -> Option<String> {
+        let block = self.block.as_ref().map(BlockReason::summary);
+        block.or_else(|| self.waits.clone())
     }
 
     pub fn is_assigned_to_me(&self) -> bool {

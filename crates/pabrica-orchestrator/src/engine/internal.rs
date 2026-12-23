@@ -144,6 +144,10 @@ impl Core {
                 self.state.mark_ready_failed(&pr, error, notify, now);
             }
             Internal::MarkedReady(pr) => self.state.on_pr_ready(&pr, now),
+            Internal::MergeChecked(m) => {
+                let (ask, read) = *m;
+                self.merge_checked(ask, read, now)
+            }
             Internal::MergeQueued(pr) => self.state.on_merge_queued(&pr, now),
             Internal::PrRaised { task, result } => self.state.on_pr_raised(&task, result, now),
             Internal::ReplyPosted { task, reply } => self.state.on_reply_posted(&task, reply, now),

@@ -712,6 +712,7 @@ impl Provider for GitlabProvider {
                 ..c.value
             });
         }
+        let asked = chrono::Utc::now();
         let prev = self.snapshots.get(pr);
         let o = self.observe(pr, prev.as_ref()).await?;
         let url = &o.mr.web_url;
@@ -740,7 +741,7 @@ impl Provider for GitlabProvider {
             labels: o.mr.labels.clone(),
             snapshot: o.snap,
             from_cache: false,
-            fetched_at: Some(chrono::Utc::now()),
+            fetched_at: Some(asked),
             size: None,
             team_reviewers: None,
         };

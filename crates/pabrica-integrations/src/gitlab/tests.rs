@@ -290,7 +290,7 @@ async fn transitions_match_github_for_ready_approved_green_conflict_and_merged()
         kinds(&gl.poll(&t).await.unwrap()),
         vec![
             EventKind::PrReady,
-            EventKind::PrApproved,
+            EventKind::PrApproved { approvers: vec![] },
             EventKind::CiPassed {
                 head_sha: "c0ffee1".into()
             },

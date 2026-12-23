@@ -1047,11 +1047,6 @@ async fn merge_waits_for_confirm_then_cleanup_closes_the_row() {
         }
     };
     assert!(h.provider.actions.lock().unwrap().is_empty());
-    h.provider
-        .details
-        .lock()
-        .unwrap()
-        .insert(pr_ref(), detail(PrState::Merged, "x", ""));
     h.call(Command::AppConfirm {
         id: confirm,
         allow: true,

@@ -419,6 +419,7 @@ mod tests {
                 seq: 0,
                 from_bot: false,
                 reply: None,
+                waits: None,
             });
         }
 

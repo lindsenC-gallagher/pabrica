@@ -177,6 +177,8 @@ pub struct State {
     pub foreign_prs: HashSet<PrRef>,
     /// A hash of each detail as its host last gave it, so one that says nothing new tells nobody.
     pub detail_seen: HashMap<EntityRef, u64>,
+    /// When a poll last told of each PR's review: a read asked before that does not know it.
+    pub review_told: HashMap<PrRef, Timestamp>,
     /// Repos checked out in place, from config.
     pub in_place: HashSet<RepoId>,
     /// Repos whose agents and shells run in their dev container, from config.
@@ -345,6 +347,7 @@ impl State {
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default(),
             detail_seen: HashMap::new(),
+            review_told: HashMap::new(),
             foreign_prs: loaded
                 .kv
                 .get(kv::FOREIGN_PRS)

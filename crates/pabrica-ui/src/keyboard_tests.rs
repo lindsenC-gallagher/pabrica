@@ -7,6 +7,9 @@ use pabrica_core::fixtures::{FakeEngine, FakeState};
 use super::Workspace;
 use crate::keymap::{self, KeymapStyle};
 
+#[path = "keyboard_tests/merge.rs"]
+mod merge;
+
 #[path = "keyboard_tests/answers.rs"]
 mod answers;
 #[path = "keyboard_tests/buttons.rs"]

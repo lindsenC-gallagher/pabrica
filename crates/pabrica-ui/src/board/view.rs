@@ -1356,13 +1356,14 @@ fn card(
             ));
         }
     }
-    if let Some(block) = &t.task.block {
-        card = card.child(
-            div()
-                .text_xs()
-                .text_color(theme.danger)
-                .child(block.summary()),
-        );
+    if let Some(why) = t.task.why() {
+        let color = match t.task.block {
+            Some(_) => theme.danger,
+            None => theme.warning,
+        };
+        let name = format!("why-{}", t.task.id);
+        let line = div().text_xs().text_color(color).child(why);
+        card = card.child(line.debug_selector(|| name));
     }
     if matches!(
         t.task.block,

@@ -56,10 +56,13 @@ pub fn diff_pr(
         }
         let new = p.review != next.review;
         let gone = p.approvers.iter().any(|a| !next.approvers.contains(a));
+        let approvers = next.approvers.clone();
         match next.review {
-            ReviewDecision::Approved if new => push(EventKind::PrApproved),
-            ReviewDecision::ChangesRequested if new => push(EventKind::PrChangesRequested),
-            review if new || gone => push(EventKind::PrReviewDropped { review }),
+            ReviewDecision::Approved if new => push(EventKind::PrApproved { approvers }),
+            ReviewDecision::ChangesRequested if new => {
+                push(EventKind::PrChangesRequested { approvers })
+            }
+            review if new || gone => push(EventKind::PrReviewDropped { review, approvers }),
             _ => {}
         }
         // Providers fill `my_review` only on others' PRs, so this never fires on mine.
@@ -377,11 +380,14 @@ mod tests {
     fn approval() {
         let mut next = base();
         next.review = ReviewDecision::Approved;
-        assert_eq!(kinds(&base(), &next, &[]), vec![EventKind::PrApproved]);
+        assert_eq!(
+            kinds(&base(), &next, &[]),
+            vec![EventKind::PrApproved { approvers: vec![] }]
+        );
         next.review = ReviewDecision::ChangesRequested;
         assert_eq!(
             kinds(&base(), &next, &[]),
-            vec![EventKind::PrChangesRequested]
+            vec![EventKind::PrChangesRequested { approvers: vec![] }]
         );
     }
 
@@ -403,8 +409,8 @@ mod tests {
             // One of two approvals is gone, and the decision is the same.
             (with(Approved, &["ann", "bo"]), with(Approved, &["bo"])),
         ] {
-            let review = next.review;
-            let told = vec![EventKind::PrReviewDropped { review }];
+            let (review, approvers) = (next.review, next.approvers.clone());
+            let told = vec![EventKind::PrReviewDropped { review, approvers }];
             assert_eq!(kinds(&prev, &next, &[]), told);
             assert!(kinds(&next, &next, &[]).is_empty());
         }

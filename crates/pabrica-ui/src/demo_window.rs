@@ -247,8 +247,12 @@ const EVENTS: [(&str, Make); 20] = [
     ("Branch behind", |ids, _| EventKind::BranchBehind {
         head_sha: ids.next(),
     }),
-    ("Changes requested", |_, _| EventKind::PrChangesRequested),
-    ("Approved", |_, _| EventKind::PrApproved),
+    ("Changes requested", |_, _| EventKind::PrChangesRequested {
+        approvers: vec![],
+    }),
+    ("Approved", |_, _| EventKind::PrApproved {
+        approvers: vec![],
+    }),
     ("Merge ready", |ids, _| EventKind::PrMergeReady {
         head_sha: ids.next(),
     }),

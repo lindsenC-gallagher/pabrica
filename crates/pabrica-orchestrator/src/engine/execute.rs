@@ -15,11 +15,20 @@ fn merge_question(
         let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
         format!("\"{}\"", short_text(&line, 120))
     });
+    let without = match snap {
+        Some(s) if s.review != ReviewDecision::Approved => " with no approval",
+        _ => "",
+    };
     let mut lines = match (title, mine) {
-        (Some(t), true) => vec![format!("Merge {t}?"), at],
-        (None, true) => vec![format!("Merge {at}?")],
-        (Some(t), false) => vec![format!("An API client or agent wants to merge {t}"), at],
-        (None, false) => vec![format!("An API client or agent wants to merge {at}")],
+        (Some(t), true) => vec![format!("Merge {t}{without}?"), at],
+        (None, true) => vec![format!("Merge {at}{without}?")],
+        (Some(t), false) => vec![
+            format!("An API client or agent wants to merge {t}{without}"),
+            at,
+        ],
+        (None, false) => vec![format!(
+            "An API client or agent wants to merge {at}{without}"
+        )],
     };
     if let Some(s) = snap {
         lines.push(format!(
@@ -49,6 +58,29 @@ fn merge_question(
     lines.join("\n")
 }
 
+/// What changed since I was asked, if it must stop the merge.
+fn merge_stop(d: &PrDetail, ask: &MergeAsk) -> Option<String> {
+    let s = &d.snapshot;
+    let asked = ask.review.unwrap_or(ReviewDecision::Approved);
+    Some(match s.review {
+        _ if s.state == PrState::Merged => "it is already merged".into(),
+        _ if s.state == PrState::Closed => "the PR was closed".into(),
+        _ if s.head_sha != ask.sha => "it has new commits since you were asked".into(),
+        _ if s.checks == CheckRollup::Failure => {
+            let failed = d.checks.iter().filter(|c| c.state == CheckRollup::Failure);
+            let names: Vec<&str> = failed.map(|c| c.name.as_str()).collect();
+            match names.is_empty() {
+                true => "a check failed".into(),
+                false => format!("a check failed: {}", names.join(", ")),
+            }
+        }
+        // The question said that there is no approval, and I said yes to that.
+        now if now == asked || now == ReviewDecision::Approved => return None,
+        ReviewDecision::ChangesRequested => "changes were requested".into(),
+        _ => "it is no longer approved".into(),
+    })
+}
+
 impl Core {
     /// Only the human merges (D11), only the head they approved, after an `app.confirm`.
     pub(super) fn ask_merge(&mut self, pr: PrRef, method: MergeMethod, mine: bool, reply: ReplyTx) {
@@ -71,7 +103,73 @@ impl Core {
             per_connection: false,
             mine,
         });
-        self.confirms.insert(id, (pr, method, sha, reply, now));
+        let review = self.state.pr_snapshot(&pr).map(|s| s.review);
+        let merge = MergeAsk {
+            pr,
+            method,
+            sha,
+            review,
+            reply,
+        };
+        self.confirms.insert(id, (merge, now));
+    }
+
+    /// I said yes. The PR is read once more first, because a merge cannot be undone.
+    fn check_merge(&self, ask: MergeAsk) {
+        let Some(p) = self.provider(&ask.pr.provider) else {
+            let e = EngineError::not_found(format!("provider {}", ask.pr.provider));
+            let _ = ask.reply.send(Err(e));
+            return;
+        };
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let read = p.pr_detail(&ask.pr, true).await.map_err(remote);
+            let _ = tx.send(Internal::MergeChecked(Box::new((ask, read))));
+        });
+    }
+
+    /// Merges if the PR is still what I said yes to.
+    pub(super) fn merge_checked(
+        &mut self,
+        ask: MergeAsk,
+        read: Result<PrDetail, EngineError>,
+        now: Timestamp,
+    ) {
+        let conflict = |why: String| EngineError::new(ErrorCode::Conflict, why);
+        let go = match read {
+            Err(e) => Err(EngineError::new(
+                e.code,
+                format!(
+                    "Could not read the PR, so nothing was merged: {}",
+                    e.message
+                ),
+            )),
+            Ok(d) => {
+                let changed = merge_stop(&d, &ask);
+                self.state.on_pr_detail(d, now);
+                match changed {
+                    Some(why) => Err(conflict(format!("Nothing was merged: {why}"))),
+                    None => self.state.approved_merge_sha(&ask.pr, now).and_then(|sha| {
+                        match sha == ask.sha {
+                            true => Ok(()),
+                            false => Err(conflict("The PR head changed".into())),
+                        }
+                    }),
+                }
+            }
+        };
+        if let Err(e) = go {
+            let _ = ask.reply.send(Err(e));
+            return;
+        }
+        let target = EntityRef::Pr(ask.pr.clone());
+        let merged = IntegrationEvent::new(target, EventKind::PrMerged, now);
+        let action = ProviderAction::Merge {
+            pr: ask.pr,
+            method: ask.method,
+            sha: Some(ask.sha),
+        };
+        self.act(action, ask.reply, Some(merged));
     }
 
     /// Runs a command that passed every check.
@@ -197,37 +295,12 @@ impl Core {
                 Ok(Reply::Ok)
             }
             AppConfirm { id, allow, .. } => match self.confirms.remove(&id) {
-                Some((pr, method, sha, waiting, _)) => {
-                    // The head may have moved while the dialog was open.
-                    let check = if allow {
-                        self.state.approved_merge_sha(&pr, now)
+                Some((ask, _)) => {
+                    if allow {
+                        self.check_merge(ask);
                     } else {
-                        Err(EngineError::new(
-                            ErrorCode::Denied,
-                            "The merge was not confirmed",
-                        ))
-                    };
-                    match check {
-                        Ok(now_sha) if now_sha == sha => {
-                            let merged = IntegrationEvent::new(
-                                EntityRef::Pr(pr.clone()),
-                                EventKind::PrMerged,
-                                now,
-                            );
-                            let sha = Some(sha);
-                            self.act(
-                                ProviderAction::Merge { pr, method, sha },
-                                waiting,
-                                Some(merged),
-                            );
-                        }
-                        Ok(_) => {
-                            let e = EngineError::new(ErrorCode::Conflict, "The PR head changed");
-                            let _ = waiting.send(Err(e));
-                        }
-                        Err(e) => {
-                            let _ = waiting.send(Err(e));
-                        }
+                        let msg = "The merge was not confirmed";
+                        let _ = (ask.reply).send(Err(EngineError::new(ErrorCode::Denied, msg)));
                     }
                     Ok(Reply::Ok)
                 }
