@@ -542,6 +542,7 @@ impl Sidebar {
             None => agents.into_any_element(),
         };
         let queue_line = h_flex()
+            .debug_selector(|| "sidebar-queue".into())
             .px_2()
             .gap_2()
             .justify_between()
@@ -571,6 +572,7 @@ impl Sidebar {
             .when(!folded, |d| d.child(queue_line).child(agents))
             .child(
                 h_flex()
+                    .debug_selector(|| "sidebar-bells".into())
                     .px_1()
                     .justify_between()
                     .child(bell_box)

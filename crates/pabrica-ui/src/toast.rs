@@ -178,6 +178,9 @@ const JUST_CAME: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long an Info toast stays.
 const AUTOHIDE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long one that waits on you keeps its card, before it folds into the status bar.
+const CARD_TIME: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Most fading toasts on screen at once; the oldest leaves first. The feed keeps them all.
 const MAX_TOASTS: usize = 4;
 
@@ -198,12 +201,17 @@ const LINE_W: f32 = 320.0;
 pub type FeedFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The toasts shown as cards, and those folded into one line. Two that wait on you fold, so they
-/// never pile up over the page; with no room for a card (`tight`), every toast does.
-fn fold(items: &[Notification], tight: bool) -> (Vec<Notification>, Vec<Notification>) {
+/// never pile up over the page, and so does one of the `rested`. With no room for a card
+/// (`tight`), every toast does.
+fn fold(
+    items: &[Notification],
+    tight: bool,
+    rested: &[NotificationId],
+) -> (Vec<Notification>, Vec<Notification>) {
     let (fading, waiting): (Vec<_>, Vec<_>) = items.iter().cloned().partition(autohides);
     if tight {
         (Vec::new(), items.to_vec())
-    } else if waiting.len() > 1 {
+    } else if waiting.len() > 1 || waiting.iter().any(|n| rested.contains(&n.id)) {
         (fading, waiting)
     } else {
         (items.to_vec(), Vec::new())
@@ -319,6 +327,8 @@ pub struct ToastStack {
     items: Vec<Notification>,
     /// When the newest toast came.
     came: Option<std::time::Instant>,
+    /// Those whose card was up for [`CARD_TIME`].
+    rested: Vec<NotificationId>,
     /// No room beside the open pane: see [`fold`].
     tight: bool,
     /// Where the cards and the folded line were last drawn.
@@ -334,6 +344,7 @@ impl ToastStack {
             engine,
             open,
             feed,
+            rested: Vec::new(),
             tight: false,
             at: Default::default(),
             items: Vec::new(),
@@ -353,14 +364,17 @@ impl ToastStack {
             serde_json::json!({ "kind": n.kind, "level": n.level }),
         );
         self.items.retain(|x| x.id != n.id);
-        if autohides(&n) {
-            let id = n.id.clone();
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(AUTOHIDE).await;
-                let _ = this.update(cx, |s, cx| s.dismiss(&id, cx));
-            })
-            .detach();
-        }
+        self.rested.retain(|id| *id != n.id);
+        let (id, fades) = (n.id.clone(), autohides(&n));
+        cx.spawn(async move |this, cx| {
+            let time = if fades { AUTOHIDE } else { CARD_TIME };
+            cx.background_executor().timer(time).await;
+            let _ = this.update(cx, |s, cx| match fades {
+                true => s.dismiss(&id, cx),
+                false => s.rest(id, cx),
+            });
+        })
+        .detach();
         self.items.push(n);
         self.came = Some(cx.background_executor().now());
         // Waiting ones fold into one line, so only the fading ones need a limit.
@@ -374,9 +388,17 @@ impl ToastStack {
         cx.notify();
     }
 
+    fn rest(&mut self, id: NotificationId, cx: &mut Context<Self>) {
+        if self.items.iter().any(|n| n.id == id) {
+            self.rested.push(id);
+            self.hovered = None;
+            cx.notify();
+        }
+    }
+
     /// The toast the keys act on: the newest card, or the one the folded line names.
     fn front(&self) -> Option<&Notification> {
-        let (cards, folded) = fold(&self.items, self.tight);
+        let (cards, folded) = fold(&self.items, self.tight, &self.rested);
         let id = cards.last().or(lead(&folded))?.id.clone();
         self.items.iter().find(|n| n.id == id)
     }
@@ -472,6 +494,7 @@ impl ToastStack {
             serde_json::Value::Null,
         );
         self.items.retain(|x| &x.id != id);
+        self.rested.retain(|x| x != id);
         if self.hovered.as_ref() == Some(id) {
             self.hovered = None;
         }
@@ -485,7 +508,7 @@ impl ToastStack {
 
     /// How much of the status bar's right end the folded line takes.
     pub fn line_width(&self) -> Pixels {
-        match fold(&self.items, self.tight).1.is_empty() {
+        match fold(&self.items, self.tight, &self.rested).1.is_empty() {
             true => px(0.0),
             false => px(LINE_W + TOAST_GAP),
         }
@@ -493,7 +516,7 @@ impl ToastStack {
 
     /// The folded toasts: the one that matters most, how many more, and a click for all of them.
     fn line(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let folded = fold(&self.items, self.tight).1;
+        let folded = fold(&self.items, self.tight, &self.rested).1;
         let n = lead(&folded)?;
         let (text, more) = line_text(&folded)?;
         let theme = cx.theme();
@@ -699,7 +722,7 @@ impl Render for ToastStack {
             .w(px(TOAST_W))
             .gap_2()
             .debug_selector(|| "toasts".into());
-        for n in &fold(&self.items, self.tight).0 {
+        for n in &fold(&self.items, self.tight, &self.rested).0 {
             let card = self.card(n, cx);
             stack = stack.child(
                 div()
@@ -1263,11 +1286,16 @@ mod tests {
         let info = note(NotificationKind::WorkItemChanged, vec![]);
         let one = [ready.clone(), info.clone()];
         assert_eq!(
-            fold(&one, false),
+            fold(&one, false, &[]),
             (one.to_vec(), vec![]),
             "one waits: its card"
         );
-        let (cards, folded) = fold(&[asks.clone(), info.clone(), ready.clone()], false);
+        assert_eq!(
+            fold(&one, false, std::slice::from_ref(&ready.id)),
+            (vec![info.clone()], vec![ready.clone()]),
+            "its card was up long enough"
+        );
+        let (cards, folded) = fold(&[asks.clone(), info.clone(), ready.clone()], false, &[]);
         assert_eq!(cards, [info], "a fading one keeps its card");
         assert_eq!(folded, [asks.clone(), ready.clone()]);
         assert_eq!(lead(&folded), Some(&asks), "the question leads");
@@ -1277,7 +1305,7 @@ mod tests {
             "else the newest"
         );
         assert_eq!(
-            fold(&one, true),
+            fold(&one, true, &[]),
             (vec![], one.to_vec()),
             "no room: all fold"
         );

@@ -692,7 +692,7 @@ fn task_overview(
         body = body.child(section("Artifacts", cx));
         for (i, a) in t.artifacts.iter().enumerate() {
             body = body
-                .child(div().text_sm().child(format!("{:?}: {}", a.kind, a.title)))
+                .child(div().text_sm().child(artifact_name(a)))
                 .child(markdown(pane, format!("task-art-{i}"), &a.content_md, cx));
         }
     }
@@ -709,6 +709,44 @@ fn task_overview(
         }
     }
     body
+}
+
+fn kind_label(k: pabrica_core::ArtifactKind) -> &'static str {
+    use pabrica_core::ArtifactKind as Kind;
+    match k {
+        Kind::Research => "Research",
+        Kind::Plan => "Plan",
+        Kind::Summary => "Summary",
+        Kind::ReviewReport => "Review report",
+        Kind::File => "File",
+        Kind::Link => "Link",
+        Kind::WorkItemDraft => "Work item draft",
+        Kind::Evidence => "Evidence",
+        Kind::Verdict => "Verdict",
+    }
+}
+
+/// Its kind and title, once when they say the same.
+fn artifact_name(a: &pabrica_core::Artifact) -> String {
+    let kind = kind_label(a.kind);
+    if a.title.trim().is_empty() || a.title.eq_ignore_ascii_case(kind) {
+        return kind.into();
+    }
+    format!("{kind}: {}", a.title)
+}
+
+#[cfg(test)]
+#[test]
+fn an_artifact_s_name_is_in_words_and_says_a_thing_once() {
+    let mut a = pabrica_core::fixtures::FakeState::sample().artifacts[0].clone();
+    let mut name = |kind, title: &str| {
+        (a.kind, a.title) = (kind, title.into());
+        artifact_name(&a)
+    };
+    use pabrica_core::ArtifactKind as Kind;
+    assert_eq!(name(Kind::Summary, "Summary"), "Summary");
+    let verdict = name(Kind::ReviewReport, "Comment verdict");
+    assert_eq!(verdict, "Review report: Comment verdict");
 }
 
 /// `T7 Code review`: the task an artifact came from.
@@ -1018,7 +1056,7 @@ fn ask_pr_button(pane: &DetailPane, cx: &Context<DetailPane>) -> Option<Button> 
 
 const POST_GOES: &str =
     "This goes on the reviewer's thread, as you. Edit it (E) or post it as it is.";
-const POST_ADDS: &str = "The line \"Answered by a pabrica agent\" is added below your text.";
+const POST_ADDS: &str = "Post reply also resolves the thread. The line \"Answered by a pabrica agent\" is added below your text.";
 const NOTE_GOES: &str =
     "Your note to the agent. It is not posted. The agent gets it and writes another reply.";
 
@@ -1609,8 +1647,7 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
                             .id(("row-art", i))
                             .gap_2()
                             .flex_wrap()
-                            .child(chip(format!("{:?}", a.kind), theme.muted_foreground))
-                            .child(one_line(a.title.clone()).text_sm())
+                            .child(one_line(artifact_name(a)).text_sm())
                             .children(task.map(|t| {
                                 let name = artifact_task(&t.task);
                                 div()

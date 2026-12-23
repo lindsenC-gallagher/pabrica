@@ -86,26 +86,33 @@ fn space_w_moves_the_row_and_opens_the_new_row_form() {
     });
 }
 
-/// On the board `g` is the graveyard, so there is no jump to the first or last row.
+/// Vim style has `g g` and `G` for the first and last row, as every list does. The graveyard is
+/// `Space w g` there, and `g` in the default style.
 #[test]
-fn g_g_on_the_board_leaves_the_graveyard_as_it_was_and_shift_g_moves_nothing() {
-    on_board(|ws, cx, _| {
+fn g_g_and_shift_g_go_to_the_first_and_last_row_in_vim_style() {
+    on_board(|ws, cx, vim| {
         let board = ws.read_with(cx, |w, _| w.board.clone());
         let rows = open_rows(ws, cx);
-        pick(ws, &rows[0], cx);
         let shown = |cx: &mut VisualTestContext| board.read_with(cx, |b, _| b.graveyard_shown());
+        let on = |cx: &mut VisualTestContext| board.read_with(cx, |b, _| b.selected_row());
+        pick(ws, &rows[1], cx);
         let before = shown(cx);
-        cx.simulate_keystrokes("g");
-        settle(cx);
-        assert_ne!(shown(cx), before);
-        cx.simulate_keystrokes("g");
-        settle(cx);
-        assert_eq!(shown(cx), before);
-        cx.simulate_keystrokes("shift-g");
-        settle(cx);
-        assert_eq!(shown(cx), before);
-        let on = board.read_with(cx, |b, _| b.selected_row());
-        assert_eq!(on.as_ref(), Some(&rows[0]));
+        let mut press = |keys: &str| {
+            cx.simulate_keystrokes(keys);
+            settle(cx);
+            (on(cx), shown(cx) != before)
+        };
+        let row = |i: usize| Some(rows[i].clone());
+        let last = rows.len() - 1;
+        if vim {
+            assert_eq!(press("shift-g"), (row(last), false));
+            assert_eq!(press("g g"), (row(0), false));
+            assert_eq!(press("space w g"), (row(0), true));
+        } else {
+            assert_eq!(press("g"), (row(1), true));
+            assert_eq!(press("g"), (row(1), false));
+            assert_eq!(press("shift-g"), (row(1), false));
+        }
     });
 }
 

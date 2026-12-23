@@ -273,6 +273,10 @@ impl Workspace {
             panel::toggle_pin(Side::Detail, window, cx);
         } else if is(&keymap::TogglePinFeed) {
             panel::toggle_feed_pin(window, cx);
+            // With the feed closed the change would show nowhere.
+            if !self.feed_open {
+                self.open_feed(None, window, cx);
+            }
         } else if is(&keymap::WidenPanel) || is(&keymap::NarrowPanel) {
             let side = if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
                 Side::Sidebar

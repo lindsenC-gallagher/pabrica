@@ -951,9 +951,7 @@ impl TodoPage {
             s
         });
         let body = cx.new(|cx| {
-            let mut s = TextareaState::new(window, cx).placeholder(
-                "Markdown. Paste or drop an image; ```mermaid blocks draw as diagrams.",
-            );
+            let mut s = TextareaState::new(window, cx).placeholder("Markdown, or paste an image");
             s.set_value(t.todo.body_md.clone(), window, cx);
             s
         });

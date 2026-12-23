@@ -422,10 +422,8 @@ impl Focusable for DevopsPage {
 impl DevopsPage {
     pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         bind(cx);
-        let pod_filter = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Filter (Ctrl+F): words, or column:value like status:crash")
-        });
+        let pod_filter = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Filter, or status:crash (Ctrl+F)"));
         let page = cx.weak_entity();
         crate::unsaved::watch(&cx.entity(), cx, Self::unsaved, Self::save_unsaved);
         crate::recovery::keep(&cx.entity(), cx, Self::lost);

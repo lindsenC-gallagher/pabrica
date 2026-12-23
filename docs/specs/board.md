@@ -328,6 +328,15 @@ S11, 2026-12-16. Built in `pabrica-ui/src/board/**` and `pabrica-ui/src/detail/*
   - **Ready to merge is green:** an open feature or bug row whose PR is open, not draft, approved, green and mergeable gets a `success` tint (10%) across the whole lane. With no PR snapshot yet, an open Merge task counts (`nav::ready_to_merge`). Test: `a_lane_is_green_when_my_pr_can_merge`.
   - **Cards slide between columns:** when an engine event's refetch moves a card to another column, the card slides in from the old column's side and fades in from 0.4, over 250 ms with ease-out. The distance is the real column distance. `nav::task_columns` and `nav::column_moves` detect the move, and `view::slide_in` draws it. Each move gets its own animation id (`Slide::seq`). There is no slide on first load, on a filter change, or after your own drag (`BoardView::send_drag`). gpui's `reduce_motion` shows the end state at once. Test: `only_a_task_that_changes_column_slides`.
   - **Key hints on buttons:** New row (`N`), the filter chips (`1` to `7`), Clear (`0`, shown while a filter is on), the graveyard button (`G`), and the form's Add (`Enter`) and Cancel (`Esc`) show their key as a `keymap::key_hint` chip instead of a tooltip.
+  - **Small things from the walk (2026-12-24):**
+    - In vim style `g g` and `G` select the first and last row, and the graveyard is on `Space w g` only (`VIM_MOVED`). In the default style `g` is still the graveyard.
+    - The "Blocked on me" and "Claude answered" chips count tasks, as the Board badge does. The other chips count rows.
+    - Under 760 px the toolbar has short labels, with the full name in a tooltip.
+    - A sync nobody asked for shows only its spinner, with the words in a tooltip. For a minute after Refresh the words show.
+    - "Allowed" or an error in the pane goes once the task or row has moved on. An error that holds text I typed is kept.
+    - The line under a reply says that Post reply also resolves the thread. Artifacts have names in words ("Review report: Comment verdict", "Summary").
+    - The pane's line cursor shows after the first key that moves it, so it never covers the chips.
+    - `Space n P` with the notifications closed opens them. Tests: `keyboard_tests/walk.rs`, `g_g_and_shift_g_go_to_the_first_and_last_row_in_vim_style`, `each_chip_counts_what_it_alone_would_show`.
   - **Description as context:** the task Overview's Description swaps in a text box when you click it (2026-12-21: the Edit button is gone; the text shows a hover background); Save or `Ctrl+Enter` sends `task.update` with `body_md`, Cancel drops it (`DetailPane::edit_description`, `save_description`). The agent's first prompt carries the description (`prompt::task_prompt`); a running session is not interrupted. Tests: `the_task_description_reaches_the_agent_as_context`, fake engine `an_extra_task_for_me_keeps_its_assignee_and_takes_a_description`.
 
 **Left**

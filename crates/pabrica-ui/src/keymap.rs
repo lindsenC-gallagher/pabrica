@@ -1694,6 +1694,22 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
         "Next tab",
         false,
     ),
+    s(
+        "g g",
+        Some("Board"),
+        || Box::new(SelectFirst),
+        VIM_GROUP,
+        "Board: the first row",
+        false,
+    ),
+    s(
+        "shift-g",
+        Some("Board"),
+        || Box::new(SelectLast),
+        VIM_GROUP,
+        "Board: the last row",
+        false,
+    ),
     // Decision K8: `]` and `[` already step a pane's tabs, so sections take vim's paragraph keys.
     s(
         "}",
@@ -1780,13 +1796,22 @@ pub struct Moved {
     pub leader: &'static str,
 }
 
-/// Shift+H steps tabs in vim style. Ctrl and Alt keys move by rule: see [`vim_leader`].
-pub static VIM_MOVED: &[Moved] = &[Moved {
-    keys: "shift-h",
-    context: Some("Board"),
-    action: "board::ToggleHold",
-    leader: "space w h",
-}];
+/// Shift+H steps tabs in vim style, and `g g` goes to the first row. Ctrl and Alt keys move by
+/// rule: see [`vim_leader`].
+pub static VIM_MOVED: &[Moved] = &[
+    Moved {
+        keys: "shift-h",
+        context: Some("Board"),
+        action: "board::ToggleHold",
+        leader: "space w h",
+    },
+    Moved {
+        keys: "g",
+        context: Some("Board"),
+        action: "board::ToggleGraveyard",
+        leader: "space w g",
+    },
+];
 
 /// Registers every shortcut in [`SHORTCUTS`] and the app-level actions.
 pub fn bind(cx: &mut App) {
@@ -2141,6 +2166,11 @@ mod tests {
             Keystroke::parse(s.keys).unwrap_or_else(|_| panic!("bad keys {}", s.keys));
             let c = s.context.unwrap_or_default();
             KeyBindingContextPredicate::parse(c).unwrap_or_else(|_| panic!("bad context {c}"));
+            // The board's own context ends at its boxes.
+            if c == "Board" {
+                assert!(seen.insert(s.keys), "{} twice", s.keys);
+                continue;
+            }
             assert!(
                 c.contains("!Terminal") || c == SEARCH_BOX,
                 "{} reaches the terminal",

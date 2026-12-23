@@ -183,6 +183,8 @@ pub struct DetailPane {
     error: Option<String>,
     /// `error` is from an action: a reload that works does not clear it.
     action_failed: bool,
+    /// What the work was like when `status` or `error` came: they go once it moves on.
+    said_at: Option<String>,
     /// Not on screen, though its text is kept: a failure needs a message. Drawing it clears this.
     pub(crate) away: bool,
     /// The send keys of the text boxes, set again on the next draw when `relisten` is on.
@@ -291,6 +293,7 @@ impl DetailPane {
             remote_note: None,
             error: None,
             action_failed: false,
+            said_at: None,
             away: false,
             typed_subs: Vec::new(),
             relisten: false,
@@ -559,6 +562,27 @@ impl DetailPane {
         self.set_tab(tab, cx);
     }
 
+    /// Drops "Allowed" or "Conflict" once the task or row has moved on since. A failure that
+    /// has text of mine is kept, as nowhere else has it.
+    fn drop_old_words(&mut self, now: String) {
+        let failed = self.error.as_ref().filter(|_| self.action_failed);
+        if self.status.is_none() && failed.is_none() {
+            self.said_at = None;
+            return;
+        }
+        match &self.said_at {
+            None => self.said_at = Some(now),
+            Some(then) if *then == now => {}
+            Some(_) => {
+                self.said_at = None;
+                self.status = None;
+                if failed.is_some_and(|e| !e.contains(TYPED)) {
+                    (self.error, self.action_failed) = (None, false);
+                }
+            }
+        }
+    }
+
     fn clear_load_error(&mut self) {
         if !self.action_failed {
             self.error = None;
@@ -607,7 +631,10 @@ impl DetailPane {
                                 if t.view.task.kind == TaskKind::Signoff {
                                     this.load_signoff(t.row.id.clone(), cx);
                                 }
-                                this.task = Some(*t);
+                                let t = *t;
+                                let on = &t.view.task;
+                                this.drop_old_words(format!("{:?} {:?}", on.status, on.block));
+                                this.task = Some(t);
                                 this.can_send_back = matches!(steps, Some(Reply::Row(r))
                                     if r.view.tasks.iter().any(|t| sent_back_to(&t.task)));
                                 this.clear_load_error();
@@ -632,6 +659,10 @@ impl DetailPane {
                         }
                         match detail {
                             Ok(Reply::Row(r)) => {
+                                let tasks = r.view.tasks.iter().map(|t| t.task.status);
+                                let tasks: Vec<_> = tasks.collect();
+                                let pr = r.view.pr.as_ref().map(|p| p.state);
+                                this.drop_old_words(format!("{tasks:?} {pr:?}"));
                                 this.pr_snap = r.view.pr.clone();
                                 this.wi_snap = r.view.work_item.clone();
                                 this.row = Some(*r);
@@ -844,6 +875,7 @@ impl DetailPane {
                     return;
                 }
                 this.action_failed = failed.is_some();
+                this.said_at = None;
                 this.status = (failed.is_none() && !done.is_empty()).then(|| done.into());
                 this.error = failed.take();
                 this.load(cx);
@@ -1344,6 +1376,16 @@ impl DetailPane {
     pub(crate) fn typed_thread_reply(&self, cx: &gpui::App) -> Option<String> {
         let r = self.thread_reply.as_ref()?;
         Some(r.input.read(cx).value().to_string())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn say_done(
+        &mut self,
+        cmds: Vec<Command>,
+        done: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        self.run(cmds, done, cx);
     }
 
     #[cfg(test)]
@@ -1996,10 +2038,12 @@ fn describe(r: Result<Reply, EngineError>) -> String {
     }
 }
 
+const TYPED: &str = "What you typed: ";
+
 /// A failure, with the text of mine that its box no longer has.
 fn with_typed(error: String, mine: Option<String>) -> String {
     match mine {
-        Some(t) => format!("{error}\nWhat you typed: {t}"),
+        Some(t) => format!("{error}\n{TYPED}{t}"),
         None => error,
     }
 }
@@ -2122,13 +2166,16 @@ impl Render for DetailPane {
                 .child(crate::hover_scroll::hover_scroll(
                     "detail-body",
                     &self.body_scroll,
-                    div().relative().p_3().child(body).when(!caret_mode, |d| {
-                        d.child(self.cursor.band(
-                            window.line_height(),
-                            self.focus.is_focused(window),
-                            cx,
-                        ))
-                    }),
+                    div().relative().p_3().child(body).when(
+                        !caret_mode && self.cursor.moved,
+                        |d| {
+                            d.child(self.cursor.band(
+                                window.line_height(),
+                                self.focus.is_focused(window),
+                                cx,
+                            ))
+                        },
+                    ),
                 ))
                 .into_any_element()
         };

@@ -115,17 +115,39 @@ pub(super) fn render(
     div().size_full().relative().child(root).children(overlay)
 }
 
+/// Under this width the toolbar has short labels, so it is a few lines and not six.
+const NARROW: f32 = 760.0;
+
 fn toolbar(
     this: &BoardView,
     search: Entity<InputState>,
     cx: &mut Context<BoardView>,
 ) -> impl IntoElement {
     let theme = cx.theme().clone();
+    let narrow = this.narrow;
+    let me = cx.entity().downgrade();
+    let width = gpui::canvas(
+        move |b, _, cx| {
+            let now = b.size.width < px(NARROW);
+            if now != narrow {
+                cx.defer(move |cx| {
+                    let _ = me.update(cx, |this, cx| {
+                        this.narrow = now;
+                        cx.notify();
+                    });
+                });
+            }
+        },
+        |_, _, _, _| {},
+    );
     let mut chips = h_flex().gap_1().flex_wrap();
     for (i, chip) in Chip::ALL.into_iter().enumerate() {
         let on = chip.is_on(&this.filter);
+        let label = if narrow { chip.short() } else { chip.label() };
         let mut b = Button::new(("chip", i))
-            .label(format!("{} ({})", chip.label(), this.chip_counts[i]))
+            .debug_selector(move || format!("chip-{i}"))
+            .label(format!("{label} ({})", this.chip_counts[i]))
+            .when(narrow, |b| b.tooltip(chip.label()))
             .small()
             .child(crate::keymap::key_hint(&(i + 1).to_string()))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_chip(chip, cx)));
@@ -150,23 +172,31 @@ fn toolbar(
     let graveyard = this.filter.include_closed;
     chips = chips.child(div().flex_1()).child(
         Button::new("graveyard")
-            .label(if graveyard {
-                "Hide graveyard"
-            } else {
-                "Show graveyard"
+            .debug_selector(|| "graveyard".into())
+            .label(match (narrow, graveyard) {
+                (true, _) => "Graveyard",
+                (_, true) => "Hide graveyard",
+                _ => "Show graveyard",
             })
             .small()
             .ghost()
-            .child(crate::keymap::key_hint("G"))
-            .tooltip("Finished rows, below the open ones")
+            .child(graveyard_key(cx))
+            .tooltip(if graveyard {
+                "Hides the finished rows"
+            } else {
+                "Shows the finished rows, below the open ones"
+            })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_graveyard(cx))),
     );
     v_flex()
+        .debug_selector(|| "board-toolbar".into())
+        .relative()
         .px_3()
         .py_2()
         .gap_1()
         .border_b_1()
         .border_color(theme.border)
+        .child(width.absolute().size_full())
         .child(
             h_flex()
                 .gap_2()
@@ -186,7 +216,7 @@ fn toolbar(
                 )
                 .child(
                     Button::new("refresh-all")
-                        .label("Refresh all")
+                        .label(if narrow { "Refresh" } else { "Refresh all" })
                         .small()
                         .ghost()
                         .tooltip(
@@ -307,6 +337,12 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                     .on_action(
                         cx.listener(|this, _: &SelectRight, _, cx| this.step(Dir::Right, cx)),
                     )
+                    .on_action(cx.listener(|this, _: &crate::keymap::SelectFirst, _, cx| {
+                        this.go_to_edge(false, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &crate::keymap::SelectLast, _, cx| {
+                        this.go_to_edge(true, cx)
+                    }))
                     .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
                         this.open_selected_focused(window, cx)
                     }))
@@ -484,14 +520,19 @@ pub(crate) fn status_bar(
         .border_t_1()
         .border_color(theme.border)
         .child(lights);
-    if let Some(busy) = this.busy_line() {
+    if let Some((busy, words)) = this.busy_line() {
+        let tip = gpui::SharedString::from(busy.clone());
         footer = footer.child(
             h_flex()
+                .id("busy")
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
                 .gap_1()
                 .items_center()
                 .text_color(theme.muted_foreground)
                 .child(Spinner::new().xsmall().color(theme.info))
-                .child(busy),
+                .children(words.then_some(busy)),
         );
     }
     if let (Some(e), Some(_)) = (&this.error, &this.snapshot) {
@@ -581,6 +622,12 @@ fn slide_in(
         .into_any_element()
 }
 
+/// `g`, or its place in the leader menu: vim style has `g g` for the first row.
+fn graveyard_key(cx: &gpui::App) -> impl IntoElement + use<> {
+    let vim = crate::keymap::ActiveKeys::get(cx).vim();
+    crate::keymap::key_hint(if vim { "Space W G" } else { "G" })
+}
+
 /// The line above the first closed row; a click hides the graveyard again.
 fn graveyard_heading(n: usize, cx: &mut Context<BoardView>) -> impl IntoElement {
     let theme = cx.theme().clone();
@@ -597,7 +644,7 @@ fn graveyard_heading(n: usize, cx: &mut Context<BoardView>) -> impl IntoElement 
         .cursor_pointer()
         .hover(|s| s.text_color(theme.foreground))
         .child(format!("Graveyard ({n}) · hide"))
-        .child(crate::keymap::key_hint("G"))
+        .child(graveyard_key(cx))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_graveyard(cx)))
 }
 

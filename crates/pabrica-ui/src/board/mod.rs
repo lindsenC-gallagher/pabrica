@@ -75,6 +75,10 @@ pub struct BoardView {
     pub(crate) keyed: bool,
     /// Background work the engine reports, and whether a `board.get` is in flight.
     activities: Vec<Activity>,
+    /// When I last pressed Refresh: the sync after that says what it does.
+    asked: Option<Instant>,
+    /// The toolbar has no room for its long labels.
+    pub(super) narrow: bool,
     fetching: bool,
     /// When the busy line's work began; it shows only after `nav::BUSY_DELAY`.
     busy_since: Option<Instant>,
@@ -216,6 +220,8 @@ impl BoardView {
             focus: cx.focus_handle(),
             refocus: true,
             activities: Vec::new(),
+            asked: None,
+            narrow: false,
             fetching: false,
             busy_since: None,
             moves: Task::ready(()),
@@ -303,10 +309,20 @@ impl BoardView {
         }
     }
 
-    /// The busy line's text, once the work has run long enough to show.
-    pub(crate) fn busy_line(&self) -> Option<String> {
-        let since = self.busy_since?;
-        nav::busy_text(&self.activities, self.fetching, since.elapsed())
+    /// The busy line, once the work has run long enough to show, and whether its words show
+    /// too. A sync nobody asked for runs nearly all the time, so it is only the spinner.
+    pub(crate) fn busy_line(&self) -> Option<(String, bool)> {
+        let since = self.busy_since?.elapsed();
+        let asked = (self.asked).is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+        let all: Vec<_> = self.activities.iter().collect();
+        let work: Vec<_> = (all.iter().copied())
+            .filter(|a| asked || !a.key.starts_with("poll:"))
+            .collect();
+        match nav::busy_text(&work, false, since) {
+            Some(text) => Some((text, true)),
+            None if all.is_empty() => Some((nav::busy_text(&all, self.fetching, since)?, true)),
+            None => Some((nav::busy_text(&all, self.fetching, since)?, false)),
+        }
     }
 
     /// Keeps the lane list in step with the snapshot without losing the scroll position.
@@ -658,6 +674,12 @@ impl BoardView {
     fn step(&mut self, dir: Dir, cx: &mut Context<Self>) {
         if let Some(next) = self.grid().and_then(|g| g.step(self.sel.as_ref(), dir)) {
             self.select(next, cx);
+        }
+    }
+
+    fn go_to_edge(&mut self, last: bool, cx: &mut Context<Self>) {
+        if let Some(sel) = self.grid().and_then(|g| g.edge(last)) {
+            self.select(sel, cx);
         }
     }
 
@@ -1500,6 +1522,7 @@ impl BoardView {
     }
 
     fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        self.asked = Some(Instant::now());
         self.send(vec![Command::PrRefreshAll], "Refreshing every row", cx);
     }
 
@@ -1508,6 +1531,7 @@ impl BoardView {
             .selected_row()
             .and_then(|id| self.row_view(&id).and_then(|r| r.row.pr.clone()));
         if let Some(pr) = pr {
+            self.asked = Some(Instant::now());
             self.send(vec![Command::PrRefresh { pr }], "PR refresh requested", cx);
         }
     }
@@ -1517,6 +1541,14 @@ impl BoardView {
         self.filter.include_closed = !self.filter.include_closed;
         self.filter_changed(cx);
         cx.notify();
+    }
+
+    /// Work that has run for a second.
+    #[cfg(test)]
+    pub(crate) fn set_busy(&mut self, activities: Vec<Activity>, asked: bool) {
+        self.activities = activities;
+        self.busy_since = Instant::now().checked_sub(Duration::from_secs(1));
+        self.asked = asked.then(Instant::now);
     }
 
     #[cfg(test)]

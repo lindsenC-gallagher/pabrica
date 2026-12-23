@@ -178,6 +178,8 @@ pub fn step(y: f32, m: Move, line: f32, view_top: f32, view_h: f32, content_h: f
 pub struct ReadingCursor {
     /// Top of the cursor line, in content pixels.
     pub y: f32,
+    /// A key moved it. Until then a pane that starts with chips draws none over them.
+    pub moved: bool,
 }
 
 impl ReadingCursor {
@@ -188,6 +190,7 @@ impl ReadingCursor {
         let content_h = view_h + f32::from(handle.max_offset().y);
         let (y, top) = step(self.y, m, f32::from(line), view_top, view_h, content_h);
         self.y = y;
+        self.moved = true;
         let x = handle.offset().x;
         handle.set_offset(point(x, px(-top)));
     }

@@ -246,6 +246,16 @@ impl Grid {
         Pos::Header(row)
     }
 
+    /// The first row, or the last.
+    pub fn edge(&self, last: bool) -> Option<Sel> {
+        let l = if last {
+            self.lanes.last()
+        } else {
+            self.lanes.first()
+        };
+        l.map(|l| Sel::Row(l.id.clone()))
+    }
+
     pub fn step(&self, sel: Option<&Sel>, dir: Dir) -> Option<Sel> {
         if self.lanes.is_empty() {
             return None;
@@ -457,6 +467,19 @@ impl Chip {
         }
     }
 
+    /// The label on a narrow board.
+    pub fn short(self) -> &'static str {
+        match self {
+            Chip::AssignedToMe => "Mine",
+            Chip::BlockedOnMe => "Blocked",
+            Chip::ClaudeAnswered => "Answered",
+            Chip::HasPr => "PR",
+            Chip::DraftPr => "Draft",
+            Chip::HasSession => "Session",
+            Chip::Reviewing => "Reviewing",
+        }
+    }
+
     fn flag(self, f: &mut BoardFilter) -> &mut bool {
         match self {
             Chip::AssignedToMe => &mut f.assigned_to_me,
@@ -524,12 +547,19 @@ pub fn without_chips(f: &BoardFilter) -> BoardFilter {
     base
 }
 
-/// How many of `rows` (fetched with no chip on) each chip alone would show.
+/// What each chip alone would show of `rows` (fetched with no chip on). The two that ask for me
+/// count tasks, as the Board badge does. The others count rows.
 pub fn chip_counts(rows: &[RowView], base: &BoardFilter) -> [usize; 7] {
     Chip::ALL.map(|c| {
         let mut f = base.clone();
         *c.flag(&mut f) = true;
-        rows.iter().filter(|r| f.matches(r)).count()
+        let rows = rows.iter().filter(|r| f.matches(r));
+        let tasks = |s| rows.clone().map(|r| r.tasks_in(s).count()).sum();
+        match c {
+            Chip::BlockedOnMe => tasks(TaskStatus::Blocked),
+            Chip::ClaudeAnswered => tasks(TaskStatus::Answered),
+            _ => rows.clone().count(),
+        }
     })
 }
 
@@ -603,7 +633,7 @@ pub const BUSY_DELAY: std::time::Duration = std::time::Duration::from_millis(200
 /// The busy line: the engine's work first, else the board's own refetch; nothing when idle or
 /// before `BUSY_DELAY`.
 pub fn busy_text(
-    activities: &[Activity],
+    activities: &[&Activity],
     fetching: bool,
     elapsed: std::time::Duration,
 ) -> Option<String> {
@@ -1129,7 +1159,7 @@ mod tests {
         );
         let one = [act("Syncing 3 PRs from GitHub")];
         assert_eq!(
-            busy_text(&one, true, ms(250)).as_deref(),
+            busy_text(&[&one[0]], true, ms(250)).as_deref(),
             Some("Syncing 3 PRs from GitHub…")
         );
         let two = [
@@ -1137,7 +1167,7 @@ mod tests {
             act("Checking Azure DevOps"),
         ];
         assert_eq!(
-            busy_text(&two, false, ms(250)).as_deref(),
+            busy_text(&[&two[0], &two[1]], false, ms(250)).as_deref(),
             Some("Syncing 3 PRs from GitHub… (+1 more)")
         );
     }
@@ -1205,7 +1235,7 @@ mod tests {
     }
 
     #[test]
-    fn each_chip_counts_the_rows_it_alone_would_show() {
+    fn each_chip_counts_what_it_alone_would_show() {
         let mut f = BoardFilter::default();
         Chip::HasPr.toggle(&mut f);
         let base = without_chips(&f);
@@ -1218,7 +1248,13 @@ mod tests {
         for (i, c) in Chip::ALL.into_iter().enumerate() {
             let mut one = base.clone();
             c.toggle(&mut one);
-            assert_eq!(counts[i], b.rows.iter().filter(|r| one.matches(r)).count());
+            let shown: Vec<_> = b.rows.iter().filter(|r| one.matches(r)).collect();
+            let want = match c {
+                Chip::BlockedOnMe => b.counts.blocked as usize,
+                Chip::ClaudeAnswered => b.counts.answered as usize,
+                _ => shown.len(),
+            };
+            assert_eq!(counts[i], want, "{}", c.label());
         }
         assert!(counts.iter().any(|&n| n > 0) && counts.iter().any(|&n| n < b.rows.len()));
     }
