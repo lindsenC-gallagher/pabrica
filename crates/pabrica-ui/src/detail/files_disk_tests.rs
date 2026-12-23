@@ -1548,6 +1548,39 @@ fn indenting_lines_keeps_their_line_endings() {
 }
 
 #[test]
+fn ctrl_w_picks_a_pane_or_closes_the_file_and_deletes_a_word_in_insert_mode() {
+    with_tab(b"one two\n", |tab, cx| {
+        Keys::VimNormal.on(&tab, cx);
+        let in_tree = |cx: &mut VisualTestContext| {
+            cx.update(|w, cx| tab.files.read(cx).tree_focus.is_focused(w))
+        };
+        for keys in ["ctrl-w h", "ctrl-w ctrl-h", "v ctrl-w h"] {
+            edit_at(&tab, 0, cx);
+            press(keys, &tab, cx);
+            assert!(in_tree(cx), "{keys}");
+        }
+        edit_at(&tab, 0, cx);
+        // Esc and a key with no pane cancel, and do nothing else.
+        press("escape ctrl-w escape ctrl-w x ctrl-w ctrl-o", &tab, cx);
+        assert!(!in_tree(cx) && !tab.dirty(cx));
+        press("x u", &tab, cx);
+        assert_eq!(tab.text(cx), "one two\n", "vim goes on as before");
+
+        press("w i ctrl-w", &tab, cx);
+        assert_eq!(tab.text(cx), "two\n");
+        cx.simulate_input("ab");
+        press("ctrl-h", &tab, cx);
+        assert_eq!(tab.text(cx), "atwo\n");
+        assert!(!in_tree(cx));
+
+        press("escape ctrl-w q", &tab, cx);
+        assert!(asks(cx), "unsaved text is asked about");
+        press("alt-d", &tab, cx);
+        assert!(tab.files.read_with(cx, |f, _| f.tabs.is_empty()));
+    });
+}
+
+#[test]
 fn ctrl_h_and_ctrl_l_move_between_the_editor_and_the_tree_outside_insert_mode() {
     for mode in KEYS {
         with_tab(b"one\n", move |tab, cx| {

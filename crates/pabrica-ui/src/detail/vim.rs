@@ -77,6 +77,8 @@ struct Register {
 struct Change {
     keys: Vec<String>,
     typed: String,
+    /// How many lines below the cursor it needs. With fewer, `.` does nothing.
+    below: usize,
 }
 
 #[derive(Default)]
@@ -103,6 +105,17 @@ pub struct Vim {
     /// Where an insert began and the text's length then, to read back what was typed.
     inserting: Option<(usize, usize)>,
     replaying: bool,
+    /// Ctrl+W was pressed: the next key picks the pane.
+    window: bool,
+}
+
+/// What the key after Ctrl+W picks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pane {
+    Left,
+    Right,
+    Next,
+    Prev,
 }
 
 const UNDO_LIMIT: usize = 100;
@@ -198,6 +211,7 @@ impl Vim {
                         self.last = Some(Change {
                             keys,
                             typed: String::new(),
+                            below: 0,
                         });
                         self.inserting = insert.then(|| {
                             let len = out
@@ -281,6 +295,36 @@ impl Vim {
     /// The search pattern and whether it is whole words, for highlighting its matches.
     pub fn pattern(&self) -> Option<(&str, bool)> {
         self.search.as_deref().map(|p| (p, self.whole))
+    }
+
+    /// Ctrl+W outside insert mode. Half a command before it is dropped, as in vim.
+    pub fn window_key(&mut self) {
+        self.pending.clear();
+        self.keys.clear();
+        self.count = None;
+        self.window = matches!(self.mode, Mode::Normal | Mode::Visual { .. });
+    }
+
+    pub fn awaits_pane(&self) -> bool {
+        self.window
+    }
+
+    /// The key after Ctrl+W: a pane to go to, or closing the file. Any other key does nothing.
+    pub fn after_window(&mut self, key: &str, ctrl: bool) -> (Out, Option<Pane>) {
+        self.window = false;
+        let mut out = Out::handled();
+        let pane = match key {
+            "h" | "left" => Some(Pane::Left),
+            "l" | "right" => Some(Pane::Right),
+            "j" | "down" | "w" => Some(Pane::Next),
+            "k" | "up" | "W" | "p" => Some(Pane::Prev),
+            _ => None,
+        };
+        // Ctrl+W Ctrl+C is how vim cancels.
+        if key == "q" || (key == "c" && !ctrl) {
+            out.close = Some(Close::Ask);
+        }
+        (out, pane)
     }
 
     /// Not in the middle of a command, a search or typing.
@@ -464,21 +508,23 @@ impl Vim {
             }
             (_, "d" | "x") => {
                 self.mode = Mode::Normal;
-                let taken = &text[self.visual_range(text, line)];
-                // `.` takes as many lines or characters again.
-                let again = match (line, taken.contains('\n')) {
-                    (true, _) => Some((taken.lines().count(), ["d", "d"].as_slice())),
-                    (false, false) => Some((taken.chars().count(), ["x"].as_slice())),
-                    (false, true) => None,
+                let range = self.visual_range(text, line);
+                let last = line_start(text, to);
+                // `.` takes as many lines or characters again. Across lines: as many lines down,
+                // and up to the same column of the last one.
+                let below = text[from..to].matches('\n').count();
+                let keys = match (line, below) {
+                    (true, _) => format!("{}dd", text[range].lines().count()),
+                    (false, 0) => format!("{}x", text[range].chars().count()),
+                    (false, _) if to == last => format!("v{below}j0d"),
+                    (false, _) => {
+                        format!("v{below}j0{}ld", text[last..to].chars().count())
+                    }
                 };
-                self.last = again.map(|(n, keys)| Change {
-                    keys: n
-                        .to_string()
-                        .chars()
-                        .map(String::from)
-                        .chain(keys.iter().map(|k| (*k).to_owned()))
-                        .collect(),
+                self.last = Some(Change {
+                    keys: keys.chars().map(String::from).collect(),
                     typed: String::new(),
+                    below: if line { 0 } else { below },
                 });
                 if line {
                     self.delete_lines(text, head, line_start(text, from), line_break(text, to))
@@ -663,6 +709,10 @@ impl Vim {
         let Some(change) = self.last.clone() else {
             return Out::handled();
         };
+        let end = last_line_end(text).max(cur);
+        if text[cur..end].matches('\n').count() < change.below {
+            return Out::handled();
+        }
         let depth = self.undo.len();
         self.replaying = true;
         let (mut t, mut at) = (text.to_string(), cur);
@@ -677,6 +727,7 @@ impl Vim {
             apply(out, &mut t, &mut at);
         }
         self.replaying = false;
+        self.last = Some(change);
         self.undo.truncate(depth);
         if t == text {
             return Out::moved(at);
@@ -722,7 +773,8 @@ impl Vim {
             Mode::Search(s) => return format!("/{s}"),
         };
         let count = self.count.map(|c| c.to_string()).unwrap_or_default();
-        match format!("{count}{}", self.pending) {
+        let window = if self.window { "Ctrl+W" } else { "" };
+        match format!("{count}{}{window}", self.pending) {
             typed if typed.is_empty() => name.into(),
             typed => format!("{name} {typed}"),
         }
@@ -1459,9 +1511,50 @@ mod tests {
         assert_eq!(run(&mut v, "1\n2\n3\n4\n5\n", 0, "V j d .").0, "5\n");
         let mut v = Vim::default();
         assert_eq!(run(&mut v, "abcdefgh", 0, "v l d .").0, "efgh");
-        // Across lines there is no such amount: it does nothing, and not the change before.
+        // Across lines: as many lines down, to the same column of the last one.
+        let mut v = Vim::default();
+        let t = "one\ntwo\nthree\nfour\nfive\n";
+        let (t, at, _) = run(&mut v, t, 1, "v j d");
+        assert_eq!((t.as_str(), at), ("oo\nthree\nfour\nfive\n", 1));
+        let (t, at, _) = run(&mut v, &t, at, ".");
+        assert_eq!((t.as_str(), at), ("oree\nfour\nfive\n", 1));
+        assert_eq!(run(&mut v, &t, at, "u").0, "oo\nthree\nfour\nfive\n");
+        assert_eq!(run(&mut v, &t, at, ". .").0, "ove\n", "and again");
+        // Selected upwards, to the first column.
+        let mut v = Vim::default();
+        assert_eq!(run(&mut v, "a\nb\nc\nd\n", 2, "v k d .").0, "\nd\n");
+        // Too few lines left: nothing goes, and not the change before either.
+        let mut v = Vim::default();
+        assert_eq!(run(&mut v, "abc\ndef\nghi", 0, "x v 2 j d .").0, "hi");
         let mut v = Vim::default();
         let (t, at, _) = run(&mut v, "abc\ndef\nghi", 0, "x v j d");
-        assert_eq!(run(&mut v, &t, at, ".").0, t);
+        assert_eq!(run(&mut v, &t, at, "j .").0, t);
+    }
+
+    #[test]
+    fn ctrl_w_takes_the_next_key_for_a_pane() {
+        let mut v = Vim::default();
+        for (key, pane) in [
+            ("h", Some(Pane::Left)),
+            ("l", Some(Pane::Right)),
+            ("w", Some(Pane::Next)),
+            ("k", Some(Pane::Prev)),
+            ("x", None),
+            ("escape", None),
+        ] {
+            v.key("2", "abc", 0);
+            v.window_key();
+            assert_eq!(
+                (v.awaits_pane(), v.label().as_str()),
+                (true, "NORMAL Ctrl+W")
+            );
+            assert_eq!(v.after_window(key, false), (Out::handled(), pane), "{key}");
+            assert!(!v.awaits_pane());
+        }
+        assert_eq!(v.after_window("c", false).0.close, Some(Close::Ask));
+        assert_eq!(v.after_window("c", true).0.close, None);
+        v.key(":", "abc", 0);
+        v.window_key();
+        assert!(!v.awaits_pane(), "not while typing a command");
     }
 }

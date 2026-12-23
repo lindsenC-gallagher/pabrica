@@ -2,9 +2,10 @@
 //! that has one: the Files tab and the REST page.
 
 use gpui::{App, Entity, Focusable as _, Keystroke, Window};
-use gpui_component::input::{EditorState, RopeExt as _};
+use gpui_component::input::{DeleteToPreviousWordStart, EditorState, RopeExt as _};
 
-use super::vim::{Mode, Out, Vim};
+use super::vim::{Mode, Out, Pane, Vim};
+use crate::keymap::{FocusPaneLeft, FocusPaneNext, FocusPanePrev, FocusPaneRight};
 
 /// In normal mode the editor takes no typing (make it read only); vim edits it instead.
 pub fn holds_keys(vim: Option<&Vim>) -> bool {
@@ -20,7 +21,8 @@ pub fn unknown(command: &str) -> String {
 pub const NORMAL: &str = "VimNormal";
 
 /// One key from an interceptor, ahead of the editor's own bindings. None when it is not vim's: a
-/// Ctrl or Alt key, insert mode typing, or the editor has no focus. Pass the answer to [`carry_out`].
+/// Ctrl (but Ctrl+W) or Alt key, insert mode typing, or the editor has no focus. Pass the answer to
+/// [`carry_out`].
 pub fn press(
     vim: &mut Vim,
     editor: &Entity<EditorState>,
@@ -30,7 +32,32 @@ pub fn press(
     cx: &mut App,
 ) -> Option<Out> {
     let m = &ks.modifiers;
-    if m.control || m.alt || m.platform || !editor.focus_handle(cx).is_focused(window) {
+    if !editor.focus_handle(cx).is_focused(window) {
+        return None;
+    }
+    if m.control && !(m.alt || m.shift || m.platform) && ks.key == "w" && !vim.awaits_pane() {
+        cx.stop_propagation();
+        if vim.mode == Mode::Insert {
+            window.dispatch_action(Box::new(DeleteToPreviousWordStart), cx);
+            return None;
+        }
+        vim.window_key();
+        return Some(Out::default());
+    }
+    if vim.awaits_pane() {
+        cx.stop_propagation();
+        let (out, pane) = vim.after_window(&ks.key, m.control);
+        let action: Box<dyn gpui::Action> = match pane {
+            Some(Pane::Left) => Box::new(FocusPaneLeft),
+            Some(Pane::Right) => Box::new(FocusPaneRight),
+            Some(Pane::Next) => Box::new(FocusPaneNext),
+            Some(Pane::Prev) => Box::new(FocusPanePrev),
+            None => return Some(out),
+        };
+        window.dispatch_action(action, cx);
+        return Some(out);
+    }
+    if m.control || m.alt || m.platform {
         return None;
     }
     let key = match (ks.key.as_str(), ks.key_char.as_deref()) {

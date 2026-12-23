@@ -43,8 +43,8 @@ use gpui::{
     Subscription, Task, Window, div, px,
 };
 use gpui_component::input::{
-    DefinitionProvider, Editor, EditorState, GoToDefinition, HoverProvider, Input, InputEvent,
-    InputState, Rope, RopeExt,
+    Backspace, DefinitionProvider, Editor, EditorState, GoToDefinition, HoverProvider, Input,
+    InputEvent, InputState, Rope, RopeExt,
 };
 use gpui_component::{ActiveTheme, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use lsp::LspClient;
@@ -1436,15 +1436,19 @@ impl FilesView {
         };
         let m = &ks.modifiers;
         let focused = editor.focus_handle(cx).is_focused(window);
-        // Ctrl+O and Ctrl+I walk the jump list, ahead of the app's own Ctrl+O.
-        if m.control
-            && !(m.alt || m.shift || m.platform)
-            && focused
-            && vim.mode != vim::Mode::Insert
-            && matches!(ks.key.as_str(), "o" | "i")
-        {
-            cx.stop_propagation();
-            return self.jump(ks.key == "o", window, cx);
+        let ctrl = m.control && !(m.alt || m.shift || m.platform) && focused;
+        match (ks.key.as_str(), vim.mode == vim::Mode::Insert) {
+            // The jump list, ahead of the app's own Ctrl+O.
+            ("o" | "i", false) if ctrl && !vim.awaits_pane() => {
+                cx.stop_propagation();
+                return self.jump(ks.key == "o", window, cx);
+            }
+            // As in vim, ahead of the editor's Replace.
+            ("h", true) if ctrl => {
+                cx.stop_propagation();
+                return window.dispatch_action(Box::new(Backspace), cx);
+            }
+            _ => {}
         }
         let Some(out) = vim_editor::press(vim, &editor, ks, "Files > Vim", window, cx) else {
             return;
