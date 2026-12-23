@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{App, Entity, Focusable as _, Subscription, Window};
+use gpui_base::input::SearchMatcher;
 use gpui_component::input::{EditorState, InputEditsEvent, Redo, Rope, Undo};
 
 /// The ending most of `text`'s lines have. None without a line break.
@@ -52,7 +53,8 @@ impl LineEndings {
                 if hold.get() {
                     return;
                 }
-                let Some(fix) = Fix::of(&before, ev) else {
+                let mut search = editor.read(cx).search_session().matcher.clone();
+                let Some(fix) = Fix::of(&before, ev, &mut search) else {
                     return;
                 };
                 window.defer(cx, move |window, cx| fix.make(&editor, window, cx));
@@ -100,32 +102,36 @@ struct Fix {
 }
 
 impl Fix {
-    fn of(before: &Rope, ev: &InputEditsEvent) -> Option<Self> {
+    fn of(before: &Rope, ev: &InputEditsEvent, search: &mut SearchMatcher) -> Option<Self> {
         let after = &ev.edits().last()?.1;
-        let mut pieces: Vec<(Range<usize>, String)> = Vec::new();
+        // Where text came in, what was there before, and what came.
+        let mut pieces: Vec<(Range<usize>, String, String)> = Vec::new();
         let mut old = before;
         for (e, text) in ev.edits() {
-            let (mut start, mut end) = (e.start_byte, e.new_end_byte);
-            // An input method reports the whole text: only what differs is new.
-            if start == 0 && end == text.len() && e.old_end_byte == old.len() {
-                let (a, b) = (old.to_string(), text.to_string());
-                (start, end) = differs(&a, &b);
-            }
             // Edits come last one first, so this moves the ones already seen.
             let (gone, came) = (e.old_end_byte - e.start_byte, e.new_end_byte - e.start_byte);
-            for (r, _) in &mut pieces {
+            for (r, ..) in &mut pieces {
                 *r = r.start + came - gone..r.end + came - gone;
             }
-            pieces.push((start..end, text.slice(start..end).to_string()));
+            let whole = e.start_byte == 0 && came == text.len() && gone == old.len();
+            match whole.then(|| replaced(old, text, search)).flatten() {
+                Some(all) => pieces.extend(all),
+                None => pieces.push((
+                    e.start_byte..e.new_end_byte,
+                    old.slice(e.start_byte..e.old_end_byte).to_string(),
+                    text.slice(e.start_byte..e.new_end_byte).to_string(),
+                )),
+            }
             old = text;
         }
-        if !pieces.iter().any(|(_, t)| t.contains('\n')) {
+        if !pieces.iter().any(|(.., t)| t.contains('\n')) {
             return None;
         }
         let was = before.to_string();
+        let end = of(&was)?;
         let mut pieces: Vec<_> = pieces
             .into_iter()
-            .map(|(r, t)| (r.start, t.len(), like(&was, &t), t))
+            .map(|(r, o, t)| (r.start, t.len(), relined(&o, &t, end), t))
             .collect();
         if pieces.iter().all(|(_, _, new, t)| new == t) {
             return None;
@@ -157,11 +163,16 @@ impl Fix {
             if at >= start + len {
                 to = to + new.len() - len;
             } else if at > *start {
+                // As far into the same line. Only the line breaks before it differ.
                 let part = &typed[*start..at];
-                let crlf = new.contains("\r\n");
-                let ends = part.matches('\n').count();
-                let had = part.matches("\r\n").count();
-                to = if crlf { to + ends - had } else { to - had };
+                let breaks = part.matches('\n').count();
+                let line = |s: &str| {
+                    s.split_inclusive('\n')
+                        .take(breaks)
+                        .map(str::len)
+                        .sum::<usize>()
+                };
+                to = to + line(new) - line(part);
             }
         }
         to
@@ -190,22 +201,107 @@ impl Fix {
     }
 }
 
-/// The part of `b` that `a` does not have, between what they start and end with alike.
-fn differs(a: &str, b: &str) -> (usize, usize) {
-    let start: usize = a
-        .chars()
-        .zip(b.chars())
-        .take_while(|(x, y)| x == y)
-        .map(|(c, _)| c.len_utf8())
-        .sum();
-    let same: usize = a[start..]
-        .chars()
-        .rev()
-        .zip(b[start..].chars().rev())
-        .take_while(|(x, y)| x == y)
-        .map(|(c, _)| c.len_utf8())
-        .sum();
-    (start, b.len() - same)
+/// The pieces of a Replace All, which the editor reports as one edit of the whole text.
+/// None when the edit was something else.
+fn replaced(
+    old: &Rope,
+    new: &Rope,
+    search: &mut SearchMatcher,
+) -> Option<Vec<(Range<usize>, String, String)>> {
+    search.update(old);
+    let found = search.matched_ranges();
+    let gone: usize = found.iter().map(Range::len).sum();
+    let came = (new.len() + gone).checked_sub(old.len())?;
+    let (first, len) = (found.first()?.start, came / found.len());
+    if came % found.len() != 0 || first + len > new.len() {
+        return None;
+    }
+    let (old, new) = (old.to_string(), new.to_string());
+    let with = new.get(first..first + len)?;
+    let (mut made, mut at, mut pieces) = (String::with_capacity(new.len()), 0, Vec::new());
+    for r in found.iter() {
+        made.push_str(&old[at..r.start]);
+        let start = made.len();
+        made.push_str(with);
+        pieces.push((
+            start..made.len(),
+            old[r.clone()].to_owned(),
+            with.to_owned(),
+        ));
+        at = r.end;
+    }
+    made.push_str(&old[at..]);
+    (made == new).then_some(pieces)
+}
+
+/// `new` with the line endings of the lines of `old` it replaces, and `end` on the other lines.
+fn relined(old: &str, new: &str, end: &str) -> String {
+    let (o, n): (Vec<_>, Vec<_>) = (old.split('\n').collect(), new.split('\n').collect());
+    let last = n.len() - 1;
+    let mut out = String::with_capacity(new.len() + n.len());
+    for (j, (line, from)) in n.iter().zip(pairs(&o, &n)).enumerate() {
+        if j == last {
+            out.push_str(line);
+            break;
+        }
+        out.push_str(line.strip_suffix('\r').unwrap_or(line));
+        out.push_str(match from {
+            Some(i) if i + 1 < o.len() && o[i].ends_with('\r') => "\r\n",
+            Some(i) if i + 1 < o.len() => "\n",
+            _ => end,
+        });
+    }
+    out
+}
+
+/// For each line of `new`, the line of `old` it was, by the fewest changes from one to the other.
+/// Spaces around a line don't count, so an indent changes nothing.
+fn pairs(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
+    let same = |a: &str, b: &str| a.trim() == b.trim();
+    let head = (old.iter().zip(new))
+        .take_while(|(a, b)| same(a, b))
+        .count();
+    let tail = (old[head..].iter().rev().zip(new[head..].iter().rev()))
+        .take_while(|(a, b)| same(a, b))
+        .count();
+    let (mut i, mut j) = (old.len() - tail, new.len() - tail);
+    let mut out = vec![None; new.len()];
+    for (k, from) in out.iter_mut().enumerate() {
+        if k < head {
+            *from = Some(k);
+        } else if k >= j {
+            *from = Some(k - j + i);
+        }
+    }
+    let (rows, wide) = (i - head + 1, j - head + 1);
+    // Too many changed lines to compare: they pair up from the last one.
+    let compare = rows.saturating_mul(wide) <= 4_000_000;
+    let mut cost = vec![0u32; if compare { rows * wide } else { 0 }];
+    let at = |i: usize, j: usize| (i - head) * wide + j - head;
+    if compare {
+        for a in head..=i {
+            for b in head..=j {
+                cost[at(a, b)] = if a == head || b == head {
+                    (a - head + b - head) as u32
+                } else {
+                    let swap = cost[at(a - 1, b - 1)] + u32::from(!same(old[a - 1], new[b - 1]));
+                    swap.min(cost[at(a - 1, b)] + 1).min(cost[at(a, b - 1)] + 1)
+                };
+            }
+        }
+    }
+    while i > head && j > head {
+        let changed = u32::from(!same(old[i - 1], new[j - 1]));
+        if !compare || cost[at(i, j)] == cost[at(i - 1, j - 1)] + changed {
+            (i, j) = (i - 1, j - 1);
+            out[j] = Some(i);
+        } else if cost[at(i, j)] == cost[at(i, j - 1)] + 1 {
+            j -= 1;
+        } else {
+            i -= 1;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -223,8 +319,25 @@ mod tests {
     }
 
     #[test]
-    fn only_the_new_part_of_a_whole_text_counts() {
-        assert_eq!(differs("a\r\nb\n", "a\r\nxy\nb\n"), (3, 6));
-        assert_eq!(differs("aa", "aaa"), (2, 3));
+    fn a_rewritten_line_keeps_its_ending() {
+        let end = "\r\n";
+        // As many lines: each keeps its own.
+        assert_eq!(relined("a\r\nb\nc", "x\ny\nz", end), "x\r\ny\nz");
+        // A line more, a line less.
+        assert_eq!(
+            relined("a\nb\nc\n", "a\nnew\nb\nc\n", end),
+            "a\nnew\r\nb\nc\n"
+        );
+        assert_eq!(relined("a\nb\r\nc\n", "a\nc\n", end), "a\nc\n");
+        // One went and another came, so the lines between them moved.
+        assert_eq!(relined("a\nb\r\nc\n", "b\nc\nd\n", end), "b\r\nc\nd\r\n");
+        assert_eq!(relined("", "a\nb", end), "a\r\nb");
+    }
+
+    #[test]
+    fn a_long_rewrite_pairs_lines_without_comparing_them_all() {
+        let old: String = (0..3000).map(|i| format!("a{i}\n")).collect();
+        let new: String = (0..3000).map(|i| format!("b{i}\n")).collect();
+        assert_eq!(relined(&old, &new, "\r\n"), new);
     }
 }

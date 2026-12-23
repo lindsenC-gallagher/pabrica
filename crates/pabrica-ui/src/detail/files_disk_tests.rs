@@ -729,3 +729,87 @@ fn a_mixed_file_keeps_every_other_line_ending() {
         assert_eq!(tab.text(cx), "z\r\n\r\nb\nc\r\nd\r\n");
     });
 }
+
+/// The whole text becomes `new` in one edit, as a formatter does it.
+fn rewrite(tab: &Tab, new: &str, cx: &mut VisualTestContext) {
+    let editor = tab.files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+    cx.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_selected_range(0..e.text().len(), cx);
+            e.replace(new.to_owned(), window, cx);
+        })
+    });
+    cx.run_until_parked();
+}
+
+#[test]
+fn replace_all_keeps_the_line_endings_of_a_mixed_file() {
+    const MIXED: &str = "foo\r\nb\nc\r\nfoo\r\nfoo\nfoo\r\n";
+    with_tab(MIXED.as_bytes(), |tab, cx| {
+        edit_at(&tab, 0, cx);
+        let editor = tab.files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+        for (with, want) in [
+            ("bar", "bar\r\nb\nc\r\nbar\r\nbar\nbar\r\n"),
+            // Only the line break that came with the new text is new.
+            ("x\ny", "x\r\ny\r\nb\nc\r\nx\r\ny\r\nx\r\ny\nx\r\ny\r\n"),
+        ] {
+            cx.update(|window, cx| {
+                editor.update(cx, |e, cx| {
+                    e.set_search_query("foo", false, cx);
+                    assert_eq!(e.replace_all_search_matches(with, window, cx), 4);
+                })
+            });
+            cx.run_until_parked();
+            assert_eq!(tab.text(cx), want);
+            cx.simulate_keystrokes("ctrl-z");
+            assert_eq!(tab.text(cx), MIXED, "one undo");
+        }
+    });
+}
+
+#[test]
+fn a_rewrite_of_the_whole_text_keeps_the_line_endings_it_can() {
+    const MIXED: &str = "a\r\nb\nc\r\nd\ne\r\n";
+    with_tab(MIXED.as_bytes(), |tab, cx| {
+        edit_at(&tab, 0, cx);
+        for (new, want) in [
+            // As many lines, a line more, a line less, and one moved.
+            (
+                "  a\n  b\n  c\n  d\n  e\n",
+                "  a\r\n  b\n  c\r\n  d\n  e\r\n",
+            ),
+            ("a\nb\nnew\n c\nd\ne\n", "a\r\nb\nnew\r\n c\r\nd\ne\r\n"),
+            ("a\nc\nd\ne\n", "a\r\nc\r\nd\ne\r\n"),
+            ("new\na\nb\nc\nd\n", "new\r\na\r\nb\nc\r\nd\n"),
+        ] {
+            rewrite(&tab, new, cx);
+            assert_eq!(tab.text(cx), want);
+            cx.simulate_keystrokes("ctrl-z");
+            assert_eq!(tab.text(cx), MIXED, "one undo");
+        }
+    });
+    // The last line break is shared with the old text, and still a Windows one.
+    with_tab(b"x\r\ny\r\n", |tab, cx| {
+        copy("x\nz\n", cx);
+        edit_at(&tab, 0, cx);
+        cx.simulate_keystrokes("ctrl-a ctrl-v");
+        assert_eq!(tab.text(cx), "x\r\nz\r\n");
+        assert_eq!(cursor(&tab, cx), 6);
+    });
+}
+
+#[test]
+fn indenting_lines_keeps_their_line_endings() {
+    const MIXED: &str = "a\r\nb\nc\r\nd\r\n";
+    with_tab(MIXED.as_bytes(), |tab, cx| {
+        edit_at(&tab, 0, cx);
+        let editor = tab.files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+        editor.update(cx, |e, cx| e.set_selected_range(0..6, cx));
+        cx.simulate_keystrokes("tab");
+        let text = tab.text(cx);
+        assert_ne!(text, MIXED);
+        assert_eq!(text.replace([' ', '\t'], ""), MIXED);
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(tab.text(cx), MIXED);
+    });
+}
