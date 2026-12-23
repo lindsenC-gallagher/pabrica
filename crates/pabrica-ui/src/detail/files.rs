@@ -2250,9 +2250,14 @@ mod tests {
 mod files_key_tests {
     use super::*;
 
+    /// Waits for the fake engine, on its own thread: it answers in order, so one more reply means
+    /// every earlier one is in.
     fn settle(cx: &mut gpui::VisualTestContext) {
-        for _ in 0..30 {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        let files = cx.update(|window, _| window.root::<FilesView>().flatten().unwrap());
+        let engine = files.read_with(cx, |f, _| f.engine.clone());
+        for _ in 0..20 {
+            cx.run_until_parked();
+            engine.call_blocking(Command::AgentList).unwrap();
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
         }
