@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use gpui::{App, ClipboardItem, Context, Entity, Global, Window};
 use gpui_component::WindowExt as _;
+use gpui_component::notification::Notification;
 
 use crate::ask::{self, Answer};
 
@@ -105,7 +106,7 @@ pub fn start(file: PathBuf, window: &mut Window, cx: &mut App) {
         }
         Err(e) => window.defer(cx, move |window, cx| {
             let text = format!("Unsaved text from the last run could not be read: {e}.");
-            window.push_notification(text, cx);
+            window.push_notification(Notification::warning(text).autohide(false), cx);
         }),
     }
 }
@@ -237,6 +238,7 @@ fn restore(window: &mut Window, cx: &mut App) {
     }
     if !boxes.is_empty() {
         cx.write_to_clipboard(ClipboardItem::new_string(boxes.join("\n\n")));
+        // It is shown until I close it: nothing else has this text now.
         let text = match refused.is_empty() {
             true => "The text typed in boxes is on the clipboard.".to_owned(),
             false => format!(
@@ -244,7 +246,7 @@ fn restore(window: &mut Window, cx: &mut App) {
                 refused.join(", ")
             ),
         };
-        window.push_notification(text, cx);
+        window.push_notification(Notification::info(text).autohide(false), cx);
     }
 }
 
