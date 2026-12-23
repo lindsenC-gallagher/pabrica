@@ -931,10 +931,20 @@ fn row_header(
             });
             approved
                 .into_iter()
+                // Wraps: the button goes under the state when the card is narrow.
                 .chain([line()
+                    .flex_wrap()
                     .child(label("Merge:".into()))
-                    .child(value(m).text_color(tone(mt)))
-                    .children(behind)])
+                    .child(
+                        value(m)
+                            .text_color(tone(mt))
+                            .debug_selector(move || format!("merge-text-{index}")),
+                    )
+                    .children(behind.map(|b| {
+                        div()
+                            .debug_selector(move || format!("update-branch-{index}"))
+                            .child(b)
+                    }))])
                 .collect()
         })
         .unwrap_or_default();
@@ -1072,6 +1082,7 @@ fn row_header(
     let click_id = id.clone();
     let title: SharedString = view.row.title.clone().into();
     column(0, v_flex())
+        .debug_selector(move || format!("row-card-{index}"))
         .id(("row-header", index))
         .p_2()
         .gap_1()

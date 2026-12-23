@@ -1490,6 +1490,17 @@ fn the_detail_panes_buttons_show_in_the_smallest_window() {
 }
 
 #[test]
+fn a_board_cards_merge_line_fits_the_narrowest_card() {
+    smallest_with_a_row_open(|_, cx| {
+        let card = cx.debug_bounds("row-card-0").expect("card drawn");
+        for part in ["merge-text-0", "update-branch-0"] {
+            let b = cx.debug_bounds(part).unwrap_or_else(|| panic!("no {part}"));
+            assert!(b.right() <= card.right(), "{part} {b:?} in {card:?}");
+        }
+    });
+}
+
+#[test]
 fn the_row_title_takes_the_detail_panes_full_width() {
     big_stack(|| {
         let state = FakeState::sample();
