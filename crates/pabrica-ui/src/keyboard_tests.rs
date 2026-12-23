@@ -1454,6 +1454,41 @@ fn braces_jump_between_settings_groups() {
     });
 }
 
+/// The smallest window the app allows, with the row's pane open beside the board.
+fn smallest_with_a_row_open(
+    f: impl FnOnce(&Entity<Workspace>, &mut VisualTestContext) + Send + 'static,
+) {
+    big_stack(|| {
+        let mut state = FakeState::sample();
+        let id = pabrica_core::RowId::from("row_feature");
+        let pr = state.rows.iter().find(|r| r.id == id).unwrap().pr.clone();
+        for p in state.prs.iter_mut().filter(|p| Some(&p.pr) == pr.as_ref()) {
+            p.mergeable = pabrica_core::Mergeable::Behind;
+            p.checks = pabrica_core::CheckRollup::Success;
+        }
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, state);
+        cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(700.)));
+        open_detail(&ws, pabrica_core::EntityRef::Row(id), cx);
+        f(&ws, cx);
+    });
+}
+
+#[test]
+fn the_detail_panes_buttons_show_in_the_smallest_window() {
+    smallest_with_a_row_open(|_, cx| {
+        let head = cx.debug_bounds("detail-header").expect("header drawn");
+        let icons = cx.debug_bounds("detail-icons").expect("icons drawn");
+        assert!(icons.right() <= head.right(), "{icons:?} in {head:?}");
+        let name = cx.debug_bounds("detail-ref").expect("Row R1 drawn");
+        let yolo = cx.debug_bounds("detail-yolo-chip").expect("YOLO drawn");
+        assert!(
+            yolo.left() >= name.right() || yolo.top() >= name.bottom(),
+            "YOLO {yolo:?} over {name:?}"
+        );
+    });
+}
+
 #[test]
 fn the_row_title_takes_the_detail_panes_full_width() {
     big_stack(|| {

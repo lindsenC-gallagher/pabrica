@@ -195,6 +195,7 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
                 chip(text, color)
                     .bg(fill)
                     .mt_1()
+                    .debug_selector(|| "detail-yolo-chip".into())
                     .id("detail-yolo")
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_yolo(cx))),
@@ -223,20 +224,23 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
             .child(title.unwrap_or_else(|| "Loading...".into()))
             .into_any_element(),
     };
-    let buttons = h_flex()
-        .gap_2()
-        .items_start()
+    // Wraps in a narrow pane, so the icons beside it always show.
+    let about = h_flex()
+        .flex_1()
+        .min_w_0()
+        .flex_wrap()
+        .gap_x_1()
         .child(
             h_flex()
-                .flex_1()
-                .min_w_0()
                 .gap_2()
                 .pt_1()
                 .text_xs()
                 .text_color(theme.muted_foreground)
+                .debug_selector(|| "detail-ref".into())
                 .child(kind)
                 .children(pane.short_ref().map(copy_ref)),
         )
+        .child(div().flex_1())
         .children(yolo)
         .children(row_agent_button(pane, cx))
         .children(
@@ -250,7 +254,11 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
                         .ghost()
                         .on_click(cx.listener(|this, _, window, cx| this.close_row(window, cx)))
                 }),
-        )
+        );
+    let icons = h_flex()
+        .flex_none()
+        .gap_1()
+        .debug_selector(|| "detail-icons".into())
         .children(matches!(pane.target, DetailTarget::Row(_)).then(|| {
             Button::new("detail-files")
                 .icon(gpui_component::Icon::new(gpui_kit_assets::IconName::Folder))
@@ -276,7 +284,7 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
         .border_b_1()
         .border_color(theme.border)
         .debug_selector(|| "detail-header".into())
-        .child(buttons)
+        .child(h_flex().gap_2().items_start().child(about).child(icons))
         .child(
             div()
                 .w_full()
