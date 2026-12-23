@@ -78,3 +78,4 @@ I have asked for each of these three or more times (retro, 2026-12-23). Run `/re
 8. **Say what is running, what is done and what is left, with a time, before I ask.**
 9. **Look for a maintained library before you write it yourself.** Official ones first.
 10. **When a task has a skill, run the skill.** Don't copy its text into a prompt.
+11. **Work on one or two features at a time, with few agents and background tasks.** Finish and check those before you start the next. My PC and my attention are shared by all of them.

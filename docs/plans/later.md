@@ -320,3 +320,11 @@ Ideas and leftovers we agreed to park. Newest first.
 - **A reopened PR of someone else has no row (2026-12-23, from a review).** When someone else's PR is closed, its review row closes. If the author opens the PR again, no row comes back unless the host asks for my review again. Decide whether to open the old row again or make a new one.
 
 - **A pipeline that begins with a pabrica step (2026-12-23).** When the very first step is one pabrica runs itself, such as Raise draft PR, it can start before "Start at" closes the earlier steps. The default pipelines are not affected. Close the earlier steps before the first settle (`State::start_at` in `pipeline.rs`).
+
+## Put off on 2026-12-23, to keep to one or two features at a time
+
+- **Memory as a percentage.** Of the limit, or of the node without one, like CPU. Hovering a chart line shows the raw usage too, for memory and CPU ("62 %, 1.2 of 2 GiB"). The user asked for this.
+- **Buttons for a Fill in TFS draft.** A bug row with a work item waits for ever, because the window has no way to approve the draft. Write to Azure DevOps, Send back and Discard.
+- **Layout fixes from the demo walk,** and the shown page taking the keys back when what had them goes away (a web tab opened by key from the board).
+- **Vim keys in the Files editor:** Ctrl+H, Space, Shift+H, Shift+L and Ctrl+W.
+- **Folder removal, before anyone switches it on:** long paths, a clone whose remote branch is gone, a kill between rename and delete, skip-worktree files, submodules. A renamed row must keep its folder.
