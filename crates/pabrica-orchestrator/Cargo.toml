@@ -35,6 +35,8 @@ uuid.workspace = true
 # The Files tab's language servers (E2 in DECISIONS): gpui-component's lsp-types, rust-analyzer's framing.
 lsp-types = "0.97"
 lsp-server = "0.10"
+# Reads Visual Studio projects for clangd's compile commands.
+roxmltree = "0.21"
 # Already in the lock through another crate: finds programs working in a pool clone.
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 

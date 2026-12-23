@@ -251,6 +251,11 @@ pub(crate) fn event(ev: &Event, at: Timestamp) -> Logged {
                 bytes,
             )
         }
+        Event::LspNote { row, note, .. } => line(
+            "event.lsp_note",
+            Some(row.to_string()),
+            json!({ "note": note }),
+        ),
         // Diagnostics come in bursts while typing: counted, never kept.
         Event::LspDiagnostics { row, .. } => Logged::Count(
             system(

@@ -2067,6 +2067,12 @@ pub enum Event {
         path: PathBuf,
         diagnostics: serde_json::Value,
     },
+    /// What a language server start is doing for a file, for people.
+    LspNote {
+        row: RowId,
+        path: PathBuf,
+        note: String,
+    },
 }
 
 /// One piece of background work, such as a provider poll.
@@ -2097,7 +2103,7 @@ impl Event {
             | Event::ConfirmRequest { .. } => Topic::App,
             Event::OrchestratorChanged { .. } => Topic::Orchestrator,
             Event::Activity { .. } => Topic::Board,
-            Event::LspDiagnostics { .. } => Topic::Lsp,
+            Event::LspDiagnostics { .. } | Event::LspNote { .. } => Topic::Lsp,
         }
     }
 
@@ -2109,7 +2115,7 @@ impl Event {
     pub fn ui_only(&self) -> bool {
         matches!(
             self,
-            Event::ConfirmRequest { .. } | Event::LspDiagnostics { .. }
+            Event::ConfirmRequest { .. } | Event::LspDiagnostics { .. } | Event::LspNote { .. }
         )
     }
 }

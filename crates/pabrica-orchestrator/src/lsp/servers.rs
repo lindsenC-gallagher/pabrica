@@ -58,7 +58,7 @@ pub static CPP: Server = Server {
     label: "C and C++",
     programs: &[Program {
         name: "clangd",
-        args: &["--background-index=false", "--log=error"],
+        args: &["--log=error"],
         bundled: false,
     }],
     install: "C and C++ need clangd. Unzip clangd-windows from github.com/clangd/clangd/releases into \"{tools}\", or install LLVM (winget install LLVM.LLVM).",

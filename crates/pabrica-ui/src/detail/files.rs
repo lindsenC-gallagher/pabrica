@@ -260,7 +260,8 @@ enum LspState {
     NotStarted,
     /// Never started here: why, shown under the file.
     Off(String),
-    Starting,
+    /// What it is doing now.
+    Starting(String),
     Ready(Arc<LspClient>),
     Failed(String),
 }
@@ -1051,7 +1052,7 @@ impl FilesView {
         if self.root.is_none() {
             return;
         }
-        self.lsp = LspState::Starting;
+        self.lsp = LspState::Starting("Starting the language server…".into());
         let text = editor.read(cx).value().to_string();
         let (engine, row) = (self.engine.clone(), self.row.clone());
         let open = Command::LspOpen {
@@ -1144,6 +1145,11 @@ impl FilesView {
         let row = self.row.clone();
         self._diag_task = Some(cx.spawn(async move |this, cx| {
             while let Ok(ev) = rx.recv_async().await {
+                if let Event::LspNote { row: r, path, note } = &ev
+                    && *r == row
+                {
+                    let _ = this.update(cx, |v, cx| v.starting_note(path, note, cx));
+                }
                 let Event::LspDiagnostics {
                     row: r,
                     path,
@@ -1175,6 +1181,16 @@ impl FilesView {
                 }
             }
         }));
+    }
+
+    /// Says what the open file's server is doing while it starts.
+    fn starting_note(&mut self, path: &Path, note: &str, cx: &mut Context<Self>) {
+        if self.selected.as_deref() == Some(path)
+            && let LspState::Starting(s) = &mut self.lsp
+        {
+            *s = note.into();
+            cx.notify();
+        }
     }
 
     /// Shows the open file's diagnostics as squiggles (with their message on hover).
@@ -1643,8 +1659,7 @@ impl FilesView {
         self.selected.as_ref()?;
         Some(match &self.lsp {
             LspState::NotStarted => return None,
-            LspState::Off(why) | LspState::Failed(why) => why.clone(),
-            LspState::Starting => "Starting the language server…".into(),
+            LspState::Off(s) | LspState::Failed(s) | LspState::Starting(s) => s.clone(),
             LspState::Ready(c) => {
                 format!(
                     "{}: F12 or Ctrl+click: go to definition. Shift+F12: find references. Alt+F12: peek. F8: next problem. Ctrl+P: open a file. Ctrl+F: find in file. Ctrl+Shift+F: find in all files.",

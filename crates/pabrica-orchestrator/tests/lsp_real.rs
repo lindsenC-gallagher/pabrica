@@ -1,6 +1,7 @@
 //! Real language servers on a real repo, driven headless through the engine's `lsp` hub.
 //! Ignored: needs `C:\Dev\command-centre` and the servers installed. Run with
 //! `cargo test -p pabrica-orchestrator --test lsp_real -- --ignored --nocapture`.
+//! `PABRICA_CPP_PROBES` names more C++ lookups: `path|token@line|token@line`, one file per line.
 //! `PABRICA_TSGO_DIR` names a folder holding `tsgo/` when the test binary has none beside it.
 
 use std::path::{Path, PathBuf};
@@ -173,13 +174,6 @@ async fn real_servers_on_command_centre() {
         20,
     )
     .await;
-    let cpp = probe(
-        &hub,
-        r"Customisations\Alcolizer\AlcolizerItemPart.cpp",
-        "updateRelatedDoors(",
-        200,
-    )
-    .await;
     let yaml_path = Path::new(REPO).join("BuildVariables.yml");
     let row = RowId::from("row_cc");
     let st = hub
@@ -215,14 +209,105 @@ async fn real_servers_on_command_centre() {
     }
     hub.stop(&row);
     assert!(found(&ts, "definition"), "tsgo finds the definition");
-    for (name, r) in [("C#", &cs), ("C++", &cpp)] {
-        println!(
-            "{name}: definition {}, references {}, hover {}",
-            found(r, "definition"),
-            found(r, "references"),
-            found(r, "hover")
-        );
+    println!(
+        "C#: definition {}, references {}, hover {}",
+        found(&cs, "definition"),
+        found(&cs, "references"),
+        found(&cs, "hover")
+    );
+}
+
+/// clangd on the commands read from the repo's Visual Studio projects, kept in a new folder.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs C:\\Dev\\command-centre and clangd"]
+async fn cpp_on_command_centre() {
+    let data = tempfile::tempdir().unwrap();
+    let bus = EventBus::default();
+    let notes = bus.subscribe(Topics::of(&[Topic::Lsp]));
+    let places = Places::system(data.path());
+    let hub = Hub::new(Arc::new(SystemLaunch { places }), bus);
+    let row = RowId::from("row_cc");
+    hub.set_root(&row, REPO.into());
+    let mut probes =
+        vec![r"Customisations\Alcolizer\AlcolizerItemPart.cpp|updateRelatedDoors(@200".to_string()];
+    let more = std::env::var("PABRICA_CPP_PROBES").unwrap_or_default();
+    probes.extend(more.lines().map(str::to_string));
+    let (mut tried, mut worked, mut first) = (0, 0, None);
+    let mut last: Option<(PathBuf, String, Value)> = None;
+    for p in &probes {
+        // The tab closes a file before it opens the next.
+        if let Some((path, ..)) = &last {
+            hub.close(&row, path);
+        }
+        let mut parts = p.split('|');
+        let rel = parts.next().unwrap();
+        let path = Path::new(REPO).join(rel);
+        let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+        let t0 = Instant::now();
+        let status = hub.open(&row, &path, text.clone()).await;
+        println!("\n== {rel}: {status:?} in {:?}", t0.elapsed());
+        let uri = file_uri(&path).unwrap().as_str().to_string();
+        for part in parts {
+            let (token, skip) = part.rsplit_once('@').unwrap();
+            let at = find(&text, token, skip.parse().unwrap());
+            for method in ["definition", "references", "hover"] {
+                let params = json!({
+                    "textDocument": {"uri": uri}, "position": at,
+                    "context": {"includeDeclaration": true},
+                });
+                let t = Instant::now();
+                let m = format!("textDocument/{method}");
+                let r = hub.request(&row, &path, &m, params).await;
+                first.get_or_insert(t0.elapsed());
+                tried += 1;
+                let r = vec![(m, r)];
+                let ok = found(&r, method);
+                worked += ok as usize;
+                let shown = r[0].1.as_ref().map(summary).unwrap_or_else(|e| e.clone());
+                println!("{ok} {method} at {token} ({:?}): {shown}", t.elapsed());
+            }
+            last = Some((path.clone(), uri.clone(), at));
+        }
     }
+    for ev in notes.try_iter() {
+        match ev {
+            Event::LspNote { path, note, .. } => println!("{}: {note}", path.display()),
+            Event::LspDiagnostics {
+                path, diagnostics, ..
+            } => println!(
+                "{} diagnostics in {}: {}",
+                diagnostics.as_array().map_or(0, Vec::len),
+                path.display(),
+                summary(&diagnostics)
+            ),
+            _ => {}
+        }
+    }
+    println!("C++: {worked} of {tried} lookups worked; the first took {first:?}");
+    if let Some(d) = std::env::var_os("PABRICA_CPP_KEEP") {
+        println!("servers: {}", hub.running());
+        tokio::time::sleep(Duration::from_secs(
+            d.to_string_lossy().parse().unwrap_or(0),
+        ))
+        .await;
+        // The index is built by now: the definition may move to a .cpp, with more references.
+        let (path, uri, at) = last.unwrap();
+        for m in ["textDocument/definition", "textDocument/references"] {
+            let params = json!({
+                "textDocument": {"uri": uri}, "position": at,
+                "context": {"includeDeclaration": true},
+            });
+            let r = hub.request(&row, &path, m, params).await.unwrap();
+            let mut files: Vec<&str> = r.as_array().map_or(vec![], |a| {
+                a.iter().filter_map(|l| l["uri"].as_str()).collect()
+            });
+            files.dedup();
+            println!("indexed {m}: {files:?}");
+        }
+        println!("kept in {}", data.keep().display());
+    }
+    hub.stop(&row);
+    assert!(worked > 0, "clangd finds something");
 }
 
 fn walk_first(dir: &Path, ext: &str) -> Option<PathBuf> {

@@ -49,6 +49,7 @@ struct FakeLaunch {
     pushes: Mutex<Vec<io::PipeWriter>>,
     /// The workspaces it was asked for.
     wss: Mutex<Vec<Workspace>>,
+    vs: Mutex<Option<vcxproj::Env>>,
 }
 
 impl Launch for FakeLaunch {
@@ -62,6 +63,10 @@ impl Launch for FakeLaunch {
         let (c, push) = fake_server(self.seen.clone());
         self.pushes.lock().unwrap().push(push);
         Box::pin(async move { Ok(Arc::new(c)) })
+    }
+
+    fn vs(&self) -> Option<vcxproj::Env> {
+        self.vs.lock().unwrap().clone()
     }
 }
 
@@ -80,6 +85,7 @@ fn hub() -> Harness {
         seen: tx,
         pushes: Mutex::default(),
         wss: Mutex::default(),
+        vs: Mutex::default(),
     });
     let bus = EventBus::default();
     let hub = Hub::new(launch.clone(), bus.clone());
@@ -386,4 +392,215 @@ fn paths_round_trip_through_file_uris_and_stay_under_the_root() {
             Path::new(r"c:/dev/MY REPO/src/x.ts")
         ));
     }
+}
+
+/// A made-up repo: a door library with a shared sheet, headers in `Common`, and a test program.
+fn vs_repo() -> (tempfile::TempDir, PathBuf, vcxproj::Env) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    let put = |p: &str, text: &str| {
+        let f = root.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, text).unwrap();
+    };
+    put("App/App.sln", "");
+    put(
+        "Sheets/Base.props",
+        r#"<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <SharedDir Condition="'$(SharedDir)'==''">$(SolutionDir)..\Common\</SharedDir>
+    <Danger>$([System.IO.File]::ReadAllText('secret.txt'))</Danger>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(SharedDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>BASE$(Danger);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ForcedIncludeFiles>stdafx.h</ForcedIncludeFiles>
+      <LanguageStandard>stdcpplatest</LanguageStandard>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <AdditionalOptions>/Zc:__cplusplus /w44062 -fplugin=evil.dll %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+</Project>"#,
+    );
+    put("App/Door/Door.vcxproj", &door("DOOR"));
+    put(
+        "App/Door.Test/Door.Test.vcxproj",
+        r#"<Project><ItemGroup><ClCompile Include="..\Door\Hinge.cpp" /></ItemGroup></Project>"#,
+    );
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(ok.status.success(), "{ok:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    let env = vcxproj::Env {
+        out: tmp.path().join("data"),
+        system: vec![PathBuf::from("vc-include")],
+        msc: Some("1951".into()),
+    };
+    (tmp, root, env)
+}
+
+fn door(define: &str) -> String {
+    r#"<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32" />
+    <ProjectConfiguration Include="Debug|x64" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <ImportGroup Condition="'$(Platform)'!='Win32' and Exists('Door.vcxproj')">
+    <Import Project="..\..\Sheets\Base.props" />
+    <Import Project="missing.props" Condition="exists('missing.props')" />
+  </ImportGroup>
+  <ItemDefinitionGroup Condition="'$(Platform)'=='Win32'">
+    <ClCompile><PreprocessorDefinitions>WRONG</PreprocessorDefinitions></ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup>
+    <ClCompile><PreprocessorDefinitions>DEFINE;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="Door.cpp" />
+    <ClCompile Include="Legacy.cpp">
+      <PreprocessorDefinitions Condition="'$(Platform)'=='x64'">LEGACY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ForcedIncludeFiles />
+    </ClCompile>
+    <ClInclude Include="$(SharedDir)Lock.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>"#
+        .replace("DEFINE", define)
+}
+
+/// The arguments written for a file name.
+fn args_for(p: &vcxproj::Prepared, name: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(p.dir.join("compile_commands.json")).unwrap();
+    let all: Vec<Value> = serde_json::from_str(&text).unwrap();
+    let one = all
+        .iter()
+        .find(|e| e["file"].as_str().unwrap().ends_with(name))
+        .unwrap();
+    serde_json::from_value(one["arguments"].clone()).unwrap()
+}
+
+#[test]
+fn a_visual_studio_projects_settings_become_compile_commands_without_running_it() {
+    let (_tmp, root, env) = vs_repo();
+    let app = root.join("App");
+    let p = vcxproj::prepare(&env, &root, &app.join("Door").join("Door.cpp"))
+        .unwrap()
+        .unwrap();
+    assert!(
+        p.dir.starts_with(&env.out),
+        "nothing is written in the repo"
+    );
+    let args = args_for(&p, "Door.cpp");
+    let has = |a: &str| args.iter().any(|x| x == a);
+    let inc = |d: PathBuf| format!("/I{}", d.display());
+    for a in [
+        "--target=x86_64-pc-windows-msvc",
+        "-fmsc-version=1951",
+        "/imsvcvc-include",
+        "/std:c++latest",
+        "/MDd",
+        "/FIstdafx.h",
+        "/Zc:__cplusplus",
+        "/DDOOR",
+        // The property function is left empty, never run.
+        "/DBASE",
+        "/D_WINDLL",
+        "/DUNICODE",
+        &inc(app.join("Door")),
+        // From the solution's folder, in a sheet imported by the project.
+        &inc(root.join("Common")),
+    ] {
+        assert!(has(a), "{a} in {args:?}");
+    }
+    assert!(
+        !args
+            .iter()
+            .any(|a| a.contains("evil") || a.contains("WRONG"))
+    );
+    let legacy = args_for(&p, "Legacy.cpp");
+    assert!(legacy.iter().any(|a| a == "/DLEGACY"));
+    assert!(!legacy.iter().any(|a| a.starts_with("/FI")), "{legacy:?}");
+
+    // A shared header and a file built only by another folder's project find their project.
+    let of = |f: PathBuf| vcxproj::prepare(&env, &root, &f).unwrap().unwrap();
+    let lock = of(root.join("Common").join("Lock.h"));
+    assert_eq!(lock.project, p.project);
+    assert!(args_for(&lock, "Lock.h").iter().any(|a| a == "/TP"));
+    let hinge = of(app.join("Door").join("Hinge.cpp"));
+    assert!(hinge.project.ends_with("Door.Test.vcxproj"));
+    // A file in no project uses the project it sits in, and one near none has none.
+    assert_eq!(of(app.join("Door").join("New.h")).project, p.project);
+    let loose = vcxproj::prepare(&env, &root, &root.join("Common").join("Loose.h"));
+    assert!(loose.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn clangd_gets_the_projects_commands_and_a_changed_project_file_writes_them_again() {
+    let (_tmp, root, env) = vs_repo();
+    let (hub, launch, seen, bus, _) = hub();
+    *launch.vs.lock().unwrap() = Some(env.clone());
+    let events = bus.subscribe(Topics::of(&[Topic::Lsp]));
+    let row = RowId::from("row_vs");
+    hub.set_root(&row, root.clone());
+    let cpp = root.join("App").join("Door").join("Door.cpp");
+    hub.open(&row, &cpp, "int a;".into()).await;
+    let ws = launch.wss.lock().unwrap()[0].clone();
+    assert_eq!(ws.dir, root);
+    let dir = ws.args[0].strip_prefix("--compile-commands-dir=").unwrap();
+    let db = Path::new(dir).join("compile_commands.json");
+    let read = || std::fs::read_to_string(&db).unwrap();
+    assert!(read().contains("/DDOOR"));
+    match events.try_recv().unwrap() {
+        Event::LspNote { path, note, .. } => {
+            assert_eq!(path, cpp);
+            assert!(note.contains("Visual Studio project"), "{note}");
+        }
+        e => panic!("{e:?}"),
+    }
+    // A shared header opens on the same server, with nothing more to prepare.
+    let lock = root.join("Common").join("Lock.h");
+    hub.open(&row, &lock, String::new()).await;
+    assert_eq!(launch.starts.load(Ordering::SeqCst), 1);
+    assert!(events.is_empty());
+
+    let project = root.join("App").join("Door").join("Door.vcxproj");
+    std::fs::write(project, door("DOOR_V2")).unwrap();
+    hub.request(&row, &cpp, "textDocument/hover", json!({}))
+        .await
+        .unwrap();
+    assert!(read().contains("/DDOOR_V2"));
+    let got = methods(&seen, "textDocument/hover");
+    assert!(
+        got.iter().any(|(m, _)| m == "textDocument/didChange"),
+        "the open file goes again: {got:?}"
+    );
+
+    // Another project's file gets its own server; the first stops, as its files are closed.
+    let hinge = root.join("App").join("Door").join("Hinge.cpp");
+    hub.close(&row, &lock);
+    hub.open(&row, &hinge, String::new()).await;
+    assert_eq!(hub.running(), 2, "Door.cpp is still open");
+    hub.close(&row, &cpp);
+    hub.open(&row, &hinge, String::new()).await;
+    assert_eq!(hub.running(), 1);
+
+    // A repo with compile commands of its own keeps them.
+    std::fs::write(root.join("compile_commands.json"), "[]").unwrap();
+    hub.stop(&row);
+    hub.set_root(&row, root);
+    hub.open(&row, &cpp, String::new()).await;
+    let ws = launch.wss.lock().unwrap().last().unwrap().clone();
+    assert_eq!(ws.args, ["--background-index=false"]);
 }

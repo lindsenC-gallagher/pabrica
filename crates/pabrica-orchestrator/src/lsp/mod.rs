@@ -6,6 +6,7 @@ pub mod client;
 pub mod servers;
 #[cfg(test)]
 mod tests;
+pub mod vcxproj;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -20,6 +21,7 @@ use tokio::sync::OnceCell;
 
 pub use client::LspClient;
 use servers::{Places, Server};
+use vcxproj::Prepared;
 
 /// A started server, or the plain note saying why there is none.
 pub type Started = Result<Arc<LspClient>, String>;
@@ -32,9 +34,15 @@ pub trait Launch: Send + Sync {
         server: &'static Server,
         ws: &Workspace,
     ) -> Pin<Box<dyn Future<Output = Started> + Send>>;
+
+    /// What clangd needs for Visual Studio projects.
+    fn vs(&self) -> Option<vcxproj::Env> {
+        None
+    }
 }
 
-/// Where a server runs: its folder, and any arguments that come from it (a C# solution).
+/// Where a server runs: its folder, and any arguments that come from it (a C# solution, a C++
+/// project's compile commands).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Workspace {
     pub dir: PathBuf,
@@ -92,6 +100,11 @@ impl Launch for SystemLaunch {
             }
         })
     }
+
+    fn vs(&self) -> Option<vcxproj::Env> {
+        let data = self.places.tools.as_ref()?.parent()?;
+        Some(vcxproj::Env::system(data))
+    }
 }
 
 type Key = (RowId, &'static str, Workspace);
@@ -111,6 +124,8 @@ struct Inner {
     roots: HashMap<RowId, PathBuf>,
     servers: HashMap<Key, Cell>,
     docs: HashMap<(RowId, PathBuf), Doc>,
+    /// The Visual Studio projects each row's C++ files came from.
+    cpp: HashMap<RowId, Vec<Prepared>>,
 }
 
 /// Every row's language servers and open files.
@@ -154,9 +169,14 @@ impl Hub {
         let Some((server, language)) = servers::for_path(path) else {
             return LspStatus::default();
         };
-        let key = (row.clone(), server.id, workspace(server, &root, path));
+        let ws = if server.id == servers::CPP.id {
+            self.cpp_workspace(row, &root, path).await
+        } else {
+            workspace(server, &root, path)
+        };
+        let key = (row.clone(), server.id, ws);
         let doc = Doc {
-            key,
+            key: key.clone(),
             language,
             version: 1,
             text,
@@ -165,6 +185,9 @@ impl Hub {
         self.lock()
             .docs
             .insert((row.clone(), path.to_path_buf()), doc);
+        if server.id == servers::CPP.id {
+            self.stop_unused(&key);
+        }
         match self.client(row, path).await {
             Ok(c) => LspStatus {
                 server: Some(c.name.clone()),
@@ -172,6 +195,96 @@ impl Hub {
             },
             Err(e) => note(&e),
         }
+    }
+
+    /// clangd's workspace: with the compile commands of the file's Visual Studio project, unless
+    /// the repo brings its own.
+    async fn cpp_workspace(&self, row: &RowId, root: &Path, path: &Path) -> Workspace {
+        let project = if brings_commands(root, path) {
+            None
+        } else {
+            self.cpp_project(row, root, path).await
+        };
+        let args = match project {
+            // The index gives definitions and references in the project's other files.
+            Some(p) => vec![
+                format!("--compile-commands-dir={}", p.dir.display()),
+                "--background-index".into(),
+                "--background-index-priority=background".into(),
+                "-j=4".into(),
+            ],
+            None => vec!["--background-index=false".into()],
+        };
+        Workspace {
+            dir: root.to_path_buf(),
+            args,
+        }
+    }
+
+    async fn cpp_project(&self, row: &RowId, root: &Path, path: &Path) -> Option<Prepared> {
+        let known = self.lock().cpp.get(row).cloned().unwrap_or_default();
+        // Stay on a project already in use, so a shared header does not start another server.
+        if let Some(p) = known.iter().find(|p| p.lists(path)) {
+            return Some(self.refresh(row, root, p.clone()).await);
+        }
+        self.bus.publish(Event::LspNote {
+            row: row.clone(),
+            path: path.to_path_buf(),
+            note: "Reading the Visual Studio project for clangd…".into(),
+        });
+        let (launch, r, f) = (self.launch.clone(), root.to_path_buf(), path.to_path_buf());
+        let found = tokio::task::spawn_blocking(move || {
+            launch.vs().map(|env| vcxproj::prepare(&env, &r, &f))
+        })
+        .await;
+        match found {
+            Ok(Some(Ok(Some(p)))) => {
+                self.keep(row, p.clone());
+                Some(p)
+            }
+            Ok(Some(Err(e))) => {
+                tracing::warn!("compile commands for {}: {e}", path.display());
+                None
+            }
+            _ => known.last().cloned(),
+        }
+    }
+
+    fn keep(&self, row: &RowId, p: Prepared) {
+        let mut inner = self.lock();
+        let list = inner.cpp.entry(row.clone()).or_default();
+        list.retain(|k| k.dir != p.dir);
+        list.push(p);
+    }
+
+    /// Writes a project's compile commands again when a project file has changed.
+    async fn refresh(&self, row: &RowId, root: &Path, p: Prepared) -> Prepared {
+        let (launch, root, old) = (self.launch.clone(), root.to_path_buf(), p.clone());
+        let new = tokio::task::spawn_blocking(move || {
+            old.stale()
+                .then(|| launch.vs())
+                .flatten()
+                .and_then(|env| vcxproj::write(&env, &root, &old.project).ok())
+        })
+        .await;
+        let Ok(Some(new)) = new else {
+            return p;
+        };
+        self.keep(row, new.clone());
+        // clangd looks at the new commands when a file changes: send the open ones again.
+        let inner = self.lock();
+        for ((r, path), doc) in &inner.docs {
+            if r == row
+                && doc.opened
+                && new.lists(path)
+                && let Some(Ok(c)) = inner.servers.get(&doc.key).and_then(|cell| cell.get())
+                && let Ok(uri) = client::file_uri(path)
+            {
+                c.did_change(uri, doc.version, doc.text.clone());
+            }
+        }
+        drop(inner);
+        new
     }
 
     /// The new text of an open file; an older version than the last is dropped.
@@ -226,6 +339,10 @@ impl Hub {
                 _ => return Err("That file is outside the row's folder.".into()),
             }
         }
+        let known = self.lock().cpp.get(row).cloned().unwrap_or_default();
+        if let Some(p) = known.into_iter().find(|p| p.lists(path)) {
+            self.refresh(row, &root, p).await;
+        }
         let c = self.client(row, path).await?;
         c.request_value(method, params).await
     }
@@ -276,6 +393,7 @@ impl Hub {
             let mut inner = self.lock();
             inner.docs.retain(|(r, _), _| r != row);
             inner.roots.remove(row);
+            inner.cpp.remove(row);
             let keys: Vec<Key> = inner
                 .servers
                 .keys()
@@ -311,6 +429,25 @@ impl Hub {
         shut(gone);
     }
 
+    /// Stops the row's other servers like `keep` with no file open: each clangd holds its
+    /// project in memory, and going from file to file can cross many projects.
+    fn stop_unused(&self, keep: &Key) {
+        let gone: Vec<Cell> = {
+            let mut inner = self.lock();
+            let Inner { servers, docs, .. } = &mut *inner;
+            servers
+                .extract_if(|k, _| {
+                    k.0 == keep.0
+                        && k.1 == keep.1
+                        && k != keep
+                        && !docs.values().any(|d| d.key == *k)
+                })
+                .map(|(_, cell)| cell)
+                .collect()
+        };
+        shut(gone);
+    }
+
     /// How many servers run or are starting, for tests.
     pub fn running(&self) -> usize {
         self.lock().servers.len()
@@ -330,6 +467,22 @@ fn note(s: &str) -> LspStatus {
         server: None,
         note: Some(s.into()),
     }
+}
+
+/// Whether the repo has compile commands of its own above `file`; clangd finds those itself.
+fn brings_commands(root: &Path, file: &Path) -> bool {
+    file.ancestors()
+        .skip(1)
+        .take_while(|d| client::under(root, d))
+        .any(|d| {
+            [
+                "compile_commands.json",
+                "build/compile_commands.json",
+                "compile_flags.txt",
+            ]
+            .iter()
+            .any(|f| d.join(f).is_file())
+        })
 }
 
 /// The folder a server runs in: the row's folder, except C#, which wants the nearest solution.
