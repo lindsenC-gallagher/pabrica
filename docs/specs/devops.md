@@ -38,7 +38,7 @@ The **Logs** entry and `Ctrl+2` show DevOps's own Logs view, below. The top-leve
 | `Alt+M` | Insights or Filter mode (Logs) |
 | `Ctrl+Enter` | Search (Logs) |
 | `Ctrl+S` | Save the search to a dashboard (Logs) |
-| `Ctrl+N` / `Ctrl+Shift+Delete` | New / delete dashboard |
+| `Ctrl+N` / `Ctrl+Shift+Delete` | New dashboard / delete the one on screen (asks first) |
 | `Ctrl+E` | Manage dashboards; on the other views, the DevOps settings |
 | `Alt+Y` / `Ctrl+N` / `Ctrl+Shift+O` | In Manage: new Prometheus dashboard, new log dashboard, open the folder |
 | `Ctrl+S` / `Ctrl+N` / `Esc` | In the dashboard editor: save, add a panel, cancel |
@@ -101,6 +101,9 @@ The **Logs** entry and `Ctrl+2` show DevOps's own Logs view, below. The top-leve
 
 - Not per environment. The incidents from `incident.list`: status, urgency, service, number and title, age.
 - **Acknowledge** and **Resolve** send `incident.set_status`, which only the window may call.
+- **Others are on call, so a key acts only on the incident it was drawn on (2026-12-23).** The cursor keeps the incident's id, so a list that loads again never puts it on another one, and the list scrolls to it. When the incident is out of view, or its status changed since it was drawn, the first press only shows it.
+- **Resolve asks first**, by key and by click, and names the incident. `Alt+R` answers. After it nothing is selected, so a second `Ctrl+Shift+R` does nothing. Acknowledge does not ask.
+- These are the only actions on the page that change something outside pabrica: pods, logs and AWS only read. Tests: `devops/incidents_tests.rs`.
 
 ## On demand
 
@@ -209,7 +212,7 @@ Canned pod, event and Insights JSON behind the `KubeApi` and `LogsApi` traits. N
 
 - **`/` focuses the filter (2026-12-21):** on Kubernetes and Logs (and a dashboard's name), unless a box already has the keys. Ctrl+F still works.
 - **Keyboard only (2026-12-21):** Esc leaves the filter and the other text boxes (before, `/` was a trap), and `t` puts the keys on the pod table, where j, k, Enter, l, h and Esc work. Arrow keys in the table now only move the selection, as j and k do; a click still opens. Keystroke test: `the_filter_and_the_pod_table_work_by_key`.
-- **PagerDuty keys (2026-12-21):** Alt+↓/↑ selects an incident (highlighted), Ctrl+Shift+A acknowledges it, Ctrl+Shift+R resolves it; the selected row's buttons show the keys. Test: `keys_only_take_the_steps_the_buttons_offer`.
+- **PagerDuty keys (2026-12-21):** Alt+↓/↑ selects an incident (highlighted; none is at first), Ctrl+Shift+A acknowledges it, Ctrl+Shift+R asks to resolve it; the selected row's buttons show the keys. Test: `keys_only_take_the_steps_the_buttons_offer`.
 Done: engine commands, page, dashboards, config, and Settings → DevOps (2026-12-20).
 
 Views and environments (2026-12-20): the sidebar submenu, routable views, shared environments with the switcher, the AWS and PagerDuty views, migration of the old keys, and status bar ids per environment. CloudWatch alarms were left out of the AWS view.

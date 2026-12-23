@@ -4,6 +4,7 @@
 
 mod copy;
 mod highlight;
+mod incidents;
 mod kube;
 mod kube_table;
 mod manage;
@@ -376,7 +377,7 @@ pub struct DevopsPage {
     incidents: Option<Result<Vec<Incident>, String>>,
     incidents_busy: bool,
     /// The incident the keys act on.
-    pd_cursor: usize,
+    pd: incidents::Cursor,
     // Dashboards
     dash_name: Entity<InputState>,
     /// A new title is in that box, not saved yet.
@@ -544,7 +545,7 @@ impl DevopsPage {
             aws_busy: false,
             incidents: None,
             incidents_busy: false,
-            pd_cursor: 0,
+            pd: Default::default(),
             dash_name,
             name_typed: false,
             last_dashboard: None,
@@ -874,50 +875,6 @@ impl DevopsPage {
         })
         .detach();
         cx.notify();
-    }
-
-    /// Acknowledge or resolve, through the window-only `incident.set_status`.
-    fn step_incident(&mut self, by: isize, cx: &mut Context<Self>) {
-        let n = match &self.incidents {
-            Some(Ok(l)) if self.view == DevopsView::Pagerduty => l.len(),
-            _ => return,
-        };
-        self.pd_cursor = self
-            .pd_cursor
-            .saturating_add_signed(by)
-            .min(n.saturating_sub(1));
-        cx.notify();
-    }
-
-    /// Acknowledge or resolve the selected incident, when that step is open to it.
-    fn key_incident(&mut self, to: IncidentStatus, cx: &mut Context<Self>) {
-        let Some(Ok(list)) = &self.incidents else {
-            return;
-        };
-        let Some(inc) = list
-            .get(self.pd_cursor)
-            .filter(|_| self.view == DevopsView::Pagerduty)
-        else {
-            return;
-        };
-        if incident_step_allowed(inc.status, to) {
-            self.set_incident(inc.id.clone(), to, cx);
-        }
-    }
-
-    fn set_incident(&mut self, id: String, status: IncidentStatus, cx: &mut Context<Self>) {
-        let engine = self.engine.clone();
-        cx.spawn(async move |this, cx| {
-            let got = engine.call(Command::IncidentSetStatus { id, status }).await;
-            let _ = this.update(cx, |this, cx| {
-                match got {
-                    Ok(_) => this.load_incidents(cx),
-                    Err(e) => this.error = Some(e.message),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     /// The kind of object the Kubernetes view lists.
@@ -1693,6 +1650,31 @@ impl DevopsPage {
         cx.notify();
     }
 
+    /// Asks first, and only for the dashboard on screen.
+    fn ask_delete_dashboard(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_metrics() || self.manage.is_some() {
+            return;
+        }
+        let Some(name) = self.cfg.dashboards.get(ix).map(|d| d.name.clone()) else {
+            return;
+        };
+        let me = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (me, name) = (me.clone(), name.clone());
+            let alert = alert
+                .title(format!("Delete the dashboard {name}?"))
+                .description("The file moves to the backups folder, so it can be put back.");
+            crate::ask::one_act(alert, "Delete", 'd', "Keep", move |_, cx| {
+                let _ = me.update(cx, |this, cx| {
+                    let there = this.cfg.dashboards.get(ix).is_some_and(|d| d.name == name);
+                    if there {
+                        this.delete_dashboard(ix, cx);
+                    }
+                });
+            })
+        });
+    }
+
     fn delete_dashboard(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.delete_log(ix, cx) {
             self.panels.clear();
@@ -1944,6 +1926,7 @@ impl DevopsPage {
                 .ghost()
                 .on_click(cx.listener(|this, _, _, cx| this.load_incidents(cx))),
         );
+        self.pd.forget_drawn();
         let mut body = v_flex().px_3().gap_1();
         match &self.incidents {
             None => body = body.child(muted("Loading incidents...", &theme)),
@@ -1978,6 +1961,7 @@ impl DevopsPage {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.pd.scroll)
                     .child(body),
             )
             .into_any_element()
@@ -1995,7 +1979,12 @@ impl DevopsPage {
         let high = inc.urgency == pabrica_core::IncidentUrgency::High;
         let mut row = h_flex()
             .id(("devops-pd-incident", i))
-            .gap_3()
+            .relative()
+            .child(incidents::drawn(inc, cx))
+            // Too narrow for one line, the buttons take a second one, so the title is read whole.
+            .flex_wrap()
+            .gap_x_3()
+            .gap_y_1()
             .px_2()
             .py_1()
             .rounded_md()
@@ -2038,7 +2027,7 @@ impl DevopsPage {
                     .child(age(Some(inc.created_at), now)),
             );
         let id = inc.id.clone();
-        let selected = i == self.pd_cursor;
+        let selected = self.pd.id.as_ref() == Some(&id);
         row = crate::theme::keyboard_cursor(row, selected, self.keyed, cx);
         if incident_step_allowed(status, IncidentStatus::Acknowledged) {
             let id = id.clone();
@@ -2060,9 +2049,9 @@ impl DevopsPage {
                     .xsmall()
                     .ghost()
                     .when(selected, |b| b.child(hint(RESOLVE_KEYS)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_incident(id.clone(), IncidentStatus::Resolved, cx)
-                    })),
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.ask_resolve(id.clone(), w, cx)),
+                    ),
             );
         }
         let (title, pd_id, url) = (inc.title.clone(), inc.id.clone(), inc.url.clone());
@@ -2985,7 +2974,9 @@ impl DevopsPage {
                     .label("Delete dashboard")
                     .small()
                     .ghost()
-                    .on_click(cx.listener(move |this, _, _, cx| this.delete_dashboard(ix, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.ask_delete_dashboard(ix, w, cx)),
+                    ),
             );
         let mut panels = v_flex().px_3().pb_3().gap_3();
         if dash.panels.is_empty() {
@@ -3401,11 +3392,11 @@ impl Render for DevopsPage {
             .on_action(cx.listener(|this, _: &IncidentDown, _, cx| this.step_incident(1, cx)))
             .on_action(cx.listener(|this, _: &TogglePodDock, _, cx| this.toggle_pod_dock(cx)))
             .on_action(cx.listener(|this, _: &IncidentUp, _, cx| this.step_incident(-1, cx)))
-            .on_action(cx.listener(|this, _: &AckIncident, _, cx| {
-                this.key_incident(IncidentStatus::Acknowledged, cx)
+            .on_action(cx.listener(|this, _: &AckIncident, w, cx| {
+                this.key_incident(IncidentStatus::Acknowledged, w, cx)
             }))
-            .on_action(cx.listener(|this, _: &ResolveIncident, _, cx| {
-                this.key_incident(IncidentStatus::Resolved, cx)
+            .on_action(cx.listener(|this, _: &ResolveIncident, w, cx| {
+                this.key_incident(IncidentStatus::Resolved, w, cx)
             }))
             .on_action(cx.listener(|this, _: &Back, w, cx| this.back(w, cx)))
             .on_action(cx.listener(|this, _: &FocusTable, w, cx| this.focus_table(w, cx)))
@@ -3493,9 +3484,9 @@ impl Render for DevopsPage {
                     this.new_dashboard(cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &DeleteDashboard, _, cx| {
+            .on_action(cx.listener(|this, _: &DeleteDashboard, w, cx| {
                 if let (DevopsView::Dashboards, Some(ix)) = (this.view, this.last_dashboard) {
-                    this.delete_dashboard(ix, cx);
+                    this.ask_delete_dashboard(ix, w, cx);
                 }
             }))
             .children(sso)
