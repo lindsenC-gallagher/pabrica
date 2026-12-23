@@ -23,6 +23,7 @@ Read this before you change anything. It applies to every stream in `docs/PLAN.m
 - Cargo may print "Blocking waiting for file lock". That is another agent building. Wait.
 - Zero clippy warnings in code you own. Run `cargo fmt -p <crate>` (or `rustfmt` on your files only).
 - Tests use fakes behind traits. No test may hit the network, a real keyring, or a real `claude` process. Gate any such test behind `#[ignore]`.
+- **Test keys in both styles.** A test that presses keys runs with the vim keybinds as well as the default ones: `for style in [KeymapStyle::Vim, KeymapStyle::Default]`. I use vim. In text boxes and editors with vim modes, test normal and insert mode. The same goes for checks in a demo.
 
 ## Commit and push
 
