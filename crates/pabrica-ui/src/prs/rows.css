@@ -3,6 +3,17 @@
 [data-pabrica-tone="todo"] { box-shadow: inset 3px 0 0 var(--borderColor-attention-emphasis, light-dark(#9a6700, #9e6a03)); }
 [data-pabrica-tone="go"] { box-shadow: inset 3px 0 0 var(--borderColor-success-emphasis, light-dark(#1a7f37, #238636)); }
 
+/* A draft is grey all over. The colours are fixed so the text keeps 4.5 to 1 on both themes. */
+[data-pabrica-draft]:not([aria-selected="true"]) { background-color: light-dark(#e4e8ed, #212830); }
+[data-pabrica-draft]:not([aria-selected="true"]):hover { background-color: light-dark(#dde2e8, #2a313c); }
+[data-pabrica-draft],
+[data-pabrica-draft] :not(input, dialog, dialog *, [popover], [popover] *, [role="dialog"], [role="dialog"] *) {
+  color: light-dark(#4f5862, #a3abb5) !important;
+}
+[data-pabrica-draft] :not(input, img, dialog, dialog *, [popover], [popover] *, [role="dialog"], [role="dialog"] *) { background-color: transparent !important; }
+[data-pabrica-draft] [data-pabrica-strip] *::before { color: inherit !important; }
+[data-pabrica-draft] a:hover { color: light-dark(#0550ae, #79c0ff) !important; }
+
 /* A row that is one flex line: the strip goes on a line below. */
 [data-pabrica-wrap] { flex-wrap: wrap !important; }
 

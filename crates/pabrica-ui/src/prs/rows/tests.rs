@@ -144,7 +144,7 @@ fn the_page_gets_cards_for_prs_of_ours_and_only_display_text() {
     assert_eq!(got.keys().collect::<Vec<_>>(), [ours]);
     let mut keys: Vec<_> = got[ours].as_object().unwrap().keys().collect();
     keys.sort();
-    assert_eq!(keys, ["chips", "need", "tone"]);
+    assert_eq!(keys, ["chips", "draft", "need", "tone"]);
 }
 
 #[test]
@@ -264,8 +264,13 @@ fn fixture_page() -> String {
     quiet.checks = CheckRollup::Success;
     quiet.review = ReviewDecision::Approved;
     let stacked = quiet.clone();
+    // Row 14 has no icon to go by; row 15's icon says it is no longer a draft.
+    let mut draft = row(PrNeed::TheirDraft);
+    draft.checks = CheckRollup::Failure;
+    draft.mergeable = Mergeable::Behind;
+    let ready = draft.clone();
     let mut cards: Vec<Card> = [
-        review, failing, waiting, merge, hostile, again, team, quiet, stacked,
+        review, failing, waiting, merge, hostile, again, team, quiet, stacked, draft, ready,
     ]
     .iter()
     .map(card)

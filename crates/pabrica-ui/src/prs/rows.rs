@@ -69,6 +69,8 @@ pub struct Card {
     /// `None` when I have nothing to do, or pabrica cannot know that I do.
     pub need: Option<&'static str>,
     pub chips: Vec<Chip>,
+    /// Only used where GitHub's row has no PR icon to tell a draft by.
+    pub draft: bool,
 }
 
 impl Card {
@@ -78,7 +80,7 @@ impl Card {
             .iter()
             .map(|c| json!({ "tone": c.tone.class(), "text": c.text, "href": c.href, "fact": c.fact }))
             .collect();
-        json!({ "tone": self.tone.class(), "need": self.need, "chips": chips })
+        json!({ "tone": self.tone.class(), "need": self.need, "chips": chips, "draft": self.draft })
     }
 }
 
@@ -158,7 +160,12 @@ pub fn card(r: &InboxRow) -> Card {
             ..Chip::new(Tone::Wait, text)
         });
     }
-    Card { tone, need, chips }
+    Card {
+        tone,
+        need,
+        chips,
+        draft: matches!(r.need, PrNeed::FinishDraft | PrNeed::TheirDraft),
+    }
 }
 
 /// The PR a page's link names, once per account that reads its host.

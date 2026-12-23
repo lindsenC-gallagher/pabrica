@@ -13,7 +13,7 @@ Ideas and leftovers we agreed to park. Newest first.
   - **PR pane beside the page:** Summarise, Review, findings with Draft comment, summary page, Specs, Check description, Check work item, author and verdict pills, warnings. Use the pane we have. Do not build a second one.
   - **Later, on the page itself:** buttons and marks on review threads and files, as gh-plus draws them.
 
-- **PRs page: grey out drafts (2026-12-23).** "drafts in pr page i want to to be greyed out (the bg and the text)". The whole row of a draft PR gets a grey background and grey text, in the light and dark theme. The text must still be readable.
+- **PRs page: grey out drafts (2026-12-23).** **Done (2026-12-23).** GitHub's own draft icon decides, so every draft with the icon is grey. "drafts in pr page i want to to be greyed out (the bg and the text)". The whole row of a draft PR gets a grey background and grey text, in the light and dark theme. The text must still be readable.
 
 - **CPU as a percentage of the limit (2026-12-23).** "change the cpu to be a percentage of 100%. 100% means it is using all its cores. i dont want to remember whats the max for a service". The "CPU by pod" panel of the overview dashboard (DevOps, Dashboards) shows cores.
   - **Found:** all three Prometheus servers have `kube_pod_container_resource_limits`, but nearly no pod has a CPU limit. Pods without one: 17 of 18 on integration, 18 of 19 on staging, 26 of 26 on production.

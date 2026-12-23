@@ -14,6 +14,7 @@
   li.grid { display: grid; grid-template-columns: 24px 1fr 80px; }
   .cols { display: flex; gap: 24px; } .cols[hidden] { display: none; }
   .cut { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tag { color: #fff; background: #b60205; padding: 0 6px; }
   .labels { display: inline-flex; border: 0; margin: 0; width: auto; }
 </style>
 </head>
@@ -36,6 +37,10 @@
       <span class="meta">example/doors#11</span></div><div class="cols"><span data-testid="review-decision-compact">Approved</span><button aria-label="25/25 checks passing">25/25</button></div></li>
     <li class="pr"><span>o</span><div class="col"><h3><a href="/example/doors/pull/12">Label the keys</a></h3>
       <span class="meta">example/doors#12 <span>1/2</span></span></div><div class="cols"><span>3/5 tasks</span><span>12/23</span><span>changes requested</span></div><div class="cols" hidden><span data-testid="review-decision-icon">Approved</span><span data-testid="ci-status-check">25/25</span></div></li>
+    <li class="pr"><svg class="octicon octicon-git-pull-request-draft" aria-label="x" width="8" height="8"><path d="M0 0h8v8z" fill="currentColor"/></svg><div class="col"><h3><a href="/example/doors/pull/13">A draft pabrica knows nothing about</a></h3>
+      <span>example/doors#13 <span class="tag">security</span></span></div><div class="cols"><button>9/11</button><span style="color: #1a7f37">Approved</span></div></li>
+    <li class="pr"><span>o</span><div class="col"><h3><a href="/example/doors/pull/14">A draft with no icon</a></h3></div></li>
+    <li class="pr"><svg class="octicon octicon-git-pull-request" aria-label="x" width="8" height="8"><path d="M0 0h8v8z" fill="currentColor"/></svg><div class="col"><h3><a href="/example/doors/pull/15">Marked ready a moment ago</a></h3><svg class="octicon octicon-git-pull-request-draft" aria-label="x" width="8" height="8"><path d="M0 0h8v8z" fill="currentColor"/></svg></div></li>
   </ul>
   <h2>Your pull requests</h2>
   <div class="box">

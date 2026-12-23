@@ -20,7 +20,9 @@ window.addEventListener('load', async () => {
   await wait(300);
   check('one question for the whole page', asks.length === 1);
   check('it only names PRs', asks[0].kind === 'pabrica.prs' && Object.keys(asks[0]).join() === 'kind,id,urls');
-  check('each PR once', asks[0].urls.join() === [1, 2, 3, 8, 4, 10, 11, 12, 5, 6].map((n) => `${location.origin}/example/doors/pull/${n}`).join());
+  check('each PR once', asks[0].urls.join() === [1, 2, 3, 8, 4, 10, 11, 12, 13, 14, 15, 5, 6].map((n) => `${location.origin}/example/doors/pull/${n}`).join());
+  const isDraft = (n) => row(n).hasAttribute('data-pabrica-draft');
+  check('a draft is grey before pabrica answers', isDraft(13) && !isDraft(14));
   check('nothing drawn before the answer', !strips().length && !document.querySelector('[data-pabrica-tone]'));
 
   answer('r999', full);
@@ -48,6 +50,37 @@ window.addEventListener('load', async () => {
   check('text is never HTML', !document.querySelector('[data-pabrica-strip] img') && at(6)[0].textContent.includes('<img'));
   check('only web links are links', !at(6)[0].querySelector('a') && at(1)[0].querySelector('a').href.startsWith('https://tfs.example.com/'));
 
+  check('only drafts are grey', [13, 14].every(isDraft) && document.querySelectorAll('[data-pabrica-draft]').length === 2);
+  // Any CSS colour as [r, g, b, a], by painting it.
+  const pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const rgba = (css) => {
+    pen.clearRect(0, 0, 1, 1);
+    pen.fillStyle = css;
+    pen.fillRect(0, 0, 1, 1);
+    return [...pen.getImageData(0, 0, 1, 1).data];
+  };
+  const light = (css) => {
+    const [r, g, b] = rgba(css).map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05);
+  for (const scheme of ['light', 'dark']) {
+    document.documentElement.style.colorScheme = scheme;
+    const plain = getComputedStyle(row(15)).backgroundColor;
+    for (const n of [13, 14]) {
+      const back = getComputedStyle(row(n)).backgroundColor;
+      check(`${scheme}: draft ${n} has its own background`, rgba(back)[3] === 255 && back !== plain);
+      for (const el of row(n).querySelectorAll('*')) {
+        const s = getComputedStyle(el);
+        check(`${scheme}: draft ${n}, ${el.localName}: text is grey and readable`, contrast(s.color, back) >= 4.5 && Math.max(...rgba(s.color).slice(0, 3)) - Math.min(...rgba(s.color).slice(0, 3)) < 30);
+        check(`${scheme}: draft ${n}, ${el.localName}: no other background`, rgba(s.backgroundColor)[3] === 0);
+      }
+    }
+  }
+  document.documentElement.style.colorScheme = '';
+  const title = row(13).querySelector('h3 a').getBoundingClientRect();
+  check('a draft\'s title still takes the click', document.elementFromPoint(title.left + 5, title.top + 5)?.closest('a')?.href.endsWith('/pull/13') || title.top > innerHeight);
+
   let changes = 0;
   new MutationObserver((r) => (changes += r.length)).observe(document.body, { childList: true, subtree: true, attributes: true });
   await wait(1000);
@@ -63,7 +96,7 @@ window.addEventListener('load', async () => {
   again.append(at(1)[0].cloneNode(true));
   row(1).querySelector('.col').append(at(1)[0].cloneNode(true));
   await Promise.resolve();
-  check('copies are removed', at(1).length === 1 && strips().length === 8);
+  check('copies are removed', at(1).length === 1 && strips().length === 10);
 
   // GitHub reuses a row for another PR.
   const kept = row(5);
@@ -89,13 +122,13 @@ window.addEventListener('load', async () => {
   answer(asks[2].id, {});
   skew = 62000;
   await nudge();
-  check('old answers are refreshed', asks.length === 4 && asks[3].urls.length === 9);
+  check('old answers are refreshed', asks.length === 4 && asks[3].urls.length === 12);
   check('old rows show while it asks', at(1).length === 1);
 
   history.pushState({}, '', '/example/doors');
   again.append(document.createElement('li'));
   await Promise.resolve();
-  check('off the list pages nothing is left', !strips().length && !document.querySelector('[data-pabrica-tone], [data-pabrica-wrap]'));
+  check('off the list pages nothing is left', !strips().length && !document.querySelector('[data-pabrica-tone], [data-pabrica-wrap], [data-pabrica-draft]'));
 
   await say(failed.join('; ') || 'all good');
 });

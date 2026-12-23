@@ -6,6 +6,7 @@
   const STRIP = 'data-pabrica-strip';
   const TONE = 'data-pabrica-tone';
   const WRAP = 'data-pabrica-wrap';
+  const DRAFT = 'data-pabrica-draft';
   const ROW = 'li, tr, [role="listitem"], [role="row"], [id^="issue_"]';
   const PR = /^\/[^/]+\/[^/]+\/pull\/\d+\/?$/;
   const LIST_PAGE = /^\/(pulls|notifications|[^/]+\/[^/]+\/pulls)(\/|$)/;
@@ -14,6 +15,8 @@
     checks: '[data-testid^="ci-status-check"], [aria-label$=" checks passing"]',
     review: '[data-testid^="review-decision"]',
   };
+  // The PR's own icon comes first in its row; a draft has its own.
+  const ICON = '[class*="octicon-git-pull-request"], .octicon-git-merge, .octicon-git-merge-queue';
   const MAX_ASK = 100;
   const FRESH_MS = 60000;
   const TIMEOUT_MS = 30000;
@@ -122,8 +125,16 @@
     if (row.getAttribute(TONE) !== card.tone) row.setAttribute(TONE, card.tone);
   };
 
+  /** Greys a draft, by GitHub's icon where there is one, else by what pabrica knows. */
+  const grey = (row, card) => {
+    const icon = [...row.querySelectorAll(ICON)].find((el) => !el.closest(`[${STRIP}]`));
+    const draft = icon ? icon.classList.contains('octicon-git-pull-request-draft') : !!card?.draft;
+    if (row.hasAttribute(DRAFT) !== draft) row.toggleAttribute(DRAFT, draft);
+  };
+
   const pass = () => {
     const rows = findRows();
+    for (const el of document.querySelectorAll(`[${DRAFT}]`)) if (!rows.has(el)) el.removeAttribute(DRAFT);
     for (const el of document.querySelectorAll(`[${TONE}]`)) if (!rows.has(el)) drop(el);
     for (const el of document.querySelectorAll(`[${STRIP}]`)) {
       if (![...rows.keys()].some((r) => r.contains(el))) el.remove();
@@ -133,6 +144,7 @@
     for (const [row, at] of rows) {
       const k = known.get(at.url);
       draw(row, at, k?.card);
+      grey(row, k?.card);
       due ||= !k || now - k.at > FRESH_MS;
     }
     if (rows.size && !document.adoptedStyleSheets.includes(sheet)) {
