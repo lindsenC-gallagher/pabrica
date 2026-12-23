@@ -10,7 +10,7 @@ use super::avatar::avatar;
 use super::remote::{
     LinkGroup, ask_button, comment, link_group, link_line, not_loaded, refresh_bar, type_color,
 };
-use super::views::{markdown_with, muted, section};
+use super::views::{markdown_with, muted, one_line, section};
 use crate::markdown::RemoteImages;
 
 /// The colour Azure DevOps gives a state's category, as `0xRRGGBB`.
@@ -95,12 +95,14 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
     let who = snap.assigned_to.clone();
     let mut people = h_flex().gap_3().flex_wrap().items_center().text_sm().child(
         h_flex()
+            .min_w_0()
+            .max_w_full()
             .gap_1p5()
             .items_center()
             .child(avatar(pane, who.as_deref().unwrap_or("?"), None, 22., cx))
             .child(match &who {
-                Some(name) => div().child(name.clone()),
-                None => div().text_color(theme.muted_foreground).child("Unassigned"),
+                Some(name) => one_line(name.clone()),
+                None => one_line("Unassigned").text_color(theme.muted_foreground),
             }),
     );
     if let Some(d) = d {
@@ -113,12 +115,11 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
     }
     for t in tags {
         people = people.child(
-            div()
+            one_line(t)
                 .px_2()
                 .rounded_sm()
                 .bg(theme.secondary)
-                .text_xs()
-                .child(t),
+                .text_xs(),
         );
     }
 
@@ -126,7 +127,7 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
         .gap_1p5()
         .items_center()
         .child(div().size(px(9.)).rounded_full().bg(state_dot))
-        .child(snap.state.clone());
+        .child(one_line(snap.state.clone()));
     let text = |v: Option<&String>| div().child(v.cloned().unwrap_or_default());
     let grid = h_flex()
         .flex_wrap()
@@ -165,13 +166,12 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().size(px(10.)).rounded_sm().bg(color))
+                    .child(div().size(px(10.)).flex_none().rounded_sm().bg(color))
                     .child(
-                        div()
+                        one_line(format!("{} {}", snap.kind.to_uppercase(), snap.wi.id))
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{} {}", snap.kind.to_uppercase(), snap.wi.id)),
+                            .text_color(theme.muted_foreground),
                     ),
             )
             .child(

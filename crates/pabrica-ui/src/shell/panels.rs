@@ -546,10 +546,9 @@ impl Workspace {
                     .min_w_0()
                     .overflow_hidden()
                     .child(
-                        div()
-                            .flex_none()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(title),
+                        crate::detail::one_line(title)
+                            .debug_selector(|| "top-title".into())
+                            .font_weight(gpui::FontWeight::SEMIBOLD),
                     )
                     .children((self.page == Page::Devops && self.open.is_none()).then(|| {
                         Button::new("devops-settings")
@@ -582,6 +581,7 @@ impl Workspace {
             .child(
                 h_flex()
                     .flex_none()
+                    .debug_selector(|| "top-end".into())
                     .gap_2()
                     .child(
                         Button::new("top-search")

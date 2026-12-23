@@ -15,7 +15,7 @@ use pabrica_core::{
 use super::avatar::{avatar, avatar_url};
 use super::checks;
 use super::pr_page;
-use super::views::{chip, markdown_with, muted, section};
+use super::views::{chip, long_chip, markdown_with, muted, one_line, section};
 use super::{DetailPane, DetailTarget};
 use crate::markdown::RemoteImages;
 
@@ -105,7 +105,7 @@ pub(super) fn refresh_bar(
     cx: &mut Context<DetailPane>,
 ) -> Div {
     let theme = cx.theme().clone();
-    let mut bar = h_flex().gap_2().items_center().child(
+    let mut bar = h_flex().flex_wrap().gap_2().items_center().child(
         Button::new("remote-refresh")
             .label("Refresh")
             .small()
@@ -124,6 +124,8 @@ pub(super) fn refresh_bar(
     if let Some(n) = &pane.remote_note {
         bar = bar.child(
             div()
+                .min_w_0()
+                .max_w_full()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(format!("Could not load the latest detail: {n}")),
@@ -291,11 +293,10 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
     }
     for (file, members) in thread_groups(&d.threads, pane.show_resolved_threads) {
         body = body.child(
-            div()
+            one_line(file)
                 .pt_1()
                 .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(file),
+                .font_weight(gpui::FontWeight::SEMIBOLD),
         );
         for i in members {
             body = body.child(review_thread(i, &d.threads[i], pane, &pr, &images, cx));
@@ -437,6 +438,8 @@ fn review_thread(
                     .justify_between()
                     .child(
                         h_flex()
+                            .min_w_0()
+                            .flex_wrap()
                             .gap_2()
                             .child(div().text_xs().text_color(theme.muted_foreground).child(
                                 format!("{line}{}", if t.resolved { " · resolved" } else { "" }),
@@ -503,13 +506,16 @@ pub(super) fn comment(
         .text_xs()
         .child(avatar(pane, &c.author, picture, 20., cx))
         .child(
-            div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(c.author.clone()),
+            one_line(c.author.clone())
+                .max_w(gpui::relative(0.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD),
         )
-        .when(c.is_bot, |h| h.child(chip("bot", theme.muted_foreground)))
+        .when(c.is_bot, |h| {
+            h.child(chip("bot", theme.muted_foreground).flex_none())
+        })
         .child(
             div()
+                .flex_none()
                 .text_color(theme.muted_foreground)
                 .child(crate::local_time(c.created_at, "%Y-%m-%d %H:%M")),
         );
@@ -620,7 +626,7 @@ pub(super) fn link_line(
         .rounded_sm()
         .cursor_pointer()
         .hover(|s| s.bg(theme.secondary))
-        .child(chip(l.name.clone(), theme.muted_foreground))
+        .child(long_chip(l.name.clone(), theme.muted_foreground).max_w(gpui::relative(0.5)))
         .child(
             div()
                 .flex_1()

@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, Textarea, TextareaState};
@@ -32,6 +32,30 @@ pub(super) fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
         .text_xs()
         .text_color(color)
         .child(text.into())
+}
+
+/// One line that ends in "..." when the pane is too narrow, with the full text in its tooltip.
+pub(crate) fn one_line(text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    let full = text.clone();
+    div()
+        .id(text.clone())
+        .min_w_0()
+        .max_w_full()
+        .truncate()
+        .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(full.clone()).build(w, cx))
+        .child(text)
+}
+
+/// [`chip`] for a name that can be long.
+pub(super) fn long_chip(text: impl Into<SharedString>, color: Hsla) -> Stateful<Div> {
+    one_line(text)
+        .px_1p5()
+        .rounded_sm()
+        .border_1()
+        .border_color(color)
+        .text_xs()
+        .text_color(color)
 }
 
 /// The Assignee menu: who a task can go to. Approvals and merges are only ever mine.
@@ -474,16 +498,18 @@ fn assignee_menu(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
     );
     let choices = assign_choices(&t.roster, t.view.task.kind);
     if choices.is_empty() || !t.view.task.is_open() {
-        return chip(label, cx.theme().muted_foreground).into_any_element();
+        return long_chip(label, cx.theme().muted_foreground).into_any_element();
     }
     let current = t.view.task.assignee.clone();
     let entity = cx.entity().downgrade();
-    Button::new("assignee")
+    let tip = format!("{label}. Click to assign it to someone else");
+    let menu = Button::new("assignee")
         .label(label)
         .xsmall()
         .ghost()
+        .max_w_full()
         .child(crate::keymap::key_hint("Shift+A"))
-        .tooltip("Assign to someone")
+        .tooltip(tip)
         .dropdown_menu(move |mut menu, _, _| {
             for (name, who) in &choices {
                 let (pane, who) = (entity.clone(), who.clone());
@@ -496,8 +522,8 @@ fn assignee_menu(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
                 menu = menu.item(item);
             }
             menu
-        })
-        .into_any_element()
+        });
+    div().max_w_full().child(menu).into_any_element()
 }
 
 fn task_overview(
@@ -516,7 +542,7 @@ fn task_overview(
         .child(chip(task.status.label(), status_color(task.status, cx)))
         .child(chip(task.kind.label(), theme.muted_foreground))
         .child(assignee_menu(pane, cx))
-        .child(chip(
+        .child(long_chip(
             format!("Row: {}", t.row.title),
             theme.muted_foreground,
         ));
@@ -689,29 +715,29 @@ fn row_agent_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> Option<g
     let label = format!("Agent: {}", current.as_ref().map_or("any".to_owned(), name));
     let choices = row_agent_choices(&r.roster);
     let entity = cx.entity().downgrade();
-    Some(
-        Button::new("row-agent")
-            .label(label)
-            .small()
-            .ghost()
-            .child(crate::keymap::key_hint("Shift+A"))
-            .tooltip("Which agent runs this row's tasks")
-            .dropdown_menu(move |mut menu, _, _| {
-                for (n, who) in &choices {
-                    let (pane, who) = (entity.clone(), who.clone());
-                    menu = menu.item(
-                        PopupMenuItem::new(n.clone())
-                            .checked(who == current)
-                            .on_click(move |_, _, cx| {
-                                let who = who.clone();
-                                let _ = pane.update(cx, |p, cx| p.set_row_agent(who, cx));
-                            }),
-                    );
-                }
-                menu
-            })
-            .into_any_element(),
-    )
+    let tip = format!("{label}. Click to pick which agent runs this row's tasks");
+    let menu = Button::new("row-agent")
+        .label(label)
+        .small()
+        .ghost()
+        .max_w_full()
+        .child(crate::keymap::key_hint("Shift+A"))
+        .tooltip(tip)
+        .dropdown_menu(move |mut menu, _, _| {
+            for (n, who) in &choices {
+                let (pane, who) = (entity.clone(), who.clone());
+                menu = menu.item(
+                    PopupMenuItem::new(n.clone())
+                        .checked(who == current)
+                        .on_click(move |_, _, cx| {
+                            let who = who.clone();
+                            let _ = pane.update(cx, |p, cx| p.set_row_agent(who, cx));
+                        }),
+                );
+            }
+            menu
+        });
+    Some(div().max_w_full().child(menu).into_any_element())
 }
 
 /// The task's description, which agents read as extra context; a click swaps in a text box.
@@ -1246,8 +1272,10 @@ fn task_session(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoEle
                         .gap_2()
                         .flex_wrap()
                         .child(chip(format!("{:?}", s.state), session_color(s.state, cx)))
-                        .child(chip(s.model.clone(), theme.muted_foreground))
-                        .children(runs_in(pane).map(|w| chip(w.to_owned(), theme.muted_foreground)))
+                        .child(long_chip(s.model.clone(), theme.muted_foreground))
+                        .children(
+                            runs_in(pane).map(|w| long_chip(w.to_owned(), theme.muted_foreground)),
+                        )
                         .child(chip(
                             format!(
                                 "{}k / {}k context",
@@ -1447,10 +1475,13 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
                 meta = meta.child(chip("On hold", theme.warning));
             }
             if let Some(repo) = &row.repo {
-                meta = meta.child(chip(format!("Repo: {}", repo.0), theme.muted_foreground));
+                meta = meta.child(long_chip(
+                    format!("Repo: {}", repo.0),
+                    theme.muted_foreground,
+                ));
             }
             if let Some(b) = &row.branch {
-                meta = meta.child(chip(format!("Branch: {b}"), theme.muted_foreground));
+                meta = meta.child(long_chip(format!("Branch: {b}"), theme.muted_foreground));
             }
             if let Some(p) = &r.view.pr {
                 meta = meta.child(remote::pr_chip(p, cx));
@@ -1494,28 +1525,30 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
             for (i, tv) in r.view.tasks.iter().enumerate() {
                 let id = tv.task.id.clone();
                 let color = status_color(tv.task.status, cx);
-                list =
-                    list.child(
-                        h_flex()
-                            .id(("row-task", i))
-                            .gap_2()
-                            .p_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.secondary))
-                            .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(color))
-                            .child(div().flex_1().text_sm().child(tv.task.title.clone()))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                format!(
-                                    "{} · {}",
-                                    tv.task.status.label(),
-                                    tv.assignee_name.as_deref().unwrap_or("unassigned")
-                                ),
+                list = list.child(
+                    h_flex()
+                        .id(("row-task", i))
+                        .gap_2()
+                        .p_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.secondary))
+                        .child(div().size(px(8.0)).flex_none().rounded_full().bg(color))
+                        .child(one_line(tv.task.title.clone()).flex_1().text_sm())
+                        .child(
+                            one_line(format!(
+                                "{} · {}",
+                                tv.task.status.label(),
+                                tv.assignee_name.as_deref().unwrap_or("unassigned")
                             ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open(DetailTarget::Task(id.clone()), cx)
-                            })),
-                    );
+                            .max_w(gpui::relative(0.5))
+                            .text_xs()
+                            .text_color(theme.muted_foreground),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open(DetailTarget::Task(id.clone()), cx)
+                        })),
+                );
             }
             list.into_any_element()
         }
@@ -1534,8 +1567,9 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
                     .child(
                         h_flex()
                             .gap_2()
+                            .flex_wrap()
                             .child(chip(format!("{:?}", a.kind), theme.muted_foreground))
-                            .child(div().text_sm().child(a.title.clone()))
+                            .child(one_line(a.title.clone()).text_sm())
                             .children(task.map(|t| {
                                 let name = artifact_task(&t.task);
                                 div()

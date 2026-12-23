@@ -14,7 +14,7 @@ use pabrica_core::{
 use super::DetailPane;
 use super::avatar::{avatar, avatar_url};
 use super::remote::{comment, emojify, state_label};
-use super::views::{chip, markdown_with};
+use super::views::{long_chip, markdown_with, one_line};
 use crate::markdown::RemoteImages;
 
 /// GitHub's pill colour for a PR state, as `0xRRGGBB`.
@@ -185,7 +185,7 @@ pub(super) fn header(snap: &PrSnapshot, d: Option<&PrDetail>, cx: &Context<Detai
         .child(
             div()
                 .text_xl()
-                .child(snap.title.clone())
+                .child(div().min_w_0().max_w_full().child(snap.title.clone()))
                 .child(
                     div()
                         .text_color(theme.muted_foreground)
@@ -224,11 +224,13 @@ pub(super) fn header(snap: &PrSnapshot, d: Option<&PrDetail>, cx: &Context<Detai
     if !d.labels.is_empty() || !teams.is_empty() {
         let mut meta = h_flex().gap_1().flex_wrap().items_center();
         for l in &d.labels {
-            meta = meta.child(chip(l.clone(), theme.info));
+            meta = meta.child(long_chip(l.clone(), theme.info));
         }
         if !teams.is_empty() {
             meta = meta.child(
                 div()
+                    .min_w_0()
+                    .max_w_full()
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(format!("Review requested from {}", teams.join(", "))),
@@ -265,13 +267,10 @@ pub(super) fn timeline(
                 .border_b_1()
                 .border_color(theme.border)
                 .child(avatar(pane, &d.author, picture, 20., cx))
+                .child(one_line(d.author.clone()).font_weight(gpui::FontWeight::SEMIBOLD))
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(d.author.clone()),
-                )
-                .child(
-                    div()
+                        .flex_none()
                         .text_color(theme.muted_foreground)
                         .child("opened this pull request"),
                 ),

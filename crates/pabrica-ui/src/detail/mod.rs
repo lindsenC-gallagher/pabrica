@@ -3,6 +3,8 @@
 mod avatar;
 pub(crate) mod caret;
 mod checks;
+#[cfg(test)]
+pub(crate) mod cut_tests;
 pub(crate) mod files;
 mod ghplus;
 #[cfg(test)]
@@ -23,7 +25,7 @@ mod verify;
 mod views;
 mod wi_form;
 pub(crate) use typed::all_away;
-pub(crate) use views::assign_choices;
+pub(crate) use views::{assign_choices, one_line};
 
 use std::time::Duration;
 

@@ -126,3 +126,19 @@ fn each_summary_names_the_task_it_came_from() {
         }
     });
 }
+
+#[test]
+fn a_long_title_in_the_top_bar_ends_before_the_buttons() {
+    big_stack(|| {
+        let mut state = FakeState::sample();
+        state.rows[0].title = "A title that goes on and on ".repeat(8);
+        let row = EntityRef::Row(state.rows[0].id.clone());
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, state);
+        cx.simulate_resize(gpui::size(px(1100.), px(600.)));
+        ws.update_in(cx, |w, window, cx| w.go(Route::Entity(row), window, cx));
+        settle(cx);
+        let (title, end) = (at("top-title", cx), at("top-end", cx));
+        assert!(title.right() <= end.left(), "{title:?} {end:?}");
+    });
+}

@@ -13,7 +13,7 @@ use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use pabrica_core::{Command, Decision, DecisionId, Reply, RowId, Significance, TaskId};
 
 use super::DetailPane;
-use super::views::chip;
+use super::views::{chip, long_chip};
 use crate::reading_cursor::{bring_into_view, mark};
 
 /// What the Signoff view needs beyond the task: the row's decisions and its task titles.
@@ -240,7 +240,7 @@ pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> i
         }
         card = match &d.yolo.review {
             Some(r) if r.accepted => card.child(chip("Accepted", theme.success)),
-            Some(r) => card.child(chip(
+            Some(r) => card.child(long_chip(
                 format!("Rejected: {}", r.note.as_deref().unwrap_or("")),
                 theme.danger,
             )),

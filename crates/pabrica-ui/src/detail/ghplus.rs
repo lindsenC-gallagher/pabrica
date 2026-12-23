@@ -11,7 +11,7 @@ use pabrica_core::{Command, EntityRef, PrRef, Reply};
 
 use super::DetailPane;
 use super::remote::ask_button;
-use super::views::{chip, muted, section};
+use super::views::{long_chip, muted, one_line, section};
 
 /// What the pane loaded for one PR.
 #[derive(Default)]
@@ -29,6 +29,28 @@ pub(crate) struct GhPlus {
 }
 
 impl GhPlus {
+    /// A finding, a spec and a translation, with `long` for each name.
+    #[cfg(test)]
+    pub(super) fn fill_for_test(&mut self, long: &str) {
+        let f = |path: String| DiffFile {
+            path,
+            added: 1,
+            removed: 2,
+            text: format!("+{long}"),
+        };
+        self.files = vec![
+            f(format!("docs/specs/{long}.md")),
+            f(format!("po/{long}/de.po")),
+        ];
+        self.open_spec = Some(0);
+        self.show_translations = true;
+        let item = serde_json::json!({ "severity": "High", "title": long, "location": long,
+            "problem": long });
+        self.findings = serde_json::from_value(serde_json::json!({ "row": "r", "task": "t",
+            "at": "2026-12-23T00:00:00Z", "items": [item] }))
+        .ok();
+    }
+
     /// Refresh asks for the diff again at once.
     pub(super) fn retry_diff(&mut self) {
         self.diff_of = None;
@@ -232,19 +254,21 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
             };
             let mut head = h_flex()
                 .gap_1()
-                .child(chip(it.severity.clone(), colour))
+                .flex_wrap()
+                .child(long_chip(it.severity.clone(), colour))
                 .child(
                     div()
+                        .min_w_0()
+                        .max_w_full()
                         .text_sm()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(it.title.clone()),
                 );
             if !it.location.is_empty() {
                 head = head.child(
-                    div()
+                    one_line(it.location.clone())
                         .text_xs()
-                        .text_color(theme.link)
-                        .child(it.location.clone()),
+                        .text_color(theme.link),
                 );
             }
             out = out.child(
@@ -285,7 +309,7 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
                         };
                         cx.notify();
                     }))
-                    .child(div().text_color(theme.link).child(f.path.clone()))
+                    .child(one_line(f.path.clone()).text_color(theme.link))
                     .child(
                         div()
                             .text_xs()
@@ -336,7 +360,9 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
                 Button::new("pr-translations")
                     .ghost()
                     .xsmall()
+                    .tooltip(label.clone())
                     .label(label)
+                    .max_w_full()
                     .child(crate::keymap::key_hint("M L"))
                     .on_click(cx.listener(|p, _, _, cx| {
                         p.ghplus.show_translations = !p.ghplus.show_translations;

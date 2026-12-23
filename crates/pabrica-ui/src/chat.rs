@@ -24,6 +24,8 @@ use pabrica_core::{
 };
 use serde_json::Value;
 
+use crate::detail::one_line;
+
 /// What Copy puts on the clipboard for a message: its text, or none for notices and tool-only turns.
 fn copy_text(m: &ChatMessage) -> Option<String> {
     (m.role != ChatRole::Notice && !m.text_md.trim().is_empty()).then(|| m.text_md.clone())
@@ -229,7 +231,7 @@ pub fn context_label(ctx: &ScreenContext) -> String {
                 _ => "",
             };
             if !kind.is_empty() {
-                return short(&format!("{kind} {name}"), 48);
+                return format!("{kind} {name}");
             }
         }
         return match focus {
@@ -251,7 +253,7 @@ pub fn context_label(ctx: &ScreenContext) -> String {
             if first.is_empty() || first == page {
                 page.to_owned()
             } else {
-                short(first, 48)
+                first.to_owned()
             }
         }
     }
@@ -1343,10 +1345,9 @@ impl ChatPanel {
         if m.role == ChatRole::User {
             if let Some(label) = &m.context_label {
                 col = col.child(
-                    div()
+                    one_line(format!("with {label}"))
                         .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("with {label}")),
+                        .text_color(theme.muted_foreground),
                 );
             }
             return col
@@ -1355,11 +1356,13 @@ impl ChatPanel {
                     h_flex()
                         .id(("chat-user-msg", ix))
                         .group(group)
+                        .max_w_full()
                         .gap_1()
                         .items_start()
                         .children(copy_button)
                         .child(
                             div()
+                                .min_w_0()
                                 .max_w(px(300.0))
                                 .px_3()
                                 .py_2()
@@ -1439,6 +1442,7 @@ impl ChatPanel {
             ProposalState::Failed => ("Not posted", theme.danger),
         };
         let mut head = h_flex()
+            .flex_wrap()
             .gap_2()
             .text_xs()
             .child(
@@ -1448,7 +1452,7 @@ impl ChatPanel {
             )
             .child(div().text_color(color).child(state));
         if let Some(t) = p.action.thread() {
-            head = head.child(div().text_color(theme.muted_foreground).child(short(t, 24)));
+            head = head.child(one_line(t.to_owned()).text_color(theme.muted_foreground));
         }
         let mut card = v_flex()
             .gap_2()
@@ -1692,10 +1696,12 @@ impl ChatPanel {
                 .rounded_md()
                 .bg(theme.secondary)
                 .text_xs()
-                .child(context_label(ctx))
+                .max_w_full()
+                .child(one_line(context_label(ctx)))
                 .child(
                     Button::new("chat-drop-context")
                         .icon(IconName::Close)
+                        .flex_none()
                         .tooltip("Leave the screen out  C")
                         .ghost()
                         .xsmall()
@@ -1725,10 +1731,14 @@ impl ChatPanel {
             let (this, current) = (this.clone(), self.model.clone());
             Button::new("chat-model")
                 .label(self.model.clone())
+                .max_w_full()
                 .child(crate::keymap::key_hint("M"))
                 .ghost()
                 .xsmall()
-                .tooltip("Model for Ask Claude  (m, with the panel focused, picks the next)")
+                .tooltip(format!(
+                    "{}: model for Ask Claude  (m, with the panel focused, picks the next)",
+                    self.model
+                ))
                 .dropdown_menu(move |mut menu, _, _| {
                     for m in crate::settings::OPERATION_MODELS {
                         let this = this.clone();
@@ -1833,10 +1843,11 @@ impl ChatPanel {
                     .child(Input::new(&self.input).appearance(false))
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap_1()
                             .justify_end()
                             .children(stop)
-                            .child(model)
+                            .child(div().max_w_full().child(model))
                             .child(effort)
                             .child(send),
                     ),
@@ -2610,3 +2621,7 @@ mod draft_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "chat_cut_tests.rs"]
+mod cut_tests;
