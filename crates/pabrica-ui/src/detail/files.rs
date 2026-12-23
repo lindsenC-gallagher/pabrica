@@ -29,7 +29,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::ask::{Answer, Answers};
 use files_disk::{Base, Draft, Next, drafts};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -37,6 +36,7 @@ use gpui::{
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, px,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{
     DefinitionProvider, Editor, EditorState, GoToDefinition, HoverProvider, Input, InputEvent,
     InputState, Rope, RopeExt,
@@ -992,7 +992,7 @@ impl FilesView {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let go = |save: bool| {
                 let (this, to) = (this.clone(), to.clone());
-                move |window: &mut Window, cx: &mut App| {
+                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
                     window.close_dialog(cx);
                     let _ = this.update(cx, |v, cx| {
                         if save {
@@ -1004,11 +1004,26 @@ impl FilesView {
                     });
                 }
             };
-            let buttons = Answers(vec![
-                Answer::cancel("files-leave-cancel"),
-                Answer::new("files-leave-drop", "Don't save", "d", go(false)).danger(),
-                Answer::new("files-leave-save", "Save", "s", go(true)).primary(),
-            ]);
+            let buttons = h_flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    Button::new("files-leave-cancel")
+                        .label("Cancel")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .child(
+                    Button::new("files-leave-drop")
+                        .label("Don't save")
+                        .danger()
+                        .on_click(go(false)),
+                )
+                .child(
+                    Button::new("files-leave-save")
+                        .label("Save")
+                        .primary()
+                        .on_click(go(true)),
+                );
             alert
                 .title(format!("Save changes to {name}?"))
                 .description("Your edits are lost if you don't save them.")
