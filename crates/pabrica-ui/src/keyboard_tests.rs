@@ -977,7 +977,7 @@ fn task_status(
 }
 
 #[test]
-fn a_approves_a_review_shift_c_reopens_and_shift_m_merges_after_a_confirm() {
+fn a_approves_a_review_shift_c_reopens_and_shift_m_asks_once_to_merge() {
     big_stack(|| {
         use pabrica_core::{TaskKind, TaskStatus};
         let mut state = FakeState::sample();
@@ -1001,6 +1001,11 @@ fn a_approves_a_review_shift_c_reopens_and_shift_m_merges_after_a_confirm() {
                 t.kind = TaskKind::Merge;
                 t.id.clone()
             });
+        let row = (state.tasks.iter().find(|t| t.id == merge).unwrap())
+            .row_id
+            .clone();
+        let pr = state.rows.iter().find_map(|r| r.pr.clone());
+        (state.rows.iter_mut().find(|r| r.id == row).unwrap()).pr = pr;
         let mut app = gpui::TestAppContext::single();
         let (ws, cx) = open_with(&mut app, state);
         open_detail(&ws, pabrica_core::EntityRef::Task(review.clone()), cx);
@@ -1021,12 +1026,56 @@ fn a_approves_a_review_shift_c_reopens_and_shift_m_merges_after_a_confirm() {
         );
         open_detail(&ws, pabrica_core::EntityRef::Task(merge), cx);
         let dialog = |cx: &mut VisualTestContext| cx.update(|w, cx| w.has_active_dialog(cx));
+        let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+        let (engine, inbox) = pabrica_core::EngineHandle::channel();
+        pane.update(cx, |p, _| p.engine = engine.clone());
+        ws.update(cx, |w, _| w.engine = engine);
+        let mut asked = Vec::new();
+        let mut merges = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let mut sent = Vec::new();
+            for e in inbox.requests.drain() {
+                match e.command {
+                    pabrica_core::Command::PrMerge { .. } => {
+                        sent.push("merge".to_owned());
+                        // Kept, as the engine keeps it, so the merge still waits.
+                        asked.push(e.reply);
+                    }
+                    pabrica_core::Command::AppConfirm { allow, .. } => {
+                        sent.push(format!("confirm {allow}"));
+                    }
+                    _ => {}
+                }
+            }
+            sent
+        };
+        cx.simulate_keystrokes("shift-m shift-m");
+        assert_eq!(merges(cx), ["merge"], "two presses, one merge");
+        assert!(!dialog(cx), "the pane asks nothing itself");
+        // The engine's answer to it: the one question.
+        ws.update_in(cx, |w, window, cx| {
+            let text = super::panels::confirm_text("Merge \"Fix login\"?", "pr.merge", true);
+            w.confirm("c1".into(), text, false, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(dialog(cx));
+        cx.simulate_keystrokes("enter");
+        assert!(dialog(cx), "a stray Enter does not merge");
+        assert!(merges(cx).is_empty());
+        let at = cx.debug_bounds("confirm-Merge").expect("Merge").center();
+        cx.simulate_click(at, Default::default());
+        assert_eq!(merges(cx), ["confirm true"]);
+        assert!(!dialog(cx), "one question only");
+        assert_eq!(asked.len(), 1);
+        // Once the engine has answered, for example with a refusal, it can be asked again.
+        asked.clear();
+        cx.run_until_parked();
         cx.simulate_keystrokes("shift-m");
-        assert!(dialog(cx), "Shift+M asks first");
-        cx.simulate_keystrokes("escape");
-        assert!(!dialog(cx), "Esc cancels");
-        cx.simulate_keystrokes("shift-m enter");
-        assert!(!dialog(cx), "Enter merges and closes the question");
+        cx.run_until_parked();
+        let again = (inbox.requests.drain())
+            .filter(|e| matches!(e.command, pabrica_core::Command::PrMerge { .. }))
+            .count();
+        assert_eq!(again, 1);
     });
 }
 

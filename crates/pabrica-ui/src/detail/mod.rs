@@ -103,7 +103,7 @@ pub enum DetailEvent {
 }
 
 pub struct DetailPane {
-    engine: EngineHandle,
+    pub(crate) engine: EngineHandle,
     target: DetailTarget,
     tab: usize,
     task: Option<TaskDetail>,
@@ -144,6 +144,8 @@ pub struct DetailPane {
     wi_snap: Option<WorkItemSnapshot>,
     remote_note: Option<String>,
     error: Option<String>,
+    /// The PR whose merge waits for its answer: a second press must not ask again.
+    merging: Option<pabrica_core::PrRef>,
     status: Option<String>,
     reply: Option<Entity<TextareaState>>,
     /// One box per question when an agent asks several at once.
@@ -220,6 +222,7 @@ impl DetailPane {
             wi_snap: None,
             remote_note: None,
             error: None,
+            merging: None,
             status: None,
             reply: None,
             answers: Default::default(),
@@ -635,6 +638,10 @@ impl DetailPane {
     fn run(&mut self, cmds: Vec<Command>, done: &'static str, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         self.status = None;
+        let merge = cmds.iter().find_map(|c| match c {
+            Command::PrMerge { pr, .. } => Some(pr.clone()),
+            _ => None,
+        });
         cx.spawn(async move |this, cx| {
             let mut failed = None;
             for cmd in cmds {
@@ -644,6 +651,9 @@ impl DetailPane {
                 }
             }
             let _ = this.update(cx, |this, cx| {
+                if merge.is_some() && this.merging == merge {
+                    this.merging = None;
+                }
                 match failed {
                     Some(e) => this.error = Some(e),
                     None => {
@@ -1070,26 +1080,12 @@ impl DetailPane {
         }
     }
 
-    /// Shift+M: merges a Merge task's PR once you confirm.
-    fn confirm_merge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui_component::WindowExt as _;
+    /// Shift+M: merges a Merge task's PR. The engine asks first, showing the PR (`app.confirm`).
+    fn merge_by_key(&mut self, cx: &mut Context<Self>) {
         let Some(t) = &self.task else { return };
-        if t.view.task.kind != TaskKind::Merge || t.view.task.status == TaskStatus::Closed {
-            return;
+        if t.view.task.kind == TaskKind::Merge && t.view.task.status != TaskStatus::Closed {
+            self.merge(cx);
         }
-        let me = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let me = me.clone();
-            alert
-                .confirm()
-                .title("Merge this PR?")
-                .description("It is squash-merged into its base branch. Enter merges, Esc cancels.")
-                .ok_text("Merge")
-                .on_ok(move |_, _, cx| {
-                    let _ = me.update(cx, |p, cx| p.merge(cx));
-                    true
-                })
-        });
     }
 
     /// Shift+C: reopens a closed task, as its Reopen button does.
@@ -1341,6 +1337,10 @@ impl DetailPane {
             cx.notify();
             return;
         };
+        if self.merging.as_ref() == Some(&pr) {
+            return;
+        }
+        self.merging = Some(pr.clone());
         let cmd = Command::PrMerge {
             pr,
             method: pabrica_core::MergeMethod::Squash,
@@ -1512,7 +1512,7 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::Links, w, cx| this.pick_link(w, cx)))
             .on_action(cx.listener(|this, _: &k::Approve, w, cx| this.decide(true, w, cx)))
             .on_action(cx.listener(|this, _: &k::SendBack, w, cx| this.decide(false, w, cx)))
-            .on_action(cx.listener(|this, _: &k::Merge, w, cx| this.confirm_merge(w, cx)))
+            .on_action(cx.listener(|this, _: &k::Merge, _, cx| this.merge_by_key(cx)))
             .on_action(cx.listener(|this, _: &k::Reopen, _, cx| this.reopen(cx)))
             .on_action(cx.listener(|this, _: &k::OpenFolds, _, cx| this.fold_bots(true, cx)))
             .on_action(cx.listener(|this, _: &k::CloseFolds, _, cx| this.fold_bots(false, cx)))
