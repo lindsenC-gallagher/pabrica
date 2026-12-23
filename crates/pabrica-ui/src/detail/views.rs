@@ -641,6 +641,7 @@ fn task_overview(
     if let Some(note) = &t.note_waits {
         body = body.child(note_waits(note, cx));
     }
+    body = body.children(super::wi_draft::card(pane, cx));
     body = body.child(task_actions(pane, reply, cx));
 
     let mention = task.kind == TaskKind::ClaudeMention;
@@ -907,6 +908,9 @@ fn actions(
         (TaskKind::Plan, true) if task.block == Some(BlockReason::PlanReview) => {
             plan_actions(row, cx)
         }
+        (_, true) if task.block == Some(BlockReason::WorkItemDraft) => {
+            super::wi_draft::buttons(row, cx)
+        }
         (_, true) if task.reply_on_its_way() => row,
         (_, true) if task.block == Some(BlockReason::ReplyDraft) => reply_draft_actions(row, cx),
         // A person's comment, judged by an agent: I decide (U23).
@@ -1028,6 +1032,9 @@ fn note_goes(task: &Task) -> Option<&'static str> {
         TaskKind::HumanReview => Some("Your note to the agent. Send back sends it."),
         TaskKind::Plan if block == Some(&BlockReason::PlanReview) => {
             Some("Your note to the agent. Approve plan and Send back both send it.")
+        }
+        _ if block == Some(&BlockReason::WorkItemDraft) => {
+            Some("Your note to the agent. Send back sends it.")
         }
         TaskKind::TriageComment if task.status == TaskStatus::Blocked => {
             Some("Your note to the agent. Fix it sends it. Dismiss does not.")
@@ -1716,7 +1723,7 @@ fn permission_card(p: &super::PendingPermission, cx: &Context<DetailPane>) -> Di
 
 /// All of what a permission request asks for. It never scrolls inside: an end I cannot see is
 /// one I would allow unread.
-fn command_block(text: &str, cx: &Context<DetailPane>) -> impl IntoElement + use<> {
+pub(super) fn command_block(text: &str, cx: &Context<DetailPane>) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let text = pabrica_core::spell_hidden(text);
     div()

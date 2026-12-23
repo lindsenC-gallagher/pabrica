@@ -450,10 +450,11 @@ impl FakeState {
                     note,
                 });
             }
-            TaskTriage { id, fix, .. } => {
+            TaskTriage { id, fix, note } => {
                 // A plan or work item draft: approve or apply closes it, else it is dropped.
                 let kind = self.tasks[self.task_index(&id)?].kind;
-                if kind == TaskKind::Plan && !fix {
+                let noted = kind == TaskKind::FillTfs && note.is_some();
+                if !fix && (kind == TaskKind::Plan || noted) {
                     let i = self.task_index(&id)?;
                     self.tasks[i].assignee = None;
                     self.move_task(&id, TaskStatus::Waiting, TransitionCause::Requeue)?;

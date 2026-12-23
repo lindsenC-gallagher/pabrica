@@ -28,6 +28,8 @@ mod shared;
 mod typed;
 #[path = "keyboard_tests/unseen.rs"]
 mod unseen;
+#[path = "keyboard_tests/wi_draft.rs"]
+mod wi_draft;
 
 /// The fake engine behind the window, for [`settle`].
 struct TestEngine(pabrica_core::EngineHandle);

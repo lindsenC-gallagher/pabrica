@@ -89,6 +89,12 @@ impl DetailPane {
         (self.drawn.since.get(id)).is_some_and(|t| now.saturating_duration_since(*t) >= READ_IT)
     }
 
+    /// All of `id` has been in view, and not only just now: for a click, whose button shows.
+    pub(super) fn was_read(&self, id: &str, cx: &Context<Self>) -> bool {
+        self.drawn.ever.contains(id)
+            && (!self.drawn.since.contains_key(id) || self.had_time(id, cx))
+    }
+
     /// Which of `ids` have never been in view.
     pub(super) fn unread<'a>(&self, ids: &'a [String]) -> HashSet<&'a String> {
         let never = |id: &&String| !self.drawn.ever.contains(*id);

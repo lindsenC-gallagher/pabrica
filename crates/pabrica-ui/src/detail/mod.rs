@@ -24,6 +24,7 @@ mod timeline;
 mod typed;
 mod verify;
 mod views;
+mod wi_draft;
 mod wi_form;
 pub(crate) use typed::all_away;
 pub(crate) use views::{assign_choices, one_line};
@@ -1630,6 +1631,12 @@ impl DetailPane {
                 }
             }
             TaskKind::Plan if task.block == Some(BlockReason::PlanReview) => self.triage(yes, cx),
+            _ if task.block == Some(BlockReason::WorkItemDraft) && yes => {
+                self.write_wi_draft(true, cx)
+            }
+            _ if task.block == Some(BlockReason::WorkItemDraft) => {
+                self.send_wi_draft_back(window, cx)
+            }
             _ if task.block == Some(BlockReason::ReplyDraft) && yes => self.triage(true, cx),
             _ if task.block == Some(BlockReason::ReplyDraft) => self.discard_draft(window, cx),
             TaskKind::TriageComment if task.status == TaskStatus::Blocked => self.triage(yes, cx),
@@ -1718,6 +1725,9 @@ impl DetailPane {
     }
 
     fn close_task(&mut self, cx: &mut Context<Self>) {
+        if self.discard_wi_draft(cx) {
+            return;
+        }
         // Closing a Signoff accepts what waits in it, and only Approve shows that first.
         if self.signoff_unknown(cx) {
             return;
@@ -1900,7 +1910,6 @@ impl DetailPane {
         let takes_note = match kind {
             _ if draft => false,
             TaskKind::Plan => true,
-            TaskKind::FillTfs => !fix,
             _ => fix,
         };
         let posting = t.view.task.reply_on_its_way();
