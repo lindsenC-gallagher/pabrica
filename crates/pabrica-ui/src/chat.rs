@@ -909,7 +909,15 @@ impl ChatPanel {
         };
         let was_busy = self.convo.busy;
         let done = self.convo.apply(&chat, &delta);
-        self.drop_finished_drafts();
+        // Whichever chat it is in: the box may be from one I have left.
+        if let ChatDeltaKind::Proposal { message, proposal } = &delta
+            && matches!(
+                proposal.state,
+                ProposalState::Posted | ProposalState::Rejected
+            )
+        {
+            self.drafts.remove(&format!("{message}/{}", proposal.id));
+        }
         if done {
             // The engine's copy has the final ids and tool call states.
             self.open_chat(chat, cx);
@@ -2351,7 +2359,9 @@ mod draft_tests {
     /// An edited card counts as unsaved, but not for ever: the API could never quit pabrica again.
     #[test]
     fn a_finished_card_is_not_unsaved_text() {
-        for (state, unsaved) in [("failed", true), ("posted", false), ("rejected", false)] {
+        let states = [("failed", true), ("posted", false), ("rejected", false)];
+        // Also when I have gone to another chat meanwhile.
+        for ((state, unsaved), left) in states.iter().flat_map(|s| [(*s, false), (*s, true)]) {
             let mut app = gpui::TestAppContext::single();
             app.update(gpui_component::init);
             let (engine, _inbox) = EngineHandle::channel();
@@ -2386,6 +2396,9 @@ mod draft_tests {
             };
             assert_eq!(names(cx), ["a draft in the chat"]);
             panel.update(cx, |p, cx| {
+                if left {
+                    p.convo = Conversation::default();
+                }
                 let delta = ChatDeltaKind::Proposal {
                     message: "m1".into(),
                     proposal: card(state),
@@ -2398,7 +2411,7 @@ mod draft_tests {
                     cx,
                 );
             });
-            assert_eq!(names(cx).len() == 1, unsaved, "{state}");
+            assert_eq!(names(cx).len() == 1, unsaved, "{state} {left}");
         }
     }
 }

@@ -93,6 +93,8 @@ pub struct TimesheetPage {
     /// The matrix cell being edited: task id and date.
     pub(crate) cell: Option<(String, Date)>,
     hours: Entity<InputState>,
+    /// The box has hours that were not applied.
+    typed: bool,
     _subs: [Subscription; 2],
     running: Option<Running>,
     pub(crate) note: Option<String>,
@@ -141,6 +143,10 @@ impl TimesheetPage {
         keys::bind(cx);
         let hours = cx.new(|cx| InputState::new(window, cx).placeholder("Hours, like 1.5 or 90m"));
         let enter = cx.subscribe_in(&hours, window, |this, _, ev, window, cx| {
+            if let InputEvent::Change = ev {
+                this.typed = true;
+                cx.notify();
+            }
             if let InputEvent::PressEnter { .. } = ev {
                 this.apply_hours(cx);
                 if this.error.is_none() {
@@ -163,6 +169,7 @@ impl TimesheetPage {
             selected: None,
             cell: None,
             hours,
+            typed: false,
             _subs: [enter, lost],
             running: None,
             note: None,
@@ -176,6 +183,12 @@ impl TimesheetPage {
             focus: cx.focus_handle(),
         };
         page.reload(cx);
+        let names = |p: &Self, _: &App| {
+            let typed = p.typed && (p.selected.is_some() || p.cell.is_some());
+            let names = typed.then(|| "timesheet hours".to_owned());
+            names.into_iter().collect()
+        };
+        crate::unsaved::watch(&cx.entity(), cx, names, |p, _, cx| p.apply_hours(cx));
         page
     }
 
@@ -255,6 +268,7 @@ impl TimesheetPage {
             return cx.notify();
         };
         self.error = None;
+        self.typed = false;
         if let Some(key) = self.selected.clone() {
             let mut o = self.current_override(&key);
             o.hours = (h > 0.0).then_some(h);
@@ -282,6 +296,7 @@ impl TimesheetPage {
             .unwrap_or_default();
         self.hours
             .update(cx, |s, cx| s.set_value(hours, window, cx));
+        self.typed = false;
         self.selected = key;
         cx.notify();
     }
@@ -304,6 +319,7 @@ impl TimesheetPage {
             .unwrap_or_default();
         self.hours
             .update(cx, |s, cx| s.set_value(hours, window, cx));
+        self.typed = false;
         self.cell = Some((task, date));
         cx.notify();
     }

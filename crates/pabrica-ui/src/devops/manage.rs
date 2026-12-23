@@ -40,6 +40,41 @@ struct Editor {
     refresh: Entity<InputState>,
     panels: Vec<PanelForm>,
     error: Option<String>,
+    /// [`Editor::typed`] as it opened.
+    start: Vec<String>,
+}
+
+impl Editor {
+    fn new(
+        path: PathBuf,
+        d: &MetricsDashboard,
+        window: &mut Window,
+        cx: &mut Context<DevopsPage>,
+    ) -> Self {
+        let mut e = Self {
+            path,
+            environment: d.environment.clone(),
+            title: input(&d.title, "Title", window, cx),
+            range: input(&d.range, "1h", window, cx),
+            refresh: input(&d.refresh_secs.to_string(), "0", window, cx),
+            panels: d.panels.iter().map(|p| panel_form(p, window, cx)).collect(),
+            error: None,
+            start: Vec::new(),
+        };
+        e.start = e.typed(cx);
+        e
+    }
+
+    /// Everything the form says, box by box.
+    fn typed(&self, cx: &App) -> Vec<String> {
+        let text = |b: &Entity<InputState>| b.read(cx).value().to_string();
+        let mut all = vec![text(&self.title), text(&self.range), text(&self.refresh)];
+        for p in &self.panels {
+            all.push(format!("{:?}", p.kind));
+            all.extend([&p.title, &p.query, &p.unit, &p.width].map(text));
+        }
+        all
+    }
 }
 
 struct PanelForm {
@@ -124,16 +159,86 @@ fn dir() -> PathBuf {
     Paths::from_system().dashboards_dir()
 }
 
-fn input(text: &str, hint: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+fn input(
+    text: &str,
+    hint: &str,
+    window: &mut Window,
+    cx: &mut Context<DevopsPage>,
+) -> Entity<InputState> {
     let (text, hint) = (text.to_owned(), hint.to_owned());
-    cx.new(|cx| {
+    let b = cx.new(|cx| {
         let mut s = InputState::new(window, cx).placeholder(hint);
         s.set_value(text, window, cx);
         s
+    });
+    // So what is unsaved is counted again.
+    cx.subscribe(&b, |_, _, ev: &InputEvent, cx| {
+        if let InputEvent::Change = ev {
+            cx.notify();
+        }
     })
+    .detach();
+    b
 }
 
 impl DevopsPage {
+    /// The open form, when it has edits.
+    fn edited(&self, cx: &App) -> Option<&Editor> {
+        let e = self.manage.as_ref()?.editor.as_ref()?;
+        (e.typed(cx) != e.start).then_some(e)
+    }
+
+    /// The title boxes with a new title in them.
+    fn retitled(&self, cx: &App) -> Vec<(DashKind, PathBuf, String)> {
+        let rows = self.manage.iter().flat_map(|m| &m.rows);
+        rows.filter_map(|(kind, path, b)| {
+            let now = b.read(cx).value().trim().to_owned();
+            let old = match kind {
+                DashKind::Logs => {
+                    let ix = self.log_paths.iter().position(|p| p == path)?;
+                    &self.cfg.dashboards.get(ix)?.name
+                }
+                DashKind::Prometheus => {
+                    let (_, d) = self.metric_files.iter().find(|(p, _)| p == path)?;
+                    &d.as_ref().ok()?.title
+                }
+            };
+            (!now.is_empty() && now != *old).then(|| (*kind, path.clone(), now))
+        })
+        .collect()
+    }
+
+    pub(super) fn unsaved(&self, cx: &App) -> Vec<String> {
+        let form = self.edited(cx);
+        let form = form.map(|e| format!("the dashboard {}", file_name(&e.path)));
+        let titles = self.name_typed || !self.retitled(cx).is_empty();
+        let titles = titles.then(|| "a dashboard title".to_owned());
+        form.into_iter().chain(titles).collect()
+    }
+
+    pub(super) fn lost(&self, cx: &App) -> Vec<crate::recovery::Lost> {
+        let form = self.edited(cx).into_iter();
+        form.map(|e| crate::recovery::Lost {
+            kind: crate::recovery::BOX.into(),
+            name: format!("the dashboard {}", file_name(&e.path)),
+            text: e.typed(cx).join("\n"),
+            base: None,
+        })
+        .collect()
+    }
+
+    pub(super) fn save_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.name_typed {
+            self.rename_dashboard(cx);
+        }
+        for (kind, path, title) in self.retitled(cx) {
+            self.rename_file(kind, &path, &title, cx);
+        }
+        if self.edited(cx).is_some() {
+            self.save_editor(window, cx);
+        }
+    }
+
     /// After the config is read: the old `devops.dashboards` list moves to files once, then the
     /// log dashboards come from their files.
     pub(super) fn adopt_log_dashboards(&mut self, cx: &mut Context<Self>) {
@@ -234,7 +339,8 @@ impl DevopsPage {
                     &box_,
                     window,
                     move |this, b, ev: &InputEvent, _, cx| {
-                        if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        let blur = matches!(ev, InputEvent::Blur) && !crate::unsaved::asking(cx);
+                        if blur || matches!(ev, InputEvent::PressEnter { .. }) {
                             let t = b.read(cx).value().trim().to_owned();
                             this.rename_file(kind, &p, &t, cx);
                         }
@@ -418,16 +524,7 @@ impl DevopsPage {
         let Some((_, Ok(d))) = self.metric_files.iter().find(|(p, _)| p == path).cloned() else {
             return;
         };
-        let panels = d.panels.iter().map(|p| panel_form(p, window, cx)).collect();
-        let editor = Editor {
-            path: path.to_owned(),
-            environment: d.environment.clone(),
-            title: input(&d.title, "Title", window, cx),
-            range: input(&d.range, "1h", window, cx),
-            refresh: input(&d.refresh_secs.to_string(), "0", window, cx),
-            panels,
-            error: None,
-        };
+        let editor = Editor::new(path.to_owned(), &d, window, cx);
         if let Some(m) = &mut self.manage {
             m.editor = Some(editor);
         }
@@ -794,7 +891,7 @@ impl DevopsPage {
     }
 }
 
-fn panel_form(p: &MetricsPanel, window: &mut Window, cx: &mut App) -> PanelForm {
+fn panel_form(p: &MetricsPanel, window: &mut Window, cx: &mut Context<DevopsPage>) -> PanelForm {
     PanelForm {
         kind: p.kind,
         title: input(&p.title, "Title", window, cx),
@@ -842,6 +939,45 @@ mod tests {
             unit: " ".into(),
             width: width.into(),
         }
+    }
+
+    /// Nothing here saves: the dashboards folder is the user's.
+    #[test]
+    fn a_half_written_dashboard_counts_as_unsaved() {
+        let mut app = gpui::TestAppContext::single();
+        app.update(gpui_component::init);
+        let engine = pabrica_core::fixtures::FakeEngine::start();
+        let (page, cx) = app.add_window_view(|window, cx| DevopsPage::new(engine, window, cx));
+        let names = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| crate::unsaved::names(cx))
+        };
+        page.update_in(cx, |p, window, cx| {
+            let d = dashboard_of_form("API", None, "", "", vec![panel("3")]).unwrap();
+            let editor = Editor::new("api.yaml".into(), &d, window, cx);
+            p.manage = Some(Manage {
+                rows: Vec::new(),
+                editor: Some(editor),
+                note: None,
+                _subs: Vec::new(),
+            });
+        });
+        assert!(names(cx).is_empty());
+        let boxes = |p: &DevopsPage| {
+            let e = p.manage.as_ref().unwrap().editor.as_ref().unwrap();
+            (e.refresh.clone(), e.panels[0].query.clone())
+        };
+        let (refresh, query) = page.read_with(cx, |p, _| boxes(p));
+        cx.update(|window, cx| {
+            query.update(cx, |q, cx| q.set_value("rate(x[5m])", window, cx));
+            refresh.update(cx, |r, cx| r.set_value("soon", window, cx));
+        });
+        assert_eq!(names(cx), ["the dashboard api.yaml"]);
+        let lost = page.read_with(cx, |p, cx| p.lost(cx));
+        assert!(lost[0].text.contains("rate(x[5m])"));
+        // A save that is refused keeps the form.
+        page.update_in(cx, |p, window, cx| p.save_unsaved(window, cx));
+        assert_eq!(names(cx), ["the dashboard api.yaml"]);
     }
 
     #[test]

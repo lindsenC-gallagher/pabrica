@@ -842,6 +842,16 @@ impl TodoPage {
             self.saving.remove(&id);
         }
         self.sel = Some(id.clone());
+        // Nothing new to show, so the undo, the cursor and the view are kept.
+        let same = |e: &&Editor| {
+            e.id == id
+                && e.title.read(cx).value().trim() == t.todo.title.trim()
+                && e.body.read(cx).value().as_ref() == t.todo.body_md
+        };
+        if let Some(body) = self.editor.as_ref().filter(same).map(|e| e.body.clone()) {
+            body.update(cx, |s, cx| s.focus(window, cx));
+            return cx.notify();
+        }
         let title = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
             s.set_value(t.todo.title.clone(), window, cx);
@@ -1902,6 +1912,12 @@ mod save_tests {
             p.save_editor(cx);
         });
         answer(&held, Ok(Reply::Ok), cx);
+        // Nothing new: the box is kept, with its undo and cursor.
+        page.update_in(cx, |p, window, cx| {
+            let body = p.editor.as_ref().unwrap().body.entity_id();
+            p.open_todo(id.clone(), window, cx);
+            assert_eq!(p.editor.as_ref().unwrap().body.entity_id(), body);
+        });
         // `todo.update` from elsewhere, with nothing unsaved here.
         let body = page.update_in(cx, |p, window, cx| {
             p.todos[0].todo.body_md = "newer".into();

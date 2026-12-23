@@ -509,3 +509,23 @@ fn a_layout_it_cannot_edit_is_rewritten_and_no_backup_is_replaced() {
     assert_eq!(kept, odd);
     assert!(!d.path().join("config.yml.bak3").exists(), "then in place");
 }
+
+#[test]
+fn typed_hours_count_as_unsaved_until_enter() {
+    let mut app = gpui::TestAppContext::single();
+    let d = tempfile::tempdir().unwrap();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    let unsaved = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::unsaved::names(cx));
+    page.update_in(cx, |p, window, cx| {
+        p.select_cell("labour".into(), date(2026, 12, 21), window, cx);
+        p.hours.update(cx, |h, cx| h.focus(window, cx));
+    });
+    assert!(unsaved(cx).is_empty());
+    page.update_in(cx, |p, window, cx| {
+        p.hours.update(cx, |h, cx| h.insert("1.5", window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(unsaved(cx), ["timesheet hours"]);
+    page.update(cx, |p, cx| p.apply_hours(cx));
+    assert!(unsaved(cx).is_empty());
+}

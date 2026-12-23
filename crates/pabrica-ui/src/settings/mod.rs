@@ -134,9 +134,7 @@ impl SettingsPage {
     pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::recovery::keep(&cx.entity(), cx, Self::lost);
         crate::unsaved::watch(&cx.entity(), cx, Self::unsaved, |s, _, cx| {
-            if let Some(k) = s.editing.clone() {
-                s.commit(&k, cx);
-            }
+            s.save_changed(cx)
         });
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter settings  /"));
         let subs = vec![cx.subscribe(&filter, |this, _, ev: &InputEvent, cx| {
@@ -285,6 +283,8 @@ impl SettingsPage {
             .filter(|(path, f)| {
                 Some(*path) != self.editing.as_ref()
                     && !path.starts_with("token:")
+                    // Refused, so only its box has the text.
+                    && !self.errors.contains_key(*path)
                     && f.state.text(cx).as_ref() != text_at(&self.value, path)
             })
             .map(|(p, _)| p.clone())
@@ -511,6 +511,18 @@ impl SettingsPage {
             .collect()
     }
 
+    /// Tries every field again that is not saved.
+    fn save_changed(&mut self, cx: &mut Context<Self>) {
+        let keys: Vec<_> = self
+            .changed(cx)
+            .into_iter()
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in keys {
+            self.commit(&k, cx);
+        }
+    }
+
     /// For the recovery file, so never a token.
     fn lost(&self, cx: &gpui::App) -> Vec<crate::recovery::Lost> {
         let changed = self.changed(cx).into_iter();
@@ -629,10 +641,11 @@ impl SettingsPage {
 
     fn save_token(&mut self, id: String, cx: &mut Context<Self>) {
         let key = format!("token:{id}");
-        let Some(f) = self.fields.remove(&key) else {
+        let Some(f) = self.fields.get(&key) else {
             return;
         };
         let value = f.state.text(cx).trim().to_owned();
+        let sent = value.clone();
         let engine = self.engine.clone();
         self.pending += 1;
         cx.spawn(async move |this, cx| {
@@ -648,6 +661,11 @@ impl SettingsPage {
                     Ok(_) => {
                         this.errors.remove(&key);
                         this.secrets.insert(id, true);
+                        // The keyring has it, unless I typed on meanwhile.
+                        let f = this.fields.get(&key);
+                        if f.is_some_and(|f| f.state.text(cx).trim() == sent) {
+                            this.fields.remove(&key);
+                        }
                     }
                     Err(e) => {
                         this.errors.insert(key, e.message);
@@ -1488,6 +1506,77 @@ mod unsaved_tests {
     use super::*;
 
     const KEY: &str = "ui.pr_inbox_url";
+
+    /// The keyring can refuse a token, and the config can change while a field is wrong.
+    #[test]
+    fn a_refused_token_and_a_refused_value_keep_their_text() {
+        let mut app = gpui::TestAppContext::single();
+        app.update(gpui_component::init);
+        let (engine, inbox) = EngineHandle::channel();
+        let answers = std::sync::Arc::new(std::sync::Mutex::new(vec![
+            Ok(Reply::Ok),
+            Err(pabrica_core::EngineError::new(
+                pabrica_core::ErrorCode::Internal,
+                "the keyring is locked",
+            )),
+        ]));
+        std::thread::spawn(move || {
+            while let Ok(r) = inbox.requests.recv() {
+                let a = match r.command {
+                    Command::SecretSet { .. } => answers.lock().unwrap().pop().unwrap(),
+                    _ => Ok(Reply::Ok),
+                };
+                let _ = r.reply.send(a);
+            }
+        });
+        let mut page = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let p = cx.new(|cx| SettingsPage::new(engine, window, cx));
+            page = Some(p.clone());
+            gpui_component::Root::new(p, window, cx)
+        });
+        let page = page.unwrap();
+        cx.run_until_parked();
+        let token = "token:github:github.com";
+        page.update_in(cx, |p, window, cx| {
+            for (key, kind) in [(token, FieldKind::Text), (KEY, FieldKind::Url)] {
+                let f = p.field(key, kind, window, cx);
+                f.update(cx, |f, cx| f.set_value("hunter2", window, cx));
+                p.on_input(key, &InputEvent::Focus, false, cx);
+                p.on_input(key, &InputEvent::Blur, false, cx);
+            }
+        });
+        let sent = |cx: &mut VisualTestContext| {
+            for _ in 0..200 {
+                cx.run_until_parked();
+                if page.read_with(cx, |p, _| p.pending == 0) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("no answer");
+        };
+        sent(cx);
+        let text = |key: &str, cx: &mut VisualTestContext| {
+            page.read_with(cx, |p, cx| {
+                p.fields.get(key).map(|f| f.state.text(cx).to_string())
+            })
+        };
+        assert_eq!(text(token, cx).as_deref(), Some("hunter2"));
+        page.update(cx, |p, cx| {
+            assert!(!p.errors[token].contains("hunter2"));
+            let v = serde_json::to_value(Config::default()).unwrap();
+            p.apply_config(v, cx);
+        });
+        assert_eq!(text(KEY, cx).as_deref(), Some("hunter2"));
+        assert_eq!(cx.update(|_, cx| crate::unsaved::names(cx)), ["a setting"]);
+        // Save all sends the token again, and it goes once the keyring has it.
+        cx.update(|window, cx| {
+            crate::unsaved::save_all(std::rc::Rc::new(|_: &mut gpui::App| {}), window, cx)
+        });
+        sent(cx);
+        assert_eq!(text(token, cx), None);
+    }
 
     #[test]
     fn a_field_counts_until_it_is_saved_and_the_question_saves_nothing() {

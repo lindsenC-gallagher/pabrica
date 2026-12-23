@@ -354,6 +354,8 @@ pub struct DevopsPage {
     pd_cursor: usize,
     // Dashboards
     dash_name: Entity<InputState>,
+    /// A new title is in that box, not saved yet.
+    name_typed: bool,
     /// The dashboard shown, which "Save to dashboard" also adds to.
     last_dashboard: Option<usize>,
     /// Prometheus dashboard files; a picked one is shown in place of a log dashboard.
@@ -399,6 +401,8 @@ impl DevopsPage {
                 .placeholder("Filter (Ctrl+F): words, or column:value like status:crash")
         });
         let page = cx.weak_entity();
+        crate::unsaved::watch(&cx.entity(), cx, Self::unsaved, Self::save_unsaved);
+        crate::recovery::keep(&cx.entity(), cx, Self::lost);
         let table = cx.new(|cx| {
             TableState::new(KubeTable::new(page), window, cx)
                 .col_movable(false)
@@ -439,10 +443,14 @@ impl DevopsPage {
                     this.apply_custom_range(cx);
                 }
             }),
-            cx.subscribe(&dash_name, |this, _, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.rename_dashboard(cx);
+            cx.subscribe(&dash_name, |this, _, ev: &InputEvent, cx| match ev {
+                InputEvent::Change => {
+                    this.name_typed = true;
+                    cx.notify();
                 }
+                InputEvent::Blur if crate::unsaved::asking(cx) => {}
+                InputEvent::PressEnter { .. } | InputEvent::Blur => this.rename_dashboard(cx),
+                _ => {}
             }),
         ];
         // Pods refresh on a timer, but only while the page is on screen (it renders).
@@ -513,6 +521,7 @@ impl DevopsPage {
             incidents_busy: false,
             pd_cursor: 0,
             dash_name,
+            name_typed: false,
             last_dashboard: None,
             log_paths: Vec::new(),
             log_migrated: false,
@@ -1099,6 +1108,7 @@ impl DevopsPage {
     ) {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(shown.to_owned()));
         input.update(cx, |s, cx| s.focus(window, cx));
+        crate::unsaved::watch_text(&input, "a star pattern", cx);
         let (ns, old) = (namespace.to_owned(), old.to_owned());
         let sub = cx.subscribe_in(
             &input,
@@ -1618,6 +1628,7 @@ impl DevopsPage {
     }
 
     fn rename_dashboard(&mut self, cx: &mut Context<Self>) {
+        self.name_typed = false;
         let Some(ix) = self.last_dashboard else {
             return;
         };
