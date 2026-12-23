@@ -1540,6 +1540,26 @@ fn devops_logs_stays_on_devops() {
 }
 
 #[test]
+fn a_shell_on_a_pr_review_row_fills_the_rows_terminal_tab() {
+    big_stack(|| {
+        let mut state = FakeState::sample();
+        state.rows[0].kind = pabrica_core::RowKind::PrReview;
+        let row = state.rows[0].id.clone();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, state);
+        ws.update_in(cx, |w, window, cx| {
+            let to = pabrica_core::Route::Entity(pabrica_core::EntityRef::Row(row));
+            w.go(to, window, cx)
+        });
+        settle(cx);
+        cx.simulate_keystrokes("ctrl-t");
+        settle(cx);
+        let b = cx.debug_bounds("detail-terminal").expect("the terminal");
+        assert!(b.size.height > gpui::px(200.), "{b:?}");
+    });
+}
+
+#[test]
 fn log_empty_states_wrap_inside_a_narrow_window() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();

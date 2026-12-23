@@ -11,7 +11,7 @@ use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Sizable, WindowExt as _, h_flex, v_flex};
 use pabrica_core::{AgentId, BoardFilter, Phase, RowView, TaskId, TaskStatus, TaskView};
 
 use super::keys::{self, *};
@@ -375,6 +375,10 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                     .on_action(cx.listener(|this, _: &OpenShell, window, cx| {
                         if this.detail.is_none() {
                             this.open_selected(cx);
+                        }
+                        if this.detail.is_none() {
+                            let why = "Select a row first, then open its shell.";
+                            return window.push_notification(why, cx);
                         }
                         this.with_detail(cx, |d, cx| d.open_shell(window, cx))
                     }))

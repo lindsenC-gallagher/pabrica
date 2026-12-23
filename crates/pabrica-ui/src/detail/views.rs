@@ -390,7 +390,7 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
                 .justify_between()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child({
+                .child(div().flex_1().min_w_0().child({
                     let what = if pane.shell() {
                         "A shell in this row's worktree. Close ends it."
                     } else {
@@ -400,7 +400,7 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
                         Some(w) => format!("{what}  {w}."),
                         None => what.to_owned(),
                     }
-                })
+                }))
                 .child(
                     Button::new("hand-back")
                         .label(if pane.shell() {
@@ -413,7 +413,13 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
                         .on_click(cx.listener(|this, _, _, cx| this.hand_back(cx))),
                 ),
         )
-        .child(div().flex_1().min_h_0().child(term))
+        .child(
+            div()
+                .debug_selector(|| "detail-terminal".into())
+                .flex_1()
+                .min_h_0()
+                .child(term),
+        )
         .into_any_element()
 }
 

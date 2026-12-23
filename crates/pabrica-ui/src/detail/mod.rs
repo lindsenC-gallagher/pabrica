@@ -1388,8 +1388,11 @@ impl Render for DetailPane {
                     .child(s.clone()),
             );
         }
-        let terminal_tab =
-            matches!(self.target, DetailTarget::Task(_)) && self.tab == TASK_TAB_TERMINAL;
+        let terminal_tab = match self.target {
+            DetailTarget::Task(_) => self.tab == TASK_TAB_TERMINAL,
+            DetailTarget::Row(_) => self.tab == ROW_TAB_TERMINAL,
+            _ => false,
+        };
         // A terminal sizes itself to its slot, so it must not sit in a scroll view.
         // The markdown drawn: make new blocks, then paint the character cursor over them.
         let caret_mode = {

@@ -13,6 +13,7 @@ impl Workspace {
     /// `pabrica::OpenPalette`, `query:<text>` to type into the palette, `confirm` to press Enter
     /// in it, `notify:<title>` to raise a notification, `settings:<section>` to open Settings, or
     /// `board::SelectDown*40` to send a page action to the focused view, or
+    /// `shell:<row id>` to open a shell on a row's Terminal tab, or
     /// `lightbox:<mermaid>` to open the diagram viewer, or `workitem:<id>` to open a sample
     /// work item's detail, or `preview:<id>` to open it as a notification does, or `width:sidebar=320` / `width:detail=700` to size a side panel.
     #[cfg(debug_assertions)]
@@ -81,6 +82,14 @@ impl Workspace {
                         });
                         if let Some(v) = view {
                             v.update(cx, |f, cx| f.open_rel(&rel, window, cx));
+                        }
+                    }
+                    // `shell:row_review`: a shell on the row's Terminal tab. A start-up step, not
+                    // an API route: agents must not open shells.
+                    Some(("shell", id)) => {
+                        ws.go(Route::Entity(EntityRef::Row(id.into())), window, cx);
+                        if let Some((d, _)) = &ws.detail {
+                            d.update(cx, |d, cx| d.open_shell(window, cx));
                         }
                     }
                     Some(("preview", id)) => {
