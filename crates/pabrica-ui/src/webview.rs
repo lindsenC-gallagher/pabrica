@@ -10,8 +10,8 @@ pub mod bridge;
 pub mod cover;
 #[cfg(test)]
 pub(crate) mod edge_test;
-pub mod keys;
 pub(crate) mod keyboard;
+pub mod keys;
 mod pane;
 mod work_items;
 
