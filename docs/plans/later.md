@@ -6,9 +6,9 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Files tab: a worktree can be removed while it has unsaved text (2026-12-23).** The check before the removal looks only at git, so it does not see text that is not saved yet. The text is kept, and quitting offers to copy it, but it can no longer be saved to its file. Let the check ask the window first.
 
-- **REST: secrets under 6 characters are not hidden in a response (2026-12-23).** Hiding a short one would also hide ordinary text that happens to match. Decide whether to hide them anyway, or to warn when one is stored.
+- **REST: secrets under 6 characters are not hidden in a response (2026-12-23).** Hiding a short one would also hide ordinary text that happens to match. Decide whether to hide them anyway, or to warn when one is stored. **Done (2026-12-24, f7acd46):** it warns when one is stored.
 
-- **REST: Make secret does not clear the clipboard (2026-12-23).** If you copied the value before, it is still there. Decide whether pabrica should clear it when the clipboard holds that exact value.
+- **REST: Make secret does not clear the clipboard (2026-12-23).** If you copied the value before, it is still there. Decide whether pabrica should clear it when the clipboard holds that exact value. **Done (2026-12-24, f7acd46):** yes, only when the clipboard holds exactly that value.
 
 - **Files tab: two rows on one folder keep one unsaved text for each file (2026-12-23).** When both rows have edits to the same file and both tabs close, only the last one's text is kept. Keep one for each row, or ask on the second close. **Done (2026-12-23):** one for each row.
 
@@ -20,7 +20,7 @@ Ideas and leftovers we agreed to park. Newest first.
   - **Behaviour to check on every page:** fetch only while the page is open, a menu with tick boxes does not close on a click, and every model picker offers all models and an effort level.
 
 - **Unfinished work from 2026-12-23, on branches.** Work stopped at 16:40. None of it has been reviewed, and most has not been compiled.
-  - `wip/unfinished-2026-12-23`: everything else that was not committed. AB# links. (Undo after a reload in the Files tab is done.) (The target PR on draft cards and Shift+M asking once are done.) It may overlap with the other branches.
+  - `wip/unfinished-2026-12-23`: everything else that was not committed. AB# links. (Undo after a reload in the Files tab is done.) (The target PR on draft cards and Shift+M asking once are done.) It may overlap with the other branches. **Checked (2026-12-24):** nearly all of the four `wip/` branches is on main, and the few lines that are not were rewritten there. They can be deleted once you agree.
   - **CPU panel:** the query is tested. Put it in the overview dashboard once the new version runs. **Done (2026-12-23).**
 
 - **A `retro` skill in this repo (2026-12-23).** **Done (2026-12-23):** `.claude/skills/retro`, run with `/retro`. The rules from its first run wait for my answer. "add a skill in this repo called retro that writes notes based on things that ive corrected so many times and you get it wrong". It looks through past sessions for corrections I made more than once, and writes each as a short rule in the notes that every agent reads first. It shows me the notes before it saves them.
@@ -253,7 +253,7 @@ Ideas and leftovers we agreed to park. Newest first.
   - **Decided (2026-12-21):** bundle `tsgo` with the build, next to `pabrica.exe`, rather than downloading it on first use. The next server after it is C# (`csharp-ls`), for command-centre.
 
 - **PagerDuty: on-call shift alerts and alert runbook dashboards, no incident rows (2026-12-20; details to be clarified with the user).**
-  - **Decided (2026-12-21):** drop incident rows now, without waiting for runbooks. A runbook is a notebook-like file: runnable cells (log query, kube, canary or other check, diagram) in order, like Jupyter. Matching rules and the cell format are still open.
+  - **Decided (2026-12-21):** drop incident rows now, without waiting for runbooks. A runbook is a notebook-like file: runnable cells (log query, kube, canary or other check, diagram) in order, like Jupyter. Matching rules and the cell format are still open. **Proposal (2026-12-24):** `docs/plans/runbooks.md`, with four questions for you. The file reader and the matching are built (a8ec5dd). The page comes behind a switch that is off.
   - **Drop incident rows.** The user does not want PagerDuty incidents as rows on the board. Remove the Incident row kind and the Investigate task flow (80a5943, rules editor 355fecf) in favour of the dashboards below. **Done (2026-12-22):** `RowKind::Incident`, the incident Investigate brief, `pagerduty.rules`, `pagerduty.auto_investigate`, the Settings rules editor and the row's Acknowledge/Resolve buttons are gone. A new incident now only notifies (Open goes to its PagerDuty page) and shows on the DevOps list. Store migration 6 turns old incident rows into closed personal rows. `TaskKind::Investigate` stays, since bug rows use it.
   - **Shift alerts.** Read the user's on-call from PagerDuty `/oncalls` (needs a user token or OAuth sign-in) and notify when a shift starts and shortly before (lead time configurable). A shift start can open a chosen runbook dashboard. **Done (2026-12-22):** a notification `pagerduty.shift_lead_mins` (default 15) before each shift and one at its start, read from `/oncalls` every 5 minutes while PagerDuty is on. Whose shifts: `pagerduty.user_id`, else the token's user, else (account key) the user with `pagerduty.from_email`. `pagerduty.shift_runbook` is stored but opens nothing yet, since the runbook format is still open.
   - **Runbook dashboards per alert.** When an alert fires, open a dashboard built for that alert: which services, log groups and queries, canaries, pods and checks to show. The user writes these mappings in the UI, stored as a text file per runbook (a YAML or Markdown format, or something notebook-like with runnable cells, like a Jupyter notebook). Matched by service, alert title or urgency. Format and matching rules to be settled with the user before building.
@@ -321,7 +321,7 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Small things left from the demo walk (2026-12-23, from a walk through every page in both key styles).** The shot names are files in the walk's `shots` folder. The larger ones of that walk are fixed.
   - **Stale messages:** the pane still says "Allowed" or "Conflict" after the state moved on (wp2-n, xc2). A Merge question stays open after the PR was merged elsewhere (xc2).
-  - **REST Discard** says the wrong thing for a file that was deleted outside pabrica (vr8-wide).
+  - **REST Discard** says the wrong thing for a file that was deleted outside pabrica (vr8-wide). **Done (2026-12-24, f7acd46).**
   - **Counts:** the Board badge counts tasks, and "Blocked on me" counts rows (42-later-n).
   - **"Syncing 2 work items"** shows nearly all the time, and takes room from the footer's keys (vm6-note).
   - **Cut placeholders:** the Todo editor and the pods filter (73-edittodo, 03-Devops-s).
@@ -335,7 +335,7 @@ Ideas and leftovers we agreed to park. Newest first.
   - **`G` and `g g` on the board** do not jump to the last and first row, as they do in every list: `g` is the graveyard there. Decide whether vim style should move the graveyard to `Space w g` only.
   - **One waiting toast** keeps its card until you close it, so it can still cover cards. Two or more fold into the status bar.
 - **Reorder todos by dragging (2026-12-23).** Todos cannot be dragged to another place in their list. Rows, cards and pins can.
-- **A pipeline that begins with a pabrica step (2026-12-23).** When the very first step is one pabrica runs itself, such as Raise draft PR, it can start before "Start at" closes the earlier steps. The default pipelines are not affected. Close the earlier steps before the first settle (`State::start_at` in `pipeline.rs`).
+- **A pipeline that begins with a pabrica step (2026-12-23).** When the very first step is one pabrica runs itself, such as Raise draft PR, it can start before "Start at" closes the earlier steps. The default pipelines are not affected. Close the earlier steps before the first settle (`State::start_at` in `pipeline.rs`). **Done (2026-12-24, b718650).**
 
 ## Put off on 2026-12-23, to keep to one or two features at a time
 
