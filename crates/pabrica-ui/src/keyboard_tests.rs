@@ -18,7 +18,7 @@ pub(super) fn open(app: &mut gpui::TestAppContext) -> (Entity<Workspace>, &mut V
 }
 
 /// [`open`] on `state`.
-fn open_with(
+pub(super) fn open_with(
     app: &mut gpui::TestAppContext,
     state: FakeState,
 ) -> (Entity<Workspace>, &mut VisualTestContext) {

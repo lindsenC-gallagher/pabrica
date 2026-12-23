@@ -790,6 +790,8 @@ mod tests;
 mod window_state;
 
 #[cfg(test)]
+mod narrow_tests;
+#[cfg(test)]
 #[path = "../keyboard_tests.rs"]
 mod keyboard_tests;
 #[cfg(test)]

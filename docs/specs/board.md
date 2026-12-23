@@ -47,7 +47,7 @@ The board is the main page. It shows every open row as a lane and every task as 
 
 **Detail pane**
 
-- **Row detail** tabs: Overview (markdown body, links), Tasks, Artifacts, Decisions, PR, Work item, Timeline.
+- **Row detail** tabs: Overview (markdown body, links), Tasks, Artifacts, Decisions, PR, Work item, Timeline. Each artifact names the task it came from, such as `T7 Code review`, because every report is titled "Summary".
 - **Assignee** (U14): the task Overview's "Assignee" button opens a menu: Let pabrica pick, each enabled agent by name only (model and effort are per task, not per agent, so no skill list), and Me (no agent picks it up). Human review, Signoff and Merge offer only Me. It sends `task.assign`.
 - **Waits on** (U20): the chip counts the open tasks this one depends on. Hover lists each with its status; click opens a menu to open one.
 - **Triage comment** (U23): a blocked one shows **Fix it** (an agent applies the verdict; the reply box text goes along as a note) and **Dismiss** (closes it, nothing posted on the PR). A reply to a person's comment waiting on me shows **Post reply** (posts the summary, or the reply box text in its place, and resolves the thread) and **Discard** (closes it, nothing posted); `a` and `b` press them.

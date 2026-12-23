@@ -620,6 +620,11 @@ fn task_overview(
     body
 }
 
+/// `T7 Code review`: the task an artifact came from.
+fn artifact_task(t: &pabrica_core::Task) -> String {
+    format!("{} {}", t.short_ref(), t.kind.label())
+}
+
 /// The row's agent: runs its tasks unless a task names its own.
 fn row_agent_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> Option<gpui::AnyElement> {
     let r = pane
@@ -1306,12 +1311,25 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
                 list = list.child(m);
             }
             for (i, a) in r.artifacts.iter().enumerate() {
+                // Every task's report is titled "Summary", so its task tells them apart.
+                let task = (r.view.tasks.iter()).find(|t| Some(&t.task.id) == a.task_id.as_ref());
                 list = list
                     .child(
                         h_flex()
                             .gap_2()
                             .child(chip(format!("{:?}", a.kind), theme.muted_foreground))
-                            .child(div().text_sm().child(a.title.clone())),
+                            .child(div().text_sm().child(a.title.clone()))
+                            .children(task.map(|t| {
+                                let name = artifact_task(&t.task);
+                                div()
+                                    .debug_selector({
+                                        let name = name.clone();
+                                        move || format!("artifact-{name}")
+                                    })
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child(name)
+                            })),
                     )
                     .child(markdown(pane, format!("row-art-{i}"), &a.content_md, cx));
             }
