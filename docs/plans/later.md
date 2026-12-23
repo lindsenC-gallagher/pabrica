@@ -2,6 +2,12 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Unfinished work from 2026-12-23, on branches.** Work stopped at 16:40. None of it has been reviewed, and most has not been compiled.
+  - `wip/unsaved-text`: ways the check before quitting can still lose text (New row and New task forms on Cancel, undo after a reload and then an edit on the REST page, a todo that fails to save). **Do this first.**
+  - `wip/unfinished-2026-12-23`: everything else that was not committed. Undo after a reload in the Files tab, AB# links, the target PR named on draft cards, Shift+M asking once. It may overlap with the other branches.
+  - `wip/ask-claude-web-tab`, then `wip/pr-pane-beside-page`: Ask Claude and the PR pane on web tabs. The button (1e25ffa) was taken out of main, because a draft could post to another PR than the one on screen. Revert that revert first.
+  - **CPU panel:** the query is tested. Put it in the overview dashboard once the new version runs.
+
 - **Faster CI: finish it (2026-12-23).** Tests and the release build run side by side since `6e77f3a`. Left, on branch `wip/ci-speed`: `tsgo` goes to `target/<profile>/build/tsgo` since cargo's new folder layout, so the release artifact lacks it and the Files tab uses its fallback; the cache cleanup links the release app a second time (about 4 minutes); and `tsgo`'s files count as builds, so the cache is saved too often. To check before merging: a second build does not run `build.rs` again.
 
 - **A `retro` skill in this repo (2026-12-23).** **Done (2026-12-23):** `.claude/skills/retro`, run with `/retro`. The rules from its first run wait for my answer. "add a skill in this repo called retro that writes notes based on things that ive corrected so many times and you get it wrong". It looks through past sessions for corrections I made more than once, and writes each as a short rule in the notes that every agent reads first. It shows me the notes before it saves them.
