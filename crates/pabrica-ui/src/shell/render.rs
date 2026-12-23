@@ -26,11 +26,19 @@ impl Render for Workspace {
         if self.reported.as_ref().is_some_and(|r| r.tab != front) {
             cx.defer_in(window, |ws, _, cx| ws.report_screen(cx));
         }
+        let has_panel = self.chat_open || self.feed_open;
+        if std::mem::replace(&mut self.had_panel, has_panel) && !has_panel {
+            cx.defer_in(window, |ws, _, cx| ws.restore_detail(cx));
+        }
         let modal = layout.detail.modal;
         let detail_pinned = layout.detail.pinned && !modal;
         let board_detail =
             detail_pinned && self.page == Page::Board && self.board.read(cx).has_detail();
-        let detail_min = if (self.detail.is_some() && detail_pinned) || board_detail {
+        // The native page draws over GPUI: a panel on top of it would hide it, so they sit side by side.
+        let by_web = !modal && self.panels_dock_by_web(cx);
+        let detail_min = if by_web {
+            0.0
+        } else if (self.detail.is_some() && detail_pinned) || board_detail {
             DETAIL_MIN_W
         } else {
             0.0
@@ -41,6 +49,11 @@ impl Render for Workspace {
         let avail = f32::from(window.viewport_size().width) - sidebar_w;
         // Chat and feed take the detail pane's width and pin mode: they share the right side (U8).
         let right_w = layout.width(Side::Detail, f32::from(window.viewport_size().width));
+        let (right_w, page_min) = if by_web {
+            (beside_web(avail, right_w), 0.0)
+        } else {
+            (right_w, page_min)
+        };
         let mut panels: Vec<(f32, gpui::AnyElement)> = Vec::new();
         let feed_pinned = layout.feed_pinned && !modal;
         if self.feed_open {
@@ -64,11 +77,12 @@ impl Render for Workspace {
         .into_iter()
         .enumerate()
         .map(|(i, d)| {
-            d && if self.feed_open && i == 0 {
-                feed_pinned
-            } else {
-                detail_pinned
-            }
+            by_web
+                || d && if self.feed_open && i == 0 {
+                    feed_pinned
+                } else {
+                    detail_pinned
+                }
         });
         let pin = self
             .active_pin
@@ -279,6 +293,12 @@ impl Render for Workspace {
         v_flex()
             .relative()
             .size_full()
+            // A click in pabrica leaves the keys in a native page, so a panel beside it got none.
+            .capture_any_mouse_down(cx.listener(|ws, _, _, cx| {
+                if let Some(p) = ws.shown_web(cx) {
+                    p.read(cx).release_keys();
+                }
+            }))
             // Push-to-talk ends when Space comes up, wherever the focus is.
             .capture_key_up(cx.listener(|ws, ev: &gpui::KeyUpEvent, _, cx| {
                 ws.voice.update(cx, |v, cx| v.key_up(&ev.keystroke, cx))

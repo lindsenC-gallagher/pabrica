@@ -6755,6 +6755,7 @@ dependencies = [
  "pabrica-voice",
  "serde_json",
  "tempfile",
+ "webview2-com",
  "windows-sys 0.61.2",
  "wry",
 ]

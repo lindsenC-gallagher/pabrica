@@ -15,6 +15,9 @@ pub struct Proposal {
     /// The AI disclaimer line added when it is posted, from the chat's model and effort.
     #[serde(default)]
     pub footer: String,
+    /// The PR on screen when I asked. A card posts only when it is the chat's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<crate::PrRef>,
     /// Why posting failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

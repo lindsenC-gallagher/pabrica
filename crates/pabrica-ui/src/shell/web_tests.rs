@@ -1,0 +1,162 @@
+//! Web tabs with their side panels, in a window at the smallest size.
+
+use gpui::VisualTestContext;
+
+use super::keyboard_tests::{big_stack, open, settle};
+use super::*;
+
+const URL: &str = "https://github.com/acme/app/pull/482";
+
+/// The smallest window with a web tab on `URL`; its native view does not start in tests.
+fn with_tab(f: impl FnOnce(Entity<Workspace>, &mut VisualTestContext) + Send + 'static) {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        cx.update(|_, cx| cx.set_global(crate::webview::KeepTabs));
+        cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(700.)));
+        ws.update_in(cx, |w, window, cx| w.open_web(URL.into(), window, cx));
+        settle(cx);
+        f(ws, cx)
+    });
+}
+
+#[test]
+fn ask_claude_opens_beside_a_web_tab_about_its_pr_and_never_covers_the_page() {
+    with_tab(|ws, cx| {
+        for pinned in [true, false] {
+            cx.update(|_, cx| panel::update(cx, |p| p.detail.pinned = pinned));
+            let button = cx.debug_bounds("web-ask").expect("the toolbar button");
+            cx.simulate_click(button.center(), gpui::Modifiers::none());
+            settle(cx);
+            let (chat, page) = (
+                cx.debug_bounds("side-panel").expect("the chat"),
+                cx.debug_bounds("web-page").expect("the page"),
+            );
+            assert!(page.right() <= chat.left(), "{page:?} under {chat:?}");
+            assert!(page.size.width >= px(PAGE_MIN_W), "{page:?}");
+            assert!(chat.right() <= px(1100.), "{chat:?}");
+            ws.read_with(cx, |w, cx| {
+                assert!(w.chat_open);
+                let pane = w.shown_web(cx).expect("the tab");
+                assert!(pane.read(cx).is_shown(), "the native page is not hidden");
+                let focus = w.screen(cx).focus;
+                assert_eq!(focus, pr_from_url(URL).map(EntityRef::Pr));
+            });
+            // The key in the page closes it, opens it and closes it again.
+            for open in [false, true, false] {
+                cx.update(|_, cx| crate::webview::run_app("pabrica::AskClaude", true, cx));
+                settle(cx);
+                assert_eq!(ws.read_with(cx, |w, _| w.chat_open), open);
+            }
+        }
+    });
+}
+
+fn at(name: &'static str, cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+    cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}"))
+}
+
+fn click(name: &'static str, cx: &mut VisualTestContext) {
+    let place = at(name, cx).center();
+    cx.simulate_click(place, gpui::Modifiers::none());
+}
+
+fn go_to(ws: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext) {
+    let pane = ws.read_with(cx, |w, cx| w.shown_web(cx)).expect("the tab");
+    pane.update_in(cx, |p, window, cx| p.move_to(url, window, cx));
+    settle(cx);
+}
+
+#[test]
+fn ask_claude_on_a_pr_tab_opens_that_prs_own_chat() {
+    with_tab(|ws, cx| {
+        for url in [URL, "https://github.com/acme/app/pull/490"] {
+            let pr = EntityRef::Pr(pr_from_url(url).unwrap());
+            go_to(&ws, url, cx);
+            let before = ws.read_with(cx, |w, cx| w.chat_panel.read(cx).about().cloned());
+            assert_ne!(before.as_ref(), Some(&pr), "the last chat is about another");
+            let about = |cx: &mut VisualTestContext| {
+                ws.read_with(cx, |w, cx| {
+                    let chat = w.chat_panel.read(cx);
+                    let shown = chat.convo.chat.as_ref().and_then(|c| c.subject.clone());
+                    (chat.about().cloned(), shown)
+                })
+            };
+            click("web-ask", cx);
+            assert_eq!(about(cx).0, Some(pr.clone()), "at once");
+            settle(cx);
+            assert_eq!(about(cx).1, Some(pr), "and once loaded");
+            ws.update_in(cx, |w, window, cx| w.close_chat(window, cx));
+            settle(cx);
+        }
+    });
+}
+
+#[test]
+fn a_page_cannot_fake_the_key() {
+    with_tab(|ws, cx| {
+        let pane = ws.read_with(cx, |w, cx| w.shown_web(cx)).unwrap();
+        let (ctrl, j) = (0x11, 0x4A);
+        let says = |held: &[u16], active, cx: &mut VisualTestContext| {
+            pane.update(cx, |p, cx| p.page_key(held, active, cx))
+        };
+        // The key check needs Windows; elsewhere the message is never believed.
+        let windows = cfg!(windows);
+        assert!(!says(&[], true, cx), "no key is down");
+        assert!(!says(&[ctrl], true, cx) && !says(&[j], true, cx));
+        assert!(!says(&[ctrl, j], false, cx), "the window is behind");
+        pane.update(cx, |p, _| p.set_shown(false));
+        assert!(!says(&[ctrl, j], true, cx), "a hidden tab");
+        pane.update(cx, |p, _| p.set_shown(true));
+        assert_eq!(says(&[ctrl, j], true, cx), windows, "pressed");
+        assert!(!says(&[ctrl, j], true, cx), "again within a second");
+    });
+}
+
+#[test]
+fn half_typed_text_in_the_pane_is_back_when_the_chat_closes() {
+    with_tab(|ws, cx| {
+        ws.update_in(cx, |w, window, cx| w.go(Route::Board, window, cx));
+        settle(cx);
+        let pane =
+            |cx: &mut VisualTestContext| ws.read_with(cx, |w, cx| w.board.read(cx).detail_pane());
+        for text in ["", "half a reply"] {
+            ws.update(cx, |w, cx| {
+                let pr = DetailTarget::Pr(pr_from_url(URL).unwrap());
+                w.board.update(cx, |b, cx| b.open_detail(pr, None, cx));
+            });
+            settle(cx);
+            let typed = pane(cx).expect("the pane");
+            typed.update_in(cx, |p, window, cx| p.type_reply(text, window, cx));
+            ws.update_in(cx, |w, window, cx| w.open_chat(window, cx));
+            settle(cx);
+            assert!(pane(cx).is_none(), "one panel at a time");
+            ws.update_in(cx, |w, window, cx| w.close_chat(window, cx));
+            settle(cx);
+            let back = pane(cx).map(|p| p.entity_id());
+            let want = (!text.is_empty()).then(|| typed.entity_id());
+            assert_eq!(back, want, "{text:?}");
+        }
+    });
+}
+
+#[test]
+fn a_message_goes_out_with_the_page_shown_now() {
+    with_tab(|ws, cx| {
+        click("web-ask", cx);
+        settle(cx);
+        let pane = ws.read_with(cx, |w, cx| w.shown_web(cx)).unwrap();
+        // The page moved on and nothing told the panel.
+        pane.update(cx, |p, _| {
+            p.jump("https://github.com/acme/app/pull/490?token=s3cret")
+        });
+        cx.simulate_input("Hi");
+        cx.simulate_keystrokes("enter");
+        ws.read_with(cx, |w, cx| {
+            let sent = &w.chat_panel.read(cx).convo.messages[0];
+            assert_eq!(sent.text_md, "Hi");
+            assert_eq!(sent.context_label.as_deref(), Some("PR #490 acme/app"));
+            assert!(!w.screen(cx).summary.contains("s3cret"));
+        });
+    });
+}

@@ -171,7 +171,8 @@ Each PR and work item has its own chat, kept with the others. Claude drafts what
 3. Claude writes each draft as a fenced block, opened with four backticks: `pabrica-reply thread=<id>`, `pabrica-reply`, `pabrica-resolve thread=<id>` or `pabrica-description`.
 4. When the turn ends, `core::take_proposals` takes the blocks out of the answer. Each becomes a `Proposal` on the `ChatMessage`, with the footer (`core::ai_footer`). In a board-wide chat the blocks stay as text.
 5. `chat.approve { chat, message, proposal, approve, body }` is app-window only. Reject marks the card. Approve posts through the subject's provider (`chat::post`), with your edited `body` and the footer, then sends `ChatDeltaKind::Proposal` with the new state and refreshes the PR.
-6. A card is marked as posting while its call runs, so a second click does not post twice.
+6. A card remembers the PR on screen when you asked (`Proposal.about`). When that differs from the chat's own PR, Post is refused, the message names both PRs, and nothing is posted. Test: `a_card_asked_for_on_another_prs_page_is_not_posted`.
+7. A card is marked as posting while its call runs, so a second click does not post twice.
 
 | Card | PR | Work item |
 |---|---|---|

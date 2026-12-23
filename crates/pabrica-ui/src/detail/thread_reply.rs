@@ -24,6 +24,12 @@ pub(crate) struct ThreadReply {
     error: Option<String>,
 }
 
+impl ThreadReply {
+    pub(super) fn has_text(&self, cx: &gpui::App) -> bool {
+        self.draft.is_some() || !self.input.read(cx).value().trim().is_empty()
+    }
+}
+
 /// What Post does with the box's text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PostStep {

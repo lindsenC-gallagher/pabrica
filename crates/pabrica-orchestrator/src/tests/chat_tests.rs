@@ -106,6 +106,41 @@ async fn a_pr_has_one_chat_that_drafts_a_reply_i_edit_and_post() {
 }
 
 #[tokio::test]
+async fn a_card_asked_for_on_another_prs_page_is_not_posted() {
+    let h = H::new();
+    let own = pr_ref();
+    let other = PrRef {
+        number: own.number + 1,
+        ..own.clone()
+    };
+    let chat = h.chat_for(EntityRef::Pr(own.clone())).await;
+    for (n, (seen, posts)) in [(other, false), (own, true)].into_iter().enumerate() {
+        let mut context = ScreenContext::page_only(Page::Board);
+        context.focus = Some(EntityRef::Pr(seen));
+        h.call(Command::ChatSend {
+            chat: chat.clone(),
+            text: "Draft".into(),
+            context: Some(context),
+        })
+        .await;
+        h.sessions(1).await;
+        let text = "```pabrica-reply\nThanks.\n```";
+        h.driver.emit(0, AgentEvent::AssistantText(text.into()));
+        h.driver.emit(
+            0,
+            AgentEvent::TurnEnded {
+                is_error: false,
+                last_text: String::new(),
+            },
+        );
+        h.deltas_until(is_done).await;
+        let done = h.approve(&chat, None).await;
+        assert_eq!(done.is_ok(), posts, "{n}: {done:?}");
+        assert_eq!(h.acted().len(), usize::from(posts));
+    }
+}
+
+#[tokio::test]
 async fn only_the_window_posts_a_card_and_a_rejected_one_posts_nothing() {
     let h = H::new();
     let chat = h.chat_for(EntityRef::Pr(pr_ref())).await;

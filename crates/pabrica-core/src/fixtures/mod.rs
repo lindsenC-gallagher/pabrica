@@ -975,6 +975,20 @@ impl FakeState {
                 };
                 (Reply::Rest(Box::new(r)), vec![])
             }
+            ChatFor { target } => (
+                Reply::Chat(Box::new(crate::ChatDetail {
+                    chat: crate::Chat {
+                        id: ChatId::from(format!("chat-{}", target.key()).as_str()),
+                        title: target.key(),
+                        session: Default::default(),
+                        allow_writes: false,
+                        updated_at: now,
+                        subject: Some(target),
+                    },
+                    messages: Vec::new(),
+                })),
+                vec![],
+            ),
             other => return Err(EngineError::unsupported(other.method())),
         })
     }

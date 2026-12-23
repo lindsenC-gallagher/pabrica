@@ -53,6 +53,8 @@ struct Run {
     queued: Vec<String>,
     /// The assistant message being streamed.
     answer: Option<MessageId>,
+    /// The PR on screen when that message's question was sent.
+    about: Option<PrRef>,
     /// Card id to the CLI's permission request id.
     permissions: HashMap<String, String>,
     /// An open ask-the-user request; the next message answers it.
@@ -262,6 +264,10 @@ impl Chats {
         }
         let answer = MessageId::new();
         run.answer = Some(answer.clone());
+        run.about = match context.as_ref().and_then(|c| c.focus.as_ref()) {
+            Some(EntityRef::Pr(pr)) => Some(pr.clone()),
+            _ => None,
+        };
         let turn = match &self.list[i].detail.chat.subject {
             Some(s) => format!(
                 "{}\n\n{}",
@@ -737,6 +743,17 @@ impl Chats {
             EngineError::new(ErrorCode::Rule, "this chat is not about a PR or work item")
         })?;
         let p = self.card(i, message, proposal)?.clone();
+        if let (EntityRef::Pr(own), Some(asked)) = (&subject, &p.about)
+            && own != asked
+        {
+            return Err(EngineError::new(
+                ErrorCode::Rule,
+                format!(
+                    "not posted: this chat posts on {}#{}, but you asked while looking at {}#{}",
+                    own.repo, own.number, asked.repo, asked.number
+                ),
+            ));
+        }
         if !matches!(p.state, ProposalState::Proposed | ProposalState::Failed) {
             return Err(EngineError::new(
                 ErrorCode::Rule,
@@ -842,6 +859,7 @@ impl Chats {
         let mut settled = Vec::new();
         let about = self.list[i].detail.chat.subject.is_some();
         let footer = self.footer.clone();
+        let on_screen = self.runs.get(id).and_then(|r| r.about.clone());
         let mut first_reply = None;
         if let Some(m) = self.list[i]
             .detail
@@ -861,6 +879,7 @@ impl Chats {
                             action,
                             state: ProposalState::Proposed,
                             footer: footer.clone(),
+                            about: on_screen.clone(),
                             error: None,
                         }));
                     first_reply = m

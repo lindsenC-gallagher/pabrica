@@ -249,7 +249,7 @@ impl Workspace {
         }
         let web = |url: String| {
             let pr = pr_from_url(&url).map(EntityRef::Pr).into_iter().collect();
-            (format!("Web tab: {url}"), pr)
+            (format!("Web tab: {}", bare_url(&url)), pr)
         };
         if self.term_active {
             let title = self.term.as_ref().map_or("", |(_, _, t)| t.as_str());
@@ -257,7 +257,7 @@ impl Workspace {
         }
         if let Some(tab) = self.active_tab.and_then(|i| self.tabs.get(i)) {
             return Some(match tab {
-                Tab::Web(p, _) => web(p.read(cx).url().to_owned()),
+                Tab::Web(p, _) => web(p.read(cx).live_url()),
                 Tab::Files { row, title, .. } => (
                     format!("Files tab: {title}"),
                     vec![EntityRef::Row(row.clone())],
@@ -266,7 +266,7 @@ impl Workspace {
             });
         }
         let (pin, _) = self.active_pin.and_then(|i| self.pinned.get(i))?;
-        Some(web(pin.read(cx).url().to_owned()))
+        Some(web(pin.read(cx).live_url()))
     }
 
     pub(super) fn screen(&self, cx: &gpui::App) -> ScreenContext {
@@ -324,7 +324,12 @@ impl Workspace {
         for p in keep.others() {
             match p {
                 RightPanel::Detail => {
-                    self.detail = None;
+                    // A half-typed reply is put aside, and comes back when the panel closes.
+                    if let Some(d) = self.detail.take()
+                        && d.0.read(cx).has_typed(cx)
+                    {
+                        self.aside.push(d);
+                    }
                     self.board.update(cx, |b, cx| b.drop_detail(cx));
                 }
                 RightPanel::Chat => self.chat_open = false,
@@ -332,6 +337,31 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// The chat or the notifications closed: a pane put aside for them comes back.
+    pub(super) fn restore_detail(&mut self, cx: &mut Context<Self>) {
+        if self.detail.is_none() && !self.board.read(cx).has_detail() {
+            self.detail = self.aside.pop();
+            if self.detail.is_none() {
+                self.board.update(cx, |b, cx| b.restore_detail(cx));
+            }
+            cx.notify();
+        }
+    }
+
+    /// Ask Claude: on a PR's web tab it opens that PR's own chat, as cards post on the chat's PR.
+    pub(super) fn ask_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pr = (self.shown_web(cx).and_then(|_| self.screen(cx).focus))
+            .filter(|e| matches!(e, EntityRef::Pr(_)));
+        self.open_chat(window, cx);
+        if let Some(pr) = pr {
+            self.chat_panel.update(cx, |c, cx| {
+                if c.about() != Some(&pr) {
+                    c.open_subject(pr, None, cx);
+                }
+            });
+        }
     }
 
     pub(super) fn open_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -588,6 +618,35 @@ impl Workspace {
             Page::Timesheet => self.timesheet.clone().into_any_element(),
             Page::Prs => self.prs.clone().into_any_element(),
             Page::Settings => self.settings.clone().into_any_element(),
+        }
+    }
+}
+
+/// A page's address for Claude: no user name, query or fragment, as sign-in codes are in those.
+fn bare_url(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.split(':').next().unwrap_or_default().to_owned();
+    };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.rsplit('@').next().unwrap_or(host);
+    format!("{scheme}://{host}/{path}")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn claude_gets_a_page_address_without_its_secrets() {
+        for (url, want) in [
+            (
+                "https://me:pw@a.example/cb/x?code=s3cret&b=1#t=s3cret",
+                "https://a.example/cb/x",
+            ),
+            ("https://a.example?sig=s3cret", "https://a.example/"),
+            ("https://a.example/#s3cret", "https://a.example/"),
+            ("data:text/html,s3cret", "data"),
+        ] {
+            assert_eq!(super::bare_url(url), want);
         }
     }
 }

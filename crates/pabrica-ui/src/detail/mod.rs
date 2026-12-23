@@ -857,6 +857,22 @@ impl DetailPane {
         }
     }
 
+    /// Text is typed here that closing the pane would lose.
+    pub(crate) fn has_typed(&self, cx: &gpui::App) -> bool {
+        let area = |i: &Entity<TextareaState>| !i.read(cx).value().trim().is_empty();
+        self.desc_edit.is_some()
+            || self.title_edit.is_some()
+            || self.reply.iter().chain(&self.answers.boxes).any(area)
+            || (self.signoff.note.iter()).any(|n| !n.read(cx).value().trim().is_empty())
+            || (self.thread_reply.iter()).any(|r| r.has_text(cx))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_reply(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.reply_input(window, cx);
+        input.update(cx, |i, cx| i.set_value(text.to_owned(), window, cx));
+    }
+
     fn reply_input(
         &mut self,
         window: &mut Window,

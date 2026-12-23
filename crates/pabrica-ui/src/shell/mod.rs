@@ -198,6 +198,10 @@ pub struct Workspace {
     settings: Entity<SettingsPage>,
     /// Detail of the entity opened from search, history or a toast.
     detail: Option<(Entity<DetailPane>, Subscription)>,
+    /// Panes with text half typed, closed by the chat or the notifications.
+    aside: Vec<(Entity<DetailPane>, Subscription)>,
+    /// The chat or the notifications were open in the last frame.
+    had_panel: bool,
     /// Web view tabs, like a browser's; hidden ones stay loaded.
     tabs: Vec<Tab>,
     /// The temporary terminal tab, such as the AWS sign-in. Like the preview it is a temp tab: one at
@@ -535,6 +539,8 @@ impl Workspace {
             restore,
             feed_open: false,
             chat_open: false,
+            aside: Vec::new(),
+            had_panel: false,
             leader: None,
             reported: None,
             focus,
@@ -555,6 +561,24 @@ impl Workspace {
             },
             cx,
         );
+        let (this, handle) = (cx.entity().downgrade(), window.window_handle());
+        crate::webview::set_runner(
+            move |name, in_page, cx| {
+                let this = this.clone();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        this.update(cx, |ws, cx| ws.run_from_page(name, in_page, window, cx))
+                    });
+                });
+            },
+            cx,
+        );
+        let this = cx.entity().downgrade();
+        ws.chat_panel.update(cx, |c, _| {
+            c.fresh = Some(std::rc::Rc::new(move |cx| {
+                Some(this.upgrade()?.read(cx).screen(cx))
+            }));
+        });
         ws.load_config(true, window, cx);
         ws.start_window_state(window, cx);
         ws.load_theme(cx);
@@ -692,6 +716,12 @@ pub fn docked(avail: f32, detail_min: f32, panels: &[f32]) -> Vec<bool> {
         .collect()
 }
 
+/// The width of a panel beside a web page: the page keeps `PAGE_MIN_W` until the panel is at
+/// its own minimum.
+pub fn beside_web(avail: f32, w: f32) -> f32 {
+    w.min(avail - PAGE_MIN_W).max(panel::DETAIL_MIN)
+}
+
 fn side_panel(w: f32, cx: &Context<Workspace>) -> gpui::Div {
     let theme = cx.theme();
     use gpui::InteractiveElement as _;
@@ -753,3 +783,5 @@ mod window_state;
 #[cfg(test)]
 #[path = "../keyboard_tests.rs"]
 mod keyboard_tests;
+#[cfg(test)]
+mod web_tests;

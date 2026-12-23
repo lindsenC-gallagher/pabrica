@@ -14,6 +14,8 @@ pub mod keys;
 mod pane;
 mod work_items;
 
+#[cfg(test)]
+pub(crate) use pane::KeepTabs;
 pub use pane::{CloseTab, NewTab, WebPane};
 
 /// Hosts that are always code hosts, with or without an account for them.
@@ -196,6 +198,8 @@ pub enum PageMessage {
     Key(String),
     /// Ctrl+\ Ctrl+N: give the keys back to the app, as in the terminal.
     Release,
+    /// One of the app's own keys, pressed in the page; the action is from `keys::APP_ACTIONS`.
+    App(&'static str),
     /// A script pabrica ran in the page reports back; `bridge` checks its id and site.
     Script { id: String, body: Value },
     /// The PRs page's script: a click on a link that leaves the inbox; `external` is Ctrl held.
@@ -221,6 +225,10 @@ impl PageMessage {
             "copy" => Some(PageMessage::Copy(v.get("text")?.as_str()?.to_owned())),
             "close" => Some(PageMessage::Close),
             "release" => Some(PageMessage::Release),
+            "app" => {
+                let name = v.get("action")?.as_str()?;
+                (keys::APP_ACTIONS.into_iter().find(|a| *a == name)).map(PageMessage::App)
+            }
             "pabrica.script" => Some(PageMessage::Script {
                 id: v.get("id")?.as_str()?.to_owned(),
                 body: v.clone(),
@@ -288,6 +296,7 @@ pub fn page_may_send(policy: &LinkPolicy, from: &str, message: &PageMessage) -> 
         PageMessage::Close
             | PageMessage::Key(_)
             | PageMessage::Release
+            | PageMessage::App(_)
             | PageMessage::Script { .. }
     ) || policy.is_code_link(from)
 }
@@ -453,6 +462,25 @@ pub fn open_here(url: &str, cx: &mut App) {
     }
 }
 
+/// Runs one of the app's own actions by name, for a web page's toolbar and keys.
+struct Runner(std::rc::Rc<RunFn>);
+
+type RunFn = dyn Fn(&'static str, bool, &mut App);
+
+impl Global for Runner {}
+
+/// Registers the function that runs an app action; its flag says the page had the keys.
+pub fn set_runner(f: impl Fn(&'static str, bool, &mut App) + 'static, cx: &mut App) {
+    cx.set_global(Runner(std::rc::Rc::new(f)));
+}
+
+/// Runs the app action `name`; `in_page` when its key was pressed in the page.
+pub fn run_app(name: &'static str, in_page: bool, cx: &mut App) {
+    if let Some(run) = cx.try_global::<Runner>().map(|r| r.0.clone()) {
+        run(name, in_page, cx);
+    }
+}
+
 /// The right-click menu items for a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkAction {
@@ -587,6 +615,18 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_page_may_run_only_the_listed_app_actions() {
+        let ask = PageMessage::parse(r#"{"kind":"app","action":"pabrica::AskClaude"}"#);
+        assert_eq!(ask, Some(PageMessage::App("pabrica::AskClaude")));
+        let any = "https://example.org/";
+        assert!(page_may_send(&LinkPolicy::default(), any, &ask.unwrap()));
+        for other in ["pabrica::Quit", "pabrica::NewChat", "board::NewRow"] {
+            let m = format!(r#"{{"kind":"app","action":"{other}"}}"#);
+            assert_eq!(PageMessage::parse(&m), None, "{other}");
+        }
+    }
 
     fn config() -> Value {
         json!({

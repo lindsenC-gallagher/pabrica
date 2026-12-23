@@ -482,12 +482,18 @@ impl Conversation {
     }
 }
 
+type ReadScreen = dyn Fn(&gpui::App) -> Option<ScreenContext>;
+
 /// The Ask Claude side panel.
 pub struct ChatPanel {
     engine: EngineHandle,
     pub(crate) convo: Conversation,
     chats: Vec<Chat>,
     context: Option<ScreenContext>,
+    /// What is on screen right now, read before each send.
+    pub(crate) fresh: Option<std::rc::Rc<ReadScreen>>,
+    /// The PR or work item whose chat is loading.
+    opening: Option<EntityRef>,
     include_context: bool,
     pub(crate) input: Entity<InputState>,
     scroll: ScrollHandle,
@@ -690,6 +696,8 @@ impl ChatPanel {
             convo: Conversation::default(),
             chats: Vec::new(),
             context: None,
+            fresh: None,
+            opening: None,
             include_context: true,
             input,
             scroll: ScrollHandle::new(),
@@ -759,6 +767,19 @@ impl ChatPanel {
         cx.notify();
     }
 
+    /// Reads the screen again, as a page can move on without telling the panel.
+    fn refresh_context(&mut self, cx: &mut Context<Self>) {
+        if let Some(now) = self.fresh.clone().and_then(|read| read(cx)) {
+            self.set_context(now, cx);
+        }
+    }
+
+    /// What the chat shown, or the one loading, is about: its cards post there.
+    pub(crate) fn about(&self) -> Option<&EntityRef> {
+        let shown = self.convo.chat.as_ref().and_then(|c| c.subject.as_ref());
+        self.opening.as_ref().or(shown)
+    }
+
     /// Puts the cursor in the message box.
     pub fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.focus(window, cx));
@@ -771,6 +792,7 @@ impl ChatPanel {
 
     /// Starts an empty chat; the engine creates it on the first message.
     pub fn new_chat(&mut self, cx: &mut Context<Self>) {
+        self.opening = None;
         self.convo = Conversation::default();
         self.speak_answer = false;
         self.refresh_chats(cx);
@@ -817,7 +839,7 @@ impl ChatPanel {
                 .map(|c| c.id.clone());
             let _ = this.update(cx, |this, cx| {
                 this.chats = chats;
-                if let Some(id) = latest {
+                if let Some(id) = latest.filter(|_| this.opening.is_none()) {
                     this.open_chat(id, cx);
                 }
                 cx.notify();
@@ -827,10 +849,15 @@ impl ChatPanel {
     }
 
     fn open_chat(&mut self, id: ChatId, cx: &mut Context<Self>) {
+        self.opening = None;
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let reply = engine.call(Command::ChatGet { id }).await;
             let _ = this.update(cx, |this, cx| {
+                // A PR's chat was asked for meanwhile.
+                if this.opening.is_some() {
+                    return;
+                }
                 match reply {
                     Ok(Reply::Chat(d)) => {
                         this.convo.load(*d);
@@ -877,6 +904,7 @@ impl ChatPanel {
         if text.is_empty() || (self.convo.busy && self.convo.id().is_none()) {
             return;
         }
+        self.refresh_context(cx);
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         self.speak_answer = false;
         self.ask(text, cx);
@@ -899,6 +927,7 @@ impl ChatPanel {
         if text.is_empty() {
             return;
         }
+        self.refresh_context(cx);
         let context = outgoing_context(self.context.as_ref(), self.include_context);
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         cx.emit(ChatPanelEvent::Close);
@@ -920,6 +949,10 @@ impl ChatPanel {
     }
 
     fn ask(&mut self, text: String, cx: &mut Context<Self>) {
+        // The chat has no id yet to send to.
+        if self.opening.is_some() {
+            return;
+        }
         let context = outgoing_context(self.context.as_ref(), self.include_context);
         let label = context.as_ref().map(context_label);
         let engine = self.engine.clone();
@@ -1013,9 +1046,24 @@ impl ChatPanel {
         cx: &mut Context<Self>,
     ) {
         let engine = self.engine.clone();
+        // The old chat goes at once: a message sent while this loads must not land in it.
+        self.convo = Conversation {
+            busy: true,
+            ..Default::default()
+        };
+        self.opening = Some(target.clone());
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let reply = engine.call(Command::ChatFor { target }).await;
+            let reply = (engine.call(Command::ChatFor {
+                target: target.clone(),
+            }))
+            .await;
             let _ = this.update(cx, |this, cx| {
+                // Another chat was opened meanwhile.
+                if this.opening.take_if(|o| *o == target).is_none() {
+                    return;
+                }
+                this.convo.busy = false;
                 match reply {
                     Ok(Reply::Chat(d)) => {
                         this.convo = Conversation::default();
@@ -1485,7 +1533,10 @@ impl ChatPanel {
                     .label(q)
                     .outline()
                     .small()
-                    .on_click(cx.listener(move |p, _, _, cx| p.ask(q.to_owned(), cx))),
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        p.refresh_context(cx);
+                        p.ask(q.to_owned(), cx)
+                    })),
             );
         }
         col
@@ -2197,6 +2248,7 @@ mod card_tests {
             },
             state,
             footer: String::new(),
+            about: None,
             error: None,
         };
         let mut c = Conversation {

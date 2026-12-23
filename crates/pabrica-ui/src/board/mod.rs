@@ -46,6 +46,8 @@ pub struct BoardView {
     hscroll: ScrollHandle,
     agents: Vec<Agent>,
     detail: Option<Entity<DetailPane>>,
+    /// Panes with text half typed, closed by another panel.
+    aside: Vec<Entity<DetailPane>>,
     /// The kind a quick-added row gets without a `kind:` prefix.
     new_row_kind: RowKind,
     /// Repos from config, for the new-row form, and the one picked there.
@@ -180,6 +182,7 @@ impl BoardView {
             hscroll: ScrollHandle::new(),
             agents: Vec::new(),
             detail: None,
+            aside: Vec::new(),
             new_row_kind: RowKind::Feature,
             repos: Vec::new(),
             repo_remotes: Vec::new(),
@@ -656,6 +659,12 @@ impl BoardView {
         tab: Option<usize>,
         cx: &mut Context<Self>,
     ) {
+        // One put aside with half-typed text comes back as it was.
+        if self.detail.is_none()
+            && let Some(i) = (self.aside.iter()).position(|d| d.read(cx).target() == &target)
+        {
+            self.detail = Some(self.aside.remove(i));
+        }
         match &self.detail {
             Some(d) => d.update(cx, |d, cx| {
                 if d.target() != &target {
@@ -700,7 +709,18 @@ impl BoardView {
 
     /// Closes the pane without taking focus, for another right-side panel opening (U8).
     pub(crate) fn drop_detail(&mut self, cx: &mut Context<Self>) {
-        if self.detail.take().is_some() {
+        if let Some(d) = self.detail.take() {
+            if d.read(cx).has_typed(cx) {
+                self.aside.push(d);
+            }
+            cx.notify();
+        }
+    }
+
+    /// The panel that closed the pane is gone: a half-typed one comes back.
+    pub(crate) fn restore_detail(&mut self, cx: &mut Context<Self>) {
+        if self.detail.is_none() {
+            self.detail = self.aside.pop();
             cx.notify();
         }
     }

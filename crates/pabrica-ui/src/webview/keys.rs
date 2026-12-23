@@ -127,6 +127,91 @@ pub fn update_script(cfg: &WebKeysConfig) -> String {
     )
 }
 
+/// The app's own actions that a key in the page runs, as `pabrica::` names.
+pub const APP_ACTIONS: [&str; 1] = ["pabrica::AskClaude"];
+
+/// The keys in the page for [`APP_ACTIONS`], as the page script spells them. A page can only
+/// spare a key held with Ctrl or Alt, so a leader path or a plain key falls back to the default.
+pub fn app_keys(keys: &crate::keymap::ActiveKeys) -> Value {
+    let chord = |k: &str| {
+        let k = gpui::Keystroke::parse_with_os(k, gpui::OperatingSystem::Windows).ok()?;
+        let m = k.modifiers;
+        let held = |on: bool, name: &'static str| if on { name } else { "" };
+        (m.control || m.alt).then(|| {
+            let (c, a, s) = (
+                held(m.control, "ctrl-"),
+                held(m.alt, "alt-"),
+                held(m.shift, "shift-"),
+            );
+            format!("{c}{a}{s}{}", k.key)
+        })
+    };
+    let map: Map<String, Value> = crate::keymap::SHORTCUTS
+        .iter()
+        .filter_map(|s| {
+            let name = (s.action)().name();
+            let name = APP_ACTIONS.iter().find(|n| **n == name)?;
+            let key = chord(&keys.keys(s)).or_else(|| chord(s.keys))?;
+            Some((key, json!(name)))
+        })
+        .collect();
+    Value::Object(map)
+}
+
+/// Whether the key for the action `name` is down, given the Windows key codes `held` down.
+/// A page can post the message itself, so the keyboard decides.
+pub fn app_key_held(keys: &crate::keymap::ActiveKeys, name: &str, held: &[u16]) -> bool {
+    let map = app_keys(keys);
+    (map.as_object().into_iter().flatten())
+        .filter(|(_, n)| *n == name)
+        .any(|(chord, _)| {
+            let mut key = chord.as_str();
+            for (prefix, code) in [("ctrl-", 0x11), ("alt-", 0x12), ("shift-", 0x10)] {
+                if let Some(rest) = key.strip_prefix(prefix) {
+                    if !held.contains(&code) {
+                        return false;
+                    }
+                    key = rest;
+                }
+            }
+            super::pane::key_code(key).is_some_and(|k| held.contains(&k))
+        })
+}
+
+/// The key in the page for the action `name`, as people write it.
+pub fn app_key_label(keys: &crate::keymap::ActiveKeys, name: &str) -> Option<String> {
+    let map = app_keys(keys);
+    let (key, _) = map.as_object()?.iter().find(|(_, n)| *n == name)?;
+    Some(crate::keymap::display_keys(key))
+}
+
+/// An init script of its own, so these work on every site, with the vim keys on or off.
+pub fn app_script(keys: &crate::keymap::ActiveKeys) -> String {
+    APP_SCRIPT.replace("__APP_KEYS__", &app_keys(keys).to_string())
+}
+
+/// Hands changed keys to an open page.
+pub fn app_update_script(keys: &crate::keymap::ActiveKeys) -> String {
+    format!(
+        "window.__pabricaApp && window.__pabricaApp.set({});",
+        app_keys(keys)
+    )
+}
+
+const APP_SCRIPT: &str = r#"(() => {
+  if (window.top !== window || window.__pabricaApp) return;
+  let keys = __APP_KEYS__;
+  window.addEventListener('keydown', e => {
+    if (!e.isTrusted || e.isComposing || e.metaKey) return;
+    const k = (e.ctrlKey ? 'ctrl-' : '') + (e.altKey ? 'alt-' : '') + (e.shiftKey ? 'shift-' : '') + e.key.toLowerCase();
+    if (!Object.hasOwn(keys, k)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!e.repeat) window.ipc.postMessage(JSON.stringify({ kind: 'app', action: keys[k] }));
+  }, true);
+  window.__pabricaApp = { set: k => { keys = k; } };
+})();"#;
+
 const SCRIPT: &str = r#"(() => {
   if (window.top !== window || window.__pabricaKeys) return;
   let cfg = __PABRICA_KEYS__;
@@ -317,6 +402,24 @@ mod tests {
             active_keys(&WebKeysConfig::default(), "a.b").len(),
             KEYS.len()
         );
+    }
+
+    #[test]
+    fn ask_claude_has_a_key_in_the_page_in_both_key_styles() {
+        use crate::keymap::{ActiveKeys, KeymapStyle};
+        let ask = "pabrica::AskClaude";
+        for style in [KeymapStyle::Default, KeymapStyle::Vim] {
+            let keys = ActiveKeys::resolve(&Default::default(), style).0;
+            assert_eq!(app_keys(&keys), json!({ "ctrl-j": ask }), "{style:?}");
+            assert!(app_script(&keys).contains(r#"{"ctrl-j":"pabrica::AskClaude"}"#));
+        }
+        let mine = |k: &str| {
+            let raw = BTreeMap::from([(ask.to_owned(), k.to_owned())]);
+            app_keys(&ActiveKeys::resolve(&raw, KeymapStyle::Default).0)
+        };
+        assert_eq!(mine("alt-shift-q"), json!({ "alt-shift-q": ask }));
+        // A plain key would be taken from the page's own text and keys.
+        assert_eq!(mine("q"), json!({ "ctrl-j": ask }));
     }
 
     #[test]
