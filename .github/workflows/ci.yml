@@ -55,6 +55,7 @@ jobs:
         run: scripts/ci-cache.ps1 'clippy --workspace --all-targets --locked' 'test --workspace --locked --no-run'
 
   # Its own job, so the test results don't wait for it.
+  # So its artifact can come from a commit whose tests failed: take one only from a green run.
   release:
     name: release (${{ matrix.os }})
     strategy:
