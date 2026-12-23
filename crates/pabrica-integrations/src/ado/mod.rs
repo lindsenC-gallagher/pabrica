@@ -773,6 +773,16 @@ impl Provider for AdoProvider {
         Err(ProviderError::Unsupported)
     }
 
+    fn has_copy(&self, target: &EntityRef) -> bool {
+        let EntityRef::WorkItem(wi) = target else {
+            return false;
+        };
+        let copy = self
+            .client
+            .cached_json::<AdoWorkItem>(&format!("detail {wi}"));
+        copy.is_some()
+    }
+
     async fn work_item_detail(
         &self,
         wi: &WorkItemRef,

@@ -549,12 +549,15 @@ impl Core {
             return;
         };
         let target = EntityRef::Pr(pr.clone());
-        if let Some(e) = self.failed_lately(&target).filter(|_| !fresh) {
-            if let Some(r) = reply {
+        // With no `reply` it is for an event, which nothing asks for again.
+        let failed = || self.failed_lately(&*p, &target).filter(|_| !fresh);
+        let reply = match reply.map(|r| (r, failed())) {
+            Some((r, Some(e))) => {
                 let _ = r.send(Err(e));
+                return;
             }
-            return;
-        }
+            other => other.map(|(r, _)| r),
+        };
         let (tx, clock) = (self.tx.clone(), self.deps.clock.clone());
         let failed = self.failed_details.clone();
         tokio::spawn(async move {

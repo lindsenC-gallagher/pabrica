@@ -144,12 +144,21 @@ impl Core {
         }
     }
 
-    /// Why `target` failed to load a moment ago: a pane asks again after every board change, and
-    /// a host that says no must not be asked each time.
-    pub(super) fn failed_lately(&self, target: &EntityRef) -> Option<EngineError> {
-        let failed = self.failed_details.lock().ok()?;
-        let (at, e) = failed.get(target)?;
-        (!is_stale(Some(*at), self.now(), FAILED_DETAIL_WAIT)).then(|| e.clone())
+    /// Why `target` failed to load a moment ago, unless there is a saved copy: a pane asks again
+    /// after every board change, and a host that says no must not be asked each time.
+    pub(super) fn failed_lately(
+        &self,
+        p: &dyn Provider,
+        target: &EntityRef,
+    ) -> Option<EngineError> {
+        let (at, e) = self.failed_details.lock().ok()?.get(target)?.clone();
+        let wait = !is_stale(Some(at), self.now(), FAILED_DETAIL_WAIT) && !p.has_copy(target);
+        wait.then_some(e)
+    }
+
+    /// `target` loaded, whoever asked: it is not waiting out a failure any more.
+    pub(super) fn loaded(&self, target: EntityRef, now: Timestamp) {
+        super::effects::note_detail(&self.failed_details, target, None, now);
     }
 
     /// Refreshes a detail served stale from cache, once per freshness window, in the background
@@ -162,10 +171,14 @@ impl Core {
     ) {
         let max_age = detail_max_age(&target);
         let tried = self.revalidated_at.get(&target).copied();
-        if !is_stale(fetched_at, now, max_age)
-            || !is_stale(tried, now, max_age)
-            || self.revalidating.contains(&target)
-        {
+        let changed = match &target {
+            EntityRef::Pr(pr) => self.state.pr_snapshot(pr).map(|s| s.updated_at),
+            _ => None,
+        };
+        let changed = changed.filter(|t| *t <= now);
+        // A copy from before the last change I heard of is stale at any age.
+        let old = |at: Option<Timestamp>| is_stale(at, now, max_age) || at < changed;
+        if !old(fetched_at) || !old(tried) || self.revalidating.contains(&target) {
             return;
         }
         let Some(p) = provider_of(&target).and_then(|id| self.provider(id)) else {

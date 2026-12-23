@@ -4,8 +4,8 @@ use async_trait::async_trait;
 
 use crate::http::FetchedImage;
 use pabrica_core::{
-    Identity, IntegrationEvent, MergeMethod, PrDetail, PrRef, PrSnapshot, ProviderId, RateState,
-    RemoteHit, WorkItemDetail, WorkItemDraft, WorkItemRef,
+    EntityRef, Identity, IntegrationEvent, MergeMethod, PrDetail, PrRef, PrSnapshot, ProviderId,
+    RateState, RemoteHit, WorkItemDetail, WorkItemDraft, WorkItemRef,
 };
 
 /// What the poller should watch.
@@ -99,6 +99,10 @@ pub trait Provider: Send + Sync {
         wi: &WorkItemRef,
         fresh: bool,
     ) -> Result<WorkItemDetail, ProviderError>;
+    /// Whether a detail read without `fresh` is answered from a saved copy.
+    fn has_copy(&self, _target: &EntityRef) -> bool {
+        false
+    }
     async fn search(&self, query: &str) -> Result<Vec<RemoteHit>, ProviderError>;
     async fn act(&self, action: ProviderAction) -> Result<ActOutcome, ProviderError>;
     fn rate(&self) -> RateState;

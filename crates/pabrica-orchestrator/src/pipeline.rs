@@ -332,6 +332,7 @@ impl State {
     pub(crate) fn on_merge_queued(&mut self, pr: &PrRef, now: Timestamp) {
         if let Some(s) = self.prs.iter_mut().find(|p| &p.pr == pr) {
             s.in_merge_queue = true;
+            s.updated_at = now;
         }
         for id in self.open_merges(pr) {
             let _ = self.move_task(&id, TaskStatus::InProgress, TransitionCause::Resume, now);

@@ -820,6 +820,14 @@ impl Provider for GithubProvider {
         }
     }
 
+    fn has_copy(&self, target: &EntityRef) -> bool {
+        let EntityRef::Pr(pr) = target else {
+            return false;
+        };
+        let copy = self.client.cached_json::<PrDetail>(&format!("detail {pr}"));
+        copy.is_some()
+    }
+
     async fn pr_detail(&self, pr: &PrRef, fresh: bool) -> Result<PrDetail, ProviderError> {
         let key = format!("detail {pr}");
         if !fresh && let Some(c) = self.client.cached_json::<PrDetail>(&key) {

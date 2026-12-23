@@ -295,6 +295,8 @@ struct FakeProvider {
     detail_reads: Arc<Mutex<Vec<bool>>>,
     /// When set, a non-fresh `pr_detail` answers from a cache fetched at this time.
     cached_at: Arc<Mutex<Option<Timestamp>>>,
+    /// Fresh reads fail, like a host that is down.
+    fail_fresh: Arc<Mutex<bool>>,
     /// The one work item there is, and how often it was asked for.
     work_item: Arc<Mutex<Option<WorkItemDetail>>>,
     work_item_reads: Arc<Mutex<u32>>,
@@ -336,8 +338,20 @@ impl Provider for FakeProvider {
         }
         Ok(vec![])
     }
+    fn has_copy(&self, target: &EntityRef) -> bool {
+        match target {
+            EntityRef::Pr(pr) => {
+                let known = self.details.lock().unwrap().contains_key(pr);
+                known && self.cached_at.lock().unwrap().is_some()
+            }
+            _ => self.work_item.lock().unwrap().is_some(),
+        }
+    }
     async fn pr_detail(&self, pr: &PrRef, fresh: bool) -> Result<PrDetail, ProviderError> {
         self.detail_reads.lock().unwrap().push(fresh);
+        if fresh && *self.fail_fresh.lock().unwrap() {
+            return Err(ProviderError::Http("503".into()));
+        }
         let mut d = self
             .details
             .lock()
@@ -394,6 +408,9 @@ impl Provider for FakeProvider {
         fresh: bool,
     ) -> Result<WorkItemDetail, ProviderError> {
         *self.work_item_reads.lock().unwrap() += 1;
+        if fresh && *self.fail_fresh.lock().unwrap() {
+            return Err(ProviderError::Http("503".into()));
+        }
         let d = self.work_item.lock().unwrap().clone();
         let mut d = d.ok_or_else(|| ProviderError::NotFound(wi.to_string()))?;
         d.from_cache = !fresh;

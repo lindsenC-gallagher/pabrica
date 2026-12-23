@@ -19,8 +19,8 @@ pub(crate) struct GhPlus {
     pr: Option<PrRef>,
     pub(super) findings: Option<PrFindings>,
     files: Vec<DiffFile>,
-    /// The commit `files` was asked for, and when that failed.
-    diff_of: Option<String>,
+    /// The head commit and base branch `files` was asked for, and when that failed.
+    diff_of: Option<(String, String)>,
     diff_failed: Option<std::time::Instant>,
     /// The spec whose diff is open.
     open_spec: Option<usize>,
@@ -29,11 +29,9 @@ pub(crate) struct GhPlus {
 }
 
 impl GhPlus {
-    /// Refresh asks for a failed diff again at once.
+    /// Refresh asks for the diff again at once.
     pub(super) fn retry_diff(&mut self) {
-        if self.diff_failed.take().is_some() {
-            self.diff_of = None;
-        }
+        self.diff_of = None;
     }
 }
 
@@ -65,7 +63,7 @@ pub fn locales(files: &[DiffFile], foreign: &[usize]) -> String {
 }
 
 impl DetailPane {
-    /// Loads the findings of the PR the pane shows, and its diff when there are new commits.
+    /// Loads the findings of the PR the pane shows, and its diff when its head or base changed.
     pub(super) fn load_ghplus(&mut self, pr: PrRef, cx: &mut Context<Self>) {
         if self.ghplus.pr.as_ref() != Some(&pr) {
             self.ghplus = GhPlus {
@@ -75,12 +73,15 @@ impl DetailPane {
         }
         let now = cx.background_executor().now();
         let shown = self.pr.as_ref().filter(|d| d.snapshot.pr == pr);
-        let sha = shown.map(|d| d.snapshot.head_sha.clone());
+        let of = shown.map(|d| {
+            let s = &d.snapshot;
+            (s.head_sha.clone(), s.base_branch.clone())
+        });
         let g = &mut self.ghplus;
         let retry = g.diff_failed.is_some_and(|t| now - t >= DIFF_WAIT);
-        let ask_diff = sha.is_none() || g.diff_of != sha || retry;
+        let ask_diff = of.is_none() || g.diff_of != of || retry;
         if ask_diff {
-            g.diff_of = sha;
+            g.diff_of = of;
             g.diff_failed = None;
         }
         let asked = self.target.clone();

@@ -242,7 +242,7 @@ impl Core {
                     return;
                 };
                 let target = EntityRef::WorkItem(wi.clone());
-                if let Some(e) = self.failed_lately(&target).filter(|_| !fresh) {
+                if let Some(e) = self.failed_lately(&*p, &target).filter(|_| !fresh) {
                     let _ = reply.send(Err(e));
                     return;
                 }

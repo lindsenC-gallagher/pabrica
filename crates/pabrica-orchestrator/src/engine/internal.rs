@@ -123,8 +123,14 @@ impl Core {
                 let held = std::mem::take(&mut self.held);
                 self.integration(held);
             }
-            Internal::PrDetail(d) => self.state.on_pr_detail(*d, now),
-            Internal::WorkItemDetail(d) => self.state.on_work_item_detail(*d),
+            Internal::PrDetail(d) => {
+                self.loaded(EntityRef::Pr(d.snapshot.pr.clone()), now);
+                self.state.on_pr_detail(*d, now)
+            }
+            Internal::WorkItemDetail(d) => {
+                self.loaded(EntityRef::WorkItem(d.snapshot.wi.clone()), now);
+                self.state.on_work_item_detail(*d)
+            }
             Internal::CacheServed { target, fetched_at } => {
                 self.revalidate(target, fetched_at, now)
             }

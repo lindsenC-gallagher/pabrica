@@ -254,6 +254,7 @@ impl State {
                     s.review = ReviewDecision::Approved;
                     s.checks = CheckRollup::Success;
                     s.mergeable = Mergeable::Mergeable;
+                    s.updated_at = now;
                     let s = s.clone();
                     self.out.changes.push(Change::Pr(s));
                     self.board_changed(EntityRef::Pr(p.clone()));
@@ -387,6 +388,13 @@ impl State {
     /// Fresh PR detail: cache it, link it to a row, maybe track it, maybe close rows.
     pub fn on_pr_detail(&mut self, mut d: PrDetail, now: Timestamp) {
         let pr = d.snapshot.pr.clone();
+        // A cached copy from before a poll's news, such as an approval, must not undo it.
+        if let Some(old) = self.pr_snapshot(&pr)
+            && d.from_cache
+            && d.snapshot.updated_at < old.updated_at
+        {
+            d.snapshot = old.clone();
+        }
         // A cached read can lag a merge we already saw; never reopen the same commit.
         if let Some(old) = self.pr_snapshot(&pr)
             && old.is_done()

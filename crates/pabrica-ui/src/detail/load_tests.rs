@@ -13,6 +13,7 @@ use super::*;
 struct Host {
     reads: Arc<Mutex<Vec<String>>>,
     sha: Arc<Mutex<String>>,
+    base: Arc<Mutex<String>>,
     no_diff: Arc<Mutex<bool>>,
 }
 
@@ -30,6 +31,7 @@ impl Host {
                         note(format!("pr {}", pr.number));
                         snap.pr = pr;
                         snap.head_sha = host.sha.lock().unwrap().clone();
+                        snap.base_branch = host.base.lock().unwrap().clone();
                         let d = serde_json::json!({ "snapshot": snap, "author": "ada",
                             "body_md": "", "checks": [], "threads": [], "comments": [] });
                         Ok(Reply::Pr(Box::new(serde_json::from_value(d).unwrap())))
@@ -159,6 +161,23 @@ fn a_diff_is_read_again_only_for_new_commits_or_a_minute_after_it_failed() {
             wait(engine, 1.0, cx);
             assert_eq!(host.reads(), again);
         }
+    });
+}
+
+#[test]
+fn a_diff_is_read_again_for_another_base_and_on_refresh() {
+    on_page(|host, engine, board, page, cx| {
+        wait(engine, 1.0, cx);
+        host.reads();
+        *host.base.lock().unwrap() = "release".into();
+        board();
+        wait(engine, 1.0, cx);
+        assert_eq!(host.reads(), ["pr 1", "diff 1"]);
+        let pane = page.read_with(cx, |p, _| p.pane.clone());
+        pane.update(cx, |p, cx| p.refresh_remote(cx));
+        wait(engine, 1.0, cx);
+        let diffs = host.reads().iter().filter(|r| *r == "diff 1").count();
+        assert_eq!(diffs, 1);
     });
 }
 

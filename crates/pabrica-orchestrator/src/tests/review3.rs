@@ -685,7 +685,8 @@ async fn a_stale_cached_detail_answers_at_once_then_refreshes_once() {
 #[tokio::test]
 async fn a_cached_detail_inside_its_window_costs_no_call() {
     let h = H::new();
-    let d = detail(PrState::Open, "fix", "cached");
+    let mut d = detail(PrState::Open, "fix", "cached");
+    d.snapshot.updated_at = t0() - chrono::Duration::hours(1);
     h.provider.details.lock().unwrap().insert(pr_ref(), d);
     *h.provider.cached_at.lock().unwrap() = Some(t0() - chrono::Duration::seconds(10));
     for _ in 0..3 {
@@ -829,6 +830,125 @@ async fn a_detail_that_cannot_load_is_asked_for_once_a_minute() {
     h.provider.details.lock().unwrap().insert(pr_ref(), d);
     h.engine.call(get_pr(true)).await.unwrap();
     h.engine.call(get_pr(false)).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_refresh_leaves_the_saved_copy() {
+    let h = H::new();
+    let p = &h.provider;
+    let wi = pabrica_core::fixtures::FakeState::sample().work_items[0].clone();
+    let item = pabrica_core::fixtures::sample::work_item_detail(wi.clone(), t0());
+    *p.work_item.lock().unwrap() = Some(item);
+    let mut d = detail(PrState::Open, "fix", "");
+    d.snapshot.updated_at = t0() - chrono::Duration::hours(1);
+    p.details.lock().unwrap().insert(pr_ref(), d);
+    *p.cached_at.lock().unwrap() = Some(t0() - chrono::Duration::seconds(10));
+    *p.fail_fresh.lock().unwrap() = true;
+    let mut item_ref = wi.wi.clone();
+    item_ref.provider = p.id();
+    let get_pr = |fresh| Command::PrGet {
+        pr: pr_ref(),
+        fresh,
+    };
+    let get_wi = |fresh| Command::WorkItemGet {
+        wi: item_ref.clone(),
+        fresh,
+    };
+    h.engine.call(get_pr(true)).await.unwrap_err();
+    h.engine.call(get_pr(false)).await.unwrap();
+    h.engine.call(get_wi(true)).await.unwrap_err();
+    h.engine.call(get_wi(false)).await.unwrap();
+
+    // Any read that works ends the wait: `pr.refresh`, or the one in the background.
+    let failed = || async {
+        *p.cached_at.lock().unwrap() = None;
+        let d = p.details.lock().unwrap().remove(&pr_ref()).unwrap();
+        h.engine.call(get_pr(false)).await.unwrap_err();
+        p.details.lock().unwrap().insert(pr_ref(), d);
+        h.engine.call(get_pr(false)).await.unwrap_err();
+    };
+    let loads = || async { h.engine.call(get_pr(false)).await.is_ok() };
+    *p.fail_fresh.lock().unwrap() = false;
+    failed().await;
+    h.call(Command::PrRefresh { pr: pr_ref() }).await;
+    h.until(loads).await;
+    failed().await;
+    *p.cached_at.lock().unwrap() = Some(t0() - chrono::Duration::minutes(10));
+    let before = fresh_reads(&h);
+    h.engine.call(get_pr(false)).await.unwrap();
+    h.until(|| async { fresh_reads(&h) > before }).await;
+    *p.cached_at.lock().unwrap() = None;
+    h.until(loads).await;
+}
+
+#[tokio::test]
+async fn a_review_request_is_read_although_the_pr_failed_a_moment_ago() {
+    let h = H::new();
+    let get = Command::PrGet {
+        pr: pr_ref(),
+        fresh: false,
+    };
+    h.engine.call(get).await.unwrap_err();
+    let d = detail(PrState::Open, "fix", "");
+    h.provider.details.lock().unwrap().insert(pr_ref(), d);
+    let ask = IntegrationEvent::new(EntityRef::Pr(pr_ref()), EventKind::ReviewRequested, t0());
+    h.events_in.send(vec![ask]).unwrap();
+    h.until(|| async {
+        let rows = h.board().await.rows;
+        rows.iter().any(|r| r.row.pr == Some(pr_ref()))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_saved_copy_never_undoes_an_approval() {
+    for approval in [
+        EventKind::PrApproved,
+        EventKind::PrMergeReady {
+            head_sha: "abc".into(),
+        },
+    ] {
+        let h = H::new();
+        let p = &h.provider;
+        let mut d = detail(PrState::Open, "fix", "");
+        d.snapshot.review = ReviewDecision::ReviewRequired;
+        p.details.lock().unwrap().insert(pr_ref(), d);
+        *p.cached_at.lock().unwrap() = Some(t0() - chrono::Duration::seconds(10));
+        *p.fail_fresh.lock().unwrap() = true;
+        let row = h.feature("approved").await;
+        h.call(Command::RowUpdate {
+            id: row.clone(),
+            patch: RowPatch {
+                pr: Some(Some(pr_ref())),
+                ..Default::default()
+            },
+        })
+        .await;
+        let review = || async {
+            let rows = h.board().await.rows;
+            let row = rows.into_iter().find(|r| r.row.id == row).unwrap();
+            row.pr.map(|p| p.review)
+        };
+        h.until(|| async { review().await == Some(ReviewDecision::ReviewRequired) })
+            .await;
+        h.clock.advance(chrono::Duration::seconds(5));
+        let ev = IntegrationEvent::new(EntityRef::Pr(pr_ref()), approval, h.clock.now());
+        h.events_in.send(vec![ev]).unwrap();
+        h.until(|| async { review().await == Some(ReviewDecision::Approved) })
+            .await;
+        // The copy is only 15 seconds old, but the approval is newer: it is read again now.
+        let before = fresh_reads(&h);
+        for _ in 0..3 {
+            let get = Command::PrGet {
+                pr: pr_ref(),
+                fresh: false,
+            };
+            h.call(get).await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert_eq!(review().await, Some(ReviewDecision::Approved));
+        }
+        assert_eq!(fresh_reads(&h), before + 1, "once, although it failed");
+    }
 }
 
 #[test]
