@@ -18,6 +18,8 @@ mod buttons;
 mod notes;
 #[path = "keyboard_tests/safe_keys.rs"]
 mod safe_keys;
+#[path = "keyboard_tests/typed.rs"]
+mod typed;
 #[path = "keyboard_tests/unseen.rs"]
 mod unseen;
 
@@ -239,7 +241,8 @@ fn esc_from_the_new_row_dialog_gives_the_keys_back_to_the_board() {
         let board = cx.update(|_, cx| ws.read(cx).board.focus_handle(cx));
         cx.simulate_keystrokes("space N");
         assert_ne!(focused(cx), Some(board.clone()), "the dialog has the keys");
-        cx.simulate_keystrokes("escape");
+        // The first leaves the box.
+        cx.simulate_keystrokes("escape escape");
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
         assert_eq!(

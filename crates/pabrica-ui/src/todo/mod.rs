@@ -162,9 +162,24 @@ enum PromptKind {
     Filter,
 }
 
+impl PromptKind {
+    /// Which text of a closed box it gets back.
+    fn id(&self) -> String {
+        match self {
+            Self::New => "new todo".into(),
+            Self::Due(id) => format!("due {id}"),
+            Self::Reminder(id) => format!("reminder {id}"),
+            Self::Link(id) => format!("link {id}"),
+            Self::Filter => "todo filter".into(),
+        }
+    }
+}
+
 struct Prompt {
     kind: PromptKind,
     input: Entity<InputState>,
+    leave: crate::kept::Leave,
+    _sub: Subscription,
     /// Quick add: the user removed the parsed date chip, so the text stays as typed.
     drop_date: bool,
 }
@@ -699,12 +714,17 @@ impl TodoPage {
             PromptKind::Filter => "Filter todos",
         };
         let initial = (kind == PromptKind::Filter).then(|| self.filter.clone());
-        let input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder(placeholder);
-            if let Some(v) = initial {
-                s.set_value(v, window, cx);
-            }
-            s
+        let id = kind.id();
+        let kept = crate::kept::form::<InputState>(&id, cx);
+        let first = kept.is_none();
+        let input = kept.unwrap_or_else(|| {
+            cx.new(|cx| {
+                let mut s = InputState::new(window, cx).placeholder(placeholder);
+                if let Some(v) = initial {
+                    s.set_value(v, window, cx);
+                }
+                s
+            })
         });
         let sub = cx.subscribe_in(
             &input,
@@ -726,17 +746,31 @@ impl TodoPage {
             },
         );
         input.update(cx, |s, cx| s.focus(window, cx));
-        // The subscription lives as long as the prompt: dropping the input ends it.
-        sub.detach();
-        if kind != PromptKind::Filter {
+        if kind != PromptKind::Filter && first {
             crate::unsaved::watch_text(&input, "a todo", cx);
         }
+        match kind {
+            PromptKind::New => crate::kept::keep(&id, &input, cx),
+            PromptKind::Filter => {}
+            _ => crate::kept::keep_text(&id, &input, window, cx),
+        }
+        let me = cx.entity().downgrade();
+        let leave = crate::kept::Leave::new(cx.focus_handle(), move |window, cx| {
+            let _ = me.update(cx, |p, cx| p.submit_prompt(window, cx));
+        });
         self.prompt = Some(Prompt {
             kind,
             input,
+            leave,
+            _sub: sub,
             drop_date: false,
         });
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prompt_text(&self, cx: &App) -> Option<String> {
+        Some(self.prompt.as_ref()?.input.read(cx).value().to_string())
     }
 
     fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -831,6 +865,7 @@ impl TodoPage {
                 }
             }
         };
+        crate::kept::sent(&kind.id(), cx);
         self.send(vec![cmd], "Saved", cx);
         self.close_prompt(window, cx);
     }
@@ -1411,9 +1446,13 @@ impl TodoPage {
                 );
             }
         }
+        // The filter keeps its text on the page, so one Esc is enough there.
+        let bar = match p.kind {
+            PromptKind::Filter => h_flex(),
+            _ => p.leave.around(h_flex()).track_focus(p.leave.form()),
+        };
         Some(
-            h_flex()
-                .key_context(PROMPT)
+            bar.key_context(PROMPT)
                 .on_action(
                     cx.listener(|this, _: &Cancel, window, cx| this.close_prompt(window, cx)),
                 )

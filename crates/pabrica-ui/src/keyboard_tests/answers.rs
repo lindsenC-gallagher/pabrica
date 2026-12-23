@@ -55,7 +55,7 @@ fn the_new_row_form_takes_alt_and_a_number() {
                 cx.simulate_keystrokes(&format!("alt-{}", i + 1));
                 let picked = board.read_with(cx, |b, cx| b.new_row_form_kind(cx));
                 assert_eq!(picked, Some(kind), "{style:?}");
-                cx.simulate_keystrokes("escape");
+                cx.simulate_keystrokes("escape escape");
                 settle(cx);
             }
         }

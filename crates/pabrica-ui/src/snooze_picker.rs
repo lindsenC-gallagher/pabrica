@@ -10,7 +10,7 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme, Sizable, WindowExt,
-    input::{Input, InputEvent, InputState},
+    input::{Escape, Input, InputEvent, InputState},
     v_flex,
 };
 
@@ -115,6 +115,8 @@ pub struct SnoozePicker {
     focus: FocusHandle,
     custom: Entity<InputState>,
     error: Option<String>,
+    /// What its typed time is kept under.
+    id: String,
     on_pick: OnPick,
     _sub: gpui::Subscription,
 }
@@ -139,8 +141,10 @@ pub fn open(
     }
     let cursor = cx.try_global::<Last>().map_or(1, |l| l.0);
     let on_pick: OnPick = Rc::new(on_pick);
+    let id = title.to_owned();
     let view = cx.new(|cx| {
         let custom = cx.new(|cx| InputState::new(window, cx).placeholder("45m, 2h, 3d or 16:30"));
+        crate::kept::keep_text(&id, &custom, window, cx);
         let sub = cx.subscribe_in(
             &custom,
             window,
@@ -156,6 +160,7 @@ pub fn open(
             focus: cx.focus_handle(),
             custom,
             error: None,
+            id,
             on_pick,
             _sub: sub,
         }
@@ -192,6 +197,7 @@ impl SnoozePicker {
             }
         };
         cx.set_global(Last(self.cursor));
+        crate::kept::sent(&self.id, cx);
         window.close_dialog(cx);
         (self.on_pick)(until, window, cx);
     }
@@ -242,6 +248,8 @@ impl Render for SnoozePicker {
             .track_focus(&self.focus)
             .gap_2()
             .text_color(cx.theme().foreground)
+            // Out of the box, back to the list. The next Esc closes the picker.
+            .on_action(cx.listener(|p, _: &Escape, w, cx| w.focus(&p.focus, cx)))
             .on_action(cx.listener(|p, _: &Next, w, cx| p.go(p.cursor + 1, w, cx)))
             .on_action(cx.listener(|p, _: &Prev, w, cx| p.go(p.cursor.saturating_sub(1), w, cx)))
             .on_action(cx.listener(|p, _: &Pick, w, cx| p.pick(w, cx)))

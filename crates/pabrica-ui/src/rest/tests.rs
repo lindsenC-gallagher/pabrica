@@ -1918,3 +1918,72 @@ fn discard_the_only_file(vim: bool, keys: &str) {
     press("ctrl-alt-n", cx);
     assert!(page.read_with(cx, |p, _| p.new_file.is_some()));
 }
+
+#[test]
+fn esc_leaves_a_box_first_and_only_a_secret_is_asked_about() {
+    use gpui_component::WindowExt as _;
+    for vim in [true, false] {
+        let mut app = gpui::TestAppContext::single();
+        let d = folder();
+        let (page, cx) = open(&mut app, d.path().to_path_buf());
+        set_style(vim, cx);
+        page.update(cx, |p, cx| p.set_vim(vim, cx));
+        page.update_in(cx, |p, window, cx| p.start_new_file(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_input("api");
+        cx.simulate_keystrokes("escape");
+        assert!(
+            page.read_with(cx, |p, _| p.new_file.is_some()),
+            "vim: {vim}"
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(
+            page.read_with(cx, |p, _| p.new_file.is_none()),
+            "vim: {vim}"
+        );
+        page.update_in(cx, |p, window, cx| p.start_new_file(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_input("2");
+        cx.simulate_keystrokes("escape enter");
+        page.read_with(cx, |p, _| assert_eq!(p.open_name(), Some("api2.http")));
+
+        page.update_in(cx, |p, window, cx| {
+            p.secrets = vec![("k".into(), false), ("other".into(), false)];
+            p.start_secret("k".into(), window, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_input("hunter2");
+        let typed = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |p, cx| {
+                let (k, i, _) = p.secret_input.as_ref()?;
+                Some((k.clone(), i.read(cx).value().to_string()))
+            })
+        };
+        let hunter = Some(("k".to_owned(), "hunter2".to_owned()));
+        let asks = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.has_active_dialog(cx))
+        };
+        cx.simulate_keystrokes("escape");
+        assert!(!asks(cx) && typed(cx) == hunter, "vim: {vim}");
+        cx.simulate_keystrokes("escape");
+        assert!(asks(cx) && typed(cx) == hunter, "vim: {vim}");
+        cx.simulate_keystrokes("escape");
+        assert!(!asks(cx) && typed(cx) == hunter, "vim: {vim}");
+        // Nor does another environment or another key drop it.
+        page.update(cx, |p, cx| p.set_env("prod".into(), cx));
+        assert_eq!(typed(cx), hunter);
+        page.update_in(cx, |p, window, cx| {
+            p.start_secret("other".into(), window, cx)
+        });
+        assert!(asks(cx) && typed(cx) == hunter);
+        cx.simulate_keystrokes("alt-d");
+        assert!(!asks(cx));
+        assert_eq!(
+            typed(cx),
+            Some(("other".into(), String::new())),
+            "vim: {vim}"
+        );
+    }
+}

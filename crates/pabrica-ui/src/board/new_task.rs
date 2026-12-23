@@ -25,6 +25,8 @@ pub struct NewTaskForm {
     /// Me first, then each enabled agent.
     picks: Vec<(AgentId, String)>,
     error: Option<String>,
+    /// Has the keys after Esc in a box.
+    pub(super) rest: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -74,7 +76,6 @@ impl NewTaskForm {
             TextareaState::new(window, cx)
                 .placeholder("What should the agent do? It runs in the row's worktree.")
         });
-        prompt.update(cx, |s, cx| s.focus(window, cx));
         crate::unsaved::watch_text(&title, "a new task", cx);
         crate::unsaved::watch_text(&prompt, "a new task", cx);
         let submit = |this: &mut Self,
@@ -113,11 +114,22 @@ impl NewTaskForm {
             assignee: None,
             picks,
             error: None,
+            rest: cx.focus_handle(),
             _subs: subs,
         }
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) {
+    pub fn has_text(&self, cx: &App) -> bool {
+        !self.title.read(cx).value().trim().is_empty()
+            || !self.prompt.read(cx).value().trim().is_empty()
+    }
+
+    /// Call it once the dialog is open: that takes the keys.
+    pub fn focus_box(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    pub(super) fn submit(&mut self, cx: &mut Context<Self>) {
         let built = build_task(
             self.row.clone(),
             &self.title.read(cx).value(),
@@ -189,7 +201,7 @@ impl Render for NewTaskForm {
             .gap_3()
             .p_4()
             .w_full()
-            .child(div().text_lg().child("New task"))
+            .child(gpui::InteractiveElement::track_focus(div(), &self.rest).text_lg().child("New task"))
             .child(
                 div()
                     .text_sm()

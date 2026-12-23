@@ -51,6 +51,8 @@ pub struct BoardView {
     new_row_kind: RowKind,
     #[cfg(test)]
     form: Option<gpui::WeakEntity<new_row::NewRowForm>>,
+    /// Hears the form that is open.
+    _form_sub: Option<Subscription>,
     /// Repos from config, for the new-row form, and the one picked there.
     repos: Vec<RepoId>,
     /// Each repo's `origin` URL, so a pasted link picks its repo.
@@ -136,6 +138,13 @@ fn swap_commands(patches: Vec<(TaskId, TaskPatch)>) -> Vec<Command> {
         .collect()
 }
 
+/// A form that closes with nothing typed in it is not kept, so no quit asks about its link.
+fn drop_empty(id: &str, form: &Entity<new_row::NewRowForm>, cx: &mut gpui::App) {
+    if !form.read(cx).has_text(cx) {
+        crate::kept::sent(id, cx);
+    }
+}
+
 impl BoardView {
     pub fn new(engine: EngineHandle, cx: &mut Context<Self>) -> Self {
         keys::bind(cx);
@@ -187,6 +196,7 @@ impl BoardView {
             new_row_kind: RowKind::Feature,
             #[cfg(test)]
             form: None,
+            _form_sub: None,
             repos: Vec::new(),
             repo_remotes: Vec::new(),
             new_row_repo: None,
@@ -319,7 +329,14 @@ impl BoardView {
     }
 
     /// Creates a row, then selects it and scrolls it into view.
-    fn create_row(&mut self, row: NewRow, cx: &mut Context<Self>) {
+    /// The form keeps its text when no row was made.
+    fn create_row(
+        &mut self,
+        row: NewRow,
+        (id, form): (String, Entity<new_row::NewRowForm>),
+        cx: &mut Context<Self>,
+    ) {
+        crate::kept::sent(&id, cx);
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let result = engine.call(Command::RowCreate(row)).await;
@@ -335,7 +352,10 @@ impl BoardView {
                         }
                         this.load_repo_ranking(cx);
                     }
-                    Err(e) => this.error = Some(e.to_string()),
+                    Err(e) => {
+                        crate::kept::keep(&id, &form, cx);
+                        this.error = Some(e.to_string());
+                    }
                 }
                 cx.notify();
             });
@@ -853,51 +873,96 @@ impl BoardView {
         let repo = self.new_row_repo.clone();
         let pipelines = self.pipelines.clone();
         let (remotes, engine) = (self.repo_remotes.clone(), self.engine.clone());
-        let form = cx.new(|cx| {
-            let mut f = new_row::NewRowForm::new(kind, repos, repo, remotes, engine, window, cx);
-            f.set_pipelines(pipelines);
-            if let Some(l) = link {
-                f.set_link(l, window, cx);
+        let id = link.map_or("new row".to_owned(), |l| format!("new row from {l}"));
+        let kept = crate::kept::form::<new_row::NewRowForm>(&id, cx);
+        let form = match kept.filter(|f| f.read(cx).has_text(cx)) {
+            Some(f) => {
+                f.update(cx, |f, _| f.reopened(repos, remotes));
+                f
             }
-            f
-        });
+            None => cx.new(|cx| {
+                let mut f =
+                    new_row::NewRowForm::new(kind, repos, repo, remotes, engine, window, cx);
+                if let Some(l) = link {
+                    f.set_link(l, window, cx);
+                }
+                f
+            }),
+        };
+        form.update(cx, |f, _| f.set_pipelines(pipelines));
+        crate::kept::keep(&id, &form, cx);
+        let form_id = id.clone();
         let sub = cx.subscribe_in(
             &form,
             window,
-            |this, _, ev: &new_row::NewRowEvent, window, cx| {
+            move |this, form, ev: &new_row::NewRowEvent, window, cx| {
                 match ev {
                     new_row::NewRowEvent::Create(row) => {
                         this.new_row_kind = row.kind;
-                        this.create_row((**row).clone(), cx);
+                        this.create_row((**row).clone(), (id.clone(), form.clone()), cx);
                     }
                     new_row::NewRowEvent::ShowExisting { row, reopen } => {
+                        crate::kept::sent(&id, cx);
                         if *reopen {
                             let id = row.clone();
                             this.send(vec![Command::RowReopen { id }], "Row reopened", cx);
                         }
                         this.open_row_tab(row.clone(), 0, cx);
                     }
-                    new_row::NewRowEvent::Cancel => {}
+                    new_row::NewRowEvent::Cancel => drop_empty(&id, form, cx),
                 }
                 window.close_dialog(cx);
                 window.focus(&this.focus, cx);
             },
         );
-        self._subs.push(sub);
+        self._form_sub = Some(sub);
         #[cfg(test)]
         {
             self.form = Some(form.downgrade());
         }
         let board = self.focus.clone();
+        let (rest, add) = (form.read(cx).rest.clone(), form.downgrade());
+        let (closed, opened) = (form.clone(), form.clone());
+        let leave = crate::kept::Leave::new(rest, move |_, cx| {
+            let _ = add.update(cx, |f, cx| f.submit(cx));
+        });
         window.open_dialog(cx, move |d, _, _| {
-            let board = board.clone();
+            let (board, enter) = (board.clone(), leave.clone());
+            let (id, closed) = (form_id.clone(), closed.clone());
+            let form = form.clone();
             d.w(px(560.0))
                 .close_button(false)
                 .p_0()
                 // Esc closes the dialog itself; the keys go back to the board as Cancel's do.
-                .on_close(move |_, window, cx| window.focus(&board, cx))
-                .child(form.clone())
+                .on_close(move |_, window, cx| {
+                    drop_empty(&id, &closed, cx);
+                    window.focus(&board, cx)
+                })
+                .on_ok(move |_, window, cx| enter.enter(window, cx))
+                .child(leave.around(gpui::div()).child(form))
         });
+        opened.update(cx, |f, cx| f.focus_box(window, cx));
+    }
+
+    /// The form keeps its text when no task was made.
+    fn create_task(
+        &mut self,
+        task: pabrica_core::NewTask,
+        (id, form): (String, Entity<new_task::NewTaskForm>),
+        cx: &mut Context<Self>,
+    ) {
+        crate::kept::sent(&id, cx);
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let result = engine.call(Command::TaskCreate(task)).await.map(|_| ());
+            let _ = this.update(cx, |this, cx| {
+                if result.is_err() {
+                    crate::kept::keep(&id, &form, cx);
+                }
+                this.sent(result, "Task added".into(), cx)
+            });
+        })
+        .detach();
     }
 
     /// The new-task dialog for `row`.
@@ -906,28 +971,41 @@ impl BoardView {
             .row_view(&row)
             .map_or(String::new(), |r| r.row.title.clone());
         let agents = self.agents.clone();
-        let form = cx.new(|cx| new_task::NewTaskForm::new(row, title, &agents, window, cx));
+        let id = format!("new task on {row}");
+        let kept = crate::kept::form::<new_task::NewTaskForm>(&id, cx);
+        let form = match kept.filter(|f| f.read(cx).has_text(cx)) {
+            Some(f) => f,
+            None => cx.new(|cx| new_task::NewTaskForm::new(row, title, &agents, window, cx)),
+        };
+        crate::kept::keep(&id, &form, cx);
         let sub = cx.subscribe_in(
             &form,
             window,
-            |this, _, ev: &new_task::NewTaskEvent, window, cx| {
+            move |this, form, ev: &new_task::NewTaskEvent, window, cx| {
                 if let new_task::NewTaskEvent::Create(t) = ev {
-                    this.send(vec![Command::TaskCreate((**t).clone())], "Task added", cx);
+                    this.create_task((**t).clone(), (id.clone(), form.clone()), cx);
                 }
                 window.close_dialog(cx);
                 window.focus(&this.focus, cx);
             },
         );
-        self._subs.push(sub);
+        self._form_sub = Some(sub);
+        let opened = form.clone();
         let board = self.focus.clone();
+        let (rest, add) = (form.read(cx).rest.clone(), form.downgrade());
+        let leave = crate::kept::Leave::new(rest, move |_, cx| {
+            let _ = add.update(cx, |f, cx| f.submit(cx));
+        });
         window.open_dialog(cx, move |d, _, _| {
-            let board = board.clone();
+            let (board, enter) = (board.clone(), leave.clone());
             d.w(px(640.0))
                 .close_button(false)
                 .p_0()
                 .on_close(move |_, window, cx| window.focus(&board, cx))
-                .child(form.clone())
+                .on_ok(move |_, window, cx| enter.enter(window, cx))
+                .child(leave.around(gpui::div()).child(form.clone()))
         });
+        opened.update(cx, |f, cx| f.focus_box(window, cx));
     }
 
     fn close_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {

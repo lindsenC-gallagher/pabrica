@@ -211,6 +211,8 @@ pub struct RestPage {
     pub(crate) raw: bool,
     pub(crate) show_headers: bool,
     new_file: Option<(Entity<InputState>, Subscription)>,
+    /// For the new file's box and a secret's.
+    leave: crate::kept::Leave,
     renaming: Option<Renaming>,
     /// The file name last clicked, for a double-click to rename.
     clicked: Option<String>,
@@ -261,6 +263,10 @@ impl RestPage {
         cx: &mut Context<Self>,
     ) -> Self {
         bind(cx);
+        let me = cx.entity().downgrade();
+        let leave = crate::kept::Leave::new(cx.focus_handle(), move |window, cx| {
+            let _ = me.update(cx, |p, cx| p.send_box(window, cx));
+        });
         let mut page = Self {
             engine,
             dir,
@@ -285,6 +291,7 @@ impl RestPage {
             raw: false,
             show_headers: false,
             new_file: None,
+            leave,
             renaming: None,
             clicked: None,
             list_focus: cx.focus_handle(),
@@ -788,6 +795,7 @@ impl RestPage {
         );
         input.update(cx, |s, cx| s.focus(window, cx));
         crate::unsaved::watch_text(&input, "a file name", cx);
+        crate::kept::keep_text("rest file", &input, window, cx);
         self.new_file = Some((input, sub));
         cx.notify();
     }
@@ -815,6 +823,7 @@ impl RestPage {
             return;
         }
         self.new_file = None;
+        crate::kept::sent("rest file", cx);
         self.files = list_files(&self.dir);
         self.open_file(&name, window, cx);
         if let Some(o) = &self.open {
@@ -969,6 +978,11 @@ impl RestPage {
     }
 
     fn set_env(&mut self, env: String, cx: &mut Context<Self>) {
+        let typed = self.secret_input.as_ref();
+        if let Some((key, _, _)) = typed.filter(|(_, i, _)| !i.read(cx).value().is_empty()) {
+            self.note = Some(format!("Store or cancel the value for {key} first."));
+            return cx.notify();
+        }
         self.env = Some(env);
         self.secret_input = None;
         self.refresh_secrets(cx);
@@ -1028,7 +1042,60 @@ impl RestPage {
         }
     }
 
+    /// Enter from outside the box that is open.
+    fn send_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((key, input, _)) = &self.secret_input {
+            let (key, value) = (key.clone(), input.read(cx).value().to_string());
+            self.set_secret(key, value, window, cx);
+        } else if let Some((input, _)) = &self.new_file {
+            let typed = input.read(cx).value().to_string();
+            self.create_file(&typed, window, cx);
+        }
+    }
+
+    /// Closes the box for a secret, then runs `then`. A typed value is kept nowhere, so it asks.
+    fn leave_secret(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let typed = self.secret_input.as_ref();
+        let typed = typed.filter(|(_, i, _)| !i.read(cx).value().is_empty());
+        let Some(key) = typed.map(|(k, _, _)| k.clone()) else {
+            self.secret_input = None;
+            then(self, window, cx);
+            return cx.notify();
+        };
+        let (page, then) = (cx.entity().downgrade(), Rc::new(then));
+        use gpui_component::WindowExt as _;
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (page, then) = (page.clone(), then.clone());
+            let alert = alert
+                .title("Drop the value?")
+                .description(format!("The value you typed for {key} is not stored."));
+            crate::ask::one_act(alert, "Drop it", 'd', "Cancel", move |window, cx| {
+                let _ = page.update(cx, |p, cx| {
+                    p.secret_input = None;
+                    then(p, window, cx);
+                    cx.notify();
+                });
+            })
+        });
+    }
+
     fn start_secret(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.secret_input {
+            Some((open, input, _)) if *open == key => {
+                return input.clone().update(cx, |s, cx| s.focus(window, cx));
+            }
+            Some(_) => {
+                return self.leave_secret(window, cx, move |p, window, cx| {
+                    p.start_secret(key.clone(), window, cx)
+                });
+            }
+            None => {}
+        }
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
@@ -1786,12 +1853,14 @@ impl RestPage {
             return None;
         }
         let theme = cx.theme().clone();
-        let mut row = h_flex()
+        let row = match &self.secret_input {
+            Some(_) => self.leave.around(h_flex()).track_focus(self.leave.form()),
+            None => h_flex(),
+        };
+        let mut row = row
             .key_context(INPUT_CONTEXT)
             .on_action(cx.listener(|this, _: &CancelInput, window, cx| {
-                this.secret_input = None;
-                this.focus_editor(window, cx);
-                cx.notify();
+                this.leave_secret(window, cx, |p, window, cx| p.focus_editor(window, cx))
             }))
             .px_3()
             .py_1()
@@ -1902,8 +1971,11 @@ impl Render for RestPage {
         }
         let response = self.response_pane(window, cx);
         let new_file = self.new_file.as_ref().map(|(input, _)| {
-            h_flex()
-                .key_context(INPUT_CONTEXT)
+            let bar = match &self.secret_input {
+                Some(_) => h_flex(),
+                None => self.leave.around(h_flex()).track_focus(self.leave.form()),
+            };
+            bar.key_context(INPUT_CONTEXT)
                 .on_action(cx.listener(|this, _: &CancelInput, window, cx| {
                     this.new_file = None;
                     this.focus_editor(window, cx);

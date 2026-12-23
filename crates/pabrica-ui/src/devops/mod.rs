@@ -1132,9 +1132,10 @@ impl DevopsPage {
         cx: &mut Context<Self>,
     ) {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(shown.to_owned()));
-        input.update(cx, |s, cx| s.focus(window, cx));
         crate::unsaved::watch_text(&input, "a star pattern", cx);
         let (ns, old) = (namespace.to_owned(), old.to_owned());
+        let id = format!("star {ns}/{old}");
+        crate::kept::keep_text(&id, &input, window, cx);
         let sub = cx.subscribe_in(
             &input,
             window,
@@ -1143,27 +1144,44 @@ impl DevopsPage {
                     let pattern = input.read(cx).value().to_string();
                     this.cfg.kube.set_favourite_pattern(&ns, &old, &pattern);
                     this.save_kube(cx);
+                    crate::kept::sent(&id, cx);
                     window.close_dialog(cx);
                 }
             },
         );
+        let save = input.downgrade();
+        let leave = crate::kept::Leave::new(cx.focus_handle(), move |_, cx| {
+            let _ = save.update(cx, |_, cx| {
+                cx.emit(InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                })
+            });
+        });
         self._dialog_sub = Some(sub);
         let help = format!(
-            "A name, or a wildcard where * stands for any run of characters (doors-api-*). Namespace: {}. Enter saves, Esc cancels.",
+            "A name, or a wildcard where * stands for any run of characters (doors-api-*). Namespace: {}. Enter saves.",
             if namespace.is_empty() {
                 "any"
             } else {
                 namespace
             }
         );
+        let opened = input.clone();
         window.open_dialog(cx, move |d, _, _| {
+            let enter = leave.clone();
+            let d = d.on_ok(move |_, window, cx| enter.enter(window, cx));
             d.w(px(480.0)).title("Star pattern").child(
-                v_flex()
+                leave
+                    .around(v_flex())
+                    .track_focus(leave.form())
                     .gap_2()
                     .child(Input::new(&input))
                     .child(div().text_xs().child(help.clone())),
             )
         });
+        // The dialog takes the keys as it opens.
+        opened.update(cx, |s, cx| s.focus(window, cx));
     }
 
     /// Adds `column:value` to the filter box, from a row's menu.

@@ -47,6 +47,10 @@ pub struct NewRowForm {
     looking: bool,
     /// A row already made from the link.
     duplicate: Option<Duplicate>,
+    /// The link it opened with.
+    given: Option<String>,
+    /// Has the keys after Esc in a box.
+    pub(super) rest: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -277,7 +281,6 @@ impl NewRowForm {
         });
         let link =
             cx.new(|cx| InputState::new(window, cx).placeholder("PR or work item URL (optional)"));
-        link.update(cx, |s, cx| s.focus(window, cx));
         crate::unsaved::watch_text(&link, "a new row", cx);
         crate::unsaved::watch_text(&title, "a new row", cx);
         crate::unsaved::watch_text(&body, "a new row", cx);
@@ -323,6 +326,8 @@ impl NewRowForm {
             lookup: None,
             looking: false,
             duplicate: None,
+            given: None,
+            rest: cx.focus_handle(),
             _subs: vec![enter, linked, done],
         }
     }
@@ -440,6 +445,32 @@ impl NewRowForm {
         }
     }
 
+    /// Anything I typed: not the link it opened with, nor a title that was looked up.
+    pub fn has_text(&self, cx: &App) -> bool {
+        let (link, title) = (self.link.read(cx).value(), self.title.read(cx).value());
+        let typed = |now: &str, given: Option<&String>| {
+            !now.trim().is_empty() && given.is_none_or(|g| g.as_str() != now)
+        };
+        typed(&link, self.given.as_ref())
+            || typed(&title, self.auto_title.as_ref())
+            || !self.body.read(cx).value().trim().is_empty()
+    }
+
+    /// Shown again with what I typed before.
+    pub fn reopened(&mut self, repos: Vec<RepoId>, remotes: Vec<(RepoId, Option<String>)>) {
+        (self.repos, self.remotes) = (repos, remotes);
+    }
+
+    /// Call it once the dialog is open: that takes the keys.
+    pub fn focus_box(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let empty = |i: &Entity<InputState>| i.read(cx).value().is_empty();
+        let first = match empty(&self.link) && empty(&self.title) {
+            true => &self.link,
+            false => &self.title,
+        };
+        first.clone().update(cx, |s, cx| s.focus(window, cx));
+    }
+
     /// Uses `pipelines` (the config's) for the Start choices.
     pub fn set_pipelines(&mut self, pipelines: PipelineTemplates) {
         self.pipelines = pipelines;
@@ -448,10 +479,11 @@ impl NewRowForm {
     /// Fills the Link box, as when a link pasted in search starts the row.
     pub fn set_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         let url = url.to_owned();
+        self.given = Some(url.clone());
         self.link.update(cx, |s, cx| s.set_value(url, window, cx));
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn submit(&mut self, cx: &mut Context<Self>) {
         let built = build_row(Fields {
             kind: self.kind,
             title: &self.title.read(cx).value(),
@@ -544,7 +576,7 @@ impl Render for NewRowForm {
             .gap_3()
             .p_4()
             .w_full()
-            .child(div().text_lg().child("New row"))
+            .child(div().track_focus(&self.rest).text_lg().child("New row"))
             .child(Self::field("Kind", None, kinds, cx))
             .child(Self::field(
                 "Link",
