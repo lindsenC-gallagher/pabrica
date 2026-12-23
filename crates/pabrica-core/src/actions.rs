@@ -232,7 +232,7 @@ fn secret_name(key: &str) -> bool {
 }
 
 /// Whether `s` holds a token anywhere, as in `curl -H 'Authorization: Bearer ...'` (security review S12).
-fn secret_value(s: &str) -> bool {
+pub fn secret_value(s: &str) -> bool {
     const PREFIXES: [&str; 10] = [
         "ghp_",
         "gho_",

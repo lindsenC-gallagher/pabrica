@@ -1867,7 +1867,8 @@ pub struct LspStatus {
     #[serde(default)]
     pub server: Option<String>,
     /// Why there is none, said plainly (missing and how to install it, or someone else's code).
-    /// `None` with no server: the file's language has no server.
+    /// `None` with no server: the file's language has no server. With a server: what to know
+    /// about it, e.g. that its project is a guess.
     #[serde(default)]
     pub note: Option<String>,
 }

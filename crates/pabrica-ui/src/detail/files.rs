@@ -1071,8 +1071,12 @@ impl FilesView {
                 }
                 v.lsp = match reply {
                     Ok(Reply::LspStatus(LspStatus {
-                        server: Some(name), ..
-                    })) => LspState::Ready(Arc::new(client.named(name))),
+                        server: Some(name),
+                        note,
+                    })) => {
+                        v.note = note.or(v.note.take());
+                        LspState::Ready(Arc::new(client.named(name)))
+                    }
                     Ok(Reply::LspStatus(LspStatus { note: Some(n), .. })) => LspState::Off(n),
                     Ok(_) => LspState::NotStarted,
                     Err(e) => LspState::Failed(e.message),

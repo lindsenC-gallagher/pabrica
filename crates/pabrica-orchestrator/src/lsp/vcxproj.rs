@@ -19,6 +19,8 @@ pub struct Env {
     pub system: Vec<PathBuf>,
     /// The compiler version, e.g. "1951" (`_MSC_VER`).
     pub msc: Option<String>,
+    /// How long to look for a file's project before guessing the nearest.
+    pub search: Duration,
 }
 
 impl Env {
@@ -26,6 +28,7 @@ impl Env {
     pub fn system(cache: &Path) -> Self {
         let mut env = Self {
             out: cache.join("clangd"),
+            search: Duration::from_secs(30),
             ..Self::default()
         };
         let roots = ["ProgramFiles", "ProgramFiles(x86)"]
@@ -92,6 +95,8 @@ pub struct Prepared {
     pub project: PathBuf,
     /// The folder holding its `compile_commands.json`.
     pub dir: PathBuf,
+    /// The nearest project, as looking for the file's own took too long.
+    pub guess: bool,
     files: Vec<PathBuf>,
     inputs: Vec<(PathBuf, Stamp)>,
 }
@@ -166,7 +171,6 @@ const MAX_FILE: u64 = 2 * 1024 * 1024;
 const MAX_FILES: usize = 500;
 const MAX_TEXT: usize = 32 * 1024 * 1024;
 const MAX_DEPTH: usize = 100;
-const MAX_TIME: Duration = Duration::from_secs(30);
 
 /// Whether `e` says a project went past a limit, in words for the tab.
 pub fn gave_up(e: &Error) -> bool {
@@ -196,11 +200,11 @@ pub fn prepare(env: &Env, root: &Path, file: &Path) -> Result<Option<Prepared>> 
     };
     projects.sort_by_cached_key(|p| (std::cmp::Reverse(near(p)), p.clone()));
     let started = Instant::now();
-    let mut bad = None;
+    let (mut bad, mut late) = (None, false);
     for p in &projects {
-        if started.elapsed() > MAX_TIME {
-            let why = "Code navigation is off for this file: finding its Visual Studio project takes too long.";
-            return Err(bad.unwrap_or_else(|| Error::new(ErrorKind::InvalidData, why)));
+        if started.elapsed() >= env.search {
+            late = true;
+            break;
         }
         let Some(text) = read_text(p) else {
             continue;
@@ -222,7 +226,13 @@ pub fn prepare(env: &Env, root: &Path, file: &Path) -> Result<Option<Prepared>> 
     let own = projects
         .iter()
         .find(|p| p.parent().is_some_and(|d| super::client::under(d, file)));
-    own.map(|p| write(env, root, p)).transpose()
+    // Out of time, any project beats none: they are sorted by nearness.
+    let own = own.or(projects.first().filter(|_| late));
+    let mut found = own.map(|p| write(env, root, p)).transpose()?;
+    if let Some(p) = &mut found {
+        p.guess = late;
+    }
+    Ok(found)
 }
 
 /// The repo's projects, from git's index: a walk of a big repo takes minutes.
@@ -284,6 +294,7 @@ pub fn write(env: &Env, root: &Path, project: &Path) -> Result<Prepared> {
     Ok(Prepared {
         project: project.to_path_buf(),
         dir,
+        guess: false,
         files: eval.sources.into_iter().map(|(f, _)| f).collect(),
         inputs,
     })

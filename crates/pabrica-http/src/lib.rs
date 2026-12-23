@@ -5,12 +5,16 @@
 
 mod dynamic;
 mod env;
+mod lookup;
 mod parse;
 mod resolve;
 mod scan;
+mod suggest;
 
 pub use dynamic::*;
 pub use env::*;
+pub use lookup::*;
 pub use parse::*;
 pub use resolve::*;
 pub use scan::*;
+pub use suggest::*;

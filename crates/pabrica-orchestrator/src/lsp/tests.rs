@@ -442,6 +442,7 @@ fn vs_repo() -> (tempfile::TempDir, PathBuf, vcxproj::Env) {
         out: tmp.path().join("cache"),
         system: vec![PathBuf::from("vc-include")],
         msc: Some("1951".into()),
+        search: Duration::from_secs(30),
     };
     (tmp, root, env)
 }
@@ -793,4 +794,29 @@ fn nested_groups_across_a_chain_of_sheets_count_together() {
         .collect();
     let e = prepare_with(&with_body(&deep(0)), &sheets).unwrap_err();
     assert!(e.contains("deep"), "{e}");
+}
+
+#[tokio::test]
+async fn a_search_that_runs_out_of_time_guesses_the_nearest_project_and_says_so() {
+    let (_tmp, root, env) = vs_repo();
+    let (hub, launch, _, _, _) = hub();
+    *launch.vs.lock().unwrap() = Some(vcxproj::Env {
+        search: Duration::ZERO,
+        ..env
+    });
+    let row = RowId::from("row_vs");
+    hub.set_root(&row, root.clone());
+    let door = root.join("App").join("Door").join("New.h");
+    // The second is in no project's folder, so the nearest by path is used.
+    for file in [door, root.join("App").join("Shared").join("util.h")] {
+        let st = hub.open(&row, &file, String::new()).await;
+        assert_eq!(st.server.as_deref(), Some("fake-ls"));
+        let note = st.note.unwrap();
+        assert!(
+            note.contains("guess") && note.contains(".vcxproj"),
+            "{note}"
+        );
+        let ws = launch.wss.lock().unwrap().last().unwrap().clone();
+        assert!(ws.args[0].starts_with("--compile-commands-dir="));
+    }
 }

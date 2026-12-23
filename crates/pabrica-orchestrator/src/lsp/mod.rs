@@ -170,13 +170,13 @@ impl Hub {
         let Some((server, language)) = servers::for_path(path) else {
             return LspStatus::default();
         };
-        let ws = if server.id == servers::CPP.id {
+        let (ws, hint) = if server.id == servers::CPP.id {
             match self.cpp_workspace(row, &root, path).await {
-                Ok(ws) => ws,
+                Ok(r) => r,
                 Err(why) => return note(&why),
             }
         } else {
-            workspace(server, &root, path)
+            (workspace(server, &root, path), None)
         };
         let key = (row.clone(), server.id, ws);
         let doc = Doc {
@@ -195,20 +195,21 @@ impl Hub {
         match self.client(row, path).await {
             Ok(c) => LspStatus {
                 server: Some(c.name.clone()),
-                note: None,
+                note: hint,
             },
             Err(e) => note(&e),
         }
     }
 
     /// clangd's workspace: with the compile commands of the file's Visual Studio project, unless
-    /// the repo brings its own. The error says why the project was given up.
+    /// the repo brings its own. With it, a note when the project is a guess; the error says why
+    /// the project was given up.
     async fn cpp_workspace(
         &self,
         row: &RowId,
         root: &Path,
         path: &Path,
-    ) -> Result<Workspace, String> {
+    ) -> Result<(Workspace, Option<String>), String> {
         let project = if brings_commands(root, path) {
             None
         } else {
@@ -218,6 +219,10 @@ impl Hub {
             let dir = p.dir.clone();
             let _ = tokio::task::spawn_blocking(move || vcxproj::used(&dir)).await;
         }
+        let hint = project.as_ref().filter(|p| p.guess).map(|p| {
+            let name = p.project.file_name().unwrap_or_default().to_string_lossy();
+            format!("Finding this file's project took too long, so clangd uses the nearest as a guess: {name}.")
+        });
         let args = match project {
             // The index gives definitions and references in the project's other files.
             Some(p) => vec![
@@ -228,10 +233,11 @@ impl Hub {
             ],
             None => vec!["--background-index=false".into()],
         };
-        Ok(Workspace {
+        let ws = Workspace {
             dir: root.to_path_buf(),
             args,
-        })
+        };
+        Ok((ws, hint))
     }
 
     async fn cpp_project(
