@@ -959,7 +959,8 @@ impl State {
                         )
                         .is_ok()
                     {
-                        self.notify_permission(&t, id, &request_id, &tool, &detail, now);
+                        let whole = is_whole(&input);
+                        self.notify_permission(&t, id, &request_id, &tool, (&detail, whole), now);
                     }
                 }
             }
@@ -1358,6 +1359,12 @@ fn input_summary(input: &serde_json::Value) -> String {
         .map(str::to_owned)
         .unwrap_or_else(|| input.to_string());
     s.trim().to_owned()
+}
+
+/// Whether [`input_summary`] leaves out nothing but what the agent says about it.
+fn is_whole(input: &serde_json::Value) -> bool {
+    let more = |o: &serde_json::Map<_, _>| o.keys().filter(|k| *k != "description").count() > 1;
+    !input.as_object().is_some_and(more)
 }
 
 /// The first `AB#<digits>` in a text.

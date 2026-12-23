@@ -65,6 +65,40 @@ impl H {
     }
 }
 
+/// Or its request would hide what the agent asks later.
+#[tokio::test]
+async fn a_reply_to_a_permission_request_after_a_restart_is_recorded_as_a_denial() {
+    let store = Arc::new(MemoryStore::new());
+    let h = H::with(store.clone(), LiveDriver::default(), config());
+    h.feature("Doors").await;
+    h.sessions(1).await;
+    let id = h.driver.task_of(0);
+    h.driver.emit(0, started());
+    h.driver.emit(0, bash("r1", "npm install"));
+    h.status_is(&id, TaskStatus::Blocked).await;
+    let h = h.restart(&store).await;
+    h.send_note(&id).await;
+    h.sessions(2).await;
+    let p = h.driver.spec(1).prompt;
+    assert!(
+        p.contains(NOTE) && p.contains("npm install was denied"),
+        "{p}"
+    );
+    let session = h.task(&id).await.session.unwrap();
+    let all = h.call(Command::SessionTranscript {
+        id: session,
+        after: None,
+    });
+    let Reply::Transcript(all) = all.await else {
+        panic!("no transcript")
+    };
+    let denied = |e: &AgentEventRecord| {
+        matches!(&e.event, TranscriptEvent::PermissionReply { allow: false, note, .. }
+            if note.as_deref() == Some(NOTE))
+    };
+    assert!(all.iter().any(denied));
+}
+
 #[tokio::test]
 async fn a_note_waits_through_a_start_that_fails() {
     for error in ["the container did not start", crate::state::NO_FREE_CLONE] {

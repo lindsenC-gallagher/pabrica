@@ -7,12 +7,41 @@ use pabrica_core::{AgentEventRecord, TranscriptEvent};
 pub struct PendingPermission {
     pub request_id: String,
     pub tool: String,
-    pub input: String,
+    /// Every field of the request, the ones to read first in front. One with no name stands alone.
+    pub fields: Vec<(String, String)>,
 }
 
-/// The latest permission request with no reply yet.
+/// What the agent asks for, with nothing left out.
+fn fields(input: &serde_json::Value) -> Vec<(String, String)> {
+    const FIRST: [&str; 5] = [
+        "command",
+        "file_path",
+        "old_string",
+        "new_string",
+        "content",
+    ];
+    let text = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) => s.clone(),
+        v => serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()),
+    };
+    let serde_json::Value::Object(o) = input else {
+        return vec![(String::new(), text(input))];
+    };
+    let mut all: Vec<_> = o.iter().map(|(k, v)| (k.clone(), text(v))).collect();
+    all.sort_by_key(|(k, _)| FIRST.iter().position(|f| f == k).unwrap_or(FIRST.len()));
+    all
+}
+
+/// The latest permission request with no reply yet. A reply with no id, and a new start of the
+/// process, end every request before them.
 pub fn pending_permission(events: &[AgentEventRecord]) -> Option<PendingPermission> {
-    events.iter().rev().find_map(|r| match &r.event {
+    let ends = |e: &AgentEventRecord| match &e.event {
+        TranscriptEvent::PermissionReply { request_id, .. } => request_id.is_empty(),
+        TranscriptEvent::Started { .. } => true,
+        _ => false,
+    };
+    let live = events.iter().rposition(ends).map_or(0, |i| i + 1);
+    events[live..].iter().rev().find_map(|r| match &r.event {
         TranscriptEvent::PermissionRequest {
             request_id,
             tool,
@@ -24,7 +53,7 @@ pub fn pending_permission(events: &[AgentEventRecord]) -> Option<PendingPermissi
             Some(PendingPermission {
                 request_id: request_id.clone(),
                 tool: tool.clone(),
-                input: compact_json(input),
+                fields: fields(input),
             })
         }
         _ => None,
@@ -139,24 +168,45 @@ mod tests {
         let ev = vec![rec(1, ask("r1")), rec(2, reply("r1")), rec(3, ask("r2"))];
         let p = pending_permission(&ev).unwrap();
         assert_eq!(p.request_id, "r2");
-        assert_eq!(p.input, "cargo test");
+        assert_eq!(p.fields, [("command".to_owned(), "cargo test".to_owned())]);
         let ev = vec![rec(1, ask("r1")), rec(2, reply("r1"))];
         assert_eq!(pending_permission(&ev), None);
     }
 
     #[test]
-    fn the_whole_command_is_pending_not_its_json() {
+    fn a_request_of_a_process_that_is_gone_hides_no_newer_one() {
+        let mut denied = reply("");
+        if let TranscriptEvent::PermissionReply { allow, .. } = &mut denied {
+            *allow = false;
+        }
+        let started = TranscriptEvent::Started {
+            claude_session_id: "c".into(),
+        };
+        for end in [denied, started] {
+            let ev = vec![rec(1, ask("r1")), rec(2, end)];
+            assert_eq!(pending_permission(&ev), None);
+        }
+    }
+
+    #[test]
+    fn every_field_of_the_request_is_pending_with_the_command_first() {
         let ev = vec![rec(
             1,
             TranscriptEvent::PermissionRequest {
                 request_id: "r1".into(),
                 tool: "Bash".into(),
-                input: serde_json::json!({"command": "cat <<EOF > x\nrm -rf ~", "description": "d"}),
+                input: serde_json::json!({"command": "cat <<EOF > x\nrm -rf ~", "dangerouslyDisableSandbox": true, "a": {"b": 1}}),
             },
         )];
+        let all = pending_permission(&ev).unwrap().fields;
+        let all: Vec<_> = all.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(
-            pending_permission(&ev).unwrap().input,
-            "cat <<EOF > x\nrm -rf ~"
+            all,
+            [
+                ("command", "cat <<EOF > x\nrm -rf ~"),
+                ("dangerouslyDisableSandbox", "true"),
+                ("a", "{\n  \"b\": 1\n}"),
+            ]
         );
     }
 

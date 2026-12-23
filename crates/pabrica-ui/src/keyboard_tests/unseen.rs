@@ -148,6 +148,99 @@ fn y_allows_only_the_command_on_screen() {
     });
 }
 
+fn long_ask() -> Vec<AgentEventRecord> {
+    let mut all = asks(&["one"]);
+    if let TranscriptEvent::PermissionRequest { input, .. } = &mut all[0].event {
+        let command = (0..80).map(|i| format!("line {i}")).collect::<Vec<_>>();
+        *input = serde_json::json!({ "command": command.join("\n"), "timeout": 600000 });
+    }
+    all
+}
+
+#[test]
+fn y_allows_a_long_command_only_after_its_start_and_its_end_were_on_screen() {
+    on_task(a_session, |_, pane, seen, cx| {
+        let allowed = || sent(seen, "session.permission");
+        let shows = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.edges_in_view());
+        let wait = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(2));
+        };
+        cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(600.)));
+        pane.update(cx, |p, cx| {
+            p.set_tab(2, cx);
+            p.hears(long_ask(), cx);
+        });
+        settle(cx);
+        press("y", cx);
+        assert_eq!(shows(cx), (true, false), "the start first");
+        wait(cx);
+        press("y", cx);
+        assert_eq!((shows(cx), allowed()), ((false, true), 0), "then the end");
+        // Nothing but the scroll drew it again, and the time counts from there.
+        wait(cx);
+        press("y", cx);
+        assert_eq!(allowed(), 1);
+    });
+}
+
+#[test]
+fn a_request_that_left_the_screen_must_be_read_again() {
+    on_task(a_session, |_, pane, seen, cx| {
+        let allowed = || sent(seen, "session.permission");
+        pane.update(cx, |p, cx| p.hears(asks(&["one"]), cx));
+        settle(cx);
+        cx.executor().advance_clock(Duration::from_secs(2));
+        for tab in [2, 0] {
+            pane.update(cx, |p, cx| p.set_tab(tab, cx));
+            settle(cx);
+        }
+        press("y", cx);
+        assert_eq!(allowed(), 0, "it only just came back");
+        cx.executor().advance_clock(Duration::from_secs(2));
+        press("y", cx);
+        assert_eq!(allowed(), 1);
+    });
+}
+
+#[test]
+fn a_signoff_whose_decisions_did_not_load_cannot_be_approved() {
+    big_stack(|| {
+        for style in STYLES {
+            let (state, id) = signoff(2);
+            let (engine, seen) = tapped(state);
+            let fails = Arc::new(Mutex::new(true));
+            let (handle, inbox) = EngineHandle::channel();
+            let failing = fails.clone();
+            std::thread::spawn(move || {
+                while let Ok(e) = inbox.requests.recv() {
+                    let fail = *failing.lock().unwrap();
+                    let _ = e.reply.send(match e.command {
+                        Command::DecisionList { .. } if fail => {
+                            Err(pabrica_core::EngineError::not_found("the store is busy"))
+                        }
+                        c => engine.call_blocking(c),
+                    });
+                }
+            });
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open_on(&mut app, handle);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            open_detail(&ws, EntityRef::Task(id), cx);
+            settle(cx);
+            assert!(cx.debug_bounds("signoff-unknown").is_some(), "{style:?}");
+            for _ in 0..3 {
+                press("a", cx);
+                press("alt-a", cx);
+            }
+            assert_eq!(sent(&seen, "task.close"), 0, "{style:?}");
+            *fails.lock().unwrap() = false;
+            press("r", cx);
+            settle(cx);
+            assert!(cx.debug_bounds("signoff-unknown").is_none(), "{style:?}");
+        }
+    });
+}
+
 fn review() -> (FakeState, TaskId) {
     let s = FakeState::sample();
     let t = (s.tasks.iter())

@@ -350,6 +350,32 @@ async fn permission_requests_block_and_allow_resumes() {
 }
 
 #[tokio::test]
+async fn a_request_with_more_than_its_title_shows_has_no_one_click_allow() {
+    let h = H::new();
+    h.feature("p").await;
+    h.sessions(1).await;
+    let id = h.driver.task_of(0);
+    let input = serde_json::json!({ "command": "npm install", "dangerouslyDisableSandbox": true });
+    h.driver.emit(
+        0,
+        AgentEvent::PermissionRequest {
+            request_id: "r1".into(),
+            tool: "Bash".into(),
+            input,
+        },
+    );
+    h.status_is(&id, TaskStatus::Blocked).await;
+    let n = h.notifications().await;
+    let ask = n
+        .iter()
+        .find(|n| n.kind == NotificationKind::AgentPermission);
+    let labels: Vec<&str> = (ask.unwrap().actions.iter())
+        .map(|a| a.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Open to review", "Deny"]);
+}
+
+#[tokio::test]
 async fn a_multi_line_command_is_shown_whole_and_has_no_one_click_allow() {
     let h = H::new();
     h.feature("p").await;

@@ -7,7 +7,6 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use pabrica_core::{
@@ -1337,7 +1336,7 @@ fn task_session(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoEle
                     .text_color(theme.danger)
                     .child(format!("Wants to run {tool}:")),
             )
-            .child(command_block("perm-detail", detail, cx));
+            .child(command_block(detail, cx));
     }
 
     let mut log = v_flex().gap_1().pt_2();
@@ -1639,7 +1638,12 @@ fn permission_card(p: &super::PendingPermission, cx: &Context<DetailPane>) -> Di
                 .text_color(theme.danger)
                 .child(format!("Wants to run {}:", p.tool)),
         )
-        .child(command_block("perm-input", &p.input, cx))
+        .children(p.fields.iter().map(|(name, text)| {
+            v_flex()
+                .gap_1()
+                .children((!name.is_empty()).then(|| muted(name.clone(), cx)))
+                .child(command_block(text, cx))
+        }))
         .child(
             h_flex()
                 .debug_selector(|| "permission-buttons".into())
@@ -1663,13 +1667,11 @@ fn permission_card(p: &super::PendingPermission, cx: &Context<DetailPane>) -> Di
         )
 }
 
-/// The whole command a permission request asks for: every line, monospace, scrollable.
-fn command_block(id: &'static str, text: &str, cx: &Context<DetailPane>) -> impl IntoElement {
+/// All of what a permission request asks for. It never scrolls inside: an end I cannot see is
+/// one I would allow unread.
+fn command_block(text: &str, cx: &Context<DetailPane>) -> impl IntoElement {
     let theme = cx.theme();
     div()
-        .id(id)
-        .max_h(px(240.0))
-        .overflow_y_scrollbar()
         .p_2()
         .rounded_md()
         .bg(theme.muted)

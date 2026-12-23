@@ -414,6 +414,13 @@ impl State {
                 self.set_session_state(&s, SessionState::Running, now);
                 self.move_task(id, TaskStatus::InProgress, TransitionCause::Resume, now)
             }
+            // Its process is gone, and so is the request: the denial is recorded for all of them.
+            (None, Some(BlockReason::PermissionRequest { .. }))
+                if (task.session.as_ref()).is_some_and(|s| !self.live.contains(s)) =>
+            {
+                let s = task.session.clone().unwrap_or_default();
+                self.permission(&s, String::new(), false, Some(text), now)
+            }
             (None, _) => {
                 self.add_note(id, text);
                 match task.status {

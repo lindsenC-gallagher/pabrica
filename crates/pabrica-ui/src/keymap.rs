@@ -1057,7 +1057,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         Some(DETAIL),
         || Box::new(detail::Refresh),
         DETAIL_GROUP,
-        "Refresh the PR",
+        "Refresh the PR, or load the decisions again",
         false,
     ),
     s(

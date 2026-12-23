@@ -321,6 +321,8 @@ impl DetailPane {
             self.task = None;
             self.row = None;
             self.transcript.clear();
+            self.signoff.decisions = None;
+            self.signoff.failed = None;
             self.sessions.clear();
             self.pr = None;
             self.pr_snap = None;
@@ -840,6 +842,7 @@ impl DetailPane {
     }
 
     pub fn refresh_remote(&mut self, cx: &mut Context<Self>) {
+        self.reload_signoff(cx);
         if let Some(EntityRef::Pr(pr)) = self.remote_ref() {
             self.run(vec![Command::PrRefresh { pr }], "Refresh requested", cx);
         }
@@ -1717,6 +1720,9 @@ impl DetailPane {
 
     /// Human review and Signoff: close it, then mark a draft PR ready.
     fn approve(&mut self, cx: &mut Context<Self>) {
+        if self.signoff_unknown(cx) {
+            return;
+        }
         let Some(t) = &self.task else { return };
         let mut cmds = vec![Command::TaskClose {
             id: t.view.task.id.clone(),

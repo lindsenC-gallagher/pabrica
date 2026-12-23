@@ -10,7 +10,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
 use gpui_component::{ActiveTheme, Sizable, WindowExt as _, h_flex, v_flex};
-use pabrica_core::{Command, Decision, DecisionId, Reply, RowId, Significance, TaskId};
+use pabrica_core::{Command, Decision, DecisionId, Reply, RowId, Significance, TaskId, TaskKind};
 
 use super::DetailPane;
 use super::drawn::drawn;
@@ -19,7 +19,9 @@ use super::views::chip;
 /// What the Signoff view needs beyond the task: the row's decisions and its task titles.
 #[derive(Default)]
 pub(super) struct SignoffState {
-    pub decisions: Vec<Decision>,
+    /// `None` until they have loaded: then nothing is known to be decided.
+    pub decisions: Option<Vec<Decision>>,
+    pub failed: Option<String>,
     pub task_titles: HashMap<TaskId, String>,
     /// The decision whose reject note is being written.
     pub rejecting: Option<DecisionId>,
@@ -27,6 +29,10 @@ pub(super) struct SignoffState {
 }
 
 impl SignoffState {
+    pub fn mine(&self) -> Vec<&Decision> {
+        ordered(self.decisions.as_deref().unwrap_or_default())
+    }
+
     pub fn has_text(&self, cx: &gpui::App) -> bool {
         (self.note.iter()).any(|n| !n.read(cx).value().trim().is_empty())
     }
@@ -60,9 +66,10 @@ impl DetailPane {
                 if this.target != asked {
                     return;
                 }
-                if let Ok(Reply::Decisions(d)) = decisions {
-                    this.signoff.decisions = d;
-                }
+                (this.signoff.decisions, this.signoff.failed) = match decisions {
+                    Ok(Reply::Decisions(d)) => (Some(d), None),
+                    other => (None, Some(super::describe(other))),
+                };
                 if let Ok(Reply::Row(r)) = detail {
                     this.signoff.task_titles = r
                         .view
@@ -85,14 +92,38 @@ impl DetailPane {
 
     /// The decisions that wait for me, in the order drawn.
     pub(super) fn undecided(&self) -> Vec<DecisionId> {
-        let ds = ordered(&self.signoff.decisions).into_iter();
+        let ds = self.signoff.mine().into_iter();
         ds.filter(|d| d.awaits_signoff())
             .map(|d| d.id.clone())
             .collect()
     }
 
+    /// True, with a message, for a Signoff whose decisions are not here: it cannot be approved.
+    pub(super) fn signoff_unknown(&mut self, cx: &mut Context<Self>) -> bool {
+        let kind = self.task.as_ref().map(|t| t.view.task.kind);
+        let unknown = kind == Some(TaskKind::Signoff) && self.signoff.decisions.is_none();
+        if unknown {
+            self.status = Some("The decisions have not loaded, so nothing was approved".into());
+            cx.notify();
+        }
+        unknown
+    }
+
+    /// `r`, or the button under the error.
+    pub(super) fn reload_signoff(&mut self, cx: &mut Context<Self>) {
+        let row = (self.task.as_ref())
+            .filter(|t| t.view.task.kind == TaskKind::Signoff)
+            .map(|t| t.row.id.clone());
+        if let Some(row) = row {
+            self.load_signoff(row, cx);
+        }
+    }
+
     /// `a` on a Signoff: a few decisions at once are asked about, as not all fit on the screen.
     pub(super) fn approve_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.signoff_unknown(cx) {
+            return;
+        }
         let ids = self.undecided();
         match ids.as_slice() {
             [] if self.buttons_shown(cx) => self.approve(cx),
@@ -229,7 +260,32 @@ fn significance_color(s: Option<Significance>, cx: &Context<DetailPane>) -> Hsla
 /// The decision cards with Accept and Reject with note.
 pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoElement {
     let theme = cx.theme().clone();
-    let ds = ordered(&pane.signoff.decisions);
+    if pane.signoff.decisions.is_none() {
+        let failed = pane.signoff.failed.as_ref();
+        let line = failed.map_or("Loading the decisions.".to_owned(), |e| {
+            format!("The decisions did not load: {e}")
+        });
+        return v_flex()
+            .gap_2()
+            .items_start()
+            .child(
+                div()
+                    .debug_selector(|| "signoff-unknown".into())
+                    .text_sm()
+                    .when(failed.is_some(), |d| d.text_color(theme.danger))
+                    .child(line),
+            )
+            .when(failed.is_some(), |d| {
+                d.child(
+                    Button::new("signoff-reload")
+                        .label("Load again")
+                        .child(crate::keymap::key_hint("R"))
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| this.reload_signoff(cx))),
+                )
+            });
+    }
+    let ds = pane.signoff.mine();
     let waiting = ds.iter().filter(|d| d.awaits_signoff()).count();
     let mut list = v_flex().gap_2().child(
         div()

@@ -8,8 +8,7 @@ use pabrica_core::ghplus::PrSkillKind;
 use pabrica_core::{BlockReason, Command, EntityRef, TaskKind, TaskStatus, WorkItemRef};
 
 use super::{
-    DetailPane, DetailTarget, ROW_TAB_TERMINAL, TASK_TAB_TERMINAL, checks, remote, signoff, snooze,
-    views,
+    DetailPane, DetailTarget, ROW_TAB_TERMINAL, TASK_TAB_TERMINAL, checks, remote, snooze, views,
 };
 use crate::keymap::detail as k;
 use crate::link_picker::{Item, open_titled};
@@ -230,7 +229,8 @@ impl DetailPane {
         if task.kind != TaskKind::Signoff || task.status == TaskStatus::Closed {
             return None;
         }
-        signoff::ordered(&self.signoff.decisions)
+        self.signoff
+            .mine()
             .into_iter()
             .find(|d| d.awaits_signoff())
             .map(|d| d.id.clone())

@@ -303,7 +303,7 @@ impl State {
         session: &SessionId,
         request_id: &str,
         tool: &str,
-        detail: &str,
+        (detail, whole): (&str, bool),
         now: Timestamp,
     ) {
         let who = task
@@ -321,8 +321,9 @@ impl State {
         };
         let more = detail.trim().lines().count().saturating_sub(1);
         let open = open_action(EntityRef::Task(task.id.clone()));
-        // A one-click Allow is only safe when the whole command is in the title, uncut.
-        let (title, actions) = if more == 0 && detail.trim().chars().count() <= 80 {
+        // A one-click Allow is only safe when the whole command is in the title, uncut, and is
+        // all of the request.
+        let (title, actions) = if whole && more == 0 && detail.trim().chars().count() <= 80 {
             let title = format!("{who} wants to run {tool}: {}", first_line(detail));
             (
                 title,
@@ -330,6 +331,7 @@ impl State {
             )
         } else {
             let cut = match more {
+                0 if !whole => "and more".to_owned(),
                 0 => "cut short".to_owned(),
                 n => format!("+{n} more lines"),
             };
