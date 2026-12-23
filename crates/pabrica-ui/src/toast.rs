@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use crate::webview::cover;
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder, px,
+    App, AppContext, AvailableSpace, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, WindowId, canvas, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{
     ActiveTheme, Sizable,
@@ -155,7 +155,7 @@ pub enum ToastButton {
 /// How long an Info toast stays.
 const AUTOHIDE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Most toasts on screen at once; the oldest leaves first. The feed keeps them all.
+/// Most fading toasts on screen at once; the oldest leaves first. The feed keeps them all.
 const MAX_TOASTS: usize = 4;
 
 /// A toast stays while its notification is listed, unread and unresolved.
@@ -164,22 +164,126 @@ fn still_open(toast: &Notification, all: &[Notification]) -> bool {
         .any(|n| n.id == toast.id && n.read_at.is_none() && n.resolved_at.is_none())
 }
 
+/// How wide a toast is, and how far it sits from an edge.
+const TOAST_W: f32 = 380.0;
+const TOAST_GAP: f32 = 16.0;
+/// The status bar's height, with a little air: cards sit above it, the lone line on it.
+const STATUS_BAR: f32 = 36.0;
+
+/// Opens the notifications panel.
+pub type FeedFn = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The toasts shown as cards, and those folded into one line. Two that wait on you fold, so they
+/// never pile up over the page; with no room for a card (`tight`), every toast does.
+fn fold(items: &[Notification], tight: bool) -> (Vec<Notification>, Vec<Notification>) {
+    let (fading, waiting): (Vec<_>, Vec<_>) = items.iter().cloned().partition(autohides);
+    if tight {
+        (Vec::new(), items.to_vec())
+    } else if waiting.len() > 1 {
+        (fading, waiting)
+    } else {
+        (items.to_vec(), Vec::new())
+    }
+}
+
+/// The toast the folded line names: the newest an agent waits on you for, else the newest.
+fn lead(folded: &[Notification]) -> Option<&Notification> {
+    let asks = |n: &&Notification| {
+        matches!(
+            n.kind,
+            NotificationKind::AgentQuestion | NotificationKind::AgentPermission
+        )
+    };
+    folded.iter().rev().find(asks).or(folded.last())
+}
+
+/// A question's toast says it once, in the body: its title keeps who asks and the task.
+fn card_title(n: &Notification) -> String {
+    match n.title.split_once(" asks: ") {
+        Some((who, rest)) if n.kind == NotificationKind::AgentQuestion && !n.body.is_empty() => {
+            match rest.rsplit_once(" · ") {
+                Some((_, task)) => format!("{who} asks · {task}"),
+                None => format!("{who} asks"),
+            }
+        }
+        _ => n.title.clone(),
+    }
+}
+
+/// Where the open side panes are in the frame being laid out.
+#[derive(Default)]
+struct Panes(Vec<(WindowId, Bounds<Pixels>)>);
+
+impl gpui::Global for Panes {}
+
+/// Marks a pane whose controls toasts must not cover. The parent must be `relative`.
+pub fn keep_clear() -> impl IntoElement {
+    canvas(
+        |bounds, window, cx| {
+            let id = window.window_handle().window_id();
+            cx.default_global::<Panes>().0.push((id, bounds));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Draws `stack` bottom right, left of any marked pane. Goes after the panes, whose places it
+/// needs. With no room beside a pane it is one line on the status bar. `page_left` is where the
+/// sidebar ends.
+pub fn layer(stack: Entity<ToastStack>, page_left: Pixels) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let id = window.window_handle().window_id();
+            let panes = &mut cx.default_global::<Panes>().0;
+            let edge = (panes.iter().filter(|(w, _)| *w == id))
+                .map(|(_, b)| b.left())
+                .fold(bounds.right(), |a, b| a.min(b));
+            panes.retain(|(w, _)| *w != id);
+            let tight = edge - bounds.left() - page_left < px(TOAST_W + 2.0 * TOAST_GAP);
+            stack.update(cx, |s, _| s.tight = tight);
+            let mut el = stack.into_any_element();
+            let size = el.layout_as_root(AvailableSpace::min_size(), window, cx);
+            let (right, up) = if tight {
+                (bounds.right(), px(2.0))
+            } else {
+                (edge, px(STATUS_BAR))
+            };
+            let at = gpui::point(
+                right - px(TOAST_GAP) - size.width,
+                bounds.bottom() - up - size.height,
+            );
+            el.prepaint_at(at, window, cx);
+            el
+        },
+        |_, mut el, window, cx| el.paint(window, cx),
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// In-app toasts, bottom right, drawn by pabrica rather than the kit (U24): a hovered toast
 /// fades and lets clicks through to what is under it, except on its own buttons.
 pub struct ToastStack {
     engine: EngineHandle,
     open: OpenFn,
+    feed: FeedFn,
     items: Vec<Notification>,
+    /// No room beside the open pane: see [`fold`].
+    tight: bool,
     hovered: Option<NotificationId>,
     /// The pointer is on one of the hovered toast's buttons: it stays opaque so you can read it.
     on_button: bool,
 }
 
 impl ToastStack {
-    pub fn new(engine: EngineHandle, open: OpenFn) -> Self {
+    pub fn new(engine: EngineHandle, open: OpenFn, feed: FeedFn) -> Self {
         Self {
             engine,
             open,
+            feed,
+            tight: false,
             items: Vec::new(),
             hovered: None,
             on_button: false,
@@ -205,8 +309,14 @@ impl ToastStack {
             .detach();
         }
         self.items.push(n);
-        let over = self.items.len().saturating_sub(MAX_TOASTS);
-        self.items.drain(..over);
+        // Waiting ones fold into one line, so only the fading ones need a limit.
+        let mut over =
+            (self.items.iter().filter(|n| autohides(n)).count()).saturating_sub(MAX_TOASTS);
+        self.items.retain(|n| {
+            let drop = over > 0 && autohides(n);
+            over -= usize::from(drop);
+            !drop
+        });
         cx.notify();
     }
 
@@ -245,6 +355,82 @@ impl ToastStack {
             self.hovered = None;
         }
         cx.notify();
+    }
+
+    /// The folded toasts: the one that matters most, how many more, and a click for all of them.
+    fn line(
+        &self,
+        folded: &[Notification],
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let n = lead(folded)?;
+        let theme = cx.theme();
+        let more = folded.len() - 1;
+        let feed = self.feed.clone();
+        let key = crate::keymap::ActiveKeys::get(cx)
+            .label(&crate::keymap::OpenFeed)
+            .unwrap_or_default();
+        let ids: Vec<_> = folded.iter().map(|n| n.id.clone()).collect();
+        Some(
+            h_flex()
+                .id("toast-line")
+                .debug_selector(|| "toast-line".into())
+                .w_full()
+                .gap_2()
+                .px_2()
+                .when(!self.tight, |l| l.py_2().text_sm().shadow_lg())
+                .when(self.tight, |l| l.h(px(22.0)).text_xs())
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.warning)
+                .bg(theme.popover)
+                .occlude()
+                .cursor_pointer()
+                .hover(|l| l.bg(theme.muted))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(format!("Open notifications  {key}"))
+                        .build(window, cx)
+                })
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    feed(window, cx)
+                })
+                .child(
+                    kind_icon(n.kind)
+                        .small()
+                        .flex_none()
+                        .text_color(kind_icon_color(n.kind, cx)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(n.title.clone()),
+                )
+                .when(more > 0, |l| {
+                    l.child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.warning)
+                            .child(format!("+{more} more")),
+                    )
+                })
+                .child(
+                    Button::new("toast-line-close")
+                        .icon(gpui_component::IconName::Close)
+                        .ghost()
+                        .xsmall()
+                        .tooltip("Hide. They stay in notifications.")
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            for id in &ids {
+                                s.dismiss(id, cx);
+                            }
+                        })),
+                ),
+        )
     }
 
     fn card(&self, n: &Notification, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -317,7 +503,7 @@ impl ToastStack {
             div()
                 .text_sm()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(n.title.clone()),
+                .child(card_title(n)),
         );
         if !n.body.is_empty() {
             body = body.child(
@@ -385,15 +571,21 @@ fn keep_opaque(
 
 impl Render for ToastStack {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut stack = v_flex().w(px(380.0)).gap_2();
-        let items = self.items.clone();
-        for n in &items {
+        let mut stack = v_flex()
+            .w(px(TOAST_W))
+            .gap_2()
+            .debug_selector(|| "toasts".into());
+        let (cards, folded) = fold(&self.items, self.tight);
+        for n in &cards {
             let card = self.card(n, cx);
             stack = stack.child(div().relative().child(card).child(cover::mark()));
         }
-        // Undo toasts sit at the bottom, nearest the corner, newest last.
+        // Undo toasts sit under the cards, newest last. The folded line is the corner itself.
         if let Some(undo) = crate::undo::current(cx) {
             stack = stack.child(div().relative().child(undo).child(cover::mark()));
+        }
+        if let Some(line) = self.line(&folded, cx) {
+            stack = stack.child(div().relative().child(line).child(cover::mark()));
         }
         stack
     }
@@ -917,6 +1109,46 @@ mod tests {
         let mut read = toast.clone();
         read.read_at = Some(chrono::Utc::now());
         assert!(!still_open(&toast, &[read]), "read or snoozed");
+    }
+
+    #[test]
+    fn waiting_toasts_fold_into_one_line_led_by_what_an_agent_asks() {
+        let ready = note(NotificationKind::MergeReady, vec![]);
+        let asks = note(NotificationKind::AgentQuestion, vec![]);
+        let behind = note(NotificationKind::Custom, vec![]);
+        let info = note(NotificationKind::WorkItemChanged, vec![]);
+        let one = [ready.clone(), info.clone()];
+        assert_eq!(
+            fold(&one, false),
+            (one.to_vec(), vec![]),
+            "one waits: its card"
+        );
+        let (cards, folded) = fold(&[asks.clone(), info.clone(), ready.clone()], false);
+        assert_eq!(cards, [info], "a fading one keeps its card");
+        assert_eq!(folded, [asks.clone(), ready.clone()]);
+        assert_eq!(lead(&folded), Some(&asks), "the question leads");
+        assert_eq!(
+            lead(&[behind, ready.clone()]),
+            Some(&ready),
+            "else the newest"
+        );
+        assert_eq!(
+            fold(&one, true),
+            (vec![], one.to_vec()),
+            "no room: all fold"
+        );
+    }
+
+    #[test]
+    fn a_question_toast_says_the_question_once() {
+        let mut n = note(NotificationKind::AgentQuestion, vec![]);
+        n.title = "An agent asks: Fix it, or dism... · T65".into();
+        n.body = "Fix it, or dismiss the comment?".into();
+        assert_eq!(card_title(&n), "An agent asks · T65");
+        n.title = "Dev asks: Keep it?".into();
+        assert_eq!(card_title(&n), "Dev asks");
+        n.body.clear();
+        assert_eq!(card_title(&n), "Dev asks: Keep it?", "nowhere else says it");
     }
 
     #[test]

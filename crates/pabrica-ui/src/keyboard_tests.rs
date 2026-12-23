@@ -1490,6 +1490,53 @@ fn the_detail_panes_buttons_show_in_the_smallest_window() {
 }
 
 #[test]
+fn toasts_keep_clear_of_the_open_pane_and_chat() {
+    smallest_with_a_row_open(|ws, cx| {
+        let toasts = ws.read_with(cx, |w, _| w.toasts.clone());
+        let push = |id: &str, cx: &mut VisualTestContext| {
+            let mut n = many_notifications().notifications.remove(0);
+            (n.id, n.level) = (id.into(), pabrica_core::Level::Action);
+            toasts.update(cx, |t, cx| t.push(n, cx));
+            settle(cx);
+        };
+        let at = |name: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}"))
+        };
+        push("a", cx);
+        let (one, pane) = (at("toasts", cx), at("detail-header", cx));
+        assert!(one.right() <= pane.left(), "{one:?} over {pane:?}");
+        for id in ["b", "c", "d"] {
+            push(id, cx);
+        }
+        let four = at("toast-line", cx);
+        assert!(four.size.height < gpui::px(60.), "four fold: {four:?}");
+        assert!(four.right() <= pane.left(), "{four:?} over {pane:?}");
+        // The big view leaves no room beside it: the line sits on the status bar.
+        cx.update(crate::panel::toggle_modal);
+        settle(cx);
+        let big = at("toast-line", cx);
+        assert!(
+            big.top() >= gpui::px(700. - crate::panel::MODAL_MARGIN),
+            "{big:?}"
+        );
+        cx.update(crate::panel::toggle_modal);
+        cx.simulate_keystrokes("space a");
+        settle(cx);
+        let (line, chat) = (at("toast-line", cx), at("side-panel", cx));
+        assert!(
+            line.right() <= chat.left() || line.top() >= chat.bottom(),
+            "{line:?} over {chat:?}"
+        );
+        cx.simulate_click(line.center(), gpui::Modifiers::none());
+        settle(cx);
+        assert!(
+            ws.read_with(cx, |w, _| w.feed_open),
+            "a click opens the feed"
+        );
+    });
+}
+
+#[test]
 fn a_board_cards_merge_line_fits_the_narrowest_card() {
     smallest_with_a_row_open(|_, cx| {
         let card = cx.debug_bounds("row-card-0").expect("card drawn");

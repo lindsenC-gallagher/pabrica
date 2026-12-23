@@ -1527,6 +1527,7 @@ impl Render for DetailPane {
             .h_full()
             .overflow_hidden()
             .bg(theme.background)
+            .child(crate::toast::keep_clear())
             .child(views::header(self, cx))
             .child(views::tab_bar(self, cx))
             .child(body)

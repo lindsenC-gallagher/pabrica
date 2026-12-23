@@ -320,6 +320,8 @@ pub fn modal_frame(content: impl IntoElement, cx: &App) -> gpui::Div {
                 // Clicks inside stay inside, so only the margin closes it.
                 .occlude()
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .relative()
+                .child(crate::toast::keep_clear())
                 .child(content),
         )
 }

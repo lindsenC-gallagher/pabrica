@@ -250,7 +250,15 @@ impl Workspace {
             let open: crate::toast::OpenFn = Rc::new(move |e, window, cx| {
                 let _ = this.update(cx, |ws, cx| ws.open_preview(e, window, cx));
             });
-            cx.new(|_| ToastStack::new(engine.clone(), open))
+            let this = cx.entity().downgrade();
+            let feed: crate::toast::FeedFn = Rc::new(move |window, cx| {
+                let _ = this.update(cx, |ws, cx| {
+                    if !ws.feed_open {
+                        ws.open_feed(None, window, cx);
+                    }
+                });
+            });
+            cx.new(|_| ToastStack::new(engine.clone(), open, feed))
         };
         let todo = cx.new(|cx| TodoPage::new(engine.clone(), window, cx));
         let history = cx.new(|cx| HistoryPage::new(engine.clone(), window, cx));
@@ -683,7 +691,11 @@ pub fn docked(avail: f32, detail_min: f32, panels: &[f32]) -> Vec<bool> {
 
 fn side_panel(w: f32, cx: &Context<Workspace>) -> gpui::Div {
     let theme = cx.theme();
-    let el = v_flex().relative().child(panel::handle(Side::Detail, cx));
+    use gpui::InteractiveElement as _;
+    let el = (v_flex().relative())
+        .debug_selector(|| "side-panel".into())
+        .child(crate::toast::keep_clear())
+        .child(panel::handle(Side::Detail, cx));
     panel::on_resize(el, Side::Detail)
         .w(px(w))
         .flex_none()

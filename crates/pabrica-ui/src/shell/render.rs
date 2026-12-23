@@ -259,13 +259,7 @@ impl Render for Workspace {
             )
             .child(status)
             .children(modal_el)
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(36.0))
-                    .right_4()
-                    .child(self.toasts.clone()),
-            )
+            .child(crate::toast::layer(self.toasts.clone(), px(sidebar_w)))
             .children(
                 self.leader_menu(window, cx)
                     .map(|m| div().absolute().bottom(px(36.0)).right_4().child(m)),
