@@ -1432,6 +1432,35 @@ async fn inbox_glances_are_one_light_query_kept_for_a_while() {
     assert!(!sent.contains("reviewThreads") && !sent.contains("comments"));
 }
 
+/// The app's token could not see teams, so every team request read as nobody's (2026-12-23).
+#[tokio::test]
+async fn an_inbox_glance_knows_a_team_request_without_the_teams_name() {
+    use pabrica_core::ghplus::Asked;
+    let fake = FakeTransport::new();
+    quiet(&fake);
+    let node = |to_me: Value| {
+        serde_json::json!({ "pullRequest": {
+            "title": "Lock the door", "url": "https://github.com/acme/web/pull/1", "state": "OPEN",
+            "isDraft": false, "mergeable": "MERGEABLE", "updatedAt": "2026-12-16T09:30:00Z",
+            "headRefOid": "a1", "headRefName": "x", "baseRefName": "main",
+            "author": { "login": "sam", "__typename": "User" },
+            "reviewRequests": { "nodes": [{ "requestedReviewer": null }] },
+            "viewerLatestReviewRequest": to_me
+        } })
+    };
+    let body = serde_json::json!({ "data": {
+        "p0": node(serde_json::json!({ "id": "RR_1" })), "p1": node(Value::Null)
+    } });
+    fake.on(Method::Post, GQL, json(200, &body.to_string()));
+    let prs = [pr("acme/web", 1), pr("acme/web", 2)];
+    let got = provider(&fake).pr_glances(&prs).await.unwrap();
+    let asked: Vec<_> = got.iter().map(|g| g.asked).collect();
+    assert_eq!(asked, [Asked::Team, Asked::Nobody]);
+    let sent = fake.requests().into_iter().find(|r| r.url == GQL).unwrap();
+    let sent = String::from_utf8_lossy(sent.body.as_deref().unwrap_or_default()).into_owned();
+    assert!(sent.contains("viewerLatestReviewRequest"));
+}
+
 #[tokio::test]
 async fn inbox_glances_leave_the_last_of_the_quota_to_the_poll() {
     let fake = FakeTransport::new();

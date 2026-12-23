@@ -40,6 +40,8 @@ pub struct Chip {
     pub tone: Tone,
     pub text: String,
     pub href: Option<String>,
+    /// The fact GitHub's own row may show too; the script then leaves the chip out.
+    pub fact: Option<&'static str>,
 }
 
 impl Chip {
@@ -48,6 +50,14 @@ impl Chip {
             tone,
             text: text.into(),
             href: None,
+            fact: None,
+        }
+    }
+
+    fn of(self, fact: &'static str) -> Self {
+        Self {
+            fact: Some(fact),
+            ..self
         }
     }
 }
@@ -56,7 +66,8 @@ impl Chip {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub tone: Tone,
-    pub need: &'static str,
+    /// `None` when I have nothing to do, or pabrica cannot know that I do.
+    pub need: Option<&'static str>,
     pub chips: Vec<Chip>,
 }
 
@@ -65,20 +76,21 @@ impl Card {
         let chips: Vec<Value> = self
             .chips
             .iter()
-            .map(|c| json!({ "tone": c.tone.class(), "text": c.text, "href": c.href }))
+            .map(|c| json!({ "tone": c.tone.class(), "text": c.text, "href": c.href, "fact": c.fact }))
             .collect();
         json!({ "tone": self.tone.class(), "need": self.need, "chips": chips })
     }
 }
 
-fn need(n: PrNeed) -> (Tone, &'static str) {
-    match n {
+fn need(n: PrNeed) -> (Tone, Option<&'static str>) {
+    let (tone, text) = match n {
         PrNeed::FixChecks => (Tone::Bad, "Fix the checks"),
         PrNeed::FixConflict => (Tone::Bad, "Fix the conflict"),
         PrNeed::AddressChanges => (Tone::Bad, "Make the changes"),
         PrNeed::AnswerComments => (Tone::Todo, "Answer comments"),
         PrNeed::UpdateBranch => (Tone::Todo, "Update the branch"),
         PrNeed::Review => (Tone::Todo, "Review it"),
+        PrNeed::TeamReview => (Tone::Todo, "Team review"),
         PrNeed::ReviewAgain => (Tone::Todo, "Review it again"),
         PrNeed::ReadReplies => (Tone::Todo, "Read the replies"),
         PrNeed::Merge => (Tone::Go, "Merge it"),
@@ -89,10 +101,11 @@ fn need(n: PrNeed) -> (Tone, &'static str) {
         PrNeed::IApproved => (Tone::Wait, "You approved"),
         PrNeed::TheirDraft => (Tone::Wait, "Still a draft"),
         PrNeed::InQueue => (Tone::Wait, "In merge queue"),
-        PrNeed::Nothing => (Tone::Wait, "Nothing to do"),
+        PrNeed::Nothing => return (Tone::Wait, None),
         PrNeed::Merged => (Tone::Wait, "Merged"),
         PrNeed::Closed => (Tone::Wait, "Closed"),
-    }
+    };
+    (tone, Some(text))
 }
 
 /// The row's words, always in the same order: checks, review, base, comments, work item.
@@ -101,18 +114,20 @@ pub fn card(r: &InboxRow) -> Card {
     let mut chips = Vec::new();
     if r.state == PrState::Open {
         match r.checks {
-            CheckRollup::Failure => chips.push(Chip::new(Tone::Bad, "Checks fail")),
-            CheckRollup::Pending => chips.push(Chip::new(Tone::Busy, "Checks running")),
-            CheckRollup::Success => chips.push(Chip::new(Tone::Go, "Checks pass")),
+            CheckRollup::Failure => chips.push(Chip::new(Tone::Bad, "Checks fail").of("checks")),
+            CheckRollup::Pending => {
+                chips.push(Chip::new(Tone::Busy, "Checks running").of("checks"))
+            }
+            CheckRollup::Success => chips.push(Chip::new(Tone::Go, "Checks pass").of("checks")),
             CheckRollup::None => {}
         }
         match r.review {
             ReviewDecision::ChangesRequested => {
-                chips.push(Chip::new(Tone::Bad, "Changes requested"));
+                chips.push(Chip::new(Tone::Bad, "Changes requested").of("review"));
             }
-            ReviewDecision::Approved => chips.push(Chip::new(Tone::Go, "Approved")),
+            ReviewDecision::Approved => chips.push(Chip::new(Tone::Go, "Approved").of("review")),
             ReviewDecision::ReviewRequired => {
-                chips.push(Chip::new(Tone::Busy, "Needs approval"));
+                chips.push(Chip::new(Tone::Busy, "Needs approval").of("review"));
             }
             ReviewDecision::None => {}
         }
@@ -172,7 +187,8 @@ fn distance(r: &InboxRow) -> u8 {
         _ if r.mine => 0,
         PrNeed::ReviewAgain | PrNeed::ReadReplies | PrNeed::WaitForAuthor | PrNeed::IApproved => 1,
         PrNeed::Review => 2,
-        _ => 3,
+        PrNeed::TeamReview => 3,
+        _ => 4,
     }
 }
 

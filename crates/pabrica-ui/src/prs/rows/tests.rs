@@ -46,7 +46,7 @@ fn a_row_says_the_need_then_the_facts_in_a_fixed_order() {
         url: Some("https://tfs.example.com/_workitems/edit/1234".into()),
     });
     let c = card(&r);
-    assert_eq!((c.tone, c.need), (Tone::Bad, "Fix the checks"));
+    assert_eq!((c.tone, c.need), (Tone::Bad, Some("Fix the checks")));
     assert_eq!(
         texts(&r),
         [
@@ -63,6 +63,9 @@ fn a_row_says_the_need_then_the_facts_in_a_fixed_order() {
 #[test]
 fn a_row_leaves_out_what_is_not_worth_a_look() {
     assert_eq!(texts(&row(PrNeed::Review)), [""; 0]);
+    // Nothing asked of me, or a request the token cannot see: no claim either way.
+    assert_eq!(card(&row(PrNeed::Nothing)).need, None);
+    assert_eq!(card(&row(PrNeed::TeamReview)).need, Some("Team review"));
     let mut stacked = row(PrNeed::Review);
     stacked.stacked = true;
     stacked.base_branch = "feature/base".into();
@@ -79,7 +82,7 @@ fn a_row_leaves_out_what_is_not_worth_a_look() {
         url: Some("javascript:alert(1)".into()),
     });
     let c = card(&merged);
-    assert_eq!((c.tone, c.need), (Tone::Wait, "Merged"));
+    assert_eq!((c.tone, c.need), (Tone::Wait, Some("Merged")));
     assert_eq!(texts(&merged), ["Work item 7"]);
     assert_eq!(c.chips[0].href, None, "only web links pass");
 }
@@ -252,16 +255,27 @@ fn fixture_page() -> String {
     hostile.mergeable = Mergeable::Conflict;
     hostile.base_branch = "<img src=x onerror=alert(1)>".into();
     let again = row(PrNeed::ReviewAgain);
-    let mut cards: Vec<Card> = [review, failing, waiting, merge, hostile, again]
-        .iter()
-        .map(card)
-        .collect();
+    // Rows 10 to 12 have GitHub's own review and checks columns; row 12 only a stack's "1/2".
+    let mut team = row(PrNeed::TeamReview);
+    team.checks = CheckRollup::Failure;
+    team.review = ReviewDecision::ReviewRequired;
+    team.mergeable = Mergeable::Behind;
+    let mut quiet = row(PrNeed::Nothing);
+    quiet.checks = CheckRollup::Success;
+    quiet.review = ReviewDecision::Approved;
+    let stacked = quiet.clone();
+    let mut cards: Vec<Card> = [
+        review, failing, waiting, merge, hostile, again, team, quiet, stacked,
+    ]
+    .iter()
+    .map(card)
+    .collect();
     // Past the Rust check, the script still refuses it.
     cards[4].chips.push(Chip {
         href: Some("javascript:alert(1)".into()),
         ..Chip::new(Tone::Wait, "Task 9")
     });
-    let cards: serde_json::Map<String, Value> = [1, 2, 3, 5, 6, 8]
+    let cards: serde_json::Map<String, Value> = [1, 2, 3, 5, 6, 8, 10, 11, 12]
         .iter()
         .zip(&cards)
         .map(|(n, c)| {

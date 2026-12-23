@@ -35,7 +35,8 @@ fragment Glance on PullRequest {
   headRefOid headRefName baseRefName
   author { login __typename }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
-  reviewRequests(first: 30) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug } } } }
+  reviewRequests(first: 30) { nodes { requestedReviewer { __typename ... on User { login } } } }
+  viewerLatestReviewRequest { id }
 }
 "#;
 
@@ -384,6 +385,9 @@ pub struct PrNode {
     pub changed_files: Option<u32>,
     #[serde(default)]
     pub review_requests: Conn<ReviewRequest>,
+    /// A request to me or a team of mine; only the glance asks.
+    #[serde(default)]
+    pub viewer_latest_review_request: Option<serde::de::IgnoredAny>,
 }
 
 impl PrNode {
@@ -396,16 +400,17 @@ impl PrNode {
         })
     }
 
-    /// Whose review the PR waits for now.
+    /// Whose review the PR waits for now. A token that may not see teams gets no name for
+    /// them, so a team request is one to me that does not name me.
     pub fn asked(&self, me: &pabrica_core::Identity) -> Asked {
-        let who = || {
-            self.review_requests
-                .iter()
-                .filter_map(|r| r.requested_reviewer.as_ref())
-        };
-        if who().any(|r| r.login.as_deref().is_some_and(|l| me.is(l))) {
+        let by_name = self
+            .review_requests
+            .iter()
+            .filter_map(|r| r.requested_reviewer.as_ref()?.login.as_deref())
+            .any(|l| me.is(l));
+        if by_name {
             Asked::Me
-        } else if who().any(|r| r.slug.is_some()) {
+        } else if self.viewer_latest_review_request.is_some() {
             Asked::Team
         } else {
             Asked::Nobody

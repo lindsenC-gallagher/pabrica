@@ -24,6 +24,8 @@ pub enum PrNeed {
     UpdateBranch,
     Merge,
     Review,
+    /// One of my teams is asked, not me by name.
+    TeamReview,
     ReviewAgain,
     ReadReplies,
     // Someone else's move, or nobody's.
@@ -39,7 +41,7 @@ pub enum PrNeed {
     Closed,
 }
 
-/// Whose review a PR waits for.
+/// Whose review a PR waits for. `Nobody` also stands for a request the token cannot see.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Asked {
@@ -99,8 +101,11 @@ impl InboxRow {
             .any(|t| t.task.kind == TaskKind::CheckReply && t.task.status != TaskStatus::Closed);
         let need = match mine {
             true => my_need(pr),
-            // A review row is on the board because someone asked.
-            false => their_need(pr, Asked::Team, replied),
+            // A review row is on the board because it is mine to review, whoever was asked.
+            false => match their_need(pr, Asked::Team, replied) {
+                PrNeed::TeamReview => PrNeed::Review,
+                n => n,
+            },
         };
         Some(Self::new(pr, mine, need, r.work_item.as_ref(), items))
     }
@@ -206,6 +211,7 @@ fn their_need(p: &PrSnapshot, asked: Asked, replied: bool) -> PrNeed {
         Some(MyReviewState::ChangesRequested | MyReviewState::Commented) => PrNeed::WaitForAuthor,
         None if p.draft => PrNeed::TheirDraft,
         None if asked == Asked::Nobody => PrNeed::Nothing,
+        None if asked == Asked::Team => PrNeed::TeamReview,
         None => PrNeed::Review,
     }
 }
@@ -306,7 +312,7 @@ mod tests {
             their_need(&p, asked, replied)
         };
         use MyReviewState as M;
-        assert_eq!(need(None, Asked::Team, false, false), PrNeed::Review);
+        assert_eq!(need(None, Asked::Team, false, false), PrNeed::TeamReview);
         assert_eq!(need(None, Asked::Me, false, false), PrNeed::Review);
         assert_eq!(need(None, Asked::Nobody, false, false), PrNeed::Nothing);
         assert_eq!(need(None, Asked::Me, false, true), PrNeed::TheirDraft);

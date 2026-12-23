@@ -20,13 +20,13 @@ window.addEventListener('load', async () => {
   await wait(300);
   check('one question for the whole page', asks.length === 1);
   check('it only names PRs', asks[0].kind === 'pabrica.prs' && Object.keys(asks[0]).join() === 'kind,id,urls');
-  check('each PR once', asks[0].urls.join() === [1, 2, 3, 8, 4, 5, 6].map((n) => `${location.origin}/example/doors/pull/${n}`).join());
+  check('each PR once', asks[0].urls.join() === [1, 2, 3, 8, 4, 10, 11, 12, 5, 6].map((n) => `${location.origin}/example/doors/pull/${n}`).join());
   check('nothing drawn before the answer', !strips().length && !document.querySelector('[data-pabrica-tone]'));
 
   answer('r999', full);
   check('an answer nobody asked for is ignored', !strips().length);
   answer(asks[0].id, full);
-  for (const n of [1, 2, 3, 8, 5, 6]) {
+  for (const n of [1, 2, 3, 8, 10, 12, 5, 6]) {
     check(`row ${n} has one strip`, at(n).length === 1);
     const title = row(n).querySelector('a[href$="pull/' + n + '"]').getBoundingClientRect();
     const box = at(n)[0].getBoundingClientRect();
@@ -37,6 +37,13 @@ window.addEventListener('load', async () => {
     check(`row ${n}: no gap above the strip`, box.top - title.bottom < 40);
   }
   check('a PR with no card stays plain', !at(4).length && !row(4).hasAttribute('data-pabrica-tone'));
+  const words = (n) => [...at(n)[0].children].map((c) => c.textContent).join('|');
+  check('facts GitHub shows are not repeated', words(10) === 'Team review|Behind main');
+  check('a row with nothing to add stays plain', !at(11).length && !row(11).hasAttribute('data-pabrica-tone'));
+  check('a place in a stack is not checks, and hidden columns do not count', words(12) === 'Checks pass|Approved');
+  check('lists without those columns keep the chips', words(1).startsWith('Review it|Checks pass|Needs approval|'));
+  const need = at(10)[0].firstChild;
+  check('the label fits its text', need.getBoundingClientRect().width < need.textContent.length * 9 + 17);
   check('the site menu stays plain', !document.querySelector('nav [data-pabrica-strip]'));
   check('text is never HTML', !document.querySelector('[data-pabrica-strip] img') && at(6)[0].textContent.includes('<img'));
   check('only web links are links', !at(6)[0].querySelector('a') && at(1)[0].querySelector('a').href.startsWith('https://tfs.example.com/'));
@@ -56,7 +63,7 @@ window.addEventListener('load', async () => {
   again.append(at(1)[0].cloneNode(true));
   row(1).querySelector('.col').append(at(1)[0].cloneNode(true));
   await Promise.resolve();
-  check('copies are removed', at(1).length === 1 && strips().length === 6);
+  check('copies are removed', at(1).length === 1 && strips().length === 8);
 
   // GitHub reuses a row for another PR.
   const kept = row(5);
@@ -82,7 +89,7 @@ window.addEventListener('load', async () => {
   answer(asks[2].id, {});
   skew = 62000;
   await nudge();
-  check('old answers are refreshed', asks.length === 4 && asks[3].urls.length === 6);
+  check('old answers are refreshed', asks.length === 4 && asks[3].urls.length === 9);
   check('old rows show while it asks', at(1).length === 1);
 
   history.pushState({}, '', '/example/doors');

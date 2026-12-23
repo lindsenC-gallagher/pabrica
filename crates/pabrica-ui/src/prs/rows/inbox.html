@@ -12,6 +12,7 @@
   h3 { font-size: 16px; margin: 0; } .meta { font-size: 12px; opacity: .7; }
   li.pr { display: flex; gap: 8px; } .col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   li.grid { display: grid; grid-template-columns: 24px 1fr 80px; }
+  .cols { display: flex; gap: 24px; } .cols[hidden] { display: none; }
   .cut { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .labels { display: inline-flex; border: 0; margin: 0; width: auto; }
 </style>
@@ -29,6 +30,12 @@
     <li class="pr"><span>o</span><a href="/example/doors/pull/8">Fit a new lock</a><span>GH</span></li>
     <li class="pr"><span>o</span><div class="col"><h3><a href="/example/doors/pull/4">A PR pabrica knows nothing about</a></h3></div></li>
     <li class="pr"><span>o</span><div class="col"><h3><a href="/example/doors/issues/9">An issue, see <a href="/example/doors/pull/4#note">a comment</a></a></h3></div></li>
+    <li class="pr"><span>o</span><div class="col"><h3><a href="/example/doors/pull/10">Approved keys only: 3/4 of the doors</a></h3>
+      <span class="meta">example/doors#10 <span><svg width="8" height="8"></svg>1/2</span></span></div><div class="cols"><span><i></i>Awaiting approval</span><a href="/example/doors/pull/10/checks"><svg width="8" height="8"></svg><span>9/11</span></a><span>2</span></div></li>
+    <li class="pr"><span>o</span><div class="col"><h3><a href="/example/doors/pull/11">Grease the lock</a></h3>
+      <span class="meta">example/doors#11</span></div><div class="cols"><span>Approved</span><span>25/25</span></div></li>
+    <li class="pr"><span>o</span><div class="col"><h3><a href="/example/doors/pull/12">Label the keys</a></h3>
+      <span class="meta">example/doors#12 <span>1/2</span></span></div><div class="cols" hidden><span>Approved</span><span>25/25</span></div></li>
   </ul>
   <h2>Your pull requests</h2>
   <div class="box">

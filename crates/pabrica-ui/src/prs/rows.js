@@ -9,6 +9,9 @@
   const ROW = 'li, tr, [role="listitem"], [role="row"], [id^="issue_"]';
   const PR = /^\/[^/]+\/[^/]+\/pull\/\d+\/?$/;
   const LIST_PAGE = /^\/(pulls|notifications|[^/]+\/[^/]+\/pulls)(\/|$)/;
+  const REVIEW = /\b(awaiting (approval|review)|review required|changes requested|approved)\b/i;
+  const RATIO = /^\D*\d+\s*\/\s*\d+\D*$/;
+  const CHECKS = /\d+\s*\/\s*\d+ checks/i;
   const MAX_ASK = 100;
   const FRESH_MS = 60000;
   const TIMEOUT_MS = 30000;
@@ -72,10 +75,34 @@
     return el;
   };
 
+  /** The facts GitHub's own row already shows, so the strip need not repeat them. */
+  const shownIn = (row, { url, link }) => {
+    const shown = new Set();
+    const number = `#${url.split('/').pop()}`;
+    const title = heading(link) || link;
+    for (const el of row.querySelectorAll('*')) {
+      if (el.contains(title) || title.contains(el) || el.closest(`[${STRIP}], a[href*="label"]`)) continue;
+      const text = el.textContent.trim();
+      const said = text.length <= 40 ? text : '';
+      const fact = REVIEW.test(said) ? 'review'
+        : CHECKS.test(el.getAttribute('aria-label') || '') || (RATIO.test(said) && !besideNumber(el, link, number)) ? 'checks'
+        : null;
+      if (fact && !shown.has(fact) && el.checkVisibility()) shown.add(fact);
+    }
+    return shown;
+  };
+
+  /** Whether `el` is in the line that names the PR, where "1/2" is its place in a stack. */
+  const besideNumber = (el, link, number) => {
+    let top = el;
+    while (!top.parentElement.contains(link)) top = top.parentElement;
+    return top.textContent.includes(number);
+  };
+
   const strip = (card, mark) => {
     const box = document.createElement('div');
     box.setAttribute(STRIP, mark);
-    box.append(piece('span', `pabrica-need pabrica-${card.tone}`, card.need));
+    if (card.need) box.append(piece('span', `pabrica-need pabrica-${card.tone}`, card.need));
     for (const c of card.chips) {
       const web = c.href && /^https?:\/\//i.test(c.href);
       const chip = piece(web ? 'a' : 'span', `pabrica-chip pabrica-${c.tone}`, c.text);
@@ -92,8 +119,12 @@
   };
 
   /** Makes one row say what `card` says. Touches nothing when it already does. */
-  const draw = (row, { url, link }, card) => {
-    if (!card) return drop(row);
+  const draw = (row, at, all) => {
+    if (!all) return drop(row);
+    const { url, link } = at;
+    const shown = shownIn(row, at);
+    const card = { ...all, chips: all.chips.filter((c) => !shown.has(c.fact)) };
+    if (!card.need && !card.chips.length) return drop(row);
     const mark = `${url} ${JSON.stringify(card)}`;
     const [first, ...extra] = row.querySelectorAll(`[${STRIP}]`);
     for (const s of extra) s.remove();
