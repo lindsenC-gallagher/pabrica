@@ -730,3 +730,68 @@ async fn a_first_step_of_pabrica_runs_when_nothing_says_to_start_later() {
     let first = all.iter().find(|t| t.kind == TaskKind::MarkReady).unwrap();
     assert_eq!(first.resolution, Some(Resolution::Cancelled));
 }
+
+/// A review of someone else's PR that closed with the PR.
+async fn a_review_closed_with_its_pr(h: &H) -> RowId {
+    let pr = |state| detail(state, "feat", "");
+    let set = |state| {
+        let mut all = h.provider.details.lock().unwrap();
+        all.insert(pr_ref(), pr(state));
+    };
+    set(PrState::Open);
+    h.integrate(EventKind::ReviewRequested);
+    h.until(|| async { h.board().await.rows.len() == 1 }).await;
+    let id = h.board().await.rows.remove(0).row.id;
+    set(PrState::Closed);
+    h.integrate(EventKind::PrClosed);
+    h.until(|| async { !h.board().await.rows[0].row.is_open() })
+        .await;
+    set(PrState::Open);
+    id
+}
+
+#[tokio::test]
+async fn a_review_that_closed_with_its_pr_opens_when_the_author_opens_the_pr_again() {
+    for asked in [false, true] {
+        let store = Arc::new(MemoryStore::new());
+        let h = H::with(store.clone(), LiveDriver::default(), config());
+        let id = a_review_closed_with_its_pr(&h).await;
+        // Also when pabrica was closed in between.
+        let h = match asked {
+            true => h,
+            false => {
+                let d = h.provider.details.lock().unwrap().clone();
+                drop(h);
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                let h = H::with(store, LiveDriver::default(), config());
+                *h.provider.details.lock().unwrap() = d;
+                h
+            }
+        };
+        h.integrate(match asked {
+            true => EventKind::ReviewRequested,
+            false => EventKind::PrOpened { draft: false },
+        });
+        h.until(|| async { h.board().await.rows[0].row.is_open() })
+            .await;
+        let rows = h.board().await.rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].row.id, id);
+        assert!(rows[0].row.hold, "its hold is as it was");
+        let told = h.notifications().await;
+        assert!(told.iter().any(|n| n.title.starts_with("Open again: ")));
+    }
+}
+
+#[tokio::test]
+async fn a_review_i_closed_myself_does_not_come_back_with_its_pr() {
+    let h = H::new();
+    let id = a_review_closed_with_its_pr(&h).await;
+    // I open it, and then I close it.
+    h.call(Command::RowReopen { id: id.clone() }).await;
+    h.call(Command::RowClose { id }).await;
+    h.integrate(EventKind::PrOpened { draft: false });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let rows = h.board().await.rows;
+    assert!(rows.iter().all(|r| !r.row.is_open()), "{}", rows.len());
+}

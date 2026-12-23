@@ -95,6 +95,8 @@ The engine receives `IntegrationEvent`s from the poller, finds the row by `PrRef
 - **Links a work item** when the PR title or body has `AB#<id>`.
 - **Creates a PR review row** for a new review request when `auto_track_review_requests` is on.
 - **Closes rows** when `core::row_should_close` is true. Open tasks on a merged PR review row are cancelled.
+- **Opens a review again** when its author opens the closed PR again (2026-12-24). The row keeps its history and its hold, and you get a notification. Only a row that closed because the PR closed comes back (`rows.closed_with_pr`), never one you closed. Its PR is still polled for 30 days.
+- **Start at** (2026-12-24): a new row settles only after the steps before its start are closed. While a row waits for its PR to say where to start, none of its steps starts.
 - **Supersedes** stale repair tasks, for example a Fix CI task when a newer commit goes green.
 - **Claude mentions** (U2): `ClaudeMention` creates the task through `tasks_for_event` (only for my own comments), and `core::settle` moves it straight to In progress. `ClaudeAnswered` finds the open mention task by its key (`core::claude_answer_for`), moves it to Answered with `TransitionCause::Answered` (which stores the reply and assigns it to me) and raises a `ClaudeAnswered` notification with "Open in browser". Leaving Answered (closing it) resolves that notification. A late answer to a closed mention does nothing.
 

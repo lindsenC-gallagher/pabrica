@@ -59,8 +59,11 @@ fn load(s: &Store) -> Result<Loaded, StoreError> {
         todos.push(v.todo);
         reminders.extend(v.reminders);
     }
-    let open = board.rows.iter().filter(|r| r.is_open());
-    let polled: Vec<PrRef> = open.filter_map(|r| r.pr.clone()).collect();
+    // The PR of a review that closed with it is still polled, for when it opens again.
+    let with_pr: Option<Vec<RowId>> = s.kv_get(kv::CLOSED_WITH_PR).ok().flatten();
+    let with_pr = with_pr.unwrap_or_default();
+    let used = (board.rows.iter()).filter(|r| r.is_open() || with_pr.contains(&r.id));
+    let polled: Vec<PrRef> = used.filter_map(|r| r.pr.clone()).collect();
     forget_polled(s, &polled)?;
     let history = s.history(&HistoryFilter {
         limit: u32::MAX,
@@ -74,6 +77,7 @@ fn load(s: &Store) -> Result<Loaded, StoreError> {
         kv::FOREIGN_PRS,
         kv::PENDING_PROMPTS,
         kv::REMOVE_LATER,
+        kv::CLOSED_WITH_PR,
         kv::SNOOZED_TASKS,
         kv::BOARD_FILTER,
         kv::YOLO_NUDGED,
@@ -594,6 +598,19 @@ mod tests {
             assert!(store.pr_snapshot(&s.pr).unwrap().is_some(), "kept");
         }
         assert_eq!(store.kv_get::<i32>("pr.other").unwrap(), Some(1));
+
+        // Its review closed with the PR: still polled, for when the author opens it again.
+        let mut row = row;
+        row.state = RowState::Closed;
+        store.upsert_row(&row).unwrap();
+        store.kv_set(kv::CLOSED_WITH_PR, &vec![&row.id]).unwrap();
+        es.load().await.unwrap();
+        assert_eq!(store.kv_keys("pr.seen:").unwrap(), [polled_key(&all[0].pr)]);
+        store
+            .kv_set(kv::CLOSED_WITH_PR, &Vec::<RowId>::new())
+            .unwrap();
+        es.load().await.unwrap();
+        assert!(store.kv_keys("pr.seen:").unwrap().is_empty());
     }
 
     /// An open row on `pr` with one Merge task, closed as `closed` says.
@@ -736,6 +753,7 @@ mod tests {
             kv::FOREIGN_PRS,
             kv::PENDING_PROMPTS,
             kv::REMOVE_LATER,
+            kv::CLOSED_WITH_PR,
             kv::SNOOZED_TASKS,
             kv::BOARD_FILTER,
             kv::YOLO_NUDGED,

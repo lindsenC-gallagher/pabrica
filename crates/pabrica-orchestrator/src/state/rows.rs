@@ -1,5 +1,8 @@
 use super::*;
 
+/// How long the PR of a review that closed with it is still polled.
+const WATCH_CLOSED_DAYS: i64 = 30;
+
 impl State {
     pub fn create_row(&mut self, new: NewRow, now: Timestamp) -> RowId {
         let rank = match &new.before {
@@ -124,6 +127,69 @@ impl State {
         Ok(())
     }
 
+    pub(super) fn reopen_row(&mut self, id: &RowId, now: Timestamp) -> Result<(), EngineError> {
+        let i = self.row_index(id)?;
+        self.rows[i].state = RowState::Open;
+        self.rows[i].closed_at = None;
+        self.save_row(i);
+        self.set_closed_with_pr(id, false);
+        // A task whose agent stopped when the row closed goes back to the queue.
+        let orphans: Vec<TaskId> = self
+            .tasks
+            .iter()
+            .filter(|t| {
+                &t.row_id == id && t.status == TaskStatus::InProgress && !t.kind.runs_remotely()
+            })
+            .filter(|t| t.session.as_ref().is_none_or(|s| !self.live.contains(s)))
+            .map(|t| t.id.clone())
+            .collect();
+        for t in orphans {
+            let _ = self.move_task(&t, TaskStatus::Waiting, TransitionCause::Requeue, now);
+        }
+        Ok(())
+    }
+
+    fn set_closed_with_pr(&mut self, id: &RowId, on: bool) {
+        if self.closed_with_pr.contains(id) == on {
+            return;
+        }
+        self.closed_with_pr.retain(|r| r != id);
+        self.closed_with_pr.extend(on.then(|| id.clone()));
+        let v = serde_json::to_value(&self.closed_with_pr).unwrap_or_default();
+        self.kv(kv::CLOSED_WITH_PR, v);
+    }
+
+    /// The reviews that closed with their PR and are still watched, in case it opens again.
+    pub(crate) fn reviews_closed_with_pr(&self, now: Timestamp) -> impl Iterator<Item = &Row> {
+        let since = now - chrono::Duration::days(WATCH_CLOSED_DAYS);
+        (self.rows.iter())
+            .filter(|r| !r.is_open() && self.closed_with_pr.contains(&r.id))
+            .filter(move |r| r.closed_at.is_some_and(|at| at > since))
+    }
+
+    /// The author opened a closed PR again: its review does too, with its history. A row I closed
+    /// myself is not touched.
+    pub(crate) fn reopen_review(&mut self, pr: &PrRef, now: Timestamp) {
+        let last = (self.reviews_closed_with_pr(now))
+            .filter(|r| r.pr.as_ref() == Some(pr))
+            .max_by_key(|r| r.closed_at);
+        let Some(row) = last.cloned() else { return };
+        if self.reopen_row(&row.id, now).is_err() {
+            return;
+        }
+        let target = EntityRef::Row(row.id.clone());
+        self.resolve_notifications(&target, now);
+        self.notify(
+            NotificationKind::Custom,
+            format!("Open again: {}", row.title),
+            "The author opened the PR again, so its review is back on the board.".into(),
+            Some(target.clone()),
+            vec![open_action(target)],
+            format!("row-reopened:{}:{}", row.id, now.timestamp_micros()),
+            now,
+        );
+    }
+
     /// Why each skipped step on the row did not run, from `skip`.
     fn skipped_notes(&self, row: &RowId) -> Vec<String> {
         self.artifacts
@@ -137,7 +203,10 @@ impl State {
         let Ok(row) = self.row(id) else { return };
         let pr = row.pr.as_ref().and_then(|p| self.pr_snapshot(p));
         if row_should_close(row, &self.tasks, pr) {
+            let with_pr =
+                row.kind == RowKind::PrReview && pr.is_some_and(|p| p.state == PrState::Closed);
             let _ = self.close_row(id, true, now);
+            self.set_closed_with_pr(id, with_pr);
         }
     }
 

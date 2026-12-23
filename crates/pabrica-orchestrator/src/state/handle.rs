@@ -74,25 +74,7 @@ impl State {
                 Reply::Ok
             }
             RowReopen { id } => {
-                let i = self.row_index(&id)?;
-                self.rows[i].state = RowState::Open;
-                self.rows[i].closed_at = None;
-                self.save_row(i);
-                // A task whose agent stopped when the row closed goes back to the queue.
-                let orphans: Vec<TaskId> = self
-                    .tasks
-                    .iter()
-                    .filter(|t| {
-                        t.row_id == id
-                            && t.status == TaskStatus::InProgress
-                            && !t.kind.runs_remotely()
-                    })
-                    .filter(|t| t.session.as_ref().is_none_or(|s| !self.live.contains(s)))
-                    .map(|t| t.id.clone())
-                    .collect();
-                for t in orphans {
-                    let _ = self.move_task(&t, TaskStatus::Waiting, TransitionCause::Requeue, now);
-                }
+                self.reopen_row(&id, now)?;
                 Reply::Ok
             }
             RowSplit { id } => {

@@ -146,6 +146,8 @@ pub struct State {
     /// Closed rows whose folder goes once nobody works in it, until it is gone. Saved: no other
     /// folder goes at start.
     pub remove_later: Vec<RowId>,
+    /// Reviews that closed because the author closed the PR, so they open with it again. Saved.
+    pub closed_with_pr: Vec<RowId>,
     /// When a folder that could not be removed is tried again.
     pub remove_again_at: HashMap<RowId, Timestamp>,
     /// `orchestrator.remove_folders`.
@@ -261,6 +263,7 @@ pub(crate) mod kv {
     pub const SNOOZED_TASKS: &str = "tasks.snoozed";
     pub const BOARD_FILTER: &str = "ui.board_filter";
     pub const REMOVE_LATER: &str = "rows.remove_later";
+    pub const CLOSED_WITH_PR: &str = "rows.closed_with_pr";
     /// YOLO tasks whose one auto-answered question is spent (U9).
     pub const YOLO_NUDGED: &str = "yolo.nudged";
     /// The last row and task short ref numbers, `[rows, tasks]`.
@@ -329,6 +332,11 @@ impl State {
             remove_later: loaded
                 .kv
                 .get(kv::REMOVE_LATER)
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
+            closed_with_pr: loaded
+                .kv
+                .get(kv::CLOSED_WITH_PR)
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default(),
             remove_again_at: HashMap::new(),

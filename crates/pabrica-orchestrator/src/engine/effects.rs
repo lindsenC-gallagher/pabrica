@@ -297,7 +297,7 @@ impl Core {
             let v = serde_json::to_value(&self.saved_prompts).unwrap_or_default();
             self.state.kv(crate::state::kv::PENDING_PROMPTS, v);
         }
-        let next = tracked(&self.state);
+        let next = tracked(&self.state, self.now());
         let prs: Vec<PrRef> = next.hot_prs.iter().chain(&next.cold_prs).cloned().collect();
         let gone = |t: &Tracked| (t.hot_prs.iter().chain(&t.cold_prs)).any(|p| !prs.contains(p));
         if gone(&self.tracked.borrow()) {
@@ -344,7 +344,7 @@ impl Core {
             self.last_orch = Some(orch.clone());
             self.bus.publish(Event::OrchestratorChanged { state: orch });
         }
-        let next = tracked(&self.state);
+        let next = tracked(&self.state, self.now());
         self.tracked.send_if_modified(|t| {
             let changed = *t != next;
             *t = next;
@@ -678,7 +678,7 @@ pub(super) fn note_detail(
 }
 
 /// What the poller should watch: PRs of rows in flight are hot.
-pub(super) fn tracked(s: &State) -> Tracked {
+pub(super) fn tracked(s: &State, now: Timestamp) -> Tracked {
     let hot = crate::scheduler::in_flight_rows(&s.tasks);
     let mut t = Tracked::default();
     for r in s.rows.iter().filter(|r| r.is_open()) {
@@ -691,6 +691,11 @@ pub(super) fn tracked(s: &State) -> Tracked {
         }
         if let Some(wi) = &r.work_item {
             t.work_items.push(wi.clone());
+        }
+    }
+    for pr in s.reviews_closed_with_pr(now).filter_map(|r| r.pr.as_ref()) {
+        if !t.hot_prs.contains(pr) && !t.cold_prs.contains(pr) {
+            t.cold_prs.push(pr.clone());
         }
     }
     let open: std::collections::HashSet<&RowId> = s

@@ -510,6 +510,10 @@ impl State {
         }
 
         let waiting = self.unlinked.remove(&pr).unwrap_or_default();
+        let on_board = |r: &Row| r.is_open() && r.pr.as_ref() == Some(&pr);
+        if !waiting.is_empty() && !d.snapshot.is_done() && !self.rows.iter().any(on_board) {
+            self.reopen_review(&pr, now);
+        }
         if !waiting.is_empty() && !self.rows.iter().any(|r| r.pr.as_ref() == Some(&pr)) {
             self.link_or_track(&d, &waiting, now);
         }
