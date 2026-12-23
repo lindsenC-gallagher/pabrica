@@ -2,6 +2,13 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **macOS is out of CI (2026-12-23).** pabrica is used on Windows, so macOS came out of the CI matrix by the user's choice. The macOS code in the app stays. To pick it up again, put `macos-latest` back in `.github/workflows/ci.yml`. On `3d5a730`, clippy passed there and four `pabrica-ui` tests failed:
+  - `detail::files::files_key_tests::ctrl_p_opens_a_file_by_name_and_ctrl_f_finds_in_it`
+  - `rest::tests::f2_renames_the_open_file_in_place_and_keeps_its_edits_and_history`
+  - `webview::pane::tests::the_address_box_selects_all_goes_on_enter_and_esc_puts_the_url_back`
+  - `rest::tests::the_list_is_worked_by_key_and_the_editor_follows_its_cursor`
+  - **Likely cause:** the first three press Ctrl where text boxes use Cmd on macOS. In the last one, the text box takes `Ctrl+Shift+E` for itself on macOS, so the real key would not work in the REST editor either.
+
 - **Export the config, secrets included (2026-12-23).** "add a way to export the config, even secrets. need to think of some way to validate this and not callable via api". **Decided (2026-12-23):** "windows hello should be enough", so no passphrase. **Done (2026-12-23).** Settings, Data has Export config (`e`) and Import config (`i`). Both are off while either debug switch is set. Import does not ask for Windows Hello, because it shows no secret.
   - **What it writes:** one file with `config.yaml`, themes, dashboards, REST files and timesheet rules. Secrets are a separate tick box, off by default, and the dialog lists their names first.
   - **Proving it is me:** Windows Hello (face, fingerprint or PIN), asked every time secrets are included. If Hello is not set up or cannot be checked, secrets are not exported and the dialog says why.
