@@ -55,10 +55,11 @@ pub struct DemoGithub {
 
 impl DemoGithub {
     /// Seeded with the sample board's PRs (#42 mine, #57 sam's) and a review request (#61).
-    pub fn new(clock: Arc<dyn Clock>, origins: HashMap<String, PathBuf>) -> Self {
+    /// New PRs are numbered after `highest`, the last one a run before this gave out.
+    pub fn new(clock: Arc<dyn Clock>, origins: HashMap<String, PathBuf>, highest: u64) -> Self {
         let now = clock.now();
         let mut st = GhState {
-            next: 100,
+            next: highest.max(100),
             ..Default::default()
         };
         let sample = FakeState::sample();
@@ -830,7 +831,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_raised_pr_goes_green_then_approved_then_merged() {
-        let gh = DemoGithub::new(clock(), HashMap::new());
+        let gh = DemoGithub::new(clock(), HashMap::new(), 0);
         let pr = gh
             .create_pr(&NewPr {
                 repo: "example/doors".into(),

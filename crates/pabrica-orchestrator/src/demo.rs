@@ -139,8 +139,15 @@ pub async fn go_offline(deps: &mut crate::EngineDeps, paths: &Paths) {
             .then(|| (repo::SLUG.to_owned(), repo.origin.clone()))
             .into_iter()
             .collect();
+        let highest = match deps.store.load().await {
+            Ok(l) => highest_pr(&l),
+            Err(e) => {
+                tracing::warn!("could not read the demo's PR numbers: {e}");
+                0
+            }
+        };
         deps.providers = vec![
-            Arc::new(hosts::DemoGithub::new(deps.clock.clone(), origins)),
+            Arc::new(hosts::DemoGithub::new(deps.clock.clone(), origins, highest)),
             Arc::new(hosts::DemoAdo::new(deps.clock.clone())),
         ];
         deps.workspaces = Arc::new(DemoWorkspaces(deps.workspaces.clone(), Default::default()));
@@ -151,6 +158,14 @@ pub async fn go_offline(deps: &mut crate::EngineDeps, paths: &Paths) {
         let _ = paths;
         deps.providers.clear();
     }
+}
+
+/// The highest PR number the demo has on record, so a restart never gives one out twice.
+#[cfg(feature = "demo")]
+fn highest_pr(l: &crate::Loaded) -> u64 {
+    let rows = l.rows.iter().filter_map(|r| r.pr.as_ref());
+    let prs = rows.chain(l.prs.iter().map(|p| &p.pr));
+    prs.map(|p| p.number).max().unwrap_or(0)
 }
 
 /// What an older demo config lacks: the demo repo, the demo accounts and the dashboard source.
@@ -475,6 +490,33 @@ mod tests {
             .with("XDG_CONFIG_HOME", root.join("cfg").to_string_lossy())
             .with("XDG_DATA_HOME", root.join("data").to_string_lossy());
         Paths::resolve_for(&env, Profile::Demo)
+    }
+
+    #[cfg(feature = "demo")]
+    #[tokio::test]
+    async fn a_pr_after_a_restart_never_takes_the_number_of_an_older_one() {
+        use pabrica_integrations::Provider;
+        let mut row = pabrica_core::fixtures::FakeState::sample().rows.remove(0);
+        row.pr = Some(pabrica_core::PrRef {
+            number: 104,
+            ..row.pr.clone().expect("the sample row has a PR")
+        });
+        let before = crate::Loaded {
+            rows: vec![row],
+            ..Default::default()
+        };
+        let clock = Arc::new(crate::FakeClock::new(chrono::Utc::now()));
+        let gh = hosts::DemoGithub::new(clock, Default::default(), highest_pr(&before));
+        let new = pabrica_integrations::NewPr {
+            repo: "example/doors".into(),
+            head: "pabrica/x".into(),
+            base: "main".into(),
+            title: "X".into(),
+            body: String::new(),
+            draft: true,
+        };
+        assert_eq!(gh.create_pr(&new).await.unwrap().number, 105);
+        assert_eq!(highest_pr(&Default::default()), 0);
     }
 
     #[test]
