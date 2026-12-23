@@ -388,7 +388,7 @@ pub fn extension_secret(data_dir: &Path) -> std::io::Result<String> {
 }
 
 /// Says why the client of a connection (its address, then ours) may not call.
-pub type ClientCheck = fn(SocketAddr, SocketAddr) -> Result<(), &'static str>;
+pub type ClientCheck = fn(SocketAddr, SocketAddr) -> Result<(), String>;
 
 /// Serves `s` on 127.0.0.1 until the runtime stops, to clients that pass `check`.
 pub async fn serve_extension(
@@ -425,7 +425,7 @@ async fn answer(
         Ok(Ok(req)) => match may_call(&req, &conn, check).await {
             Ok(()) => handle(&req, s, engine).await,
             Err(why) => {
-                let r = HttpResponse::error(403, why);
+                let r = HttpResponse::error(403, &why);
                 match origin_ok(req.header("origin"), &s.origins) {
                     Some(o) => r.with_cors(o),
                     None => r,
@@ -440,21 +440,17 @@ async fn answer(
 }
 
 /// Checks who sends a call. Preflights and summary pages need no secret, so they pass.
-async fn may_call(
-    req: &HttpRequest,
-    conn: &TcpStream,
-    check: ClientCheck,
-) -> Result<(), &'static str> {
+async fn may_call(req: &HttpRequest, conn: &TcpStream, check: ClientCheck) -> Result<(), String> {
     const FAILED: &str = "pabrica could not check which program is calling";
     if req.method != "POST" {
         return Ok(());
     }
     let (Ok(client), Ok(server)) = (conn.peer_addr(), conn.local_addr()) else {
-        return Err(FAILED);
+        return Err(FAILED.into());
     };
     tokio::task::spawn_blocking(move || check(client, server))
         .await
-        .unwrap_or(Err(FAILED))
+        .unwrap_or_else(|_| Err(FAILED.into()))
 }
 
 /// Reads `extension` from the config and, when it is on, serves it on its own thread.
@@ -701,7 +697,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_client_gets_no_answer_even_with_the_right_secret() {
         assert!(over_tcp(|_, _| Ok(())).await.starts_with("HTTP/1.1 200"));
-        let no = over_tcp(|_, _| Err("an agent")).await;
+        let no = over_tcp(|_, _| Err("an agent".into())).await;
         assert!(no.starts_with("HTTP/1.1 403"), "{no}");
         // The extension can read why.
         assert!(no.contains("Access-Control-Allow-Origin: chrome-extension://ext"));

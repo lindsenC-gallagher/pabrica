@@ -240,11 +240,12 @@ These are gh-plus's features, rebuilt in pabrica. `docs/plans/gh-plus-in-pabrica
 5. Only the methods in `EXTENSION_METHODS` pass. Window-only, `app.*` and `secret.*` methods never do.
 6. A write that names a PR is refused when an open row with that PR is a PR review row or runs on the host as untrusted.
 7. `GET /page/<token>` serves a summary page with a CSP that runs no script.
-8. Only Edge and Chrome may call. An agent, or a program an agent started, gets 403, also with the right secret (`peer.rs`, 2026-12-23).
+8. Only the installed Edge and Chrome may call. An agent, or a program an agent started, gets 403, also with the right secret (`peer.rs`, 2026-12-23).
    - **How:** the local port of the connection gives the process. Its parents are then walked with the rules in `ancestry.rs`, start times included.
    - **pabrica's own part of the chain does not count.** So a browser that pabrica opened may call, also when pabrica was started by an agent or from a terminal.
    - **A process that cannot be found is refused**, as on the socket without a token.
-   - **Not covered:** a browser that an agent started is refused until you start it yourself. A browser passes when the program between it and an agent has ended. Edge and Chrome are known by their file name only.
+   - **Not covered:** a browser that an agent started is refused until you close all its windows and open it yourself. A browser passes when the program between it and an agent has ended.
+   - **Which browsers:** the full path must be the one Windows has for `msedge.exe` or `chrome.exe` under App Paths, for the PC or for you. Any other program is refused, and the message names it and its path. Test: `a_program_with_a_browsers_name_in_another_folder_is_refused`.
    - **Why browsers only:** Git Bash ends the parent of each program it runs, so nothing leads from an agent's `curl` back to the agent.
    - The check runs on Windows only. On other systems every program with the secret may call.
 

@@ -19,6 +19,10 @@ pub trait ProcessTable {
     fn name(&self, _pid: u32) -> Option<String> {
         None
     }
+    /// The full path of the program, where the OS gives it (Windows).
+    fn path(&self, _pid: u32) -> Option<String> {
+        None
+    }
     /// The session id, where the OS keeps one (Linux).
     fn session(&self, _pid: u32) -> Option<u32> {
         None
@@ -198,7 +202,8 @@ mod os {
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
     };
 
     /// Parent ids and names from one Toolhelp snapshot; start times read live.
@@ -238,6 +243,23 @@ mod os {
 
         fn name(&self, pid: u32) -> Option<String> {
             self.0.get(&pid).map(|p| p.1.clone())
+        }
+
+        fn path(&self, pid: u32) -> Option<String> {
+            // SAFETY: plain call; the handle is closed below.
+            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if h.is_null() {
+                return None;
+            }
+            let mut buf = vec![0u16; 32 * 1024];
+            let mut len = buf.len() as u32;
+            // SAFETY: `h` is a live process handle and `buf` has `len` writable units.
+            let ok = unsafe {
+                QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
+            };
+            // SAFETY: we opened `h` above.
+            unsafe { CloseHandle(h) };
+            (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
         }
 
         /// Creation time in 100 ns ticks since 1601.
