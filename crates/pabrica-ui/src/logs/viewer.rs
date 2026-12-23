@@ -772,6 +772,12 @@ fn style(paint: Paint, back: Option<Back>, theme: &gpui_component::Theme) -> Hig
         Paint::Num => Some(theme.magenta),
         Paint::Punct => Some(theme.muted_foreground),
     };
+    // The line's own colour (red on an error) cannot be read on the find colour.
+    let color = match back {
+        Some(Back::Hit(true)) => Some(theme.warning_foreground),
+        Some(Back::Hit(false)) => Some(theme.foreground),
+        _ => color,
+    };
     let background_color = back.map(|b| match b {
         Back::Rule(c) => rgb3(c).opacity(0.45),
         Back::Hit(true) => theme.warning.opacity(0.75),
@@ -962,5 +968,25 @@ impl Render for LogTab {
                     .when(self.opts.minimap, |d| d.child(self.render_minimap(cx))),
             )
             .children(self.doc.detail_line.map(|l| self.render_detail(l, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_find_hit_does_not_keep_the_red_of_an_error_line() {
+        let app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_component::init(cx);
+            let theme = cx.theme();
+            let line = Paint::Line(Some(Level::Error));
+            assert_eq!(style(line, None, theme).color, Some(theme.danger));
+            for current in [true, false] {
+                let hit = style(line, Some(Back::Hit(current)), theme);
+                assert_ne!(hit.color, Some(theme.danger));
+            }
+        });
     }
 }

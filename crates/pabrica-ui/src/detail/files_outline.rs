@@ -759,7 +759,10 @@ impl FilesView {
         }
         let head = match n {
             0 if matches!(self.lsp, LspState::Ready(_)) => "No problems.".to_string(),
-            0 => "No problems known: only the TypeScript server reports them.".to_string(),
+            0 => format!(
+                "No problems known. {}",
+                (self.lsp_status()).unwrap_or_else(|| "No language server is running.".into())
+            ),
             n => format!("{n} problems. F8 and Shift+F8 step through this file's."),
         };
         Some(self.bottom_panel("problems", head, list, &self.problems_scroll, cx))

@@ -135,3 +135,4 @@ The UI is in `crates/pabrica-ui/src/logs/`. It draws only the rows on screen and
 - 2026-12-22: the view layer, `devops.log_groups` with stars, `logs.set_view`, and the Logs page.
 - 2026-12-22: S3 sources (`logs.s3_list`, `logs.s3_read`, `aws-sdk-s3`, demo bucket), CloudFront joined-file test, the AWS console link, ranges as in the dashboards' picker, Ask Claude on the Summary panel, and the `features.logs` engine gate.
 - 2026-12-23: a file that cannot open (from `logs.set_view`, a chat or Recent) shows its error in the status, and only a file that opened goes under Recent. Test: `a_file_that_does_not_exist_shows_its_error_and_stays_out_of_recent`.
+- 2026-12-23: a find hit takes its own text colour, so it can be read on a red error line. Test: `a_find_hit_does_not_keep_the_red_of_an_error_line`.
