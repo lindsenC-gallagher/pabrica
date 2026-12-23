@@ -671,6 +671,7 @@ impl FilesView {
             row = row.child(
                 h_flex()
                     .id(("tab", i))
+                    .debug_selector(move || format!("file-tab-{i}"))
                     .flex_none()
                     .gap_1()
                     .pl_3()
@@ -697,10 +698,9 @@ impl FilesView {
                                 v.close_tab(i, w, cx);
                             })),
                     )
-                    .on_mouse_down(
-                        gpui::MouseButton::Middle,
+                    .on_aux_click(crate::middle_click::middle_click(
                         cx.listener(move |v, _, w, cx| v.close_tab(i, w, cx)),
-                    )
+                    ))
                     .on_click(cx.listener(move |v, ev: &gpui::ClickEvent, w, cx| {
                         if ev.click_count() > 1 {
                             v.keep_tab(&path, cx);

@@ -20,6 +20,7 @@ mod limits;
 mod link_picker;
 mod logs;
 mod markdown;
+mod middle_click;
 mod palette;
 mod panel;
 mod prs;

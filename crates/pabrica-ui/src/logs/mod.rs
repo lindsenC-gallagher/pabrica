@@ -827,6 +827,7 @@ impl LogsPage {
             strip = strip.child(
                 h_flex()
                     .id(("logs-tab", i))
+                    .debug_selector(move || format!("logs-tab-{i}"))
                     .px_2()
                     .py_0p5()
                     .gap_1()
@@ -852,6 +853,9 @@ impl LogsPage {
                                 this.close_tab(i, cx)
                             })),
                     )
+                    .on_aux_click(crate::middle_click::middle_click(
+                        cx.listener(move |this, _, _, cx| this.close_tab(i, cx)),
+                    ))
                     .on_click(cx.listener(move |this, _, _, cx| this.show_tab(i, cx))),
             );
         }
@@ -1481,6 +1485,42 @@ mod tests {
                     assert!(open(&good, cx).starts_with("Opened by"));
                     assert!(open(&gone, cx).starts_with("Could not open"));
                     assert_eq!(p.settings.recent_files, [good]);
+                });
+            });
+        run.unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn a_middle_click_closes_the_log_tab_under_it() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let engine = pabrica_core::fixtures::FakeEngine::start();
+                let mut app = gpui::TestAppContext::single();
+                app.update(gpui_component::init);
+                let (page, cx) =
+                    app.add_window_view(|window, cx| LogsPage::new(engine, window, cx));
+                let dir = tempfile::tempdir().unwrap();
+                page.update_in(cx, |p, window, cx| {
+                    p.dir = dir.path().join("settings");
+                    p.settings = LogSettings::default();
+                    for name in ["a.log", "b.log"] {
+                        let file = dir.path().join(name);
+                        std::fs::write(&file, "one\n").unwrap();
+                        let view = LogsView {
+                            file: Some(file.display().to_string()),
+                            ..LogsView::default()
+                        };
+                        p.apply_view(view, window, cx);
+                    }
+                    assert_eq!(p.tabs.len(), 2);
+                });
+                cx.run_until_parked();
+                let at = cx.debug_bounds("logs-tab-0").expect("drawn").center();
+                crate::middle_click::simulate(at, None, cx);
+                page.read_with(cx, |p, cx| {
+                    let left: Vec<_> = p.tabs.iter().map(|t| t.read(cx).title.clone()).collect();
+                    assert_eq!(left, ["b.log"]);
                 });
             });
         run.unwrap().join().unwrap();

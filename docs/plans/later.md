@@ -4,7 +4,7 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **AB#1234 in a web tab opens the work item (2026-12-23).** "clicking on AB#_____ in webview should be clickable and open the tfs work item for that item in a new tab". On a GitHub page, every `AB#` number, in titles, descriptions, comments and lists, is a link. A click opens the work item in TFS in a new pabrica tab. An `AB#` inside code or a text box is left alone.
 
-- **Close tabs with a middle click (2026-12-23).** "tabs should close with middle click". Every kind of tab, web and temporary ones included, closes as its x does. The first tab, the page itself, has no x and does not close.
+- **Close tabs with a middle click (2026-12-23).** **Done (2026-12-23).** The tabs in the Files tab and on the Logs page close this way too. "tabs should close with middle click". Every kind of tab, web and temporary ones included, closes as its x does. The first tab, the page itself, has no x and does not close.
 
 - **An open PR in a web tab has no Ask Claude and none of the gh-plus features (2026-12-23).** "pr view with a pr open, i dont see the ask claude and the gh plus goodness i asked?". A PR opened from the PRs page is a GitHub web tab. Its toolbar has only back, forward, reload, the address and Open in browser. The features were built on the PR pane (`detail/remote.rs`) and in the browser extension, which web tabs do not load.
   - **Toolbar:** an Ask Claude button on every web tab. On a PR, also one that opens the PR pane beside the page.

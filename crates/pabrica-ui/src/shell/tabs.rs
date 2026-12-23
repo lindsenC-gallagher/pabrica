@@ -16,6 +16,7 @@ use pabrica_core::{Command, EntityRef, Route, RowId};
 
 use crate::detail::files::FilesView;
 use crate::detail::{DetailEvent, DetailPane};
+use crate::middle_click::middle_click;
 use crate::webview::{CloseTab, NewTab, WebPane};
 
 use super::*;
@@ -303,8 +304,10 @@ impl Workspace {
     pub(super) fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let tab = |id: gpui::ElementId, label: gpui::AnyElement, active: bool| {
+            let name = id.to_string();
             h_flex()
                 .id(id)
+                .debug_selector(move || name)
                 .h_full()
                 .max_w(px(220.0))
                 .min_w_0()
@@ -384,6 +387,9 @@ impl Workspace {
                     self.preview.is_none() && self.active_tab == Some(i),
                 )
                 .on_click(cx.listener(move |ws, _, _, cx| ws.switch_tab(Some(i), cx)))
+                .on_aux_click(middle_click(
+                    cx.listener(move |ws, _, _, cx| ws.close_tab(i, cx)),
+                ))
                 .child(
                     Button::new(("tab-close", i))
                         .icon(IconName::Close)
@@ -416,6 +422,7 @@ impl Workspace {
                         .into_any_element(),
                     self.term_active,
                 )
+                .on_aux_click(middle_click(cx.listener(|ws, _, _, cx| ws.close_term(cx))))
                 .child(
                     Button::new("tab-term-close")
                         .icon(IconName::Close)
@@ -442,6 +449,9 @@ impl Workspace {
                         .into_any_element(),
                     true,
                 )
+                .on_aux_click(middle_click(
+                    cx.listener(|ws, _, _, cx| ws.close_preview(cx)),
+                ))
                 .child(
                     Button::new("tab-preview-close")
                         .icon(IconName::Close)

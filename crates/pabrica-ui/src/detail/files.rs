@@ -2506,6 +2506,33 @@ mod files_key_tests {
     }
 
     #[test]
+    fn a_middle_click_closes_a_file_tab_on_release_over_it() {
+        let run = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (files, cx) = files_tab(&mut app);
+                open(&files, "src/detail/diff.rs", cx);
+                let diff = files.read_with(cx, |f, _| f.selected.clone().unwrap());
+                files.update(cx, |f, cx| f.keep_tab(&diff, cx));
+                open(&files, "src/detail/vim.rs", cx);
+                let first = cx.debug_bounds("file-tab-0").expect("drawn").center();
+                let second = cx.debug_bounds("file-tab-1").expect("drawn").center();
+                let count = |cx: &mut gpui::VisualTestContext| {
+                    files.read_with(cx, |f, _| f.tabs.len())
+                };
+                crate::middle_click::simulate(first, Some(second), cx);
+                assert_eq!(count(cx), 2, "let go over another tab");
+                crate::middle_click::simulate(first, None, cx);
+                assert_eq!(count(cx), 1);
+                let left = files.read_with(cx, |f, _| f.selected.clone().unwrap());
+                assert!(left.ends_with("vim.rs"), "the open file is kept");
+            })
+            .unwrap();
+        run.join().unwrap();
+    }
+
+    #[test]
     fn ctrl_shift_o_goes_to_a_symbol_and_the_view_keys_toggle() {
         let run = std::thread::Builder::new()
             .stack_size(8 * 1024 * 1024)

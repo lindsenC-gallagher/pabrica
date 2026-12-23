@@ -12,7 +12,7 @@ The Logs page reads local log files, CloudWatch log groups and S3 log objects in
 
 1. Press **Open…** (`Ctrl+O`) and pick one or more files, or pick one under **Recent**.
 2. A live file with rotated parts beside it (`app.log.1`, `app.log.2.gz`) opens as one tab: the parts are joined, oldest first, into a scratch file. A lone `.gz` is unpacked the same way.
-3. Each log is a tab. `Ctrl+W` closes it; `Ctrl+PgDn` and `Ctrl+PgUp` switch.
+3. Each log is a tab. `Ctrl+W` or a middle click closes it; `Ctrl+PgDn` and `Ctrl+PgUp` switch.
 
 ## Read CloudWatch
 

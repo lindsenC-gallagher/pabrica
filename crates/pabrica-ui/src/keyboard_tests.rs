@@ -1930,3 +1930,57 @@ fn the_rest_editor_is_left_with_the_pane_keys_in_any_mode() {
         assert!(ws.read_with(cx, |w, _| w.leader.is_some()));
     });
 }
+
+#[test]
+fn a_middle_click_closes_any_app_tab_but_the_first() {
+    use crate::middle_click::simulate;
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let rows = FakeState::sample().rows;
+        ws.update_in(cx, |w, window, cx| {
+            for (row, title) in [(&rows[0], "one"), (&rows[1], "two")] {
+                w.open_files(row.id.clone(), title.into(), window, cx);
+            }
+            w.devops.update(cx, |d, _| d.pod_in_tab = true);
+            w.open_pod_tab(cx);
+            w.switch_tab(Some(1), cx);
+        });
+        settle(cx);
+        let at = |cx: &mut VisualTestContext, name: &'static str| {
+            cx.debug_bounds(name).expect(name).center()
+        };
+        let state = |cx: &mut VisualTestContext| {
+            ws.read_with(cx, |w, _| (w.tabs.len(), w.active_tab, w.term_active))
+        };
+        let (first, second) = (at(cx, "tab-web-0"), at(cx, "tab-web-1"));
+        simulate(first, Some(second), cx);
+        assert_eq!(state(cx), (3, Some(1), false), "let go over another tab");
+        let app_tab = at(cx, "tab-app");
+        simulate(app_tab, None, cx);
+        assert_eq!(state(cx), (3, Some(1), false), "the first tab ignores it");
+
+        simulate(first, None, cx);
+        assert_eq!(state(cx), (2, Some(0), false), "the tab on show is kept");
+        let x = cx.debug_bounds("tab-web-1").expect("the pod tab");
+        let x = gpui::point(x.right() - gpui::px(20.), x.center().y);
+        simulate(x, None, cx);
+        assert_eq!(state(cx), (1, Some(0), false), "on the x too");
+        ws.read_with(cx, |w, cx| {
+            assert!(!w.devops.read(cx).pod_in_tab, "docked again, as its x does");
+        });
+
+        let row = pabrica_core::EntityRef::Row(rows[0].id.clone());
+        ws.update_in(cx, |w, window, cx| w.open_preview(row, window, cx));
+        settle(cx);
+        let preview = at(cx, "tab-preview");
+        simulate(preview, None, cx);
+        assert!(ws.read_with(cx, |w, _| w.preview.is_none()));
+
+        ws.update_in(cx, |w, window, cx| w.open_sign_in("dev", None, window, cx));
+        settle(cx);
+        let term = at(cx, "tab-term");
+        simulate(term, None, cx);
+        assert!(ws.read_with(cx, |w, _| w.term.is_none() && !w.term_active));
+    });
+}
