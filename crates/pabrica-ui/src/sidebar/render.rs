@@ -492,7 +492,7 @@ impl Sidebar {
         }
         // Short-lived Claude runs (Ask Claude, clone set-up) at the bottom; they come and go.
         for (i, t) in self.queue.iter().flat_map(|q| q.temp.iter()).enumerate() {
-            let label = SharedString::from(format!("Temp: {}", t.label));
+            let label = SharedString::from(t.label.clone());
             agents = agents.child(
                 h_flex()
                     .id(("temp-line", i))
