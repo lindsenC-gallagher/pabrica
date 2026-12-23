@@ -37,6 +37,13 @@ pub struct MetricsPanel {
     /// Shown after values, such as `req/s` or `%`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// The plain amount behind a percentage, for the hover text: one series for each name that a
+    /// line of `query` starts with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<String>,
+    /// `bytes`, `cores` or any other unit of `usage`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_unit: Option<String>,
     /// Columns out of 12; default 6, so two panels share a row.
     #[serde(default = "half")]
     pub width: u8,

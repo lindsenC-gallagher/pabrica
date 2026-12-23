@@ -392,7 +392,7 @@ pub struct DevopsPage {
     manage: Option<manage::Manage>,
     metric_files: Vec<metrics::MetricFile>,
     metrics_pick: Option<usize>,
-    metrics_data: HashMap<usize, metrics::PanelResult>,
+    metrics_data: HashMap<(usize, metrics::Part), metrics::PanelResult>,
     /// Lines picked in each timeseries panel's legend; a panel not here shows all.
     metrics_legend: HashMap<usize, metrics::LegendPick>,
     metrics_at: Option<Instant>,

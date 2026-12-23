@@ -82,6 +82,7 @@ struct PanelForm {
     title: Entity<InputState>,
     query: Entity<InputState>,
     unit: Entity<InputState>,
+    usage: [Option<String>; 2],
     width: Entity<InputState>,
 }
 
@@ -91,6 +92,8 @@ pub struct PanelText {
     pub title: String,
     pub query: String,
     pub unit: String,
+    /// Not in the form, only kept.
+    pub usage: [Option<String>; 2],
     pub width: String,
 }
 
@@ -117,11 +120,14 @@ pub fn dashboard_of_form(
                     format!("panel {}: width \"{}\" is not 1 to 12", i + 1, p.width)
                 })?;
             let unit = p.unit.trim();
+            let [usage, usage_unit] = p.usage;
             Ok(MetricsPanel {
                 title: p.title.trim().to_owned(),
                 kind: p.kind,
                 query: p.query.trim().to_owned(),
                 unit: (!unit.is_empty()).then(|| unit.to_owned()),
+                usage,
+                usage_unit,
                 width,
             })
         })
@@ -619,6 +625,8 @@ impl DevopsPage {
                 kind: PanelKind::Timeseries,
                 query: "up".into(),
                 unit: None,
+                usage: None,
+                usage_unit: None,
                 width: 6,
             }],
         };
@@ -651,6 +659,8 @@ impl DevopsPage {
             kind: PanelKind::Timeseries,
             query: "up".into(),
             unit: None,
+            usage: None,
+            usage_unit: None,
             width: 6,
         };
         let form = panel_form(&p, window, cx);
@@ -670,6 +680,7 @@ impl DevopsPage {
                 title: text(&p.title),
                 query: text(&p.query),
                 unit: text(&p.unit),
+                usage: p.usage.clone(),
                 width: text(&p.width),
             })
             .collect();
@@ -1030,6 +1041,7 @@ fn panel_form(p: &MetricsPanel, window: &mut Window, cx: &mut Context<DevopsPage
         title: input(&p.title, "Title", window, cx),
         query: input(&p.query, "PromQL query", window, cx),
         unit: input(p.unit.as_deref().unwrap_or_default(), "Unit", window, cx),
+        usage: [p.usage.clone(), p.usage_unit.clone()],
         width: input(&p.width.to_string(), "6", window, cx),
     }
 }
@@ -1070,6 +1082,7 @@ mod tests {
             title: " Up ".into(),
             query: " up ".into(),
             unit: " ".into(),
+            usage: Default::default(),
             width: width.into(),
         }
     }

@@ -25,6 +25,13 @@ use super::time_range::{
 pub type MetricFile = (PathBuf, Result<MetricsDashboard, String>);
 pub type PanelResult = Result<Vec<MetricSeries>, String>;
 
+/// What a panel asks for: its query, or the plain amounts behind the percentages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Part {
+    Lines,
+    Usage,
+}
+
 /// `1234.5` → `1.23k`; small values keep two decimals.
 pub fn short_number(v: f64) -> String {
     let a = v.abs();
@@ -48,6 +55,76 @@ fn with_unit(v: f64, unit: &str) -> String {
         "" => short_number(v),
         "%" => format!("{}%", short_number(v)),
         _ => format!("{} {unit}", short_number(v)),
+    }
+}
+
+/// The amount behind `percent`, and the whole it is a part of: `1.2 of 2 GiB`, `0.31 of 4 cores`.
+fn of_total(used: f64, percent: f64, unit: &str) -> String {
+    // Nothing used says nothing about the whole.
+    let total = (percent > 0.0).then(|| used * 100.0 / percent);
+    let (size, unit) = match unit {
+        "bytes" => {
+            let mut size = 1.0;
+            let mut name = "B";
+            for next in ["KiB", "MiB", "GiB", "TiB"] {
+                if total.unwrap_or(used) < size * 1024.0 {
+                    break;
+                }
+                (size, name) = (size * 1024.0, next);
+            }
+            (size, name)
+        }
+        other => (1.0, other),
+    };
+    // One decimal is enough beside a percentage; a small amount keeps two.
+    let short = |v: f64| {
+        let v = v / size;
+        let t = if v < 1.0 {
+            format!("{v:.2}")
+        } else {
+            format!("{v:.1}")
+        };
+        t.trim_end_matches('0').trim_end_matches('.').to_owned()
+    };
+    let text = match total {
+        Some(t) => format!("{} of {} {unit}", short(used), short(t)),
+        None => format!("{} {unit}", short(used)),
+    };
+    text.trim_end().to_owned()
+}
+
+fn value_at(points: &[(i64, f64)], at: i64) -> Option<f64> {
+    let i = points.binary_search_by_key(&at, |p| p.0).ok()?;
+    Some(points[i].1)
+}
+
+/// The usage of the line `legend`: `doors-api (% of its limit)` is the usage named `doors-api`.
+fn usage_of<'a>(usage: &'a [MetricSeries], legend: &str) -> Option<&'a MetricSeries> {
+    let same = |u: &&MetricSeries| {
+        (legend.strip_prefix(u.legend.as_str()))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(" ("))
+    };
+    usage.iter().filter(|u| !u.legend.is_empty()).find(same)
+}
+
+/// One line of a chart, for the box that hovering shows.
+struct Hovered {
+    color: gpui::Hsla,
+    name: String,
+    points: Vec<(i64, f64)>,
+    usage: Vec<(i64, f64)>,
+}
+
+impl Hovered {
+    /// `62%, 1.2 of 2 GiB`, or nothing when the line has no point there.
+    fn text(&self, at: i64, unit: &str, usage_unit: &str) -> Option<String> {
+        let v = value_at(&self.points, at)?;
+        let shown = with_unit(v, unit);
+        Some(match value_at(&self.usage, at) {
+            Some(used) if unit == "%" => format!("{shown}, {}", of_total(used, v, usage_unit)),
+            Some(used) => format!("{shown}, {}", with_unit(used, usage_unit)),
+            None => shown,
+        })
     }
 }
 
@@ -193,31 +270,35 @@ impl DevopsPage {
         let secs = (end - start).max(1).unsigned_abs();
         let step = u32::try_from((secs / 200).max(10)).unwrap_or(u32::MAX);
         for (p, panel) in d.panels.iter().enumerate() {
-            let q = MetricsQuery {
-                env: env.clone(),
-                query: with_environment(&panel.query, env.split('/').next().unwrap_or_default()),
-                range_secs: match panel.kind {
-                    PanelKind::Timeseries => secs,
-                    _ => 0,
-                },
-                step_secs: step,
-                end: Some(end),
-            };
-            let engine = self.engine.clone();
-            cx.spawn(async move |this, cx| {
-                let got: PanelResult = match engine.call(Command::MetricsQuery(q)).await {
-                    Ok(Reply::Metrics(s)) => Ok(s),
-                    Ok(other) => Err(format!("Unexpected reply: {other:?}")),
-                    Err(e) => Err(e.message),
+            let usage = panel.usage.as_ref().map(|q| (Part::Usage, q));
+            let usage = usage.filter(|_| panel.kind == PanelKind::Timeseries);
+            for (part, query) in [(Part::Lines, &panel.query)].into_iter().chain(usage) {
+                let q = MetricsQuery {
+                    env: env.clone(),
+                    query: with_environment(query, env.split('/').next().unwrap_or_default()),
+                    range_secs: match panel.kind {
+                        PanelKind::Timeseries => secs,
+                        _ => 0,
+                    },
+                    step_secs: step,
+                    end: Some(end),
                 };
-                let _ = this.update(cx, |this, cx| {
-                    if this.metrics_pick == Some(ix) {
-                        this.metrics_data.insert(p, got);
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
+                let engine = self.engine.clone();
+                cx.spawn(async move |this, cx| {
+                    let got: PanelResult = match engine.call(Command::MetricsQuery(q)).await {
+                        Ok(Reply::Metrics(s)) => Ok(s),
+                        Ok(other) => Err(format!("Unexpected reply: {other:?}")),
+                        Err(e) => Err(e.message),
+                    };
+                    let _ = this.update(cx, |this, cx| {
+                        if this.metrics_pick == Some(ix) {
+                            this.metrics_data.insert((p, part), got);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
         }
     }
 
@@ -473,7 +554,7 @@ impl DevopsPage {
         let mut grid = h_flex().flex_wrap().items_start().px_2();
         for (p, panel) in d.panels.iter().enumerate() {
             let unit = panel.unit.clone().unwrap_or_default();
-            let body: AnyElement = match self.metrics_data.get(&p) {
+            let body: AnyElement = match self.metrics_data.get(&(p, Part::Lines)) {
                 None => div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
@@ -513,7 +594,10 @@ impl DevopsPage {
                         }
                         rows.into_any_element()
                     }
-                    PanelKind::Timeseries => self.timeseries(ix, p, series, &unit, &colors, cx),
+                    PanelKind::Timeseries => {
+                        let usage_unit = panel.usage_unit.as_deref().unwrap_or_default();
+                        self.timeseries(ix, p, series, [&unit, usage_unit], &colors, cx)
+                    }
                 },
             };
             grid = grid.child(
@@ -591,6 +675,34 @@ impl LegendPick {
     }
 }
 
+/// The box that hovering a chart shows: the time, then each line with its value there.
+fn hover_box(
+    at: i64,
+    title: String,
+    lines: &[Hovered],
+    [unit, usage_unit]: &[String; 2],
+    cx: &gpui::App,
+) -> impl IntoElement + use<> {
+    let muted = cx.theme().muted_foreground;
+    // Other units are in the panel's title.
+    let unit = if unit == "%" { "%" } else { "" };
+    let rows: Vec<_> = (lines.iter())
+        .filter_map(|l| Some((l, l.text(at, unit, usage_unit)?)))
+        .map(|(l, text)| {
+            h_flex()
+                .gap_2()
+                .child(div().flex_none().size_2().rounded_full().bg(l.color))
+                .child(div().flex_1().text_color(muted).child(l.name.clone()))
+                .child(div().flex_none().child(text))
+        })
+        .collect();
+    v_flex()
+        .gap_0p5()
+        .text_xs()
+        .child(div().font_weight(gpui::FontWeight::MEDIUM).child(title))
+        .children(rows)
+}
+
 /// A series' name in the legend.
 fn legend_name(s: &MetricSeries) -> String {
     if s.legend.is_empty() {
@@ -603,7 +715,7 @@ fn legend_name(s: &MetricSeries) -> String {
 impl DevopsPage {
     /// A legend click on panel `panel`'s series `name`; Ctrl adds or removes it.
     fn pick_legend(&mut self, panel: usize, name: &str, ctrl: bool, cx: &mut Context<Self>) {
-        let all: Vec<String> = match self.metrics_data.get(&panel) {
+        let all: Vec<String> = match self.metrics_data.get(&(panel, Part::Lines)) {
             Some(Ok(s)) => s
                 .iter()
                 .filter(|s| !s.points.is_empty())
@@ -632,7 +744,7 @@ impl DevopsPage {
         dash: usize,
         panel: usize,
         series: &[MetricSeries],
-        unit: &str,
+        [unit, usage_unit]: [&str; 2],
         colors: &[gpui::Hsla; 5],
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -658,8 +770,35 @@ impl DevopsPage {
         let tick = if percent { "%" } else { "" };
         // The 10 px is the chart default. Without it 100% is the top line, so ticks fall on 25%.
         let headroom = if percent { 0. } else { 10. };
+        let (usage, usage_error) = match self.metrics_data.get(&(panel, Part::Usage)) {
+            Some(Ok(u)) => (u.as_slice(), None),
+            Some(Err(e)) => (&[][..], Some(format!("No usage in the hover text: {e}"))),
+            None => (&[][..], None),
+        };
+        let hovered = shown.iter().map(|(i, s)| Hovered {
+            color: colors[i % colors.len()],
+            name: legend_name(s),
+            points: s.points.clone(),
+            usage: usage_of(usage, &s.legend).map_or_else(Vec::new, |u| u.points.clone()),
+        });
+        let hovered: std::rc::Rc<Vec<Hovered>> = std::rc::Rc::new(hovered.collect());
+        // One time axis for all: a line with fewer points would otherwise be stretched over it.
+        let times: BTreeSet<i64> = (shown.iter())
+            .flat_map(|(_, s)| s.points.iter().map(|p| p.0))
+            .collect();
+        let top = |at: i64| {
+            let all = shown.iter().filter_map(|(_, s)| value_at(&s.points, at));
+            all.fold(f64::MIN, f64::max)
+        };
+        // Not a line: it has the axes and the hover, which needs a value everywhere.
+        let base: Vec<(i64, f64)> = times.iter().map(|t| (*t, top(*t))).collect();
+        let base = (gpui::transparent_black(), usize::MAX, base);
+        let lines = shown.iter().map(|(i, s)| {
+            let at = |t: &i64| (*t, value_at(&s.points, *t).unwrap_or(f64::NAN));
+            (colors[i % colors.len()], *i, times.iter().map(at).collect())
+        });
         let mut stack = div().relative().h(px(180.));
-        for (n, (i, s)) in shown.iter().enumerate() {
+        for (n, (color, i, points)) in std::iter::once(base).chain(lines).enumerate() {
             let first = n == 0;
             // Every line keeps both axes so all share one plot area; only the first labels its times.
             let time = move |p: &(i64, f64)| -> SharedString {
@@ -668,26 +807,26 @@ impl DevopsPage {
                 }
                 zone.format(p.0, "%H:%M").into()
             };
+            let (hovered, units) = (hovered.clone(), [unit.to_owned(), usage_unit.to_owned()]);
             stack = stack.child(
                 div().absolute().size_full().child(
-                    LineChart::new(s.points.clone())
+                    LineChart::new::<Vec<(i64, f64)>>(points)
                         .id(SharedString::from(format!("metrics-{dash}-{panel}-{i}")))
                         .x(time)
                         .y(|p| p.1)
                         .y_domain(lo, hi)
                         .y_padding(headroom, 0.)
-                        .stroke(colors[i % colors.len()])
+                        .stroke(color)
                         .linear()
-                        .name(s.legend.clone())
                         .grid(first)
                         .y_axis(true)
                         .y_tick_format(move |v| with_unit(v, tick))
-                        .tooltip_value(move |_, v| with_unit(v, tick).into())
                         .x_tick_count(6)
                         .interactive(first)
-                        .tooltip_title(move |p| {
-                            format!("{}{}", zone.format(p.0, "%d %b %H:%M:%S"), zone.suffix())
-                                .into()
+                        .tooltip_content(move |p, _, cx| {
+                            let day = zone.format(p.0, "%d %b %H:%M:%S");
+                            let title = format!("{day}{}", zone.suffix());
+                            hover_box(p.0, title, &hovered, &units, cx)
                         })
                         .appear(false),
                 ),
@@ -730,13 +869,52 @@ impl DevopsPage {
             .gap_2()
             .child(stack)
             .child(legend)
+            .children(
+                usage_error.map(|e| div().text_xs().text_color(theme.muted_foreground).child(e)),
+            )
             .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LegendPick, axis, short_number, with_unit};
+    use super::{Hovered, LegendPick, MetricSeries, axis, of_total, usage_of};
+    use super::{short_number, with_unit};
+
+    #[test]
+    fn hovering_says_how_much_of_what() {
+        const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+        assert_eq!(of_total(1.24 * GIB, 62.0, "bytes"), "1.2 of 2 GiB");
+        assert_eq!(
+            of_total(300.0 * 1024.0 * 1024.0, 60.0, "bytes"),
+            "300 of 500 MiB"
+        );
+        assert_eq!(of_total(0.31, 7.75, "cores"), "0.31 of 4 cores");
+        assert_eq!(of_total(0.0, 0.0, "cores"), "0 cores");
+        let line = Hovered {
+            color: gpui::transparent_black(),
+            name: "a".into(),
+            points: vec![(1, 62.0), (2, 50.0)],
+            usage: vec![(1, 1.24 * GIB)],
+        };
+        let text = |at| line.text(at, "%", "bytes");
+        assert_eq!(text(1).as_deref(), Some("62%, 1.2 of 2 GiB"));
+        assert_eq!(text(2).as_deref(), Some("50%"));
+        assert_eq!(text(3), None, "the line has no point there");
+    }
+
+    #[test]
+    fn usage_goes_to_the_line_whose_name_it_has() {
+        let usage = ["api", "api-2"].map(|n| MetricSeries {
+            legend: n.into(),
+            points: vec![],
+        });
+        let of = |l: &str| usage_of(&usage, l).map(|u| u.legend.as_str());
+        assert_eq!(of("api (% of its limit)"), Some("api"));
+        assert_eq!(of("api-2 (no limit, % of node)"), Some("api-2"));
+        assert_eq!(of("api"), Some("api"));
+        assert_eq!(of("api-3 (% of its limit)"), None);
+    }
 
     #[test]
     fn a_percentage_reads_45_and_its_axis_runs_from_0_to_100() {
