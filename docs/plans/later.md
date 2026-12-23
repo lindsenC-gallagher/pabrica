@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Use GPUI Kit wherever it fits (2026-12-24).** The user: "are you using gpui kit? component lib? you should". pabrica uses `gpui-component` 1.0.0 for buttons, boxes, menus, dialogs, tooltips and charts. Check every hand-made part against the kit, swap the ones that fit, and move to 1.1.0. Keys, looks and vim cursor stay as they are.
+
 - **Files tab: unsaved text whose folder is gone can only be reached by quitting (2026-12-23).** No Files tab can open a file in a folder that does not exist, so the bar with Use it and Delete never shows. Only the quit question offers Copy and Delete. Give such text a place of its own, for example on the row or in a list of unsaved text.
 
 - **Files tab: a worktree can be removed while it has unsaved text (2026-12-23).** The check before the removal looks only at git, so it does not see text that is not saved yet. The text is kept, and quitting offers to copy it, but it can no longer be saved to its file. Let the check ask the window first.

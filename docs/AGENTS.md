@@ -40,6 +40,7 @@ Commit and push after each working chunk, not only at the end.
 - Comments: one short line, only for the why. No block comments restating the code.
 - No `unwrap()` or `expect()` outside tests unless truly infallible.
 - Avoid speculative features. Build what the spec asks.
+- **UI: GPUI Kit first.** Use the component of `gpui-component` (list, tree, sidebar, tabs, select, popover, notification and so on) before you draw one yourself. If it does not fit, say why in one line of the spec.
 - Errors: `thiserror` in libraries, `anyhow` at the edges.
 
 ## Hand-back
