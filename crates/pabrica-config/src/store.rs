@@ -9,7 +9,7 @@ use pabrica_core::ConfigProblem;
 use serde_json::{Map, Value};
 
 use crate::config::{Config, ConfigApi, ConfigChange, ConfigError};
-use crate::watch::{DirWatcher, write_atomic};
+use crate::watch::{DirWatcher, temp_writer, write_atomic};
 
 /// The commented file written on first run. It parses to `Config::default()`.
 pub const DEFAULT_CONFIG_YAML: &str = include_str!("../assets/default-config.yaml");
@@ -73,20 +73,56 @@ struct Parsed {
     warnings: Vec<ConfigProblem>,
 }
 
+/// The newest temp file that a failed write of `path` left beside it.
+fn kept_text(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let files = std::fs::read_dir(path.parent()?).ok()?.flatten();
+    files
+        .filter(|e| {
+            let of = e.file_name();
+            of.to_str()
+                .and_then(temp_writer)
+                .is_some_and(|t| t.0 == name)
+        })
+        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
+        .map(|e| e.path())
+}
+
+fn missing(path: &Path, kept: &Path) -> ConfigProblem {
+    ConfigProblem {
+        key: None,
+        line: None,
+        message: format!(
+            "{} is missing. A save that failed left its text in {}. Rename that file to use it, \
+             or delete it and restart pabrica to start with the defaults.",
+            path.display(),
+            kept.display()
+        ),
+    }
+}
+
 impl ConfigStore {
     /// Loads `path`, writing the commented default file first if it does not exist.
     /// A file that does not load leaves the defaults active and reports problems; it is not overwritten.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, ConfigError> {
         let path = path.into();
+        let kept = if path.exists() {
+            None
+        } else {
+            kept_text(&path)
+        };
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
+            Err(_) if kept.is_some() => String::new(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 write_atomic(&path, DEFAULT_CONFIG_YAML)?;
                 DEFAULT_CONFIG_YAML.to_owned()
             }
             Err(e) => return Err(e.into()),
         };
-        let state = match parse(&text) {
+        // Not the defaults without a word: my settings are still there.
+        let parsed = kept.map_or_else(|| parse(&text), |k| Err(vec![missing(&path, &k)]));
+        let state = match parsed {
             Ok(p) => State {
                 config: Arc::new(p.config),
                 raw: p.raw,
@@ -838,6 +874,25 @@ mod tests {
         assert!(text.starts_with("# pabrica config"));
         assert_eq!(*s.current(), Config::default());
         assert!(s.problems().is_empty());
+    }
+
+    #[test]
+    fn a_missing_file_with_a_kept_temp_file_beside_it_is_not_replaced_by_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let kept = dir.path().join(".config.yaml.41.pabrica-tmp");
+        std::fs::write(&kept, "orchestrator:\n  max_parallel_agents: 1\n").unwrap();
+        let s = ConfigStore::open(&path).unwrap();
+        let said = s.problems()[0].message.clone();
+        assert!(said.contains(&kept.display().to_string()), "{said}");
+        assert!(s.is_broken() && !path.exists() && kept.exists());
+        block_on(s.patch(json!({ "features": { "devops": false } }))).unwrap_err();
+        assert!(!path.exists());
+        // I put it back.
+        std::fs::rename(&kept, &path).unwrap();
+        assert!(s.reload());
+        assert_eq!(s.current().orchestrator.max_parallel_agents, 1);
+        assert!(s.problems().is_empty() && !s.is_broken());
     }
 
     #[test]

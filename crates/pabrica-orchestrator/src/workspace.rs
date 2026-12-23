@@ -525,9 +525,11 @@ pub(crate) async fn remove_leftovers(folder: &Path, running: impl FnOnce() -> Ve
     let Ok(new) = git(folder, &new).await else {
         return;
     };
+    // Without the file it was for, a temp file is the only copy, so it is kept.
     let writer = |rel: &str| {
-        let name = Path::new(rel).file_name()?.to_str()?;
-        Some(pabrica_config::temp_writer(name)?.1)
+        let path = folder.join(rel);
+        let (file, pid) = pabrica_config::temp_writer(path.file_name()?.to_str()?)?;
+        path.with_file_name(file).exists().then_some(pid)
     };
     let found: Vec<_> = new
         .split('\0')
@@ -1311,6 +1313,11 @@ mod tests {
         let gone = [".a.rs.41.pabrica-tmp", "src/.b.rs.41.pabrica-tmp"];
         let kept = [
             "a.rs",
+            "src/b.rs",
+            "tracked.rs",
+            "new.rs",
+            // The save failed with its file gone, so this is the only copy.
+            ".lost.rs.41.pabrica-tmp",
             ".a.rs.41.tmp",
             "a.rs.41.pabrica-tmp",
             // Its pabrica is still writing it.

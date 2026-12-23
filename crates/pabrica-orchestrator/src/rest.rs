@@ -26,31 +26,36 @@ pub fn handles(c: &Command) -> bool {
     matches!(c, Command::RestSend(_))
 }
 
-/// The process that wrote `name`, when it is what a killed `write_atomic` leaves of a REST file,
-/// which may have plain secrets in it.
-fn leftover(name: &str) -> Option<u32> {
-    // Before 2026-12-24 they ended in `.tmp`.
+/// The file `name` was written for and the process that did, when it is what a killed
+/// `write_atomic` leaves of a REST file, which may have plain secrets in it.
+fn leftover(name: &str) -> Option<(String, u32)> {
+    // Before 2026-12-23 they ended in `.tmp`.
     let old = name
         .strip_suffix(".tmp")
         .map(|n| format!("{n}.pabrica-tmp"));
     let (file, pid) = pabrica_config::temp_writer(old.as_deref().unwrap_or(name))?;
-    let ours = file == ENV_FILE || file.strip_suffix(".http").is_some_and(|f| !f.is_empty());
-    ours.then_some(pid)
+    // A retry writes beside the temp file it will replace.
+    let of = pabrica_config::temp_writer(file).map_or(file, |t| t.0);
+    let ours = of == ENV_FILE || of.strip_suffix(".http").is_some_and(|f| !f.is_empty());
+    ours.then(|| (file.to_owned(), pid))
 }
 
-/// Deletes the leftovers in `dir` whose writer is not a running pabrica.
+/// Deletes the leftovers in `dir` whose writer is not a running pabrica. Without the file it was
+/// for, one is the only copy, so it is kept.
 pub fn remove_leftovers(dir: &Path, running: impl FnOnce() -> Vec<u32>) {
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let found: Vec<_> = files
         .filter_map(|e| Some((leftover(e.file_name().to_str()?)?, e)))
         // Of the entry itself, so a link is not a file here.
-        .filter(|(_, e)| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|((file, _), e)| {
+            e.file_type().is_ok_and(|t| t.is_file()) && dir.join(file).exists()
+        })
         .collect();
     if found.is_empty() {
         return;
     }
     let running = running();
-    for (_, e) in found.iter().filter(|(pid, _)| !running.contains(pid)) {
+    for (_, e) in found.iter().filter(|((_, pid), _)| !running.contains(pid)) {
         if let Err(err) = std::fs::remove_file(e.path()) {
             tracing::warn!("could not delete {}: {err}", e.path().display());
         }
@@ -298,6 +303,9 @@ mod tests {
             ".http-client.env.json..tmp",
             ".http.41.tmp",
             ".notes.txt.41.tmp",
+            // The save failed with its file gone, so this is the only copy.
+            ".lost.http.41.pabrica-tmp",
+            "my api.http",
             "a.http",
             ENV_FILE,
         ];

@@ -132,10 +132,16 @@ fn write_with(
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
-    let tmp = dir.join(temp_name(&name, std::process::id()));
-    let was = path.exists();
-    let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
+    let pid = std::process::id();
+    let tmp = dir.join(temp_name(&name, pid));
+    // A failed write kept its text in `tmp`: this one goes beside it until it is whole.
+    let new = if tmp.exists() && !path.exists() {
+        dir.join(temp_name(&temp_name(&name, pid), pid))
+    } else {
+        tmp.clone()
+    };
+    let written = (|| {
+        let mut f = std::fs::File::create(&new)?;
         f.write_all(contents.as_bytes())?;
         // A script can still be run.
         #[cfg(unix)]
@@ -144,21 +150,25 @@ fn write_with(
         }
         f.sync_all()?;
         drop(f);
-        if !still() {
-            return Ok(false);
-        }
-        replace(&tmp, path).map(|()| true)
+        Ok(still())
     })();
-    match result {
+    if !matches!(written, Ok(true)) {
+        let _ = std::fs::remove_file(&new);
+        return written;
+    }
+    if new != tmp {
+        std::fs::rename(&new, &tmp)?;
+    }
+    match replace(&tmp, path) {
+        Ok(()) => Ok(true),
         // Windows can fail with the old file gone, and then this is the only copy.
-        Err(e) if was && !path.exists() => Err(std::io::Error::new(
+        Err(e) if !path.exists() => Err(std::io::Error::new(
             e.kind(),
             format!("{e}. The new text is in {}", tmp.display()),
         )),
-        Ok(true) => Ok(true),
-        other => {
+        Err(e) => {
             let _ = std::fs::remove_file(&tmp);
-            other
+            Err(e)
         }
     }
 }
@@ -223,6 +233,23 @@ mod tests {
         let kept = kept.expect("the temp file").unwrap().path();
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "new");
         assert!(e.contains(&kept.display().to_string()), "{e}");
+        // Saving again: until the newer text is whole, the kept file is not touched.
+        let still = || {
+            assert_eq!(std::fs::read_to_string(&kept).unwrap(), "new");
+            false
+        };
+        assert!(!write_with(&p, "newer", still, |_, _| fail()).unwrap());
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        // It fails again, now with no old file from the start.
+        let e = write_with(&p, "newer", || true, |_, _| fail()).unwrap_err();
+        assert!(e.to_string().contains(&kept.display().to_string()), "{e}");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "newer");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        // And then it works.
+        write_atomic(&p, "newest").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "newest");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
