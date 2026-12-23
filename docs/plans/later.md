@@ -2,6 +2,11 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **An open PR in a web tab has no Ask Claude and none of the gh-plus features (2026-12-23).** "pr view with a pr open, i dont see the ask claude and the gh plus goodness i asked?". A PR opened from the PRs page is a GitHub web tab. Its toolbar has only back, forward, reload, the address and Open in browser. The features were built on the PR pane (`detail/remote.rs`) and in the browser extension, which web tabs do not load.
+  - **Toolbar:** an Ask Claude button on every web tab. On a PR, also one that opens the PR pane beside the page.
+  - **PR pane beside the page:** Summarise, Review, findings with Draft comment, summary page, Specs, Check description, Check work item, author and verdict pills, warnings. Use the pane we have. Do not build a second one.
+  - **Later, on the page itself:** buttons and marks on review threads and files, as gh-plus draws them.
+
 - **PRs page: grey out drafts (2026-12-23).** "drafts in pr page i want to to be greyed out (the bg and the text)". The whole row of a draft PR gets a grey background and grey text, in the light and dark theme. The text must still be readable.
 
 - **CPU as a percentage of the limit (2026-12-23).** "change the cpu to be a percentage of 100%. 100% means it is using all its cores. i dont want to remember whats the max for a service". The "CPU by pod" panel of the overview dashboard (DevOps, Dashboards) shows cores.
