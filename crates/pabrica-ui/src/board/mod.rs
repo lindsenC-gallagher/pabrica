@@ -1076,11 +1076,25 @@ impl BoardView {
         let Some(id) = id.or_else(|| self.selected_row()) else {
             return;
         };
+        self.rank_row(id, move |rows, id| nav::row_move_target(rows, id, up), cx);
+    }
+
+    /// Row `id` dropped on row `onto` takes its place.
+    pub(crate) fn drop_row(&mut self, id: RowId, onto: RowId, cx: &mut Context<Self>) {
+        self.rank_row(id, move |r, id| nav::row_drop_target(r, id, &onto), cx);
+    }
+
+    /// Moves a row to where `target` says among the open rows; the graveyard keeps no order.
+    fn rank_row(
+        &mut self,
+        id: RowId,
+        target: impl Fn(&[RowId], &RowId) -> Option<Option<RowId>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let plan = move |b: &BoardSnapshot| {
             let open = b.rows.iter().filter(|r| r.row.is_open());
             let rows: Vec<RowId> = open.map(|r| r.row.id.clone()).collect();
-            let before = nav::row_move_target(&rows, &id, up);
-            (before.into_iter())
+            (target(&rows, &id).into_iter())
                 .map(|before| Command::RowMove {
                     id: id.clone(),
                     before,
@@ -1088,17 +1102,6 @@ impl BoardView {
                 .collect()
         };
         self.send_move(plan, "Row moved", cx);
-    }
-
-    pub(crate) fn move_row_before(&mut self, id: RowId, before: RowId, cx: &mut Context<Self>) {
-        // Rows rank among the open ones; the graveyard keeps no order of its own.
-        if id != before && self.row_view(&before).is_some_and(|r| r.row.is_open()) {
-            let cmd = Command::RowMove {
-                id,
-                before: Some(before),
-            };
-            self.send(vec![cmd], "Row moved", cx);
-        }
     }
 
     fn move_task(&mut self, up: bool, cx: &mut Context<Self>) {

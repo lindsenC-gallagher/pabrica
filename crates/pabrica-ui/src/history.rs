@@ -513,6 +513,10 @@ impl Render for HistoryPage {
                 list = list.child(
                     h_flex()
                         .id(group.clone())
+                        .debug_selector({
+                            let id = e.id.0.clone();
+                            move || format!("history-{id}")
+                        })
                         .group(group.clone())
                         .gap_3()
                         .px_2()

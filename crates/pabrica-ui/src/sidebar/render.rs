@@ -173,6 +173,7 @@ impl Render for Sidebar {
                     cx,
                 )
                 .text_sm()
+                .debug_selector(move || format!("pin-{j}"))
                 .on_drag(DragPin(j, title), |d, _, _, cx| {
                     cx.new(|_| PinGhost(d.1.clone()))
                 })

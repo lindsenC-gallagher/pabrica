@@ -1474,8 +1474,10 @@ impl TodoPage {
         let (click_id, done_id) = (id.clone(), id.clone());
         let group = SharedString::from(format!("todo-line-{}", id.as_str()));
         let copies = logic::copy_items(&t.todo);
+        let name = group.clone();
         h_flex()
             .id(group.clone())
+            .debug_selector(move || name.to_string())
             .group(group.clone())
             .gap_2()
             .px_2()

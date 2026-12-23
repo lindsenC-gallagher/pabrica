@@ -33,8 +33,9 @@ const STEPS: [Phase; 6] = [
     Phase::HumanReview,
 ];
 
+/// The row, its title and its place on the board.
 #[derive(Clone)]
-pub(super) struct DragRow(pub pabrica_core::RowId, pub SharedString);
+pub(super) struct DragRow(pub pabrica_core::RowId, pub SharedString, usize);
 #[derive(Clone)]
 pub(super) struct DragTask(pub TaskId, pub SharedString);
 
@@ -592,15 +593,24 @@ fn lane(this: &BoardView, index: usize, view: &RowView, cx: &mut Context<BoardVi
     let id = view.row.id.clone();
     let mut line = h_flex()
         .id(("lane", index))
+        .debug_selector(move || format!("lane-{index}"))
         .w_full()
         .items_start()
         .border_b_1()
         .border_color(theme.border)
         .when(ready_to_merge(view), |l| l.bg(theme.success.opacity(0.10)))
-        .drag_over::<DragRow>(move |s, _, _, cx| s.border_t_2().border_color(cx.theme().primary))
+        // The line shows where the row lands: above when moving up, below when down.
+        .drag_over::<DragRow>(move |s, d, _, cx| {
+            let s = s.border_color(cx.theme().primary);
+            if d.2 > index {
+                s.border_t_2()
+            } else {
+                s.border_b_2()
+            }
+        })
         .on_drop(cx.listener({
             let id = id.clone();
-            move |this, d: &DragRow, _, cx| this.move_row_before(d.0.clone(), id.clone(), cx)
+            move |this, d: &DragRow, _, cx| this.drop_row(d.0.clone(), id.clone(), cx)
         }));
     if this.dragging_row {
         return line.child(collapsed_header(view, cx)).into_any_element();
@@ -611,6 +621,8 @@ fn lane(this: &BoardView, index: usize, view: &RowView, cx: &mut Context<BoardVi
             .p_1()
             .gap_1()
             .min_h(px(48.0))
+            // A card can be dropped anywhere in the column, below its last card too.
+            .self_stretch()
             .drag_over::<DragTask>(|s, _, _, cx| s.bg(cx.theme().primary.opacity(0.10)))
             .on_drop(cx.listener(move |this, d: &DragTask, window, cx| {
                 this.drop_on_column(d.0.clone(), col, window, cx)
@@ -1098,7 +1110,7 @@ fn row_header(
             s.border_2().border_l_4().border_color(edge).bg(fill)
         })
         .cursor_pointer()
-        .on_drag(DragRow(id.clone(), title.clone()), {
+        .on_drag(DragRow(id.clone(), title.clone(), index), {
             let board = cx.entity().downgrade();
             let row_kind_label: SharedString = view.row.kind.label().into();
             move |d, _, _, cx| {

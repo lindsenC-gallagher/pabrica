@@ -378,11 +378,13 @@ impl Render for Resize {
 /// The grab strip on a panel's inner edge: drag to resize, double-click to reset.
 pub fn handle(side: Side, cx: &App) -> Stateful<gpui::Div> {
     let hover = cx.theme().primary.opacity(0.5);
+    let id = match side {
+        Side::Sidebar => "sidebar-resize",
+        Side::Detail => "detail-resize",
+    };
     let strip = div()
-        .id(match side {
-            Side::Sidebar => "sidebar-resize",
-            Side::Detail => "detail-resize",
-        })
+        .id(id)
+        .debug_selector(|| id.into())
         .absolute()
         .top_0()
         .bottom_0()
@@ -446,6 +448,7 @@ pub fn agents_divider(cx: &App) -> Stateful<gpui::Div> {
     let hover = cx.theme().primary.opacity(0.5);
     div()
         .id("sidebar-agents-resize")
+        .debug_selector(|| "sidebar-agents-resize".into())
         .absolute()
         .left_0()
         .right_0()

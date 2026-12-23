@@ -815,6 +815,8 @@ mod window_state;
 #[path = "../keyboard_tests.rs"]
 mod keyboard_tests;
 #[cfg(test)]
+mod mouse_tests;
+#[cfg(test)]
 mod narrow_tests;
 #[cfg(test)]
 mod session_tests;

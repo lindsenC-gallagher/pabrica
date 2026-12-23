@@ -333,6 +333,18 @@ pub fn row_move_target(rows: &[RowId], id: &RowId, up: bool) -> Option<Option<Ro
     }
 }
 
+/// The `before` argument of `row.move` for row `id` dropped on row `onto`: it takes that place, so
+/// it goes after `onto` when moving down. `None` means no move.
+pub fn row_drop_target(rows: &[RowId], id: &RowId, onto: &RowId) -> Option<Option<RowId>> {
+    let at = |r: &RowId| rows.iter().position(|x| x == r);
+    let (from, to) = (at(id)?, at(onto)?);
+    match from.cmp(&to) {
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Less => Some(rows.get(to + 1).cloned()),
+        std::cmp::Ordering::Greater => Some(Some(onto.clone())),
+    }
+}
+
 /// The column each task on the board sits in.
 pub fn task_columns(snap: &BoardSnapshot) -> HashMap<TaskId, Column> {
     snap.rows

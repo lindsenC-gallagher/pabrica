@@ -59,6 +59,19 @@ pub fn moved<T: Clone>(list: &[T], from: usize, to: usize) -> Vec<T> {
 
 impl Sidebar {
     /// Drops pin `from` on pin `to`'s place and saves the new order to `ui.pins`.
+    #[cfg(test)]
+    pub(crate) fn pin_titles(&self) -> Vec<String> {
+        self.pins.iter().map(|p| p.title.clone()).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pin_for_test(&mut self, titles: &[&str], cx: &mut Context<Self>) {
+        let pin = |t: &&str| serde_json::json!({ "title": t, "url": format!("https://{t}.local") });
+        let pins: Vec<_> = titles.iter().map(pin).collect();
+        self.set_pins(&serde_json::json!({ "ui": { "pins": pins } }), cx);
+        cx.notify();
+    }
+
     /// Alt+K / Alt+J: moves the pin under the cursor up or down, as dragging it does.
     pub(super) fn move_pin_by(&mut self, by: isize, cx: &mut Context<Self>) {
         let shown = self.shown_pins().len();

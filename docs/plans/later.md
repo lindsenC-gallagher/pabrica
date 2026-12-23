@@ -46,7 +46,7 @@ Ideas and leftovers we agreed to park. Newest first.
   - The Artifacts tab lists several identical "Summary" entries. **Done (2026-12-23, cff1122).** Each entry names its task, such as "T7 Code review".
   - History's filter box shrinks to "Filter (" at the smallest window size. **Done (2026-12-23, b979125).** The toolbar wraps. Board, Kubernetes and the dashboards had the same fault and are fixed too.
   - The demo gives out PR 101 again after a restart. **Done (2026-12-23, 4625f99).** New numbers start above the highest in the store. The demo still forgets a PR raised before the restart.
-  - **Not reached:** right-click menus, menus over a web page, and dragging. Someone still has to check these by hand.
+  - **Not reached:** right-click menus, menus over a web page, and dragging. Someone still has to check these by hand. **Done (2026-12-23), except menus over a web page:** tests in `mouse_tests.rs` drag rows, cards, pins and panel edges, and copy from the right-click menus of a row, a card, a todo and a history line. They found two faults, now fixed. A row dragged down landed one place too high and could not go last. A card had to be dropped beside a column's cards, so empty space under them did nothing.
 
 - **macOS is out of CI (2026-12-23).** pabrica is used on Windows, so macOS came out of the CI matrix by the user's choice. The macOS code in the app stays. To pick it up again, put `macos-latest` back in `.github/workflows/ci.yml`. On `3d5a730`, clippy passed there and four `pabrica-ui` tests failed:
   - `detail::files::files_key_tests::ctrl_p_opens_a_file_by_name_and_ctrl_f_finds_in_it`
