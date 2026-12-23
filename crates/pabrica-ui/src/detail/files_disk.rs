@@ -41,9 +41,68 @@ impl Base {
 }
 
 /// Unsaved text of a file that is not open.
+#[derive(Clone)]
 pub(super) struct Draft {
     pub text: String,
     pub base: Base,
+}
+
+/// Unsaved text of files whose Files tab closed, so reopening one brings the edits back.
+#[derive(Default)]
+pub(super) struct Drafts(HashMap<PathBuf, Draft>);
+
+struct KeptDrafts(Entity<Drafts>);
+impl gpui::Global for KeptDrafts {}
+
+/// The app's drafts. They outlive every Files tab, so they report what is unsaved themselves.
+pub(super) fn drafts(cx: &mut App) -> Entity<Drafts> {
+    if let Some(d) = cx.try_global::<KeptDrafts>() {
+        return d.0.clone();
+    }
+    let d = cx.new(|_| Drafts::default());
+    cx.set_global(KeptDrafts(d.clone()));
+    crate::unsaved::watch(
+        &d,
+        cx,
+        |d, _| d.0.keys().map(|p| short_name(p)).collect(),
+        |d, _, cx| d.save(cx),
+    );
+    d
+}
+
+impl Drafts {
+    pub fn take(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<Draft> {
+        cx.notify();
+        self.0.remove(path)
+    }
+
+    /// Writes each draft. One that would drop another change is kept: opening the file asks.
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        for (path, draft) in &self.0 {
+            let (path, draft) = (path.clone(), draft.clone());
+            cx.spawn(async move |this, cx| {
+                let (p, d) = (path.clone(), draft.clone());
+                let saved = cx
+                    .background_spawn(async move { save_file(&p, &d.text, &d.base, false) })
+                    .await;
+                let _ = this.update(cx, |all, cx| {
+                    let same = all.0.get(&path).is_some_and(|d| d.text == draft.text);
+                    if saved == Ok(Saved::Done) && same {
+                        all.0.remove(&path);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+}
+
+/// The file with its folder, to tell two of the same name apart.
+fn short_name(path: &Path) -> String {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let parts = [path.parent().and_then(name), name(path)];
+    parts.into_iter().flatten().collect::<Vec<_>>().join("/")
 }
 
 #[derive(Debug, PartialEq)]
@@ -126,14 +185,23 @@ impl FilesView {
         self.untrusted || self.base.lossy
     }
 
+    /// The open file, when it has unsaved edits.
+    pub(super) fn unsaved_name(&self) -> Vec<String> {
+        let open = self.selected.iter().filter(|_| self.dirty);
+        open.map(|p| short_name(p)).collect()
+    }
+
     /// Unsaved edits outlive their editor as a draft.
     pub(super) fn keep_draft(&mut self, cx: &mut App) {
         if let (true, Some(path), Some(editor)) = (self.dirty, &self.selected, &self.editor) {
             let text = editor.read(cx).value().to_string();
             let base = self.base.clone();
-            let drafts = &mut cx.default_global::<Drafts>().0;
-            drafts.insert(path.clone(), Draft { text, base });
+            let path = path.clone();
             self.dirty = false;
+            drafts(cx).update(cx, |d, cx| {
+                d.0.insert(path, Draft { text, base });
+                cx.notify();
+            });
         }
     }
 
@@ -301,10 +369,12 @@ impl FilesView {
                 let queued = v.queued.take();
                 if v.loads != loads {
                     // Another file, or this one read again, is open now.
-                    if saved == Ok(Saved::Done)
-                        && let Some(d) = cx.default_global::<Drafts>().0.get_mut(&path)
-                    {
-                        d.base.set(Some(text.into_bytes()));
+                    if saved == Ok(Saved::Done) {
+                        drafts(cx).update(cx, |d, _| {
+                            if let Some(d) = d.0.get_mut(&path) {
+                                d.base.set(Some(text.into_bytes()));
+                            }
+                        });
                     }
                     return match queued {
                         Some(next) => v.write(next, window, cx),

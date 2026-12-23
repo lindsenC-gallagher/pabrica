@@ -29,7 +29,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use files_disk::{Base, Draft, Next};
+use files_disk::{Base, Draft, Next, drafts};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding,
@@ -365,11 +365,6 @@ enum Refs {
     Failed(String),
 }
 
-/// Unsaved text of files whose Files tab closed, so reopening one brings the edits back.
-#[derive(Default)]
-struct Drafts(HashMap<PathBuf, Draft>);
-impl gpui::Global for Drafts {}
-
 /// Marks the Files tab keys as bound, so they are bound once per app.
 struct KeysBound;
 impl gpui::Global for KeysBound {}
@@ -496,6 +491,16 @@ impl FilesView {
                 KeyBinding::new("/", FindHere, Some(TREE)),
             ]);
         }
+        crate::unsaved::watch(
+            &cx.entity(),
+            cx,
+            |v, _| v.unsaved_name(),
+            |v, window, cx| {
+                if v.dirty {
+                    v.write(None, window, cx)
+                }
+            },
+        );
         let (engine_kept, row_kept) = (engine.clone(), row.clone());
         cx.spawn(async move |this, cx| {
             let vim = match engine.call(Command::ConfigGet).await {
@@ -853,7 +858,7 @@ impl FilesView {
         self.changes.view = None;
         self.changes.file = None;
         self.changes.gutter = None;
-        let draft = cx.default_global::<Drafts>().0.remove(path);
+        let draft = drafts(cx).update(cx, |d, cx| d.take(path, cx));
         self.dirty = draft.is_some();
         if let Some(Draft { text, base }) = draft {
             self._load_task = None;

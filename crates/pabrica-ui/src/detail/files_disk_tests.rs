@@ -357,3 +357,30 @@ fn the_language_server_gets_the_text_read_again() {
         assert_eq!(sent, Some((2, "theirs\n".into())));
     });
 }
+
+#[test]
+fn quitting_hears_of_unsaved_files_and_drafts_and_can_save_them() {
+    with_tab(b"one\n", |tab, cx| {
+        let names = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::unsaved::names(cx));
+        assert!(names(cx).is_empty());
+        tab.type_at_start("mine\n", cx);
+        assert_eq!(names(cx).len(), 1);
+        assert!(names(cx)[0].ends_with("/a.txt"), "{:?}", names(cx));
+        // Kept as a draft, with no file open.
+        tab.files.update_in(cx, |f, w, cx| f.close_tab(0, w, cx));
+        settle(&tab, cx);
+        assert_eq!(names(cx).len(), 1);
+        let save = |tab: &Tab, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| drafts(cx).update(cx, |d, cx| d.save(cx)));
+            settle(tab, cx);
+        };
+        tab.put("theirs\n");
+        save(&tab, cx);
+        assert_eq!(tab.disk(), b"theirs\n", "not over another change");
+        assert_eq!(names(cx).len(), 1, "so it is still unsaved");
+        tab.put("one\n");
+        save(&tab, cx);
+        assert_eq!(tab.disk(), b"mine\none\n");
+        assert!(names(cx).is_empty());
+    });
+}
