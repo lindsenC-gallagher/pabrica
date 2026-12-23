@@ -442,6 +442,10 @@ impl Core {
                 (session.is_some() && sets)
                     .then(|| "an agent session may not switch YOLO mode".to_owned())
             })
+            .or_else(|| {
+                let swaps = self.state.swaps_reply(&command, session.as_ref());
+                swaps.then(|| "the reply waits for the user, who posts it or sends it back".into())
+            })
             .or_else(|| match &command {
                 Command::TaskCreate(t) if session.is_some() => session_may_not_create(t),
                 Command::EventsSubscribe { topics }

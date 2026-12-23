@@ -757,7 +757,7 @@ impl State {
 }
 
 /// Kinds whose agent may commit to the row's branch. Cleanup is left out: it must not bring back a merged branch.
-fn pushes_after(kind: TaskKind) -> bool {
+pub(crate) fn pushes_after(kind: TaskKind) -> bool {
     use TaskKind::*;
     matches!(
         kind,

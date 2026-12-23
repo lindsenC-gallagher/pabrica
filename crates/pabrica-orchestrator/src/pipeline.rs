@@ -4,7 +4,7 @@
 use pabrica_core::*;
 use pabrica_integrations::ProviderAction;
 
-use crate::state::{Effect, State, open_action};
+use crate::state::{Effect, State, open_action, pushes_after};
 
 /// After this many failed validations the row stops looping and asks me.
 const MAX_VALIDATE_FAILS: usize = 3;
@@ -506,6 +506,22 @@ impl State {
         Err(EngineError::new(ErrorCode::Rule, why))
     }
 
+    /// Only its own live agent may add a Summary to a task whose reply waits for me or is on its
+    /// way: that text is the reply.
+    pub(crate) fn swaps_reply(&self, command: &Command, from: Option<&SessionId>) -> bool {
+        let Command::ArtifactAdd(a) = command else {
+            return false;
+        };
+        let task = a.task_id.as_ref().and_then(|t| self.task(t).ok());
+        a.kind == ArtifactKind::Summary
+            && task.is_some_and(|t| {
+                let waits = t.block == Some(BlockReason::ReplyDraft) || t.reply_on_its_way();
+                let own =
+                    from.is_some_and(|s| t.session.as_ref() == Some(s) && self.live.contains(s));
+                waits && !own
+            })
+    }
+
     /// What `command` makes pabrica write to GitHub, GitLab or Azure DevOps, or `None`. True when
     /// people there read the text as mine.
     pub(crate) fn host_write(&self, command: &Command) -> Option<crate::engine::HostWrite> {
@@ -532,12 +548,25 @@ impl State {
             }
             _ => {}
         }
-        let step = self.engine_step(command)?;
-        let what = format!(
-            "run the step \"{}\", which pabrica does as you",
-            step.label()
-        );
-        Some((what, false))
+        let push = self
+            .pushes_branch(command)
+            .map(|row| format!("push the branch of a row to origin\n{}", title(&row)));
+        let step = self.engine_step(command).map(|k| {
+            let step = k.label();
+            format!("run the step \"{step}\", which pabrica does as you")
+        });
+        let all: Vec<String> = push.into_iter().chain(step).collect();
+        (!all.is_empty()).then(|| (all.join("\nIt also wants to "), false))
+    }
+
+    /// The row whose branch goes to origin when `command` reports a task done.
+    fn pushes_branch(&self, command: &Command) -> Option<RowId> {
+        let Command::TaskComplete { id, .. } = command else {
+            return None;
+        };
+        let task = self.task(id).ok()?;
+        let repo = self.row(&task.row_id).ok()?.repo.is_some();
+        (repo && pushes_after(task.kind)).then(|| task.row_id.clone())
     }
 
     /// The step on the host (raise the PR, mark it ready) that `command` starts.
@@ -566,12 +595,14 @@ impl State {
             TaskComplete { id, .. }
             | TaskClose { id, .. }
             | PlanApprove { id, .. }
-            | TaskTriage { id, fix: true, .. }
+            | TaskTriage { id, .. }
             | TaskMove {
                 id,
                 to: TaskStatus::Closed,
             } => Some(id),
             TaskRetry { id, .. }
+            | TaskReply { id, .. }
+            | TaskSnooze { id, .. }
             | TaskReopen { id, .. }
             | TaskStart { id }
             | TaskMove { id, .. }

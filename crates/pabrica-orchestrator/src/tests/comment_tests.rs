@@ -874,6 +874,160 @@ async fn a_post_always_ends() {
     assert_eq!(ok, ReplyPost::Posted);
 }
 
+/// What a call can lead to at GitHub, GitLab or Azure DevOps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Host {
+    Never,
+    /// It writes, or starts a step that does: a client with no session gets a question.
+    Asks,
+    /// Only the window may send it.
+    Window,
+    /// It writes nothing itself. This is what may write after it.
+    Later(&'static str),
+}
+
+/// A new method has no mark, so the test below fails until someone decides.
+fn host_mark(method: &str) -> Option<Host> {
+    use Host::*;
+    Some(match method {
+        "task.create" | "task.update" | "task.close" | "task.reopen" | "task.complete"
+        | "task.reply" | "task.retry" | "task.start" | "task.snooze" | "task.assign"
+        | "task.move" | "task.triage" | "plan.approve" | "row.create" | "row.reopen"
+        | "row.update_branch" => Asks,
+        "workitem.fix" | "config.patch" | "secret.set" | "secret.delete" | "rest.send"
+        | "terminal.open" | "terminal.input" | "terminal.resize" | "terminal.close" => Asks,
+        "pr.reply"
+        | "pr.mark_ready"
+        | "pr.merge"
+        | "chat.approve"
+        | "chat.confirm"
+        | "chat.set_allow_writes"
+        | "session.permission"
+        | "session.hand_back"
+        | "decision.review"
+        | "backup.restore"
+        | "trash.restore"
+        | "trash.drop"
+        | "incident.set_status"
+        | "app.set_actions"
+        | "app.confirm"
+        | "lsp.open"
+        | "lsp.change"
+        | "lsp.close"
+        | "lsp.request"
+        | "lsp.stop"
+        | "demo" => Window,
+        "row.update" => Later("a row off hold: its agents work, and its PR steps start"),
+        "row.split" | "todo.promote" | "pr.skill" => Later("an agent works on the new task"),
+        "task.fail" => Later("Fix runs again, and pushes when its agent is done"),
+        "orchestrator.resume" => Later("agents start, and push when they are done"),
+        "chat.send" => Later("a card in the window asks before the chat posts"),
+        "board.get"
+        | "row.get"
+        | "row.folder"
+        | "row.move"
+        | "row.close"
+        | "task.get"
+        | "task.block"
+        | "agent.list"
+        | "session.list"
+        | "session.transcript"
+        | "artifact.add"
+        | "artifact.list"
+        | "decision.add"
+        | "decision.list"
+        | "todo.list"
+        | "todo.create"
+        | "todo.update"
+        | "todo.done"
+        | "todo.delete"
+        | "reminder.set"
+        | "reminder.snooze"
+        | "reminder.delete"
+        | "attachment.add"
+        | "search"
+        | "search.remote"
+        | "history.record"
+        | "history.list"
+        | "history.recent"
+        | "history.pin"
+        | "history.clear"
+        | "pr.get"
+        | "pr.refresh"
+        | "pr.refresh_all"
+        | "pr.diff"
+        | "pr.findings"
+        | "pr.page"
+        | "workitem.get"
+        | "workitem.checks"
+        | "inbox.get"
+        | "inbox.rows"
+        | "robot.jobs"
+        | "image.get"
+        | "web.icon"
+        | "web.title"
+        | "integration.status"
+        | "integration.test"
+        | "config.get"
+        | "config.problems"
+        | "secret.status"
+        | "theme.list"
+        | "theme.get"
+        | "theme.set"
+        | "theme.save"
+        | "autostart.get"
+        | "autostart.set"
+        | "backup.list"
+        | "backup.now"
+        | "backup.offer"
+        | "cache.clear"
+        | "usage.summary"
+        | "actions.list"
+        | "actions.record"
+        | "actions.record_many"
+        | "devops.pods"
+        | "devops.pod"
+        | "devops.logs"
+        | "devops.trace"
+        | "devops.aws"
+        | "devops.log_groups"
+        | "metrics.query"
+        | "devops.resources"
+        | "devops.pod_logs"
+        | "devops.show_pod"
+        | "logs.set_view"
+        | "logs.s3_list"
+        | "logs.s3_read"
+        | "incident.list"
+        | "pagerduty.test"
+        | "orchestrator.status"
+        | "orchestrator.pause"
+        | "notification.list"
+        | "notification.read"
+        | "notification.dismiss"
+        | "notification.snooze"
+        | "notify"
+        | "dnd.set"
+        | "chat.list"
+        | "chat.create"
+        | "chat.get"
+        | "chat.stop"
+        | "chat.delete"
+        | "chat.for"
+        | "app.focus"
+        | "app.navigate"
+        | "app.action"
+        | "app.screen"
+        | "app.set_screen"
+        | "app.board_filter"
+        | "app.board_filter_set"
+        | "app.repo_ranking"
+        | "events.subscribe"
+        | "version" => Never,
+        _ => return None,
+    })
+}
+
 /// Every command that can make pabrica write to GitHub, GitLab or Azure DevOps. A socket client
 /// with no token gets a question for each, or a refusal when only the window may send it.
 #[tokio::test]
@@ -905,6 +1059,39 @@ async fn a_socket_client_never_writes_to_a_host_unasked() {
     let fill = h.fill_tfs().await;
 
     let raise = raise.id.clone();
+    // A row whose PR waits for its plan, and one that closed while its PR was being raised.
+    let planned = h.feature("Planned").await;
+    let of = |all: &[Task], row: &RowId, kind| {
+        let t = all.iter().find(|t| &t.row_id == row && t.kind == kind);
+        t.unwrap().id.clone()
+    };
+    let all = h.tasks().await;
+    let plan = of(&all, &planned, TaskKind::Plan);
+    let develop = of(&all, &planned, TaskKind::Develop);
+    h.call(Command::TaskUpdate {
+        id: of(&all, &planned, TaskKind::RaiseDraftPr),
+        patch: TaskPatch {
+            depends_on: Some(vec![plan.clone()]),
+            ..Default::default()
+        },
+    })
+    .await;
+    *h.ws.push_hangs.lock().unwrap() = true;
+    let mut half = NewRow::new(RowKind::Feature, "Half raised");
+    half.repo = Some("app".into());
+    half.start = StartAt::Step(TaskKind::RaiseDraftPr);
+    let Reply::Created { id } = h.call(Command::RowCreate(half)).await else {
+        panic!("no row");
+    };
+    let half = RowId(id);
+    h.until(|| async {
+        let all = h.tasks().await;
+        let raise = of(&all, &half, TaskKind::RaiseDraftPr);
+        h.task(&raise).await.status == TaskStatus::InProgress
+    })
+    .await;
+    h.call(Command::RowClose { id: half.clone() }).await;
+    *h.ws.push_hangs.lock().unwrap() = false;
     let before = h.provider.actions.lock().unwrap().len();
     let new_task = |k: TaskKind| {
         let mut t = NewTask::manual(row.clone(), "t");
@@ -960,10 +1147,41 @@ async fn a_socket_client_never_writes_to_a_host_unasked() {
         (
             step,
             Command::TaskMove {
-                id: raise,
+                id: raise.clone(),
                 to: TaskStatus::Waiting,
             },
         ),
+        (
+            step,
+            Command::TaskReply {
+                id: raise.clone(),
+                text: "Try again.".into(),
+            },
+        ),
+        (
+            step,
+            Command::TaskSnooze {
+                id: raise.clone(),
+                until: chrono::Utc::now() - chrono::Duration::hours(1),
+            },
+        ),
+        (step, Command::TaskStart { id: raise.clone() }),
+        (
+            step,
+            Command::TaskAssign {
+                id: raise,
+                agent: None,
+            },
+        ),
+        (
+            step,
+            Command::PlanApprove {
+                id: plan,
+                note: None,
+            },
+        ),
+        (step, Command::RowReopen { id: half }),
+        ("push", complete(&develop, "Done.")),
         (step, new_task(TaskKind::RaiseDraftPr)),
         (TaskKind::MarkReady.label(), new_task(TaskKind::MarkReady)),
         (step, Command::RowCreate(part_done)),
@@ -981,8 +1199,10 @@ async fn a_socket_client_never_writes_to_a_host_unasked() {
         let s = sock.clone();
         tokio::spawn(async move { s.call(c).await })
     };
+    let mut seen = std::collections::HashSet::new();
     for (says, c) in asks {
         let method = c.method();
+        seen.insert(method);
         let call = ask(c);
         let card = tokio::time::timeout(Duration::from_secs(3), next_confirm(&h)).await;
         let (card, title, _) = card.unwrap_or_else(|_| panic!("{method} ran without a question"));
@@ -991,9 +1211,22 @@ async fn a_socket_client_never_writes_to_a_host_unasked() {
         let e = call.await.unwrap().unwrap_err();
         assert_eq!(e.code, ErrorCode::Denied, "{method}");
     }
-    for only in ["pr.reply", "pr.mark_ready", "pr.merge", "chat.approve"] {
-        let access = Command::info(only).unwrap().access;
-        assert_eq!(access, Access::WindowOnly, "{only}");
+    for m in Command::METHODS {
+        let Some(mark) = host_mark(m.name) else {
+            panic!(
+                "{}: say in host_mark whether it can write to a host",
+                m.name
+            );
+        };
+        let window = m.access == Access::WindowOnly;
+        assert_eq!(mark == Host::Window, window, "{}", m.name);
+        let asked = seen.contains(m.name) || m.access == Access::Confirm;
+        assert_eq!(
+            mark == Host::Asks,
+            asked,
+            "{}: the list asks for it",
+            m.name
+        );
     }
     assert_eq!(h.provider.actions.lock().unwrap().len(), before);
 
@@ -1077,4 +1310,32 @@ impl H {
         }))
         .await;
     }
+}
+
+#[tokio::test]
+async fn nobody_else_can_swap_a_reply_that_waits_for_me() {
+    let h = H::new();
+    let id = fixed(&h, "Dropped the second redirect.").await;
+    let row = h.task(&id).await.row_id;
+    let add = |kind| {
+        Command::ArtifactAdd(NewArtifact {
+            row_id: Some(row.clone()),
+            task_id: Some(id.clone()),
+            kind,
+            title: "Summary".into(),
+            content_md: "Words nobody read.".into(),
+            path: None,
+        })
+    };
+    for engine in [h.engine.clone(), h.engine.for_socket()] {
+        let e = engine.call(add(ArtifactKind::Summary)).await.unwrap_err();
+        assert!(e.message.contains("waits for the user"), "{e:?}");
+    }
+    assert_eq!(h.draft(&id).await, "Dropped the second redirect.");
+    h.call(add(ArtifactKind::ReviewReport)).await;
+    // Still so while it is being posted.
+    *h.provider.no_answer.lock().unwrap() = true;
+    h.post(&id, "My exact words.").await;
+    assert!(h.engine.call(add(ArtifactKind::Summary)).await.is_err());
+    assert_eq!(h.draft(&id).await, "My exact words.");
 }
