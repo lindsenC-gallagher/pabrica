@@ -434,6 +434,21 @@ impl State {
             .map(|a| a.content_md.clone())
     }
 
+    /// The text that `command` would post on a review thread as me, or `None`.
+    pub(crate) fn posts_reply(&self, command: &Command) -> Option<String> {
+        let Command::TaskTriage {
+            id,
+            fix: true,
+            note,
+        } = command
+        else {
+            return None;
+        };
+        let waits = self.task(id).ok()?.block == Some(BlockReason::ReplyDraft);
+        let note = note.clone().filter(|n| !n.trim().is_empty());
+        waits.then(|| note.or_else(|| self.reply_draft_of(id)).unwrap_or_default())
+    }
+
     /// The task's latest work item draft.
     fn draft_of(&self, task: &TaskId) -> Option<WorkItemDraft> {
         self.artifacts
@@ -454,6 +469,7 @@ impl State {
         self.move_task(id, TaskStatus::Blocked, block, now)?;
         let i = self.task_index(id)?;
         self.tasks[i].assignee = Some(AgentId::me());
+        self.tasks[i].reply = None;
         self.save_task(i);
         if let Some(s) = self.tasks[i].session.clone() {
             self.finish_session(&s, now);
@@ -519,6 +535,9 @@ impl State {
         if task.status != TaskStatus::Blocked || !decidable {
             return rule("only a plan or draft waiting on you can be decided");
         }
+        if task.reply == Some(ReplyPost::Posting) {
+            return rule("the reply is being posted; wait for the answer");
+        }
         let note = note.filter(|n| !n.trim().is_empty());
         let me = || Some("me".to_owned());
         match (task.kind, approve, note) {
@@ -563,9 +582,23 @@ impl State {
             }
             // The reply box text, if any, replaces the agent's draft.
             (TaskKind::AddressComment | TaskKind::TriageComment, true, note) => {
-                let body = note.or_else(|| self.reply_draft_of(id)).unwrap_or_default();
+                let draft = self.reply_draft_of(id);
+                let body = note.or_else(|| draft.clone()).unwrap_or_default();
                 if let Some(action) = self.thread_reply(&task, &body) {
-                    self.out.effects.push(Effect::Provider(action));
+                    if draft.as_ref() != Some(&body) {
+                        // Kept as the draft, so nothing I typed is lost if the post fails.
+                        let mine = NewArtifact {
+                            row_id: None,
+                            task_id: None,
+                            kind: ArtifactKind::Summary,
+                            title: "Summary".into(),
+                            content_md: body,
+                            path: None,
+                        };
+                        self.put_artifact(task.row_id.clone(), Some(id.clone()), mine, now);
+                    }
+                    self.post_reply(id, action);
+                    return Ok(());
                 }
                 let done = TransitionCause::Close {
                     resolution: Resolution::Done,

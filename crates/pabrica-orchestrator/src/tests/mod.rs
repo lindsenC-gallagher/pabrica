@@ -280,6 +280,10 @@ struct FakeProvider {
     actions: Arc<Mutex<Vec<ProviderAction>>>,
     /// How many of the next actions fail.
     fail_acts: Arc<Mutex<u32>>,
+    /// What the next action fails with.
+    act_error: Arc<Mutex<Option<ProviderError>>>,
+    /// Actions are sent and never answered.
+    no_answer: Arc<Mutex<bool>>,
     /// Merges join a merge queue instead of merging.
     queue_merges: Arc<Mutex<bool>>,
     /// Refuses every sign-in, like a bad token.
@@ -434,6 +438,13 @@ impl Provider for FakeProvider {
     }
     async fn act(&self, action: ProviderAction) -> Result<ActOutcome, ProviderError> {
         self.actions.lock().unwrap().push(action);
+        let unanswered = *self.no_answer.lock().unwrap();
+        if unanswered {
+            std::future::pending::<()>().await;
+        }
+        if let Some(e) = self.act_error.lock().unwrap().take() {
+            return Err(e);
+        }
         let mut fails = self.fail_acts.lock().unwrap();
         if *fails > 0 {
             *fails -= 1;

@@ -146,6 +146,7 @@ impl Core {
             Internal::MarkedReady(pr) => self.state.on_pr_ready(&pr, now),
             Internal::MergeQueued(pr) => self.state.on_merge_queued(&pr, now),
             Internal::PrRaised { task, result } => self.state.on_pr_raised(&task, result, now),
+            Internal::ReplyPosted { task, reply } => self.state.on_reply_posted(&task, reply, now),
             Internal::WorkItemWritten { task, wi, result } => {
                 self.state.on_work_item_written(&task, wi, result, now)
             }

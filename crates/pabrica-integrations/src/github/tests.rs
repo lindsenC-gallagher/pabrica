@@ -1534,3 +1534,45 @@ async fn inbox_glances_leave_the_last_of_the_quota_to_the_poll() {
     );
     assert_eq!(fake.count(Method::Post, GQL), 0);
 }
+
+#[tokio::test]
+async fn a_reply_without_a_clear_answer_says_that_it_may_be_posted() {
+    let act = |resolve: bool| {
+        let (pr, body) = (pr("acme/web", 12), "Done.".to_owned());
+        match resolve {
+            true => ProviderAction::ResolveThread {
+                pr,
+                thread_id: "PRRT_x".into(),
+                body,
+            },
+            false => ProviderAction::Reply {
+                pr,
+                thread_id: Some("PRRT_x".into()),
+                body,
+            },
+        }
+    };
+    let half = r#"{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"C_1"}},"resolveReviewThread":null},"errors":[{"message":"No permission to resolve"}]}"#;
+    let refused = r#"{"data":{"addPullRequestReviewThreadReply":null},"errors":[{"message":"Thread is locked"}]}"#;
+    for (answer, maybe) in [
+        (json(502, "bad gateway"), true),
+        (json(200, "<html>"), true),
+        (json(200, half), true),
+        (json(200, refused), false),
+        (json(403, "{}"), false),
+    ] {
+        for resolve in [true, false] {
+            let fake = FakeTransport::new();
+            fake.on(Method::Post, GQL, on_pr("PR_1", "PR_1"))
+                .on(Method::Post, GQL, answer.clone());
+            let e = provider(&fake).act(act(resolve)).await.unwrap_err();
+            let says = matches!(e, ProviderError::MaybePosted(_));
+            assert_eq!(says, maybe, "{} {e}", answer.status);
+        }
+    }
+    // The check before the post failed, so nothing went out.
+    let fake = FakeTransport::new();
+    fake.on(Method::Post, GQL, json(502, "bad gateway"));
+    let e = provider(&fake).act(act(true)).await.unwrap_err();
+    assert!(e.to_string().starts_with("Nothing was posted"), "{e}");
+}

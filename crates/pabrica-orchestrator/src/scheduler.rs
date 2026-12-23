@@ -427,6 +427,8 @@ mod tests {
                 answer: None,
                 verdict: None,
                 seq: 0,
+                from_bot: false,
+                reply: None,
             });
         }
 

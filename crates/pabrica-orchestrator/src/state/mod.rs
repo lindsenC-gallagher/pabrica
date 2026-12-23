@@ -37,6 +37,11 @@ pub enum Effect {
     PushBranch(Row),
     Toast(Notification),
     Provider(ProviderAction),
+    /// Post a task's reply on its review thread, and report what became of it.
+    PostReply {
+        task: TaskId,
+        action: ProviderAction,
+    },
     FetchPr(PrRef),
     FetchWorkItem(WorkItemRef),
     /// A Raise draft PR task: push the branch, then open a draft PR for it.
@@ -148,8 +153,8 @@ pub struct State {
     pub batch_mentions: HashSet<TaskId>,
     /// Integration events waiting for a PR's detail before they can be placed.
     pub unlinked: HashMap<PrRef, Vec<IntegrationEvent>>,
-    /// Review-thread replies waiting for the row's branch push. Lost on restart: the thread stays open.
-    pub thread_replies: HashMap<RowId, Vec<ProviderAction>>,
+    /// Review-thread replies waiting for the row's branch push. A restart gives each back to me.
+    pub thread_replies: HashMap<RowId, Vec<(TaskId, ProviderAction)>>,
     pub snoozed: HashMap<NotificationId, Timestamp>,
     /// Model per task kind for dynamic agents, from config `agents.models`.
     pub models: ModelTable,
@@ -454,6 +459,7 @@ impl State {
 
     /// Sessions cut off by a restart: resume the ones Claude can pick up, requeue the rest.
     pub fn recover(&mut self, now: Timestamp) -> Vec<Launch> {
+        self.recover_replies(now);
         let mut launches = Vec::new();
         // Two taken-over sessions of one task would work in one folder: only its current one is mine.
         let old: Vec<_> = (self.sessions.iter())

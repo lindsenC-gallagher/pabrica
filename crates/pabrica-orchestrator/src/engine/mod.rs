@@ -202,6 +202,11 @@ enum Internal {
         task: TaskId,
         result: Result<crate::pipeline::Raised, String>,
     },
+    /// What became of a review thread reply.
+    ReplyPosted {
+        task: TaskId,
+        reply: ReplyPost,
+    },
     /// An approved work item draft was written, or not.
     WorkItemWritten {
         task: TaskId,

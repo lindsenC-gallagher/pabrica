@@ -2,12 +2,15 @@
 //! for the next pane on the same thing.
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EntityId, Focusable as _, Global, WeakEntity, Window,
+    App, AppContext as _, Bounds, Context, Entity, EntityId, Focusable as _, Global, Pixels,
+    WeakEntity, Window,
 };
+use gpui_component::WindowExt as _;
 use gpui_component::input::{InputEvent, TextareaState};
-use pabrica_core::{ArtifactKind, BlockReason};
+use pabrica_core::{ArtifactKind, BlockReason, ReplyPost};
 
 use super::{DetailPane, DetailTarget, questions, signoff, thread_reply};
+use crate::reading_cursor::bring_into_view;
 
 /// The text boxes of one target.
 #[derive(Default)]
@@ -25,9 +28,25 @@ pub(super) struct Typed {
 pub(super) struct Post {
     pub input: Entity<TextareaState>,
     draft: String,
+    /// The agent's draft was swapped under me, and I have not pressed a key since.
+    pub changed: bool,
+    /// I edited the text, and the agent wrote another draft since.
+    pub newer: bool,
+    /// Where the box was last drawn.
+    pub at: Option<Bounds<Pixels>>,
 }
 
 impl Post {
+    fn new(input: Entity<TextareaState>, draft: String, changed: bool) -> Self {
+        Self {
+            input,
+            draft,
+            changed,
+            newer: false,
+            at: None,
+        }
+    }
+
     pub fn edited(&self, cx: &App) -> bool {
         filled(&self.input, cx) && self.input.read(cx).value().trim() != self.draft.trim()
     }
@@ -253,10 +272,20 @@ impl DetailPane {
     /// On each draw: the box with the draft in it. One I have edited is kept.
     pub(super) fn sync_post(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.reply_draft();
-        let edited = self.post.as_ref().is_some_and(|p| p.edited(cx));
-        if self.task.is_none() || edited || self.post.as_ref().map(|p| &p.draft) == draft.as_ref() {
-            return;
+        let Some(t) = &self.task else { return };
+        let posted = t.view.task.reply == Some(ReplyPost::Posted) && draft.is_none();
+        if let Some(p) = &mut self.post {
+            if draft.as_deref() == Some(p.input.read(cx).value().trim()) {
+                // What I sent came back as the draft.
+                p.draft = draft.clone().unwrap_or_default();
+            }
+            let same = draft.as_ref() == Some(&p.draft);
+            p.newer = draft.is_some() && !same;
+            if same || p.edited(cx) && !posted {
+                return;
+            }
         }
+        let changed = self.post.is_some();
         self.post = draft.map(|draft| {
             let input = cx.new(|cx| {
                 let mut s = TextareaState::new(window, cx).placeholder("The reply to post");
@@ -264,19 +293,78 @@ impl DetailPane {
                 s
             });
             crate::unsaved::watch_text(&input, self.on_this("a reply to a reviewer"), cx);
-            Post { input, draft }
+            Post::new(input, draft, changed)
         });
         self.relisten = true;
     }
 
-    /// Before a key sends the reply or my note: false when it was not on screen. It is now.
+    /// Before a key sends the reply or my note: false when its box was not all in view. It is now.
     pub(super) fn text_shown(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.tab == 0 {
+        let reply = self.reply_draft().is_some();
+        let at = match &mut self.post {
+            Some(p) if reply => p.at.take(),
+            _ => self.note_at.take(),
+        };
+        if self.tab == 0 && at.is_some_and(|b| bring_into_view(&self.body_scroll, b)) {
             return true;
         }
-        self.set_tab(0, cx);
+        if self.tab != 0 {
+            self.set_tab(0, cx);
+        }
+        self.show_text = true;
         self.status = Some("Read the text that goes out, then press the key again".into());
+        cx.notify();
         false
+    }
+
+    pub(super) fn post_drawn(&mut self, b: Bounds<Pixels>) {
+        if let Some(p) = &mut self.post {
+            p.at = Some(b);
+        }
+        self.text_drawn(b);
+    }
+
+    pub(super) fn note_drawn(&mut self, b: Bounds<Pixels>) {
+        self.note_at = Some(b);
+        self.text_drawn(b);
+    }
+
+    fn text_drawn(&mut self, b: Bounds<Pixels>) {
+        if std::mem::take(&mut self.show_text) {
+            bring_into_view(&self.body_scroll, b);
+        }
+    }
+
+    /// The first press after the agent's draft was swapped: I may have meant the old one.
+    pub(super) fn draft_swapped(&mut self, cx: &mut Context<Self>) -> bool {
+        let swapped = (self.post.as_mut()).is_some_and(|p| std::mem::take(&mut p.changed));
+        if swapped {
+            self.text_shown(cx);
+            self.status = Some("The draft changed. Read it, then press the key again".into());
+            cx.notify();
+        }
+        swapped
+    }
+
+    /// Discard: asks first when I changed the text, as it is then lost.
+    pub(super) fn discard_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.post.as_ref().is_some_and(|p| p.edited(cx)) {
+            return self.triage(false, cx);
+        }
+        let (me, target) = (cx.entity().downgrade(), self.target.clone());
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (me, target) = (me.clone(), target.clone());
+            let alert = alert
+                .title("Discard your reply?")
+                .description("You changed the text. Nothing is posted, and your text is deleted.");
+            crate::ask::one_act(alert, "Discard", 'd', "Keep", move |_, cx| {
+                let _ = me.update(cx, |p, cx| {
+                    if p.target == target {
+                        p.triage(false, cx);
+                    }
+                });
+            })
+        });
     }
 
     pub(super) fn has_note(&self, cx: &App) -> bool {

@@ -121,6 +121,8 @@ impl Builder {
             answer: None,
             verdict: None,
             seq: self.tasks.len() as u64 + 1,
+            from_bot: false,
+            reply: None,
         });
         id
     }

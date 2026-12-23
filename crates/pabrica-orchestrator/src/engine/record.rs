@@ -123,6 +123,13 @@ pub(super) fn internal_record(m: &Internal, at: Timestamp) -> Option<ActionRecor
         Internal::PrRaised { task, result } => {
             failed(Host, "pr.raised", task.to_string(), result.as_ref().err())
         }
+        Internal::ReplyPosted { task, reply } => {
+            let why = match reply {
+                ReplyPost::Failed { why, .. } => Some(why),
+                _ => None,
+            };
+            failed(Host, "reply.posted", task.to_string(), why)
+        }
         Internal::WorkItemWritten {
             task,
             wi: w,

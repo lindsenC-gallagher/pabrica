@@ -136,6 +136,9 @@ pub struct DetailPane {
     thread_reply: Option<thread_reply::ThreadReply>,
     /// The body's scroll, and the vim reading cursor in it.
     body_scroll: gpui::ScrollHandle,
+    /// Where the note box was last drawn, and that a key asked to see the text first.
+    note_at: Option<gpui::Bounds<gpui::Pixels>>,
+    show_text: bool,
     cursor: crate::reading_cursor::ReadingCursor,
     /// The markdown blocks drawn, which the character cursor moves over.
     docs: caret::DocsCell,
@@ -245,6 +248,8 @@ impl DetailPane {
             show_resolved_threads: false,
             thread_reply: None,
             body_scroll: gpui::ScrollHandle::new(),
+            note_at: None,
+            show_text: false,
             cursor: Default::default(),
             docs: Default::default(),
             caret: None,
@@ -773,7 +778,7 @@ impl DetailPane {
                     return;
                 }
                 this.action_failed = failed.is_some();
-                this.status = failed.is_none().then(|| done.into());
+                this.status = (failed.is_none() && !done.is_empty()).then(|| done.into());
                 this.error = failed.take();
                 this.load(cx);
             });
@@ -1195,6 +1200,12 @@ impl DetailPane {
         if text.is_empty() || !self.agent_can_hear(cx) {
             return;
         }
+        // The agent has finished, so the note would reach no one.
+        if self.reply_draft().is_some() {
+            self.error =
+                Some("Your note was not sent. The reply waits for Post reply or Discard".into());
+            return cx.notify();
+        }
         input.update(cx, |s, cx| s.clean(window, cx));
         self.run(vec![Command::TaskReply { id, text }], "Reply sent", cx);
         cx.emit(DetailEvent::FocusBoard);
@@ -1373,7 +1384,8 @@ impl DetailPane {
                 }
             }
             TaskKind::Plan if task.block == Some(BlockReason::PlanReview) => self.triage(yes, cx),
-            _ if task.block == Some(BlockReason::ReplyDraft) => self.triage(yes, cx),
+            _ if task.block == Some(BlockReason::ReplyDraft) && yes => self.triage(true, cx),
+            _ if task.block == Some(BlockReason::ReplyDraft) => self.discard_draft(window, cx),
             TaskKind::TriageComment if task.status == TaskStatus::Blocked => self.triage(yes, cx),
             _ => {}
         }
@@ -1597,7 +1609,8 @@ impl DetailPane {
         let plan = kind == TaskKind::Plan;
         let draft = t.view.task.block == Some(pabrica_core::BlockReason::ReplyDraft);
         let msg = match (plan, fix) {
-            _ if draft && fix => "Reply posted",
+            // The pane says it is posted once the host confirms it.
+            _ if draft && fix => "",
             _ if draft => "Draft discarded",
             (true, true) => "Plan approved",
             (true, false) => "Sent back to the agent",
@@ -1610,16 +1623,20 @@ impl DetailPane {
             TaskKind::FillTfs => !fix,
             _ => fix,
         };
+        let posting = t.view.task.reply == Some(pabrica_core::ReplyPost::Posting);
+        if draft && (posting || self.draft_swapped(cx)) {
+            return;
+        }
         let goes_out = draft && fix || takes_note && self.has_note(cx);
         if !self.agent_can_hear(cx) || goes_out && !self.text_shown(cx) {
             return;
         }
-        let post = self.post.take_if(|_| draft);
-        let note = match post {
-            Some(p) if fix => {
+        // A discarded draft goes. One that is sent is kept until the host confirms it.
+        self.post.take_if(|_| draft && !fix);
+        let note = match &self.post {
+            Some(p) if draft => {
                 let text = p.input.read(cx).value().trim().to_owned();
                 if text.is_empty() {
-                    self.post = Some(p);
                     self.error = Some("Write the reply first, or press Discard".into());
                     return cx.notify();
                 }

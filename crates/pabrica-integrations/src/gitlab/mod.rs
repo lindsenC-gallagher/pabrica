@@ -32,7 +32,7 @@ use crate::http::{
     ReqwestTransport, TransportOptions,
 };
 use crate::provider::{
-    ActOutcome, Provider, ProviderAction, ProviderError, SnapshotStore, Tracked,
+    ActOutcome, Provider, ProviderAction, ProviderError, SnapshotStore, Tracked, after_post,
 };
 
 pub use rest::{encode_path, pr_from_url};
@@ -845,10 +845,15 @@ impl Provider for GitlabProvider {
                 if !body.trim().is_empty() {
                     let note = serde_json::json!({ "body": body });
                     let url = self.mr_api(&pr, &format!("{d}/notes"));
-                    self.client.send(Method::Post, &url, Some(&note)).await?;
+                    let sent = self.client.send(Method::Post, &url, Some(&note)).await;
+                    sent.map_err(after_post)?;
                 }
                 let url = self.mr_api(&pr, &format!("{d}?resolved=true"));
-                self.client.send(Method::Put, &url, None).await?;
+                let resolved = self.client.send(Method::Put, &url, None).await;
+                resolved.map_err(|e| match body.trim() {
+                    "" => e.into(),
+                    _ => ProviderError::MaybePosted(e.to_string()),
+                })?;
                 Ok(ActOutcome::Done)
             }
             ProviderAction::Reply {
@@ -862,7 +867,8 @@ impl Provider for GitlabProvider {
                 };
                 let note = serde_json::json!({ "body": body });
                 let url = self.mr_api(&pr, &path);
-                self.client.send(Method::Post, &url, Some(&note)).await?;
+                let sent = self.client.send(Method::Post, &url, Some(&note)).await;
+                sent.map_err(after_post)?;
                 Ok(ActOutcome::Done)
             }
             ProviderAction::UpdateDescription { pr, body } => {

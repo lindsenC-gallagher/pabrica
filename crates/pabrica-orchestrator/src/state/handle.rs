@@ -221,9 +221,11 @@ impl State {
                 };
                 // One copy per report: skip a Summary that repeats a named artifact, and
                 // replace rather than add when the same report arrives again.
-                let repeats = artifacts
-                    .iter()
-                    .any(|a| a.content_md.trim() == summary.content_md.trim());
+                // The text of a thread reply is always kept: it is the draft if the post fails.
+                let repeats = self.thread_reply(&task, "").is_none()
+                    && artifacts
+                        .iter()
+                        .any(|a| a.content_md.trim() == summary.content_md.trim());
                 let summary =
                     (!repeats && !summary.content_md.trim().is_empty()).then_some(summary);
                 if task.kind == TaskKind::PrSummary

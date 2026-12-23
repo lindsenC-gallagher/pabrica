@@ -141,6 +141,27 @@ pub struct Task {
     /// The number in the task's short ref `T<seq>`; never reused. 0 until the engine numbers it.
     #[serde(default)]
     pub seq: u64,
+    /// The review thread was started by a bot account. Only the sync sets it.
+    #[serde(default)]
+    pub from_bot: bool,
+    /// What became of the reply to the review thread, once pabrica was told to post it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<ReplyPost>,
+}
+
+/// A reply on a review thread is posted only once the host confirms it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ReplyPost {
+    /// Sent, or waiting for the branch push before it.
+    Posting,
+    Posted,
+    Failed {
+        why: String,
+        /// The answer never came, so the reply may be on the thread.
+        #[serde(default)]
+        maybe_posted: bool,
+    },
 }
 
 impl Task {
@@ -972,6 +993,9 @@ pub struct NewTask {
     pub origin: TaskOrigin,
     #[serde(default)]
     pub url: Option<String>,
+    /// Never read from a caller's JSON: a bot's thread is answered without asking me.
+    #[serde(skip)]
+    pub from_bot: bool,
 }
 
 fn manual_origin() -> TaskOrigin {
@@ -990,6 +1014,7 @@ impl NewTask {
             after_previous: false,
             origin: TaskOrigin::Manual,
             url: None,
+            from_bot: false,
         }
     }
 }

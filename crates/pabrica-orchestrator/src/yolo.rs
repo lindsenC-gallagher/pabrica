@@ -570,6 +570,7 @@ impl State {
                     after_previous: false,
                     origin: TaskOrigin::Pipeline,
                     url: None,
+                    from_bot: false,
                 }],
                 now,
             );

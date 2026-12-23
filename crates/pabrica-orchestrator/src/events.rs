@@ -992,19 +992,100 @@ impl State {
         };
         if pushes {
             let row = task.row_id.clone();
-            self.thread_replies.entry(row).or_default().push(action);
+            let reply = (task.id.clone(), action);
+            self.set_reply(&task.id, Some(ReplyPost::Posting));
+            self.thread_replies.entry(row).or_default().push(reply);
         } else {
-            self.out.effects.push(Effect::Provider(action));
+            self.post_reply(&task.id, action);
+        }
+    }
+
+    fn set_reply(&mut self, id: &TaskId, reply: Option<ReplyPost>) {
+        if let Ok(i) = self.task_index(id) {
+            self.tasks[i].reply = reply;
+            self.save_task(i);
+        }
+    }
+
+    pub(crate) fn post_reply(&mut self, id: &TaskId, action: ProviderAction) {
+        self.set_reply(id, Some(ReplyPost::Posting));
+        let task = id.clone();
+        self.out.effects.push(Effect::PostReply { task, action });
+    }
+
+    /// The host answered, or never did. Only a confirmed reply closes its task; a refused one
+    /// waits for me with its text.
+    pub(crate) fn on_reply_posted(&mut self, id: &TaskId, reply: ReplyPost, now: Timestamp) {
+        let Ok(task) = self.task(id).cloned() else {
+            return;
+        };
+        self.set_reply(id, Some(reply.clone()));
+        let waits = task.block == Some(BlockReason::ReplyDraft);
+        let ReplyPost::Failed { why, maybe_posted } = reply else {
+            if waits {
+                let done = TransitionCause::Close {
+                    resolution: Resolution::Done,
+                };
+                let me = Some("me".to_owned());
+                let _ = self.move_task_as(id, TaskStatus::Closed, done, me, now);
+            }
+            return;
+        };
+        let row = self.row(&task.row_id).ok().cloned();
+        // An agent's reply to a bot closed its task when it was sent.
+        if !task.is_open() && row.as_ref().is_some_and(Row::is_open) {
+            let reason = BlockReason::ReplyDraft;
+            let block = TransitionCause::Block { reason };
+            let _ = self.move_task(id, TaskStatus::Waiting, TransitionCause::Reopen, now);
+            let _ = self.move_task(id, TaskStatus::Blocked, block, now);
+            if let Ok(i) = self.task_index(id) {
+                self.tasks[i].assignee = Some(AgentId::me());
+                self.save_task(i);
+            }
+        }
+        let what = match maybe_posted {
+            true => "Reply may have been posted",
+            false => "Reply not posted",
+        };
+        let look = match (maybe_posted, &task.url) {
+            (true, Some(url)) => format!("\nLook at the thread before you post it again: {url}"),
+            _ => String::new(),
+        };
+        let target = EntityRef::Task(id.clone());
+        self.notify(
+            NotificationKind::AgentFailed,
+            format!("{what}: {}", row.map(|r| r.title).unwrap_or_default()),
+            format!("{why}{look}"),
+            Some(target.clone()),
+            vec![open_action(target)],
+            format!("reply:{id}:{}", now.timestamp_micros()),
+            now,
+        );
+    }
+
+    /// Replies that were on their way when pabrica stopped.
+    pub(crate) fn recover_replies(&mut self, now: Timestamp) {
+        let sent = |t: &&Task| t.reply == Some(ReplyPost::Posting);
+        let ids: Vec<_> = (self.tasks.iter().filter(sent))
+            .map(|t| t.id.clone())
+            .collect();
+        for id in ids {
+            let reply = ReplyPost::Failed {
+                why: "pabrica stopped before the answer came".into(),
+                maybe_posted: true,
+            };
+            self.on_reply_posted(&id, reply, now);
         }
     }
 
     /// The push ended. A failed push leaves the threads open: the code they ask for is not on origin.
     pub(crate) fn send_thread_replies(&mut self, row: &RowId, pushed: bool) {
         let waiting = self.thread_replies.remove(row).unwrap_or_default();
-        if pushed {
-            self.out
-                .effects
-                .extend(waiting.into_iter().map(Effect::Provider));
+        for (task, action) in waiting {
+            match pushed {
+                true => self.post_reply(&task, action),
+                false => self.set_reply(&task, None),
+            }
         }
     }
 
@@ -1014,7 +1095,7 @@ impl State {
         matches!(
             task.kind,
             TaskKind::AddressComment | TaskKind::TriageComment
-        ) && !task.body_md.trim_end().ends_with("(bot account)")
+        ) && !task.from_bot
             && self.thread_reply(task, "").is_some()
     }
 
@@ -1293,6 +1374,8 @@ mod tests {
             answer: None,
             verdict: None,
             seq: 0,
+            from_bot: false,
+            reply: None,
         };
         assert_eq!(issue_url_of(&task), Some(URL));
     }
@@ -1362,6 +1445,8 @@ mod tests {
             answer: None,
             verdict: None,
             seq: 0,
+            from_bot: false,
+            reply: None,
         };
         let (rs, rt) = review_state();
         let call = r#"pabrica api task.complete '{"id":"task_2","summary":"x"}'"#;

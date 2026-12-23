@@ -517,7 +517,7 @@ pub(crate) fn effect(e: &crate::state::Effect, at: Timestamp) -> ActionRecord {
             n.id.to_string(),
             json!({ "kind": n.kind, "level": n.level }),
         ),
-        Effect::Provider(a) => {
+        Effect::Provider(a) | Effect::PostReply { action: a, .. } => {
             let what = match a {
                 P::MarkReady(_) => "mark_ready",
                 P::Merge { .. } => "merge",

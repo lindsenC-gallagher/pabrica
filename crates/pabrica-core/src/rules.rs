@@ -112,6 +112,7 @@ pub fn pipeline_for(row: &Row, templates: &PipelineTemplates) -> Vec<NewTask> {
                 after_previous: i > 0 && !step.parallel,
                 origin: TaskOrigin::Pipeline,
                 url: None,
+                from_bot: false,
             }
         })
         .collect()
@@ -173,6 +174,8 @@ pub fn build_tasks(
             answer: None,
             verdict: None,
             seq: first_seq + i as u64 - 1,
+            from_bot: n.from_bot,
+            reply: None,
         });
     }
     out
@@ -617,6 +620,7 @@ pub fn tasks_for_event(
             key: ev.key.clone(),
         },
         url,
+        from_bot: matches!(ev.kind, EventKind::ReviewThread { is_bot: true, .. }),
     }]
 }
 

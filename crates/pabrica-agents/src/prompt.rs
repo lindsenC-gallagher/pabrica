@@ -472,6 +472,8 @@ mod tests {
             answer: None,
             verdict: None,
             seq: 42,
+            from_bot: false,
+            reply: None,
         }
     }
 

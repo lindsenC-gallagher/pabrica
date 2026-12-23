@@ -1230,3 +1230,27 @@ async fn my_approval_removed_by_a_push_and_my_thread_answered_on_someone_elses_m
         EventKind::MyCommentAnswered { reply_id, author, .. } if reply_id == "5002" && author == "sam"
     ));
 }
+
+#[tokio::test]
+async fn a_reply_without_a_clear_answer_says_that_it_may_be_posted() {
+    let d = format!("{P42}/discussions/6a9c1750");
+    let (notes, resolve) = (format!("{d}/notes"), format!("{d}?resolved=true"));
+    for (note, put, maybe) in [
+        (502, 200, true),
+        (403, 200, false),
+        // The note is on the thread, and only the resolve was refused.
+        (201, 403, true),
+    ] {
+        let fake = FakeTransport::new();
+        fake.on(Method::Post, &notes, json(note, "{}"))
+            .on(Method::Put, &resolve, json(put, "{}"));
+        let action = ProviderAction::ResolveThread {
+            pr: web42(),
+            thread_id: "6a9c1750".into(),
+            body: "Fixed.".into(),
+        };
+        let e = provider(&fake).act(action).await.unwrap_err();
+        let says = matches!(e, ProviderError::MaybePosted(_));
+        assert_eq!(says, maybe, "{note} {put}: {e}");
+    }
+}

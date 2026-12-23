@@ -83,6 +83,9 @@ pub enum ProviderError {
     NotFound(String),
     #[error("http error: {0}")]
     Http(String),
+    /// A comment that was sent, with no clear answer. Sending it again may post it twice.
+    #[error("It may have been posted, so look at the thread first: {0}")]
+    MaybePosted(String),
     #[error("{0}")]
     Other(String),
 }
@@ -170,6 +173,17 @@ impl From<crate::http::HttpError> for ProviderError {
             H::Status { .. } | H::Transport(_) => ProviderError::Http(e.to_string()),
             H::Decode(_) | H::Setup(_) => ProviderError::Other(e.to_string()),
         }
+    }
+}
+
+/// The error of a comment that was sent: with no clear answer, it may still have been posted.
+pub(crate) fn after_post(e: crate::http::HttpError) -> ProviderError {
+    use crate::http::HttpError as H;
+    match e {
+        H::Transport(_) | H::Decode(_) | H::Status { status: 500.., .. } => {
+            ProviderError::MaybePosted(e.to_string())
+        }
+        e => e.into(),
     }
 }
 

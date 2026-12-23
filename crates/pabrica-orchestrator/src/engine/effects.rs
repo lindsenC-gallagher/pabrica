@@ -441,6 +441,31 @@ impl Core {
                         .mark_ready_failed(&pr, error, false, self.deps.clock.now());
                 }
             }
+            Effect::PostReply { task, action } => {
+                let provider = self.provider(&action.pr().provider);
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let done = match provider {
+                        Some(p) => p.act(action).await.map(|_| ()),
+                        None => {
+                            let host = &action.pr().provider;
+                            let e = format!("no signed-in account for {host}");
+                            Err(ProviderError::Other(e))
+                        }
+                    };
+                    let reply = match done {
+                        Ok(()) => ReplyPost::Posted,
+                        Err(e) => ReplyPost::Failed {
+                            maybe_posted: matches!(e, ProviderError::MaybePosted(_)),
+                            why: match e {
+                                ProviderError::MaybePosted(why) => why,
+                                e => e.to_string(),
+                            },
+                        },
+                    };
+                    let _ = tx.send(Internal::ReplyPosted { task, reply });
+                });
+            }
             Effect::RaisePr {
                 task,
                 row,

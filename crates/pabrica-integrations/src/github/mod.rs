@@ -29,7 +29,7 @@ use crate::http::{
     Auth, CachedClient, CachedRequest, HttpCache, Method, ReqwestTransport, TransportOptions,
 };
 use crate::provider::{
-    ActOutcome, NewPr, Provider, ProviderAction, ProviderError, SnapshotStore, Tracked,
+    ActOutcome, NewPr, Provider, ProviderAction, ProviderError, SnapshotStore, Tracked, after_post,
 };
 
 use graphql::{Part, PrNode, RepoNode, Response};
@@ -199,9 +199,11 @@ impl GithubProvider {
 
     /// GitHub posts by the thread's id alone, so a thread of another PR is refused here.
     async fn thread_is_on(&self, thread: &str, pr: &PrRef) -> Result<(), ProviderError> {
-        let resp: Response<serde_json::Value> = self
-            .graphql(&graphql::thread_pr_request(thread, pr))
-            .await?;
+        let asked = self.graphql(&graphql::thread_pr_request(thread, pr)).await;
+        let resp: Response<serde_json::Value> = asked.map_err(|e| match e {
+            ProviderError::Http(why) => ProviderError::Other(format!("Nothing was posted: {why}")),
+            e => e,
+        })?;
         let data = resp.data.unwrap_or_default();
         let on = &data["node"]["pullRequest"];
         let want = &data["repository"]["pullRequest"]["id"];
@@ -222,13 +224,20 @@ impl GithubProvider {
         )))
     }
 
-    /// A GraphQL mutation whose only answer that matters is its first error.
-    async fn mutate(&self, body: &serde_json::Value) -> Result<ActOutcome, ProviderError> {
-        let resp: Response<serde_json::Value> = self.graphql(body).await?;
-        match resp.errors.first() {
-            Some(e) => Err(ProviderError::Other(e.message.clone())),
-            None => Ok(ActOutcome::Done),
-        }
+    /// Posts a reply on a thread. The reply can be on it when only the resolve was refused.
+    async fn post(&self, body: &serde_json::Value) -> Result<ActOutcome, ProviderError> {
+        let url = &self.cfg.graphql_url;
+        let sent = self.client.send_json(Method::Post, url, Some(body)).await;
+        let resp: Response<serde_json::Value> = sent.map_err(after_post)?;
+        let Some(e) = resp.errors.first() else {
+            return Ok(ActOutcome::Done);
+        };
+        let why = e.message.clone();
+        let data = resp.data.unwrap_or_default();
+        Err(match data["addPullRequestReviewThreadReply"].is_object() {
+            true => ProviderError::MaybePosted(why),
+            false => ProviderError::Other(why),
+        })
     }
 
     async fn graphql<T: serde::de::DeserializeOwned>(
@@ -971,7 +980,7 @@ impl Provider for GithubProvider {
                         "variables": { "thread": thread_id, "body": body },
                     }),
                 };
-                self.mutate(&req).await
+                self.post(&req).await
             }
             ProviderAction::Reply {
                 pr,
@@ -983,7 +992,7 @@ impl Provider for GithubProvider {
                     "query": graphql::REPLY,
                     "variables": { "thread": thread, "body": body },
                 });
-                self.mutate(&req).await
+                self.post(&req).await
             }
             ProviderAction::Reply {
                 pr,
@@ -992,7 +1001,8 @@ impl Provider for GithubProvider {
             } => {
                 let url = self.api(&format!("/repos/{}/issues/{}/comments", pr.repo, pr.number));
                 let body = serde_json::json!({ "body": body });
-                self.client.send(Method::Post, &url, Some(&body)).await?;
+                let sent = self.client.send(Method::Post, &url, Some(&body)).await;
+                sent.map_err(after_post)?;
                 Ok(ActOutcome::Done)
             }
             ProviderAction::UpdateDescription { pr, body } => {

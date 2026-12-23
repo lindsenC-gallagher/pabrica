@@ -323,7 +323,7 @@ impl State {
         if task.block == Some(BlockReason::ReplyDraft) {
             return Err(EngineError::new(
                 ErrorCode::Rule,
-                "choose Post reply or Discard; the reply box text replaces the draft",
+                "choose Post reply or Discard; only the text in the reply's own box is posted",
             ));
         }
         // Its agent has finished, so a reply would reach no one.

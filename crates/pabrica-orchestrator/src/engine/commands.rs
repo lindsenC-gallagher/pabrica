@@ -455,22 +455,31 @@ impl Core {
             let _ = reply.send(Err(EngineError::new(ErrorCode::Forbidden, why)));
             return;
         }
-        let command = self.decision_defaults(command, session.as_ref());
+        let mut command = self.decision_defaults(command, session.as_ref());
         let now = self.now();
+        let posts = self.state.posts_reply(&command);
         // A socket client without a session token may be an agent's escaped child (WMI, Task
         // Scheduler, COM), so trust-sensitive writes wait for my OK in the window (DECISIONS C7).
         if origin == Origin::Socket
             && !socket_acts_as_window()
             && session.is_none()
             && let Some(what) = self.needs_approval(&command)
-            && !connection.is_some_and(|c| self.allowed.get(&c).is_some_and(|t| *t > now))
+            && (posts.is_some()
+                || !connection.is_some_and(|c| self.allowed.get(&c).is_some_and(|t| *t > now)))
         {
+            let per_connection = connection.is_some() && posts.is_none();
+            // What I read on the card is what goes out, even if the draft changes meanwhile.
+            if let Command::TaskTriage { note, .. } = &mut command
+                && posts.is_some()
+            {
+                *note = posts;
+            }
             let id = NotificationId::new().0;
             self.bus.publish(Event::ConfirmRequest {
                 id: id.clone(),
                 title: format!("An API client wants to {what}"),
                 command: Box::new(command.clone()),
-                per_connection: connection.is_some(),
+                per_connection,
                 mine: false,
             });
             self.approvals.insert(
@@ -526,6 +535,9 @@ impl Core {
             let now = serde_json::to_value(&*self.deps.config.current()).unwrap_or_default();
             let lines = pabrica_core::actions::setting_changes(&now, patch);
             return Some(format!("change your settings\n{}", lines.join("\n")));
+        }
+        if let Some(text) = self.state.posts_reply(command) {
+            return Some(format!("post this on a review thread, as you\n{text}"));
         }
         if command.access() == Access::Confirm {
             let mut p = pabrica_core::actions::shown_params(&params);

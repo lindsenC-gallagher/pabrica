@@ -305,6 +305,8 @@ mod tests {
             answer: None,
             verdict: None,
             seq: 0,
+            from_bot: false,
+            reply: None,
         });
         assert!(!is_idle(&s, &a, folder, &[]), "an open task assigned to it");
         s.tasks[0].status = TaskStatus::Closed;

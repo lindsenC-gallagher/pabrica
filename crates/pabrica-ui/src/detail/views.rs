@@ -11,7 +11,8 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use pabrica_core::{
-    Agent, AgentId, AgentRole, BlockReason, SessionState, Task, TaskKind, TaskStatus, role_for,
+    Agent, AgentId, AgentRole, BlockReason, ReplyPost, SessionState, Task, TaskKind, TaskStatus,
+    role_for,
 };
 
 use super::session::{LineKind, lines};
@@ -19,6 +20,7 @@ use super::{
     DetailEvent, DetailPane, DetailTarget, ROW_TAB_PR, ROW_TAB_TERMINAL, ROW_TAB_TIMELINE,
     ROW_TAB_WI, remote, timeline,
 };
+use crate::reading_cursor::mark;
 use crate::theme::status_color;
 
 pub(super) fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
@@ -747,12 +749,47 @@ fn description(pane: &DetailPane, body_md: &str, cx: &mut Context<DetailPane>) -
         .child(buttons)
 }
 
-/// The buttons a task offers, by kind and status.
+/// The buttons of a task, under what became of the reply it posted.
 fn task_actions(
     pane: &DetailPane,
     reply: Option<Entity<TextareaState>>,
     cx: &mut Context<DetailPane>,
 ) -> impl IntoElement {
+    let actions = actions(pane, reply, cx);
+    let Some(post) = pane.task.as_ref().and_then(|t| t.view.task.reply.as_ref()) else {
+        return actions;
+    };
+    let line = match post {
+        ReplyPost::Posting => muted("Posting the reply. No answer has come yet.", cx),
+        ReplyPost::Posted => muted("The reply is posted.", cx),
+        ReplyPost::Failed { why, maybe_posted } => {
+            let text = match maybe_posted {
+                true => format!(
+                    "The reply may have been posted: {why}. Look at the thread before you post it again."
+                ),
+                false => format!("The reply was not posted: {why}"),
+            };
+            let open = Button::new("reply-thread")
+                .label("Open the thread")
+                .small()
+                .child(crate::keymap::key_hint("O"))
+                .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(false, cx)));
+            v_flex()
+                .gap_2()
+                .items_start()
+                .child(div().text_sm().text_color(cx.theme().danger).child(text))
+                .child(open)
+        }
+    };
+    h_flex().child(v_flex().w_full().gap_2().pt_2().child(line).child(actions))
+}
+
+/// The buttons a task offers, by kind and status.
+fn actions(
+    pane: &DetailPane,
+    reply: Option<Entity<TextareaState>>,
+    cx: &mut Context<DetailPane>,
+) -> Div {
     let row = h_flex().gap_2().pt_2().flex_wrap();
     let Some(t) = &pane.task else { return row };
     let task = &t.view.task;
@@ -764,6 +801,7 @@ fn task_actions(
         (TaskKind::Plan, true) if task.block == Some(BlockReason::PlanReview) => {
             plan_actions(row, cx)
         }
+        (_, true) if task.reply == Some(ReplyPost::Posting) => row,
         (_, true) if task.block == Some(BlockReason::ReplyDraft) => reply_draft_actions(row, cx),
         // A person's comment, judged by an agent: I decide (U23).
         (TaskKind::TriageComment, true) if task.status == TaskStatus::Blocked => {
@@ -781,15 +819,39 @@ fn task_actions(
     let goes = note_goes(task).filter(|_| reply.is_some());
     let noted = goes.is_some();
     let row = match (goes, &reply) {
-        (Some(goes), Some(reply)) => with_box(row, goes, reply, 72.0, cx),
+        (Some(goes), Some(reply)) => {
+            let input = v_flex().relative().child(mark(cx, DetailPane::note_drawn));
+            let input = input.child(Textarea::new(reply).h(px(72.0)));
+            with_box(row, goes, input, cx)
+        }
         _ => row,
     };
     if let Some(post) = &pane.post
         && pane.reply_draft().is_some()
     {
-        let row = with_box(row, POST_GOES, &post.input, 160.0, cx);
+        let changed = match (post.changed, post.newer) {
+            (true, _) => Some("The draft changed. Read it before you post it."),
+            (_, true) => {
+                Some("The agent wrote a newer draft, which is under Artifacts. Your text is kept.")
+            }
+            _ => None,
+        };
+        let sending = task.reply == Some(ReplyPost::Posting);
+        let input = v_flex()
+            .relative()
+            .gap_2()
+            .child(mark(cx, DetailPane::post_drawn))
+            .children(changed.map(|c| div().text_sm().text_color(cx.theme().warning).child(c)))
+            .child(Textarea::new(&post.input).h(px(160.0)).disabled(sending))
+            .child(muted(POST_ADDS, cx));
+        let row = with_box(row, POST_GOES, input, cx);
         return match &reply {
-            Some(r) if pane.has_note(cx) => with_box(row, NOTE_KEPT, r, 72.0, cx),
+            Some(r) if pane.has_note(cx) => with_box(
+                row,
+                NOTE_KEPT,
+                v_flex().child(Textarea::new(r).h(px(72.0))),
+                cx,
+            ),
             _ => row,
         };
     }
@@ -816,6 +878,7 @@ fn task_actions(
 }
 
 const POST_GOES: &str = "This goes on the reviewer's thread, as you. Edit it or post it as it is.";
+const POST_ADDS: &str = "The line \"Answered by a pabrica agent\" is added below your text.";
 const NOTE_KEPT: &str = "Your note to the agent. It is kept here and is not posted.";
 
 /// Which buttons of `task` send the reply box to the agent, or `None` when none does.
@@ -838,20 +901,14 @@ fn note_goes(task: &Task) -> Option<&'static str> {
 }
 
 /// `row` with a text box under it, and a line that says where the text goes.
-fn with_box(
-    row: Div,
-    goes: &'static str,
-    input: &Entity<TextareaState>,
-    h: f32,
-    cx: &Context<DetailPane>,
-) -> Div {
+fn with_box(row: Div, goes: &'static str, input: Div, cx: &Context<DetailPane>) -> Div {
     h_flex().child(
         v_flex()
             .w_full()
             .gap_2()
             .child(row)
             .child(muted(goes, cx))
-            .child(Textarea::new(input).h(px(h))),
+            .child(input),
     )
 }
 
@@ -939,7 +996,7 @@ fn reply_draft_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
             .small()
             .child(crate::keymap::key_hint("B"))
             .tooltip("Closes the task and posts nothing; the thread stays open")
-            .on_click(cx.listener(|this, _, _, cx| this.triage(false, cx))),
+            .on_click(cx.listener(|this, _, window, cx| this.discard_draft(window, cx))),
     )
 }
 

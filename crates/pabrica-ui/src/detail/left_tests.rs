@@ -3,6 +3,8 @@
 use pabrica_core::fixtures::{FakeEngine, FakeState};
 use pabrica_core::{BlockReason, PrSnapshot, QuestionItem};
 
+use gpui_component::WindowExt as _;
+
 use super::*;
 
 thread_local! {
@@ -306,6 +308,7 @@ fn a_note_is_taken_out_of_the_box_as_it_goes() {
         |p, cx| p.send_back(cx),
     ];
     let mut state = FakeState::sample();
+    state.tasks[0].status = TaskStatus::Blocked;
     state.tasks[0].block = Some(BlockReason::AgentFailed {
         error: "stopped".into(),
     });
@@ -314,10 +317,21 @@ fn a_note_is_taken_out_of_the_box_as_it_goes() {
         for (i, act) in acts.into_iter().enumerate() {
             pane.update_in(cx, |p, window, cx| {
                 p.type_reply("do not use the blue door", window, cx);
+                cx.notify();
+            });
+            settle(engine, cx);
+            pane.update(cx, |p, cx| {
                 let t = p.task.as_mut().unwrap();
                 t.view.task.id = "no_such_task".into();
                 t.row.id = "no_such_row".into();
                 act(p, cx);
+            });
+            settle(engine, cx);
+            pane.update(cx, |p, cx| {
+                // The first press only scrolled to the note.
+                if !p.typed_reply(cx).is_empty() {
+                    act(p, cx);
+                }
             });
             settle(engine, cx);
             pane.read_with(cx, |p, cx| {
@@ -429,6 +443,10 @@ fn dismiss_leaves_my_note_in_its_box() {
         for (fix, left) in [(false, "note"), (true, "")] {
             pane.update_in(cx, |p, window, cx| {
                 p.type_reply("note", window, cx);
+                cx.notify();
+            });
+            settle(engine, cx);
+            pane.update(cx, |p, cx| {
                 p.task.as_mut().unwrap().view.task.id = "no_such_task".into();
                 p.triage(fix, cx);
             });
@@ -497,4 +515,180 @@ fn a_reply_that_is_not_on_screen_is_shown_before_a_key_posts_or_drops_it() {
             });
         });
     }
+}
+
+/// The text in the reply's own box, and what became of the last command.
+fn in_box(p: &DetailPane, cx: &gpui::App) -> String {
+    p.post.as_ref().unwrap().input.read(cx).value().to_string()
+}
+
+fn edit_post(p: &mut DetailPane, text: &str, window: &mut Window, cx: &mut Context<DetailPane>) {
+    let input = p.post.as_ref().unwrap().input.clone();
+    input.update(cx, |i, cx| i.set_value(text.to_owned(), window, cx));
+    cx.notify();
+}
+
+/// The agent's draft becomes `text`, as after a reload.
+fn new_draft(p: &mut DetailPane, text: &str, cx: &mut Context<DetailPane>) {
+    let all = p.task.as_mut().unwrap().artifacts.iter_mut();
+    for a in all.filter(|a| a.kind == pabrica_core::ArtifactKind::Summary) {
+        a.content_md = text.into();
+    }
+    cx.notify();
+}
+
+/// Commands on this task fail, with the text that was sent in the error.
+fn refuse(p: &mut DetailPane) {
+    p.task.as_mut().unwrap().view.task.id = "no_such_task".into();
+}
+
+#[test]
+fn a_reply_scrolled_out_of_view_is_shown_before_a_key_posts_it() {
+    let (mut state, target) = reply_waits();
+    state.tasks[0].body_md = "Line.\n\n".repeat(200);
+    on_pane(state, target, |engine, pane, cx| {
+        pane.update_in(cx, |p, window, cx| {
+            refuse(p);
+            let (view, at) = (p.body_scroll.bounds(), p.post.as_ref().unwrap().at.unwrap());
+            let away = match at.top() < view.center().y {
+                true => -p.body_scroll.max_offset().y,
+                false => gpui::px(0.),
+            };
+            p.body_scroll.set_offset(gpui::point(gpui::px(0.), away));
+            window.refresh();
+            cx.notify();
+        });
+        settle(engine, cx);
+        pane.update_in(cx, |p, window, cx| p.decide(true, window, cx));
+        settle(engine, cx);
+        pane.update_in(cx, |p, window, cx| {
+            assert_eq!(p.error, None, "nothing is sent while I cannot see it");
+            let (view, at) = (p.body_scroll.bounds(), p.post.as_ref().unwrap().at.unwrap());
+            assert!(at.top() >= view.top() && at.bottom() <= view.bottom() + gpui::px(1.));
+            p.decide(true, window, cx);
+        });
+        settle(engine, cx);
+        pane.read_with(cx, |p, _| {
+            assert!(p.error.is_some(), "the second press sends it")
+        });
+    });
+}
+
+#[test]
+fn a_swapped_draft_says_so_and_the_first_key_after_it_does_nothing() {
+    for yes in [true, false] {
+        let (state, target) = reply_waits();
+        on_pane(state, target, move |engine, pane, cx| {
+            pane.update(cx, |p, cx| {
+                refuse(p);
+                new_draft(p, "Another text.", cx);
+            });
+            settle(engine, cx);
+            pane.update_in(cx, |p, window, cx| {
+                assert_eq!(in_box(p, cx), "Another text.");
+                assert!(
+                    p.post.as_ref().unwrap().changed,
+                    "the pane says that it changed"
+                );
+                p.decide(yes, window, cx);
+            });
+            settle(engine, cx);
+            pane.update_in(cx, |p, window, cx| {
+                assert_eq!(p.error, None, "{yes}: the key was meant for the old draft");
+                p.decide(yes, window, cx);
+            });
+            settle(engine, cx);
+            pane.read_with(cx, |p, _| assert!(p.error.is_some(), "{yes}"));
+        });
+    }
+}
+
+#[test]
+fn a_newer_draft_never_replaces_my_text_and_the_pane_says_it_exists() {
+    let (state, target) = reply_waits();
+    on_pane(state, target, |engine, pane, cx| {
+        pane.update_in(cx, |p, window, cx| edit_post(p, "Mine.", window, cx));
+        settle(engine, cx);
+        pane.update(cx, |p, cx| {
+            assert!(!p.post.as_ref().unwrap().newer);
+            new_draft(p, "Another text.", cx);
+        });
+        settle(engine, cx);
+        pane.update(cx, |p, cx| {
+            assert_eq!(in_box(p, cx), "Mine.");
+            assert!(p.post.as_ref().unwrap().newer);
+            // What I sent comes back as the draft: it is not a change.
+            new_draft(p, "Mine.", cx);
+        });
+        settle(engine, cx);
+        pane.read_with(cx, |p, cx| {
+            let post = p.post.as_ref().unwrap();
+            assert!(!post.newer && !post.changed && !post.edited(cx));
+        });
+    });
+}
+
+#[test]
+fn discard_asks_first_when_i_edited_the_reply() {
+    let (state, target) = reply_waits();
+    on_pane(state, target, |engine, pane, cx| {
+        pane.update_in(cx, |p, window, cx| {
+            refuse(p);
+            edit_post(p, "Mine.", window, cx);
+            p.decide(false, window, cx);
+        });
+        settle(engine, cx);
+        cx.update(|window, cx| assert!(window.has_active_dialog(cx), "a question is open"));
+        pane.read_with(cx, |p, cx| {
+            assert_eq!(p.error, None);
+            assert_eq!(in_box(p, cx), "Mine.");
+        });
+        cx.simulate_keystrokes("alt-d");
+        settle(engine, cx);
+        cx.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        pane.read_with(cx, |p, _| assert!(p.error.is_some(), "Discard was sent"));
+    });
+}
+
+#[test]
+fn ctrl_enter_in_the_kept_note_sends_nothing_and_keeps_it() {
+    let (state, target) = reply_waits();
+    on_pane(state, target, |engine, pane, cx| {
+        pane.update_in(cx, |p, window, cx| {
+            p.type_reply("check the blue door", window, cx);
+            p.send_reply(window, cx);
+        });
+        settle(engine, cx);
+        pane.read_with(cx, |p, cx| {
+            assert_eq!(p.typed_reply(cx), "check the blue door");
+            let e = p.error.clone().unwrap();
+            assert!(e.contains("not sent"), "{e}");
+        });
+    });
+}
+
+/// "Posted" is the host's answer. Until then no key sends the reply again.
+#[test]
+fn a_reply_on_its_way_is_not_called_posted_and_cannot_be_sent_again() {
+    let (mut state, target) = reply_waits();
+    state.tasks[0].reply = Some(pabrica_core::ReplyPost::Posting);
+    on_pane(state, target, |engine, pane, cx| {
+        pane.update_in(cx, |p, window, cx| {
+            refuse(p);
+            p.decide(true, window, cx);
+            p.decide(false, window, cx);
+        });
+        settle(engine, cx);
+        pane.read_with(cx, |p, _| assert_eq!((&p.error, &p.status), (&None, &None)));
+    });
+    let (state, target) = reply_waits();
+    on_pane(state, target, |engine, pane, cx| {
+        pane.update_in(cx, |p, window, cx| p.decide(true, window, cx));
+        settle(engine, cx);
+        pane.read_with(cx, |p, _| {
+            assert_eq!(p.error, None);
+            let said = p.status.clone().unwrap_or_default().to_string();
+            assert!(!said.contains("posted"), "{said}");
+        });
+    });
 }
