@@ -10,6 +10,7 @@ use gpui_component::{
     ActiveTheme, Icon, IconName, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
+    notification::Notification,
     tooltip::Tooltip,
 };
 use pabrica_core::{Command, EntityRef, Route, RowId};
@@ -84,17 +85,27 @@ impl Workspace {
         }
     }
 
-    /// A tab a page asked for with `window.open`; capped so a page cannot flood the window.
+    /// A tab a page asked for; capped so a page cannot flood the window.
     pub(super) fn open_page_tab(
         &mut self,
         url: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !crate::webview::policy(cx).opens_here(&url) {
+            return crate::webview::open_external(&url, cx);
+        }
         const MAX_TABS: usize = 20;
-        if self.tabs.iter().filter(|t| t.web().is_some()).count() >= MAX_TABS {
+        struct TooManyTabs;
+        let mut web = self.tabs.iter().filter_map(|t| t.web());
+        let open = web.clone().count();
+        if open >= MAX_TABS && !web.any(|p| p.read(cx).url() == url) {
             crate::telemetry::error(cx, "web.too_many_tabs", &url);
-            return eprintln!("pabrica: not opening {url}: {MAX_TABS} web tabs are open");
+            // One id, so a page that asks again and again shows one message.
+            let say = Notification::warning(format!(
+                "{MAX_TABS} web tabs are open. Close one to open this link."
+            ));
+            return window.push_notification(say.id::<TooManyTabs>(), cx);
         }
         self.open_web(url, window, cx);
     }

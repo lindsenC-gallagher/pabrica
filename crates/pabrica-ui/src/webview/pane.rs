@@ -392,7 +392,7 @@ impl WebPane {
         self.icon.as_ref().and_then(|(_, image)| image.clone())
     }
 
-    fn on_page(&mut self, message: super::PageMessage, cx: &mut Context<Self>) {
+    pub(crate) fn on_page(&mut self, message: super::PageMessage, cx: &mut Context<Self>) {
         match message {
             super::PageMessage::Copy(text) => {
                 let p = serde_json::json!({ "chars": text.chars().count() });
@@ -425,7 +425,10 @@ impl WebPane {
             super::PageMessage::Open { url, external } if self.inbox.is_some() => {
                 let p = serde_json::json!({ "external": external });
                 crate::telemetry::ui(cx, "prs.open", Some(url.clone()), p);
-                super::open_with(&url, external, cx);
+                match external {
+                    true => super::open_external(&url, cx),
+                    false => cx.emit(NewTab(url)),
+                }
             }
             super::PageMessage::PrRows { id, urls } => {
                 let (Some(mode), Some(engine)) = (self.inbox.clone(), super::engine(cx)) else {

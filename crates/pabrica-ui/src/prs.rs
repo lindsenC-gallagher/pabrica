@@ -302,10 +302,8 @@ impl PrsPage {
         let url = self.url.clone();
         let pane = cx.new(|cx| WebPane::new_inbox(url, mode, window, cx));
         let subs = vec![
-            // A PR link that loaded the whole page, or asked for a new window: an app tab.
-            cx.subscribe(&pane, |_, _, ev: &NewTab, cx| {
-                webview::open_with(&ev.0, false, cx)
-            }),
+            // Any link the page opens becomes an app tab; the shell limits how many.
+            cx.subscribe(&pane, |_, _, ev: &NewTab, cx| cx.emit(NewTab(ev.0.clone()))),
             // `x` and a failed start ask to close a tab; the page has none to close.
             cx.subscribe(&pane, |_, _, _: &CloseTab, _| {}),
         ];
@@ -313,6 +311,8 @@ impl PrsPage {
         cx.notify();
     }
 }
+
+impl gpui::EventEmitter<NewTab> for PrsPage {}
 
 impl Focusable for PrsPage {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {

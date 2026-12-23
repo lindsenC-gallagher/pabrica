@@ -289,6 +289,13 @@ impl Workspace {
         let limits = cx.new(|cx| crate::limits::LimitsBanner::new(engine.clone(), cx));
         let restore = cx.new(|cx| crate::restore::RestoreBanner::new(engine.clone(), cx));
         let mut subs = vec![
+            cx.subscribe_in(
+                &prs,
+                window,
+                |ws, _, ev: &crate::webview::NewTab, window, cx| {
+                    ws.open_page_tab(ev.0.clone(), window, cx)
+                },
+            ),
             // The board opening or closing its detail pane changes how side panels fit.
             cx.observe(&board, |ws, board, cx| {
                 // The sidebar ticks the kind the board shows, however it changed.
@@ -775,6 +782,8 @@ mod demo;
 mod panels;
 mod render;
 use render::feed_group;
+#[cfg(test)]
+mod tab_tests;
 mod tabs;
 #[cfg(test)]
 mod tests;
