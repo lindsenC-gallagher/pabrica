@@ -41,6 +41,11 @@ mod voice;
 mod webview;
 mod zoom;
 
+/// A stored (UTC) time on this PC's clock. Every time on screen goes through a local zone.
+pub(crate) fn local_time(t: pabrica_core::Timestamp, format: &str) -> String {
+    t.with_timezone(&chrono::Local).format(format).to_string()
+}
+
 pub use app::{run, set_commit, set_version};
 pub use board::BoardView;
 pub use shell::Workspace;

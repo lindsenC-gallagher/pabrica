@@ -504,7 +504,7 @@ pub(super) fn comment(
         .child(
             div()
                 .text_color(theme.muted_foreground)
-                .child(c.created_at.format("%Y-%m-%d %H:%M").to_string()),
+                .child(crate::local_time(c.created_at, "%Y-%m-%d %H:%M")),
         );
     // Bots (coverage tables, plugin notes) fold to one line so people's comments stand out.
     if c.is_bot && !pane.open_bot_comments.contains(&c.id) {

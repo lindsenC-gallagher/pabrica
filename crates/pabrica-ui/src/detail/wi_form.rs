@@ -187,7 +187,7 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
                     .text_color(theme.muted_foreground)
                     .child(format!(
                         "Updated {}",
-                        snap.updated_at.format("%Y-%m-%d %H:%M")
+                        crate::local_time(snap.updated_at, "%Y-%m-%d %H:%M")
                     )),
             ),
     );

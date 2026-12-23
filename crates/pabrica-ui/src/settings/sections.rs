@@ -827,7 +827,7 @@ impl SettingsPage {
             Some(h) => {
                 let when = h
                     .last_poll
-                    .map(|t| format!(", last poll {}", t.format("%H:%M")))
+                    .map(|t| format!(", last poll {}", crate::local_time(t, "%H:%M")))
                     .unwrap_or_default();
                 let who = h
                     .identity
@@ -843,7 +843,7 @@ impl SettingsPage {
                             h.rate
                                 .as_ref()
                                 .and_then(|r| r.paused_until.or(r.reset_at))
-                                .map(|t| format!(" until {}", t.format("%H:%M")))
+                                .map(|t| format!(" until {}", crate::local_time(t, "%H:%M")))
                                 .unwrap_or_default()
                         ),
                         theme.warning,
