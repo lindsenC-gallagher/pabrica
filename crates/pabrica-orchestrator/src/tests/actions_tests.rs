@@ -295,6 +295,11 @@ async fn no_address_in_the_log_shows_its_query_or_password() {
                 None,
                 serde_json::json!({ "error": "a.example/cb?code=s3cret" }),
             ),
+            item(
+                "image.get",
+                None,
+                serde_json::json!({ "error": format!("403 for {full} (signed)") }),
+            ),
         ],
     })
     .await;

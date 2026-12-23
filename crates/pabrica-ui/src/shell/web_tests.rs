@@ -264,3 +264,50 @@ fn another_chat_picked_while_one_loads_is_not_busy() {
         assert!(!chat.read_with(cx, |c, _| c.busy()));
     });
 }
+
+#[cfg(windows)]
+#[test]
+fn a_quick_tap_of_a_page_key_counts_once_however_late_the_app_is() {
+    use crate::webview::PageMessage as M;
+    with_tab(|ws, cx| {
+        let pane = ws.read_with(cx, |w, cx| w.shown_web(cx)).unwrap();
+        // The keys are up again when the app hears of them.
+        pane.update(cx, |p, cx| {
+            assert!(!p.page_key(&[], true, cx), "not pressed");
+            p.press(0x4A);
+            p.press(0x4E);
+            p.press(0x4A);
+            assert!(p.pressed(&M::Release, &[], true), "Ctrl+N");
+            assert!(p.page_key(&[], true, cx) && p.page_key(&[], true, cx));
+            assert!(!p.page_key(&[], true, cx), "each press runs one action");
+            assert!(!p.pressed(&M::Release, &[], true));
+        });
+    });
+}
+
+#[test]
+fn a_notifications_pr_in_front_is_what_the_chat_sees_and_where_cards_may_post() {
+    with_tab(|ws, cx| {
+        let pr = |url: &str| pr_from_url(url).map(EntityRef::Pr).unwrap();
+        let other = pr("https://github.com/example/doors/pull/42");
+        click("web-ask", cx);
+        settle(cx);
+        ws.update_in(cx, |w, window, cx| {
+            w.open_preview(other.clone(), window, cx);
+            let screen = w.screen(cx);
+            assert_eq!(screen.focus.as_ref(), Some(&other));
+            assert!(screen.tab.is_some_and(|t| t.starts_with("Temporary tab: ")));
+        });
+        settle(cx);
+        ws.read_with(cx, |w, cx| {
+            let chat = w.chat_panel.read(cx);
+            assert_eq!(chat.about(), Some(&pr(URL)), "the chat that was open");
+            assert_eq!(chat.context().unwrap().focus.as_ref(), Some(&other));
+        });
+        cx.update(|_, cx| crate::webview::run_app("pabrica::AskClaude", false, cx));
+        settle(cx);
+        ws.read_with(cx, |w, cx| {
+            assert_eq!(w.chat_panel.read(cx).about(), Some(&other), "its own chat");
+        });
+    });
+}

@@ -649,6 +649,14 @@ mod tests {
         })
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_plain_key_counts_when_down_or_tapped_since_the_last_look() {
+        use pane::is_down;
+        assert!(is_down(i16::MIN, false) && is_down(1, true));
+        assert!(!is_down(1, false) && !is_down(0, true));
+    }
+
     #[test]
     fn hosts_come_from_urls_and_bare_names() {
         assert_eq!(

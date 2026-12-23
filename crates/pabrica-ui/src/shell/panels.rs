@@ -239,8 +239,11 @@ impl Workspace {
 
     /// The tab in front of the page, for `app.screen`, with what it shows.
     pub(super) fn front_tab(&self, cx: &gpui::App) -> Option<(String, Vec<EntityRef>)> {
-        if self.preview.is_some() {
-            return None;
+        if let Some(p) = &self.preview {
+            let p = p.pane.read(cx);
+            let (kind, title) = p.heading();
+            let title = title.unwrap_or_else(|| kind.to_owned());
+            return Some((format!("Temporary tab: {title}"), p.context_entities()));
         }
         let web = |url: String| {
             let pr = pr_from_url(&url).map(EntityRef::Pr).into_iter().collect();
@@ -271,9 +274,7 @@ impl Workspace {
         }
         let mut ctx = screen_context(self.page, self.open.as_ref());
         // What is in front wins: a temporary tab, another tab, a detail pane, then the page.
-        let entities = if let Some(p) = &self.preview {
-            p.pane.read(cx).context_entities()
-        } else if let Some((label, entities)) = tab {
+        let entities = if let Some((label, entities)) = tab {
             ctx.summary = label.clone();
             ctx.tab = Some(label);
             entities
@@ -345,11 +346,12 @@ impl Workspace {
         }
     }
 
-    /// Ask Claude: on a PR's web tab it opens that PR's own chat, as cards post on the chat's PR.
+    /// Ask Claude: on a tab with a PR it opens that PR's own chat, as cards post on the chat's PR.
     /// Again closes the chat, unless it is another PR's.
     pub(super) fn ask_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let is_pr = |e: &EntityRef| matches!(e, EntityRef::Pr(_));
-        let pr = (self.shown_web(cx).and_then(|_| self.screen(cx).focus)).filter(is_pr);
+        let screen = self.screen(cx);
+        let pr = screen.focus.filter(|e| screen.tab.is_some() && is_pr(e));
         let about = self.chat_panel.read(cx).about().cloned().filter(is_pr);
         if self.chat_open && (pr.is_none() || about.is_none() || pr == about) {
             return self.close_chat(window, cx);

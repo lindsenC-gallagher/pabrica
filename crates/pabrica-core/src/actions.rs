@@ -166,15 +166,29 @@ fn bare_urls(text: &str) -> String {
     text.split(' ').map(word).collect::<Vec<_>>().join(" ")
 }
 
+/// `text` with each `scheme://` address in it cut with [`bare_url`], also one in quotes.
+fn with_bare_urls(text: &str) -> String {
+    let ends = |c: char| c.is_whitespace() || "\"<>`".contains(c);
+    (text.split_inclusive(ends))
+        .map(|part| {
+            let word = part.trim_end_matches(ends);
+            match word.contains("://") {
+                true => bare_url(word) + &part[word.len()..],
+                false => part.to_owned(),
+            }
+        })
+        .collect()
+}
+
 impl ActionRecord {
-    /// Cuts the addresses in it: every one in a `web.*` line, else a text that is one as a whole.
+    /// Cuts the addresses in it. In a `web.*` line also those typed without a scheme.
     pub fn cut_urls(&mut self) {
         let web = self.name.starts_with("web.");
         let cut = |s: &mut String| {
             if web {
                 *s = bare_urls(s);
-            } else if s.starts_with("https://") || s.starts_with("http://") {
-                *s = bare_url(s);
+            } else if s.contains("://") {
+                *s = with_bare_urls(s);
             }
         };
         fn walk(v: &mut serde_json::Value, cut: &impl Fn(&mut String)) {
@@ -582,6 +596,9 @@ mod tests {
             assert_eq!(bare_url(url), want);
             assert_eq!(bare_urls(url), want);
         }
+        let said = r#"image.get: 403 for https://a.example/x.png?sig=a,(s3cret) {"at":"s3://b/k?v=s3cret"} ok?"#;
+        let want = r#"image.get: 403 for https://a.example/x.png {"at":"s3://b/k"} ok?"#;
+        assert_eq!(with_bare_urls(said), want);
         assert_eq!(bare_urls("me:pw@a.example/cb?code=s3cret"), "a.example/cb");
         let error = "WebView2 error: code 0x8007";
         assert_eq!(bare_urls(error), error);

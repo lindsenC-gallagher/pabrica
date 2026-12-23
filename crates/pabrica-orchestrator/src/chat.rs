@@ -266,10 +266,13 @@ impl Chats {
         run.answer = Some(answer.clone());
         // Only a tab in front says so: behind the chat, the board may have any row selected.
         let front = context.as_ref().filter(|c| c.tab.is_some());
-        run.about = match front.and_then(|c| c.focus.as_ref()) {
-            Some(EntityRef::Pr(pr)) => Some(pr.clone()),
-            _ => None,
-        };
+        run.about = front.and_then(|c| {
+            c.focus.iter().chain(&c.selection).find_map(|e| match e {
+                EntityRef::Pr(pr) => Some(pr.clone()),
+                _ => None,
+            })
+        });
+        let context = context.filter(|c| !c.hidden);
         let turn = match &self.list[i].detail.chat.subject {
             Some(s) => format!(
                 "{}\n\n{}",

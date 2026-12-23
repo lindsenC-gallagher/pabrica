@@ -158,11 +158,22 @@ pub fn app_keys(keys: &crate::keymap::ActiveKeys) -> Value {
     Value::Object(map)
 }
 
-/// Whether the key for the action `name` is down, given the Windows key codes `held` down.
-/// A page can post the message itself, so the keyboard decides.
-pub fn app_key_held(keys: &crate::keymap::ActiveKeys, name: &str, held: &[u16]) -> bool {
+/// The keys in the page for the action `name`. A page can post the message itself, so the pane
+/// asks for proof that one of them was pressed.
+pub fn app_chords(keys: &crate::keymap::ActiveKeys, name: &str) -> Vec<String> {
     let map = app_keys(keys);
-    (map.as_object().into_iter().flatten()).any(|(chord, n)| *n == name && chord_held(chord, held))
+    (map.as_object().into_iter().flatten())
+        .filter(|(_, n)| *n == name)
+        .map(|(chord, _)| chord.clone())
+        .collect()
+}
+
+/// The key code of the last key of `chord`.
+pub fn chord_key(chord: &str) -> Option<u16> {
+    let key = ["ctrl-", "alt-", "shift-"]
+        .iter()
+        .fold(chord, |k, m| k.strip_prefix(m).unwrap_or(k));
+    super::pane::key_code(key)
 }
 
 /// Whether the keys of `chord`, such as `ctrl-j`, are all among the key codes `held` down.

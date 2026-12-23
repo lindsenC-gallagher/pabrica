@@ -118,7 +118,7 @@ async fn a_card_asked_for_on_another_prs_tab_is_not_posted() {
     let cases = [
         (other.clone(), Some("Web tab"), false),
         (own, Some("Web tab"), true),
-        (other, None, true),
+        (other.clone(), None, true),
     ];
     for (n, (seen, tab, posts)) in cases.into_iter().enumerate() {
         let mut context = ScreenContext::page_only(Page::Board);
@@ -145,6 +145,37 @@ async fn a_card_asked_for_on_another_prs_tab_is_not_posted() {
         assert_eq!(done.is_ok(), posts, "{n}: {done:?}");
         assert_eq!(h.acted().len(), n, "{n}");
     }
+    // The chip is off: Claude is told nothing, and the check still works.
+    let mut context = ScreenContext::page_only(Page::Board);
+    context.tab = Some("Temporary tab: other".into());
+    context.focus = Some(EntityRef::Row("row_1".into()));
+    context.selection = vec![EntityRef::Pr(other)];
+    context.hidden = true;
+    h.call(Command::ChatSend {
+        chat: chat.clone(),
+        text: "Draft".into(),
+        context: Some(context),
+    })
+    .await;
+    let sent = h.driver.controls(0);
+    let last = format!("{:?}", sent.last().unwrap());
+    assert!(
+        last.contains("Draft") && !last.contains("Screen context"),
+        "{last}"
+    );
+    h.driver.emit(
+        0,
+        AgentEvent::AssistantText("```pabrica-reply\nThanks.\n```".into()),
+    );
+    h.driver.emit(
+        0,
+        AgentEvent::TurnEnded {
+            is_error: false,
+            last_text: String::new(),
+        },
+    );
+    h.deltas_until(is_done).await;
+    assert!(h.approve(&chat, None).await.is_err());
 }
 
 #[tokio::test]

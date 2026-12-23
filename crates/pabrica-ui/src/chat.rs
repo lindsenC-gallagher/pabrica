@@ -138,6 +138,18 @@ const SECRET_WORDS: [&str; 6] = [
     "pat",
 ];
 
+/// With the chip off: which PR is in the tab in front, for the check on where a card posts.
+fn guard_only(ctx: ScreenContext) -> Option<ScreenContext> {
+    ctx.tab.as_ref()?;
+    Some(ScreenContext {
+        tab: ctx.tab,
+        focus: ctx.focus,
+        selection: ctx.selection,
+        hidden: true,
+        ..ScreenContext::page_only(ctx.page)
+    })
+}
+
 /// The context sent with a message: `None` when you turned it off, else a capped, scrubbed copy.
 pub fn outgoing_context(ctx: Option<&ScreenContext>, include: bool) -> Option<ScreenContext> {
     let mut ctx = ctx.filter(|_| include)?.clone();
@@ -769,7 +781,7 @@ impl ChatPanel {
 
     /// What a message says is on screen. With no tab in front, a PR's chat stays about that PR:
     /// the row selected on the board may be any other.
-    fn context(&self) -> Option<ScreenContext> {
+    pub(crate) fn context(&self) -> Option<ScreenContext> {
         let mut c = self.context.clone()?;
         if let Some(own) = self.about().filter(|_| c.tab.is_none())
             && c.focus.as_ref() != Some(own)
@@ -974,6 +986,7 @@ impl ChatPanel {
         }
         let context = outgoing_context(self.context().as_ref(), self.include_context);
         let label = context.as_ref().map(context_label);
+        let context = context.or_else(|| guard_only(self.context()?));
         let engine = self.engine.clone();
         let existing = self.convo.id().cloned();
         let shown = existing.clone().unwrap_or_else(|| ChatId::from("new"));
@@ -1874,6 +1887,14 @@ mod tests {
     #[test]
     fn context_is_left_out_when_you_turn_it_off() {
         assert_eq!(outgoing_context(Some(&pr_ctx()), false), None);
+        assert_eq!(guard_only(pr_ctx()), None, "no tab in front");
+        let tab = ScreenContext {
+            tab: Some("Web tab".into()),
+            ..pr_ctx()
+        };
+        let guard = guard_only(tab.clone()).unwrap();
+        assert!(guard.hidden && guard.detail.is_none());
+        assert_eq!((guard.tab, guard.focus), (tab.tab, tab.focus));
         assert_eq!(outgoing_context(None, true), None);
         assert_eq!(outgoing_context(Some(&pr_ctx()), true), Some(pr_ctx()));
     }

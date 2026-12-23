@@ -94,6 +94,9 @@ pub struct ScreenContext {
     /// `None` when the page itself shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<String>,
+    /// I took the chip off: Claude does not see any of this. It only decides where a card may post.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     /// Files and boxes with text that closing the window would lose; names only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsaved: Vec<String>,
@@ -112,6 +115,7 @@ impl ScreenContext {
             detail: None,
             focus_label: None,
             tab: None,
+            hidden: false,
             unsaved: Vec::new(),
         }
     }
