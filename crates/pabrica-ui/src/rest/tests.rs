@@ -618,7 +618,7 @@ fn suggested(page: &Entity<RestPage>, cx: &mut VisualTestContext) -> Vec<(String
 }
 
 #[test]
-fn suggestions_come_while_typing_and_esc_shuts_them_before_leaving_insert_mode() {
+fn suggestions_come_while_typing_and_one_esc_shuts_them_and_leaves_insert_mode() {
     let mut app = gpui::TestAppContext::single();
     let app = &mut app;
     let d = tempfile::tempdir().unwrap();
@@ -656,13 +656,24 @@ fn suggestions_come_while_typing_and_esc_shuts_them_before_leaving_insert_mode()
     assert_eq!(suggested(&page, cx).len(), 9);
     cx.simulate_keystrokes("escape");
     assert!(suggested(&page, cx).is_empty());
-    assert_eq!(
-        mode(cx),
-        crate::detail::files::vim::Mode::Insert,
-        "the first Esc only shuts the list"
-    );
-    cx.simulate_keystrokes("escape");
     assert_eq!(mode(cx), crate::detail::files::vim::Mode::Normal);
+    // Without vim keys, Esc shuts the list and nothing else.
+    page.update_in(cx, |p, window, cx| {
+        p.set_vim(false, cx);
+        p.focus_editor(window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_input("{{");
+    assert!(!suggested(&page, cx).is_empty());
+    let text = |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.text(cx).unwrap());
+    let before = text(cx);
+    cx.simulate_keystrokes("escape");
+    assert!(suggested(&page, cx).is_empty());
+    assert_eq!(text(cx), before);
+    cx.update(|window, cx| {
+        let editor = page.focus_handle(cx);
+        assert!(editor.is_focused(window), "the editor keeps the keys");
+    });
 }
 
 #[test]
