@@ -404,7 +404,8 @@ impl StreamState {
                 tracing::warn!(request_id, error = e, "claude rejected a control request");
             }
             StreamMessage::Result(r) => {
-                self.start(r.session_id, &mut out);
+                // A `--resume` that finds no session answers with an error and an id of nothing.
+                self.start(r.session_id.filter(|_| !r.is_error), &mut out);
                 self.cost_usd = r.cost_usd;
                 if let Some(w) = r.context_window {
                     self.context_limit = w;
@@ -640,6 +641,18 @@ mod tests {
             parse_line(odd).unwrap(),
             StreamMessage::RateLimit(ClaudeLimits::default())
         );
+    }
+
+    #[test]
+    fn a_resume_that_finds_no_session_has_not_started() {
+        let line = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"new","errors":["No conversation found with session ID: old"]}"#;
+        let ev = StreamState::default().apply(parse_line(line).unwrap());
+        let started = |e: &AgentEvent| matches!(e, AgentEvent::Started { .. });
+        assert!(!ev.iter().any(started), "{ev:?}");
+        assert!(matches!(
+            ev.last(),
+            Some(AgentEvent::TurnEnded { is_error: true, .. })
+        ));
     }
 
     #[test]

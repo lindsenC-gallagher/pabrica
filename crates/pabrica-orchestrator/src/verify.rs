@@ -5,7 +5,7 @@ use pabrica_core::*;
 use crate::state::State;
 
 /// The question a Verify matrix task blocks with when `verification.environments` is empty.
-pub(crate) const NO_ENVIRONMENTS: &str = "No test environments are set up. Add them in Settings → Verification, then reply here to run the check.";
+use pabrica_core::NO_ENVIRONMENTS;
 
 impl State {
     /// `<data_dir>/evidence/<row id>/verify`: the screenshots of one row's matrix.
@@ -31,6 +31,20 @@ impl State {
             now,
         )
         .is_ok()
+    }
+
+    /// Queues the tasks that wait for test environments, once there are some.
+    pub(crate) fn start_verify_with_envs(&mut self, now: Timestamp) {
+        if self.verify_envs.is_empty() {
+            return;
+        }
+        let waits = |t: &&Task| t.status == TaskStatus::Blocked && waits_for_envs(t);
+        let ids: Vec<_> = (self.tasks.iter().filter(waits))
+            .map(|t| t.id.clone())
+            .collect();
+        for id in ids {
+            let _ = self.move_task(&id, TaskStatus::Waiting, TransitionCause::Requeue, now);
+        }
     }
 
     /// The row's verify matrix as a PR section, or nothing when no verdicts came in.

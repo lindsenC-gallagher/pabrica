@@ -35,6 +35,7 @@ impl BoardData {
             paused: false,
             manual_kinds: &pabrica_core::NO_MANUAL_KINDS,
             in_place: Default::default(),
+            retrying: Default::default(),
         }
     }
 }

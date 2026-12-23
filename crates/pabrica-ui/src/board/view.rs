@@ -1391,6 +1391,9 @@ fn card(
     if answered {
         card = card.child(div().text_xs().text_color(color).child("Claude answered"));
     }
+    if let Some(why) = t.retrying.clone() {
+        card = card.child(div().text_xs().text_color(theme.warning).child(why));
+    }
     if t.queue_paused {
         card = card.child(
             h_flex()

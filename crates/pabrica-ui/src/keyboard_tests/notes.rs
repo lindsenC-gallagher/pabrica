@@ -255,3 +255,98 @@ fn approve_names_only_what_happens() {
         });
     }
 }
+
+fn close_review(state: &mut FakeState, id: &TaskId) {
+    let session = state.sessions[0].id.clone();
+    let t = state.tasks.iter_mut().find(|t| &t.id == id).unwrap();
+    (t.session, t.status, t.block) = (Some(session), TaskStatus::Closed, None);
+    t.resolution = Some(pabrica_core::Resolution::Done);
+}
+
+#[test]
+fn a_closed_review_takes_a_follow_up_while_its_row_is_open() {
+    for kind in [TaskKind::PrSummary, TaskKind::CodeReview] {
+        on_task(kind, close_review, move |style, s, id, cx| {
+            s.keys("shift-r w h y ctrl-enter", cx);
+            let want = Command::TaskReply {
+                id: id.clone(),
+                text: "why".into(),
+            };
+            assert_eq!(s.sent(), [want], "{style} {kind:?}");
+            assert_eq!(task_status(&s.ws, &id, cx), TaskStatus::Waiting, "{style}");
+        });
+    }
+    let row_too = |state: &mut FakeState, id: &TaskId| {
+        close_review(state, id);
+        let row = (state.tasks.iter().find(|t| &t.id == id))
+            .unwrap()
+            .row_id
+            .clone();
+        let row = state.rows.iter_mut().find(|r| r.id == row).unwrap();
+        row.state = pabrica_core::RowState::Closed;
+    };
+    on_task(TaskKind::CodeReview, row_too, |style, s, _, cx| {
+        no_box(style, &s, "row is closed", cx);
+    });
+}
+
+/// `Shift+R` opens no box and says why.
+fn no_box(style: &str, s: &Shown, why: &str, cx: &mut VisualTestContext) {
+    s.keys("shift-r", cx);
+    let said = s.pane.read_with(cx, |p, _| p.status_text());
+    let said = said.unwrap_or_default();
+    assert!(said.contains(why), "{style}: {said}");
+    s.keys("d ctrl-enter", cx);
+    assert_eq!(s.typed(cx), "", "{style}: no box has the keys");
+    assert!(s.sent().is_empty(), "{style}");
+}
+
+#[test]
+fn an_answered_mention_and_a_verify_with_nowhere_to_run_have_no_box() {
+    let answered = |state: &mut FakeState, id: &TaskId| {
+        let t = state.tasks.iter_mut().find(|t| &t.id == id).unwrap();
+        (t.status, t.block) = (TaskStatus::Answered, None);
+    };
+    on_task(TaskKind::ClaudeMention, answered, |style, s, _, cx| {
+        no_box(style, &s, "No agent works on this task", cx);
+    });
+    let no_envs = |state: &mut FakeState, id: &TaskId| {
+        let t = state.tasks.iter_mut().find(|t| &t.id == id).unwrap();
+        t.block = Some(BlockReason::Question {
+            text: pabrica_core::NO_ENVIRONMENTS.into(),
+            questions: vec![],
+        });
+        t.assignee = None;
+    };
+    on_task(TaskKind::VerifyMatrix, no_envs, |style, s, _, cx| {
+        no_box(style, &s, "Add the test environments", cx);
+    });
+}
+
+#[test]
+fn approving_a_work_item_draft_names_the_one_on_screen() {
+    let drafts = |state: &mut FakeState, id: &TaskId| {
+        let t = state.tasks.iter_mut().find(|t| &t.id == id).unwrap();
+        t.block = Some(BlockReason::WorkItemDraft);
+        let mut a = state.artifacts[0].clone();
+        (a.row_id, a.task_id) = (t.row_id.clone(), Some(id.clone()));
+        a.kind = pabrica_core::ArtifactKind::WorkItemDraft;
+        for (n, name) in ["art_new", "art_old"].into_iter().enumerate() {
+            a.id = name.into();
+            a.created_at -= chrono::Duration::hours(n as i64);
+            state.artifacts.push(a.clone());
+        }
+    };
+    on_task(TaskKind::FillTfs, drafts, |style, s, _, cx| {
+        s.keys("a", cx);
+        s.keys("a", cx);
+        let all = std::mem::take(&mut *s.sent.lock().unwrap());
+        let named = all.iter().find_map(|c| match c {
+            Command::TaskTriage {
+                fix: true, note, ..
+            } => Some(note.clone()),
+            _ => None,
+        });
+        assert_eq!(named, Some(Some("art_new".into())), "{style}");
+    });
+}

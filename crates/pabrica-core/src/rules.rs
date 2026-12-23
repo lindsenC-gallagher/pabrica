@@ -827,9 +827,29 @@ pub fn check_assign(
     Ok(())
 }
 
+/// A task added to a closed row would wait for ever.
+pub fn check_row_open(row: &Row) -> Result<(), EngineError> {
+    let closed = "The row is closed. Reopen it first.";
+    match row.is_open() {
+        true => Ok(()),
+        false => Err(EngineError::new(ErrorCode::Rule, closed)),
+    }
+}
+
 /// Whether an agent ever reads a note on this kind of task.
 pub fn agent_reads(kind: TaskKind) -> bool {
     role_for(kind) != AgentRole::Human && !kind.runs_in_engine() && kind != TaskKind::AwaitAuthor
+}
+
+/// Why a Verify matrix task waits before it has anywhere to run.
+pub const NO_ENVIRONMENTS: &str = "No test environments are set up. Add them in Settings → Verification. The check starts by itself then.";
+
+/// Whether `task` is a Verify matrix that waits for test environments.
+pub fn waits_for_envs(task: &Task) -> bool {
+    // Only the start: one saved by an older version ends in other words.
+    let is = |text: &str| text.starts_with("No test environments are set up.");
+    task.kind == TaskKind::VerifyMatrix
+        && matches!(&task.block, Some(BlockReason::Question { text, .. }) if is(text))
 }
 
 /// `task.reply`: whether a note on `task` reaches an agent. The error says what to do instead.
@@ -837,6 +857,15 @@ pub fn check_reply(task: &Task) -> Result<(), EngineError> {
     let rule = |m: &str| Err(EngineError::new(ErrorCode::Rule, m));
     let failed = matches!(task.block, Some(BlockReason::AgentFailed { .. }));
     match (task.kind, task.status) {
+        // The agent that wrote the report answers a follow-up.
+        (TaskKind::PrSummary | TaskKind::CodeReview, TaskStatus::Closed)
+            if task.session.is_some() && task.resolution == Some(Resolution::Done) =>
+        {
+            Ok(())
+        }
+        _ if waits_for_envs(task) => rule(
+            "No agent has started, so no one reads a note. Add the test environments in Settings → Verification.",
+        ),
         (_, TaskStatus::Closed) => rule("The task is closed. Reopen it first."),
         (TaskKind::HumanReview, _) => rule(
             "No agent works on this task. Send back opens Develop or Fix again with your note.",

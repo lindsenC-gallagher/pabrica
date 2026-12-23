@@ -61,6 +61,7 @@ impl State {
             to: self.tasks[i].status,
             at,
             by,
+            why: self.because.take(),
         };
         self.out.changes.push(Change::TaskStatus(change.clone()));
         self.task_status.push(change);
@@ -229,7 +230,7 @@ impl State {
                 let prompt = format!(
                     "You judged this AI-written review comment right. Fix it.\n\nYour verdict:\n{summary}"
                 );
-                self.pending_prompt.insert(task.id.clone(), prompt);
+                self.add_note(&task.id, prompt);
                 self.move_task(&task.id, TaskStatus::Waiting, TransitionCause::Requeue, now)?;
                 Ok(true)
             }
@@ -289,7 +290,7 @@ impl State {
         // Back to the queue for any agent: it was mine only to decide.
         self.tasks[i].assignee = None;
         self.save_task(i);
-        self.pending_prompt.insert(id.clone(), prompt);
+        self.add_note(id, prompt);
         self.move_task(id, TaskStatus::Waiting, TransitionCause::Requeue, now)
     }
 
@@ -350,9 +351,22 @@ impl State {
         Ok(())
     }
 
+    /// What each crashed task's card says while it waits for its next start.
+    pub(super) fn retrying(&self) -> HashMap<TaskId, String> {
+        let why = |id: &TaskId| {
+            let last = self.task_status.iter().rev().find(|c| &c.task_id == id)?;
+            Some((id.clone(), last.why.clone()?))
+        };
+        self.retry_at.keys().filter_map(why).collect()
+    }
+
     /// Brings snoozed tasks back once their time has passed, with their notification.
     pub fn wake_tasks(&mut self, now: Timestamp) {
-        self.retry_at.retain(|_, at| *at > now);
+        let late = self.retry_at.extract_if(|_, at| *at <= now);
+        for id in late.map(|(id, _)| id).collect::<Vec<_>>() {
+            self.board_changed(EntityRef::Task(id));
+        }
+        self.start_verify_with_envs(now);
         let due: Vec<TaskId> = self
             .task_snoozes
             .iter()

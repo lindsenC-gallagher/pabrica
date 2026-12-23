@@ -1320,9 +1320,15 @@ impl DetailPane {
 
     /// Why a note on this task would reach no agent, or `None` when one gets it.
     pub(super) fn no_reply(&self) -> Option<String> {
-        let task = &self.task.as_ref()?.view.task;
+        let t = self.task.as_ref()?;
+        let task = &t.view.task;
         if self.sends_back() {
             return None;
+        }
+        if task.status == TaskStatus::Closed
+            && let Err(e) = pabrica_core::check_row_open(&t.row)
+        {
+            return Some(e.message);
         }
         if task.kind == TaskKind::HumanReview && task.is_open() {
             return Some("No agent works on this task, and the row has no Develop or Fix step to open again.".into());

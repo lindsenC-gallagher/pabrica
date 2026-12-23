@@ -161,6 +161,12 @@ pub struct State {
     pub finishing: HashSet<SessionId>,
     /// Text to send when a requeued task's session resumes.
     pub pending_prompt: HashMap<TaskId, String>,
+    /// The note on its way to Claude in each session, still in `pending_prompt` too.
+    pub sent_notes: HashMap<SessionId, (TaskId, String)>,
+    /// Why the next status change happens, for the task's Activity.
+    pub because: Option<String>,
+    /// The PR's head commit when a task's session began.
+    pub began_on: HashMap<TaskId, String>,
     /// Tasks I said "Not yet" to: kept Waiting, off the queue and quiet, until then.
     pub task_snoozes: HashMap<TaskId, Timestamp>,
     /// The open permission request per session.
@@ -326,6 +332,9 @@ impl State {
             removing: HashSet::new(),
             gone_at: HashMap::new(),
             finishing: HashSet::new(),
+            sent_notes: HashMap::new(),
+            because: None,
+            began_on: HashMap::new(),
             pending_prompt: loaded
                 .kv
                 .get(kv::PENDING_PROMPTS)
@@ -541,12 +550,14 @@ impl State {
             ) {
                 (Some(claude), Ok(row)) => {
                     self.sessions[i].state = SessionState::Starting;
+                    let task = self.tasks[ti].id.clone();
+                    let note = self.note_to_send(&task, &s.id);
                     launches.push(Launch {
                         session: self.sessions[i].clone(),
                         row,
                         task: self.tasks[ti].clone(),
                         resume: Some(claude.clone()),
-                        prompt: RESUME_PROMPT.into(),
+                        prompt: note.unwrap_or_else(|| RESUME_PROMPT.into()),
                     });
                 }
                 _ => {
@@ -555,6 +566,10 @@ impl State {
                     let _ = self.move_task(&id, TaskStatus::Waiting, TransitionCause::Requeue, now);
                 }
             }
+        }
+        // An answer that waited for a handoff, which the restart cut off.
+        for id in self.pending_prompt.keys().cloned().collect::<Vec<_>>() {
+            self.requeue_note(&id, now);
         }
         launches
     }

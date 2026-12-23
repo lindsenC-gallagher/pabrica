@@ -1838,8 +1838,9 @@ pub(crate) fn activity_lines(
             .checked_sub(1)
             .map(|p| format!(" after {}", span(c.at - history[p].at)))
             .unwrap_or_default();
+        let why = c.why.as_ref().map(|w| format!(": {w}")).unwrap_or_default();
         out.push(format!(
-            "{when} {} → {} by {}{held}",
+            "{when} {} → {} by {}{held}{why}",
             c.from.label(),
             c.to.label(),
             name(&c.by)
@@ -1863,6 +1864,7 @@ mod activity_tests {
             to,
             at,
             by: by.into(),
+            why: None,
         };
         let history = [
             change(
@@ -1904,6 +1906,14 @@ mod activity_tests {
         assert_eq!(
             lines[2],
             "18 Dec 09:03:12 In progress → Closed by ccws-1 after 3m 12s"
+        );
+        let mut crashed = history[1].clone();
+        crashed.why = Some("Agent 1 stopped unexpectedly".into());
+        let tz = chrono::FixedOffset::east_opt(0).unwrap();
+        let line = super::activity_lines(&[crashed], &[], &[], tz).remove(0);
+        assert!(
+            line.ends_with("by ccws-1: Agent 1 stopped unexpectedly"),
+            "{line}"
         );
     }
 }

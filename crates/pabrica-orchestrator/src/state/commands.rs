@@ -311,7 +311,7 @@ impl State {
             )),
         };
         if let Some(p) = prompt {
-            self.pending_prompt.insert(id.clone(), p);
+            self.add_note(id, p);
         }
         let me = Some("me".to_owned());
         self.move_task_as(id, TaskStatus::Waiting, TransitionCause::Requeue, me, now)
@@ -339,7 +339,7 @@ impl State {
             self.tasks[i].assignee = None;
             self.save_task(i);
             let prompt = format!("Your reply is not posted. The human wants changes: {text}");
-            self.pending_prompt.insert(id.clone(), prompt);
+            self.add_note(id, prompt);
             let me = Some("me".to_owned());
             return self.move_task_as(id, TaskStatus::Waiting, TransitionCause::Requeue, me, now);
         }
@@ -358,14 +358,19 @@ impl State {
         if task.kind == TaskKind::VerifyMatrix && self.verify_envs.is_empty() {
             return Err(EngineError::new(
                 ErrorCode::Rule,
-                crate::verify::NO_ENVIRONMENTS,
+                pabrica_core::NO_ENVIRONMENTS,
             ));
+        }
+        let closed = task.status == TaskStatus::Closed;
+        if closed {
+            check_row_open(self.row(&task.row_id)?)?;
         }
         self.retries.remove(id);
         let mut text = text;
-        if task.is_assigned_to_me() {
+        self.add_follow_up(&task, &text, now);
+        if closed || task.is_assigned_to_me() {
             self.hand_to_agent(id, now)?;
-            if task.block == Some(BlockReason::HumanReview) {
+            if closed || task.block == Some(BlockReason::HumanReview) {
                 self.ask_follow_up(&task, &text, now);
                 text = format!(
                     "The human read your report and has a follow-up:\n\n{text}\n\nYour report is kept as it is. Answer the follow-up, then report the answer with `task.complete` as your rules say."
@@ -378,7 +383,7 @@ impl State {
             .as_ref()
             .is_some_and(|s| self.handoffs.contains(s))
         {
-            self.pending_prompt.insert(id.clone(), text);
+            self.add_note(id, text);
             return Ok(());
         }
         // A finished session is in `live` until its process exits, and reads nothing more.
@@ -399,6 +404,8 @@ impl State {
             }
             (Some(s), _) => {
                 self.transcript(&s, TranscriptEvent::UserMessage { text: text.clone() }, now);
+                self.add_note(id, text.clone());
+                self.note_to_send(id, &s);
                 let msg = match self.pending_questions.remove(&s) {
                     Some(request_id) => AgentControl::Answer { request_id, text },
                     None => AgentControl::UserMessage(text),
@@ -408,13 +415,12 @@ impl State {
                 self.move_task(id, TaskStatus::InProgress, TransitionCause::Resume, now)
             }
             (None, _) => {
-                let all = match self.pending_prompt.remove(id) {
-                    Some(first) => with_note(first, Some(text)),
-                    None => text,
-                };
-                self.pending_prompt.insert(id.clone(), all);
+                self.add_note(id, text);
                 match task.status {
                     TaskStatus::Waiting => Ok(()),
+                    TaskStatus::Closed => {
+                        self.move_task(id, TaskStatus::Waiting, TransitionCause::Reopen, now)
+                    }
                     _ => self.move_task(id, TaskStatus::Waiting, TransitionCause::Requeue, now),
                 }
             }
@@ -441,6 +447,64 @@ impl State {
             self.save_session(&s);
         }
         Ok(())
+    }
+
+    /// Saves a note for the next prompt, after any that Claude does not have yet.
+    pub(crate) fn add_note(&mut self, id: &TaskId, text: String) {
+        let first = self.pending_prompt.remove(id);
+        let all = match first.filter(|p| p != RESUME_PROMPT) {
+            Some(first) => with_note(first, Some(text)),
+            None => text,
+        };
+        self.pending_prompt.insert(id.clone(), all);
+    }
+
+    /// The saved note, on its way to Claude in `session`. It is kept until `note_arrived`.
+    pub(super) fn note_to_send(&mut self, id: &TaskId, session: &SessionId) -> Option<String> {
+        let note = self.pending_prompt.get(id).cloned()?;
+        let sent = (id.clone(), note.clone());
+        self.sent_notes.insert(session.clone(), sent);
+        Some(note)
+    }
+
+    /// Claude has what was sent to `session`, so no later start sends it again.
+    pub(crate) fn note_arrived(&mut self, session: &SessionId) {
+        let Some((task, sent)) = self.sent_notes.remove(session) else {
+            return;
+        };
+        let Some(note) = self.pending_prompt.remove(&task) else {
+            return;
+        };
+        let later = note.strip_prefix(&sent).unwrap_or(&note).trim_start();
+        if !later.is_empty() {
+            self.pending_prompt.insert(task, later.to_owned());
+        }
+    }
+
+    /// The session that would have taken a saved note is gone: queue the task for another start.
+    pub(crate) fn requeue_note(&mut self, id: &TaskId, now: Timestamp) {
+        let waits = self.task(id).is_ok_and(|t| {
+            t.status == TaskStatus::Blocked
+                && !matches!(t.block, Some(BlockReason::AgentFailed { .. }))
+                && t.session.as_ref().is_some_and(|s| !self.is_interactive(s))
+        });
+        if waits && self.pending_prompt.contains_key(id) {
+            let _ = self.move_task(id, TaskStatus::Waiting, TransitionCause::Requeue, now);
+        }
+    }
+
+    /// A second follow-up before the answer joins the first one in the kept question.
+    fn add_follow_up(&mut self, task: &Task, text: &str, now: Timestamp) {
+        let asks = task.status == TaskStatus::Waiting
+            || matches!(task.block, Some(BlockReason::AgentFailed { .. }));
+        let waits =
+            |a: &&mut Artifact| a.task_id.as_ref() == Some(&task.id) && a.title == FOLLOW_UP_WAITS;
+        if asks && let Some(a) = self.artifacts.iter_mut().find(waits) {
+            a.content_md.push_str(&format!("\n\n**You asked:** {text}"));
+            a.created_at = now;
+            let a = a.clone();
+            self.out.changes.push(Change::Artifact(a));
+        }
     }
 
     /// Keeps my follow-up on a finished report, so its answer lands beside the report.
@@ -498,6 +562,10 @@ impl State {
         );
         let task = session.task_id.and_then(|t| self.task(&t).ok().cloned());
         if self.live.contains(s) {
+            if let (Some(n), Some(t)) = (&note, &task) {
+                self.add_note(&t.id, n.clone());
+                self.note_to_send(&t.id, s);
+            }
             self.out.effects.push(Effect::Control(
                 s.clone(),
                 AgentControl::PermissionReply {
@@ -529,7 +597,7 @@ impl State {
                 text.push_str(&format!(" Note: {n}"));
             }
             text.push_str(" Continue where you stopped.");
-            self.pending_prompt.insert(t.id.clone(), text);
+            self.add_note(&t.id, text);
             self.move_task(&t.id, TaskStatus::Waiting, TransitionCause::Requeue, now)?;
         }
         Ok(())

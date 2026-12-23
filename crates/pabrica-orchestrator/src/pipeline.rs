@@ -851,8 +851,7 @@ impl State {
                 let i = self.task_index(id)?;
                 self.tasks[i].assignee = None;
                 self.save_task(i);
-                self.pending_prompt
-                    .insert(id.clone(), format!("The human wants changes: {n}"));
+                self.add_note(id, format!("The human wants changes: {n}"));
                 self.move_task_as(id, TaskStatus::Waiting, TransitionCause::Requeue, me(), now)
             }
             _ => rule("only a plan or draft waiting on you can be decided"),
@@ -958,8 +957,8 @@ impl State {
             pabrica(),
             now,
         )?;
-        self.pending_prompt.insert(
-            fix.clone(),
+        self.add_note(
+            &fix,
             format!("Validation found the bug is still there. Fix it again.\n\n{findings}"),
         );
         self.requeue_after(&fix, now);

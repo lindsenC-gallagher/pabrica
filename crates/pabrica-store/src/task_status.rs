@@ -50,6 +50,7 @@ mod tests {
             to,
             at: row.created_at + chrono::Duration::seconds(secs),
             by: "developer".into(),
+            why: None,
         };
         let later = change(TaskStatus::InProgress, TaskStatus::Closed, 20);
         let first = change(TaskStatus::Waiting, TaskStatus::InProgress, 10);

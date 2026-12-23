@@ -706,6 +706,22 @@ impl State {
                 ..ContextMonitor::new(policy)
             })
             .observe(&ev);
+        // Claude has the note once it says anything for it. The end of a compaction says nothing.
+        let heard = matches!(
+            ev,
+            AgentEvent::Started { .. }
+                | AgentEvent::AssistantText(_)
+                | AgentEvent::ToolUse { .. }
+                | AgentEvent::PermissionRequest { .. }
+                | AgentEvent::Question { .. }
+                | AgentEvent::TurnEnded {
+                    is_error: false,
+                    ..
+                }
+        );
+        if heard && !self.compacting.contains(id) {
+            self.note_arrived(id);
+        }
         if matches!(ev, AgentEvent::TurnEnded { .. }) && self.handoffs.remove(id) {
             self.end_handoff(id, task.as_ref(), now);
             return;

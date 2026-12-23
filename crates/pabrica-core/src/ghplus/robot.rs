@@ -119,6 +119,7 @@ mod tests {
             to: TaskStatus::Closed,
             at,
             by: "pabrica".into(),
+            why: None,
         };
         let now = chrono::Utc::now();
         let changes = vec![change(0, now), change(0, now)];

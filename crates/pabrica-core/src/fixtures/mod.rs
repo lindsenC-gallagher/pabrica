@@ -94,6 +94,7 @@ impl FakeState {
             paused: self.paused,
             manual_kinds: &crate::board::NO_MANUAL_KINDS,
             in_place: Default::default(),
+            retrying: Default::default(),
         }
     }
 
@@ -328,7 +329,7 @@ impl FakeState {
                 (Reply::Ok, board(vec![EntityRef::Row(id)]))
             }
             RowSplit { id } => {
-                self.row(&id)?;
+                crate::check_row_open(self.row(&id)?)?;
                 let mut t = NewTask::manual(id.clone(), "Split into rows");
                 t.kind = TaskKind::Split;
                 t.origin = TaskOrigin::Manual;
@@ -380,7 +381,7 @@ impl FakeState {
             }
             TaskCreate(new) => {
                 let row = new.row_id.clone();
-                self.row(&row)?;
+                crate::check_row_open(self.row(&row)?)?;
                 let ids = self.add_tasks(vec![new]);
                 (
                     Reply::Created {
@@ -553,8 +554,12 @@ impl FakeState {
                 } else {
                     (TaskStatus::InProgress, TransitionCause::Resume)
                 };
-                if self.tasks[i].status == TaskStatus::Blocked {
-                    self.move_task(&id, to.0, to.1)?;
+                match self.tasks[i].status {
+                    TaskStatus::Blocked => self.move_task(&id, to.0, to.1)?,
+                    TaskStatus::Closed => {
+                        self.move_task(&id, TaskStatus::Waiting, TransitionCause::Reopen)?
+                    }
+                    _ => {}
                 }
                 (Reply::Ok, board(vec![EntityRef::Task(id)]))
             }

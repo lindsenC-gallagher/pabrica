@@ -76,10 +76,12 @@ pub fn row_timeline(r: &RowDetail, sessions: &[Session], pr: Option<&PrDetail>) 
             .iter()
             .find(|tv| tv.task.id == c.task_id)
             .map_or(c.task_id.0.as_str(), |tv| tv.task.title.as_str());
+        let why = c.why.as_ref().map(|w| format!(": {w}")).unwrap_or_default();
+        let (from, to) = (c.from.label(), c.to.label());
         out.push(entry(
             c.at,
             Kind::Task,
-            format!("{title}: {} → {} by {}", c.from.label(), c.to.label(), c.by),
+            format!("{title}: {from} → {to} by {}{why}", c.by),
         ));
     }
     for a in &r.artifacts {
@@ -171,6 +173,7 @@ mod tests {
             to: TaskStatus::InProgress,
             at: task.created_at + chrono::Duration::seconds(5),
             by: "developer".into(),
+            why: None,
         });
         let t = row_timeline(&detail, &[], None);
         let want = format!("{}: Waiting → In progress by developer", task.title);

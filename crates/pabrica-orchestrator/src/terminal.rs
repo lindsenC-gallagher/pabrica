@@ -107,12 +107,15 @@ impl State {
             };
         }
         self.save_session(id);
+        let s_task = task.clone();
         if let Some(t) = task
             && self
                 .task(&t)
                 .is_ok_and(|t| t.status == TaskStatus::InProgress && t.session.as_ref() == Some(id))
         {
             let _ = self.move_task(&t, TaskStatus::Waiting, TransitionCause::Requeue, now);
+        } else if let Some(t) = &s_task {
+            self.requeue_note(t, now);
         }
     }
 

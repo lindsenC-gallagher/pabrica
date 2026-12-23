@@ -7,6 +7,12 @@ impl State {
     pub fn handle(&mut self, cmd: Command, now: Timestamp) -> Result<Reply, EngineError> {
         use Command::*;
         self.not_while_replying(&cmd)?;
+        // An agent that reports has read what it was sent.
+        if let TaskComplete { id, .. } | TaskBlock { id, .. } | TaskFail { id, .. } = &cmd
+            && let Some(s) = self.task(id).ok().and_then(|t| t.session.clone())
+        {
+            self.note_arrived(&s);
+        }
         Ok(match cmd {
             BoardGet { filter } => Reply::Board(self.source().snapshot(&filter)),
             RowGet { id } => Reply::Row(Box::new(self.row_detail(&id)?)),
@@ -85,7 +91,7 @@ impl State {
                 Reply::Ok
             }
             RowSplit { id } => {
-                self.row(&id)?;
+                check_row_open(self.row(&id)?)?;
                 let mut t = NewTask::manual(id, "Split into rows");
                 t.kind = TaskKind::Split;
                 let ids = self.add_tasks(vec![t], now);
@@ -133,7 +139,7 @@ impl State {
                 }))
             }
             TaskCreate(new) => {
-                self.row(&new.row_id)?;
+                check_row_open(self.row(&new.row_id)?)?;
                 let ids = self.add_tasks(vec![new], now);
                 Reply::Created {
                     id: ids.first().map(|i| i.0.clone()).unwrap_or_default(),
@@ -196,8 +202,7 @@ impl State {
                         self.tasks[i].assignee = None;
                         self.save_task(i);
                     }
-                    self.pending_prompt
-                        .insert(id, format!("Sent back for more work: {n}"));
+                    self.add_note(&id, format!("Sent back for more work: {n}"));
                 }
                 Reply::Ok
             }
@@ -251,7 +256,8 @@ impl State {
                     self.put_artifact(row_id.clone(), Some(id.clone()), a, now);
                 }
                 // A bug's plan and a work item draft wait for my pick before they count as done.
-                match self.review_before_close(&task) {
+                let answered = answers.then_some(BlockReason::HumanReview);
+                match self.review_before_close(&task).or(answered) {
                     Some(reason) => self.hold_for_me(&id, reason, now)?,
                     None => self.move_task(&id, TaskStatus::Closed, done, now)?,
                 }

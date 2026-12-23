@@ -83,6 +83,7 @@ impl Core {
     }
 
     /// `pr.skill`: a summary or review task on the PR's open row, else a new PR review row.
+    /// One that waits or runs for the same commit is not made twice.
     pub(super) fn pr_skill(
         &mut self,
         pr: PrRef,
@@ -104,6 +105,9 @@ impl Core {
             return self.state.handle(Command::RowCreate(new), now);
         };
         let kind = skill.task_kind();
+        if let Some(id) = self.state.skill_running(&pr, kind) {
+            return Ok(Reply::Created { id: id.0 });
+        }
         let mut task = NewTask::manual(row_id, kind.label());
         task.kind = kind;
         self.state.handle(Command::TaskCreate(task), now)

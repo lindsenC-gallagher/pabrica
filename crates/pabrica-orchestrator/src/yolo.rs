@@ -546,8 +546,8 @@ impl State {
             self.move_task(target, TaskStatus::Waiting, TransitionCause::Reopen, now)?;
             self.requeue_after(target, now);
         }
-        self.pending_prompt.insert(
-            target.clone(),
+        self.add_note(
+            target,
             format!(
                 "Sent back from Signoff. I rejected the decision \"{}\" (the choice was: {}). \
                  My note: {note}\nRework it to match my note, record the new decision, then report as usual.",

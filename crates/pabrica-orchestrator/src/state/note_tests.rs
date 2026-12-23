@@ -1,5 +1,6 @@
 //! A note I send reaches an agent's prompt, or is refused so its text is kept.
 use chrono::{TimeZone, Utc};
+use pabrica_agents::AgentEvent;
 use pabrica_config::Config;
 
 use super::*;
@@ -333,6 +334,38 @@ fn a_follow_up_is_not_dropped_when_the_pr_is_approved() {
 }
 
 #[test]
+fn a_running_review_is_for_the_commit_it_started_on() {
+    let (mut s, id) = world(
+        TaskKind::CodeReview,
+        TaskStatus::Waiting,
+        None,
+        Ran::Never,
+        None,
+    );
+    let pr = PrRef {
+        provider: "github:github.com".into(),
+        repo: "o/r".into(),
+        number: 4,
+    };
+    let i = s.row_index(&s.task(&id).unwrap().row_id.clone()).unwrap();
+    s.rows[i].pr = Some(pr.clone());
+    let snap = serde_json::json!({ "pr": pr, "title": "", "state": "open", "draft": false,
+        "mergeable": "mergeable", "review": "none", "checks": "success", "head_sha": "a",
+        "head_branch": "h", "base_branch": "m", "open_threads": 0, "updated_at": now(), "url": "" });
+    s.prs.push(serde_json::from_value(snap).unwrap());
+    let (picked, _) = s.plan_explained();
+    s.begin(&picked[0], now()).unwrap();
+    let kind = TaskKind::CodeReview;
+    assert_eq!(s.skill_running(&pr, kind), Some(id.clone()));
+    s.prs[0].head_sha = "b".into();
+    assert_eq!(
+        s.skill_running(&pr, kind),
+        None,
+        "new commits need a new review"
+    );
+}
+
+#[test]
 fn a_task_that_blocks_again_for_the_same_reason_does_not_notify_twice() {
     let me = Some(AgentId::me());
     let (mut s, id) = world(
@@ -362,4 +395,135 @@ fn a_task_that_blocks_again_for_the_same_reason_does_not_notify_twice() {
         s.notifications.iter().all(|n| n.resolved_at.is_none()),
         "it still waits on me"
     );
+}
+
+/// A task whose agent writes its handoff while it waits for my answer.
+fn in_handoff() -> (State, TaskId, SessionId) {
+    let block = BlockReason::Question {
+        text: "Which door?".into(),
+        questions: vec![],
+    };
+    let (mut s, id) = world(
+        TaskKind::Develop,
+        TaskStatus::Blocked,
+        Some(block),
+        Ran::Waits,
+        None,
+    );
+    let session = s.task(&id).unwrap().session.clone().unwrap();
+    s.handoffs.insert(session.clone());
+    for text in [NOTE, "and the red one"] {
+        let id = id.clone();
+        let text = text.into();
+        s.handle(Command::TaskReply { id, text }, now()).unwrap();
+    }
+    (s, id, session)
+}
+
+#[test]
+fn answers_during_a_handoff_all_reach_the_next_session() {
+    let turn = AgentEvent::TurnEnded {
+        is_error: false,
+        last_text: "Saved.".into(),
+    };
+    let done = |s: &mut State, id: &SessionId| s.on_agent_event(id, turn.clone(), now());
+    let dies = |s: &mut State, id: &SessionId| s.session_gone(id, Some(1), now());
+    let restarts = |s: &mut State, _: &SessionId| {
+        s.live.clear();
+        s.handoffs.clear();
+        s.recover(now());
+    };
+    type End<'a> = &'a dyn Fn(&mut State, &SessionId);
+    let ends: [End; 3] = [&done, &dies, &restarts];
+    for (n, end) in ends.iter().enumerate() {
+        let (mut s, id, session) = in_handoff();
+        s.out = Default::default();
+        end(&mut s, &session);
+        assert!(!s.handoffs.contains(&session));
+        s.out = Default::default();
+        let heard = heard(&mut s, &id);
+        assert!(
+            heard.contains(NOTE) && heard.contains("the red one"),
+            "{n}: {heard:?}"
+        );
+    }
+}
+
+fn reply(s: &mut State, id: &TaskId, text: &str) -> Result<Reply, EngineError> {
+    let (id, text) = (id.clone(), text.to_owned());
+    s.handle(Command::TaskReply { id, text }, now())
+}
+
+#[test]
+fn a_closed_review_takes_a_follow_up_and_keeps_its_report() {
+    for kind in [TaskKind::PrSummary, TaskKind::CodeReview] {
+        let ran = Ran::Finished { exiting: false };
+        let (mut s, id) = world(kind, TaskStatus::Closed, None, ran, None);
+        let i = s.task_index(&id).unwrap();
+        s.tasks[i].resolution = Some(Resolution::Done);
+        let row = s.tasks[i].row_id.clone();
+        let report = NewArtifact {
+            row_id: None,
+            task_id: None,
+            kind: ArtifactKind::Summary,
+            title: "Summary".into(),
+            content_md: "Two findings.".into(),
+            path: None,
+        };
+        s.put_artifact(row.clone(), Some(id.clone()), report, now());
+        reply(&mut s, &id, NOTE).unwrap();
+        // One more before the answer: the kept question has both.
+        reply(&mut s, &id, "and the red one").unwrap();
+        let heard = heard(&mut s, &id);
+        assert!(
+            heard.contains(NOTE) && heard.contains("the red one"),
+            "{heard}"
+        );
+        let done = Command::TaskComplete {
+            id: id.clone(),
+            summary: "It is new.".into(),
+            artifacts: vec![],
+            verdict: None,
+        };
+        s.handle(done, now()).unwrap();
+        let all: Vec<_> = s.artifacts.iter().map(|a| a.content_md.as_str()).collect();
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all.contains(&"Two findings."), "{all:?}");
+        let qa = |a: &&str| {
+            [NOTE, "the red one", "It is new."]
+                .iter()
+                .all(|t| a.contains(t))
+        };
+        assert!(all.iter().any(qa), "{all:?}");
+        let t = s.task(&id).unwrap();
+        assert_eq!(t.block, Some(BlockReason::HumanReview), "it comes to me");
+
+        let i = s.row_index(&row).unwrap();
+        s.rows[i].state = RowState::Closed;
+        let i = s.task_index(&id).unwrap();
+        (s.tasks[i].status, s.tasks[i].block) = (TaskStatus::Closed, None);
+        s.tasks[i].resolution = Some(Resolution::Done);
+        let e = reply(&mut s, &id, NOTE).unwrap_err();
+        assert!(e.message.contains("row is closed"), "{}", e.message);
+    }
+}
+
+#[test]
+fn a_verify_task_without_environments_takes_no_note_and_starts_once_there_are_some() {
+    let (mut s, id) = world(
+        TaskKind::VerifyMatrix,
+        TaskStatus::Waiting,
+        None,
+        Ran::Never,
+        None,
+    );
+    let envs = std::mem::take(&mut s.verify_envs);
+    let task = s.task(&id).unwrap().clone();
+    assert!(s.block_verify_without_envs(&task, now()));
+    assert!(pabrica_core::check_reply(s.task(&id).unwrap()).is_err());
+    s.wake_tasks(now());
+    assert_eq!(s.task(&id).unwrap().status, TaskStatus::Blocked);
+    s.verify_envs = envs;
+    s.wake_tasks(now());
+    assert_eq!(s.task(&id).unwrap().status, TaskStatus::Waiting);
 }

@@ -172,6 +172,7 @@ impl State {
         }
         self.monitors.remove(id);
         self.handoffs.remove(id);
+        self.sent_notes.remove(id);
         self.compacting.remove(id);
         self.gone_at.remove(id);
         if let Some(s) = self.session_mut(id)
@@ -242,7 +243,7 @@ impl State {
         if self.skip_unneeded(&task, now) {
             return None;
         }
-        let pending = self.pending_prompt.remove(&task.id);
+        let pending = self.pending_prompt.get(&task.id).cloned();
         let (session, resume, prompt) = match &a.session {
             SessionPlan::Resume(sid) => {
                 let old = self.session(sid)?.clone();
@@ -264,6 +265,10 @@ impl State {
                 }
             }
             SessionPlan::Fresh => {
+                if let Some(pr) = row.pr.as_ref().and_then(|p| self.pr_snapshot(p)) {
+                    let head = pr.head_sha.clone();
+                    self.began_on.insert(task.id.clone(), head);
+                }
                 let s = self.new_session(&task, a, now);
                 (s, None, with_note(self.task_prompt(&row, &task), pending))
             }
@@ -273,6 +278,7 @@ impl State {
             None => self.sessions.push(session.clone()),
         }
         self.save_session(&session.id);
+        self.note_to_send(&task.id, &session.id);
         let start = TransitionCause::Start {
             session: Some(session.id.clone()),
         };
@@ -285,6 +291,29 @@ impl State {
             resume,
             prompt,
         })
+    }
+
+    /// The open `kind` task on `pr` that an agent has yet to finish for the PR's head commit.
+    pub(crate) fn skill_running(&self, pr: &PrRef, kind: TaskKind) -> Option<TaskId> {
+        let head = self.pr_snapshot(pr).map(|p| &p.head_sha);
+        let on_pr = |id: &RowId| {
+            self.row(id)
+                .is_ok_and(|r| r.is_open() && r.pr.as_ref() == Some(pr))
+        };
+        let found = self.tasks.iter().find(|t| {
+            let busy = match &t.block {
+                None => t.is_open() && !t.is_assigned_to_me(),
+                Some(b) => matches!(
+                    b,
+                    BlockReason::Question { .. } | BlockReason::PermissionRequest { .. }
+                ),
+            };
+            // Not known after a restart: then it counts as this commit.
+            let began = self.began_on.get(&t.id);
+            let same = began.is_none() || head.is_none() || began == head;
+            t.kind == kind && busy && same && on_pr(&t.row_id)
+        });
+        found.map(|t| t.id.clone())
     }
 
     pub(super) fn new_session(&self, task: &Task, a: &Assignment, now: Timestamp) -> Session {
@@ -307,8 +336,10 @@ impl State {
 
     /// The process could not start, or died mid-turn: retry once with `--resume`, then block.
     pub fn session_failed(&mut self, id: &SessionId, error: String, now: Timestamp) {
-        self.live.remove(id);
+        let ran = self.live.remove(id);
         self.pending_permissions.remove(id);
+        self.sent_notes.remove(id);
+        let handoff = self.handoffs.remove(id);
         let Some(s) = self.session(id).cloned() else {
             return;
         };
@@ -319,6 +350,7 @@ impl State {
         // That agent's clone was busy or dirty: back to the queue, where another agent takes it.
         if error.contains(NO_FREE_CLONE) && task.session.as_ref() == Some(id) {
             self.end_session(id, now);
+            self.because = Some("no clone was free".into());
             let _ = self.move_task(&task.id, TaskStatus::Waiting, TransitionCause::Requeue, now);
             return;
         }
@@ -329,16 +361,26 @@ impl State {
                 SessionState::Ended
             };
             self.set_session_state(id, st, now);
+            if handoff {
+                self.requeue_note(&task.id, now);
+            }
             return;
         }
         self.set_session_state(id, SessionState::Interrupted, now);
         let tries = self.retries.entry(task.id.clone()).or_insert(0);
         *tries += 1;
         if *tries <= 1 {
-            self.pending_prompt
-                .insert(task.id.clone(), RESUME_PROMPT.into());
+            (self.pending_prompt.entry(task.id.clone())).or_insert_with(|| RESUME_PROMPT.into());
             let at = now + chrono::Duration::seconds(RETRY_DELAY_SECS);
             self.retry_at.insert(task.id.clone(), at);
+            let who = self.agent_name(&s.agent_id);
+            let what = match ran {
+                true => "stopped unexpectedly".to_owned(),
+                false => format!("could not start: {}", first_line(&error)),
+            };
+            self.because = Some(format!(
+                "{who} {what}, trying again in {RETRY_DELAY_SECS} s"
+            ));
             let _ = self.move_task(&task.id, TaskStatus::Waiting, TransitionCause::Requeue, now);
             return;
         }

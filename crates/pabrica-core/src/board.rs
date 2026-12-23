@@ -118,6 +118,9 @@ pub struct TaskView {
     /// More about `waiting_for`, whose row may not be on the board.
     #[serde(default)]
     pub waits_on: Option<WaitsOn>,
+    /// Its agent crashed and it starts again soon: the line for the card.
+    #[serde(default)]
+    pub retrying: Option<String>,
 }
 
 /// What a card says about the task it waits for.
@@ -202,6 +205,9 @@ pub struct TaskStatusChange {
     pub at: Timestamp,
     /// Who moved it: an agent id, `me`, `pabrica`, or the author of a Claude answer.
     pub by: String,
+    /// Why, when the statuses do not say it, like an agent that crashed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// `task.get`: the task detail pane.
@@ -280,6 +286,8 @@ pub struct BoardSource<'a> {
     pub manual_kinds: &'a BTreeSet<TaskKind>,
     /// Repos whose rows share one checkout, so one row works there at a time.
     pub in_place: HashSet<RepoId>,
+    /// Tasks whose agent crashed and that start again soon, with what to say.
+    pub retrying: std::collections::HashMap<TaskId, String>,
 }
 
 /// For a `BoardSource` with no manual kinds.
@@ -361,6 +369,7 @@ impl BoardSource<'_> {
             yours: self.my_session_of(&t.id).map(|s| s.id.clone()),
             repo: shared.filter(|_| t.row_id != task.row_id).cloned(),
         });
+        let task_id = task.id.clone();
         let mut view = TaskView {
             task,
             assignee_name: None,
@@ -369,6 +378,7 @@ impl BoardSource<'_> {
             queue_paused,
             waiting_for,
             waits_on,
+            retrying: self.retrying.get(&task_id).cloned(),
         };
         view.assignee_name = view.worker().map(|id| {
             self.agents

@@ -55,6 +55,7 @@ impl State {
             paused: self.paused,
             manual_kinds: &self.manual_kinds,
             in_place: self.in_place.clone(),
+            retrying: self.retrying(),
         }
     }
 
