@@ -29,10 +29,10 @@ A button with words shows its key on itself. An icon shows it in the tooltip. In
 
 | Where | Keys |
 |---|---|
-| Notices, anywhere | `Ctrl+Alt+H` hide the newest, `Ctrl+Alt+Enter` its first button, `Ctrl+Alt+S` snooze it, `Ctrl+Alt+B` restore a backup |
+| Notices, anywhere | `Ctrl+Alt+H` hide the newest, `Ctrl+Alt+Enter` open what it is about, `Ctrl+Alt+S` snooze it, `Ctrl+Alt+B` restore a backup, which asks first |
 | Sidebar | `Ctrl+Alt+T` what agents do on their own |
 | PRs page | `Alt+Home` back to the inbox |
-| Board | `E` try a failed task again, or resume its queue |
+| Board | `E` try a failed task again, `Alt+E` resume the queue a card waits for |
 | New row | `Alt+1` to `Alt+6` pick the kind, `Alt+O` open the row that exists, `Ctrl+Enter` create |
 | Detail pane | `Shift+X` close the row, `Shift+A` pick the agent, `Ctrl+Shift+T` take over or hand back, `Ctrl+Shift+H` hand back a session with no terminal open, `Ctrl+Shift+H` hand back a session with no terminal open, `Shift+Esc` drop what you type |
 | Detail pane, a task | `M Z` snooze a merge, `M O` what it waits on, `M A` accept the first decision |
@@ -42,6 +42,13 @@ A button with words shows its key on itself. An icon shows it in the tooltip. In
 | History | `Y` copy the link |
 | Todo | `Y` copy the title |
 | Timesheet | `Shift+O` Outlook, `P` OnePlan, `N` start a rules file |
+
+**What a key never does (2026-12-23)**
+
+- **A key that works everywhere** never allows, approves, posts, merges, closes or deletes, as it may be meant for what you type in. `Ctrl+Alt+Enter` opens the item of the newest toast, and leaves Allow, Merge and Approve plan to a click. It ignores a press in the first second after a toast comes.
+- **A key that posts or accepts** first shows what it acts on. When that was off screen, the first press only brings it into view.
+- **A key that would lose something asks first:** `Ctrl+Shift+T` before it closes a plain shell, `Ctrl+E` and `Esc` before they drop dashboard edits, `Ctrl+Alt+B` before it restores a backup. The answer needs Alt.
+- Tests: `keyboard_tests/safe_keys.rs` and `no_key_sends_text_that_is_on_another_tab`.
 
 DevOps and Logs have their own tables in [devops.md](devops.md) and [logs.md](logs.md).
 

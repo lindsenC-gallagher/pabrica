@@ -317,7 +317,11 @@ impl Workspace {
         } else if is(&keymap::SnoozeNotice) {
             self.toasts.update(cx, |t, cx| t.snooze_front(window, cx));
         } else if is(&keymap::RestoreBackup) {
-            self.restore.update(cx, |r, cx| r.press(cx));
+            // Later: it asks, and the question reads this workspace.
+            let restore = self.restore.clone();
+            window.defer(cx, move |window, cx| {
+                restore.update(cx, |r, cx| r.press(window, cx))
+            });
         } else if is(&keymap::ToggleTokenMenu) {
             self.sidebar.update(cx, |s, cx| s.toggle_token_menu(cx));
         } else if is(&keymap::PageHome) {

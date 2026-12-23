@@ -11,6 +11,8 @@ use crate::keymap::{self, KeymapStyle};
 mod answers;
 #[path = "keyboard_tests/buttons.rs"]
 mod buttons;
+#[path = "keyboard_tests/safe_keys.rs"]
+mod safe_keys;
 
 /// The fake engine behind the window, for [`settle`].
 struct TestEngine(pabrica_core::EngineHandle);

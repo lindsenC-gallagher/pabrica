@@ -162,6 +162,18 @@ pub fn hide_tip(what: &str, cx: &App) -> String {
     format!("{what}  {}", hide_keys(cx))
 }
 
+/// Whether the key may press `b`: it only takes me somewhere. One that acts wants a click, as the
+/// key works while I type.
+fn only_goes(b: &ToastButton) -> bool {
+    match b {
+        ToastButton::Open => true,
+        ToastButton::Run(_, c) => matches!(**c, Command::AppNavigate { .. }),
+    }
+}
+
+/// A key pressed this soon after a toast came was meant for the one before.
+const JUST_CAME: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// How long an Info toast stays.
 const AUTOHIDE: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -293,6 +305,8 @@ pub struct ToastStack {
     open: OpenFn,
     feed: FeedFn,
     items: Vec<Notification>,
+    /// When the newest toast came.
+    came: Option<std::time::Instant>,
     /// No room beside the open pane: see [`fold`].
     tight: bool,
     /// Where the stack was last drawn.
@@ -311,6 +325,7 @@ impl ToastStack {
             tight: false,
             at: Bounds::default(),
             items: Vec::new(),
+            came: None,
             hovered: None,
             on_button: false,
         }
@@ -335,6 +350,7 @@ impl ToastStack {
             .detach();
         }
         self.items.push(n);
+        self.came = Some(cx.background_executor().now());
         // Waiting ones fold into one line, so only the fading ones need a limit.
         let mut over =
             (self.items.iter().filter(|n| autohides(n)).count()).saturating_sub(MAX_TOASTS);
@@ -367,12 +383,15 @@ impl ToastStack {
         id.is_some()
     }
 
-    /// The front toast's first button.
+    /// Opens what the front toast is about.
     pub fn press_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(n) = self.front().cloned() else {
+        let now = cx.background_executor().now();
+        let new = |t| now.saturating_duration_since(t) < JUST_CAME;
+        let Some(n) = self.front().filter(|_| !self.came.is_some_and(new)) else {
             return;
         };
-        if let Some(b) = buttons(&n).first() {
+        let n = n.clone();
+        if let Some(b) = buttons(&n).iter().find(|b| only_goes(b)) {
             self.press(&n, b, window, cx);
         }
     }
@@ -543,7 +562,9 @@ impl ToastStack {
             crate::keymap::key_hint(&keys.unwrap_or_default())
         };
         let mut row = h_flex().gap_2().mt_1();
-        for (i, b) in buttons(n).into_iter().enumerate() {
+        let all = buttons(n);
+        let keyed = all.iter().position(only_goes).filter(|_| front);
+        for (i, b) in all.into_iter().enumerate() {
             let label = match &b {
                 ToastButton::Open => "Open".to_owned(),
                 ToastButton::Run(l, _) => l.clone(),
@@ -557,10 +578,11 @@ impl ToastStack {
                     cx.stop_propagation();
                     s.press(&of, &b, window, cx);
                 }));
+            let button = button.when(keyed == Some(i), |b| {
+                b.child(key(&crate::keymap::PressNotice))
+            });
             row = row.child(if i == 0 {
-                button
-                    .primary()
-                    .when(front, |b| b.child(key(&crate::keymap::PressNotice)))
+                button.primary()
             } else {
                 button.ghost()
             });

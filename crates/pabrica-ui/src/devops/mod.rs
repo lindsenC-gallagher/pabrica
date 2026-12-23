@@ -1398,7 +1398,7 @@ impl DevopsPage {
             self.lines_cursor = None;
             cx.notify();
         } else if self.managing() {
-            self.leave_manage(cx);
+            self.leave_manage(window, cx);
         } else if self.view == DevopsView::Dashboards && !self.metrics_legend.is_empty() {
             self.clear_legends(cx);
         } else {

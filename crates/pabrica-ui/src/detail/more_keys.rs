@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use gpui::{Context, Div, Focusable as _, InteractiveElement as _, Stateful, Window};
+use gpui_component::WindowExt as _;
 use pabrica_core::ghplus::PrSkillKind;
 use pabrica_core::{BlockReason, Command, EntityRef, TaskKind, TaskStatus, WorkItemRef};
 
@@ -16,7 +17,9 @@ pub(super) fn bind(pane: Stateful<Div>, cx: &mut Context<DetailPane>) -> Statefu
     pane.on_action(cx.listener(|p, _: &k::CloseRow, w, cx| p.close_row(w, cx)))
         .on_action(cx.listener(|p, _: &k::Assign, w, cx| p.pick_agent(w, cx)))
         .on_action(cx.listener(|p, _: &k::TakeOver, w, cx| {
-            if p.terminal().is_some() {
+            if p.terminal().is_some() && p.shell() {
+                p.ask_close_shell(w, cx);
+            } else if p.terminal().is_some() {
                 p.hand_back(cx);
                 w.focus(&p.focus, cx);
             } else {
@@ -27,10 +30,10 @@ pub(super) fn bind(pane: Stateful<Div>, cx: &mut Context<DetailPane>) -> Statefu
         .on_action(cx.listener(|p, _: &k::WaitsOn, w, cx| p.pick_dep(w, cx)))
         .on_action(cx.listener(|p, _: &k::DropText, w, cx| p.drop_text(w, cx)))
         .on_action(cx.listener(|p, _: &k::AcceptDecision, _, cx| {
-            let Some(id) = p.first_decision() else { return };
-            match p.tab {
-                0 => p.accept(id, cx),
-                _ => p.set_tab(0, cx),
+            if let Some(id) = p.first_decision()
+                && p.decision_shown(cx)
+            {
+                p.accept(id, cx)
             }
         }))
         .on_action(cx.listener(|p, _: &k::CheckDescription, w, cx| {
@@ -60,6 +63,21 @@ pub(super) fn bind(pane: Stateful<Div>, cx: &mut Context<DetailPane>) -> Statefu
 }
 
 impl DetailPane {
+    /// Something may still run in the shell, such as a build.
+    fn ask_close_shell(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let me = me.clone();
+            let alert = (alert.title("Close the shell?")).description("What runs in it stops.");
+            crate::ask::one_act(alert, "Close shell", 'y', "Keep it", move |w, cx| {
+                let _ = me.update(cx, |p, cx| {
+                    p.hand_back(cx);
+                    w.focus(&p.focus, cx);
+                });
+            })
+        });
+    }
+
     fn pick(
         &self,
         title: &'static str,

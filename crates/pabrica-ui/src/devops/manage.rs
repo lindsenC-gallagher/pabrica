@@ -325,8 +325,9 @@ impl DevopsPage {
 
     /// The gear: opens the manage panel on Dashboards, or closes it.
     pub fn toggle_manage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.manage.take().is_none() {
-            self.open_manage(None, window, cx);
+        match self.manage {
+            Some(_) => self.close_manage(true, window, cx),
+            None => self.open_manage(None, window, cx),
         }
         cx.notify();
     }
@@ -335,14 +336,54 @@ impl DevopsPage {
         self.view == pabrica_core::DevopsView::Dashboards && self.manage.is_some()
     }
 
-    pub(super) fn editing(&self) -> bool {
+    /// The form on a dashboard that has no file, with an edit.
+    #[cfg(test)]
+    pub(crate) fn edit_in_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let d = dashboard_of_form("API", None, "", "", Vec::new()).unwrap();
+        let editor = Editor::new("api.yaml".into(), &d, window, cx);
+        (editor.title).update(cx, |t, cx| t.set_value("Mine", window, cx));
+        self.view = pabrica_core::DevopsView::Dashboards;
+        self.manage = Some(Manage {
+            rows: Vec::new(),
+            editor: Some(editor),
+            note: None,
+            _subs: Vec::new(),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn editing(&self) -> bool {
         self.manage.as_ref().is_some_and(|m| m.editor.is_some())
     }
 
     /// Esc: out of the editor, else out of the manage panel.
-    pub(super) fn leave_manage(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn leave_manage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_manage(false, window, cx);
+    }
+
+    /// Out of the editor, or of the whole panel when `all`. Asks first when the form has edits.
+    fn close_manage(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.edited(cx).map(|e| file_name(&e.path)) else {
+            return self.drop_manage(all, cx);
+        };
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let me = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let me = me.clone();
+            let alert = alert
+                .title("Drop your changes?")
+                .description(format!("The changes to {name} are not saved."));
+            crate::ask::one_act(alert, "Drop them", 'd', "Keep editing", move |_, cx| {
+                let _ = me.update(cx, |p, cx| p.drop_manage(all, cx));
+            })
+        });
+    }
+
+    fn drop_manage(&mut self, all: bool, cx: &mut Context<Self>) {
         let editor = self.manage.as_mut().and_then(|m| m.editor.take());
-        if editor.is_none() {
+        if all || editor.is_none() {
             self.manage = None;
         }
         cx.notify();
@@ -899,7 +940,7 @@ impl DevopsPage {
                             .child(crate::keymap::key_hint("Esc"))
                             .small()
                             .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| this.leave_manage(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.leave_manage(window, cx))),
                     ),
             )
             .children(

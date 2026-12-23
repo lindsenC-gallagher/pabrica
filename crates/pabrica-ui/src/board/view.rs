@@ -381,6 +381,7 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                         cx.listener(|this, _: &UpdateBranch, _, cx| this.update_branch(None, cx)),
                     )
                     .on_action(cx.listener(|this, _: &TryAgain, _, cx| this.try_again_selected(cx)))
+                    .on_action(cx.listener(|this, _: &ResumeQueue, _, cx| this.resume_selected(cx)))
                     .on_action(cx.listener(|this, _: &OpenShell, window, cx| {
                         if this.detail.is_none() {
                             this.open_selected(cx);
@@ -1404,13 +1405,11 @@ fn card(
                             move || format!("resume-{}", id.0)
                         })
                         .label("Resume")
-                        .when(selected, |b| b.child(crate::keymap::key_hint("E")))
+                        .when(selected, |b| b.child(crate::keymap::key_hint("Alt+E")))
                         .xsmall()
                         .ghost()
                         .tooltip("Resume the queue")
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::keymap::ToggleQueue), cx)
-                        }),
+                        .on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
                 ),
         );
     }

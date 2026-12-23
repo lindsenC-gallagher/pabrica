@@ -1751,6 +1751,7 @@ fn say_failed(pane: gpui::EntityId, what: &str, error: &str, cx: &mut gpui::App)
 impl Render for DetailPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.away = false;
+        self.forget_drawn();
         if self.opening.is_none() && std::mem::take(&mut self.due) {
             self.load(cx);
         }

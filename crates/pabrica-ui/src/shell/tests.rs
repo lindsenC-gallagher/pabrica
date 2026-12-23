@@ -222,7 +222,9 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "chat::CopyMessage",
         // It starts an agent.
         "board::TryAgain",
+        "board::ResumeQueue",
         "chat::OpenLinkOutside",
+        "chat::ToggleContext",
         // Enter on the chat's cursor: it opens a link there.
         "chat::StartTyping",
         "demo::OpenDemoControls",
@@ -321,6 +323,7 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "pabrica::Leader",
         "pabrica::NarrowPanel",
         "pabrica::OpenPageInBrowser",
+        "pabrica::HideNotice",
         "pabrica::PressNotice",
         "pabrica::RestoreBackup",
         "pabrica::ToggleModalDetail",

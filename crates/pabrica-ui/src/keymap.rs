@@ -639,7 +639,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         None,
         || Box::new(PressNotice),
         TOOLS,
-        "Press the first button of the newest toast",
+        "Open what the newest toast is about",
         true,
     ),
     s(
@@ -655,7 +655,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         None,
         || Box::new(RestoreBackup),
         TOOLS,
-        "Damaged data: restore the backup the bar offers, then restart",
+        "Damaged data: restore the backup the bar offers (asks first), then restart",
         true,
     ),
     s(
@@ -1361,7 +1361,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         Some("Detail && !Input && !FilesView"),
         || Box::new(detail::TakeOver),
         DETAIL_GROUP,
-        "Take over the session in a terminal, or hand it back",
+        "Take over the session in a terminal, or hand it back (asks before it closes a shell)",
         false,
     ),
     s(

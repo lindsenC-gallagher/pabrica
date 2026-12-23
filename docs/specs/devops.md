@@ -88,7 +88,7 @@ The **Logs** entry and `Ctrl+2` show DevOps's own Logs view, below. The top-leve
 - A dashboard runs every panel against the environment picked: a pods panel shows a count of unhealthy pods and the first 40 rows; a logs panel shows the newest 40 lines. **Remove** drops a panel; **Delete dashboard** drops it all.
 - Prometheus dashboards: see below.
 
-**Manage dashboards (2026-12-22).** The gear next to "DevOps / Dashboards" (or **Manage** in the tab bar) opens a panel in place of the dashboard; on the other views the gear still opens Settings → DevOps. Esc or **Done** closes it.
+**Manage dashboards (2026-12-22).** The gear next to "DevOps / Dashboards" (or **Manage** in the tab bar) opens a panel in place of the dashboard; on the other views the gear still opens Settings → DevOps. Esc or **Done** closes it. Closing a dashboard form with edits asks first (2026-12-23).
 
 - It lists every log and Prometheus dashboard. Its title box renames it (Enter or leaving the box saves to the file).
 - **Up** and **Down** reorder within each kind. The order is kept as file names in `devops.dashboard_order`; files it does not name follow by name.

@@ -648,22 +648,36 @@ impl BoardView {
         Some(self.form.as_ref()?.upgrade()?.read(cx).kind)
     }
 
-    /// `e`: the button on the selected card, `Try again` or `Resume`.
+    /// `e`: `Try again` on the selected card.
     pub(crate) fn try_again_selected(&mut self, cx: &mut Context<Self>) {
-        let Some((id, failed, paused)) = self.selected_task().and_then(|id| {
-            let (_, t) = self.task_view(&id)?;
-            let failed = matches!(
-                t.task.block,
-                Some(pabrica_core::BlockReason::AgentFailed { .. })
-            );
-            Some((id.clone(), failed, t.queue_paused))
-        }) else {
-            return;
-        };
-        if failed {
+        let failed = self.selected_task().filter(|id| {
+            let block = self.task_view(id).map(|(_, t)| &t.task.block);
+            matches!(
+                block,
+                Some(Some(pabrica_core::BlockReason::AgentFailed { .. }))
+            )
+        });
+        if let Some(id) = failed {
             self.try_again(id, cx);
-        } else if paused {
-            cx.dispatch_action(&crate::keymap::ToggleQueue);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn first_queued(&self) -> Option<TaskId> {
+        let rows = self.snapshot.iter().flat_map(|s| &s.rows);
+        let mut tasks = rows.flat_map(|r| &r.tasks);
+        tasks.find(|t| t.queue_paused).map(|t| t.task.id.clone())
+    }
+
+    /// `Resume` on a card that waits for the queue: it never pauses a queue that runs.
+    pub(crate) fn resume_queue(&mut self, cx: &mut Context<Self>) {
+        self.send(vec![Command::OrchestratorResume], "Queue resumed", cx);
+    }
+
+    pub(crate) fn resume_selected(&mut self, cx: &mut Context<Self>) {
+        let task = self.selected_task();
+        if task.is_some_and(|id| self.task_view(&id).is_some_and(|(_, t)| t.queue_paused)) {
+            self.resume_queue(cx);
         }
     }
 

@@ -6,7 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Sizable, h_flex};
+use gpui_component::{ActiveTheme, Sizable, WindowExt as _, h_flex};
 use pabrica_core::{Command, EngineHandle, Reply, RestoreOffer};
 
 pub struct RestoreBanner {
@@ -37,6 +37,12 @@ impl RestoreBanner {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn offer(&mut self, offer: RestoreOffer, cx: &mut Context<Self>) {
+        self.offer = Some(offer);
+        cx.notify();
+    }
+
     /// Hides the bar. False when it does not show.
     pub fn hide(&mut self, cx: &mut Context<Self>) -> bool {
         cx.notify();
@@ -50,16 +56,40 @@ impl RestoreBanner {
     }
 
     /// The key for the button the bar shows: Restore, then Restart now.
-    pub fn press(&mut self, cx: &mut Context<Self>) {
+    pub fn press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let done = self.offer.as_ref().is_none_or(|o| o.restored);
         if self.hidden || done {
             return;
         }
         match self.note {
-            None => self.restore(cx),
+            None => self.ask(window, cx),
             Some(_) if self.can_restart() => restart(cx),
             Some(_) => {}
         }
+    }
+
+    fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(offer) = self.offer.clone() else {
+            return;
+        };
+        let Some(name) = offer.backup.filter(|_| !window.has_active_dialog(cx)) else {
+            return;
+        };
+        let what = if offer.config_only {
+            "config"
+        } else {
+            "database"
+        };
+        let me = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let me = me.clone();
+            let alert = alert
+                .title(format!("Restore the {name} copy?"))
+                .description(format!("It replaces the {what} you have now."));
+            crate::ask::one_act(alert, "Restore", 'r', "Cancel", move |_, cx| {
+                let _ = me.update(cx, |s, cx| s.restore(cx));
+            })
+        });
     }
 
     fn restore(&mut self, cx: &mut Context<Self>) {
@@ -166,7 +196,7 @@ impl Render for RestoreBanner {
                     .child(crate::keymap::key_hint(&keys))
                     .danger()
                     .xsmall()
-                    .on_click(cx.listener(|s, _, _, cx| s.restore(cx))),
+                    .on_click(cx.listener(|s, _, window, cx| s.ask(window, cx))),
             ),
             (None, None) => div().child("There is no good backup to put back."),
         };

@@ -23,7 +23,7 @@ pub(crate) struct ThreadReply {
     pub(super) draft: Option<String>,
     pub(super) sending: bool,
     pub(super) error: Option<String>,
-    /// Where the draft was last drawn, and that a key asked to see it first.
+    /// Where the last draw put the draft, and that a key asked to see it first.
     at: Option<gpui::Bounds<gpui::Pixels>>,
     show: bool,
 }
@@ -187,11 +187,10 @@ impl DetailPane {
     /// Before a key posts or drops the draft: false when it was not on screen. It is now.
     pub(super) fn draft_shown(&mut self, cx: &mut Context<Self>) -> bool {
         let at = self.thread_reply.as_mut().and_then(|r| r.at.take());
-        if at.is_some_and(|b| bring_into_view(&self.body_scroll, b)) {
-            return true;
-        }
         if let (DetailTarget::Row(_), true) = (&self.target, self.tab != ROW_TAB_PR) {
             self.set_tab(ROW_TAB_PR, cx);
+        } else if at.is_some_and(|b| bring_into_view(&self.body_scroll, b)) {
+            return true;
         }
         if let Some(r) = &mut self.thread_reply {
             r.show = true;
@@ -219,6 +218,14 @@ impl DetailPane {
                 (p.input).update(cx, |i, cx| i.set_value(text.to_owned(), w, cx));
             }
         }
+    }
+
+    /// Each draw starts here: what it does not draw is not on screen.
+    pub(super) fn forget_drawn(&mut self) {
+        if let Some(r) = &mut self.thread_reply {
+            r.at = None;
+        }
+        self.signoff.at = None;
     }
 
     fn draft_drawn(&mut self, b: gpui::Bounds<gpui::Pixels>) {

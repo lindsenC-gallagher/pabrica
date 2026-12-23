@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Styled,
-    Window, div,
+    AppContext, Bounds, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Styled, Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
@@ -14,6 +14,7 @@ use pabrica_core::{Command, Decision, DecisionId, Reply, RowId, Significance, Ta
 
 use super::DetailPane;
 use super::views::chip;
+use crate::reading_cursor::{bring_into_view, mark};
 
 /// What the Signoff view needs beyond the task: the row's decisions and its task titles.
 #[derive(Default)]
@@ -23,6 +24,9 @@ pub(super) struct SignoffState {
     /// The decision whose reject note is being written.
     pub rejecting: Option<DecisionId>,
     pub note: Option<Entity<InputState>>,
+    /// Where the last draw put the decision the keys act on, and that a key asked to see it first.
+    pub at: Option<Bounds<Pixels>>,
+    show: bool,
 }
 
 impl SignoffState {
@@ -70,6 +74,27 @@ impl DetailPane {
             });
         })
         .detach();
+    }
+
+    /// Before a key accepts the first decision: false when it was not on screen whole. It is now.
+    pub(super) fn decision_shown(&mut self, cx: &mut Context<Self>) -> bool {
+        let at = self.signoff.at.take();
+        if self.tab != 0 {
+            self.set_tab(0, cx);
+        } else if at.is_some_and(|b| bring_into_view(&self.body_scroll, b)) {
+            return true;
+        }
+        self.signoff.show = true;
+        self.status = Some("Read the decision, then press the key again".into());
+        cx.notify();
+        false
+    }
+
+    fn decision_drawn(&mut self, b: Bounds<Pixels>) {
+        self.signoff.at = Some(b);
+        if std::mem::take(&mut self.signoff.show) {
+            bring_into_view(&self.body_scroll, b);
+        }
     }
 
     pub(super) fn accept(&mut self, id: DecisionId, cx: &mut Context<Self>) {
@@ -167,6 +192,7 @@ pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> i
                 )
             }),
     );
+    let first = pane.first_decision();
     for (i, d) in ds.into_iter().enumerate() {
         let color = significance_color(d.yolo.significance, cx);
         let sig = d.yolo.significance.map_or("Unrated", Significance::label);
@@ -208,6 +234,10 @@ pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> i
             .child(line("How to reverse:", or_dash(&d.yolo.how_to_reverse)))
             .child(line("Made by:", format!("{}{task}", d.made_by)));
         let id = d.id.clone();
+        let keyed = first.as_ref() == Some(&id);
+        if keyed {
+            card = card.relative().child(mark(cx, DetailPane::decision_drawn));
+        }
         card = match &d.yolo.review {
             Some(r) if r.accepted => card.child(chip("Accepted", theme.success)),
             Some(r) => card.child(chip(
@@ -245,7 +275,6 @@ pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> i
             }
             None => {
                 let accept = id.clone();
-                let keyed = pane.first_decision().as_ref() == Some(&id);
                 card.child(
                     h_flex()
                         .gap_2()

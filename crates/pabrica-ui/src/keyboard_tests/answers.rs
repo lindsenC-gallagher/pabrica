@@ -10,9 +10,9 @@ use pabrica_core::{BlockReason, Command, EngineHandle, EntityRef, RowKind, TaskK
 use super::{big_stack, open, open_detail, open_with, settle, settle_until, task_status};
 use crate::keymap::{self, KeymapStyle};
 
-const STYLES: [KeymapStyle; 2] = [KeymapStyle::Vim, KeymapStyle::Default];
+pub(super) const STYLES: [KeymapStyle; 2] = [KeymapStyle::Vim, KeymapStyle::Default];
 
-fn dialog_open(cx: &mut VisualTestContext) -> bool {
+pub(super) fn dialog_open(cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| window.has_active_dialog(cx))
 }
 
@@ -100,6 +100,12 @@ fn ctrl_alt_keys_work_the_front_notice_and_leave_the_others() {
                 let toasts = ws.read_with(cx, |w, _| w.toasts.clone());
                 let shown = |cx: &mut VisualTestContext| toasts.read_with(cx, |t, _| t.titles());
                 assert_eq!(shown(cx), ["one", "two"]);
+                // Meant for the toast before this one.
+                cx.simulate_keystrokes("ctrl-alt-enter");
+                settle(cx);
+                assert_eq!(shown(cx), ["one", "two"], "{style:?}");
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_secs(2));
                 cx.simulate_keystrokes(key);
                 settle(cx);
                 assert_eq!(shown(cx), ["one", "two"][..left], "{key} in {style:?}");
@@ -216,7 +222,7 @@ fn a_chat_key_brings_its_card_into_view_before_it_acts() {
 const MINE: &str = "typed by me";
 
 /// The sample engine, and the text of every command sent to it.
-fn tapped(state: FakeState) -> (EngineHandle, Arc<Mutex<Vec<String>>>) {
+pub(super) fn tapped(state: FakeState) -> (EngineHandle, Arc<Mutex<Vec<String>>>) {
     let (fake, seen) = (
         FakeEngine::start_with(state),
         Arc::new(Mutex::new(Vec::new())),
@@ -277,6 +283,9 @@ fn no_key_sends_text_that_is_on_another_tab() {
                         settle(cx);
                         pane.update_in(cx, |p, window, cx| {
                             p.wait_with_text(MINE, window, cx);
+                        });
+                        settle(cx);
+                        pane.update_in(cx, |p, window, cx| {
                             p.set_tab(tab, cx);
                             window.focus(&p.focus_handle(cx), cx);
                         });
