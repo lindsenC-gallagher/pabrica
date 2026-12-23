@@ -112,6 +112,9 @@ pub struct TaskView {
     /// Available and the scheduler would start it, but the queue is paused.
     #[serde(default)]
     pub queue_paused: bool,
+    /// Available, but this task of its row has to end first (the scheduler's `row_busy`).
+    #[serde(default)]
+    pub waiting_for: Option<TaskId>,
 }
 
 impl TaskView {
@@ -303,16 +306,22 @@ impl BoardSource<'_> {
             .map(SessionSummary::from);
         let available = is_available(&task, self.rows, self.tasks, &self.snoozed);
         // The scheduler's `is_ready`: only these would start if the queue were running.
-        let queue_paused = self.paused
-            && available
+        let ready = available
             && !task.is_assigned_to_me()
             && (task.assignee.is_some() || !self.manual_kinds.contains(&task.kind));
+        let queue_paused = self.paused && ready;
+        // One that needs my answer comes before one that is running.
+        let waiting_for = (self.tasks.iter())
+            .filter(|t| ready && !self.paused && t.row_id == task.row_id && t.holds_row())
+            .max_by_key(|t| t.status == TaskStatus::Blocked)
+            .map(|t| t.id.clone());
         let mut view = TaskView {
             task,
             assignee_name: None,
             session,
             available,
             queue_paused,
+            waiting_for,
         };
         view.assignee_name = view.worker().map(|id| {
             self.agents

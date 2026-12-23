@@ -813,6 +813,7 @@ pub const SOCKET_ACTIONS: &[&str] = &[
     "board::ToggleClosed",
     "board::ToggleGraveyard",
     "board::ShowRowInfo",
+    "board::OpenWaitingFor",
     "board::RefreshPr",
     "board::RefreshAll",
     "board::NextTab",

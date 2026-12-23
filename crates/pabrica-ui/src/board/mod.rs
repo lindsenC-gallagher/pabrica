@@ -622,6 +622,26 @@ impl BoardView {
         }
     }
 
+    /// `w`: the task that holds up the selected one, shown in the pane.
+    pub(crate) fn open_waiting_for(&mut self, cx: &mut Context<Self>) {
+        let task = self.selected_task().and_then(|id| {
+            let (_, t) = self.task_view(&id)?;
+            t.waiting_for.clone()
+        });
+        match task {
+            Some(id) => self.show_task(id, cx),
+            None => {
+                self.status = Some("This card is not waiting for another task".into());
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn show_task(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        self.select(Sel::Task(id), cx);
+        self.open_selected(cx);
+    }
+
     /// Enter: opens the selection and moves the keys into its pane.
     fn open_selected_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_selected(cx);

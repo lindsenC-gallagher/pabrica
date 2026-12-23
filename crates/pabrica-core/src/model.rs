@@ -156,6 +156,13 @@ impl Task {
     pub fn is_assigned_to_me(&self) -> bool {
         self.assignee.as_ref().is_some_and(AgentId::is_me)
     }
+
+    /// Running, or blocked on an agent's question: no other agent starts in the row until it ends.
+    pub fn holds_row(&self) -> bool {
+        !self.kind.runs_remotely()
+            && !self.is_assigned_to_me()
+            && matches!(self.status, TaskStatus::InProgress | TaskStatus::Blocked)
+    }
 }
 
 /// A task's status. The board shows Blocked and Answered in the In progress column.

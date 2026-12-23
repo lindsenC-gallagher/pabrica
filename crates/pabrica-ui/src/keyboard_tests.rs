@@ -1658,6 +1658,46 @@ fn a_shell_on_a_pr_review_row_fills_the_rows_terminal_tab() {
 }
 
 #[test]
+fn a_card_held_up_by_its_row_names_the_task_and_w_opens_it() {
+    big_stack(|| {
+        let mut state = FakeState::sample();
+        let row = state.rows[0].id.clone();
+        let find = |s: &FakeState, status| {
+            let t = (s.tasks.iter()).find(|t| t.row_id == row && t.status == status);
+            t.unwrap().id.clone()
+        };
+        let asks = find(&state, pabrica_core::TaskStatus::Blocked);
+        let held = find(&state, pabrica_core::TaskStatus::Waiting);
+        (state.tasks.iter_mut().find(|t| t.id == held).unwrap())
+            .depends_on
+            .clear();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, state);
+        settle(cx);
+        assert!(
+            cx.debug_bounds("card-waiting-for").is_some(),
+            "the card says so"
+        );
+        let board = ws.read_with(cx, |w, _| w.board.clone());
+        board.update(cx, |b, cx| {
+            b.select_entity(&pabrica_core::EntityRef::Task(held), cx)
+        });
+        let focus = cx.update(|_, cx| board.focus_handle(cx));
+        cx.update(|w, cx| w.focus(&focus, cx));
+        cx.simulate_keystrokes("w");
+        settle(cx);
+        board.read_with(cx, |b, _| {
+            assert_eq!(
+                b.selected_task(),
+                Some(asks),
+                "the one that asks me, not the running one"
+            );
+            assert!(b.has_detail(), "and its pane is open");
+        });
+    });
+}
+
+#[test]
 fn log_empty_states_wrap_inside_a_narrow_window() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();

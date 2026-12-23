@@ -367,6 +367,9 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                         this.open_in_browser(true, cx)
                     }))
                     .on_action(cx.listener(|this, _: &OpenHere, _, cx| this.open_here(cx)))
+                    .on_action(
+                        cx.listener(|this, _: &OpenWaitingFor, _, cx| this.open_waiting_for(cx)),
+                    )
                     .on_action(cx.listener(|this, _: &RefreshPr, _, cx| this.refresh_pr(cx)))
                     .on_action(cx.listener(|this, _: &RefreshAll, _, cx| this.refresh_all(cx)))
                     .on_action(
@@ -1364,6 +1367,27 @@ fn card(
                             window.dispatch_action(Box::new(crate::keymap::ToggleQueue), cx)
                         }),
                 ),
+        );
+    }
+    if let Some(d) =
+        (t.waiting_for.as_ref()).and_then(|w| row.tasks.iter().find(|x| &x.task.id == w))
+    {
+        let (wait_id, name) = (d.task.id.clone(), d.task.short_ref());
+        card = card.child(
+            h_flex().child(
+                Button::new(SharedString::from(format!("waits-{}", id.0)))
+                    .debug_selector(|| "card-waiting-for".into())
+                    .label(format!("Waiting for {name}"))
+                    .xsmall()
+                    .ghost()
+                    .tooltip(format!(
+                        "Agents do one task per row at a time. Open {name} (W)"
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.show_task(wait_id.clone(), cx)
+                    })),
+            ),
         );
     }
     let items = vec![

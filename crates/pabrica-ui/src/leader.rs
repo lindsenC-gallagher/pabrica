@@ -159,6 +159,11 @@ static BOARD: &[Entry] = &[
     // Shift+H switches tabs in vim style, so hold lives here.
     named("h", "Hold or release the row", "board::ToggleHold"),
     named("i", "Row info: every header line", "board::ShowRowInfo"),
+    named(
+        "w",
+        "Open the task this card waits for",
+        "board::OpenWaitingFor",
+    ),
     named("/", "Filter by text", "board::FocusFilter"),
     named("n", "New row", "board::NewRow"),
     named("s", "Split the row", "board::SplitRow"),

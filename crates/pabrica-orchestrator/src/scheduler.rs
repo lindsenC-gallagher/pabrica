@@ -74,11 +74,7 @@ pub fn is_running(s: &Session) -> bool {
 pub fn in_flight_rows(tasks: &[Task]) -> HashSet<RowId> {
     tasks
         .iter()
-        .filter(|t| {
-            !t.kind.runs_remotely()
-                && !t.is_assigned_to_me()
-                && matches!(t.status, TaskStatus::InProgress | TaskStatus::Blocked)
-        })
+        .filter(|t| t.holds_row())
         .map(|t| t.row_id.clone())
         .collect()
 }
