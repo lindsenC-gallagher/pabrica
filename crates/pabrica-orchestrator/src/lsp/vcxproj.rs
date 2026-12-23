@@ -4,14 +4,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde_json::json;
 
 /// What clangd needs that no project says: where to keep the result, and this PC's Visual C++.
 #[derive(Clone, Debug, Default)]
 pub struct Env {
-    /// pabrica's folder for compile commands, one subfolder per project.
+    /// The cache folder for compile commands, one subfolder per project.
     pub out: PathBuf,
     /// Visual C++ and Windows SDK header folders.
     pub system: Vec<PathBuf>,
@@ -21,9 +21,9 @@ pub struct Env {
 
 impl Env {
     /// This PC: the newest Visual C++ tools and Windows SDK installed.
-    pub fn system(data_dir: &Path) -> Self {
+    pub fn system(cache: &Path) -> Self {
         let mut env = Self {
-            out: data_dir.join("clangd"),
+            out: cache.join("clangd"),
             ..Self::default()
         };
         let roots = ["ProgramFiles", "ProgramFiles(x86)"]
@@ -100,9 +100,54 @@ impl Prepared {
         self.files.iter().any(|p| key(p) == f)
     }
 
-    /// Whether a project file or property sheet it came from has changed.
+    /// Whether a project file or property sheet it came from has changed, or the result is gone.
     pub fn stale(&self) -> bool {
         self.inputs.iter().any(|(p, s)| stamp(p) != *s)
+    }
+}
+
+/// A project's folder unused this long goes.
+const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// In each project's folder; its time is when the project was last used.
+const MARK: &str = "last-used";
+
+/// Marks a project's folder as used now, and removes those unused for 30 days beside it.
+pub fn used(dir: &Path) {
+    let _ = mark(dir);
+    if let Some(out) = dir.parent() {
+        prune(out);
+    }
+}
+
+fn mark(dir: &Path) -> std::io::Result<()> {
+    // Some text, as Windows keeps the old time when an empty file is written empty.
+    std::fs::write(
+        dir.join(MARK),
+        "The time of this file is when it was last used.",
+    )
+}
+
+/// Removes old project folders in `out`. Links are left alone, so nothing outside it goes;
+/// so is a folder without our mark.
+fn prune(out: &Path) {
+    let real = |p: &Path| {
+        std::fs::symlink_metadata(p)
+            .ok()
+            .filter(|m| !m.is_symlink())
+    };
+    if real(out).is_none() {
+        return;
+    }
+    for dir in std::fs::read_dir(out).into_iter().flatten().flatten() {
+        let dir = dir.path();
+        let old = real(&dir).is_some_and(|m| m.is_dir())
+            && real(&dir.join(MARK))
+                .and_then(|m| m.modified().ok()?.elapsed().ok())
+                .is_some_and(|age| age > KEEP);
+        // `remove_dir_all` removes a link inside, not what it points to.
+        if old && let Err(e) = std::fs::remove_dir_all(&dir) {
+            tracing::warn!("old compile commands {}: {e}", dir.display());
+        }
     }
 }
 
@@ -184,16 +229,19 @@ pub fn write(env: &Env, root: &Path, project: &Path) -> std::io::Result<Prepared
         .collect();
     let text = serde_json::to_string_pretty(&commands)?;
     let out = dir.join("compile_commands.json");
+    std::fs::create_dir_all(&dir)?;
+    mark(&dir)?;
     // An unchanged file keeps its time, so clangd does not load it again.
     if std::fs::read_to_string(&out).ok().as_deref() != Some(&text) {
-        std::fs::create_dir_all(&dir)?;
         std::fs::write(&out, text)?;
     }
+    let mut inputs = eval.inputs;
+    inputs.push((out.clone(), stamp(&out)));
     Ok(Prepared {
         project: project.to_path_buf(),
         dir,
         files: eval.sources.into_iter().map(|(f, _)| f).collect(),
-        inputs: eval.inputs,
+        inputs,
     })
 }
 

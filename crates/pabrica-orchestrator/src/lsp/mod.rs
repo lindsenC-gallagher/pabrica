@@ -73,6 +73,8 @@ pub const METHODS: [&str; 12] = [
 /// The real programs, found by [`Places`].
 pub struct SystemLaunch {
     pub places: Places,
+    /// pabrica's cache folder, for clangd's compile commands and index.
+    pub cache: PathBuf,
 }
 
 impl Launch for SystemLaunch {
@@ -102,8 +104,7 @@ impl Launch for SystemLaunch {
     }
 
     fn vs(&self) -> Option<vcxproj::Env> {
-        let data = self.places.tools.as_ref()?.parent()?;
-        Some(vcxproj::Env::system(data))
+        Some(vcxproj::Env::system(&self.cache))
     }
 }
 
@@ -205,6 +206,10 @@ impl Hub {
         } else {
             self.cpp_project(row, root, path).await
         };
+        if let Some(p) = &project {
+            let dir = p.dir.clone();
+            let _ = tokio::task::spawn_blocking(move || vcxproj::used(&dir)).await;
+        }
         let args = match project {
             // The index gives definitions and references in the project's other files.
             Some(p) => vec![

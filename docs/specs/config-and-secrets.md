@@ -19,6 +19,7 @@
 |---|---|---|
 | Config and themes | `$XDG_CONFIG_HOME/pabrica` or `~/.config/pabrica` | `PABRICA_CONFIG_DIR` |
 | Database, worktrees, attachments, logs | `$XDG_DATA_HOME/pabrica` or `~/.local/share/pabrica` | `PABRICA_DATA_DIR` |
+| Files pabrica can make again (clangd's compile commands and index) | `$XDG_CACHE_HOME/pabrica`, else `%LOCALAPPDATA%\pabrica` on Windows and `~/.cache/pabrica` elsewhere | none |
 | Socket (Unix) | `$XDG_RUNTIME_DIR/pabrica.sock`, else the data folder | `PABRICA_SOCKET` |
 
 **Demo profile (U6).** `pabrica --demo` swaps every `pabrica` above for `pabrica-demo`: `~/.config/pabrica-demo`, `~/.local/share/pabrica-demo`, socket `pabrica-demo-<user>` (pipe) or `pabrica-demo.sock`, and keystore service `pabrica-demo`. The `PABRICA_*` overrides still win. Its lock is `pabrica.lock` in the demo data folder, so it runs next to the normal app.

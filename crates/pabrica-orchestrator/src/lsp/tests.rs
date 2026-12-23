@@ -439,7 +439,7 @@ fn vs_repo() -> (tempfile::TempDir, PathBuf, vcxproj::Env) {
     git(&["init", "-q"]);
     git(&["add", "."]);
     let env = vcxproj::Env {
-        out: tmp.path().join("data"),
+        out: tmp.path().join("cache"),
         system: vec![PathBuf::from("vc-include")],
         msc: Some("1951".into()),
     };
@@ -603,4 +603,64 @@ async fn clangd_gets_the_projects_commands_and_a_changed_project_file_writes_the
     hub.open(&row, &cpp, String::new()).await;
     let ws = launch.wss.lock().unwrap().last().unwrap().clone();
     assert_eq!(ws.args, ["--background-index=false"]);
+}
+
+#[tokio::test]
+async fn opening_a_cpp_file_removes_project_folders_unused_for_30_days_and_follows_no_link() {
+    let (tmp, root, env) = vs_repo();
+    let (hub, launch, _, _, _) = hub();
+    *launch.vs.lock().unwrap() = Some(env.clone());
+    // A marked folder, last used this many days ago.
+    let folder = |dir: PathBuf, days: u64| {
+        std::fs::create_dir_all(dir.join("index")).unwrap();
+        std::fs::write(dir.join("index").join("a.idx"), "").unwrap();
+        let mark = std::fs::File::create(dir.join("last-used")).unwrap();
+        let then = std::time::SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+        mark.set_modified(then).unwrap();
+        dir
+    };
+    let link = |to: &Path, at: &Path| {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([at, to])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    };
+    let old = folder(env.out.join("Old-1"), 31);
+    let recent = folder(env.out.join("Recent-1"), 29);
+    let unmarked = env.out.join("notes");
+    std::fs::create_dir_all(&unmarked).unwrap();
+    let outside = folder(tmp.path().join("outside"), 90);
+    let linked = env.out.join("Linked-1");
+    link(&outside, &linked);
+    link(&outside, &old.join("inner"));
+
+    let row = RowId::from("row_vs");
+    hub.set_root(&row, root.clone());
+    let cpp = root.join("App").join("Door").join("Door.cpp");
+    hub.open(&row, &cpp, String::new()).await;
+    assert!(!old.exists());
+    assert!(recent.exists() && unmarked.exists());
+    assert!(std::fs::symlink_metadata(&linked).is_ok(), "a link stays");
+    assert!(outside.join("index").join("a.idx").exists());
+
+    // The project in use keeps its folder, however old its mark was.
+    let own = launch.wss.lock().unwrap()[0].args[0].clone();
+    let own = PathBuf::from(own.strip_prefix("--compile-commands-dir=").unwrap());
+    folder(own.clone(), 31);
+    hub.open(&row, &cpp, String::new()).await;
+    assert!(own.join("compile_commands.json").exists());
+    // Cleared by hand, it comes back at the next request.
+    std::fs::remove_dir_all(&own).unwrap();
+    hub.request(&row, &cpp, "textDocument/hover", json!({}))
+        .await
+        .unwrap();
+    assert!(own.join("compile_commands.json").exists());
 }

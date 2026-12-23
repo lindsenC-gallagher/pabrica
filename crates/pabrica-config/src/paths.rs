@@ -80,6 +80,24 @@ impl Paths {
         Self::resolve_for(&SystemEnv, profile)
     }
 
+    /// `profile`'s folder for files pabrica can make again: on this PC only, never in the data
+    /// folder, which may be synced.
+    pub fn cache_dir(env: &dyn Env, profile: Profile) -> PathBuf {
+        let var = |k: &str| env.var(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        var("XDG_CACHE_HOME")
+            .or_else(|| cfg!(windows).then(|| var("LOCALAPPDATA")).flatten())
+            .unwrap_or_else(|| {
+                let home = env.home_dir().unwrap_or_else(|| PathBuf::from("."));
+                home.join(".cache")
+            })
+            .join(profile.name())
+    }
+
+    /// The process profile's cache folder, from the real environment.
+    pub fn cache_dir_from_system() -> PathBuf {
+        Self::cache_dir(&SystemEnv, profile())
+    }
+
     pub fn config_file(&self) -> PathBuf {
         self.config_dir.join("config.yaml")
     }
@@ -217,6 +235,31 @@ mod tests {
         assert_eq!(p.socket, "custom");
         let p = Paths::resolve(&MapEnv::new("/home/me").with("XDG_CONFIG_HOME", ""));
         assert_eq!(p.config_dir, PathBuf::from("/home/me/.config/pabrica"));
+    }
+
+    #[test]
+    fn the_cache_is_local_to_the_pc_and_apart_for_the_demo() {
+        let env = MapEnv::new("/home/me")
+            .with("LOCALAPPDATA", "/local")
+            .with("PABRICA_DATA_DIR", "/onedrive/pabrica");
+        let base = PathBuf::from(if cfg!(windows) {
+            "/local"
+        } else {
+            "/home/me/.cache"
+        });
+        assert_eq!(
+            Paths::cache_dir(&env, Profile::Normal),
+            base.join("pabrica")
+        );
+        assert_eq!(
+            Paths::cache_dir(&env, Profile::Demo),
+            base.join("pabrica-demo")
+        );
+        let env = env.with("XDG_CACHE_HOME", "/cache");
+        assert_eq!(
+            Paths::cache_dir(&env, Profile::Normal),
+            PathBuf::from("/cache").join("pabrica")
+        );
     }
 
     #[test]

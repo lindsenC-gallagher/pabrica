@@ -23,7 +23,8 @@ fn hub() -> (Arc<Hub>, EventBus) {
         places.bundled.insert(0, d.into());
     }
     let bus = EventBus::default();
-    let hub = Hub::new(Arc::new(SystemLaunch { places }), bus.clone());
+    let cache = std::env::temp_dir().join("pabrica-lsp-real");
+    let hub = Hub::new(Arc::new(SystemLaunch { places, cache }), bus.clone());
     hub.set_root(&RowId::from("row_cc"), REPO.into());
     (hub, bus)
 }
@@ -225,7 +226,8 @@ async fn cpp_on_command_centre() {
     let bus = EventBus::default();
     let notes = bus.subscribe(Topics::of(&[Topic::Lsp]));
     let places = Places::system(data.path());
-    let hub = Hub::new(Arc::new(SystemLaunch { places }), bus);
+    let cache = data.path().to_path_buf();
+    let hub = Hub::new(Arc::new(SystemLaunch { places, cache }), bus);
     let row = RowId::from("row_cc");
     hub.set_root(&row, REPO.into());
     let mut probes =
