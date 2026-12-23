@@ -355,6 +355,7 @@ impl Sidebar {
         let paused = self.queue.as_ref().is_some_and(|q| q.paused);
         let ask_keys = keys_of(&AskClaude, cx).unwrap_or_default();
         let search_keys = keys_of(&OpenPalette, cx).unwrap_or_default();
+        let queue_keys = keys_of(&keymap::ToggleQueue, cx).unwrap_or_default();
 
         let queue_button = Button::new("queue-toggle")
             .icon(if paused {
@@ -365,9 +366,9 @@ impl Sidebar {
             .ghost()
             .xsmall()
             .tooltip(if paused {
-                "Resume the queue"
+                format!("Resume the queue  {queue_keys}")
             } else {
-                "Pause the queue"
+                format!("Pause the queue  {queue_keys}")
             })
             .on_click(cx.listener(|s, _, _, cx| s.toggle_queue(cx)));
         // One icon per group; stacked on the collapsed rail.

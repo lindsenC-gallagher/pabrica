@@ -35,7 +35,7 @@ pub fn hover_button(
                 .icon(IconName::Copy)
                 .ghost()
                 .xsmall()
-                .tooltip("Copy")
+                .tooltip("Copy  Y")
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))

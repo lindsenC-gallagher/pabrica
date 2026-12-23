@@ -293,6 +293,19 @@ pub fn undo_last(cx: &mut App) -> bool {
     current(cx).is_some_and(|l| l.update(cx, |l, cx| l.undo(None, cx)))
 }
 
+/// Hides the newest one. False when none shows.
+pub fn hide_last(cx: &mut App) -> bool {
+    current(cx).is_some_and(|l| {
+        l.update(cx, |l, cx| {
+            let last = l.items.last().map(|i| i.id);
+            if let Some(id) = last {
+                l.dismiss(id, cx);
+            }
+            last.is_some()
+        })
+    })
+}
+
 /// `todo 'Buy milk'` style quoting for labels, cut to stay on one line.
 pub fn quoted(text: &str) -> String {
     let t: String = text.chars().take(60).collect();
@@ -363,6 +376,7 @@ impl Render for UndoList {
                             .child(
                                 Button::new(SharedString::from(format!("undo-close-{id}")))
                                     .icon(gpui_component::IconName::Close)
+                                    .tooltip(crate::toast::hide_tip("Hide", cx))
                                     .ghost()
                                     .xsmall()
                                     .on_click(cx.listener(move |l, _, _, cx| {

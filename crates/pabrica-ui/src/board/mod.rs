@@ -49,6 +49,8 @@ pub struct BoardView {
     aside: Vec<Entity<DetailPane>>,
     /// The kind a quick-added row gets without a `kind:` prefix.
     new_row_kind: RowKind,
+    #[cfg(test)]
+    form: Option<gpui::WeakEntity<new_row::NewRowForm>>,
     /// Repos from config, for the new-row form, and the one picked there.
     repos: Vec<RepoId>,
     /// Each repo's `origin` URL, so a pasted link picks its repo.
@@ -183,6 +185,8 @@ impl BoardView {
             detail: None,
             aside: Vec::new(),
             new_row_kind: RowKind::Feature,
+            #[cfg(test)]
+            form: None,
             repos: Vec::new(),
             repo_remotes: Vec::new(),
             new_row_repo: None,
@@ -639,6 +643,39 @@ impl BoardView {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_row_form_kind(&self, cx: &gpui::App) -> Option<RowKind> {
+        Some(self.form.as_ref()?.upgrade()?.read(cx).kind)
+    }
+
+    /// `e`: the button on the selected card, `Try again` or `Resume`.
+    pub(crate) fn try_again_selected(&mut self, cx: &mut Context<Self>) {
+        let Some((id, failed, paused)) = self.selected_task().and_then(|id| {
+            let (_, t) = self.task_view(&id)?;
+            let failed = matches!(
+                t.task.block,
+                Some(pabrica_core::BlockReason::AgentFailed { .. })
+            );
+            Some((id.clone(), failed, t.queue_paused))
+        }) else {
+            return;
+        };
+        if failed {
+            self.try_again(id, cx);
+        } else if paused {
+            cx.dispatch_action(&crate::keymap::ToggleQueue);
+        }
+    }
+
+    pub(crate) fn try_again(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        let cmd = Command::TaskRetry {
+            id,
+            note: None,
+            fresh: false,
+        };
+        self.send(vec![cmd], "Trying again", cx);
+    }
+
     pub(crate) fn show_task(&mut self, id: TaskId, cx: &mut Context<Self>) {
         self.select(Sel::Task(id), cx);
         self.open_selected(cx);
@@ -810,6 +847,10 @@ impl BoardView {
             },
         );
         self._subs.push(sub);
+        #[cfg(test)]
+        {
+            self.form = Some(form.downgrade());
+        }
         let board = self.focus.clone();
         window.open_dialog(cx, move |d, _, _| {
             let board = board.clone();

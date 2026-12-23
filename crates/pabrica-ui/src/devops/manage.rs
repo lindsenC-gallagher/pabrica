@@ -331,6 +331,32 @@ impl DevopsPage {
         cx.notify();
     }
 
+    pub(super) fn managing(&self) -> bool {
+        self.view == pabrica_core::DevopsView::Dashboards && self.manage.is_some()
+    }
+
+    pub(super) fn editing(&self) -> bool {
+        self.manage.as_ref().is_some_and(|m| m.editor.is_some())
+    }
+
+    /// Esc: out of the editor, else out of the manage panel.
+    pub(super) fn leave_manage(&mut self, cx: &mut Context<Self>) {
+        let editor = self.manage.as_mut().and_then(|m| m.editor.take());
+        if editor.is_none() {
+            self.manage = None;
+        }
+        cx.notify();
+    }
+
+    /// `Ctrl+N`: a panel in the editor, else a log dashboard.
+    pub(super) fn add_in_manage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing() {
+            self.add_panel(window, cx);
+        } else {
+            self.new_log(window, cx);
+        }
+    }
+
     fn open_manage(&mut self, note: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.reload_log_files();
         self.reload_metric_files();
@@ -506,7 +532,7 @@ impl DevopsPage {
         self.refresh_manage(Some(note), window, cx);
     }
 
-    fn new_prometheus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn new_prometheus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = "New dashboard";
         let path = pabrica_config::new_dashboard_path(&dir(), title);
         let d = MetricsDashboard {
@@ -545,7 +571,19 @@ impl DevopsPage {
         cx.notify();
     }
 
-    fn save_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let p = MetricsPanel {
+            title: "New panel".into(),
+            kind: PanelKind::Timeseries,
+            query: "up".into(),
+            unit: None,
+            width: 6,
+        };
+        let form = panel_form(&p, window, cx);
+        self.with_editor(cx, |e| e.panels.push(form));
+    }
+
+    pub(super) fn save_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = self.manage.as_ref().and_then(|m| m.editor.as_ref()) else {
             return;
         };
@@ -680,7 +718,6 @@ impl DevopsPage {
                 list = list.child(row);
             }
         }
-        let dir = dir();
         v_flex()
             .id("devops-manage")
             .size_full()
@@ -701,6 +738,7 @@ impl DevopsPage {
                     .child(
                         Button::new("manage-new-prom")
                             .label("New Prometheus dashboard")
+                            .child(crate::keymap::key_hint("Alt+Y"))
                             .small()
                             .outline()
                             .on_click(cx.listener(|this, _, window, cx| this.new_prometheus(window, cx))),
@@ -708,6 +746,7 @@ impl DevopsPage {
                     .child(
                         Button::new("manage-new-log")
                             .label("New log dashboard")
+                            .child(crate::keymap::key_hint("Ctrl+N"))
                             .small()
                             .outline()
                             .on_click(cx.listener(|this, _, window, cx| this.new_log(window, cx))),
@@ -715,16 +754,15 @@ impl DevopsPage {
                     .child(
                         Button::new("manage-folder")
                             .label("Open folder")
+                            .child(crate::keymap::key_hint("Ctrl+Shift+O"))
                             .small()
                             .ghost()
-                            .on_click(move |_, _, cx| {
-                                let _ = std::fs::create_dir_all(&dir);
-                                cx.open_with_system(&dir);
-                            }),
+                            .on_click(|_, _, cx| open_folder(cx)),
                     )
                     .child(
                         Button::new("manage-close")
                             .label("Done")
+                            .child(crate::keymap::key_hint("Ctrl+E"))
                             .small()
                             .primary()
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_manage(window, cx))),
@@ -850,6 +888,7 @@ impl DevopsPage {
                     .child(
                         Button::new("editor-save")
                             .label("Save")
+                            .child(crate::keymap::key_hint("Ctrl+S"))
                             .small()
                             .primary()
                             .on_click(cx.listener(|this, _, window, cx| this.save_editor(window, cx))),
@@ -857,14 +896,10 @@ impl DevopsPage {
                     .child(
                         Button::new("editor-cancel")
                             .label("Cancel")
+                            .child(crate::keymap::key_hint("Esc"))
                             .small()
                             .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(m) = &mut this.manage {
-                                    m.editor = None;
-                                }
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.leave_manage(cx))),
                     ),
             )
             .children(
@@ -886,23 +921,20 @@ impl DevopsPage {
                 h_flex().child(
                     Button::new("editor-add")
                         .label("Add panel")
+                            .child(crate::keymap::key_hint("Ctrl+N"))
                         .small()
                         .outline()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let p = MetricsPanel {
-                                title: "New panel".into(),
-                                kind: PanelKind::Timeseries,
-                                query: "up".into(),
-                                unit: None,
-                                width: 6,
-                            };
-                            let form = panel_form(&p, window, cx);
-                            this.with_editor(cx, |e| e.panels.push(form));
-                        })),
+                        .on_click(cx.listener(|this, _, window, cx| this.add_panel(window, cx))),
                 ),
             )
             .into_any_element()
     }
+}
+
+pub(super) fn open_folder(cx: &mut App) {
+    let dir = dir();
+    let _ = std::fs::create_dir_all(&dir);
+    cx.open_with_system(&dir);
 }
 
 fn panel_form(p: &MetricsPanel, window: &mut Window, cx: &mut Context<DevopsPage>) -> PanelForm {

@@ -560,9 +560,9 @@ impl Workspace {
                                 if self.devops.read(cx).view()
                                     == pabrica_core::DevopsView::Dashboards
                                 {
-                                    "Manage dashboards"
+                                    "Manage dashboards  Ctrl+E"
                                 } else {
-                                    "DevOps settings: environments and Prometheus"
+                                    "DevOps settings: environments and Prometheus  Ctrl+E"
                                 },
                             )
                             .on_click(cx.listener(|this, _, window, cx| {

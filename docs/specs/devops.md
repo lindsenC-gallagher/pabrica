@@ -39,6 +39,14 @@ The **Logs** entry and `Ctrl+2` show DevOps's own Logs view, below. The top-leve
 | `Ctrl+Enter` | Search (Logs) |
 | `Ctrl+S` | Save the search to a dashboard (Logs) |
 | `Ctrl+N` / `Ctrl+Shift+Delete` | New / delete dashboard |
+| `Ctrl+E` | Manage dashboards; on the other views, the DevOps settings |
+| `Alt+Y` / `Ctrl+N` / `Ctrl+Shift+O` | In Manage: new Prometheus dashboard, new log dashboard, open the folder |
+| `Ctrl+S` / `Ctrl+N` / `Esc` | In the dashboard editor: save, add a panel, cancel |
+| `Alt+N` / `Alt+O` | On a Prometheus dashboard: pick the time range, pick the auto refresh |
+| `Alt+,` / `Alt+.` / `Alt+Z` | Move back or forward by the range, zoom out |
+| `Alt+U` / `Shift+F5` | UTC or local time, reload the dashboard files |
+| `Alt+X` | Open the pod in a tab |
+| `Ctrl+O` | Open PagerDuty |
 | `Ctrl+Shift+L` | AWS sign-in |
 
 **Kubernetes**

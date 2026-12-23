@@ -530,6 +530,7 @@ impl Workspace {
                 .child(
                     Button::new(("tab-close", i))
                         .icon(IconName::Close)
+                        .tooltip(close_tip(cx))
                         .ghost()
                         .xsmall()
                         .on_click(cx.listener(move |ws, _, _, cx| {
@@ -563,6 +564,7 @@ impl Workspace {
                 .child(
                     Button::new("tab-term-close")
                         .icon(IconName::Close)
+                        .tooltip(close_tip(cx))
                         .ghost()
                         .xsmall()
                         .on_click(cx.listener(|ws, _, _, cx| {
@@ -592,6 +594,7 @@ impl Workspace {
                 .child(
                     Button::new("tab-preview-close")
                         .icon(IconName::Close)
+                        .tooltip(close_tip(cx))
                         .ghost()
                         .xsmall()
                         .on_click(cx.listener(|ws, _, _, cx| ws.close_preview(cx))),
@@ -634,4 +637,10 @@ pub(super) fn session_focus(pane: &DetailPane, cx: &gpui::App) -> gpui::FocusHan
         Some(t) => t.focus_handle(cx),
         None => pane.focus_handle(cx),
     }
+}
+
+/// `Close  Ctrl+W`: the key closes the tab in front.
+fn close_tip(cx: &gpui::App) -> String {
+    let keys = crate::keymap::ActiveKeys::get(cx).label(&crate::keymap::CloseAppTab);
+    format!("Close  {}", keys.unwrap_or_default())
 }

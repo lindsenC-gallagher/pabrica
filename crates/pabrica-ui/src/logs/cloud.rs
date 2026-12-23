@@ -440,6 +440,11 @@ impl LogsPage {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn cloud_mode(&self) -> LogMode {
+        self.cloud.form.mode
+    }
+
     pub(super) fn toggle_mode(&mut self, cx: &mut Context<Self>) {
         if self.cloud_open && self.cloud.source == Source::CloudWatch {
             let mode = &mut self.cloud.form.mode;

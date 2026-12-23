@@ -201,6 +201,26 @@ impl DetailPane {
         false
     }
 
+    /// `text` in each box that a key can send from: my reply on a thread, or the task's.
+    #[cfg(test)]
+    pub(crate) fn wait_with_text(&mut self, text: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.target, DetailTarget::Row(_)) {
+            let detail = serde_json::json!({ "snapshot": self.pr_snap, "author": "",
+                "body_md": "", "checks": [], "comments": [], "threads": [{ "id": "T1",
+                    "resolved": false, "comments": [] }] });
+            self.pr = Some(serde_json::from_value(detail).unwrap());
+            self.type_thread_reply(text, w, cx);
+            if let Some(r) = &mut self.thread_reply {
+                r.draft = Some(text.into());
+            }
+        } else {
+            self.type_reply(text, w, cx);
+            if let Some(p) = &self.post {
+                (p.input).update(cx, |i, cx| i.set_value(text.to_owned(), w, cx));
+            }
+        }
+    }
+
     fn draft_drawn(&mut self, b: gpui::Bounds<gpui::Pixels>) {
         let Some(r) = &mut self.thread_reply else {
             return;

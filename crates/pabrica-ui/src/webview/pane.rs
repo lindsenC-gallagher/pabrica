@@ -746,6 +746,7 @@ impl WebPane {
                 Button::new("prs-home")
                     .icon(IconName::Inbox)
                     .label("Back to inbox")
+                    .child(crate::keymap::key_hint("Alt+Home"))
                     .tooltip("Back to the PR inbox")
                     .tooltip_placement(Placement::Right)
                     .ghost()
@@ -765,6 +766,7 @@ impl WebPane {
                 Button::new("prs-browser")
                     .icon(IconName::ExternalLink)
                     .label("Open in browser")
+                    .child(crate::keymap::key_hint("Ctrl+O"))
                     .tooltip("Open in your browser  Ctrl+O")
                     .tooltip_placement(Placement::Left)
                     .ghost()
@@ -855,7 +857,10 @@ impl WebPane {
             .child(
                 Button::new("web-browser")
                     .icon(IconName::ExternalLink)
-                    .when(!self.narrow.get(), |b| b.label("Open in browser"))
+                    .when(!self.narrow.get(), |b| {
+                        b.label("Open in browser")
+                            .child(crate::keymap::key_hint("Ctrl+O"))
+                    })
                     .tooltip("Open in your browser  Ctrl+O")
                     .tooltip_placement(Placement::Left)
                     .ghost()

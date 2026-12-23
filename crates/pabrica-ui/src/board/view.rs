@@ -380,6 +380,7 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                     .on_action(
                         cx.listener(|this, _: &UpdateBranch, _, cx| this.update_branch(None, cx)),
                     )
+                    .on_action(cx.listener(|this, _: &TryAgain, _, cx| this.try_again_selected(cx)))
                     .on_action(cx.listener(|this, _: &OpenShell, window, cx| {
                         if this.detail.is_none() {
                             this.open_selected(cx);
@@ -1256,9 +1257,10 @@ fn card(
             .max_w_full()
             .accessibility_label(label.clone())
             .child(div().min_w_0().truncate().child(label))
+            .when(selected, |b| b.child(crate::keymap::key_hint("A")))
             .xsmall()
             .ghost()
-            .tooltip("Assign")
+            .tooltip("Who does it")
             .dropdown_menu(move |mut menu, _, _| {
                 for (name, agent) in &choices {
                     let (board, task, agent) = (board.clone(), task.clone(), agent.clone());
@@ -1373,17 +1375,13 @@ fn card(
                         move || format!("retry-{}", id.0)
                     })
                     .label("Try again")
+                    .when(selected, |b| b.child(crate::keymap::key_hint("E")))
                     .xsmall()
                     .ghost()
                     .tooltip("Resume the same session. Open the task to add a note or start over.")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let cmd = pabrica_core::Command::TaskRetry {
-                            id: retry_id.clone(),
-                            note: None,
-                            fresh: false,
-                        };
-                        this.send(vec![cmd], "Trying again", cx);
-                    })),
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.try_again(retry_id.clone(), cx)),
+                    ),
             ),
         );
     }
@@ -1406,6 +1404,7 @@ fn card(
                             move || format!("resume-{}", id.0)
                         })
                         .label("Resume")
+                        .when(selected, |b| b.child(crate::keymap::key_hint("E")))
                         .xsmall()
                         .ghost()
                         .tooltip("Resume the queue")
@@ -1434,11 +1433,10 @@ fn card(
                             move || format!("waits-{}", id.0)
                         })
                         .label(name.clone())
+                        .when(selected, |b| b.child(crate::keymap::key_hint("W")))
                         .xsmall()
                         .ghost()
-                        .tooltip(format!(
-                            "Agents do one task per row at a time. Open {name} (W)"
-                        ))
+                        .tooltip(format!("Agents do one task per row at a time. Open {name}"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.show_task(wait_id.clone(), cx)

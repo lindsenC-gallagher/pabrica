@@ -75,6 +75,7 @@ pub(super) fn bar(cx: &mut App) -> Option<AnyElement> {
             .child(
                 Button::new("devops-pd-open-web")
                     .label("Open PagerDuty")
+                    .child(crate::keymap::key_hint("Ctrl+O"))
                     .primary()
                     .tooltip(crate::webview::link_tip(&url))
                     .on_click(move |ev, _, cx| crate::webview::open_click(&url, ev, cx)),
@@ -87,6 +88,13 @@ pub(super) fn bar(cx: &mut App) -> Option<AnyElement> {
             )
             .into_any_element(),
     )
+}
+
+/// Opens the page of PagerDuty here, once its address is known.
+pub(super) fn open(cx: &mut App) {
+    if let Some(url) = cx.try_global::<PdWeb>().and_then(|p| p.url.clone()) {
+        crate::webview::open_here(&url, cx);
+    }
 }
 
 #[cfg(test)]

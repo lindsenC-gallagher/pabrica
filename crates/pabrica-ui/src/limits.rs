@@ -52,6 +52,20 @@ impl LimitsBanner {
     }
 }
 
+impl LimitsBanner {
+    /// Hides the bar until usage changes. False when it does not show.
+    pub fn hide(&mut self, cx: &mut Context<Self>) -> bool {
+        let now = chrono::Utc::now();
+        let shows = self.dismissed.as_ref() != Some(&self.limits)
+            && limit_warning(&self.limits, THRESHOLD, now, crate::history::local_tz()).is_some();
+        if shows {
+            self.dismissed = Some(self.limits.clone());
+            cx.notify();
+        }
+        shows
+    }
+}
+
 impl Render for LimitsBanner {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.dismissed.as_ref() == Some(&self.limits) {
@@ -79,10 +93,9 @@ impl Render for LimitsBanner {
                     .icon(IconName::Close)
                     .ghost()
                     .xsmall()
-                    .tooltip("Hide until usage changes")
+                    .tooltip(crate::toast::hide_tip("Hide until usage changes", cx))
                     .on_click(cx.listener(|s, _, _, cx| {
-                        s.dismissed = Some(s.limits.clone());
-                        cx.notify();
+                        s.hide(cx);
                     })),
             )
             .into_any_element()

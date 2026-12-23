@@ -122,6 +122,7 @@ gpui::actions!(
         Open,
         OpenInBrowser,
         OpenInSystemBrowser,
+        CopyLink,
         FocusFilter,
         LeaveFilter,
         ClearFilters,
@@ -156,6 +157,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("enter", Open, c),
         KeyBinding::new("o", OpenInBrowser, c),
         KeyBinding::new("ctrl-o", OpenInSystemBrowser, c),
+        KeyBinding::new("y", CopyLink, c),
         KeyBinding::new("/", FocusFilter, c),
         KeyBinding::new("escape", ClearFilters, c),
         KeyBinding::new("1", Kind1, c),
@@ -412,7 +414,7 @@ impl HistoryPage {
                     .small()
                     .when(on, |b| b.primary())
                     .when(!on, |b| b.ghost())
-                    .tooltip(format!("{}", i + 1))
+                    .child(crate::keymap::key_hint(&(i + 1).to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(k, cx))),
             );
         }
@@ -609,6 +611,11 @@ impl Render for HistoryPage {
                             this.open_in_browser(false, cx)
                         }),
                     )
+                    .on_action(cx.listener(|this, _: &CopyLink, _, cx| {
+                        if let Some((_, link)) = this.selected().and_then(|e| copy_items(e).pop()) {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+                        }
+                    }))
                     .on_action(cx.listener(|this, _: &OpenInSystemBrowser, _, cx| {
                         this.open_in_browser(true, cx)
                     }))

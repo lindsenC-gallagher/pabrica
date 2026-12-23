@@ -23,6 +23,28 @@ This spec also covers the sidebar, because recent items live there.
 - `Alt+Left` and `Alt+Right` move through what you opened in this run, like a browser.
 - `Ctrl+Tab` switches to the previous item, and holding `Ctrl` while pressing `Tab` walks further back.
 
+**Every button shows a key (both styles, 2026-12-23)**
+
+A button with words shows its key on itself. An icon shows it in the tooltip. In a list of cards, only the picked one shows it. The test `every_button_shows_a_key` opens every page, pane and dialog. It fails on a button with no key, and on a key that nothing answers. It prints the few buttons left out, each with its reason.
+
+| Where | Keys |
+|---|---|
+| Notices, anywhere | `Ctrl+Alt+H` hide the newest, `Ctrl+Alt+Enter` its first button, `Ctrl+Alt+S` snooze it, `Ctrl+Alt+B` restore a backup |
+| Sidebar | `Ctrl+Alt+T` what agents do on their own |
+| PRs page | `Alt+Home` back to the inbox |
+| Board | `E` try a failed task again, or resume its queue |
+| New row | `Alt+1` to `Alt+6` pick the kind, `Alt+O` open the row that exists, `Ctrl+Enter` create |
+| Detail pane | `Shift+X` close the row, `Shift+A` pick the agent, `Ctrl+Shift+T` take over or hand back, `Ctrl+Shift+H` hand back a session with no terminal open, `Shift+Esc` drop what you type |
+| Detail pane, a task | `M Z` snooze a merge, `M O` what it waits on, `M A` accept the first decision |
+| Detail pane, a PR | `M D` check the description, `M W` check the work item, `M S` summarise, `M R` review, `M P` summary page, `M T` resolved threads, `M L` translations, `M C` draft a comment, `M Y` draft a reply |
+| My waiting reply | `A` post, `E` edit, `B` throw away |
+| Chat | `1` to `9` ask a suggestion, `Alt+Y` / `Alt+N` allow or deny a call, `Alt+A` post a draft, `W` plain words, `B` reject it, `Y` copy, `C` context |
+| History | `Y` copy the link |
+| Todo | `Y` copy the title |
+| Timesheet | `Shift+O` Outlook, `P` OnePlan, `N` start a rules file |
+
+DevOps and Logs have their own tables in [devops.md](devops.md) and [logs.md](logs.md).
+
 **Keys of a question (both styles, 2026-12-23)**
 
 A question can open while you type, so no answer that changes anything has a plain key or Enter.

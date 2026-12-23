@@ -69,6 +69,7 @@ gpui::actions!(
         Search,
         SaveToDashboard,
         NewDashboard,
+        Manage,
         DeleteDashboard,
         IncidentDown,
         IncidentUp,
@@ -81,7 +82,18 @@ gpui::actions!(
         OpenRow,
         ExpandRow,
         CollapseRow,
-        LeaveTable
+        LeaveTable,
+        PickRange,
+        PickRefresh,
+        RangeBack,
+        RangeForward,
+        ZoomOut,
+        ToggleUtc,
+        ReloadFiles,
+        NewPrometheus,
+        OpenFolder,
+        PodInTab,
+        OpenPagerduty
     ]
 );
 
@@ -102,6 +114,7 @@ const MODE_KEYS: &str = "alt-m";
 const SEARCH_KEYS: &str = "ctrl-enter";
 const SAVE_KEYS: &str = "ctrl-s";
 const NEW_DASH_KEYS: &str = "ctrl-n";
+const MANAGE_KEYS: &str = "ctrl-e";
 const DELETE_DASH_KEYS: &str = "ctrl-shift-delete";
 const ACK_KEYS: &str = "ctrl-shift-a";
 const RESOLVE_KEYS: &str = "ctrl-shift-r";
@@ -145,6 +158,7 @@ fn bind(cx: &mut App) {
         K::new(SEARCH_KEYS, Search, c),
         K::new(SAVE_KEYS, SaveToDashboard, c),
         K::new(NEW_DASH_KEYS, NewDashboard, c),
+        K::new(MANAGE_KEYS, Manage, c),
         K::new(DELETE_DASH_KEYS, DeleteDashboard, c),
         K::new("alt-down", IncidentDown, c),
         K::new("alt-up", IncidentUp, c),
@@ -158,6 +172,17 @@ fn bind(cx: &mut App) {
         K::new("l", ExpandRow, Some(TABLE)),
         K::new("h", CollapseRow, Some(TABLE)),
         K::new("escape", LeaveTable, Some(TABLE)),
+        K::new("alt-n", PickRange, c),
+        K::new("alt-o", PickRefresh, c),
+        K::new("alt-,", RangeBack, c),
+        K::new("alt-.", RangeForward, c),
+        K::new("alt-z", ZoomOut, c),
+        K::new("alt-u", ToggleUtc, c),
+        K::new("shift-f5", ReloadFiles, c),
+        K::new("alt-y", NewPrometheus, c),
+        K::new("ctrl-shift-o", OpenFolder, c),
+        K::new("alt-x", PodInTab, c),
+        K::new("ctrl-o", OpenPagerduty, c),
     ]);
 }
 
@@ -1372,13 +1397,20 @@ impl DevopsPage {
             self.trace = None;
             self.lines_cursor = None;
             cx.notify();
-        } else if self.view == DevopsView::Dashboards && self.manage.is_some() {
-            self.manage = None;
-            cx.notify();
+        } else if self.managing() {
+            self.leave_manage(cx);
         } else if self.view == DevopsView::Dashboards && !self.metrics_legend.is_empty() {
             self.clear_legends(cx);
         } else {
             cx.propagate();
+        }
+    }
+
+    fn pod_to_tab(&mut self, cx: &mut Context<Self>) {
+        if !self.pod_in_tab {
+            self.pod_in_tab = true;
+            cx.emit(DevopsEvent::PodTab);
+            cx.notify();
         }
     }
 
@@ -1746,6 +1778,7 @@ impl DevopsPage {
         tabs = tabs.child(
             Button::new("devops-manage-dash")
                 .icon(gpui_component::IconName::Settings)
+                .child(hint(MANAGE_KEYS))
                 .label("Manage")
                 .small()
                 .ghost()
@@ -2044,6 +2077,7 @@ impl DevopsPage {
                 .gap_1()
                 .child(
                     Button::new("devops-favs")
+                        .child(hint(FAVS_KEYS))
                         .label("★ Favourites")
                         .small()
                         .selected(!all)
@@ -2307,16 +2341,13 @@ impl DevopsPage {
                 h.child(
                     Button::new("devops-pod-tab")
                         .label("In a tab")
+                        .child(hint("alt-x"))
                         .small()
                         .ghost()
                         .tooltip(
                             "Open the pod in an app tab of its own; closing the tab docks it again",
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.pod_in_tab = true;
-                            cx.emit(DevopsEvent::PodTab);
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.pod_to_tab(cx))),
                 )
             })
             .when(!self.pod_in_tab, |h| {
@@ -2604,6 +2635,7 @@ impl DevopsPage {
             .child(chips)
             .child(
                 Button::new("devops-mode-insights")
+                    .child(hint(MODE_KEYS))
                     .label("Insights")
                     .small()
                     .selected(mode == LogMode::Insights)
@@ -3366,6 +3398,37 @@ impl Render for DevopsPage {
             .on_action(cx.listener(|this, _: &CollapseRow, _, cx| this.act_on_row(Some(false), cx)))
             .on_action(cx.listener(|this, _: &LeaveTable, w, cx| w.focus(&this.focus, cx)))
             .on_action(cx.listener(|this, _: &OpenColumns, w, cx| this.open_columns(w, cx)))
+            .on_action(cx.listener(|this, _: &PickRange, w, cx| this.pick_range(w, cx)))
+            .on_action(cx.listener(|this, _: &PickRefresh, w, cx| this.pick_refresh(w, cx)))
+            .on_action(cx.listener(|this, _: &RangeBack, _, cx| this.shift_range(false, cx)))
+            .on_action(cx.listener(|this, _: &RangeForward, _, cx| this.shift_range(true, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_out(cx)))
+            .on_action(cx.listener(|this, _: &ToggleUtc, _, cx| {
+                if this.on_metrics() {
+                    this.set_utc(!this.cfg.utc, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ReloadFiles, _, cx| this.reload_files(cx)))
+            .on_action(cx.listener(|this, _: &NewPrometheus, w, cx| {
+                if this.managing() && !this.editing() {
+                    this.new_prometheus(w, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenFolder, _, cx| {
+                if this.managing() {
+                    manage::open_folder(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PodInTab, _, cx| {
+                if this.view == DevopsView::Kubernetes && this.open_pod.is_some() {
+                    this.pod_to_tab(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenPagerduty, _, cx| {
+                if this.view == DevopsView::Pagerduty {
+                    pd_web::open(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleFavourites, _, cx| {
                 if this.view == DevopsView::Kubernetes && !this.cfg.kube.favourites.is_empty() {
                     this.set_show_all(!this.cfg.kube.show_all, cx);
@@ -3390,14 +3453,25 @@ impl Render for DevopsPage {
                     this.run_logs(cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &SaveToDashboard, _, cx| {
-                if this.view == DevopsView::Logs {
+            .on_action(cx.listener(|this, _: &SaveToDashboard, window, cx| {
+                if this.managing() {
+                    this.save_editor(window, cx);
+                } else if this.view == DevopsView::Logs {
                     let q = this.current_query(cx);
                     this.save_panel(logs_panel(&q), cx)
                 }
             }))
-            .on_action(cx.listener(|this, _: &NewDashboard, _, cx| {
+            .on_action(cx.listener(|this, _: &Manage, window, cx| {
                 if this.view == DevopsView::Dashboards {
+                    this.toggle_manage(window, cx);
+                } else {
+                    cx.emit(DevopsEvent::Go(Route::Settings(Some("devops".into()))));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewDashboard, window, cx| {
+                if this.managing() {
+                    this.add_in_manage(window, cx);
+                } else if this.view == DevopsView::Dashboards {
                     this.new_dashboard(cx);
                 }
             }))

@@ -232,6 +232,8 @@ pub struct Sidebar {
     active: Vec<ActiveAgent>,
     recent_scroll: gpui::ScrollHandle,
     agents_scroll: gpui::ScrollHandle,
+    /// The token menu is open.
+    token_open: bool,
     _watch: Task<()>,
 }
 
@@ -301,6 +303,7 @@ impl Sidebar {
             container_agents: Default::default(),
             containers_up: Default::default(),
             _docker: None,
+            token_open: false,
             _watch: watch,
         };
         s.refresh(cx);
@@ -468,6 +471,11 @@ impl Sidebar {
         .detach();
     }
 
+    pub fn toggle_token_menu(&mut self, cx: &mut Context<Self>) {
+        self.token_open = !self.token_open;
+        cx.notify();
+    }
+
     /// The Agents header's menu: what runs by itself and spends tokens. A popover of boxes, not a
     /// menu, so it stays open while you tick; Esc or a click outside closes it.
     fn token_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -477,8 +485,20 @@ impl Sidebar {
             .icon(gpui_kit_assets::IconName::SlidersHorizontal)
             .ghost()
             .xsmall()
-            .tooltip("What agents do on their own (spends tokens)");
+            .tooltip(format!(
+                "What agents do on their own, which spends tokens  {}",
+                keys_of(&crate::keymap::ToggleTokenMenu, cx).unwrap_or_default()
+            ));
+        let shut = this.clone();
         Popover::new("token-popover")
+            .open(self.token_open)
+            .on_open_change(move |open, _, cx| {
+                let open = *open;
+                let _ = shut.update(cx, |s, cx| {
+                    s.token_open = open;
+                    cx.notify();
+                });
+            })
             .anchor(gpui::Anchor::BottomLeft)
             .trigger(trigger)
             .content(move |_, _, cx| {

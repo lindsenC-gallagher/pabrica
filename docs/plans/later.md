@@ -9,7 +9,7 @@ Ideas and leftovers we agreed to park. Newest first.
 - **Files tab: two rows on one folder keep one unsaved text for each file (2026-12-23).** When both rows have edits to the same file and both tabs close, only the last one's text is kept. Keep one for each row, or ask on the second close.
 
 - **Tests for what I keep correcting (retro, 2026-12-23).** These rules are written down and still got broken, so each needs a test.
-  - **Every button has a key:** a test that fails when a button has none. `every_page_has_a_shortcut` covers pages only.
+  - **Every button has a key:** a test that fails when a button has none. **Done (2026-12-23).** `every_button_shows_a_key`. Left: sorting a table by its heading has no key, because the library draws that button. `every_page_has_a_shortcut` covers pages only.
   - **The keyboard cursor is always visible (K8):** walk each page with `j`, and fail when the focused item is off screen or has no highlight.
   - **Shared keys do the same on every page (K9):** one table of `/`, `d`, `u`, `Ctrl+F`, `Ctrl+B`, `[` and `]` in `docs/AGENTS.md`, and a test that every page answers them.
   - **Dev containers:** Take over and Open terminal both run inside the container of the repo.

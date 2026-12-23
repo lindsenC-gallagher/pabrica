@@ -302,6 +302,28 @@ impl Workspace {
             if let Some(r) = self.sidebar.read(cx).recent_route(j) {
                 self.go(r, window, cx);
             }
+        } else if is(&keymap::HideNotice) {
+            // The newest first; the bars at the top come last.
+            let _ = self.toasts.update(cx, |t, cx| t.hide_front(cx))
+                || crate::undo::hide_last(cx)
+                || self.limits.update(cx, |l, cx| l.hide(cx))
+                || self.restore.update(cx, |r, cx| r.hide(cx));
+        } else if is(&keymap::PressNotice) {
+            // Later: the button may open an item, which updates this workspace.
+            let toasts = self.toasts.clone();
+            window.defer(cx, move |window, cx| {
+                toasts.update(cx, |t, cx| t.press_front(window, cx))
+            });
+        } else if is(&keymap::SnoozeNotice) {
+            self.toasts.update(cx, |t, cx| t.snooze_front(window, cx));
+        } else if is(&keymap::RestoreBackup) {
+            self.restore.update(cx, |r, cx| r.press(cx));
+        } else if is(&keymap::ToggleTokenMenu) {
+            self.sidebar.update(cx, |s, cx| s.toggle_token_menu(cx));
+        } else if is(&keymap::PageHome) {
+            if let Some(p) = self.shown_web(cx) {
+                p.update(cx, |p, cx| p.go_home(cx));
+            }
         } else if is(&keymap::UndoDelete) {
             crate::undo::undo_last(cx);
         } else if is(&Quit) {

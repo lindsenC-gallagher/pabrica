@@ -43,6 +43,7 @@ gpui::actions!(
         Snooze,
         AddLink,
         OpenLink,
+        CopyTitle,
         Delete,
         Undo,
         Filter,
@@ -123,6 +124,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("s", Snooze, l),
         KeyBinding::new("l", AddLink, l),
         KeyBinding::new("o", OpenLink, l),
+        KeyBinding::new("y", CopyTitle, l),
         KeyBinding::new("delete", Delete, l),
         KeyBinding::new("ctrl-z", Undo, l),
         KeyBinding::new("u", Undo, l),
@@ -1890,6 +1892,12 @@ impl Render for TodoPage {
             .on_action(cx.listener(|this, _: &AddLink, window, cx| {
                 if let Some(id) = this.sel.clone() {
                     this.open_prompt(PromptKind::Link(id), window, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopyTitle, _, cx| {
+                if let Some(t) = this.selected() {
+                    let title = t.todo.title.clone();
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(title));
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenLink, window, cx| {

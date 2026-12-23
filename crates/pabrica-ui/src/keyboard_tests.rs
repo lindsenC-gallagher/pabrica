@@ -9,6 +9,8 @@ use crate::keymap::{self, KeymapStyle};
 
 #[path = "keyboard_tests/answers.rs"]
 mod answers;
+#[path = "keyboard_tests/buttons.rs"]
+mod buttons;
 
 /// The fake engine behind the window, for [`settle`].
 struct TestEngine(pabrica_core::EngineHandle);
@@ -25,7 +27,13 @@ pub(super) fn open_with(
     app: &mut gpui::TestAppContext,
     state: FakeState,
 ) -> (Entity<Workspace>, &mut VisualTestContext) {
-    let engine = FakeEngine::start_with(state);
+    open_on(app, FakeEngine::start_with(state))
+}
+
+fn open_on(
+    app: &mut gpui::TestAppContext,
+    engine: pabrica_core::EngineHandle,
+) -> (Entity<Workspace>, &mut VisualTestContext) {
     app.update(|cx| {
         gpui_component::init(cx);
         keymap::bind(cx);

@@ -1,17 +1,65 @@
 //! The keys that buttons of cards, forms, notices and the pane got do what the button does.
 
+use std::sync::{Arc, Mutex};
+
 use gpui::{Focusable as _, VisualTestContext};
 use gpui_component::WindowExt as _;
-use pabrica_core::fixtures::FakeState;
-use pabrica_core::{EntityRef, TaskKind};
+use pabrica_core::fixtures::{FakeEngine, FakeState};
+use pabrica_core::{BlockReason, Command, EngineHandle, EntityRef, RowKind, TaskKind, TaskStatus};
 
-use super::{big_stack, open, open_detail, open_with, settle, settle_until};
+use super::{big_stack, open, open_detail, open_with, settle, settle_until, task_status};
 use crate::keymap::{self, KeymapStyle};
 
 const STYLES: [KeymapStyle; 2] = [KeymapStyle::Vim, KeymapStyle::Default];
 
 fn dialog_open(cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| window.has_active_dialog(cx))
+}
+
+#[test]
+fn e_on_the_board_tries_a_failed_task_again() {
+    big_stack(|| {
+        let mut state = FakeState::sample();
+        let t = (state.tasks.iter_mut())
+            .find(|t| t.kind == TaskKind::HumanReview && t.status == TaskStatus::Waiting)
+            .unwrap();
+        t.kind = TaskKind::Plan;
+        t.status = TaskStatus::Blocked;
+        t.block = Some(BlockReason::AgentFailed { error: "x".into() });
+        let id = t.id.clone();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, state);
+        let board = ws.read_with(cx, |w, _| w.board.clone());
+        board.update(cx, |b, cx| {
+            b.select_entity(&EntityRef::Task(id.clone()), cx)
+        });
+        cx.update(|window, cx| window.focus(&board.focus_handle(cx), cx));
+        cx.simulate_keystrokes("e");
+        settle_until(cx, |cx| task_status(&ws, &id, cx) == TaskStatus::Waiting);
+        assert_eq!(task_status(&ws, &id, cx), TaskStatus::Waiting);
+    });
+}
+
+#[test]
+fn the_new_row_form_takes_alt_and_a_number() {
+    big_stack(|| {
+        for style in STYLES {
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open(&mut app);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            let board = ws.read_with(cx, |w, _| w.board.clone());
+            cx.update(|window, cx| window.focus(&board.focus_handle(cx), cx));
+            for (i, kind) in RowKind::ALL.into_iter().enumerate() {
+                cx.simulate_keystrokes("n");
+                settle(cx);
+                cx.simulate_keystrokes(&format!("alt-{}", i + 1));
+                let picked = board.read_with(cx, |b, cx| b.new_row_form_kind(cx));
+                assert_eq!(picked, Some(kind), "{style:?}");
+                cx.simulate_keystrokes("escape");
+                settle(cx);
+            }
+        }
+    });
 }
 
 #[test]
@@ -27,6 +75,37 @@ fn a_number_asks_a_suggestion_in_an_empty_chat() {
             chat.read_with(cx, |c, _| !c.convo.messages.is_empty())
         });
         assert!(chat.read_with(cx, |c, _| !c.convo.messages.is_empty()));
+    });
+}
+
+/// The newest notice, whatever has the keys.
+#[test]
+fn ctrl_alt_keys_work_the_front_notice_and_leave_the_others() {
+    big_stack(|| {
+        for style in STYLES {
+            for (key, left) in [("ctrl-alt-h", 1), ("ctrl-alt-enter", 1), ("ctrl-alt-s", 2)] {
+                let mut app = gpui::TestAppContext::single();
+                let (ws, cx) = open(&mut app);
+                cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+                let engine = ws.read_with(cx, |w, _| w.engine.clone());
+                for title in ["one", "two"] {
+                    let note = Command::Notify {
+                        title: title.into(),
+                        body: "b".into(),
+                        target: Some(EntityRef::Row("row_feature".into())),
+                    };
+                    engine.call_blocking(note).unwrap();
+                }
+                settle(cx);
+                let toasts = ws.read_with(cx, |w, _| w.toasts.clone());
+                let shown = |cx: &mut VisualTestContext| toasts.read_with(cx, |t, _| t.titles());
+                assert_eq!(shown(cx), ["one", "two"]);
+                cx.simulate_keystrokes(key);
+                settle(cx);
+                assert_eq!(shown(cx), ["one", "two"][..left], "{key} in {style:?}");
+                assert_eq!(dialog_open(cx), key == "ctrl-alt-s", "{key} in {style:?}");
+            }
+        }
     });
 }
 
@@ -130,6 +209,100 @@ fn a_chat_key_brings_its_card_into_view_before_it_acts() {
             cx.simulate_keystrokes(key);
             settle_until(cx, sent);
             assert!(sent(cx), "{key} does nothing once the card shows");
+        }
+    });
+}
+
+const MINE: &str = "typed by me";
+
+/// The sample engine, and the text of every command sent to it.
+fn tapped(state: FakeState) -> (EngineHandle, Arc<Mutex<Vec<String>>>) {
+    let (fake, seen) = (
+        FakeEngine::start_with(state),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let (handle, inbox) = EngineHandle::channel();
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        while let Ok(env) = inbox.requests.recv() {
+            let text = serde_json::to_string(&env.command).unwrap();
+            log.lock().unwrap().push(text);
+            let _ = env.reply.send(fake.call_blocking(env.command));
+        }
+    });
+    (handle, seen)
+}
+
+/// Every key of the pane, with the text it could send on another tab: nothing goes out.
+#[test]
+fn no_key_sends_text_that_is_on_another_tab() {
+    big_stack(|| {
+        for style in STYLES {
+            let mut state = FakeState::sample();
+            let t = &mut state.tasks[0];
+            (t.kind, t.status) = (TaskKind::AddressComment, TaskStatus::Blocked);
+            t.block = Some(BlockReason::ReplyDraft);
+            let task = EntityRef::Task(t.id.clone());
+            let (engine, seen) = tapped(state);
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = super::open_on(&mut app, engine);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            let mut keys: Vec<String> = cx.update(|_, cx| {
+                let bound = cx.key_bindings();
+                let bound = bound.borrow();
+                let pane = bound.bindings().filter(|b| {
+                    let at = b.predicate().map(|p| p.to_string());
+                    at.is_some_and(|p| p.contains("Detail") && !p.contains("Detail > Input"))
+                });
+                let text = |b: &gpui::KeyBinding| {
+                    let keys = b
+                        .keystrokes()
+                        .iter()
+                        .map(|k| k.inner().unparse(gpui::OperatingSystem::Windows));
+                    keys.collect::<Vec<_>>().join(" ")
+                };
+                pane.map(text).collect()
+            });
+            keys.sort();
+            keys.dedup();
+            assert!(keys.len() > 40, "{keys:?}");
+            for (at, home) in [(EntityRef::Row("row_review".into()), 4), (task, 0)] {
+                for key in &keys {
+                    for tab in [0, 1].into_iter().filter(|t| *t != home) {
+                        cx.update(|window, cx| window.close_all_dialogs(cx));
+                        open_detail(&ws, at.clone(), cx);
+                        let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+                        // Its text is loaded and drawn once, as when I typed it.
+                        pane.update(cx, |p, cx| p.set_tab(home, cx));
+                        settle(cx);
+                        pane.update_in(cx, |p, window, cx| {
+                            p.wait_with_text(MINE, window, cx);
+                            p.set_tab(tab, cx);
+                            window.focus(&p.focus_handle(cx), cx);
+                        });
+                        settle(cx);
+                        seen.lock().unwrap().clear();
+                        cx.simulate_keystrokes(key);
+                        settle(cx);
+                        let sent = seen.lock().unwrap().join("\n");
+                        assert!(!sent.contains(MINE), "{key} on tab {tab} of {at:?}: {sent}");
+                    }
+                }
+            }
+            // With the text on screen, a key does send it.
+            open_detail(&ws, EntityRef::Row("row_review".into()), cx);
+            let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+            pane.update_in(cx, |p, window, cx| {
+                p.set_tab(4, cx);
+                p.wait_with_text(MINE, window, cx);
+                window.focus(&p.focus_handle(cx), cx);
+            });
+            for _ in 0..2 {
+                settle(cx);
+                cx.simulate_keystrokes("a");
+            }
+            settle(cx);
+            assert!(seen.lock().unwrap().join("\n").contains(MINE), "{style:?}");
         }
     });
 }

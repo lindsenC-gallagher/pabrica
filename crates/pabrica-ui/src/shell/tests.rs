@@ -220,6 +220,8 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "chat::PlainWords",
         "chat::RejectDraft",
         "chat::CopyMessage",
+        // It starts an agent.
+        "board::TryAgain",
         "chat::OpenLinkOutside",
         // Enter on the chat's cursor: it opens a link there.
         "chat::StartTyping",
@@ -239,6 +241,11 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "detail::SummaryPage",
         "detail::DraftComment",
         "detail::DraftReply",
+        "devops::NewPrometheus",
+        "devops::OpenFolder",
+        "devops::OpenPagerduty",
+        "devops::PickRange",
+        "devops::PickRefresh",
         "detail::Approve",
         "detail::Close",
         "detail::CloseTask",
@@ -294,6 +301,7 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "history::Open",
         "history::OpenInBrowser",
         "history::OpenInSystemBrowser",
+        "history::CopyLink",
         "links::Open",
         "list::MoveDown",
         "list::MoveUp",
@@ -304,6 +312,7 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "logs::OpenFile",
         "logs::PickRecent",
         "logs::Read",
+        // It writes a file.
         "logs::SaveShownToFile",
         "pabrica::AskAbout",
         "pabrica::AskText",
@@ -311,6 +320,8 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "pabrica::Leader",
         "pabrica::NarrowPanel",
         "pabrica::OpenPageInBrowser",
+        "pabrica::PressNotice",
+        "pabrica::RestoreBackup",
         "pabrica::ToggleModalDetail",
         "pabrica::TogglePinDetail",
         "pabrica::TogglePinFeed",
@@ -337,6 +348,10 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "timesheet::MoveTaskDown",
         "timesheet::MoveTaskUp",
         "timesheet::NextDayType",
+        "timesheet::OpenOneplan",
+        "timesheet::OpenOutlook",
+        // It writes a file.
+        "timesheet::NewRules",
         "timesheet::ReadOutlook",
         "timesheet::SyncTasks",
         "timesheet::UndoMyChanges",
@@ -344,6 +359,7 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "todo::ChipRemove",
         "todo::Delete",
         "todo::OpenLink",
+        "todo::CopyTitle",
         "todo::Undo",
     ];
     let space = |name: &str| name.split("::").next().unwrap_or_default().to_owned();

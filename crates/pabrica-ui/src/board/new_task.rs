@@ -224,12 +224,14 @@ impl Render for NewTaskForm {
                 .child(
                     Button::new("nt-cancel")
                         .label("Cancel")
+                        .child(crate::keymap::key_hint("Esc"))
                         .ghost()
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(NewTaskEvent::Cancel))),
                 )
                 .child(
                     Button::new("nt-create")
                         .label("Add task")
+                        .child(crate::keymap::key_hint("Ctrl+Enter"))
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 ),

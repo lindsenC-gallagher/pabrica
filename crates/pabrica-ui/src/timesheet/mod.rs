@@ -806,7 +806,8 @@ impl TimesheetPage {
             .child(
                 Button::new("ts-this")
                     .label("This week")
-                    .tooltip("Back to this week (0)")
+                    .child(crate::keymap::key_hint("0"))
+                    .tooltip("Back to this week")
                     .ghost()
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -818,7 +819,8 @@ impl TimesheetPage {
             .child(
                 Button::new("ts-outlook")
                     .label("Read this week from Outlook")
-                    .tooltip("Reads your calendar in the signed-in Outlook web tab. Opens the tab first if there is none. (o)")
+                    .child(crate::keymap::key_hint("O"))
+                    .tooltip("Reads your calendar in the signed-in Outlook web tab. Opens the tab first if there is none.")
                     .outline()
                     .small()
                     .disabled(busy || !has_config)
@@ -827,7 +829,8 @@ impl TimesheetPage {
             .child(
                 Button::new("ts-sync")
                     .label("Sync tasks from OnePlan")
-                    .tooltip("Adds OnePlan's timesheet lines to the rules file, in OnePlan's order until you move one. (Shift+S)")
+                    .child(crate::keymap::key_hint("Shift+S"))
+                    .tooltip("Adds OnePlan's timesheet lines to the rules file, in OnePlan's order until you move one.")
                     .ghost()
                     .small()
                     .disabled(busy || !has_config)
@@ -836,7 +839,8 @@ impl TimesheetPage {
             .child(
                 Button::new("ts-fill")
                     .label("Fill OnePlan")
-                    .tooltip("Saves the hours below into OnePlan's timesheet. You submit it yourself. (Shift+F)")
+                    .child(crate::keymap::key_hint("Shift+F"))
+                    .tooltip("Saves the hours below into OnePlan's timesheet. You submit it yourself.")
                     .outline()
                     .small()
                     .disabled(busy || !has_config)
@@ -845,6 +849,7 @@ impl TimesheetPage {
             .child(
                 Button::new("ts-open-outlook")
                     .label("Outlook")
+                    .child(crate::keymap::key_hint("Shift+O"))
                     .tooltip("Open Outlook's calendar in a web tab")
                     .ghost()
                     .xsmall()
@@ -853,6 +858,7 @@ impl TimesheetPage {
             .child(
                 Button::new("ts-open-oneplan")
                     .label("OnePlan")
+                    .child(crate::keymap::key_hint("P"))
                     .tooltip("Open OnePlan in a web tab")
                     .ghost()
                     .xsmall()
@@ -887,7 +893,8 @@ impl TimesheetPage {
                     .child(
                         Button::new("ts-fill-yes")
                             .label("Fill")
-                            .tooltip("Fill OnePlan now (y)")
+                            .child(crate::keymap::key_hint("Y"))
+                            .tooltip("Fill OnePlan now")
                             .primary()
                             .xsmall()
                             .on_click(cx.listener(|this, _, _, cx| this.fill(cx))),
@@ -895,7 +902,8 @@ impl TimesheetPage {
                     .child(
                         Button::new("ts-fill-no")
                             .label("Cancel")
-                            .tooltip("Leave OnePlan as it is (Esc)")
+                            .child(crate::keymap::key_hint("Esc"))
+                            .tooltip("Leave OnePlan as it is")
                             .ghost()
                             .xsmall()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -949,6 +957,7 @@ impl TimesheetPage {
             h_flex().child(
                 Button::new("ts-new")
                     .label("Start a new rules file")
+                    .child(crate::keymap::key_hint("N"))
                     .primary()
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| this.create_config(cx))),
@@ -974,7 +983,10 @@ impl TimesheetPage {
             .map_or("Normal day".to_owned(), |t| self.task_name(t));
         Button::new(SharedString::from(format!("ts-day-{date}")))
             .label(label)
-            .tooltip("A normal day, or one task all day (d on the picked day)")
+            .when(self.cursor_day() == Some(date), |b| {
+                b.child(crate::keymap::key_hint("D"))
+            })
+            .tooltip("A normal day, or one task all day")
             .ghost()
             .xsmall()
             .dropdown_menu(move |mut menu, _, _| {
@@ -1118,7 +1130,8 @@ impl TimesheetPage {
                         .as_deref()
                         .map_or("Use the rule".to_owned(), |t| self.task_name(t))
                 })
-                .tooltip("Give the event to a task (t)")
+                .child(crate::keymap::key_hint("T"))
+                .tooltip("Give the event to a task")
                 .outline()
                 .small()
                 .dropdown_menu(move |mut menu, _, _| {
@@ -1182,7 +1195,8 @@ impl TimesheetPage {
                         } else {
                             "Leave it out"
                         })
-                        .tooltip("Leave the event out of the timesheet, or put it back (x)")
+                        .child(crate::keymap::key_hint("X"))
+                        .tooltip("Leave the event out of the timesheet, or put it back")
                         .ghost()
                         .xsmall()
                         .on_click(cx.listener(|this, _, _, cx| this.leave_out(cx))),
@@ -1194,7 +1208,8 @@ impl TimesheetPage {
                             "Always: events containing \"{}\"",
                             subject.to_lowercase()
                         ))
-                        .tooltip("Add a rule for events like this one (a)")
+                        .child(crate::keymap::key_hint("A"))
+                        .tooltip("Add a rule for events like this one")
                         .ghost()
                         .xsmall()
                         .on_click(
@@ -1207,7 +1222,8 @@ impl TimesheetPage {
                 bar = bar.child(
                     Button::new("ts-reset")
                         .label("Undo my changes")
-                        .tooltip("Back to what the rules say (u)")
+                        .child(crate::keymap::key_hint("U"))
+                        .tooltip("Back to what the rules say")
                         .ghost()
                         .xsmall()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1245,36 +1261,43 @@ impl TimesheetPage {
                         )
                 })
                 .when(!ignored, |bar| {
-                bar.child(
-                    Button::new("ts-up")
-                        .label("Move up")
-                        .tooltip("Move the task up the list; a sync keeps your order (Alt+K or Alt+Up)")
-                        .ghost()
-                        .xsmall()
-                        .on_click(cx.listener(|this, _, _, cx| this.move_task(false, cx))),
-                )
-                .child(
-                    Button::new("ts-down")
-                        .label("Move down")
-                        .tooltip("Move the task down the list; a sync keeps your order (Alt+J or Alt+Down)")
-                        .ghost()
-                        .xsmall()
-                        .on_click(cx.listener(|this, _, _, cx| this.move_task(true, cx))),
-                )
-            })
-            .when(!reserved, |bar| {
                     bar.child(
-                    Button::new("ts-ignore")
-                        .label(if ignored { "Use it again" } else { "Ignore this task" })
-                        .tooltip(if ignored {
-                            "Match and fill this task again (x)"
-                        } else {
-                            "No rule gives it events, and a fill leaves its OnePlan line alone (x)"
-                        })
-                        .ghost()
-                        .xsmall()
-                        .on_click(cx.listener(|this, _, _, cx| this.leave_out(cx))),
-                )
+                        Button::new("ts-up")
+                            .label("Move up")
+                            .child(crate::keymap::key_hint("Alt+K"))
+                            .tooltip("Move the task up the list; a sync keeps your order")
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, _, cx| this.move_task(false, cx))),
+                    )
+                    .child(
+                        Button::new("ts-down")
+                            .label("Move down")
+                            .child(crate::keymap::key_hint("Alt+J"))
+                            .tooltip("Move the task down the list; a sync keeps your order")
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, _, cx| this.move_task(true, cx))),
+                    )
+                })
+                .when(!reserved, |bar| {
+                    bar.child(
+                        Button::new("ts-ignore")
+                            .label(if ignored {
+                                "Use it again"
+                            } else {
+                                "Ignore this task"
+                            })
+                            .child(crate::keymap::key_hint("X"))
+                            .tooltip(if ignored {
+                                "Match and fill this task again"
+                            } else {
+                                "No rule gives it events, and a fill leaves its OnePlan line alone"
+                            })
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, _, cx| this.leave_out(cx))),
+                    )
                 }),
         )
     }

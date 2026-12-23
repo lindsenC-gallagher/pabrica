@@ -37,6 +37,31 @@ impl RestoreBanner {
         }
     }
 
+    /// Hides the bar. False when it does not show.
+    pub fn hide(&mut self, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        self.offer.is_some() && !std::mem::replace(&mut self.hidden, true)
+    }
+
+    /// A database copy waits for a restart.
+    fn can_restart(&self) -> bool {
+        let staged = self.offer.as_ref().is_some_and(|o| !o.config_only);
+        staged && self.note.as_ref().is_some_and(|n| n.ends_with("now."))
+    }
+
+    /// The key for the button the bar shows: Restore, then Restart now.
+    pub fn press(&mut self, cx: &mut Context<Self>) {
+        let done = self.offer.as_ref().is_none_or(|o| o.restored);
+        if self.hidden || done {
+            return;
+        }
+        match self.note {
+            None => self.restore(cx),
+            Some(_) if self.can_restart() => restart(cx),
+            Some(_) => {}
+        }
+    }
+
     fn restore(&mut self, cx: &mut Context<Self>) {
         let Some(offer) = self.offer.clone() else {
             return;
@@ -107,6 +132,9 @@ impl Render for RestoreBanner {
             return div().into_any_element();
         };
         let theme = cx.theme();
+        let keys = crate::keymap::ActiveKeys::get(cx)
+            .label(&crate::keymap::RestoreBackup)
+            .unwrap_or_default();
         let keep = Button::new("restore-offer-keep")
             .label(if self.note.is_some() || offer.restored {
                 "Close"
@@ -115,25 +143,27 @@ impl Render for RestoreBanner {
             })
             .ghost()
             .xsmall()
+            .child(crate::keymap::key_hint(&crate::toast::hide_keys(cx)))
             .on_click(cx.listener(|s, _, _, cx| {
-                s.hidden = true;
-                cx.notify();
+                s.hide(cx);
             }));
         let restart_now = Button::new("restore-offer-restart")
             .label("Restart now")
+            .child(crate::keymap::key_hint(&keys))
             .primary()
             .xsmall()
             .on_click(|_, _, cx| restart(cx));
-        let staged = self.note.is_some() && !offer.config_only;
+        let staged = self.can_restart();
         let action = match (&self.note, &offer.backup) {
             _ if offer.restored => div(),
             (Some(note), _) => h_flex()
                 .gap_2()
                 .child(SharedString::from(note.clone()))
-                .when(staged && note.ends_with("now."), |d| d.child(restart_now)),
+                .when(staged, |d| d.child(restart_now)),
             (None, Some(b)) => div().child(
                 Button::new("restore-offer-restore")
                     .label(restore_label(b))
+                    .child(crate::keymap::key_hint(&keys))
                     .danger()
                     .xsmall()
                     .on_click(cx.listener(|s, _, _, cx| s.restore(cx))),

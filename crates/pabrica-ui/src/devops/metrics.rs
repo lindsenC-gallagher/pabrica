@@ -73,6 +73,26 @@ fn latest(s: &MetricSeries) -> Option<f64> {
     s.points.last().map(|p| p.1)
 }
 
+/// A list to pick a time from by key.
+fn pick<T: Copy + 'static>(
+    title: &'static str,
+    presets: impl IntoIterator<Item = (&'static str, T)>,
+    window: &mut gpui::Window,
+    cx: &mut Context<DevopsPage>,
+    does: impl Fn(&mut DevopsPage, T, &mut Context<DevopsPage>) + Copy + 'static,
+) {
+    let items = presets.into_iter().map(|(label, value)| {
+        let me = cx.entity().downgrade();
+        crate::link_picker::Item {
+            label: label.into(),
+            does: std::rc::Rc::new(move |_, cx| {
+                let _ = me.update(cx, |this, cx| does(this, value, cx));
+            }),
+        }
+    });
+    crate::link_picker::open_titled(title, items.collect(), false, window, cx);
+}
+
 impl DevopsPage {
     pub(super) fn reload_metric_files(&mut self) {
         self.metric_files =
@@ -240,12 +260,68 @@ impl DevopsPage {
             .collect()
     }
 
+    /// A Prometheus dashboard is on show, so its keys work.
+    pub(super) fn on_metrics(&self) -> bool {
+        self.view == pabrica_core::DevopsView::Dashboards
+            && self.manage.is_none()
+            && self.picked_metrics().is_some()
+    }
+
+    pub(super) fn shift_range(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.on_metrics() {
+            let now = chrono::Utc::now().timestamp();
+            self.set_range(self.time_range().shift(now, forward), cx);
+        }
+    }
+
+    pub(super) fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        if self.on_metrics() {
+            let now = chrono::Utc::now().timestamp();
+            self.set_range(self.time_range().zoom_out(now), cx);
+        }
+    }
+
+    pub(super) fn reload_files(&mut self, cx: &mut Context<Self>) {
+        if self.on_metrics() {
+            self.reload_metric_files();
+            self.reload_log_files();
+            self.metrics_data.clear();
+            self.load_metrics(cx);
+        }
+    }
+
+    /// `Alt+N`: the time picker as a list for the keyboard.
+    pub(super) fn pick_range(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.on_metrics() {
+            pick("Time range", RANGE_PRESETS, window, cx, |this, secs, cx| {
+                this.set_range(TimeRange::Last(secs), cx)
+            });
+        }
+    }
+
+    /// `Alt+O`: how often to run the queries again.
+    pub(super) fn pick_refresh(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.on_metrics() {
+            pick(
+                "Auto refresh",
+                REFRESH_PRESETS,
+                window,
+                cx,
+                |this, secs, cx| {
+                    this.metrics_refresh = Some(secs);
+                    cx.notify();
+                },
+            );
+        }
+    }
+
     /// The time picker: Grafana's presets, ticked when one is in use.
     fn range_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity().downgrade();
         let current = self.time_range();
         Button::new("devops-metrics-range")
             .label(current.label(self.zone()))
+            .child(crate::keymap::key_hint("Alt+N"))
             .icon(gpui_component::IconName::Calendar)
             .small()
             .outline()
@@ -273,6 +349,7 @@ impl DevopsPage {
         };
         Button::new("devops-metrics-every")
             .label(label)
+            .child(crate::keymap::key_hint("Alt+O"))
             .small()
             .outline()
             .dropdown_menu(move |mut menu, _, _| {
@@ -325,6 +402,7 @@ impl DevopsPage {
                 let utc = self.cfg.utc;
                 Button::new("devops-metrics-zone")
                     .label(if utc { "UTC" } else { "Local time" })
+                    .child(crate::keymap::key_hint("Alt+U"))
                     .small()
                     .outline()
                     .tooltip(if utc {
@@ -339,36 +417,24 @@ impl DevopsPage {
                     .label("<")
                     .small()
                     .ghost()
-                    .tooltip("Move back by the range")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let r = this
-                            .time_range()
-                            .shift(chrono::Utc::now().timestamp(), false);
-                        this.set_range(r, cx);
-                    })),
+                    .tooltip("Move back by the range  Alt+,")
+                    .on_click(cx.listener(|this, _, _, cx| this.shift_range(false, cx))),
             )
             .child(
                 Button::new("devops-metrics-forward")
                     .label(">")
                     .small()
                     .ghost()
-                    .tooltip("Move forward by the range")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let r = this
-                            .time_range()
-                            .shift(chrono::Utc::now().timestamp(), true);
-                        this.set_range(r, cx);
-                    })),
+                    .tooltip("Move forward by the range  Alt+.")
+                    .on_click(cx.listener(|this, _, _, cx| this.shift_range(true, cx))),
             )
             .child(
                 Button::new("devops-metrics-zoom")
                     .label("Zoom out")
+                    .child(crate::keymap::key_hint("Alt+Z"))
                     .small()
                     .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let r = this.time_range().zoom_out(chrono::Utc::now().timestamp());
-                        this.set_range(r, cx);
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.zoom_out(cx))),
             )
             .child(
                 div()
@@ -379,6 +445,7 @@ impl DevopsPage {
             .child(
                 Button::new("devops-metrics-refresh")
                     .label("Refresh")
+                    .child(crate::keymap::key_hint("F5"))
                     .small()
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.load_metrics(cx))),
@@ -387,14 +454,10 @@ impl DevopsPage {
             .child(
                 Button::new("devops-metrics-reload")
                     .label("Reload files")
+                    .child(crate::keymap::key_hint("Shift+F5"))
                     .small()
                     .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.reload_metric_files();
-                        this.reload_log_files();
-                        this.metrics_data.clear();
-                        this.load_metrics(cx);
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.reload_files(cx))),
             );
         let error = self
             .metrics_custom_error

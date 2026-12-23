@@ -1,8 +1,8 @@
 //! The new-row dialog: kind, title, details, repo, PR or work item link, where it starts, YOLO, hold.
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Styled, Subscription, Task, Window, div, px,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -25,7 +25,7 @@ pub enum NewRowEvent {
 }
 
 pub struct NewRowForm {
-    kind: RowKind,
+    pub(super) kind: RowKind,
     title: Entity<InputState>,
     body: Entity<TextareaState>,
     link: Entity<InputState>,
@@ -286,9 +286,20 @@ impl NewRowForm {
                 this.submit(cx);
             }
         });
+        let done = cx.subscribe_in(&body, window, |this, _, ev: &InputEvent, _, cx| {
+            if let InputEvent::PressEnter {
+                secondary: true, ..
+            } = ev
+            {
+                this.submit(cx);
+            }
+        });
         let linked = cx.subscribe_in(&link, window, |this, _, ev: &InputEvent, window, cx| {
             match ev {
                 InputEvent::Change => this.link_changed(window, cx),
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } => this.submit(cx),
                 // Enter in Link moves on to the title.
                 InputEvent::PressEnter { .. } => this.title.update(cx, |s, cx| s.focus(window, cx)),
                 _ => {}
@@ -312,7 +323,7 @@ impl NewRowForm {
             lookup: None,
             looking: false,
             duplicate: None,
-            _subs: vec![enter, linked],
+            _subs: vec![enter, linked, done],
         }
     }
 
@@ -363,7 +374,6 @@ impl NewRowForm {
         } else {
             ("A row already has this link", "Open it")
         };
-        let row = d.row.clone();
         Some(
             h_flex()
                 .gap_2()
@@ -382,16 +392,44 @@ impl NewRowForm {
                 .child(
                     Button::new("nr-duplicate")
                         .label(label)
+                        .child(crate::keymap::key_hint("Alt+O"))
                         .primary()
                         .xsmall()
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(NewRowEvent::ShowExisting {
-                                row: row.clone(),
-                                reopen: d.closed,
-                            })
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.show_existing(cx))),
                 ),
         )
+    }
+
+    fn show_existing(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = &self.duplicate {
+            cx.emit(NewRowEvent::ShowExisting {
+                row: d.row.clone(),
+                reopen: d.closed,
+            })
+        }
+    }
+
+    fn set_kind(&mut self, k: RowKind, cx: &mut Context<Self>) {
+        self.kind = k;
+        self.start = StartAt::Auto;
+        cx.notify();
+    }
+
+    /// The form's own keys, which work while you type. False for any other key.
+    fn key(&mut self, k: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        if k.modifiers != gpui::Modifiers::alt() {
+            return false;
+        }
+        if k.key == "o" {
+            self.show_existing(cx);
+            return true;
+        }
+        let n = k.key.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+        let kind = n.and_then(|n| RowKind::ALL.into_iter().nth(n));
+        if let Some(kind) = kind {
+            self.set_kind(kind, cx);
+        }
+        kind.is_some()
     }
 
     fn title_help(&self) -> &'static str {
@@ -457,11 +495,8 @@ impl Render for NewRowForm {
             let b = Button::new(("nr-kind", i))
                 .label(k.label())
                 .small()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.kind = k;
-                    this.start = StartAt::Auto;
-                    cx.notify();
-                }));
+                .child(crate::keymap::key_hint(&format!("Alt+{}", i + 1)))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_kind(k, cx)));
             kinds = kinds.child(if this_kind(self, k) {
                 b.primary()
             } else {
@@ -501,6 +536,11 @@ impl Render for NewRowForm {
 
         let steps = start_steps_in(self.kind, &self.pipelines);
         let mut col = v_flex()
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                if this.key(&ev.keystroke, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .gap_3()
             .p_4()
             .w_full()
@@ -602,12 +642,14 @@ impl Render for NewRowForm {
                 .child(
                     Button::new("nr-cancel")
                         .label("Cancel")
+                        .child(crate::keymap::key_hint("Esc"))
                         .ghost()
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(NewRowEvent::Cancel))),
                 )
                 .child(
                     Button::new("nr-create")
                         .label("Add row")
+                        .child(crate::keymap::key_hint("Ctrl+Enter"))
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 ),

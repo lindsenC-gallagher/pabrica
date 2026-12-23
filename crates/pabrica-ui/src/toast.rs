@@ -152,6 +152,16 @@ pub enum ToastButton {
     Run(String, Box<Command>),
 }
 
+/// The key that hides the newest toast, undo or warning bar.
+pub fn hide_keys(cx: &App) -> String {
+    let keys = crate::keymap::ActiveKeys::get(cx).label(&crate::keymap::HideNotice);
+    keys.unwrap_or_default()
+}
+
+pub fn hide_tip(what: &str, cx: &App) -> String {
+    format!("{what}  {}", hide_keys(cx))
+}
+
 /// How long an Info toast stays.
 const AUTOHIDE: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -336,6 +346,70 @@ impl ToastStack {
         cx.notify();
     }
 
+    /// The toast the keys act on: the newest card, or the one the folded line names.
+    fn front(&self) -> Option<&Notification> {
+        let (cards, folded) = fold(&self.items, self.tight);
+        let id = cards.last().or(lead(&folded))?.id.clone();
+        self.items.iter().find(|n| n.id == id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn titles(&self) -> Vec<String> {
+        self.items.iter().map(|n| n.title.clone()).collect()
+    }
+
+    /// Hides the front toast. False when none shows.
+    pub fn hide_front(&mut self, cx: &mut Context<Self>) -> bool {
+        let id = self.front().map(|n| n.id.clone());
+        if let Some(id) = &id {
+            self.dismiss(id, cx);
+        }
+        id.is_some()
+    }
+
+    /// The front toast's first button.
+    pub fn press_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(n) = self.front().cloned() else {
+            return;
+        };
+        if let Some(b) = buttons(&n).first() {
+            self.press(&n, b, window, cx);
+        }
+    }
+
+    pub fn snooze_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.front().map(|n| n.id.clone()) {
+            self.snooze(id, window, cx);
+        }
+    }
+
+    fn press(
+        &mut self,
+        n: &Notification,
+        b: &ToastButton,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        mark_read(&self.engine, n.id.clone(), cx);
+        match b {
+            ToastButton::Open => {
+                if let Some(t) = n.target.clone() {
+                    (self.open.clone())(t, window, cx);
+                }
+            }
+            ToastButton::Run(_, command) => run(&self.engine, (**command).clone(), cx),
+        }
+        self.dismiss(&n.id, cx);
+    }
+
+    fn snooze(&mut self, id: NotificationId, window: &mut Window, cx: &mut Context<Self>) {
+        let (stack, gone) = (cx.entity().downgrade(), id.clone());
+        let then = move |_: &mut Window, cx: &mut App| {
+            let _ = stack.update(cx, |s, cx| s.dismiss(&gone, cx));
+        };
+        ask_snooze(&self.engine, id, then, window, cx);
+    }
+
     /// Drops toasts whose notification was handled elsewhere: resolved, read, dismissed or snoozed.
     pub fn prune(&mut self, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
@@ -444,7 +518,7 @@ impl ToastStack {
                         .icon(gpui_component::IconName::Close)
                         .ghost()
                         .xsmall()
-                        .tooltip("Hide this one. It stays in notifications.")
+                        .tooltip(hide_tip("Hide this one. It stays in notifications.", cx))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             cx.stop_propagation();
                             s.dismiss(&id, cx);
@@ -462,59 +536,45 @@ impl ToastStack {
             _ => theme.info,
         };
         let hovered = self.hovered.as_ref() == Some(&n.id);
+        // The keys act on the front toast, so only it shows them.
+        let front = self.front().is_some_and(|f| f.id == n.id);
+        let key = |a: &dyn gpui::Action| {
+            let keys = crate::keymap::ActiveKeys::get(cx).label(a);
+            crate::keymap::key_hint(&keys.unwrap_or_default())
+        };
         let mut row = h_flex().gap_2().mt_1();
         for (i, b) in buttons(n).into_iter().enumerate() {
             let label = match &b {
                 ToastButton::Open => "Open".to_owned(),
                 ToastButton::Run(l, _) => l.clone(),
             };
-            let (engine, id, target, open) = (
-                self.engine.clone(),
-                n.id.clone(),
-                n.target.clone(),
-                self.open.clone(),
-            );
+            let of = n.clone();
             let button = Button::new(SharedString::from(format!("toast-{}-{i}", n.id.0)))
                 .label(label)
                 .small()
                 .on_click(cx.listener(move |s, _, window, cx| {
                     // The toast lets clicks through, so its own buttons must not.
                     cx.stop_propagation();
-                    mark_read(&engine, id.clone(), cx);
-                    match &b {
-                        ToastButton::Open => {
-                            if let Some(t) = target.clone() {
-                                open(t, window, cx);
-                            }
-                        }
-                        ToastButton::Run(_, command) => run(&engine, (**command).clone(), cx),
-                    }
-                    s.dismiss(&id, cx);
+                    s.press(&of, &b, window, cx);
                 }));
             row = row.child(if i == 0 {
-                button.primary()
+                button
+                    .primary()
+                    .when(front, |b| b.child(key(&crate::keymap::PressNotice)))
             } else {
                 button.ghost()
             });
         }
-        let (engine, snooze_id) = (self.engine.clone(), n.id.clone());
+        let snooze_id = n.id.clone();
         row = row.child(
             Button::new(SharedString::from(format!("toast-snooze-{}", n.id.0)))
                 .label("Snooze…")
                 .small()
                 .ghost()
-                .on_click(cx.listener(move |_, _, window, cx| {
+                .when(front, |b| b.child(key(&crate::keymap::SnoozeNotice)))
+                .on_click(cx.listener(move |s, _, window, cx| {
                     cx.stop_propagation();
-                    let (stack, id) = (cx.entity().downgrade(), snooze_id.clone());
-                    ask_snooze(
-                        &engine,
-                        snooze_id.clone(),
-                        move |_, cx| {
-                            let _ = stack.update(cx, |s, cx| s.dismiss(&id, cx));
-                        },
-                        window,
-                        cx,
-                    );
+                    s.snooze(snooze_id.clone(), window, cx);
                 })),
         );
         let close_id = n.id.clone();
@@ -563,6 +623,7 @@ impl ToastStack {
                 format!("toast-x-{}", n.id.0),
                 Button::new(SharedString::from(format!("toast-close-{}", n.id.0)))
                     .icon(gpui_component::IconName::Close)
+                    .tooltip(hide_tip("Hide", cx))
                     .ghost()
                     .xsmall()
                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -1056,7 +1117,7 @@ impl Render for Feed {
                                     .icon(gpui_component::IconName::Close)
                                     .small()
                                     .ghost()
-                                    .tooltip("Close")
+                                    .tooltip("Close  Esc")
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FeedEvent::Close))),
                             ),
                     ),

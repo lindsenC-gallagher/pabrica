@@ -4,7 +4,7 @@
 use gpui::{App, Context, KeyBinding as K, Window};
 use pabrica_timesheet::jiff::civil::Date;
 
-use super::{Job, TimesheetPage, add_days, today};
+use super::{Job, TimesheetPage, add_days, oneplan, outlook, today};
 
 gpui::actions!(
     timesheet,
@@ -29,6 +29,9 @@ gpui::actions!(
         SyncTasks,
         FillOneplan,
         ConfirmFill,
+        OpenOutlook,
+        OpenOneplan,
+        NewRules,
         Cancel
     ]
 );
@@ -71,6 +74,9 @@ pub(super) fn bind(cx: &mut App) {
         K::new("shift-s", SyncTasks, c),
         K::new("shift-f", FillOneplan, c),
         K::new("y", ConfirmFill, c),
+        K::new("shift-o", OpenOutlook, c),
+        K::new("p", OpenOneplan, c),
+        K::new("n", NewRules, c),
         K::new("escape", Cancel, c),
     ]);
 }
@@ -79,6 +85,11 @@ pub(super) fn bind(cx: &mut App) {
 pub(super) fn on_keys<E: gpui::InteractiveElement>(el: E, cx: &mut Context<TimesheetPage>) -> E {
     el.on_action(cx.listener(|p, _: &PrevDay, w, cx| p.step_day(-1, w, cx)))
         .on_action(cx.listener(|p, _: &NextDay, w, cx| p.step_day(1, w, cx)))
+        .on_action(cx.listener(|p, _: &NewRules, _, cx| {
+            if p.config.is_none() {
+                p.create_config(cx);
+            }
+        }))
         .on_action(cx.listener(|p, _: &ItemUp, w, cx| p.step_item(false, w, cx)))
         .on_action(cx.listener(|p, _: &ItemDown, w, cx| p.step_item(true, w, cx)))
         .on_action(cx.listener(|p, _: &EditHours, w, cx| p.enter(w, cx)))
@@ -108,6 +119,8 @@ pub(super) fn on_keys<E: gpui::InteractiveElement>(el: E, cx: &mut Context<Times
                 p.fill(cx);
             }
         }))
+        .on_action(|_: &OpenOutlook, _, cx| crate::webview::open_here(outlook::OUTLOOK_URL, cx))
+        .on_action(|_: &OpenOneplan, _, cx| crate::webview::open_here(oneplan::ONEPLAN_URL, cx))
         .on_action(cx.listener(|p, _: &Cancel, _, cx| {
             let left = p.picking.take().is_some()
                 || std::mem::take(&mut p.confirm_fill)
