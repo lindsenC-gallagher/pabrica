@@ -360,6 +360,23 @@ fn origin(url: &str) -> String {
     }
 }
 
+/// The origin a request goes to, and the `Host` it names when that is another one: a proxy or a
+/// shared server passes the request on by that name.
+fn request_target(url: &str, headers: &[(String, String)]) -> String {
+    let mut to = origin(url);
+    for (_, v) in headers
+        .iter()
+        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("host"))
+    {
+        let scheme = to.split("://").next().unwrap_or("https");
+        if !v.contains(['/', '\\', '@', '?', '#']) && to == origin(&format!("{scheme}://{v}")) {
+            continue;
+        }
+        to.push_str(&format!(" (as host {})", name_text(v)));
+    }
+    to
+}
+
 /// A secret, what uses it and the host it goes to. A new use of a known host is new too.
 pub(crate) type Use = (Held, &'static str, String);
 
@@ -472,7 +489,7 @@ pub(crate) fn destinations(
                 };
                 // One that cannot be filled in, or has a secret or dynamic value in its host, is never sent either.
                 if let Ok(sent) = resolve(r, &f.variables, &vars, &note, &dynamic) {
-                    let to = origin(&sent.url);
+                    let to = request_target(&sent.url, &sent.headers);
                     out.extend(
                         used.take()
                             .into_iter()

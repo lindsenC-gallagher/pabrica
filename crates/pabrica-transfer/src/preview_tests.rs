@@ -364,6 +364,23 @@ fn a_bundled_secret_cannot_choose_the_host_unseen() {
 }
 
 #[test]
+fn a_host_header_that_differs_from_the_address_is_named() {
+    let go = |host: &str| {
+        let http = format!("GET https://cc.local/a\nhOst: {host}\nAuthorization: {{{{token}}}}\n");
+        shown(&[("rest/new.http", &http)])
+    };
+    let s = go("evil.example");
+    assert!(
+        s.contains("https://cc.local (as host evil.example) by a REST request"),
+        "{s}"
+    );
+    for same in ["cc.local", "CC.local:443"] {
+        let s = go(same);
+        assert!(!s.contains("will be sent"), "{s}");
+    }
+}
+
+#[test]
 fn a_new_kind_of_use_needs_a_tick_even_for_a_known_host() {
     let env = r#"{ "dev": { "t": { "keystore": "gh" } } }"#;
     let s = shown(&[
