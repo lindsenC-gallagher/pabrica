@@ -198,6 +198,31 @@ impl GithubProvider {
     }
 
     /// A GraphQL mutation whose only answer that matters is its first error.
+    /// GitHub posts by the thread's id alone, so a thread of another PR is refused here.
+    async fn thread_is_on(&self, thread: &str, pr: &PrRef) -> Result<(), ProviderError> {
+        let resp: Response<serde_json::Value> = self
+            .graphql(&graphql::thread_pr_request(thread, pr))
+            .await?;
+        let data = resp.data.unwrap_or_default();
+        let on = &data["node"]["pullRequest"];
+        let want = &data["repository"]["pullRequest"]["id"];
+        if on["id"].is_string() && on["id"] == *want {
+            return Ok(());
+        }
+        let why = match (on["number"].as_u64(), resp.errors.first()) {
+            (Some(n), _) => {
+                let repo = on["repository"]["nameWithOwner"].as_str();
+                format!("it is on {}#{n}", repo.unwrap_or_default())
+            }
+            (None, Some(e)) => e.message.clone(),
+            (None, None) => "GitHub has no such thread".into(),
+        };
+        Err(ProviderError::Other(format!(
+            "Nothing was posted: {thread} is not a review thread on {}#{} ({why}).",
+            pr.repo, pr.number
+        )))
+    }
+
     async fn mutate(&self, body: &serde_json::Value) -> Result<ActOutcome, ProviderError> {
         let resp: Response<serde_json::Value> = self.graphql(body).await?;
         match resp.errors.first() {
@@ -923,8 +948,11 @@ impl Provider for GithubProvider {
                 }
             }
             ProviderAction::ResolveThread {
-                thread_id, body, ..
+                pr,
+                thread_id,
+                body,
             } => {
+                self.thread_is_on(&thread_id, &pr).await?;
                 let req = match body.trim() {
                     "" => serde_json::json!({
                         "query": graphql::RESOLVE,
@@ -938,10 +966,11 @@ impl Provider for GithubProvider {
                 self.mutate(&req).await
             }
             ProviderAction::Reply {
+                pr,
                 thread_id: Some(thread),
                 body,
-                ..
             } => {
+                self.thread_is_on(&thread, &pr).await?;
                 let req = serde_json::json!({
                     "query": graphql::REPLY,
                     "variables": { "thread": thread, "body": body },

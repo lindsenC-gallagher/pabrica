@@ -184,6 +184,7 @@ Each PR and work item has its own chat, kept with the others. Claude drafts what
 **Rules**
 
 - Only the window posts. Claude has no command that posts: `chat.approve` is in `Command::UI_ONLY`.
+- **The thread must be on the PR.** GitHub posts to a review thread by its id alone, and Claude writes that id. So before every reply or resolve, the GitHub provider asks which PR the thread is on. If it is another PR, or GitHub cannot say, nothing is posted and the message says why. This covers cards, **Reply** in the PR pane, `pr.reply` and the replies agents post. GitLab's address names the merge request, and an id that could change that address is refused. Tests: `a_thread_on_another_pr_is_never_answered_or_resolved`, `a_thread_id_cannot_lead_to_another_merge_request`.
 - **Opt-out markers.** A description with `<!-- claude:no-update -->`, "do not update", "hands off" and the like (`core::description_opted_out`) is never overwritten. `chat::post` reads the PR fresh before it updates, so a marker added after the draft still counts. The system prompt also tells Claude not to propose one.
 - The footer is added once: a body that already says "Generated with Claude Code" is left as is.
 

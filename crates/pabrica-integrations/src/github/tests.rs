@@ -1043,10 +1043,62 @@ async fn ignore_bot_comments_drops_copilot_threads_only() {
     assert_eq!(thread_ids(&evs), vec![("PRRT_sam1".into(), false)]);
 }
 
+/// GitHub's answer to which PR a thread is on, and the id of the PR we mean to post to.
+fn on_pr(thread_pr: &str, pr: &str) -> crate::http::HttpResponse {
+    let v = serde_json::json!({ "data": {
+        "node": { "pullRequest": { "id": thread_pr, "number": 491, "repository": { "nameWithOwner": "acme/web" } } },
+        "repository": { "pullRequest": { "id": pr } },
+    } });
+    json(200, &v.to_string())
+}
+
+#[tokio::test]
+async fn a_thread_on_another_pr_is_never_answered_or_resolved() {
+    let no_thread = r#"{"data":{"node":null,"repository":{"pullRequest":{"id":"PR_490"}}},"errors":[{"message":"Could not resolve to a node"}]}"#;
+    let not_a_thread = r#"{"data":{"node":{},"repository":{"pullRequest":{"id":"PR_490"}}}}"#;
+    let no_pr = r#"{"data":{"node":{"pullRequest":{"id":"PR_491","number":491,"repository":{"nameWithOwner":"acme/web"}}},"repository":null}}"#;
+    for (answer, says) in [
+        (on_pr("PR_491", "PR_490"), "it is on acme/web#491"),
+        (json(200, no_thread), "Could not resolve to a node"),
+        (
+            json(200, not_a_thread),
+            "not a review thread on acme/web#490",
+        ),
+        (json(200, no_pr), "it is on acme/web#491"),
+        (json(500, "{}"), ""),
+    ] {
+        for resolve in [false, true] {
+            let fake = FakeTransport::new();
+            fake.on(Method::Post, GQL, answer.clone());
+            let (pr, thread) = (pr("acme/web", 490), "PRRT_x".to_owned());
+            let action = if resolve {
+                ProviderAction::ResolveThread {
+                    pr,
+                    thread_id: thread,
+                    body: String::new(),
+                }
+            } else {
+                ProviderAction::Reply {
+                    pr,
+                    thread_id: Some(thread),
+                    body: "Done.".into(),
+                }
+            };
+            let err = provider(&fake).act(action).await.unwrap_err().to_string();
+            assert!(err.contains(says), "{err}");
+            for r in fake.requests() {
+                let body = String::from_utf8(r.body.unwrap()).unwrap();
+                assert!(!body.contains("mutation"), "{says}: {body}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn resolve_thread_replies_then_resolves_in_one_mutation() {
     let fake = FakeTransport::new();
-    fake.on(Method::Post, GQL, ok("resolve_thread"));
+    fake.on(Method::Post, GQL, on_pr("PR_1", "PR_1"))
+        .on(Method::Post, GQL, ok("resolve_thread"));
     let gh = provider(&fake);
     gh.act(ProviderAction::ResolveThread {
         pr: pr("acme/web", 12),
@@ -1056,8 +1108,8 @@ async fn resolve_thread_replies_then_resolves_in_one_mutation() {
     .await
     .unwrap();
     let reqs = fake.requests();
-    assert_eq!(reqs.len(), 1);
-    let body: Value = serde_json::from_slice(reqs[0].body.as_ref().unwrap()).unwrap();
+    assert_eq!(reqs.len(), 2);
+    let body: Value = serde_json::from_slice(reqs[1].body.as_ref().unwrap()).unwrap();
     let q = body["query"].as_str().unwrap();
     assert!(
         q.contains("addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread")
@@ -1067,7 +1119,7 @@ async fn resolve_thread_replies_then_resolves_in_one_mutation() {
     assert_eq!(body["variables"]["body"], "Fixed: uses the global process.");
 
     let refused = FakeTransport::new();
-    refused.on(
+    refused.on(Method::Post, GQL, on_pr("PR_1", "PR_1")).on(
         Method::Post,
         GQL,
         json(
@@ -1283,7 +1335,10 @@ async fn a_branch_with_a_merge_queue_gets_the_pr_queued_not_merged() {
 #[tokio::test]
 async fn replies_comments_descriptions_and_diffs_go_to_the_right_routes() {
     let fake = FakeTransport::new();
-    fake.on(Method::Post, GQL, ok("resolve_thread"))
+    fake.on(Method::Post, GQL, on_pr("PR_1", "PR_1"))
+        .on(Method::Post, GQL, ok("resolve_thread"))
+        .on(Method::Post, GQL, on_pr("PR_1", "PR_1"))
+        .on(Method::Post, GQL, ok("resolve_thread"))
         .on(
             Method::Post,
             &format!("{API}/repos/acme/web/issues/12/comments"),
@@ -1328,7 +1383,7 @@ async fn replies_comments_descriptions_and_diffs_go_to_the_right_routes() {
     let reqs = fake.requests();
     let body =
         |i: usize| -> Value { serde_json::from_slice(reqs[i].body.as_ref().unwrap()).unwrap() };
-    let reply = body(0);
+    let reply = body(1);
     assert!(
         !reply["query"]
             .as_str()
@@ -1336,9 +1391,9 @@ async fn replies_comments_descriptions_and_diffs_go_to_the_right_routes() {
             .contains("resolveReviewThread")
     );
     assert_eq!(reply["variables"]["body"], "On it.");
-    assert_eq!(body(1)["body"], "Thanks all.");
-    assert_eq!(body(2)["body"], "## Why");
-    let resolve = body(3);
+    assert_eq!(body(2)["body"], "Thanks all.");
+    assert_eq!(body(3)["body"], "## Why");
+    let resolve = body(5);
     assert!(
         !resolve["query"]
             .as_str()
@@ -1346,11 +1401,11 @@ async fn replies_comments_descriptions_and_diffs_go_to_the_right_routes() {
             .contains("addPullRequestReviewThreadReply")
     );
     assert_eq!(
-        reqs[4].header("accept"),
+        reqs[6].header("accept"),
         Some("application/vnd.github.diff")
     );
     assert_eq!(
-        reqs[4]
+        reqs[6]
             .headers
             .iter()
             .filter(|(k, _)| k.eq_ignore_ascii_case("accept"))

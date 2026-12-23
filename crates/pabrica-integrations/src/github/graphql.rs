@@ -61,6 +61,21 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 "#;
 
+const THREAD_PR: &str = r#"
+query($thread: ID!, $owner: String!, $name: String!, $number: Int!) {
+  node(id: $thread) { ... on PullRequestReviewThread { pullRequest { id number repository { nameWithOwner } } } }
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } }
+}
+"#;
+
+/// Which PR a review thread is on, and the id of `pr`: a renamed repo still has the same id.
+pub fn thread_pr_request(thread: &str, pr: &PrRef) -> serde_json::Value {
+    let mut req = detail_request(pr);
+    req["query"] = THREAD_PR.into();
+    req["variables"]["thread"] = thread.into();
+    req
+}
+
 pub const REPLY_AND_RESOLVE: &str = r#"
 mutation($thread: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { id } }

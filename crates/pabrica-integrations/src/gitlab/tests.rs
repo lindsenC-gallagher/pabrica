@@ -1096,6 +1096,38 @@ async fn an_issue_i_cannot_read_never_fails_the_round() {
 }
 
 #[tokio::test]
+async fn a_thread_id_cannot_lead_to_another_merge_request() {
+    for bad in [
+        "../../43/discussions/6a9c1750",
+        "..",
+        "",
+        "a/b",
+        "a?b",
+        "a#b",
+        "%2e%2e",
+    ] {
+        let (pr, thread) = (web42(), bad.to_owned());
+        for action in [
+            ProviderAction::Reply {
+                pr: pr.clone(),
+                thread_id: Some(thread.clone()),
+                body: "x".into(),
+            },
+            ProviderAction::ResolveThread {
+                pr: pr.clone(),
+                thread_id: thread.clone(),
+                body: "x".into(),
+            },
+        ] {
+            let fake = FakeTransport::new();
+            let err = provider(&fake).act(action).await.unwrap_err().to_string();
+            assert!(err.contains("not a discussion id"), "{bad}: {err}");
+            assert!(fake.requests().is_empty(), "{bad}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn resolve_thread_adds_a_note_then_resolves_the_discussion() {
     let fake = FakeTransport::new();
     let d = format!("{P42}/discussions/6a9c1750");

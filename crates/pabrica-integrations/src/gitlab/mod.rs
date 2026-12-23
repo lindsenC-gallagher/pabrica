@@ -648,6 +648,17 @@ impl GitlabProvider {
     }
 }
 
+/// The path of a discussion under its merge request. An id with `/` or `..` could leave it.
+fn discussion(id: &str) -> Result<String, ProviderError> {
+    let ok = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric());
+    match ok {
+        true => Ok(format!("/discussions/{id}")),
+        false => Err(ProviderError::Other(format!(
+            "Nothing was posted: {id:?} is not a discussion id."
+        ))),
+    }
+}
+
 #[async_trait]
 impl Provider for GitlabProvider {
     fn id(&self) -> ProviderId {
@@ -822,7 +833,7 @@ impl Provider for GitlabProvider {
                 thread_id,
                 body,
             } => {
-                let d = format!("/discussions/{thread_id}");
+                let d = discussion(&thread_id)?;
                 if !body.trim().is_empty() {
                     let note = serde_json::json!({ "body": body });
                     let url = self.mr_api(&pr, &format!("{d}/notes"));
@@ -838,7 +849,7 @@ impl Provider for GitlabProvider {
                 body,
             } => {
                 let path = match thread_id {
-                    Some(t) => format!("/discussions/{t}/notes"),
+                    Some(t) => format!("{}/notes", discussion(&t)?),
                     None => "/notes".into(),
                 };
                 let note = serde_json::json!({ "body": body });
