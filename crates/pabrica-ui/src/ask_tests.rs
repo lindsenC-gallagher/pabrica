@@ -194,8 +194,14 @@ const FORMS: [(&str, &[&str]); 2] = [
 /// uses it, adds no Enter of its own, and gives Esc to nothing but the harmless answers here.
 #[test]
 fn no_question_has_a_plain_key_or_enter_for_a_risky_answer() {
+    // Added a question? Run this test, and list its Esc answer here only if that changes nothing.
     // `name` is Cancel on my own merge question.
-    const ESC: [&str; 3] = ["\"quit-cancel\"", "\"recover-later\"", "name"];
+    const ESC: [&str; 4] = [
+        "\"quit-cancel\"",
+        "\"recover-later\"",
+        "\"recover-copy-later\"",
+        "name",
+    ];
     let mut all = Vec::new();
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     sources(&src, &mut all);
