@@ -701,7 +701,7 @@ impl WebPane {
         id: &'static str,
         name: &'static str,
         text: &'static str,
-        icon: IconName,
+        icon: impl Into<gpui_component::Icon>,
         cx: &Context<Self>,
     ) -> Button {
         let keys = ActiveKeys::get(cx);
@@ -842,6 +842,16 @@ impl WebPane {
                     .child(Input::new(&self.address).small().aria_label("Address")),
             )
             .children(self.keys_button(cx))
+            .children(crate::shell::pr_from_url(&self.url).map(|_| {
+                self.app_button(
+                    "web-pr",
+                    "pabrica::TogglePrPane",
+                    "PR pane",
+                    gpui_kit_assets::IconName::GitPullRequest,
+                    cx,
+                )
+                .ghost()
+            }))
             .child(
                 Button::new("web-browser")
                     .icon(IconName::ExternalLink)

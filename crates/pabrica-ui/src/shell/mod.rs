@@ -225,6 +225,10 @@ pub struct Workspace {
     preview: Option<Preview>,
     /// The session tab in front, so it takes the keys once as it comes forward.
     session_shown: Option<gpui::EntityId>,
+    /// Our panes for the PRs open in web tabs.
+    pr_panes: Vec<pr_beside::PrBeside>,
+    /// You closed the PR pane, so it does not open by itself.
+    pr_pane_closed: bool,
     chat_panel: Entity<ChatPanel>,
     /// Microphone mode: hold Space to ask Claude out loud.
     voice: Entity<crate::voice::Voice>,
@@ -547,6 +551,8 @@ impl Workspace {
             active_pin: None,
             preview: None,
             session_shown: None,
+            pr_panes: Vec::new(),
+            pr_pane_closed: false,
             chat_panel,
             voice,
             palette,
@@ -790,6 +796,7 @@ mod actions;
 #[cfg(all(debug_assertions, feature = "demo"))]
 mod demo;
 mod panels;
+mod pr_beside;
 mod render;
 use render::feed_group;
 #[cfg(test)]

@@ -210,10 +210,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A click shows or hides the PR pane; its key also moves the keys into an open one.
+        if !in_page && name == gpui::Action::name(&crate::keymap::TogglePrPane) {
+            let open = self.pr_beside(cx).is_some();
+            crate::telemetry::action(cx, &crate::keymap::TogglePrPane, "click");
+            return self.show_pr_pane(!open, window, cx);
+        }
         self.run_named(name, window, cx);
         // The key closed the panel: the page it was pressed in keeps the keys.
+        let taken = (self.right_focus(cx)).is_some_and(|f| f.contains_focused(window, cx));
         if in_page
-            && !self.chat_open
+            && !taken
             && let Some(p) = self.shown_web(cx)
         {
             p.read(cx).focus_page();

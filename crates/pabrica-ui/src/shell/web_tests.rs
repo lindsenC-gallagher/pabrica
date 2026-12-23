@@ -52,6 +52,8 @@ fn ask_claude_opens_beside_a_web_tab_about_its_pr_and_never_covers_the_page() {
     });
 }
 
+const PR: &str = "https://github.com/example/doors/pull/42";
+
 fn at(name: &'static str, cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
     cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}"))
 }
@@ -65,6 +67,169 @@ fn go_to(ws: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext) {
     let pane = ws.read_with(cx, |w, cx| w.shown_web(cx)).expect("the tab");
     pane.update_in(cx, |p, window, cx| p.move_to(url, window, cx));
     settle(cx);
+}
+
+fn shown_target(
+    ws: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Option<crate::detail::DetailTarget> {
+    ws.read_with(cx, |w, cx| Some(w.pr_beside(cx)?.read(cx).target().clone()))
+}
+
+#[test]
+fn a_pr_tab_shows_our_pane_and_follows_the_page_until_it_is_closed() {
+    with_tab(|ws, cx| {
+        let target = |url: &str| pr_from_url(url).map(crate::detail::DetailTarget::Pr);
+        go_to(&ws, PR, cx);
+        assert_eq!(shown_target(&ws, cx), target(PR), "it opens by itself");
+        let (page, pane) = (at("web-page", cx), at("pr-pane", cx));
+        assert!(page.right() <= pane.left() && page.size.width >= px(PAGE_MIN_W));
+        let kept = ws.read_with(cx, |w, cx| w.pr_beside(cx).unwrap().entity_id());
+        go_to(&ws, &format!("{PR}/files?w=1"), cx);
+        let now = ws.read_with(cx, |w, cx| w.pr_beside(cx).unwrap().entity_id());
+        assert_eq!(now, kept, "another tab of the same PR keeps the pane");
+        go_to(&ws, URL, cx);
+        assert_eq!(shown_target(&ws, cx), target(URL), "a link to another PR");
+        for away in [
+            "https://github.com/example/doors/pulls",
+            "https://example.org/o/r/pull/42",
+        ] {
+            go_to(&ws, away, cx);
+            assert_eq!(shown_target(&ws, cx), None, "{away}");
+            assert!(ws.read_with(cx, |w, _| w.pr_panes.is_empty()));
+        }
+        // The button closes it for this PR and the next one, and opens it again.
+        go_to(&ws, PR, cx);
+        for open in [false, true] {
+            click("web-pr", cx);
+            settle(cx);
+            assert_eq!(shown_target(&ws, cx).is_some(), open);
+            go_to(&ws, URL, cx);
+            assert_eq!(shown_target(&ws, cx).is_some(), open, "the next PR");
+            go_to(&ws, PR, cx);
+        }
+    });
+}
+
+#[test]
+fn the_pr_pane_key_opens_it_then_enters_it_then_closes_it() {
+    with_tab(|ws, cx| {
+        go_to(&ws, PR, cx);
+        let has_keys = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let pane = ws.read(cx).pr_beside(cx)?;
+                Some(pane.focus_handle(cx).contains_focused(window, cx))
+            })
+        };
+        assert_eq!(has_keys(cx), Some(false), "the page keeps the keys");
+        let press = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| crate::webview::run_app("pabrica::TogglePrPane", true, cx));
+            settle(cx);
+        };
+        press(cx);
+        assert_eq!(has_keys(cx), Some(true), "into the open pane");
+        press(cx);
+        assert_eq!(has_keys(cx), None, "closed");
+        cx.simulate_keystrokes("space v");
+        settle(cx);
+        assert_eq!(has_keys(cx), Some(true), "the leader opens it again");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert_eq!(has_keys(cx), None, "Esc closes it");
+    });
+}
+
+#[test]
+fn page_pr_pane_and_chat_all_fit_at_1100_and_stand_side_by_side_when_wide() {
+    with_tab(|ws, cx| {
+        go_to(&ws, PR, cx);
+        click("web-ask", cx);
+        settle(cx);
+        let (page, pane, chat) = (
+            at("web-page", cx),
+            at("pr-pane", cx),
+            at("under-pr-pane", cx),
+        );
+        assert!(page.size.width >= px(PAGE_MIN_W), "{page:?}");
+        assert!(page.right() <= pane.left() && pane.right() <= px(1100.));
+        let own = ws.read_with(cx, |w, cx| w.pr_beside(cx).unwrap());
+        let mut snap = pabrica_core::fixtures::FakeState::sample().prs[0].clone();
+        snap.head_branch = "lindsen/a-long-branch-name-that-does-not-fit-on-one-line".into();
+        let detail = serde_json::json!({ "snapshot": snap, "author": "ada", "body_md": "",
+            "checks": [{ "name": "build", "state": "pending" }], "threads": [], "comments": [] });
+        let detail = serde_json::from_value(detail).unwrap();
+        own.update(cx, |p, cx| p.show_pr(detail, cx));
+        settle(cx);
+        for line in ["pr-branch", "pr-checks-count"] {
+            let b = at(line, cx);
+            assert!(b.right() <= pane.right(), "{line} is cut off: {b:?}");
+        }
+        assert!(pane.bottom() <= chat.top() && chat.bottom() <= px(700.));
+        assert!(pane.size.height >= px(200.) && chat.size.height >= px(200.));
+        assert!(ws.read_with(cx, |w, cx| w.shown_web(cx).unwrap().read(cx).is_shown()));
+        use super::pr_beside::{Share, share};
+        assert_eq!(share(850., 480.), Share::Stacked(370.));
+        assert_eq!(share(1200., 480.), Share::Columns(360.));
+        assert_eq!(share(1700., 480.), Share::Columns(480.));
+    });
+}
+
+#[test]
+fn opening_a_pr_page_starts_no_work() {
+    with_tab(|ws, cx| {
+        let engine = ws.read_with(cx, |w, _| w.engine.clone());
+        let work = || {
+            let sessions = Command::SessionList { task: None };
+            let board = Command::BoardGet {
+                filter: Default::default(),
+            };
+            let Ok(pabrica_core::Reply::Board(b)) = engine.call_blocking(board) else {
+                panic!("no board");
+            };
+            let tasks: Vec<_> = b.rows.iter().map(|r| r.tasks.len()).collect();
+            (tasks, format!("{:?}", engine.call_blocking(sessions)))
+        };
+        let before = work();
+        go_to(&ws, PR, cx);
+        assert!(shown_target(&ws, cx).is_some());
+        assert_eq!(work(), before, "no new task and no new session");
+    });
+}
+
+#[test]
+fn the_pr_pane_keeps_a_half_typed_reply_and_goes_big_only_when_it_has_the_keys() {
+    with_tab(|ws, cx| {
+        go_to(&ws, PR, cx);
+        let shown = |cx: &mut VisualTestContext| ws.read_with(cx, |w, cx| w.pr_beside(cx));
+        let page_shows = |cx: &mut VisualTestContext| {
+            ws.read_with(cx, |w, cx| w.shown_web(cx).unwrap().read(cx).is_shown())
+        };
+        let pane = shown(cx).unwrap();
+        pane.update_in(cx, |p, window, cx| {
+            p.type_reply("half a reply", window, cx);
+            window.focus(&p.focus_handle(cx), cx);
+        });
+        for away in [URL, "https://github.com/example/doors/pulls"] {
+            go_to(&ws, away, cx);
+            assert_ne!(shown(cx).as_ref(), Some(&pane));
+            let lost = cx.update(|window, cx| pane.focus_handle(cx).contains_focused(window, cx));
+            assert!(!lost, "a pane that is not on screen has the keys");
+            go_to(&ws, PR, cx);
+            assert_eq!(shown(cx).as_ref(), Some(&pane), "the reply is still there");
+        }
+        // The big view was left on: a pane that opens by itself does not cover the page.
+        cx.update(panel::toggle_modal);
+        settle(cx);
+        assert!(page_shows(cx));
+        let beside = at("pr-pane", cx).size.width;
+        pane.update_in(cx, |p, window, cx| window.focus(&p.focus_handle(cx), cx));
+        settle(cx);
+        assert!(!page_shows(cx), "the native page hides under the big view");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(page_shows(cx), "Esc puts it back beside the page");
+        assert_eq!(at("pr-pane", cx).size.width, beside);
+    });
 }
 
 #[test]

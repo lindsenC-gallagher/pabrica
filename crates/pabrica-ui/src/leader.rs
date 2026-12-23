@@ -103,6 +103,7 @@ pub static ROOT: &[Entry] = &[
     run("/", "pabrica::OpenPalette"),
     run("a", "pabrica::AskClaude"),
     run("c", "pabrica::NewChat"),
+    run("v", "pabrica::TogglePrPane"),
     run("b", "pabrica::ShowBoard"),
     run("t", "pabrica::ShowTodo"),
     run("h", "pabrica::ShowHistory"),

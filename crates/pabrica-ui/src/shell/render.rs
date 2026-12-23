@@ -16,6 +16,7 @@ use crate::keymap::{
 use crate::panel::{self, Side};
 use crate::sidebar::Sidebar;
 
+use super::pr_beside::{self, Share};
 use super::*;
 
 impl Render for Workspace {
@@ -25,6 +26,9 @@ impl Render for Workspace {
         let front = self.front_tab(cx).map(|t| t.0);
         if self.reported.as_ref().is_some_and(|r| r.tab != front) {
             cx.defer_in(window, |ws, _, cx| ws.report_screen(cx));
+        }
+        if self.pr_panes_stale(window, cx) {
+            cx.defer_in(window, |ws, window, cx| ws.sync_pr_panes(window, cx));
         }
         let has_panel = self.chat_open || self.feed_open;
         if std::mem::replace(&mut self.had_panel, has_panel) && !has_panel {
@@ -49,10 +53,17 @@ impl Render for Workspace {
         let avail = f32::from(window.viewport_size().width) - sidebar_w;
         // Chat and feed take the detail pane's width and pin mode: they share the right side (U8).
         let right_w = layout.width(Side::Detail, f32::from(window.viewport_size().width));
-        let (right_w, page_min) = if by_web {
-            (beside_web(avail, right_w), 0.0)
-        } else {
-            (right_w, page_min)
+        let pr_pane = self.pr_beside(cx);
+        // The big view takes it only while it has the keys: one that opens by itself covers no page.
+        let pr_big = modal
+            && (pr_pane.as_ref()).is_some_and(|p| p.focus_handle(cx).contains_focused(window, cx));
+        // Beside the PR pane there may be no room for a second column.
+        let shared = (pr_pane.is_some() && by_web && (self.feed_open || self.chat_open))
+            .then(|| pr_beside::share(avail, right_w));
+        let (right_w, page_min) = match shared {
+            Some(Share::Columns(w) | Share::Stacked(w)) => (w, 0.0),
+            None if by_web || pr_pane.is_some() => (beside_web(avail, right_w), 0.0),
+            None => (right_w, page_min),
         };
         let mut panels: Vec<(f32, gpui::AnyElement)> = Vec::new();
         let feed_pinned = layout.feed_pinned && !modal;
@@ -69,6 +80,9 @@ impl Render for Workspace {
         if self.chat_open {
             panels.push((right_w, self.chat_panel.clone().into_any_element()));
         }
+        let below = matches!(shared, Some(Share::Stacked(_)))
+            .then(|| panels.pop())
+            .flatten();
         let dock = docked(
             avail,
             detail_min,
@@ -133,6 +147,9 @@ impl Render for Workspace {
                         },
                     },
                 ));
+        if let Some(pane) = pr_pane.clone().filter(|_| !pr_big) {
+            row = row.child(self.pr_column(right_w, pane, below.map(|(_, el)| el), cx));
+        }
         let mut overlay = h_flex().absolute().top_0().bottom_0().right_0();
         // The native web view draws over GPUI, so anything overlaying it hides it.
         let mut covered = window.has_active_dialog(cx) || self.leader.is_some();
@@ -141,6 +158,10 @@ impl Render for Workspace {
         let board_pane = (modal && !in_tab && self.page == Page::Board)
             .then(|| self.board.read(cx).detail_pane())
             .flatten();
+        if let Some(pane) = pr_pane.filter(|_| pr_big) {
+            let big = div().flex_1().min_w(px(0.0)).h_full().child(pane);
+            in_modal.push(big.into_any_element());
+        }
         match self.detail.as_ref().filter(|_| !in_tab) {
             Some((pane, _)) if modal => in_modal.push(pane.clone().into_any_element()),
             None if board_pane.is_some() => {

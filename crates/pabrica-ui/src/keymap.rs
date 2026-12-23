@@ -34,6 +34,7 @@ gpui::actions!(
         ToggleModalDetail,
         FocusSidebar,
         AskClaude,
+        TogglePrPane,
         NewChat,
         GoBack,
         GoForward,
@@ -486,6 +487,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(AskClaude),
         TOOLS,
         "Ask Claude",
+        true,
+    ),
+    s(
+        "ctrl-alt-r",
+        None,
+        || Box::new(TogglePrPane),
+        TOOLS,
+        "On a PR's web tab: the PR pane beside it, or into it, or close it",
         true,
     ),
     s(

@@ -24,6 +24,8 @@ pub(super) struct WindowState {
     /// A row shell (`Ctrl+T`) open in the detail pane.
     pub shell: Option<RowId>,
     pub chat_open: bool,
+    /// You closed the PR pane beside web tabs.
+    pub pr_pane_closed: bool,
     /// Pinned pages that were loaded, by URL, and the one in front.
     pub pins: Vec<String>,
     pub active_pin: Option<usize>,
@@ -66,6 +68,7 @@ impl WindowState {
             "sign_in": self.sign_in.as_ref().map(|(p, d)| json!({ "profile": p, "dir": d })),
             "shell": self.shell.as_ref().map(|r| r.0.clone()),
             "chat_open": self.chat_open,
+            "pr_pane_closed": self.pr_pane_closed,
             "pins": self.pins,
             "active_pin": self.active_pin,
         })
@@ -106,6 +109,7 @@ impl WindowState {
             sign_in: s(&v["sign_in"]["profile"]).map(|p| (p, s(&v["sign_in"]["dir"]))),
             shell: s(&v["shell"]).map(RowId),
             chat_open: v["chat_open"].as_bool().unwrap_or(false),
+            pr_pane_closed: v["pr_pane_closed"].as_bool().unwrap_or(false),
             pins,
             active_pin,
         }
@@ -199,6 +203,7 @@ impl Workspace {
             sign_in,
             shell,
             chat_open: self.chat_open,
+            pr_pane_closed: self.pr_pane_closed,
             pins,
             active_pin: self.active_pin,
         }
@@ -237,6 +242,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pr_pane_closed = s.pr_pane_closed;
         for url in &s.pins {
             self.open_pin(url.clone(), window, cx);
         }
@@ -324,6 +330,7 @@ mod tests {
             sign_in: Some(("dev".into(), Some("C:/infra".into()))),
             shell: Some(RowId("r2".into())),
             chat_open: true,
+            pr_pane_closed: true,
             pins: vec![
                 "https://mentoring.local".into(),
                 "https://wiki.local".into(),

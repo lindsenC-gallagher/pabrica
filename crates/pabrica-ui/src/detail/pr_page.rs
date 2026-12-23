@@ -203,6 +203,9 @@ pub(super) fn header(snap: &PrSnapshot, d: Option<&PrDetail>, cx: &Context<Detai
                 .child(pill)
                 .child(
                     div()
+                        .debug_selector(|| "pr-branch".into())
+                        .min_w_0()
+                        .max_w_full()
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .child(branch_line(author, snap)),
@@ -315,7 +318,7 @@ fn box_line(id: &'static str, state: CheckRollup, text: String, cx: &Context<Det
                 .text_color(color)
                 .child(mark(state)),
         )
-        .child(div().text_sm().child(text))
+        .child(div().min_w_0().text_sm().child(text))
 }
 
 /// The merge box: review state, the checks summary with each check, and whether it can merge.
@@ -328,6 +331,8 @@ pub(super) fn merge_box(d: &PrDetail, cx: &Context<DetailPane>) -> Div {
     let mut checks = v_flex().child(
         box_line("pr-box-checks", check_state, head.to_owned(), cx).child(
             div()
+                .debug_selector(|| "pr-checks-count".into())
+                .min_w_0()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(counts),
@@ -356,7 +361,7 @@ pub(super) fn merge_box(d: &PrDetail, cx: &Context<DetailPane>) -> Div {
                         .text_color(rollup_color(c.state, cx))
                         .child(mark(c.state)),
                 )
-                .child(div().text_sm().child(c.name.clone()))
+                .child(div().min_w_0().text_sm().child(c.name.clone()))
                 .child(
                     div()
                         .flex_1()

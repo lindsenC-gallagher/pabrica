@@ -13,7 +13,6 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Unfinished work from 2026-12-23, on branches.** Work stopped at 16:40. None of it has been reviewed, and most has not been compiled.
   - `wip/unfinished-2026-12-23`: everything else that was not committed. AB# links. (Undo after a reload in the Files tab is done.) (The target PR on draft cards and Shift+M asking once are done.) It may overlap with the other branches.
-  - `wip/ask-claude-web-tab`, then `wip/pr-pane-beside-page`: Ask Claude and the PR pane on web tabs. The button (1e25ffa) was taken out of main, because a draft could post to another PR than the one on screen. Revert that revert first.
   - **CPU panel:** the query is tested. Put it in the overview dashboard once the new version runs. **Done (2026-12-23).**
 
 - **A `retro` skill in this repo (2026-12-23).** **Done (2026-12-23):** `.claude/skills/retro`, run with `/retro`. The rules from its first run wait for my answer. "add a skill in this repo called retro that writes notes based on things that ive corrected so many times and you get it wrong". It looks through past sessions for corrections I made more than once, and writes each as a short rule in the notes that every agent reads first. It shows me the notes before it saves them.
@@ -22,11 +21,11 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Close tabs with a middle click (2026-12-23).** **Done (2026-12-23).** The tabs in the Files tab and on the Logs page close this way too. "tabs should close with middle click". Every kind of tab, web and temporary ones included, closes as its x does. The first tab, the page itself, has no x and does not close.
 
-- **An open PR in a web tab has no Ask Claude and none of the gh-plus features (2026-12-23).** "pr view with a pr open, i dont see the ask claude and the gh plus goodness i asked?". A PR opened from the PRs page is a GitHub web tab. Its toolbar has only back, forward, reload, the address and Open in browser. The features were built on the PR pane (`detail/remote.rs`) and in the browser extension, which web tabs do not load.
+- **An open PR in a web tab has no Ask Claude and none of the gh-plus features (2026-12-23).** **Done in part (2026-12-23).** "pr view with a pr open, i dont see the ask claude and the gh plus goodness i asked?". A PR opened from the PRs page is a GitHub web tab. Its toolbar has only back, forward, reload, the address and Open in browser. The features were built on the PR pane (`detail/remote.rs`) and in the browser extension, which web tabs do not load.
   - **Toolbar:** an Ask Claude button on every web tab. On a PR, also one that opens the PR pane beside the page.
   - **PR pane beside the page:** Summarise, Review, findings with Draft comment, summary page, Specs, Check description, Check work item, author and verdict pills, warnings. Use the pane we have. Do not build a second one.
   - **Later, on the page itself:** buttons and marks on review threads and files, as gh-plus draws them.
-  - **Left (2026-12-23):** both parts are written, and neither is in main. `wip/ask-claude-web-tab` has fixes for the Ask Claude button (1e25ffa), which could post on the wrong PR. `wip/pr-pane-beside-page` has the pane, on top of that. Neither branch has been compiled or tested yet.
+  - **Left (2026-12-23):** only the buttons and marks on the page itself. The Ask Claude button and the PR pane beside the page are in.
 
 - **PRs page: grey out drafts (2026-12-23).** **Done (2026-12-23).** GitHub's own draft icon decides, so every draft with the icon is grey. "drafts in pr page i want to to be greyed out (the bg and the text)". The whole row of a draft PR gets a grey background and grey text, in the light and dark theme. The text must still be readable.
 

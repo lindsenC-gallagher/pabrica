@@ -288,6 +288,7 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "pabrica::ToggleModalDetail",
         "pabrica::TogglePinDetail",
         "pabrica::TogglePinFeed",
+        "pabrica::TogglePrPane",
         "pabrica::ToggleSidebar",
         "pabrica::UndoDelete",
         "pabrica::WidenPanel",

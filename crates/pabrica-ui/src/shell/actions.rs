@@ -263,6 +263,8 @@ impl Workspace {
             crate::zoom::step(step, window, cx);
         } else if is(&OpenPalette) {
             self.open_palette(window, cx);
+        } else if is(&keymap::TogglePrPane) {
+            self.toggle_pr_pane(window, cx);
         } else if is(&ToggleKeyHints) {
             self.toggle_key_hints(window, cx);
         } else if is(&AskClaude) {
@@ -466,6 +468,8 @@ impl Workspace {
             Some(self.feed.focus_handle(cx))
         } else if self.chat_open {
             Some(self.chat_panel.focus_handle(cx))
+        } else if let Some(p) = self.pr_beside(cx) {
+            Some(p.focus_handle(cx))
         } else if let Some((p, _)) = &self.detail {
             Some(p.focus_handle(cx))
         } else {
