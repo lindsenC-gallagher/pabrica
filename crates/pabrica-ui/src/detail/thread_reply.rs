@@ -19,9 +19,9 @@ pub(crate) struct ThreadReply {
     thread: String,
     input: Entity<TextareaState>,
     /// The text waiting for Post reply or Discard.
-    draft: Option<String>,
+    pub(super) draft: Option<String>,
     sending: bool,
-    error: Option<String>,
+    pub(super) error: Option<String>,
 }
 
 impl ThreadReply {
@@ -116,6 +116,7 @@ impl DetailPane {
     /// Post reply on the draft: `pr.reply`, then a fresh fetch so it shows in the thread.
     pub(super) fn send_thread_reply(&mut self, cx: &mut Context<Self>) {
         let pr = self.pr.as_ref().map(|d| d.snapshot.pr.clone());
+        let what = self.name();
         let Some(r) = &mut self.thread_reply else {
             return;
         };
@@ -129,22 +130,35 @@ impl DetailPane {
             thread_id: r.thread.clone(),
             body,
         };
+        let (asked, thread) = (self.target.clone(), r.thread.clone());
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let result = engine.call(cmd).await;
             let _ = this.update(cx, |this, cx| {
+                let same = this.target == asked;
+                // Another reply may have been started meanwhile, here or on another PR.
+                let writing = same
+                    && this
+                        .thread_reply
+                        .as_ref()
+                        .is_some_and(|r| r.thread == thread);
                 match result {
                     Ok(_) => {
-                        this.thread_reply = None;
-                        this.status = Some("Reply posted".into());
-                        this.refresh_remote(cx);
+                        if writing {
+                            this.thread_reply = None;
+                        }
+                        if same {
+                            this.status = Some("Reply posted".into());
+                            this.refresh_remote(cx);
+                        }
                     }
-                    Err(e) => {
+                    Err(e) if writing => {
                         if let Some(r) = &mut this.thread_reply {
                             r.sending = false;
                             r.error = Some(e.to_string());
                         }
                     }
+                    Err(e) => this.say_failed(&what, &e.to_string(), cx),
                 }
                 cx.notify();
             });

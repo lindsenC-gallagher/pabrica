@@ -37,6 +37,7 @@ pub(super) fn ordered(decisions: &[Decision]) -> Vec<&Decision> {
 impl DetailPane {
     /// Fetches the row's decisions and task titles for the Signoff view.
     pub(super) fn load_signoff(&mut self, row: RowId, cx: &mut Context<Self>) {
+        let asked = self.target.clone();
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let decisions = engine
@@ -44,6 +45,9 @@ impl DetailPane {
                 .await;
             let detail = engine.call(Command::RowGet { id: row }).await;
             let _ = this.update(cx, |this, cx| {
+                if this.target != asked {
+                    return;
+                }
                 if let Ok(Reply::Decisions(d)) = decisions {
                     this.signoff.decisions = d;
                 }

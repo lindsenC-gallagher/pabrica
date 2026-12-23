@@ -144,6 +144,8 @@ pub struct DetailPane {
     wi_snap: Option<WorkItemSnapshot>,
     remote_note: Option<String>,
     error: Option<String>,
+    /// `error` is from an action: a reload that works does not clear it.
+    action_failed: bool,
     /// The PR whose merge waits for its answer: a second press must not ask again.
     merging: Option<pabrica_core::PrRef>,
     status: Option<String>,
@@ -222,6 +224,7 @@ impl DetailPane {
             wi_snap: None,
             remote_note: None,
             error: None,
+            action_failed: false,
             merging: None,
             status: None,
             reply: None,
@@ -268,6 +271,7 @@ impl DetailPane {
         }
         self.target = target;
         self.error = None;
+        self.action_failed = false;
         let engine = self.engine.clone();
         let entity = self.target.entity();
         cx.spawn(async move |_, _| {
@@ -431,8 +435,15 @@ impl DetailPane {
         self.set_tab(tab, cx);
     }
 
+    fn clear_load_error(&mut self) {
+        if !self.action_failed {
+            self.error = None;
+        }
+    }
+
     fn load(&mut self, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
+        let asked = self.target.clone();
         match self.target.clone() {
             DetailTarget::Task(id) => {
                 cx.spawn(async move |this, cx| {
@@ -449,13 +460,16 @@ impl DetailPane {
                         None => None,
                     };
                     let _ = this.update(cx, |this, cx| {
+                        if this.target != asked {
+                            return;
+                        }
                         match detail {
                             Ok(Reply::Task(t)) => {
                                 if t.view.task.kind == TaskKind::Signoff {
                                     this.load_signoff(t.row.id.clone(), cx);
                                 }
                                 this.task = Some(*t);
-                                this.error = None;
+                                this.clear_load_error();
                             }
                             other => this.error = Some(describe(other)),
                         }
@@ -472,12 +486,15 @@ impl DetailPane {
                 cx.spawn(async move |this, cx| {
                     let detail = engine.call(Command::RowGet { id }).await;
                     let _ = this.update(cx, |this, cx| {
+                        if this.target != asked {
+                            return;
+                        }
                         match detail {
                             Ok(Reply::Row(r)) => {
                                 this.pr_snap = r.view.pr.clone();
                                 this.wi_snap = r.view.work_item.clone();
                                 this.row = Some(*r);
-                                this.error = None;
+                                this.clear_load_error();
                                 this.load_remote_for_tab(cx);
                             }
                             other => this.error = Some(describe(other)),
@@ -572,6 +589,7 @@ impl DetailPane {
         let Some(target) = self.remote_ref() else {
             return;
         };
+        let asked = self.target.clone();
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let cmd = match &target {
@@ -600,6 +618,9 @@ impl DetailPane {
                 false => (None, None),
             };
             let _ = this.update(cx, |this, cx| {
+                if this.target != asked {
+                    return;
+                }
                 if let Some(Reply::Board(b)) = board {
                     this.other_prs = checks::OtherPr::from_board(&b);
                 }
@@ -636,8 +657,22 @@ impl DetailPane {
 
     /// Runs commands in order, stopping at the first error, then reloads.
     fn run(&mut self, cmds: Vec<Command>, done: &'static str, cx: &mut Context<Self>) {
+        self.run_on(self.target.clone(), cmds, done, cx)
+    }
+
+    /// Runs `cmds` for `target`. The result shows in the pane only while it still shows `target`.
+    fn run_on(
+        &mut self,
+        target: DetailTarget,
+        cmds: Vec<Command>,
+        done: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         let engine = self.engine.clone();
-        self.status = None;
+        let what = self.name();
+        if self.target == target {
+            self.status = None;
+        }
         let merge = cmds.iter().find_map(|c| match c {
             Command::PrMerge { pr, .. } => Some(pr.clone()),
             _ => None,
@@ -654,6 +689,13 @@ impl DetailPane {
                 if merge.is_some() && this.merging == merge {
                     this.merging = None;
                 }
+                if this.target != target {
+                    if let Some(e) = failed {
+                        this.say_failed(&what, &e, cx);
+                    }
+                    return cx.notify();
+                }
+                this.action_failed = failed.is_some();
                 match failed {
                     Some(e) => this.error = Some(e),
                     None => {
@@ -666,6 +708,22 @@ impl DetailPane {
             });
         })
         .detach();
+    }
+
+    /// What the pane shows, for a message that comes after it shows something else.
+    fn name(&self) -> String {
+        self.heading()
+            .1
+            .unwrap_or_else(|| "An earlier action".into())
+    }
+
+    /// A failure with no place left in the pane: a message in the window, so it is not missed.
+    fn say_failed(&self, what: &str, error: &str, cx: &mut Context<Self>) {
+        use gpui_component::{WindowExt as _, notification::Notification};
+        let say = Notification::error(format!("{what}: {error}"));
+        cx.with_window(cx.entity_id(), |window, cx| {
+            window.push_notification(say, cx)
+        });
     }
 
     pub fn refresh_remote(&mut self, cx: &mut Context<Self>) {
@@ -1227,6 +1285,7 @@ impl DetailPane {
             .as_ref()
             .map(|i| i.read(cx).value().trim().to_owned())
             .filter(|s| !s.is_empty());
+        let asked = self.target.clone();
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let develop = match engine.call(Command::RowGet { id: row }).await {
@@ -1240,7 +1299,11 @@ impl DetailPane {
                 _ => None,
             };
             let _ = this.update(cx, |this, cx| match develop {
-                Some(id) => this.run(vec![Command::TaskReopen { id, note }], "Sent back", cx),
+                Some(id) => {
+                    let cmds = vec![Command::TaskReopen { id, note }];
+                    this.run_on(asked, cmds, "Sent back", cx)
+                }
+                None if this.target != asked => {}
                 None => {
                     this.error = Some("This row has no develop or fix task to send back".into());
                     cx.notify();
@@ -1715,6 +1778,105 @@ mod tests {
         assert_eq!(flip(RowKind::Bug, true), Some(false));
         assert_eq!(flip(RowKind::PrReview, false), None);
         assert_eq!(flip(RowKind::Personal, false), None);
+    }
+
+    /// Waits for the fake engine, on its own thread: it answers in order.
+    fn settle(engine: &EngineHandle, cx: &mut gpui::VisualTestContext) {
+        for _ in 0..10 {
+            cx.run_until_parked();
+            engine.call_blocking(Command::AgentList).unwrap();
+        }
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn an_answer_for_what_i_left_does_not_show_on_what_i_opened_next() {
+        let run = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let state = pabrica_core::fixtures::FakeState::sample();
+                let task = |i: usize| DetailTarget::Task(state.tasks[i].id.clone());
+                let (a, b) = (task(0), task(1));
+                let snap = state.prs[0].clone();
+                let prs: Vec<_> = state.prs.iter().map(|p| p.pr.clone()).collect();
+                let engine = pabrica_core::fixtures::FakeEngine::start_with(state);
+                let mut app = gpui::TestAppContext::single();
+                app.update(gpui_component::init);
+                let mut pane = None;
+                let (_, cx) = app.add_window_view(|window, cx| {
+                    let p = cx.new(|cx| DetailPane::new(engine.clone(), a.clone(), cx));
+                    pane = Some(p.clone());
+                    gpui_component::Root::new(p, window, cx)
+                });
+                let pane = pane.unwrap();
+                settle(&engine, cx);
+                let gone = Command::TaskGet {
+                    id: "no_such_task".into(),
+                };
+                for (cmd, fails) in [
+                    (
+                        Command::BoardGet {
+                            filter: Default::default(),
+                        },
+                        false,
+                    ),
+                    (gone, true),
+                ] {
+                    pane.update(cx, |p, cx| {
+                        p.open(a.clone(), cx);
+                        p.run(vec![cmd.clone()], "Merged", cx);
+                        p.open(b.clone(), cx);
+                    });
+                    settle(&engine, cx);
+                    pane.read_with(cx, |p, _| {
+                        assert_eq!((&p.status, &p.error), (&None, &None), "fails: {fails}");
+                    });
+                    let said = cx.update(|window, cx| {
+                        use gpui_component::WindowExt as _;
+                        window.notifications(cx).len()
+                    });
+                    assert_eq!(said, usize::from(fails), "a failure is not lost");
+                    // Still on it: it shows.
+                    pane.update(cx, |p, cx| p.run(vec![cmd], "Merged", cx));
+                    settle(&engine, cx);
+                    pane.read_with(cx, |p, _| {
+                        assert_eq!((p.status.is_some(), p.error.is_some()), (!fails, fails));
+                    });
+                }
+
+                // A slow read of the first task never fills the second one's pane.
+                pane.update(cx, |p, cx| {
+                    p.open(a.clone(), cx);
+                    p.target = b.clone();
+                });
+                settle(&engine, cx);
+                pane.read_with(cx, |p, _| {
+                    assert!(p.task.is_none(), "the first task's detail")
+                });
+
+                // A reply sent on one PR leaves the reply I write on the next one alone.
+                let pr = |i: usize| DetailTarget::Pr(prs[i].clone());
+                pane.update(cx, |p, cx| p.open(pr(0), cx));
+                settle(&engine, cx);
+                pane.update_in(cx, |p, window, cx| {
+                    let detail = serde_json::json!({ "snapshot": snap, "author": "", "body_md": "",
+                        "checks": [], "threads": [], "comments": [] });
+                    p.pr = Some(serde_json::from_value(detail).unwrap());
+                    p.open_thread_reply("T1".into(), window, cx);
+                    p.thread_reply.as_mut().unwrap().draft = Some("Done.".into());
+                    p.send_thread_reply(cx);
+                    p.open(pr(1), cx);
+                    p.open_thread_reply("T2".into(), window, cx);
+                });
+                settle(&engine, cx);
+                pane.read_with(cx, |p, _| {
+                    let r = p.thread_reply.as_ref().expect("my text is still there");
+                    assert!(r.error.is_none(), "the first reply's failure");
+                    assert_eq!(p.status, None);
+                });
+            })
+            .unwrap();
+        run.join().unwrap();
     }
 
     /// Every sample task's pane, overview and session tab, drawn on a 768 KB stack. A debug

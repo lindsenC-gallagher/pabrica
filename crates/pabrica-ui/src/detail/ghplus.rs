@@ -52,11 +52,15 @@ pub fn locales(files: &[DiffFile], foreign: &[usize]) -> String {
 impl DetailPane {
     /// Loads the findings and the diff for the PR the pane shows.
     pub(super) fn load_ghplus(&mut self, pr: PrRef, cx: &mut Context<Self>) {
+        let asked = self.target.clone();
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let findings = engine.call(Command::PrFindings { pr: pr.clone() }).await;
             let diff = engine.call(Command::PrDiff { pr: pr.clone() }).await;
             let _ = this.update(cx, |this, cx| {
+                if this.target != asked {
+                    return;
+                }
                 let g = &mut this.ghplus;
                 if g.pr.as_ref() != Some(&pr) {
                     *g = GhPlus {
@@ -82,8 +86,16 @@ impl DetailPane {
         };
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
-            let r = engine.call(Command::PrSkill { pr, skill }).await;
+            let r = engine
+                .call(Command::PrSkill {
+                    pr: pr.clone(),
+                    skill,
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
+                if this.ghplus.pr.as_ref() != Some(&pr) {
+                    return;
+                }
                 this.ghplus.note = Some(match r {
                     Ok(_) => match skill {
                         PrSkillKind::Summary => "pabrica started a summary.".into(),
@@ -103,8 +115,11 @@ impl DetailPane {
         };
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
-            let r = engine.call(Command::PrPage { pr }).await;
+            let r = engine.call(Command::PrPage { pr: pr.clone() }).await;
             let _ = this.update(cx, |this, cx| {
+                if this.ghplus.pr.as_ref() != Some(&pr) {
+                    return;
+                }
                 match r {
                     Ok(Reply::Page { path, .. }) => {
                         crate::webview::open_summary_page(&path, cx);
