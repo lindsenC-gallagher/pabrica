@@ -17,7 +17,7 @@ use tokio::sync::watch;
 
 use crate::chat::{ChatLaunch, Chats};
 use crate::persist::{Change, EngineStore};
-use crate::state::{Effect, Launch, State};
+use crate::state::{Effect, Launch, OpenTerm, State};
 use crate::{Autostart, Clock, OsNotifier, Ptys, Workspace, Workspaces};
 use pabrica_agents::{PtyInput, PtySpec};
 

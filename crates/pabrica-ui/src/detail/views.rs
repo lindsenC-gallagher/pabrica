@@ -394,19 +394,25 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
             })
             .children(runs_in(pane))
             .child(
-                h_flex().gap_2().children(hand_back).child(
-                    Button::new("take-over-tab")
-                        .label(if pane.mine() {
-                            "Try again"
-                        } else {
-                            "Take over"
-                        })
-                        .child(crate::keymap::key_hint("Ctrl+Shift+T"))
-                        .small()
-                        .primary()
-                        .disabled(!has_session)
-                        .on_click(cx.listener(|this, _, window, cx| this.take_over(window, cx))),
-                ),
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("take-over-tab")
+                            .label(if pane.mine() {
+                                "Try again"
+                            } else {
+                                "Take over"
+                            })
+                            .child(crate::keymap::key_hint("Ctrl+Shift+T"))
+                            .small()
+                            .primary()
+                            .disabled(!has_session)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.take_over(window, cx)),
+                            ),
+                    )
+                    .children(hand_back),
             )
             .into_any_element();
     };
@@ -441,7 +447,10 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
                         .child(crate::keymap::key_hint("Ctrl+Shift+T"))
                         .small()
                         .ghost()
-                        .on_click(cx.listener(|this, _, _, cx| this.hand_back(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| match this.shell() {
+                            true => this.close_shell(cx),
+                            false => this.hand_back(cx),
+                        })),
                 ),
         )
         .child(

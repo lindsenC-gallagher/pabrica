@@ -690,6 +690,28 @@ impl BoardView {
         self.send(vec![cmd], "Trying again", cx);
     }
 
+    /// The selected card's own session, or the one it waits for, when I have it.
+    fn hand_back(&mut self, cx: &mut Context<Self>) {
+        let on = self.selected_task().and_then(|id| {
+            let (_, t) = self.task_view(&id)?;
+            match nav::mine(t) {
+                true => Some(id.clone()),
+                false => t.waiting_for.clone(),
+            }
+        });
+        if let Some(id) = on {
+            self.hand_back_on(&id, cx);
+        }
+    }
+
+    pub(crate) fn hand_back_on(&mut self, id: &TaskId, cx: &mut Context<Self>) {
+        let held = self.task_view(id).filter(|(_, t)| nav::mine(t));
+        if let Some(s) = held.and_then(|(_, t)| t.session.as_ref()) {
+            let cmd = Command::SessionHandBack { id: s.id.clone() };
+            self.send(vec![cmd], "Handed back", cx);
+        }
+    }
+
     pub(crate) fn show_task(&mut self, id: TaskId, cx: &mut Context<Self>) {
         self.select(Sel::Task(id), cx);
         self.open_selected(cx);

@@ -568,7 +568,8 @@ pub fn closes_mine(t: &TaskView, to: pabrica_core::TaskStatus) -> Option<(String
         }
     };
     let title = format!("Your Claude session on {} closes", t.task.short_ref());
-    (mine(t) && t.task.status != to).then(|| (title, again.to_owned()))
+    let ends = t.task.is_open() && matches!(to, TaskStatus::Waiting | TaskStatus::Closed);
+    (mine(t) && ends && t.task.status != to).then(|| (title, again.to_owned()))
 }
 
 /// What a drop on Closed skips for a task that has its own button, said before it happens.

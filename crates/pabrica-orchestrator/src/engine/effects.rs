@@ -215,6 +215,7 @@ impl Core {
         self.state.wake_tasks(now);
         if !self.bus.is_stopping() {
             self.state.hand_back_gone(now);
+            self.state.free_left_workspaces();
         }
         self.expire_confirms(now);
         self.refresh_pools();
@@ -277,6 +278,8 @@ impl Core {
             .iter()
             .filter(|r| r.is_open())
             .map(|r| r.id.clone())
+            // I may still work in a closed row's clone.
+            .chain(self.state.rows_i_am_in())
             .collect();
         self.state.pools = cfg
             .repos
@@ -353,15 +356,12 @@ impl Core {
                     self.state.live.remove(&s);
                 }
             }
-            Effect::CloseTerminal(s) if self.state.closing.contains(&s) => {
-                match self.terminal_of(&s) {
-                    Some(id) => drop(self.to_terminal(id, PtyInput::Kill)),
-                    None => {
-                        self.state.closing.remove(&s);
-                    }
+            Effect::CloseTerminal(s) => {
+                if let Some(id) = self.terminal_of(&s) {
+                    let now = self.now();
+                    let _ = self.close_terminal(id, now);
                 }
             }
-            Effect::CloseTerminal(_) => {}
             Effect::RemoveWorkspace(row) => {
                 let (deps, tx) = (self.deps.clone(), self.tx.clone());
                 let untrusted = self.state.untrusted(&row);

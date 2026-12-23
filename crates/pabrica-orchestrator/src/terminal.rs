@@ -45,7 +45,7 @@ impl State {
         let claude_id = s.claude_session_id.clone().ok_or_else(|| {
             EngineError::new(ErrorCode::Conflict, "this session has not started yet")
         })?;
-        if held && s.state == SessionState::Interactive {
+        if held {
             return Err(EngineError::new(
                 ErrorCode::Conflict,
                 "this session is already open in a terminal",
@@ -93,9 +93,16 @@ impl State {
         if s.state != SessionState::Interactive {
             return;
         }
-        s.state = SessionState::Interrupted;
         s.updated_at = now;
         let task = s.task_id.clone();
+        let ends = self.end_later.remove(id);
+        let open = !ends && (task.as_ref()).is_none_or(|t| self.task(t).is_ok_and(Task::is_open));
+        if let Some(s) = self.session_mut(id) {
+            s.state = match open {
+                true => SessionState::Interrupted,
+                false => SessionState::Ended,
+            };
+        }
         self.save_session(id);
         if let Some(t) = task
             && self
@@ -125,14 +132,25 @@ impl State {
         let agent = self.agents.iter().find(|a| a.id == s.agent_id);
         let agent = agent.map_or(s.agent_id.0.as_str(), |a| a.name.as_str());
         let at = s.updated_at.with_timezone(&chrono::Local);
-        let body = format!(
-            "You had two sessions of this task. The older one, with {agent}, was handed back at {}. The newer one is still yours.",
-            at.format("%H:%M")
-        );
+        let (at, title, body) = (at.format("%H:%M"), &task.title, task.is_open());
+        let (title, body) = match body {
+            true => (
+                format!("Handed back an older session: {title}"),
+                format!(
+                    "You had two sessions of this task. The older one, with {agent}, was handed back at {at}. The newer one is still yours."
+                ),
+            ),
+            false => (
+                format!("Handed back a session of a closed task: {title}"),
+                format!(
+                    "The task is closed, so your session with {agent} was handed back at {at}. Take over opens it again."
+                ),
+            ),
+        };
         let target = EntityRef::Task(task.id.clone());
         self.notify(
             NotificationKind::Custom,
-            format!("Handed back an older session: {}", task.title),
+            title,
             body,
             Some(target.clone()),
             vec![crate::state::open_action(target)],
@@ -141,11 +159,75 @@ impl State {
         );
     }
 
+    /// The task of a session I have ended without me: its terminal is left as it is.
+    pub(crate) fn tell_kept_open(&mut self, id: &SessionId, now: Timestamp) {
+        let task = self.session(id).and_then(|s| s.task_id.clone());
+        let task = task.and_then(|t| self.task(&t).ok().cloned());
+        // An open task shows on its card that I have its session.
+        let Some(task) = task.filter(|t| !t.is_open()) else {
+            return;
+        };
+        let target = EntityRef::Task(task.id.clone());
+        self.notify(
+            NotificationKind::Custom,
+            format!("Your Claude session is still open: {}", task.title),
+            "The task is done, and your session was left as it is. No agent starts on this row until you hand it back.".into(),
+            Some(target.clone()),
+            vec![crate::state::open_action(target)],
+            format!("kept-open:{id}"),
+            now,
+        );
+    }
+
+    pub(crate) fn row_of_session(&self, id: &SessionId) -> Option<RowId> {
+        let task = self.session(id)?.task_id.as_ref()?;
+        Some(self.task(task).ok()?.row_id.clone())
+    }
+
+    /// Rows whose folder I work in with Claude, whatever the session or task says.
+    pub fn rows_with_my_claude(&self) -> std::collections::HashSet<RowId> {
+        let held = (self.sessions.iter()).filter(|s| s.state == SessionState::Interactive);
+        let open = self.terms.values().filter(|t| t.session.is_some());
+        held.filter_map(|s| self.row_of_session(&s.id))
+            .chain(open.map(|t| t.row.clone()))
+            .collect()
+    }
+
+    /// Rows whose folder must not go away: my Claude or a shell of mine is in it.
+    pub fn rows_i_am_in(&self) -> std::collections::HashSet<RowId> {
+        let mut rows = self.rows_with_my_claude();
+        rows.extend(self.terms.values().map(|t| t.row.clone()));
+        rows
+    }
+
+    /// Every removal of a row's folder goes through here: it waits until I am out of it.
+    pub(crate) fn free_workspace(&mut self, row: &Row) {
+        if self.rows_i_am_in().contains(&row.id) {
+            self.remove_later.push(row.id.clone());
+        } else {
+            (self.out.effects).push(Effect::RemoveWorkspace(row.clone()));
+        }
+    }
+
+    /// Removes the folders that waited for me. A row that opened again keeps its folder.
+    pub fn free_left_workspaces(&mut self) {
+        for id in std::mem::take(&mut self.remove_later) {
+            if let Some(r) = self.row(&id).ok().filter(|r| !r.is_open()).cloned() {
+                self.free_workspace(&r);
+            }
+        }
+    }
+
     /// I have a session of this task, so nothing may start its agent.
     pub(crate) fn not_while_mine(&self, id: &TaskId) -> Result<(), EngineError> {
-        let mine = (self.sessions.iter())
-            .any(|s| s.state == SessionState::Interactive && s.task_id.as_ref() == Some(id));
-        if mine {
+        let mut held = (self.sessions.iter())
+            .filter(|s| s.state == SessionState::Interactive)
+            .map(|s| &s.id)
+            .chain(self.terms.values().filter_map(|t| t.session.as_ref()));
+        if held.any(|s| {
+            self.session(s)
+                .is_some_and(|s| s.task_id.as_ref() == Some(id))
+        }) {
             let why = "You have this session. Hand it back first.";
             return Err(EngineError::new(ErrorCode::Conflict, why));
         }

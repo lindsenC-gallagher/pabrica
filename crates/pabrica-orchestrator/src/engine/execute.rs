@@ -603,7 +603,7 @@ impl Core {
                             .map(Into::into)
                     })
                     .unwrap_or_else(|| ".".into());
-                let r = self.start_terminal(PtySpec::shell(dir, size), None);
+                let r = self.start_terminal(PtySpec::shell(dir, size), None, None);
                 if let Ok(Reply::Terminal { id }) = &r
                     && let Some(t) = self.terminals.get_mut(id)
                 {

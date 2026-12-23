@@ -103,7 +103,11 @@ Left:
   - **A tab you show later** starts Claude only if the session is still Interactive and is still its task's current one. Otherwise the tab says why and has a Take over button.
   - **A terminal that does not open** is dropped, so Take over tries again. If its dev container does not start, the session is still with whoever had it. One you had at the last quit has Try again (`Ctrl+Shift+T`) and Hand back (`Ctrl+Shift+H`) in the tab.
   - **Two taken-over sessions of one task:** at start only the task's current one is yours, and the other is handed back. A notification names it and is there until you close it.
-  - **No agent starts beside you:** the scheduler skips the rows of a session you have, and of one whose terminal is still closing. An answer, a triage, a permission or a retry is refused with "You have this session. Hand it back first.", and your text is still in its box.
+  - **Only you end a Claude you have open.** Every end of a session goes through `State::end_session`, which leaves yours as it is. When its task closes without you (your Claude reports done, the PR merges), a notification says so, and the session ends once you hand it back.
+  - **The folder is kept while you are in it.** A closed row gives up its folder or clone only after your Claude and your shells there are closed (`State::free_workspace`).
+  - **At start,** the session of a task that is closed is handed back, and a notification names it.
+  - **A shell in place of your Claude** (`Ctrl+T` in the same pane) asks first.
+  - **No agent starts beside you:** the scheduler skips every row where you have a session or an open Claude (`State::rows_with_my_claude`), whatever the status of the task. The waiting card says "You have T3" and has Hand back (`Ctrl+Shift+H`). A plain shell does not hold agents back. An answer, a triage, a permission or a retry is refused with "You have this session. Hand it back first.", and your text is still in its box.
   - **A move or a close ends the session.** The window asks first (`Alt+Y`). The engine then closes the terminal, and the tab says what happened. Take over opens the conversation again.
   - **Agents, chats and socket clients** cannot move, close, reassign or complete a task while you have its session. Your own Claude in that terminal can still complete it.
   - **Claude ends by itself:** the session goes back to the agents after 15 seconds, so a Windows sign-out does not hand it over. Closing the terminal hands it back at once.

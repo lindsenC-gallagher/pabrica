@@ -71,7 +71,7 @@ impl DetailPane {
             let alert = (alert.title("Close the shell?")).description("What runs in it stops.");
             crate::ask::one_act(alert, "Close shell", 'y', "Keep it", move |w, cx| {
                 let _ = me.update(cx, |p, cx| {
-                    p.hand_back(cx);
+                    p.close_shell(cx);
                     w.focus(&p.focus, cx);
                 });
             })

@@ -160,7 +160,8 @@ impl Core {
         container: Option<Container>,
         now: Timestamp,
     ) -> Result<Reply, EngineError> {
-        if self.state.closing.contains(&id) {
+        let term = self.terminal_of(&id).and_then(|t| self.terminals.get(&t));
+        if term.is_some_and(|t| t.asked) {
             let why = "Claude in this session is still closing. Try again in a moment.";
             return Err(EngineError::new(ErrorCode::Conflict, why));
         }
@@ -195,7 +196,8 @@ impl Core {
         if let Some(c) = &container {
             spec = spec.in_container(c, "claude");
         }
-        let opened = self.start_terminal(spec, Some(id.clone()));
+        let row = self.state.row_of_session(&id);
+        let opened = self.start_terminal(spec, Some(id.clone()), row);
         // A failure puts it back with who had it: at start that is me.
         if opened.is_err() && !was_mine {
             self.state.hand_back(&id, now);
@@ -217,6 +219,7 @@ impl Core {
         &mut self,
         spec: PtySpec,
         session: Option<SessionId>,
+        row: Option<RowId>,
     ) -> Result<Reply, EngineError> {
         let internal = |e: String| EngineError::new(ErrorCode::Internal, e);
         let mut spec = spec;
@@ -247,6 +250,10 @@ impl Core {
             bus.publish(Event::TerminalExited { id, code });
             let _ = tx.send(Internal::TerminalGone(id));
         });
+        if let Some(row) = row {
+            let session = session.clone();
+            self.state.terms.insert(id, OpenTerm { row, session });
+        }
         self.terminals.insert(
             id,
             Term {

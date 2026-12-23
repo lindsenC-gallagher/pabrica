@@ -99,7 +99,7 @@ impl State {
         if auto {
             let row = self.rows[i].clone();
             if row.repo.is_some() || row.branch.is_some() {
-                self.out.effects.push(Effect::RemoveWorkspace(row.clone()));
+                self.free_workspace(&row);
             }
             let skipped = self.skipped_notes(&row.id);
             let (title, body) = match row.pr.is_none() && !skipped.is_empty() {
@@ -163,7 +163,13 @@ impl State {
         self.end_session(id, now);
     }
 
+    /// Every end of a session goes through here. One I have is left alone, with its terminal,
+    /// unless I ended it myself in the window.
     pub(crate) fn end_session(&mut self, id: &SessionId, now: Timestamp) {
+        if self.is_interactive(id) && !self.may_close {
+            self.end_later.insert(id.clone());
+            return self.tell_kept_open(id, now);
+        }
         self.monitors.remove(id);
         self.handoffs.remove(id);
         self.compacting.remove(id);
@@ -176,7 +182,6 @@ impl State {
             s.updated_at = now;
             self.save_session(id);
             if mine {
-                self.closing.insert(id.clone());
                 self.out.effects.push(Effect::CloseTerminal(id.clone()));
             }
         }
@@ -184,7 +189,7 @@ impl State {
 
     pub(crate) fn set_session_state(&mut self, id: &SessionId, st: SessionState, now: Timestamp) {
         if let Some(s) = self.session_mut(id)
-            && s.state != SessionState::Ended
+            && !matches!(s.state, SessionState::Ended | SessionState::Interactive)
         {
             s.state = st;
             s.updated_at = now;
@@ -198,6 +203,7 @@ impl State {
             .chain(self.retry_at.keys())
             .cloned()
             .collect();
+        let yours = self.rows_with_my_claude();
         let (picked, skips) = crate::scheduler::plan_explained(&SchedInput {
             rows: &self.rows,
             tasks: &self.tasks,
@@ -207,7 +213,7 @@ impl State {
             paused: self.paused,
             in_place: &self.in_place,
             live: &self.live,
-            closing: &self.closing,
+            yours: &yours,
             finishing: self.finishing.len(),
             snoozed: &snoozed,
             manual_kinds: &self.manual_kinds,

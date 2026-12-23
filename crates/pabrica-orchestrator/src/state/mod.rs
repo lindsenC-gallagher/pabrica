@@ -131,8 +131,14 @@ pub struct State {
     pub board_filter: BoardFilter,
     /// Sessions with a live process the engine can talk to.
     pub live: HashSet<SessionId>,
-    /// Ended sessions I had, until the Claude in their terminal is gone.
-    pub closing: HashSet<SessionId>,
+    /// The terminals I have open on rows.
+    pub terms: HashMap<TerminalId, OpenTerm>,
+    /// Sessions whose work ended while I had them: handed back, they end too.
+    pub end_later: HashSet<SessionId>,
+    /// Set while a window command runs that asked me before it closes my Claude.
+    pub may_close: bool,
+    /// Closed rows whose folder goes once I am out of it.
+    pub remove_later: Vec<RowId>,
     /// Sessions I have whose terminal ended by itself, and when they go back. A shutdown can end
     /// `claude` before pabrica, and those are still mine at the next start.
     pub gone_at: HashMap<SessionId, Timestamp>,
@@ -287,7 +293,10 @@ impl State {
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_else(|| config.ui.board.filters.clone()),
             live: HashSet::new(),
-            closing: HashSet::new(),
+            terms: HashMap::new(),
+            end_later: HashSet::new(),
+            may_close: false,
+            remove_later: Vec::new(),
             gone_at: HashMap::new(),
             finishing: HashSet::new(),
             pending_prompt: loaded
@@ -466,13 +475,24 @@ impl State {
             .filter(|s| s.state == SessionState::Interactive)
             .filter(|s| {
                 let task = s.task_id.as_ref().and_then(|t| self.task(t).ok());
-                task.is_some_and(|t| t.session.as_ref() != Some(&s.id))
+                task.is_some_and(|t| !t.is_open() || t.session.as_ref() != Some(&s.id))
             })
             .map(|s| s.id.clone())
+            .collect();
+        let handed: HashSet<RowId> = (old.iter())
+            .filter_map(|id| self.row_of_session(id))
             .collect();
         for id in old {
             self.hand_back(&id, now);
             self.tell_handed_back(&id, now);
+        }
+        // I was still in these folders at the last quit, so they were left.
+        let left: Vec<Row> = (self.rows.iter())
+            .filter(|r| !r.is_open() && handed.contains(&r.id))
+            .cloned()
+            .collect();
+        for r in left {
+            self.free_workspace(&r);
         }
         for i in 0..self.sessions.len() {
             if !is_running(&self.sessions[i]) {
@@ -511,6 +531,12 @@ impl State {
         }
         launches
     }
+}
+
+/// A terminal I have open in a row's folder: a plain shell, or `claude` on a session.
+pub struct OpenTerm {
+    pub row: RowId,
+    pub session: Option<SessionId>,
 }
 
 /// Agent 1 to N, all general: each picks its model per task kind. Then me.

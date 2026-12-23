@@ -320,3 +320,260 @@ async fn closing_the_view_of_an_ended_terminal_hands_back_at_once() {
     h.sessions(before + 1).await;
     assert_eq!(h.driver.task_of(before), task);
 }
+
+/// A Fix CI task on a row with a PR, whose session I took over.
+async fn on_a_fix(store: Arc<MemoryStore>) -> (H, TaskId, SessionId, TerminalId, FakePty) {
+    let h = H::with(store, LiveDriver::default(), config());
+    h.call(Command::OrchestratorPause).await;
+    let row = h.feature("ci").await;
+    let patch = RowPatch {
+        pr: Some(Some(pr_ref())),
+        ..Default::default()
+    };
+    h.call(Command::RowUpdate { id: row, patch }).await;
+    h.integrate(ci_failed("abc"));
+    let fix = |t: &Task| t.kind == TaskKind::FixCi;
+    h.until(|| async { h.tasks().await.iter().any(fix) }).await;
+    h.call(Command::OrchestratorResume).await;
+    h.sessions(1).await;
+    let started = AgentEvent::Started {
+        claude_session_id: "claude-1".into(),
+    };
+    h.driver.emit(0, started);
+    h.until(|| h.store_has_claude_id()).await;
+    let task = h.driver.task_of(0);
+    assert_eq!(h.task(&task).await.kind, TaskKind::FixCi);
+    let session = h.task(&task).await.session.unwrap();
+    let Reply::Terminal { id } = h.call(open(&session)).await else {
+        panic!("no terminal");
+    };
+    let pty = h.take_pty();
+    (h, task, session, id, pty)
+}
+
+/// The same, on a task of another `kind`: the restart reads it from the store.
+async fn on_a(kind: TaskKind) -> (H, TaskId, SessionId, FakePty) {
+    let store = Arc::new(MemoryStore::new());
+    let (h, task, session, _, pty) = on_a_fix(store.clone()).await;
+    if kind == TaskKind::FixCi {
+        return (h, task, session, pty);
+    }
+    let mut t = h.task(&task).await;
+    t.kind = kind;
+    drop(h);
+    store.apply(vec![Change::Task(t)]).await.unwrap();
+    let h = H::with(store, LiveDriver::default(), config());
+    h.call(open(&session)).await;
+    let pty = h.take_pty();
+    (h, task, session, pty)
+}
+
+fn ci_failed(sha: &str) -> EventKind {
+    EventKind::CiFailed {
+        head_sha: sha.into(),
+        checks: vec!["build".into()],
+    }
+}
+
+fn ci_passed() -> EventKind {
+    EventKind::CiPassed {
+        head_sha: "abc".into(),
+    }
+}
+
+fn done(id: &TaskId) -> Command {
+    Command::TaskComplete {
+        id: id.clone(),
+        summary: "done".into(),
+        artifacts: vec![],
+        verdict: None,
+    }
+}
+
+/// Every command that can end a session or start a task, but for the ones that ask me first.
+fn commands(task: &TaskId, row: &RowId, session: &SessionId) -> Vec<Command> {
+    let id = || task.clone();
+    let triage = |fix| Command::TaskTriage {
+        id: id(),
+        fix,
+        note: None,
+    };
+    let retry = |fresh| Command::TaskRetry {
+        id: id(),
+        note: None,
+        fresh,
+    };
+    vec![
+        Command::TaskReply {
+            id: id(),
+            text: "Go on".into(),
+        },
+        triage(true),
+        triage(false),
+        retry(true),
+        retry(false),
+        Command::TaskStart { id: id() },
+        Command::TaskAssign {
+            id: id(),
+            agent: None,
+        },
+        Command::TaskMove {
+            id: id(),
+            to: TaskStatus::InProgress,
+        },
+        done(task),
+        Command::TaskFail {
+            id: id(),
+            findings: "no".into(),
+        },
+        Command::TaskBlock {
+            id: id(),
+            question: "Which?".into(),
+            questions: vec![],
+        },
+        Command::SessionPermission {
+            id: session.clone(),
+            request_id: "late".into(),
+            allow: true,
+            note: None,
+        },
+        Command::RowReopen { id: row.clone() },
+        Command::OrchestratorPause,
+        Command::OrchestratorResume,
+    ]
+}
+
+/// The two rules, on every route: nothing but me ends the Claude I have open, and no agent starts
+/// in its folder.
+#[tokio::test]
+async fn no_route_ends_the_claude_i_have_open_or_starts_an_agent_beside_it() {
+    let sha = || "abc".to_owned();
+    let thread = EventKind::ReviewThread {
+        thread_id: "T1".into(),
+        author: "sam".into(),
+        is_bot: true,
+        excerpt: "Fix this".into(),
+        url: "https://github.com/o/r/pull/7".into(),
+    };
+    // The first six close the task itself.
+    let events = [
+        (TaskKind::Merge, EventKind::PrMerged),
+        (TaskKind::MarkReady, EventKind::PrMerged),
+        (TaskKind::CheckReply, EventKind::PrClosed),
+        (TaskKind::ReReview, EventKind::PrMerged),
+        (TaskKind::ReReview, EventKind::PrApproved),
+        (
+            TaskKind::ReReview,
+            EventKind::MyApproved { head_sha: sha() },
+        ),
+        (TaskKind::FixCi, ci_passed()),
+        (TaskKind::FixCi, EventKind::PrMerged),
+        (TaskKind::FixCi, EventKind::PrClosed),
+        (TaskKind::FixCi, EventKind::PrApproved),
+        (TaskKind::FixCi, EventKind::PrReady),
+        (TaskKind::FixCi, EventKind::MergeQueueLeft),
+        (TaskKind::FixCi, ci_failed("def")),
+        (
+            TaskKind::FixCi,
+            EventKind::MergeConflict { head_sha: sha() },
+        ),
+        (TaskKind::FixCi, EventKind::PrMergeReady { head_sha: sha() }),
+        (TaskKind::FixCi, thread),
+    ];
+    let n = commands(&TaskId::new(), &RowId::new(), &SessionId::new()).len();
+    for route in 0..events.len() + n {
+        let kind = events.get(route).map_or(TaskKind::FixCi, |e| e.0);
+        let (h, task, session, pty) = on_a(kind).await;
+        let before = h.driver.count();
+        let row = h.task(&task).await.row_id;
+        let name = if let Some((_, e)) = events.get(route) {
+            h.integrate(e.clone());
+            if route < 6 {
+                h.status_is(&task, TaskStatus::Closed).await;
+            }
+            format!("{kind:?} {e:?}")
+        } else {
+            let c = commands(&task, &row, &session).swap_remove(route - events.len());
+            let name = format!("{c:?}");
+            let _ = h.engine.call(c).await;
+            name
+        };
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        h.board().await;
+        let killed = pty.input.try_iter().any(|i| matches!(i, PtyInput::Kill));
+        assert!(!killed, "{name} ended my Claude");
+        assert_eq!(h.driver.count(), before, "{name} started an agent");
+        let state = h.session(&session).await.state;
+        assert_eq!(state, SessionState::Interactive, "{name}");
+        assert!(h.ws.removed.lock().unwrap().is_empty(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn when_my_task_ends_without_me_i_am_told_and_the_next_task_waits_for_me() {
+    let (h, task, session, id, pty) = on_a_fix(Arc::new(MemoryStore::new())).await;
+    // My own Claude reports that it is done.
+    h.call(done(&task)).await;
+    assert_eq!(h.task(&task).await.status, TaskStatus::Closed);
+    let told = h.notifications().await;
+    let told = told.iter().find(|n| n.title.contains("still open"));
+    assert_eq!(told.unwrap().target, Some(EntityRef::Task(task.clone())));
+    let e = h.engine.call(open(&session)).await.unwrap_err();
+    assert!(e.message.contains("already open"), "{e}");
+    // The next task's card names the task to hand back.
+    let b = h.board().await;
+    let mut next = b.rows[0].tasks.iter().filter(|t| t.available);
+    assert!(next.any(|t| t.waiting_for.as_ref() == Some(&task)));
+
+    h.call(Command::TerminalClose { id }).await;
+    gone(pty);
+    h.sessions(2).await;
+    assert_ne!(h.driver.task_of(1), task);
+    assert_eq!(h.session(&session).await.state, SessionState::Ended);
+}
+
+#[tokio::test]
+async fn a_done_rows_folder_goes_once_i_am_out_of_it() {
+    let h = H::new();
+    let (task, _, id) = h.take_over_one().await;
+    let (pty, row) = (h.take_pty(), h.task(&task).await.row_id);
+    let shell = Command::TerminalOpen {
+        target: TerminalTarget::Shell { row: row.clone() },
+        size: SIZE,
+    };
+    let Reply::Terminal { id: shell } = h.call(shell).await else {
+        panic!("no shell");
+    };
+    for t in h.tasks().await.iter().filter(|t| t.is_open()) {
+        if t.id != task {
+            h.call(close(&t.id)).await;
+        }
+    }
+    // The last task: the row closes itself.
+    h.call(done(&task)).await;
+    let closed = |n: &Notification| n.kind == NotificationKind::RowClosed;
+    h.until(|| async { h.notifications().await.iter().any(closed) })
+        .await;
+    h.call(Command::TerminalClose { id }).await;
+    gone(pty);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(h.ws.removed.lock().unwrap().is_empty(), "my shell is in it");
+    h.call(Command::TerminalClose { id: shell }).await;
+    gone(h.take_pty());
+    h.until(|| async { *h.ws.removed.lock().unwrap() == [row.clone()] })
+        .await;
+}
+
+#[tokio::test]
+async fn a_session_of_a_closed_task_is_handed_back_at_start_and_named() {
+    let store = Arc::new(MemoryStore::new());
+    let (h, task, session, ..) = on_a_fix(store.clone()).await;
+    h.call(done(&task)).await;
+    assert_eq!(h.task(&task).await.status, TaskStatus::Closed);
+    drop(h);
+
+    let h = H::with(store, LiveDriver::default(), config());
+    assert_eq!(h.session(&session).await.state, SessionState::Ended);
+    let told = h.notifications().await;
+    assert!(told.iter().any(|n| n.title.contains("of a closed task")));
+}

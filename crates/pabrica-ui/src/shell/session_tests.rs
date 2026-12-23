@@ -5,10 +5,24 @@ use pabrica_core::{Reply, SessionState, TaskId, fixtures::FakeState};
 
 use super::keyboard_tests::{big_stack, open_with, settle};
 use super::*;
+use crate::keymap::KeymapStyle;
+
+/// Runs `f` once in vim style and once in the default one.
+fn in_styles(f: impl Fn(KeymapStyle) + Send + 'static) {
+    big_stack(move || {
+        [KeymapStyle::Vim, KeymapStyle::Default]
+            .into_iter()
+            .for_each(f)
+    })
+}
+
+fn use_style(style: KeymapStyle, cx: &mut gpui::VisualTestContext) {
+    cx.update(|_, cx| crate::keymap::apply(&Default::default(), style, cx));
+}
 
 #[test]
 fn every_taken_over_session_comes_back_and_starts_when_shown() {
-    big_stack(|| {
+    in_styles(|style| {
         let mut state = FakeState::sample();
         let held: Vec<TaskId> = (state.sessions.iter_mut().take(3))
             .enumerate()
@@ -26,6 +40,7 @@ fn every_taken_over_session_comes_back_and_starts_when_shown() {
         let titles = [title(&held[1]), title(&held[2])];
         let mut app = gpui::TestAppContext::single();
         let (ws, cx) = open_with(&mut app, state);
+        use_style(style, cx);
         ws.update_in(cx, |w, window, cx| {
             w.restore_window(Default::default(), window, cx)
         });
@@ -283,6 +298,95 @@ fn a_quit_keeps_every_session_mine() {
     });
 }
 
+#[test]
+fn a_shell_in_place_of_my_claude_asks_first_and_hand_back_never_takes_the_shell() {
+    in_styles(|style| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx, _, session) = mine_on_board(&mut app);
+        use_style(style, cx);
+        let pane = board_pane(&ws, cx);
+        let focus = pane.read_with(cx, |p, cx| p.focus_handle(cx));
+        cx.update(|w, cx| w.focus(&focus, cx));
+        let is_shell = |cx: &mut gpui::VisualTestContext| {
+            pane.read_with(cx, |p, _| p.shell() && p.terminal().is_some())
+        };
+        cx.simulate_keystrokes("ctrl-t");
+        settle(cx);
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!is_shell(cx));
+        assert_eq!(state_of(&ws, &session, cx), SessionState::Interactive);
+        cx.simulate_keystrokes("ctrl-t");
+        settle(cx);
+        cx.simulate_keystrokes("alt-y");
+        settle(cx);
+        assert!(is_shell(cx));
+        assert_eq!(state_of(&ws, &session, cx), SessionState::Interrupted);
+
+        // I take the session again elsewhere: Hand back sends it back and leaves my shell.
+        call(&ws, in_terminal(&session), cx);
+        pane.update(cx, |p, cx| p.reload_now(cx));
+        settle(cx);
+        pane.update(cx, |p, cx| p.hand_back(cx));
+        settle(cx);
+        assert!(is_shell(cx));
+        assert_eq!(state_of(&ws, &session, cx), SessionState::Interrupted);
+    });
+}
+
+#[test]
+fn a_card_that_waits_for_my_session_says_so_and_hands_it_back_by_button_or_key() {
+    in_styles(|style| {
+        for by_key in [false, true] {
+            let mut app = gpui::TestAppContext::single();
+            let mut state = FakeState::sample();
+            // One row: a done task whose session I still have, and one that could start.
+            let mut own = state.sessions[0].clone();
+            own.state = SessionState::Interactive;
+            let done = own.task_id.clone().unwrap();
+            let row = state
+                .tasks
+                .iter()
+                .find(|t| t.id == done)
+                .unwrap()
+                .row_id
+                .clone();
+            state.sessions = vec![own.clone()];
+            let mut next = None;
+            for t in state.tasks.iter_mut().filter(|t| t.row_id == row) {
+                t.block = None;
+                t.depends_on.clear();
+                t.status = pabrica_core::TaskStatus::Closed;
+                if t.id == done {
+                    t.session = Some(own.id.clone());
+                } else if next.is_none() && !t.kind.runs_remotely() {
+                    t.status = pabrica_core::TaskStatus::Waiting;
+                    t.assignee = None;
+                    next = Some(t.id.clone());
+                }
+            }
+            let next = next.expect("a next task");
+            let (ws, cx) = open_with(&mut app, state);
+            use_style(style, cx);
+            settle(cx);
+            let board = ws.read_with(cx, |w, _| w.board.clone());
+            let button: &'static str = format!("back-{}", next.0).leak();
+            let at = cx.debug_bounds(button).expect("Hand back on the card");
+            if by_key {
+                board.update(cx, |b, cx| b.show_task(next.clone(), cx));
+                let focus = board.read_with(cx, |b, cx| b.focus_handle(cx));
+                cx.update(|w, cx| w.focus(&focus, cx));
+                settle(cx);
+                cx.simulate_keystrokes("ctrl-shift-h");
+            } else {
+                cx.simulate_click(at.center(), gpui::Modifiers::default());
+            }
+            settle(cx);
+            assert_ne!(state_of(&ws, &own.id, cx), SessionState::Interactive);
+        }
+    });
+}
+
 /// The board with its first taken-over session open in the pane, and that session.
 fn mine_on_board(
     app: &mut gpui::TestAppContext,
@@ -303,9 +407,10 @@ fn board_pane(ws: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> Entit
 
 #[test]
 fn moving_or_closing_a_task_i_have_asks_first_and_then_says_what_happened() {
-    big_stack(|| {
+    in_styles(|style| {
         let mut app = gpui::TestAppContext::single();
         let (ws, cx, task, session) = mine_on_board(&mut app);
+        use_style(style, cx);
         let board = ws.read_with(cx, |w, _| w.board.clone());
         let to = crate::board::nav::Column::Waiting;
         let drop = |cx: &mut gpui::VisualTestContext| {
@@ -327,9 +432,28 @@ fn moving_or_closing_a_task_i_have_asks_first_and_then_says_what_happened() {
             assert!(said.contains("moved to Waiting"), "{said}");
         });
 
-        // From the pane, `c` asks too.
+        // On the board, `c` on its card asks too.
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx, task, session) = mine_on_board(&mut app);
+        use_style(style, cx);
+        let board = ws.read_with(cx, |w, _| w.board.clone());
+        let focus = board.update(cx, |b, cx| {
+            b.show_task(task, cx);
+            b.focus_handle(cx)
+        });
+        cx.update(|w, cx| w.focus(&focus, cx));
+        settle(cx);
+        cx.simulate_keystrokes("c");
+        settle(cx);
+        assert_eq!(state_of(&ws, &session, cx), SessionState::Interactive);
+        cx.simulate_keystrokes("alt-y");
+        settle(cx);
+        assert_eq!(state_of(&ws, &session, cx), SessionState::Ended);
+
+        // And in the pane.
         let mut app = gpui::TestAppContext::single();
         let (ws, cx, _, session) = mine_on_board(&mut app);
+        use_style(style, cx);
         let pane = board_pane(&ws, cx);
         let focus = pane.read_with(cx, |p, cx| p.focus_handle(cx));
         cx.update(|w, cx| w.focus(&focus, cx));
@@ -392,9 +516,10 @@ fn a_reply_to_a_session_i_have_is_refused_and_its_text_is_kept() {
 
 #[test]
 fn a_restored_session_that_does_not_open_is_still_mine_with_keys_to_try_again_or_hand_back() {
-    big_stack(|| {
+    in_styles(|style| {
         let mut app = gpui::TestAppContext::single();
         let (ws, cx, _, session) = mine_on_board(&mut app);
+        use_style(style, cx);
         let pane = board_pane(&ws, cx);
         let fail = |cx: &mut gpui::VisualTestContext| {
             pane.update(cx, |p, cx| {

@@ -179,7 +179,7 @@ impl Core {
                         if let Some(c) = &container {
                             spec = spec.in_container(c, "bash");
                         }
-                        let r = self.start_terminal(spec, None);
+                        let r = self.start_terminal(spec, None, Some(row));
                         if let Ok(Reply::Terminal { id }) = &r
                             && let Some(t) = self.terminals.get_mut(id)
                         {
@@ -208,10 +208,10 @@ impl Core {
             Internal::TerminalGone(id) => {
                 // A quit closes every terminal; the sessions are still mine at the next start.
                 let term = self.terminals.remove(&id);
+                self.state.terms.remove(&id);
                 if let Some((s, asked)) = term.and_then(|t| Some((t.session?, t.asked)))
                     && !self.bus.is_stopping()
                 {
-                    self.state.closing.remove(&s);
                     if asked {
                         self.state.hand_back(&s, now);
                     } else if self.state.is_interactive(&s) {

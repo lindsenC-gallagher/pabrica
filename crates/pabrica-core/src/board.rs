@@ -298,6 +298,11 @@ impl BoardSource<'_> {
         }
     }
 
+    fn i_have_session_of(&self, task: &TaskId) -> bool {
+        (self.sessions.iter())
+            .any(|s| s.state == SessionState::Interactive && s.task_id.as_ref() == Some(task))
+    }
+
     pub fn task_view(&self, task: Task) -> TaskView {
         let session = task
             .session
@@ -312,8 +317,14 @@ impl BoardSource<'_> {
         let queue_paused = self.paused && ready;
         // One that needs my answer comes before one that is running.
         let waiting_for = (self.tasks.iter())
-            .filter(|t| ready && !self.paused && t.row_id == task.row_id && t.holds_row())
-            .max_by_key(|t| t.status == TaskStatus::Blocked)
+            .filter(|t| ready && !self.paused && t.row_id == task.row_id)
+            .filter(|t| t.holds_row() || self.i_have_session_of(&t.id))
+            .max_by_key(|t| {
+                (
+                    self.i_have_session_of(&t.id),
+                    t.status == TaskStatus::Blocked,
+                )
+            })
             .map(|t| t.id.clone());
         let mut view = TaskView {
             task,

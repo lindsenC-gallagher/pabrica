@@ -493,6 +493,13 @@ impl Core {
             );
             return;
         }
+        // The window asked me before it sent one of these.
+        self.state.may_close = origin == Origin::Ui
+            && session.is_none()
+            && matches!(
+                command,
+                Command::TaskMove { .. } | Command::TaskClose { .. } | Command::RowClose { .. }
+            );
         match command {
             Command::PrMerge { pr, method } => {
                 let mine = origin == Origin::Ui && session.is_none();
@@ -500,10 +507,7 @@ impl Core {
             }
             command => self.execute(command, reply).await,
         }
-        // Its own Claude ended the task: I read its last words, so that terminal is left open.
-        if let Some(s) = &session {
-            self.state.closing.remove(s);
-        }
+        self.state.may_close = false;
     }
 
     /// Runs the commands I allowed since the last message.

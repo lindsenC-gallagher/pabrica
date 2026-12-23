@@ -955,7 +955,7 @@ impl DetailPane {
                 if (this.terminal.as_ref()).is_none_or(|(t, _)| t.entity_id() != ended) {
                     return;
                 }
-                let why = match (state, now) {
+                let why = match (state, &now) {
                     (Some(pabrica_core::SessionState::Ended), Ok(Reply::Task(t))) => {
                         let how = match t.view.task.status {
                             pabrica_core::TaskStatus::Closed => "was closed".to_owned(),
@@ -964,9 +964,14 @@ impl DetailPane {
                         format!("The task {how}, so your Claude session closed.")
                     }
                     (Some(pabrica_core::SessionState::Interactive), _) => {
-                        this.status = Some(
-                            "Claude ended. Its session goes back to an agent in 15 seconds.".into(),
-                        );
+                        let open = matches!(&now, Ok(Reply::Task(t)) if t.view.task.is_open());
+                        this.status = Some(match open {
+                            true => {
+                                "Claude ended. Its session goes back to an agent in 15 seconds."
+                                    .into()
+                            }
+                            false => "Claude ended.".into(),
+                        });
                         cx.notify();
                         return this.look_again(session, ended, window, cx);
                     }
@@ -1011,6 +1016,22 @@ impl DetailPane {
 
     /// Ctrl+T: a plain shell in the row's worktree, in the Terminal tab.
     pub fn open_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The tab shows one terminal, so the shell takes the place of my Claude.
+        if self.terminal.is_some() && !self.shell {
+            let on = self.task.as_ref().map(|t| t.view.task.short_ref());
+            let title = format!(
+                "Your Claude session on {} goes back to its agent",
+                on.unwrap_or_default()
+            );
+            let why = "The shell opens in its place. What you typed and did not send is lost. The conversation is kept.";
+            let me = cx.weak_entity();
+            return ask::closes_mine((title, why.into()), window, cx, move |window, cx| {
+                let _ = me.update(cx, |p, cx| {
+                    p.hand_back(cx);
+                    p.open_shell(window, cx)
+                });
+            });
+        }
         let (row, tab) = match &self.target {
             DetailTarget::Row(id) => (Some(id.clone()), ROW_TAB_TERMINAL),
             DetailTarget::Task(_) => (
@@ -1082,7 +1103,7 @@ impl DetailPane {
 
     /// Closes the terminal, which gives the session back to the headless driver.
     pub fn hand_back(&mut self, cx: &mut Context<Self>) {
-        if self.terminal.take().is_some() {
+        if !self.shell && self.terminal.take().is_some() {
             self.status = Some("Handed back".into());
         } else if self.mine()
             && let Some(s) = self.task.as_ref().and_then(|t| t.session.as_ref())
@@ -1090,10 +1111,15 @@ impl DetailPane {
             let id = s.id.clone();
             self.run(vec![Command::SessionHandBack { id }], "Handed back", cx);
         }
-        self.tab = match self.target {
-            DetailTarget::Task(_) if !self.shell => TASK_TAB_SESSION,
-            _ => 0,
-        };
+        if !self.shell && matches!(self.target, DetailTarget::Task(_)) {
+            self.tab = TASK_TAB_SESSION;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_shell(&mut self, cx: &mut Context<Self>) {
+        self.terminal = None;
+        self.tab = 0;
         cx.notify();
     }
 
