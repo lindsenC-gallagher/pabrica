@@ -358,6 +358,8 @@ impl Workspace {
             }
         } else if is(&keymap::UndoDelete) {
             crate::undo::undo_last(cx);
+        } else if is(&keymap::ShowUnsaved) {
+            self.stray.update(cx, |s, cx| s.open(window, cx));
         } else if is(&Quit) {
             crate::unsaved::quit(cx);
         } else if is(&Leader) {

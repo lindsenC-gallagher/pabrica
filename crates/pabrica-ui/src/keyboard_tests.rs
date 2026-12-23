@@ -24,6 +24,8 @@ mod notes;
 mod safe_keys;
 #[path = "keyboard_tests/shared.rs"]
 mod shared;
+#[path = "keyboard_tests/stray.rs"]
+mod stray;
 #[path = "keyboard_tests/typed.rs"]
 mod typed;
 #[path = "keyboard_tests/unseen.rs"]

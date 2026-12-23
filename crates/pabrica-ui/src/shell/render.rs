@@ -303,6 +303,7 @@ impl Render for Workspace {
             .when(!in_tab, |p| p.child(self.top_bar(cx)))
             .when(!in_tab, |p| p.child(self.limits.clone()))
             .child(self.restore.clone())
+            .child(self.stray.clone())
             .child(main);
         let keys = self.footer_keys(window, cx);
         let lights = Sidebar::service_lights(&self.sidebar, cx);

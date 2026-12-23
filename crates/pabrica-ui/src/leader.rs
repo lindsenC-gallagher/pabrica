@@ -141,6 +141,7 @@ pub static ROOT: &[Entry] = &[
     run("Q", "pabrica::Quit"),
     run("i", "pabrica::FocusWebPage"),
     run("u", "pabrica::UndoDelete"),
+    run("U", "pabrica::ShowUnsaved"),
     // As NvChad closes a buffer; `b` is the board.
     run("x", "pabrica::CloseAppTab"),
     on(Page::Board, named("N", "New row", "board::NewRow")),

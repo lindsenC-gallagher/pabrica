@@ -37,6 +37,7 @@ mod settings;
 mod shell;
 mod sidebar;
 mod snooze_picker;
+mod stray;
 mod telemetry;
 mod terminal;
 mod theme;

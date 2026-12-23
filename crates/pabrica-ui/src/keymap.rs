@@ -77,6 +77,7 @@ gpui::actions!(
         WidenPanel,
         NarrowPanel,
         UndoDelete,
+        ShowUnsaved,
         HideNotice,
         PressNotice,
         SnoozeNotice,
@@ -771,6 +772,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(UndoDelete),
         TOOLS,
         "Undo last delete",
+        true,
+    ),
+    s(
+        "ctrl-alt-u",
+        None,
+        || Box::new(ShowUnsaved),
+        TOOLS,
+        "Unsaved text with no place to save it",
         true,
     ),
     s(

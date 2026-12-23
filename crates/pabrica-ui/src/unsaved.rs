@@ -12,6 +12,7 @@ use gpui_component::input::{InputState, TextareaState};
 type Names = Box<dyn Fn(&App) -> Option<Vec<String>>>;
 type Save = Rc<dyn Fn(&mut Window, &mut App)>;
 type Texts = Box<dyn Fn(&App) -> Vec<Lost>>;
+type Forget = Rc<dyn Fn(Option<&Lost>, &mut App)>;
 
 struct Source {
     /// What is unsaved in it; `None` once it is gone.
@@ -27,20 +28,21 @@ impl Global for Sources {}
 /// Text that no save may write any more, as its row or folder is gone.
 struct Stray {
     texts: Texts,
-    drop_: Rc<dyn Fn(&mut App)>,
+    /// Forgets this text, or all of them.
+    drop_: Forget,
 }
 
 #[derive(Default)]
 struct Strays(Vec<Stray>);
 impl Global for Strays {}
 
-/// The quit question offers to copy or delete `texts`. `drop_` forgets them. Each one is also among
-/// the names given to [`watch`].
+/// The quit question and `stray` offer to copy or delete `texts`. `drop_` forgets one of them, or
+/// all. Each one is also among the names given to [`watch`].
 pub fn watch_stray<T: 'static>(
     editor: &Entity<T>,
     cx: &mut App,
     texts: impl Fn(&T, &App) -> Vec<Lost> + 'static,
-    drop_: impl Fn(&mut T, &mut Context<T>) + 'static,
+    drop_: impl Fn(&mut T, Option<&Lost>, &mut Context<T>) + 'static,
 ) {
     let (weak, dropped) = (editor.downgrade(), editor.downgrade());
     cx.default_global::<Strays>().0.push(Stray {
@@ -48,13 +50,13 @@ pub fn watch_stray<T: 'static>(
             let t = weak.upgrade();
             t.map(|t| texts(t.read(cx), cx)).unwrap_or_default()
         }),
-        drop_: Rc::new(move |cx| {
-            let _ = dropped.update(cx, |t, cx| drop_(t, cx));
+        drop_: Rc::new(move |only, cx| {
+            let _ = dropped.update(cx, |t, cx| drop_(t, only, cx));
         }),
     });
 }
 
-fn strays(cx: &App) -> Vec<Lost> {
+pub fn strays(cx: &App) -> Vec<Lost> {
     let all = cx.try_global::<Strays>().into_iter().flat_map(|s| &s.0);
     all.flat_map(|s| (s.texts)(cx)).collect()
 }
@@ -83,10 +85,15 @@ fn left(copied: &[String], cx: &App) -> Vec<String> {
     if rest.is_empty() { all } else { rest }
 }
 
-fn drop_strays(cx: &mut App) {
+/// Forgets `lost`, if it is still a text that no save may write.
+pub fn drop_stray(lost: &Lost, cx: &mut App) {
+    drop_from_all(Some(lost), cx);
+}
+
+fn drop_from_all(only: Option<&Lost>, cx: &mut App) {
     let all = cx.default_global::<Strays>().0.iter();
     for drop_ in all.map(|s| s.drop_.clone()).collect::<Vec<_>>() {
-        drop_(cx);
+        drop_(only, cx);
     }
 }
 
@@ -308,7 +315,7 @@ fn ask(go: Rc<dyn Fn(&mut App)>, copied: Vec<String>, window: &mut Window, cx: &
             buttons.push(
                 Answer::new("quit-stray-delete", "Delete", 'd', move |window, cx| {
                     close_question(window, cx);
-                    drop_strays(cx);
+                    drop_from_all(None, cx);
                     go_on(delete.clone(), copied.clone(), window, cx);
                 })
                 .danger(),

@@ -80,6 +80,18 @@ pub(super) struct Draft {
     pub used_by: Option<gpui::EntityId>,
 }
 
+impl Draft {
+    fn lost(&self, (path, row): &Key) -> crate::recovery::Lost {
+        lost(
+            path,
+            row.as_ref(),
+            &self.label,
+            self.text.clone(),
+            &self.base,
+        )
+    }
+}
+
 /// No row: from the recovery file of an older pabrica, which did not say.
 pub(super) type Key = (PathBuf, Option<RowId>);
 
@@ -157,6 +169,13 @@ pub(crate) fn start(engine: EngineHandle, cx: &mut App) {
     drafts(cx).update(cx, |d, cx| d.follow(engine, cx));
 }
 
+/// Keeps a text as if its Files tab had closed.
+#[cfg(test)]
+pub(crate) fn keep_for_test(path: &Path, row: &RowId, text: &str, cx: &mut App) {
+    let lost = lost(path, Some(row), "R1 Fix", text.into(), &Base::default());
+    drafts(cx).update(cx, |d, cx| assert!(d.take_back(lost, cx)));
+}
+
 struct KeptDrafts(Entity<Drafts>);
 impl gpui::Global for KeptDrafts {}
 
@@ -172,11 +191,15 @@ pub(super) fn drafts(cx: &mut App) -> Entity<Drafts> {
         &d,
         cx,
         |d, _| d.stray(),
-        |d, cx| {
-            d.all = std::mem::take(&mut d.all)
-                .into_iter()
-                .filter(|(k, t)| !d.is_stray(k, t))
-                .collect();
+        |d, only, cx| {
+            let drops = |k: &Key, t: &Draft| {
+                let this = |l: &crate::recovery::Lost| *l == t.lost(k);
+                d.is_stray(k, t) && only.is_none_or(this)
+            };
+            let gone = d.all.iter().filter(|(k, t)| drops(k, t));
+            for key in gone.map(|(k, _)| k.clone()).collect::<Vec<_>>() {
+                d.all.remove(&key);
+            }
             cx.notify();
         },
     );
@@ -254,8 +277,7 @@ impl Drafts {
 
     fn lost_where(&self, keep: impl Fn(&Key, &Draft) -> bool) -> Vec<crate::recovery::Lost> {
         let all = self.all.iter().filter(|(k, d)| keep(k, d));
-        all.map(|((path, row), d)| lost(path, row.as_ref(), &d.label, d.text.clone(), &d.base))
-            .collect()
+        all.map(|(k, d)| d.lost(k)).collect()
     }
 
     pub(super) fn lost(&self) -> Vec<crate::recovery::Lost> {
@@ -596,8 +618,8 @@ impl FilesView {
                 }
             },
         );
-        crate::unsaved::watch_stray(&me, cx, Self::stray, |v, cx| {
-            if !v.stray(cx).is_empty() {
+        crate::unsaved::watch_stray(&me, cx, Self::stray, |v, only, cx| {
+            if v.stray(cx).iter().any(|l| only.is_none_or(|o| o == l)) {
                 if let Some((key, _)) = v.using(cx) {
                     drafts(cx).update(cx, |d, cx| d.take_key(&key, cx));
                 }

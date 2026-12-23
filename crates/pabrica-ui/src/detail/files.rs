@@ -34,6 +34,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::ask::{self, Answer};
+#[cfg(test)]
+pub(crate) use files_disk::keep_for_test;
 use files_disk::{Base, Draft, Next, Then, drafts};
 pub(crate) use files_disk::{ROW_KIND, shown as shown_lost, start as start_drafts, unsaved_name};
 use gpui::prelude::FluentBuilder as _;

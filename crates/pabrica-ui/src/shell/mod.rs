@@ -239,6 +239,7 @@ pub struct Workspace {
     toasts: Entity<ToastStack>,
     limits: Entity<crate::limits::LimitsBanner>,
     restore: Entity<crate::restore::RestoreBanner>,
+    stray: Entity<crate::stray::StrayBar>,
     feed_open: bool,
     chat_open: bool,
     /// The open leader menu (vim style): its title and entries.
@@ -309,6 +310,7 @@ impl Workspace {
         crate::undo::UndoList::install(engine.clone(), cx);
         let limits = cx.new(|cx| crate::limits::LimitsBanner::new(engine.clone(), cx));
         let restore = cx.new(|cx| crate::restore::RestoreBanner::new(engine.clone(), cx));
+        let stray = cx.new(crate::stray::StrayBar::new);
         let mut subs = vec![
             cx.subscribe_in(
                 &prs,
@@ -583,6 +585,7 @@ impl Workspace {
             toasts,
             limits,
             restore,
+            stray,
             feed_open: false,
             chat_open: false,
             with_claude: Vec::new(),
