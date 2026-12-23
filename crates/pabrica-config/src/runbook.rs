@@ -1,0 +1,306 @@
+//! Runbooks: one Markdown file each in `<config>/runbooks/`. Code blocks with a known name are
+//! cells that read live data. The plan is in `docs/plans/runbooks.md`.
+
+use std::path::{Path, PathBuf};
+
+use pabrica_core::{Incident, IncidentUrgency};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{MetricsPanel, Panel, duration_secs};
+
+/// Which alerts a runbook is for. All that is named must fit.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AlertMatch {
+    /// The full name of the PagerDuty service, or its id.
+    pub service: Option<String>,
+    /// Any part of the alert title.
+    pub title: Option<String>,
+    pub urgency: Option<IncidentUrgency>,
+}
+
+impl AlertMatch {
+    /// How many of its fields fit `alert`, or none when one does not.
+    fn fits(&self, alert: &Incident) -> Option<usize> {
+        let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+        let service = self
+            .service
+            .as_ref()
+            .map(|s| same(s, &alert.service.name) || same(s, &alert.service.id));
+        let part = |t: &String| {
+            alert
+                .title
+                .to_lowercase()
+                .contains(&t.trim().to_lowercase())
+        };
+        let title = self.title.as_ref().map(part);
+        let urgency = self.urgency.map(|u| u == alert.urgency);
+        let named: Vec<bool> = [service, title, urgency].into_iter().flatten().collect();
+        (!named.is_empty() && named.iter().all(|fits| *fits)).then_some(named.len())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cell {
+    Text(String),
+    Chart(MetricsPanel),
+    Panel(Panel),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Runbook {
+    pub title: String,
+    pub matches: Vec<AlertMatch>,
+    /// Unset follows the one picked on the page.
+    pub environment: Option<String>,
+    pub range: String,
+    pub cells: Vec<Cell>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Head {
+    title: String,
+    #[serde(rename = "match", default)]
+    matches: Vec<AlertMatch>,
+    #[serde(default)]
+    environment: Option<String>,
+    #[serde(default)]
+    range: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Chart {
+    #[serde(default)]
+    title: String,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Reads and checks one runbook. Errors start with `file_name` and name the line.
+pub fn parse_runbook(text: &str, file_name: &str) -> Result<Runbook, String> {
+    let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let bad = |m: String| format!("{file_name}: {m}");
+    let head = text.strip_prefix("---\n");
+    let Some((head, body)) = head.and_then(|t| t.split_once("\n---\n")) else {
+        return Err(bad("it must start with a --- block that has a title".into()));
+    };
+    let first = head.lines().count() + 3;
+    let head: Head = serde_saphyr::from_str(head).map_err(|e| bad(e.to_string()))?;
+    if head.title.trim().is_empty() {
+        return Err(bad("title must not be empty".into()));
+    }
+    let range = head.range.unwrap_or_else(|| "1h".into());
+    if duration_secs(&range).is_none() {
+        let m = format!("range \"{range}\" is not a duration such as 15m, 6h or 7d");
+        return Err(bad(m));
+    }
+    Ok(Runbook {
+        title: head.title,
+        matches: head.matches,
+        environment: head.environment,
+        range,
+        cells: cells(body, first).map_err(bad)?,
+    })
+}
+
+fn cells(body: &str, first: usize) -> Result<Vec<Cell>, String> {
+    let (mut out, mut text) = (Vec::new(), String::new());
+    let mut lines = body.lines().enumerate();
+    while let Some((at, line)) = lines.next() {
+        let mark: String = line.chars().take_while(|c| *c == '`').collect();
+        let name = line[mark.len()..].trim();
+        if mark.len() < 3 || name.contains('`') {
+            text.push_str(line);
+            text.push('\n');
+            continue;
+        }
+        let ends =
+            |l: &str| l.trim_end().len() >= mark.len() && l.trim_end().trim_matches('`').is_empty();
+        let (mut inner, mut closed) = (String::new(), false);
+        for (_, l) in lines.by_ref() {
+            if ends(l) {
+                closed = true;
+                break;
+            }
+            inner.push_str(l);
+            inner.push('\n');
+        }
+        let say = |e: String| format!("line {}, {name}: {e}", first + at);
+        let cell = match name {
+            "prometheus" => chart(&inner).map(Cell::Chart),
+            "logs" => panel(name, &inner).map(Cell::Panel),
+            "pods" => panel(name, &inner).map(Cell::Panel),
+            _ => {
+                text.push_str(&format!("{line}\n{inner}{mark}\n"));
+                continue;
+            }
+        };
+        if !closed {
+            return Err(say("the block has no end".into()));
+        }
+        push_text(&mut out, &mut text);
+        out.push(cell.map_err(say)?);
+    }
+    push_text(&mut out, &mut text);
+    Ok(out)
+}
+
+fn push_text(out: &mut Vec<Cell>, text: &mut String) {
+    let t = std::mem::take(text);
+    if !t.trim().is_empty() {
+        out.push(Cell::Text(t.trim_matches('\n').to_owned()));
+    }
+}
+
+fn yaml<T: DeserializeOwned>(text: &str) -> Result<T, String> {
+    serde_saphyr::from_str(text).map_err(|e| e.to_string())
+}
+
+/// A dashboard panel, as wide as the page and with a title that may be left out.
+fn chart(text: &str) -> Result<MetricsPanel, String> {
+    let Chart { title, mut rest } = yaml(text)?;
+    rest.insert("title".into(), title.into());
+    rest.entry("width").or_insert(12.into());
+    let p: MetricsPanel = serde_json::from_value(rest.into()).map_err(|e| e.to_string())?;
+    match p.query.trim().is_empty() || !(1..=12).contains(&p.width) {
+        true => Err("it needs a query, and a width of 1 to 12".into()),
+        false => Ok(p),
+    }
+}
+
+fn panel(kind: &str, text: &str) -> Result<Panel, String> {
+    let mut all: serde_json::Map<String, serde_json::Value> = match text.trim().is_empty() {
+        true => Default::default(),
+        false => yaml(text)?,
+    };
+    all.insert("type".into(), kind.into());
+    serde_json::from_value(all.into()).map_err(|e| e.to_string())
+}
+
+/// Every runbook (`*.md`) in `dir`, by file name, each parsed or with its error.
+pub fn load_runbooks(dir: &Path) -> Vec<(PathBuf, Result<Runbook, String>)> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten();
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")))
+        .collect();
+    files.sort();
+    let read = |p: &PathBuf| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        let text = std::fs::read_to_string(p).map_err(|e| format!("{name}: {e}"))?;
+        parse_runbook(&text, &name)
+    };
+    files.into_iter().map(|p| (p.clone(), read(&p))).collect()
+}
+
+/// The runbooks for `alert`, the best first: most named fields, then file order.
+pub fn runbooks_for<'a, K>(all: &'a [(K, Runbook)], alert: &Incident) -> Vec<&'a K> {
+    let best = |r: &Runbook| r.matches.iter().filter_map(|m| m.fits(alert)).max();
+    let mut hits: Vec<_> = (all.iter())
+        .filter_map(|(k, r)| Some((best(r)?, k)))
+        .collect();
+    hits.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+    hits.into_iter().map(|(_, k)| k).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PanelKind;
+
+    const FILE: &str = "---\ntitle: Checkout is slow\nmatch:\n  - service: checkout-api\n    title: Latency\n  - urgency: high\nenvironment: production\n---\nLook at `errors` first.\n\n```prometheus\ntitle: Errors\nquery: up\ntype: stat\n```\n\n```sh\nkubectl get pods\n```\nThen the pods.\n```pods\n```\n```logs\nquery: fields @message\n```\n";
+
+    fn alert(service: &str, title: &str, urgency: &str) -> Incident {
+        serde_json::from_value(serde_json::json!({
+            "id": "Q1", "title": title, "status": "triggered", "urgency": urgency,
+            "service": { "id": "PSVC1", "name": service },
+            "url": "https://acme.pagerduty.com/incidents/Q1",
+            "created_at": "2026-12-24T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_file_becomes_text_and_cells_in_order() {
+        for text in [FILE.to_owned(), FILE.replace('\n', "\r\n")] {
+            let r = parse_runbook(&text, "a.md").unwrap();
+            assert_eq!(
+                (r.title.as_str(), r.range.as_str()),
+                ("Checkout is slow", "1h")
+            );
+            assert_eq!(r.environment.as_deref(), Some("production"));
+            let [
+                Cell::Text(a),
+                Cell::Chart(c),
+                Cell::Text(b),
+                Cell::Panel(p),
+                Cell::Panel(l),
+            ] = &r.cells[..]
+            else {
+                panic!("{:?}", r.cells)
+            };
+            assert_eq!(a, "Look at `errors` first.");
+            assert_eq!((c.kind, c.width), (PanelKind::Stat, 12));
+            assert_eq!(b, "```sh\nkubectl get pods\n```\nThen the pods.");
+            assert!(matches!(p, Panel::Pods { .. }) && matches!(l, Panel::Logs { .. }));
+        }
+    }
+
+    #[test]
+    fn a_mistake_names_the_file_and_the_line() {
+        for (text, want) in [
+            ("no head", "must start with a --- block"),
+            ("---\ntitle: a\nmatch:\n  - servise: x\n---\n", "servise"),
+            ("---\ntitle: a\nrange: soon\n---\n", "is not a duration"),
+            (
+                "---\ntitle: a\n---\nhi\n```prometheus\ntitle: b\n```\n",
+                "line 5, prometheus",
+            ),
+            (
+                "---\ntitle: a\n---\n```pods\n",
+                "line 4, pods: the block has no end",
+            ),
+        ] {
+            let e = parse_runbook(text, "a.md").unwrap_err();
+            assert!(e.starts_with("a.md: ") && e.contains(want), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_runbook_that_names_most_of_an_alert_comes_first() {
+        let book = |matches: &str| {
+            let text = format!("---\ntitle: a\nmatch: {matches}\n---\n");
+            parse_runbook(&text, "a.md").unwrap()
+        };
+        let all = [
+            ("none", book("[]")),
+            ("empty", book("[{}]")),
+            ("urgent", book("[{urgency: high}]")),
+            ("both", book("[{service: Checkout-API, title: LATENCY}]")),
+            ("id", book("[{service: psvc1}]")),
+        ];
+        let found = |a: &Incident| {
+            runbooks_for(&all, a)
+                .into_iter()
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        let high = alert("checkout-api", "High latency", "high");
+        assert_eq!(found(&high), ["both", "urgent", "id"]);
+        assert_eq!(found(&alert("checkout-api", "Down", "low")), ["id"]);
+        assert!(found(&alert("x", "y", "low")).contains(&"id"));
+    }
+
+    #[test]
+    fn a_broken_file_does_not_hide_the_others() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(load_runbooks(&d.path().join("missing")).is_empty());
+        for (name, text) in [("b.md", FILE), ("a.md", "x"), ("notes.txt", "x")] {
+            std::fs::write(d.path().join(name), text).unwrap();
+        }
+        let all = load_runbooks(d.path());
+        assert_eq!(all.len(), 2);
+        assert!(all[0].1.is_err() && all[1].1.is_ok());
+    }
+}
