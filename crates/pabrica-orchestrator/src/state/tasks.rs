@@ -25,13 +25,16 @@ impl State {
         let i = self.task_index(id)?;
         let from = self.tasks[i].status;
         let by = by.unwrap_or_else(|| self.changed_by(&self.tasks[i], &why));
+        let was = self.tasks[i].block.clone();
         self.tasks[i] = transition(&self.tasks[i], to, why)?;
         self.save_task(i);
         if from != to {
             self.record_status(i, from, by, now);
         }
-        // Leaving a status that waited on me clears its toasts.
-        if matches!(from, TaskStatus::Blocked | TaskStatus::Answered) && to != from {
+        // Leaving a status that waited on me clears its toasts, unless it comes straight back.
+        let back = needs_me(&self.tasks[i], &self.tasks);
+        let again = back.is_some() && back == was && !self.task_snoozes.contains_key(id);
+        if matches!(from, TaskStatus::Blocked | TaskStatus::Answered) && to != from && !again {
             self.resolve_notifications(&EntityRef::Task(id.clone()), now);
         }
         if to == TaskStatus::Closed {

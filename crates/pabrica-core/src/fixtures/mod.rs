@@ -544,13 +544,17 @@ impl FakeState {
             }
             TaskReply { id, .. } => {
                 let i = self.task_index(&id)?;
-                // Agent tasks carry on; my own tasks (merge, review) just stay mine.
+                crate::check_reply(&self.tasks[i])?;
+                // A finished agent queues again; one that asked carries on.
                 let to = if self.tasks[i].is_assigned_to_me() {
+                    self.tasks[i].assignee = None;
                     (TaskStatus::Waiting, TransitionCause::Requeue)
                 } else {
                     (TaskStatus::InProgress, TransitionCause::Resume)
                 };
-                self.move_task(&id, to.0, to.1)?;
+                if self.tasks[i].status == TaskStatus::Blocked {
+                    self.move_task(&id, to.0, to.1)?;
+                }
                 (Reply::Ok, board(vec![EntityRef::Task(id)]))
             }
             // The fake has no agents: back to the queue is all a retry does.

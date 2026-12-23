@@ -122,6 +122,8 @@ pub struct DetailPane {
     task: Option<TaskDetail>,
     transcript: Vec<AgentEventRecord>,
     row: Option<RowDetail>,
+    /// A Human review's row has a Develop or Fix step, which Send back opens again.
+    can_send_back: bool,
     /// Sessions of this row's tasks, for the Timeline tab.
     sessions: Vec<Session>,
     pr: Option<PrDetail>,
@@ -241,6 +243,7 @@ impl DetailPane {
             tab: 0,
             task: None,
             transcript: Vec::new(),
+            can_send_back: false,
             sessions: Vec::new(),
             row: None,
             pr: None,
@@ -530,6 +533,16 @@ impl DetailPane {
                         Ok(Reply::Task(t)) => t.session.as_ref().map(|s| s.id.clone()),
                         _ => None,
                     };
+                    let review = match &detail {
+                        Ok(Reply::Task(t)) if t.view.task.kind == TaskKind::HumanReview => {
+                            Some(t.row.id.clone())
+                        }
+                        _ => None,
+                    };
+                    let steps = match review {
+                        Some(id) => engine.call(Command::RowGet { id }).await.ok(),
+                        None => None,
+                    };
                     let transcript = match session {
                         Some(id) => engine
                             .call(Command::SessionTranscript { id, after: None })
@@ -547,6 +560,8 @@ impl DetailPane {
                                     this.load_signoff(t.row.id.clone(), cx);
                                 }
                                 this.task = Some(*t);
+                                this.can_send_back = matches!(steps, Some(Reply::Row(r))
+                                    if r.view.tasks.iter().any(|t| sent_back_to(&t.task)));
                                 this.clear_load_error();
                             }
                             other => this.load_failed(other),
@@ -1142,6 +1157,11 @@ impl DetailPane {
     pub fn focus_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reply_draft().is_some() {
             self.open_note(window, cx);
+        } else if let Some(pr) = self.ask_pr() {
+            remote::ask(&pr, None, "key", window, cx);
+        } else if let Some(why) = self.no_reply() {
+            self.status = Some(why);
+            cx.notify();
         } else if let DetailTarget::Task(_) = self.target {
             self.tab = TASK_TAB_SESSION;
             let input = self.reply_input(window, cx);
@@ -1196,6 +1216,11 @@ impl DetailPane {
     }
 
     #[cfg(test)]
+    pub(crate) fn status_text(&self) -> Option<String> {
+        self.status.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn typed_reply(&self, cx: &gpui::App) -> String {
         (self.reply.as_ref()).map_or(String::new(), |i| i.read(cx).value().to_string())
     }
@@ -1215,6 +1240,37 @@ impl DetailPane {
         input
     }
 
+    /// On a Human review the note goes with Send back.
+    pub(super) fn sends_back(&self) -> bool {
+        let task = self.task.as_ref().map(|t| &t.view.task);
+        self.can_send_back && task.is_some_and(|t| t.kind == TaskKind::HumanReview && t.is_open())
+    }
+
+    /// Why a note on this task would reach no agent, or `None` when one gets it.
+    pub(super) fn no_reply(&self) -> Option<String> {
+        let task = &self.task.as_ref()?.view.task;
+        if self.sends_back() {
+            return None;
+        }
+        if task.kind == TaskKind::HumanReview && task.is_open() {
+            return Some("No agent works on this task, and the row has no Develop or Fix step to open again.".into());
+        }
+        let why = pabrica_core::check_reply(task).err()?.message;
+        Some(why)
+    }
+
+    /// The PR to ask Claude about, on a task of mine that no agent works on.
+    pub(super) fn ask_pr(&self) -> Option<EntityRef> {
+        let t = self.task.as_ref()?;
+        let kind = t.view.task.kind;
+        (t.view.task.is_open()
+            && matches!(
+                kind,
+                TaskKind::Mention | TaskKind::ReReview | TaskKind::Merge
+            ))
+        .then(|| t.row.pr.clone().map(EntityRef::Pr))?
+    }
+
     fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(input), DetailTarget::Task(id)) = (self.reply.clone(), self.target.clone())
         else {
@@ -1226,6 +1282,14 @@ impl DetailPane {
         }
         if self.reply_draft().is_some() && self.reply_sending() {
             self.error = Some("Your note was not sent, because the reply is being posted".into());
+            return cx.notify();
+        }
+        if self.sends_back() {
+            self.send_back_now(cx);
+            return cx.emit(DetailEvent::FocusBoard);
+        }
+        if let Some(why) = self.no_reply() {
+            self.error = Some(format!("Your note was not sent. {why}"));
             return cx.notify();
         }
         input.update(cx, |s, cx| s.clean(window, cx));
@@ -1536,7 +1600,7 @@ impl DetailPane {
         }
     }
 
-    /// Human review: close it, then mark the PR ready.
+    /// Human review and Signoff: close it, then mark a draft PR ready.
     fn approve(&mut self, cx: &mut Context<Self>) {
         let Some(t) = &self.task else { return };
         let mut cmds = vec![Command::TaskClose {
@@ -1544,10 +1608,14 @@ impl DetailPane {
             resolution: Resolution::Done,
             note: None,
         }];
-        if let Some(pr) = t.row.pr.clone() {
-            cmds.push(Command::PrMarkReady { pr });
-        }
-        self.run(cmds, "Approved; PR marked ready for review", cx);
+        let said = match t.row.pr.clone() {
+            Some(pr) => {
+                cmds.push(Command::PrMarkReady { pr });
+                "Approved. The PR is ready for review"
+            }
+            None => "Approved",
+        };
+        self.run(cmds, said, cx);
     }
 
     /// The row header's YOLO chip, like the board's (U9).
@@ -1566,11 +1634,15 @@ impl DetailPane {
 
     /// Human review: reopen the row's develop or fix task with the note from the reply box.
     fn send_back(&mut self, cx: &mut Context<Self>) {
-        let Some(t) = &self.task else { return };
-        let row = t.row.id.clone();
         if self.has_note(cx) && !self.text_shown(cx) {
             return;
         }
+        self.send_back_now(cx);
+    }
+
+    fn send_back_now(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = &self.task else { return };
+        let row = t.row.id.clone();
         let note = self.take_note(cx);
         let engine = self.engine.clone();
         let mine = note.clone();
@@ -1580,7 +1652,7 @@ impl DetailPane {
                 other => return Err(describe(other)),
             };
             let develop = (tasks.into_iter().rev())
-                .find(|t| matches!(t.task.kind, TaskKind::Develop | TaskKind::Fix))
+                .find(|t| sent_back_to(&t.task))
                 .ok_or("This row has no develop or fix task to send back")?;
             let id = develop.task.id;
             let sent = engine.call(Command::TaskReopen { id, note }).await;
@@ -1743,6 +1815,11 @@ fn with_typed(error: String, mine: Option<String>) -> String {
         Some(t) => format!("{error}\nWhat you typed: {t}"),
         None => error,
     }
+}
+
+/// The step a Human review sends back to.
+fn sent_back_to(task: &pabrica_core::Task) -> bool {
+    matches!(task.kind, TaskKind::Develop | TaskKind::Fix)
 }
 
 /// The text of mine a command takes out of its box.

@@ -940,6 +940,7 @@ impl State {
                 &t.row_id == row && matches!(t.kind, TaskKind::PrSummary | TaskKind::CodeReview)
             })
             .filter(|t| t.status == TaskStatus::Waiting && !redo(&t.id))
+            .filter(|t| !self.pending_prompt.contains_key(&t.id))
             .map(|t| t.id.clone())
             .collect();
         for id in skip {

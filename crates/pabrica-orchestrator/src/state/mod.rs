@@ -16,12 +16,16 @@ use crate::scheduler::{Assignment, Limits, SchedInput, SessionPlan, in_flight_ro
 mod access;
 mod commands;
 mod handle;
+#[cfg(test)]
+mod note_tests;
 mod rows;
 mod search;
 mod tasks;
 pub(crate) mod trash;
 
 pub(crate) const RESUME_PROMPT: &str = "Continue where you stopped.";
+/// The title of my follow-up on a finished report until its answer comes.
+pub(super) const FOLLOW_UP_WAITS: &str = "Your follow-up, waiting for its answer";
 /// How long a crashed session waits before its one retry. A Windows shutdown can kill `claude`
 /// before pabrica, and an instant retry would die too and block the task as Agent failed.
 pub(crate) const RETRY_DELAY_SECS: i64 = 15;

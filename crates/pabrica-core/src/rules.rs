@@ -827,6 +827,49 @@ pub fn check_assign(
     Ok(())
 }
 
+/// Whether an agent ever reads a note on this kind of task.
+pub fn agent_reads(kind: TaskKind) -> bool {
+    role_for(kind) != AgentRole::Human && !kind.runs_in_engine() && kind != TaskKind::AwaitAuthor
+}
+
+/// `task.reply`: whether a note on `task` reaches an agent. The error says what to do instead.
+pub fn check_reply(task: &Task) -> Result<(), EngineError> {
+    let rule = |m: &str| Err(EngineError::new(ErrorCode::Rule, m));
+    let failed = matches!(task.block, Some(BlockReason::AgentFailed { .. }));
+    match (task.kind, task.status) {
+        (_, TaskStatus::Closed) => rule("The task is closed. Reopen it first."),
+        (TaskKind::HumanReview, _) => rule(
+            "No agent works on this task. Send back opens Develop or Fix again with your note.",
+        ),
+        (TaskKind::Signoff, _) => {
+            rule("No agent works on this task. Reject a decision to send a note with it.")
+        }
+        (TaskKind::Mention | TaskKind::ReReview | TaskKind::Merge, _) => {
+            rule("No agent works on this task. Ask Claude about the PR instead.")
+        }
+        (k, _) if !agent_reads(k) => rule("No agent works on this task, so no one reads a note."),
+        (TaskKind::TriageComment, TaskStatus::Blocked)
+            if task.block != Some(BlockReason::ReplyDraft) =>
+        {
+            // Its agent has finished; Fix it starts another.
+            rule("Choose Fix it or Dismiss. The reply box text goes with Fix it as a note.")
+        }
+        // The agent's plan or draft waits on me: it runs again with the note.
+        (TaskKind::Plan, _) if task.block == Some(BlockReason::PlanReview) => Ok(()),
+        (TaskKind::FillTfs, _) if failed || task.block == Some(BlockReason::WorkItemDraft) => {
+            Ok(())
+        }
+        _ if task.block == Some(BlockReason::ReplyDraft) => Ok(()),
+        _ if task.is_assigned_to_me() && task.session.is_none() => {
+            rule("This task is yours and no agent has worked on it. Assign it to an agent first.")
+        }
+        (_, TaskStatus::InProgress) => {
+            rule("The agent is working and reads no note now. Reply when it asks or has finished.")
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Params that parse but make no sense: a blank title, a reminder before no due date, an
 /// unknown actor. The engine and the fake engine both refuse these.
 pub fn check_params(cmd: &crate::protocol::Command) -> Result<(), EngineError> {

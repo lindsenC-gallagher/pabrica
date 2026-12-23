@@ -281,8 +281,15 @@ impl State {
                 "only a task whose agent failed can be tried again",
             ));
         };
-        // A failed engine step was put on me; hand it back to the engine.
-        if self.tasks[i].kind.runs_in_engine() {
+        let note = note.filter(|n| !n.trim().is_empty());
+        if note.is_some() && !pabrica_core::agent_reads(self.tasks[i].kind) {
+            return Err(EngineError::new(
+                ErrorCode::Rule,
+                "no agent works on this task, so no one reads a note; try again without it",
+            ));
+        }
+        // A failed step was put on me; hand it back to the engine or to an agent.
+        if self.tasks[i].is_assigned_to_me() {
             self.tasks[i].assignee = None;
         }
         let old = if fresh {
@@ -295,7 +302,6 @@ impl State {
             self.end_session(&s, now);
         }
         self.retries.remove(id);
-        let note = note.filter(|n| !n.trim().is_empty());
         // A fresh session gets the task prompt plus the note; a resumed one hears what failed.
         let prompt = match (fresh, note) {
             (true, note) => note,
@@ -320,6 +326,13 @@ impl State {
     ) -> Result<(), EngineError> {
         self.not_while_mine(id)?;
         let task = self.task(id)?.clone();
+        pabrica_core::check_reply(&task)?;
+        if text.trim().is_empty() {
+            return Err(EngineError::new(
+                ErrorCode::InvalidParams,
+                "the note is empty",
+            ));
+        }
         if task.block == Some(BlockReason::ReplyDraft) {
             // Nothing is posted: the agent runs again with my note, and its next draft waits for me.
             let i = self.task_index(id)?;
@@ -330,28 +343,35 @@ impl State {
             let me = Some("me".to_owned());
             return self.move_task_as(id, TaskStatus::Waiting, TransitionCause::Requeue, me, now);
         }
-        // Its agent has finished, so a reply would reach no one.
-        if task.kind == TaskKind::TriageComment && task.status == TaskStatus::Blocked {
-            return Err(EngineError::new(
-                ErrorCode::Rule,
-                "choose Fix it or Dismiss; the reply box text goes with Fix it as a note",
-            ));
-        }
         // A reply to a plan or draft waiting on me asks for changes: the agent reruns with it.
         if matches!(
-            task.block,
-            Some(BlockReason::PlanReview | BlockReason::WorkItemDraft)
-        ) || (task.kind == TaskKind::FillTfs && task.status == TaskStatus::Blocked)
-        {
+            (task.kind, &task.block),
+            (TaskKind::Plan, Some(BlockReason::PlanReview))
+                | (
+                    TaskKind::FillTfs,
+                    Some(BlockReason::WorkItemDraft | BlockReason::AgentFailed { .. })
+                )
+        ) {
             return self.decide_review(id, false, Some(text), now);
         }
-        if task.is_assigned_to_me() {
-            return self.move_task(id, TaskStatus::Waiting, TransitionCause::Requeue, now);
-        }
-        if task.status != TaskStatus::Blocked {
-            return Err(EngineError::new(ErrorCode::Rule, "task is not blocked"));
+        // Without environments it would stop again before its agent reads the note.
+        if task.kind == TaskKind::VerifyMatrix && self.verify_envs.is_empty() {
+            return Err(EngineError::new(
+                ErrorCode::Rule,
+                crate::verify::NO_ENVIRONMENTS,
+            ));
         }
         self.retries.remove(id);
+        let mut text = text;
+        if task.is_assigned_to_me() {
+            self.hand_to_agent(id, now)?;
+            if task.block == Some(BlockReason::HumanReview) {
+                self.ask_follow_up(&task, &text, now);
+                text = format!(
+                    "The human read your report and has a follow-up:\n\n{text}\n\nYour report is kept as it is. Answer the follow-up, then report the answer with `task.complete` as your rules say."
+                );
+            }
+        }
         // The session is writing its handoff; the answer goes to the fresh one after it.
         if task
             .session
@@ -361,7 +381,12 @@ impl State {
             self.pending_prompt.insert(id.clone(), text);
             return Ok(());
         }
-        let live = task.session.clone().filter(|s| self.live.contains(s));
+        // A finished session is in `live` until its process exits, and reads nothing more.
+        let running = |s: &SessionId| {
+            self.session(s)
+                .is_some_and(|s| s.state != SessionState::Ended)
+        };
+        let live = (task.session.clone()).filter(|s| self.live.contains(s) && running(s));
         match (live, &task.block) {
             (Some(s), Some(BlockReason::PermissionRequest { .. })) => {
                 // A typed answer to a permission request is a denial with a note.
@@ -383,10 +408,67 @@ impl State {
                 self.move_task(id, TaskStatus::InProgress, TransitionCause::Resume, now)
             }
             (None, _) => {
-                self.pending_prompt.insert(id.clone(), text);
-                self.move_task(id, TaskStatus::Waiting, TransitionCause::Requeue, now)
+                let all = match self.pending_prompt.remove(id) {
+                    Some(first) => with_note(first, Some(text)),
+                    None => text,
+                };
+                self.pending_prompt.insert(id.clone(), all);
+                match task.status {
+                    TaskStatus::Waiting => Ok(()),
+                    _ => self.move_task(id, TaskStatus::Waiting, TransitionCause::Requeue, now),
+                }
             }
         }
+    }
+
+    /// A task of mine goes back to the agent that worked on it, in the same Claude session.
+    pub(super) fn hand_to_agent(&mut self, id: &TaskId, now: Timestamp) -> Result<(), EngineError> {
+        let i = self.task_index(id)?;
+        let session = self.tasks[i].session.clone();
+        let agent = session.as_ref().and_then(|s| self.session(s));
+        let agent = agent.map(|s| s.agent_id.clone());
+        self.tasks[i].assignee =
+            agent.filter(|a| !a.is_me() && self.agents.iter().any(|x| &x.id == a && x.enabled));
+        self.save_task(i);
+        // While the old process still exits, a fresh session takes the note instead.
+        if let Some(s) = session.filter(|s| !self.finishing.contains(s))
+            && let Some(old) = self.session_mut(&s)
+            && old.state == SessionState::Ended
+        {
+            old.state = SessionState::Interrupted;
+            old.updated_at = now;
+            self.live.remove(&s);
+            self.save_session(&s);
+        }
+        Ok(())
+    }
+
+    /// Keeps my follow-up on a finished report, so its answer lands beside the report.
+    fn ask_follow_up(&mut self, task: &Task, text: &str, now: Timestamp) {
+        let a = NewArtifact {
+            row_id: None,
+            task_id: None,
+            kind: ArtifactKind::ReviewReport,
+            title: FOLLOW_UP_WAITS.into(),
+            content_md: format!("**You asked:** {text}"),
+            path: None,
+        };
+        self.put_artifact(task.row_id.clone(), Some(task.id.clone()), a, now);
+    }
+
+    /// The report that answers my follow-up. False when none waits: it is the task's own report.
+    pub(super) fn answer_follow_up(&mut self, task: &TaskId, text: &str, now: Timestamp) -> bool {
+        let waits =
+            |a: &&mut Artifact| a.task_id.as_ref() == Some(task) && a.title == FOLLOW_UP_WAITS;
+        let Some(a) = self.artifacts.iter_mut().find(waits) else {
+            return false;
+        };
+        a.title = "Answer to your follow-up".into();
+        a.content_md = format!("{}\n\n{text}", a.content_md);
+        a.created_at = now;
+        let a = a.clone();
+        self.out.changes.push(Change::Artifact(a));
+        true
     }
 
     pub(super) fn permission(

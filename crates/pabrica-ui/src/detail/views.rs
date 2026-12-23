@@ -815,7 +815,9 @@ fn actions(
     // One fn per arm: a debug build gives every builder temporary its own slot, and as one fn
     // this frame reached 640 KB and overflowed the 1 MB main thread stack.
     let row = match (task.kind, open) {
-        (TaskKind::HumanReview, true) => review_actions(row, cx),
+        (TaskKind::HumanReview, true) => {
+            review_actions(row, t.row.pr.is_some(), pane.sends_back(), cx)
+        }
         (TaskKind::Plan, true) if task.block == Some(BlockReason::PlanReview) => {
             plan_actions(row, cx)
         }
@@ -828,13 +830,15 @@ fn actions(
         (_, true) if matches!(task.block, Some(BlockReason::AgentFailed { .. })) => {
             retry_actions(row, cx)
         }
-        (TaskKind::Signoff, true) => signoff_actions(row, cx),
+        (TaskKind::Signoff, true) => signoff_actions(row, t.row.pr.is_some(), cx),
         (TaskKind::Merge, true) => merge_actions(row, cx),
         (_, true) => open_actions(row, task, cx),
         (_, false) => closed_actions(row, task, cx),
     };
+    let row = row.children(ask_pr_button(pane, cx));
     // What the buttons send is beside them, and says where it goes. It has no Send of its own.
-    let goes = note_goes(task).filter(|_| reply.is_some());
+    let lost = task.kind == TaskKind::HumanReview && !pane.sends_back();
+    let goes = note_goes(task).filter(|_| reply.is_some() && !lost);
     let noted = goes.is_some();
     let row = match (goes, &reply) {
         (Some(goes), Some(reply)) => {
@@ -893,6 +897,7 @@ fn actions(
             task.block,
             Some(BlockReason::Question { .. } | BlockReason::HumanReview)
         )
+        && pane.no_reply().is_none()
         && let Some(reply) = reply
     {
         return h_flex().child(
@@ -900,10 +905,25 @@ fn actions(
                 .w_full()
                 .gap_2()
                 .child(row)
-                .child(reply_box(reply, cx)),
+                .child(reply_box(reply, false, cx)),
         );
     }
     row
+}
+
+/// No agent works on this task, so its note has nowhere to go: ask Claude about the PR instead.
+fn ask_pr_button(pane: &DetailPane, cx: &Context<DetailPane>) -> Option<Button> {
+    let pr = pane.ask_pr()?;
+    let key = crate::keymap::key_hint("Shift+R");
+    let ask = Button::new("ask-pr")
+        .label("Ask Claude about this PR")
+        .small();
+    let ask = ask
+        .child(key)
+        .tooltip("Opens a chat with Claude about the row's PR");
+    Some(ask.on_click(
+        cx.listener(move |_, _, window, cx| super::remote::ask(&pr, None, "click", window, cx)),
+    ))
 }
 
 const POST_GOES: &str =
@@ -917,6 +937,8 @@ fn note_goes(task: &Task) -> Option<&'static str> {
     let block = task.block.as_ref();
     match task.kind {
         _ if task.status == TaskStatus::Closed || block == Some(&BlockReason::ReplyDraft) => None,
+        // The engine tries its own steps again; no agent reads a note.
+        kind if kind.runs_in_engine() => None,
         TaskKind::HumanReview => Some("Your note to the agent. Send back sends it."),
         TaskKind::Plan if block == Some(&BlockReason::PlanReview) => {
             Some("Your note to the agent. Approve plan and Send back both send it.")
@@ -943,21 +965,27 @@ fn with_box(row: Div, goes: &'static str, input: Div, cx: &Context<DetailPane>) 
     )
 }
 
-fn review_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
-    row.child(
+fn review_actions(row: Div, pr: bool, back: bool, cx: &mut Context<DetailPane>) -> Div {
+    let row = row.child(
         Button::new("approve")
-            .label("Approve and mark ready")
+            .label(match pr {
+                true => "Approve and mark ready",
+                false => "Approve",
+            })
             .small()
             .primary()
             .child(crate::keymap::key_hint("A"))
             .on_click(cx.listener(|this, _, _, cx| this.approve(cx))),
-    )
-    .child(
+    );
+    if !back {
+        return row;
+    }
+    row.child(
         Button::new("send-back")
             .label("Send back")
             .small()
             .child(crate::keymap::key_hint("B"))
-            .tooltip("Reopens Develop with the note in the reply box")
+            .tooltip("Opens Develop or Fix again with the note in the reply box")
             .on_click(cx.listener(|this, _, _, cx| this.send_back(cx))),
     )
 }
@@ -1060,16 +1088,19 @@ fn triage_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
     )
 }
 
-fn signoff_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
+fn signoff_actions(row: Div, pr: bool, cx: &mut Context<DetailPane>) -> Div {
     row.child(
         Button::new("approve-all")
             .label("Approve all")
             .small()
             .primary()
             .child(crate::keymap::key_hint("A"))
-            .tooltip(
-                "Accepts every decision still waiting, closes the Signoff and marks the PR ready",
-            )
+            .tooltip(match pr {
+                true => {
+                    "Accepts every decision still waiting, closes the Signoff and marks the PR ready"
+                }
+                false => "Accepts every decision still waiting and closes the Signoff",
+            })
             .on_click(cx.listener(|this, _, _, cx| this.approve(cx))),
     )
 }
@@ -1172,7 +1203,12 @@ fn closed_actions(row: Div, task: &Task, cx: &mut Context<DetailPane>) -> Div {
     )
 }
 
-fn reply_box(reply: Entity<TextareaState>, cx: &mut Context<DetailPane>) -> impl IntoElement {
+/// The reply box with its Send, which on a Human review sends the work back.
+fn reply_box(
+    reply: Entity<TextareaState>,
+    back: bool,
+    cx: &mut Context<DetailPane>,
+) -> impl IntoElement {
     v_flex()
         .w_full()
         .gap_1()
@@ -1180,7 +1216,7 @@ fn reply_box(reply: Entity<TextareaState>, cx: &mut Context<DetailPane>) -> impl
         .child(
             h_flex().justify_end().child(
                 Button::new("send-reply")
-                    .label("Send")
+                    .label(if back { "Send back" } else { "Send" })
                     .small()
                     .primary()
                     .child(crate::keymap::key_hint("Ctrl+Enter"))
@@ -1355,8 +1391,19 @@ pub(super) fn session_footer(
             "The agent has finished. Its reply is on Overview.",
             cx,
         ));
+    } else if let Some(why) = pane.no_reply() {
+        // Text typed before the task moved on is still here to copy.
+        let kept = reply.filter(|_| pane.has_note(cx));
+        f = f
+            .child(muted(why, cx))
+            .children(kept.map(|r| Textarea::new(&r).h(px(72.0))))
+            .children(ask_pr_button(pane, cx).map(|b| h_flex().child(b)));
     } else if let Some(reply) = reply {
-        f = f.child(reply_box(reply, cx));
+        let back = pane.sends_back();
+        if back {
+            f = f.child(muted("Your note opens Develop or Fix again.", cx));
+        }
+        f = f.child(reply_box(reply, back, cx));
     }
     f.child(
         h_flex().child(
@@ -1548,11 +1595,11 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
     }
 }
 
-pub(super) fn muted(text: &'static str, cx: &Context<DetailPane>) -> Div {
+pub(super) fn muted(text: impl Into<SharedString>, cx: &Context<DetailPane>) -> Div {
     div()
         .text_sm()
         .text_color(cx.theme().muted_foreground)
-        .child(text)
+        .child(text.into())
 }
 
 /// The whole command a permission request asks for: every line, monospace, scrollable.

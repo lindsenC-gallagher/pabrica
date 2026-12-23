@@ -14,6 +14,8 @@ mod merge;
 mod answers;
 #[path = "keyboard_tests/buttons.rs"]
 mod buttons;
+#[path = "keyboard_tests/notes.rs"]
+mod notes;
 #[path = "keyboard_tests/safe_keys.rs"]
 mod safe_keys;
 
@@ -272,10 +274,11 @@ fn open_detail(
 #[test]
 fn esc_leaves_the_reply_box_and_the_description_editor_for_the_pane() {
     big_stack(|| {
-        let state = FakeState::sample();
+        let mut state = FakeState::sample();
+        state.tasks[0].status = pabrica_core::TaskStatus::Blocked;
         let id = state.tasks[0].id.clone();
         let mut app = gpui::TestAppContext::single();
-        let (ws, cx) = open(&mut app);
+        let (ws, cx) = open_with(&mut app, state);
         let engine = ws.read_with(cx, |w, _| w.engine.clone());
         let pane = open_detail(&ws, pabrica_core::EntityRef::Task(id.clone()), cx);
         assert_eq!(focused(cx), Some(pane.clone()));

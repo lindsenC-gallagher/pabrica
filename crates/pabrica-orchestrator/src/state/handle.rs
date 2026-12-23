@@ -170,6 +170,13 @@ impl State {
                 Reply::Ok
             }
             TaskReopen { id, note } => {
+                let note = note.filter(|n| !n.trim().is_empty());
+                if note.is_some() && !pabrica_core::agent_reads(self.task(&id)?.kind) {
+                    return Err(EngineError::new(
+                        ErrorCode::Rule,
+                        "no agent works on this task, so no one reads a note",
+                    ));
+                }
                 self.move_task(&id, TaskStatus::Waiting, TransitionCause::Reopen, now)?;
                 // Phases after a sent-back one run again, and Human review waits for them.
                 if matches!(
@@ -183,7 +190,12 @@ impl State {
                     self.requeue_after(&id, now);
                 }
                 // "Send back": the agent picks the work up again with my note.
-                if let Some(n) = note.filter(|n| !n.trim().is_empty()) {
+                if let Some(n) = note {
+                    if self.task(&id)?.is_assigned_to_me() {
+                        let i = self.task_index(&id)?;
+                        self.tasks[i].assignee = None;
+                        self.save_task(i);
+                    }
                     self.pending_prompt
                         .insert(id, format!("Sent back for more work: {n}"));
                 }
@@ -227,8 +239,9 @@ impl State {
                     && artifacts
                         .iter()
                         .any(|a| a.content_md.trim() == summary.content_md.trim());
-                let summary =
-                    (!repeats && !summary.content_md.trim().is_empty()).then_some(summary);
+                let answers = self.answer_follow_up(&id, &summary.content_md, now);
+                let summary = (!repeats && !answers && !summary.content_md.trim().is_empty())
+                    .then_some(summary);
                 if task.kind == TaskKind::PrSummary
                     && let Some(s) = &summary
                 {

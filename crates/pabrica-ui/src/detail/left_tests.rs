@@ -361,7 +361,8 @@ fn accepting_a_decision_ends_the_rejection_i_was_writing() {
 /// Text that moved to another pane is sent from there with Ctrl+Enter, once.
 #[test]
 fn ctrl_enter_sends_text_that_came_from_another_pane() {
-    let state = FakeState::sample();
+    let mut state = FakeState::sample();
+    state.tasks[0].status = TaskStatus::Blocked;
     let (a, b) = tasks(&state);
     on_pane(state, a.clone(), move |engine, pane, cx| {
         let first = cx.update(|_, cx| cx.new(|cx| DetailPane::new(engine.clone(), a.clone(), cx)));
@@ -385,9 +386,8 @@ fn ctrl_enter_sends_text_that_came_from_another_pane() {
         settle(engine, cx);
         pane.read_with(cx, |p, cx| {
             assert_eq!(p.typed_reply(cx), "");
-            // The fake task is closed, so it went out and came back.
-            let e = p.error.clone().unwrap_or_default();
-            assert!(e.ends_with("What you typed: typed"), "{e}");
+            assert_eq!(p.error, None);
+            assert_eq!(p.status.as_deref(), Some("Reply sent"));
         });
     });
 }
