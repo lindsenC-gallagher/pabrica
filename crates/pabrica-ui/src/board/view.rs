@@ -1233,7 +1233,13 @@ fn card(
             t.task.assignee.clone(),
         );
         Button::new(SharedString::from(format!("assign-{}", t.task.id.0)))
-            .label(label)
+            .debug_selector({
+                let id = t.task.id.clone();
+                move || format!("assign-{}", id.0)
+            })
+            .max_w_full()
+            .accessibility_label(label.clone())
+            .child(div().min_w_0().truncate().child(label))
             .xsmall()
             .ghost()
             .tooltip("Assign")
@@ -1255,11 +1261,15 @@ fn card(
             })
             .into_any_element()
     };
-    meta = meta.child(who_el);
+    meta = meta.child(div().max_w_full().min_w_0().child(who_el));
     let title: SharedString = t.task.title.clone().into();
     let drop_id = id.clone();
     let click_id = id.clone();
     let mut card = v_flex()
+        .debug_selector({
+            let id = id.clone();
+            move || format!("card-{}", id.0)
+        })
         .id(SharedString::from(format!("card-{}", id.0)))
         .p_2()
         .gap_1()
@@ -1342,6 +1352,10 @@ fn card(
         card = card.child(
             h_flex().child(
                 Button::new(SharedString::from(format!("retry-{}", id.0)))
+                    .debug_selector({
+                        let id = id.clone();
+                        move || format!("retry-{}", id.0)
+                    })
                     .label("Try again")
                     .xsmall()
                     .ghost()
@@ -1363,13 +1377,18 @@ fn card(
     if t.queue_paused {
         card = card.child(
             h_flex()
-                .gap_1()
+                .gap_x_1()
+                .flex_wrap()
                 .items_center()
                 .text_xs()
                 .text_color(theme.warning)
                 .child("Queue paused")
                 .child(
                     Button::new(SharedString::from(format!("resume-{}", id.0)))
+                        .debug_selector({
+                            let id = id.clone();
+                            move || format!("resume-{}", id.0)
+                        })
                         .label("Resume")
                         .xsmall()
                         .ghost()
@@ -1385,20 +1404,30 @@ fn card(
     {
         let (wait_id, name) = (d.task.id.clone(), d.task.short_ref());
         card = card.child(
-            h_flex().child(
-                Button::new(SharedString::from(format!("waits-{}", id.0)))
-                    .debug_selector(|| "card-waiting-for".into())
-                    .label(format!("Waiting for {name}"))
-                    .xsmall()
-                    .ghost()
-                    .tooltip(format!(
-                        "Agents do one task per row at a time. Open {name} (W)"
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.show_task(wait_id.clone(), cx)
-                    })),
-            ),
+            h_flex()
+                .gap_x_1()
+                .flex_wrap()
+                .items_center()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Waiting for")
+                .child(
+                    Button::new(SharedString::from(format!("waits-{}", id.0)))
+                        .debug_selector({
+                            let id = id.clone();
+                            move || format!("waits-{}", id.0)
+                        })
+                        .label(name.clone())
+                        .xsmall()
+                        .ghost()
+                        .tooltip(format!(
+                            "Agents do one task per row at a time. Open {name} (W)"
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.show_task(wait_id.clone(), cx)
+                        })),
+                ),
         );
     }
     let items = vec![

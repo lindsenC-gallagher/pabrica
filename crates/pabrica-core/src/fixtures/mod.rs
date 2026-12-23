@@ -88,7 +88,7 @@ impl FakeState {
             prs: &self.prs,
             work_items: &self.work_items,
             snoozed: Default::default(),
-            paused: false,
+            paused: self.paused,
             manual_kinds: &crate::board::NO_MANUAL_KINDS,
         }
     }

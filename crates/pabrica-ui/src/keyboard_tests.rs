@@ -1723,6 +1723,80 @@ fn a_press_on_a_toast_keeps_a_floating_feed_open_and_x_hides_one_toast() {
     });
 }
 
+/// Every button on a board card ends inside its card, with and without a pane beside the board.
+#[test]
+fn a_cards_buttons_stay_inside_it() {
+    big_stack(|| {
+        let row = pabrica_core::RowId::from("row_feature");
+        let mut seen = std::collections::BTreeSet::new();
+        for paused in [true, false] {
+            let mut state = FakeState::sample();
+            state.paused = paused;
+            for a in &mut state.agents {
+                a.name = "Release notes and documentation writer".into();
+            }
+            let agent = state
+                .agents
+                .iter()
+                .find(|a| !a.is_human())
+                .unwrap()
+                .id
+                .clone();
+            let mut waiting = 0;
+            for t in state.tasks.iter_mut().filter(|t| t.row_id == row) {
+                match t.status {
+                    pabrica_core::TaskStatus::Waiting => {
+                        t.depends_on.clear();
+                        waiting += 1;
+                        if waiting == 1 {
+                            t.assignee = Some(agent.clone());
+                        }
+                    }
+                    pabrica_core::TaskStatus::Blocked => {
+                        t.block = Some(pabrica_core::BlockReason::AgentFailed {
+                            error: "exit 1".into(),
+                        })
+                    }
+                    _ => {}
+                }
+            }
+            let ids: Vec<_> = (state.tasks.iter().filter(|t| t.row_id == row))
+                .map(|t| t.id.clone())
+                .collect();
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open_with(&mut app, state);
+            for (w, pane) in [(1100., false), (1600., false), (1600., true), (1100., true)] {
+                cx.simulate_resize(gpui::size(gpui::px(w), gpui::px(950.)));
+                if pane {
+                    open_detail(&ws, pabrica_core::EntityRef::Row(row.clone()), cx);
+                }
+                settle(cx);
+                for id in &ids {
+                    let Some(card) = cx.debug_bounds(format!("card-{}", id.0).leak()) else {
+                        continue;
+                    };
+                    for what in ["assign", "retry", "resume", "waits"] {
+                        let Some(b) = cx.debug_bounds(format!("{what}-{}", id.0).leak()) else {
+                            continue;
+                        };
+                        seen.insert(what);
+                        assert!(
+                            b.left() >= card.left() && b.right() <= card.right(),
+                            "{what} on {} at {w} px, pane {pane}: {b:?} in {card:?}",
+                            id.0
+                        );
+                    }
+                }
+                let card = cx.debug_bounds("row-card-0").expect("row card drawn");
+                if let Some(b) = cx.debug_bounds("update-branch-0") {
+                    assert!(b.right() <= card.right(), "{b:?} in {card:?}");
+                }
+            }
+        }
+        assert_eq!(seen.len(), 4, "every button was drawn: {seen:?}");
+    });
+}
+
 #[test]
 fn a_pinned_feed_docks_and_a_floating_one_closes_on_a_click_outside() {
     smallest_with_a_row_open(|ws, cx| {
@@ -1988,7 +2062,8 @@ fn a_card_held_up_by_its_row_names_the_task_and_w_opens_it() {
         let (ws, cx) = open_with(&mut app, state);
         settle(cx);
         assert!(
-            cx.debug_bounds("card-waiting-for").is_some(),
+            cx.debug_bounds(format!("waits-{}", held.0).leak())
+                .is_some(),
             "the card says so"
         );
         let board = ws.read_with(cx, |w, _| w.board.clone());
