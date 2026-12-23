@@ -361,6 +361,18 @@ impl WebPane {
                 })
                 .detach();
             }
+            super::PageMessage::WorkItem(id) => {
+                if let Some(base) = super::policy(cx).work_items {
+                    let url = format!("{base}{id}");
+                    crate::telemetry::ui(
+                        cx,
+                        "web.work_item",
+                        Some(url.clone()),
+                        serde_json::Value::Null,
+                    );
+                    cx.emit(NewTab(url))
+                }
+            }
             // Only the PRs page acts on this.
             super::PageMessage::Open { .. } => {}
         }
@@ -811,6 +823,12 @@ fn build(
         .with_initialization_script(super::keys::script(&policy.keys))
         // Outlook and OnePlan helpers for the Timesheet page; inert on every other site.
         .with_initialization_script(pabrica_timesheet::script::init_script())
+        // Before the PRs page's, which opens every link it sees a click on.
+        .with_initialization_script(
+            (policy.work_items.as_ref())
+                .map(|_| super::work_items::script(&policy.github_hosts))
+                .unwrap_or_default(),
+        )
         .with_initialization_script(
             inbox
                 .map(|_| crate::prs::inbox_script())
@@ -828,6 +846,11 @@ fn build(
                         .as_ref()
                         .is_some_and(|h| crate::prs::on_github(&from, h))
                     {
+                        let _ = page.send(Report::Page(m));
+                    }
+                }
+                Some(m @ super::PageMessage::WorkItem(_)) => {
+                    if crate::prs::on_github(&from, &code.github_hosts) {
                         let _ = page.send(Report::Page(m));
                     }
                 }

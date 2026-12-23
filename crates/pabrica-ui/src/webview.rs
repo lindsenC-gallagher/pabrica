@@ -8,8 +8,11 @@ use serde_json::Value;
 
 pub mod bridge;
 pub mod cover;
+#[cfg(test)]
+pub(crate) mod edge_test;
 pub mod keys;
 mod pane;
+mod work_items;
 
 pub use pane::{CloseTab, NewTab, WebPane};
 
@@ -26,6 +29,10 @@ pub struct LinkPolicy {
     pub hosts: Vec<String>,
     /// Azure DevOps hosts, allowed Windows sign-in in the web view.
     pub ado_hosts: Vec<String>,
+    /// `github.com` and the hosts of the configured GitHub accounts.
+    pub github_hosts: Vec<String>,
+    /// Where `AB#` numbers on GitHub pages lead (`work_items::base`); without it they are plain text.
+    pub work_items: Option<String>,
     /// Vim-style keys in the page (`ui.web_keys`).
     pub keys: pabrica_config::WebKeysConfig,
 }
@@ -36,6 +43,8 @@ impl Default for LinkPolicy {
             enabled: true,
             hosts: Vec::new(),
             ado_hosts: Vec::new(),
+            github_hosts: vec!["github.com".into()],
+            work_items: None,
             keys: Default::default(),
         }
     }
@@ -57,6 +66,8 @@ impl LinkPolicy {
         };
         let ado_hosts = list("/integrations/ado", "base_url");
         let mut hosts = list("/integrations/github", "host");
+        let mut github_hosts = vec!["github.com".to_owned()];
+        github_hosts.extend(hosts.iter().filter(|h| *h != "github.com").cloned());
         hosts.extend(list("/integrations/gitlab", "base_url"));
         hosts.extend(ado_hosts.iter().cloned());
         hosts.sort();
@@ -68,6 +79,8 @@ impl LinkPolicy {
                 .unwrap_or(true),
             hosts,
             ado_hosts,
+            github_hosts,
+            work_items: work_items::base(config),
             keys: config
                 .pointer("/ui/web_keys")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -189,6 +202,8 @@ pub enum PageMessage {
     Open { url: String, external: bool },
     /// The PRs page's script asks what these PRs need (`crate::prs::rows::cards` checks them).
     PrRows { id: String, urls: Vec<String> },
+    /// A click on `AB#<number>` in a GitHub page (`work_items.js`).
+    WorkItem(u32),
 }
 
 impl PageMessage {
@@ -223,6 +238,9 @@ impl PageMessage {
                     .filter_map(|u| u.as_str().map(str::to_owned))
                     .collect(),
             }),
+            "pabrica.workitem" => {
+                work_items::number(v.get("id")?.as_str()?).map(PageMessage::WorkItem)
+            }
             "key" => {
                 let k = v.get("key")?.as_str()?;
                 WEB_KEYS

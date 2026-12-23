@@ -184,6 +184,8 @@ const SCRIPT: &str = r#"(() => {
       const s = getComputedStyle(el);
       return s.visibility !== 'hidden' && s.display !== 'none';
     });
+    // The AB# numbers on a GitHub page, which are not elements (`work_items.js`).
+    els.push(...(window.__pabricaWorkItems?.spots() ?? []));
     if (!els.length) return;
     const box = document.createElement('div');
     box.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647';
@@ -201,6 +203,7 @@ const SCRIPT: &str = r#"(() => {
     hints = { box, items, typed: '' };
   };
   const activate = el => {
+    if (el.open instanceof Function) return el.open();
     if (typing(el) || el.tagName === 'SELECT') { el.focus(); return; }
     el.focus({ preventScroll: true });
     el.click();
