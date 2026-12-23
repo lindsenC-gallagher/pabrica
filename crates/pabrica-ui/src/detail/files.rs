@@ -30,6 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::ask::{Answer, Answers};
+pub(crate) use files_disk::start as start_drafts;
 use files_disk::{Base, Draft, Next, drafts};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -501,6 +502,7 @@ impl FilesView {
                 }
             },
         );
+        crate::recovery::keep(&cx.entity(), cx, Self::lost);
         let (engine_kept, row_kept) = (engine.clone(), row.clone());
         cx.spawn(async move |this, cx| {
             let vim = match engine.call(Command::ConfigGet).await {

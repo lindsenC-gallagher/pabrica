@@ -70,6 +70,25 @@ pub(super) struct Draft {
 #[derive(Default)]
 pub(super) struct Drafts(HashMap<PathBuf, Draft>);
 
+/// The `kind` of the texts in the recovery file.
+const KIND: &str = "file";
+
+fn lost(path: &Path, text: String, base: &Base) -> crate::recovery::Lost {
+    // Without a base the save asks, as it does for a text that undo brought back.
+    let base = base.bytes.clone().filter(|_| !base.undone);
+    crate::recovery::Lost {
+        kind: KIND.into(),
+        name: path.to_string_lossy().into_owned(),
+        text,
+        base: base.and_then(|b| String::from_utf8(b).ok()),
+    }
+}
+
+/// So a text from the last run has somewhere to go before a Files tab opens.
+pub(crate) fn start(cx: &mut App) {
+    drafts(cx);
+}
+
 struct KeptDrafts(Entity<Drafts>);
 impl gpui::Global for KeptDrafts {}
 
@@ -81,10 +100,31 @@ pub(super) fn drafts(cx: &mut App) -> Entity<Drafts> {
     let d = cx.new(|_| Drafts::default());
     cx.set_global(KeptDrafts(d.clone()));
     crate::unsaved::watch(&d, cx, |d, _| d.names(), |d, _, cx| d.save(cx));
+    crate::recovery::keep(&d, cx, |d, _| d.lost());
+    crate::recovery::put_back(KIND, &d, cx, |d, lost, _, cx| d.take_back(lost, cx));
     d
 }
 
 impl Drafts {
+    pub(super) fn lost(&self) -> Vec<crate::recovery::Lost> {
+        let all = self.0.iter();
+        all.map(|(path, d)| lost(path, d.text.clone(), &d.base))
+            .collect()
+    }
+
+    /// Newer edits here win.
+    pub(super) fn take_back(&mut self, lost: crate::recovery::Lost, cx: &mut Context<Self>) {
+        let mut base = Base::default();
+        base.set(lost.base.map(String::into_bytes));
+        let draft = Draft {
+            text: lost.text,
+            base,
+            refused: None,
+        };
+        self.0.entry(PathBuf::from(lost.name)).or_insert(draft);
+        cx.notify();
+    }
+
     pub fn take(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<Draft> {
         cx.notify();
         self.0.remove(path)
@@ -244,6 +284,15 @@ impl FilesView {
     pub(super) fn unsaved_name(&self) -> Vec<String> {
         let open = self.selected.iter().filter(|_| self.dirty);
         open.map(|p| short_name(p)).collect()
+    }
+
+    /// The open file's unsaved edits, for the recovery file.
+    pub(super) fn lost(&self, cx: &App) -> Vec<crate::recovery::Lost> {
+        let (true, Some(path), Some(editor)) = (self.dirty, &self.selected, &self.editor) else {
+            return Vec::new();
+        };
+        let text = editor.read(cx).value().to_string();
+        vec![lost(path, text, &self.base)]
     }
 
     /// Unsaved edits outlive their editor as a draft.

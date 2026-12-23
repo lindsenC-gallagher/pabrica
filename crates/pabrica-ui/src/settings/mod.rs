@@ -132,6 +132,7 @@ impl Focusable for SettingsPage {
 
 impl SettingsPage {
     pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::recovery::keep(&cx.entity(), cx, Self::lost);
         crate::unsaved::watch(&cx.entity(), cx, Self::unsaved, |s, _, cx| {
             if let Some(k) = s.editing.clone() {
                 s.commit(&k, cx);
@@ -502,12 +503,30 @@ impl SettingsPage {
     }
 
     /// The field being typed in, one with a value that was refused, or one still being saved.
-    fn unsaved(&self, cx: &gpui::App) -> Vec<String> {
+    /// The fields whose text is not in the config, with that text.
+    fn changed(&self, cx: &gpui::App) -> Vec<(&String, SharedString)> {
         let open = self.editing.iter().chain(self.errors.keys());
-        let changed = open
-            .filter_map(|k| Some((k, self.fields.get(k)?)))
-            .any(|(k, f)| f.state.text(cx).trim() != text_at(&self.value, k).trim());
-        let any = changed || self.pending > 0;
+        open.filter_map(|k| Some((k, self.fields.get(k)?.state.text(cx))))
+            .filter(|(k, text)| text.trim() != text_at(&self.value, k).trim())
+            .collect()
+    }
+
+    /// For the recovery file, so never a token.
+    fn lost(&self, cx: &gpui::App) -> Vec<crate::recovery::Lost> {
+        let changed = self.changed(cx).into_iter();
+        changed
+            .filter(|(k, _)| !k.starts_with("token:"))
+            .map(|(k, text)| crate::recovery::Lost {
+                kind: crate::recovery::BOX.into(),
+                name: format!("the setting {k}"),
+                text: text.to_string(),
+                base: None,
+            })
+            .collect()
+    }
+
+    fn unsaved(&self, cx: &gpui::App) -> Vec<String> {
+        let any = !self.changed(cx).is_empty() || self.pending > 0;
         any.then(|| "a setting".to_owned()).into_iter().collect()
     }
 
@@ -1502,6 +1521,18 @@ mod unsaved_tests {
         assert!(unsaved(cx).is_empty());
         type_in("https://new.example", cx);
         assert_eq!(unsaved(cx), ["a setting"]);
+
+        // A token counts too, but never goes to the recovery file.
+        page.update_in(cx, |p, window, cx| {
+            assert_eq!(p.lost(cx).len(), 1);
+            let key = "token:github:github.com";
+            let f = p.field(key, FieldKind::Text, window, cx);
+            p.on_input(key, &InputEvent::Focus, false, cx);
+            f.update(cx, |f, cx| f.set_value("hunter2", window, cx));
+            assert!(p.lost(cx).is_empty());
+            assert_eq!(p.unsaved(cx), ["a setting"]);
+        });
+        type_in("https://new.example", cx);
 
         // The question takes the keys. That must not save what I may still want to drop.
         cx.update(|_, cx| crate::unsaved::quit(cx));

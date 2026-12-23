@@ -615,3 +615,24 @@ fn quitting_hears_of_unsaved_files_and_drafts_and_can_save_them() {
         assert!(names(cx).is_empty());
     });
 }
+
+#[test]
+fn a_draft_comes_back_from_the_recovery_file() {
+    let app = gpui::TestAppContext::single();
+    app.update(|cx| {
+        let d = drafts(cx);
+        let old = crate::recovery::Lost {
+            kind: "file".into(),
+            name: "a.rs".into(),
+            text: "mine".into(),
+            base: Some("old".into()),
+        };
+        d.update(cx, |d, cx| {
+            d.take_back(old.clone(), cx);
+            assert_eq!(d.lost(), [old]);
+            let draft = d.take(std::path::Path::new("a.rs"), cx).unwrap();
+            // It knows what it started from, so a save asks about another change.
+            assert!(!draft.base.differs("old") && draft.base.differs("mine"));
+        });
+    });
+}

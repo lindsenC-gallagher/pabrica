@@ -254,6 +254,8 @@ impl TodoPage {
             p.save_editor(cx);
             p.send_failed(cx);
         });
+        crate::recovery::keep(&cx.entity(), cx, Self::lost);
+        crate::recovery::put_back("todo", &cx.entity(), cx, Self::take_back);
         let events = engine.subscribe(Topics::of(&[Topic::Todo]));
         let watch = cx.spawn(async move |this, cx| {
             while events.recv_async().await.is_ok() {
@@ -916,6 +918,42 @@ impl TodoPage {
     }
 
     /// Saves again what failed after its editor closed.
+    /// As a save that failed: opening the todo shows the text. Newer text here wins.
+    fn take_back(&mut self, lost: crate::recovery::Lost, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((title, body)) = lost.text.split_once('\n') else {
+            return;
+        };
+        let patch = TodoPatch {
+            title: (!title.is_empty()).then(|| title.to_owned()),
+            body_md: Some(body.to_owned()),
+            ..Default::default()
+        };
+        let failed = true;
+        self.saving
+            .entry(TodoId::from(lost.name))
+            .or_insert(Saving { patch, failed });
+        cx.notify();
+    }
+
+    /// The unsaved text of each todo, its title on the first line, for the recovery file.
+    fn lost(&self, cx: &App) -> Vec<crate::recovery::Lost> {
+        let lost = |id: &TodoId, title: &str, body: &str| crate::recovery::Lost {
+            kind: "todo".into(),
+            name: id.to_string(),
+            text: format!("{title}\n{body}"),
+            base: None,
+        };
+        let open = self.editor.as_ref().filter(|e| e.dirty);
+        let newer = open.map(|e| &e.id);
+        let saving = self.saving.iter().filter(|(id, _)| Some(*id) != newer);
+        let saving = saving.filter_map(|(id, s)| {
+            let title = s.patch.title.as_deref().unwrap_or_default();
+            Some(lost(id, title, s.patch.body_md.as_ref()?))
+        });
+        let open = open.map(|e| lost(&e.id, &e.title.read(cx).value(), &e.body.read(cx).value()));
+        open.into_iter().chain(saving).collect()
+    }
+
     fn send_failed(&mut self, cx: &mut Context<Self>) {
         let failed = self.saving.iter().filter(|(_, s)| s.failed);
         let failed: Vec<_> = failed
@@ -1871,6 +1909,24 @@ mod save_tests {
             p.editor.as_ref().unwrap().body.read(cx).value()
         });
         assert_eq!(body.as_ref(), "newer");
+    }
+
+    #[test]
+    fn unsaved_text_comes_back_from_the_recovery_file() {
+        let mut app = TestAppContext::single();
+        let (page, _held, cx) = page(&mut app);
+        let id = page.read_with(cx, |p, _| p.todos[0].todo.id.clone());
+        let lost = page.read_with(cx, |p, cx| p.lost(cx));
+        assert_eq!(lost.len(), 1);
+        page.update_in(cx, |p, window, cx| {
+            p.editor = None;
+            p.take_back(lost[0].clone(), window, cx);
+            assert_eq!(p.lost(cx), lost);
+            p.open_todo(id, window, cx);
+        });
+        let body = page.read_with(cx, |p, cx| p.editor.as_ref().unwrap().body.read(cx).value());
+        assert_eq!(body.as_ref(), "new text");
+        assert!(unsaved(cx));
     }
 
     #[test]

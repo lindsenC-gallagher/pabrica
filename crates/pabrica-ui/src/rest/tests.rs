@@ -1507,3 +1507,46 @@ fn undoing_past_a_save_to_the_text_before_a_reload_asks() {
     assert!(asks(cx));
     assert_eq!(std::fs::read_to_string(&a).unwrap(), saved);
 }
+
+/// A plain save after it still notices what changed on disk meanwhile.
+#[test]
+fn unsaved_edits_come_back_from_the_recovery_file() {
+    let d = tempfile::tempdir().unwrap();
+    let a = d.path().join("a.http");
+    std::fs::write(&a, LISTED).unwrap();
+    std::fs::write(d.path().join("b.http"), LISTED).unwrap();
+    let mut app = gpui::TestAppContext::single();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    let lost = page.update_in(cx, |p, window, cx| {
+        for name in ["a.http", "b.http"] {
+            p.open_file(name, window, cx);
+            let e = p.open.as_ref().unwrap().editor.clone();
+            e.update(cx, |e, cx| e.insert("x", window, cx));
+        }
+        p.lost(cx)
+    });
+    assert_eq!(lost.len(), 2);
+    page.update(cx, |p, cx| {
+        p.open.as_mut().unwrap().undone = true;
+        assert_eq!(p.lost(cx)[0].base, None);
+    });
+
+    std::fs::write(&a, "GET https://theirs.example\n").unwrap();
+    let mut app = gpui::TestAppContext::single();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    page.update_in(cx, |p, window, cx| {
+        for l in lost.clone() {
+            p.take_back(l, window, cx);
+        }
+        let names = |all: Vec<crate::recovery::Lost>| {
+            let mut all: Vec<_> = all.into_iter().map(|l| (l.name, l.text)).collect();
+            all.sort();
+            all
+        };
+        assert_eq!(names(p.lost(cx)), names(lost));
+        p.open_file("a.http", window, cx);
+        p.save(window, cx);
+    });
+    assert!(asks(cx));
+    assert!(std::fs::read_to_string(&a).unwrap().contains("theirs"));
+}

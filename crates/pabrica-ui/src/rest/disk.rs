@@ -8,6 +8,10 @@ use gpui_component::WindowExt as _;
 use super::*;
 use crate::ask::{Answer, Answers};
 use crate::detail::files::vim::Mode;
+use crate::recovery::Lost;
+
+/// The `kind` of its texts in the recovery file.
+pub(super) const KIND: &str = "rest";
 
 /// Unsaved text of a file that is not open.
 pub(super) struct Draft {
@@ -145,6 +149,47 @@ impl RestPage {
         let mut all: Vec<String> = all.map(|n| format!("{n} (REST)")).collect();
         all.sort();
         all
+    }
+
+    /// The unsaved edits, for the recovery file.
+    pub(super) fn lost(&self, cx: &App) -> Vec<Lost> {
+        // Without a base the save asks, as it does for a text that undo brought back.
+        let lost = |name: &str, text: String, saved: &Option<String>, undone: bool| Lost {
+            kind: KIND.into(),
+            name: name.into(),
+            text,
+            base: saved.clone().filter(|_| !undone),
+        };
+        let open = self.open.as_ref().filter(|_| self.dirty(cx));
+        let open = open.map(|o| {
+            lost(
+                &o.name,
+                o.editor.read(cx).value().to_string(),
+                &o.saved,
+                o.undone,
+            )
+        });
+        let drafts = self.drafts.iter();
+        let drafts = drafts.map(|(n, d)| lost(n, d.text.clone(), &d.saved, d.undone));
+        open.into_iter().chain(drafts).collect()
+    }
+
+    /// Opens the file with the edits a past run left unsaved. Newer edits here win.
+    pub(super) fn take_back(&mut self, lost: Lost, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_unsaved(&lost.name, cx) {
+            return;
+        }
+        if self.open_name() == Some(&lost.name) {
+            self.open = None;
+        }
+        let draft = Draft {
+            text: lost.text,
+            saved: lost.base,
+            replaced: Vec::new(),
+            undone: false,
+        };
+        self.drafts.insert(lost.name.clone(), draft);
+        self.open_file(&lost.name, window, cx);
     }
 
     /// Saves every file with unsaved edits, and stops at one that cannot be saved or needs an answer.

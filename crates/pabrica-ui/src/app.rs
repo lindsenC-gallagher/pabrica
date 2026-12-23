@@ -100,6 +100,9 @@ pub fn run(engine: EngineHandle, transfer: Option<std::sync::Arc<pabrica_transfe
                     .detach();
                     crate::unsaved::guard(window, cx);
                     let workspace = cx.new(|cx| Workspace::new(engine, window, cx));
+                    let lost = pabrica_config::Paths::cache_dir_from_system().join("unsaved.bin");
+                    crate::detail::files::start_drafts(cx);
+                    crate::recovery::start(lost, window, cx);
                     cx.new(|cx| Root::new(workspace, window, cx))
                 },
             )

@@ -298,7 +298,10 @@ impl RestPage {
             focus: cx.focus_handle(),
         };
         page.reload(window, cx);
-        crate::unsaved::watch(&cx.entity(), cx, Self::unsaved, Self::save_all);
+        let me = cx.entity();
+        crate::unsaved::watch(&me, cx, Self::unsaved, Self::save_all);
+        crate::recovery::keep(&me, cx, Self::lost);
+        crate::recovery::put_back(disk::KIND, &me, cx, Self::take_back);
         page
     }
 
@@ -985,7 +988,7 @@ impl RestPage {
             },
         );
         input.update(cx, |s, cx| s.focus(window, cx));
-        crate::unsaved::watch_text(&input, "a secret", cx);
+        crate::unsaved::watch_secret(&input, cx);
         self.secret_input = Some((key, input, sub));
         cx.notify();
     }

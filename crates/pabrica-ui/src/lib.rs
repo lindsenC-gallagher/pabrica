@@ -26,6 +26,7 @@ mod palette;
 mod panel;
 mod prs;
 mod reading_cursor;
+mod recovery;
 mod rest;
 mod restore;
 mod settings;
