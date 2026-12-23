@@ -1449,13 +1449,15 @@ async fn an_inbox_glance_knows_a_team_request_without_the_teams_name() {
         } })
     };
     let body = serde_json::json!({ "data": {
-        "p0": node(serde_json::json!({ "id": "RR_1" })), "p1": node(Value::Null)
+        "p0": node(serde_json::json!({ "id": "RR_1" })), "p1": node(Value::Null),
+        "p2": node(serde_json::json!({ "id": "RR_2", "requestedReviewer": { "__typename": "User", "login": "octo-me" } }))
     } });
     fake.on(Method::Post, GQL, json(200, &body.to_string()));
-    let prs = [pr("acme/web", 1), pr("acme/web", 2)];
+    let prs = [pr("acme/web", 1), pr("acme/web", 2), pr("acme/web", 3)];
     let got = provider(&fake).pr_glances(&prs).await.unwrap();
     let asked: Vec<_> = got.iter().map(|g| g.asked).collect();
-    assert_eq!(asked, [Asked::Team, Asked::Nobody]);
+    // The last one names me, past the requests the list reaches.
+    assert_eq!(asked, [Asked::Team, Asked::Nobody, Asked::Me]);
     let sent = fake.requests().into_iter().find(|r| r.url == GQL).unwrap();
     let sent = String::from_utf8_lossy(sent.body.as_deref().unwrap_or_default()).into_owned();
     assert!(sent.contains("viewerLatestReviewRequest"));

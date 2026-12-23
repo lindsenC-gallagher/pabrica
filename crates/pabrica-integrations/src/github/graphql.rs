@@ -28,7 +28,7 @@ fragment Poll on PullRequest {
 }
 "#;
 
-/// What a row of the PR inbox shows; no lists, so 50 PRs cost one point.
+/// What a row of the PR inbox shows; no long lists, so 50 PRs cost two points.
 const GLANCE_FIELDS: &str = r#"
 fragment Glance on PullRequest {
   title url state isDraft isInMergeQueue mergeable mergeStateStatus reviewDecision updatedAt
@@ -36,7 +36,7 @@ fragment Glance on PullRequest {
   author { login __typename }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
   reviewRequests(first: 30) { nodes { requestedReviewer { __typename ... on User { login } } } }
-  viewerLatestReviewRequest { id }
+  viewerLatestReviewRequest { requestedReviewer { __typename ... on User { login } } }
 }
 "#;
 
@@ -387,7 +387,7 @@ pub struct PrNode {
     pub review_requests: Conn<ReviewRequest>,
     /// A request to me or a team of mine; only the glance asks.
     #[serde(default)]
-    pub viewer_latest_review_request: Option<serde::de::IgnoredAny>,
+    pub viewer_latest_review_request: Option<ReviewRequest>,
 }
 
 impl PrNode {
@@ -406,6 +406,7 @@ impl PrNode {
         let by_name = self
             .review_requests
             .iter()
+            .chain(&self.viewer_latest_review_request)
             .filter_map(|r| r.requested_reviewer.as_ref()?.login.as_deref())
             .any(|l| me.is(l));
         if by_name {
