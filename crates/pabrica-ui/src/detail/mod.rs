@@ -5,6 +5,8 @@ pub(crate) mod caret;
 mod checks;
 pub(crate) mod files;
 mod ghplus;
+#[cfg(test)]
+mod left_tests;
 mod pr_page;
 mod questions;
 mod remote;
@@ -147,6 +149,10 @@ pub struct DetailPane {
     error: Option<String>,
     /// `error` is from an action: a reload that works does not clear it.
     action_failed: bool,
+    /// Not on screen, though its text is kept: a failure needs a message. Drawing it clears this.
+    pub(crate) away: bool,
+    /// What I typed on other targets and have not sent, each back when I open its target again.
+    typed: Vec<(DetailTarget, Typed)>,
     /// The PR whose merge waits for its answer: a second press must not ask again.
     merging: Option<pabrica_core::PrRef>,
     status: Option<String>,
@@ -169,6 +175,29 @@ pub struct DetailPane {
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _watch: Task<()>,
+}
+
+/// The text boxes of one target.
+#[derive(Default)]
+struct Typed {
+    reply: Option<Entity<TextareaState>>,
+    answers: questions::Answers,
+    desc_edit: Option<Entity<TextareaState>>,
+    thread_reply: Option<thread_reply::ThreadReply>,
+    signoff: signoff::SignoffState,
+}
+
+fn filled(i: &Entity<TextareaState>, cx: &gpui::App) -> bool {
+    !i.read(cx).value().trim().is_empty()
+}
+
+impl Typed {
+    fn has_text(&self, cx: &gpui::App) -> bool {
+        self.desc_edit.is_some()
+            || (self.reply.iter().chain(&self.answers.boxes)).any(|i| filled(i, cx))
+            || self.signoff.has_text(cx)
+            || self.thread_reply.iter().any(|r| r.has_text(cx))
+    }
 }
 
 impl EventEmitter<DetailEvent> for DetailPane {}
@@ -226,6 +255,8 @@ impl DetailPane {
             remote_note: None,
             error: None,
             action_failed: false,
+            away: false,
+            typed: Vec::new(),
             merging: None,
             status: None,
             reply: None,
@@ -248,9 +279,43 @@ impl DetailPane {
         &self.target
     }
 
+    /// Puts away what I typed here, and brings back what I typed on `target`.
+    fn swap_typed(&mut self, target: &DetailTarget, cx: &mut Context<Self>) {
+        // An editor I only opened holds nothing of mine.
+        if let (Some(i), Some(t)) = (&self.desc_edit, &self.task)
+            && i.read(cx).value() == t.view.task.body_md
+        {
+            self.desc_edit = None;
+        }
+        let here = Typed {
+            reply: self.reply.take_if(|i| filled(i, cx)),
+            answers: std::mem::take(&mut self.answers),
+            desc_edit: self.desc_edit.take(),
+            thread_reply: self.thread_reply.take(),
+            signoff: std::mem::take(&mut self.signoff),
+        };
+        if here.has_text(cx) {
+            self.typed.push((self.target.clone(), here));
+        }
+        if let Some(i) = self.typed.iter().position(|(t, _)| t == target) {
+            let back = self.typed.remove(i).1;
+            self.reply = back.reply.or(self.reply.take());
+            self.answers = back.answers;
+            self.desc_edit = back.desc_edit;
+            self.thread_reply = back.thread_reply;
+            self.signoff = back.signoff;
+        }
+    }
+
+    /// Whether text I typed on `target` waits here.
+    pub(crate) fn keeps_text_of(&self, target: &DetailTarget) -> bool {
+        self.typed.iter().any(|(t, _)| t == target)
+    }
+
     /// Shows something else in the same pane and records the visit.
     pub fn open(&mut self, target: DetailTarget, cx: &mut Context<Self>) {
         if self.target != target || self.task.is_none() && self.row.is_none() {
+            self.swap_typed(&target, cx);
             self.cursor = Default::default();
             self.docs.borrow_mut().clear();
             self.reset_caret();
@@ -262,12 +327,11 @@ impl DetailPane {
             self.pr_snap = None;
             self.wi = None;
             self.wi_snap = None;
-            self.thread_reply = None;
+            self.ghplus = Default::default();
             self.remote_note = None;
             self.status = None;
             self.tab = 0;
             self.terminal = None;
-            self.desc_edit = None;
             self.title_edit = None;
         }
         self.target = target;
@@ -442,6 +506,11 @@ impl DetailPane {
         }
     }
 
+    fn load_failed(&mut self, r: Result<Reply, pabrica_core::EngineError>) {
+        self.error = Some(describe(r));
+        self.action_failed = false;
+    }
+
     fn load(&mut self, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         let asked = self.target.clone();
@@ -472,7 +541,7 @@ impl DetailPane {
                                 this.task = Some(*t);
                                 this.clear_load_error();
                             }
-                            other => this.error = Some(describe(other)),
+                            other => this.load_failed(other),
                         }
                         this.transcript = match transcript {
                             Some(Reply::Transcript(t)) => t,
@@ -498,7 +567,7 @@ impl DetailPane {
                                 this.clear_load_error();
                                 this.load_remote_for_tab(cx);
                             }
-                            other => this.error = Some(describe(other)),
+                            other => this.load_failed(other),
                         }
                         cx.notify();
                     });
@@ -645,7 +714,12 @@ impl DetailPane {
                         this.remote_note = None;
                     }
                     // A failed fresh fetch keeps what the cache gave.
-                    other if this.pr.is_none() && this.wi.is_none() => {
+                    other
+                        if match target {
+                            EntityRef::Pr(_) => this.pr.is_none(),
+                            _ => this.wi.is_none(),
+                        } =>
+                    {
                         this.remote_note = Some(describe(other));
                     }
                     _ => {}
@@ -658,55 +732,54 @@ impl DetailPane {
 
     /// Runs commands in order, stopping at the first error, then reloads.
     fn run(&mut self, cmds: Vec<Command>, done: &'static str, cx: &mut Context<Self>) {
-        self.run_on(self.target.clone(), cmds, done, cx)
-    }
-
-    /// Runs `cmds` for `target`. The result shows in the pane only while it still shows `target`.
-    fn run_on(
-        &mut self,
-        target: DetailTarget,
-        cmds: Vec<Command>,
-        done: &'static str,
-        cx: &mut Context<Self>,
-    ) {
-        let engine = self.engine.clone();
-        let what = self.name();
-        if self.target == target {
-            self.status = None;
-        }
         let merge = cmds.iter().find_map(|c| match c {
             Command::PrMerge { pr, .. } => Some(pr.clone()),
             _ => None,
         });
-        cx.spawn(async move |this, cx| {
-            let mut failed = None;
+        // Its box is emptied by now, so a failure is the last place that has it.
+        let mine = cmds.iter().find_map(typed_text);
+        let engine = self.engine.clone();
+        let work = async move {
             for cmd in cmds {
                 if let Err(e) = engine.call(cmd).await {
-                    failed = Some(e.to_string());
-                    break;
+                    let e = e.to_string();
+                    return Err(mine.map_or(e.clone(), |t| format!("{e}\nWhat you typed: {t}")));
                 }
             }
+            Ok(())
+        };
+        self.run_work(work, merge, done, cx)
+    }
+
+    /// Runs `work` for what the pane shows now. The result shows in the pane only while it still
+    /// shows that; a failure is a message in the window otherwise.
+    fn run_work(
+        &mut self,
+        work: impl Future<Output = Result<(), String>> + 'static,
+        merge: Option<pabrica_core::PrRef>,
+        done: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let (target, what, id) = (self.target.clone(), self.name(), cx.entity_id());
+        self.status = None;
+        cx.spawn(async move |this, cx| {
+            let mut failed = work.await.err();
             let _ = this.update(cx, |this, cx| {
                 if merge.is_some() && this.merging == merge {
                     this.merging = None;
                 }
-                if this.target != target {
-                    if let Some(e) = failed {
-                        this.say_failed(&what, &e, cx);
-                    }
-                    return cx.notify();
+                cx.notify();
+                if this.target != target || this.away {
+                    return;
                 }
                 this.action_failed = failed.is_some();
-                match failed {
-                    Some(e) => this.error = Some(e),
-                    None => {
-                        this.error = None;
-                        this.status = Some(done.into());
-                    }
-                }
+                this.status = failed.is_none().then(|| done.into());
+                this.error = failed.take();
                 this.load(cx);
-                cx.notify();
             });
+            if let Some(e) = failed {
+                cx.update(|cx| say_failed(id, &what, &e, cx));
+            }
         })
         .detach();
     }
@@ -716,15 +789,6 @@ impl DetailPane {
         self.heading()
             .1
             .unwrap_or_else(|| "An earlier action".into())
-    }
-
-    /// A failure with no place left in the pane: a message in the window, so it is not missed.
-    fn say_failed(&self, what: &str, error: &str, cx: &mut Context<Self>) {
-        use gpui_component::{WindowExt as _, notification::Notification};
-        let say = Notification::error(format!("{what}: {error}"));
-        cx.with_window(cx.entity_id(), |window, cx| {
-            window.push_notification(say, cx)
-        });
     }
 
     pub fn refresh_remote(&mut self, cx: &mut Context<Self>) {
@@ -918,18 +982,23 @@ impl DetailPane {
 
     /// Text is typed here that closing the pane would lose.
     pub(crate) fn has_typed(&self, cx: &gpui::App) -> bool {
-        let area = |i: &Entity<TextareaState>| !i.read(cx).value().trim().is_empty();
         self.desc_edit.is_some()
             || self.title_edit.is_some()
-            || self.reply.iter().chain(&self.answers.boxes).any(area)
-            || (self.signoff.note.iter()).any(|n| !n.read(cx).value().trim().is_empty())
-            || (self.thread_reply.iter()).any(|r| r.has_text(cx))
+            || (self.reply.iter().chain(&self.answers.boxes)).any(|i| filled(i, cx))
+            || self.signoff.has_text(cx)
+            || self.thread_reply.iter().any(|r| r.has_text(cx))
+            || self.typed.iter().any(|(_, t)| t.has_text(cx))
     }
 
     #[cfg(test)]
     pub(crate) fn type_reply(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.reply_input(window, cx);
         input.update(cx, |i, cx| i.set_value(text.to_owned(), window, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn typed_reply(&self, cx: &gpui::App) -> String {
+        (self.reply.as_ref()).map_or(String::new(), |i| i.read(cx).value().to_string())
     }
 
     fn reply_input(
@@ -1286,32 +1355,20 @@ impl DetailPane {
             .as_ref()
             .map(|i| i.read(cx).value().trim().to_owned())
             .filter(|s| !s.is_empty());
-        let asked = self.target.clone();
         let engine = self.engine.clone();
-        cx.spawn(async move |this, cx| {
-            let develop = match engine.call(Command::RowGet { id: row }).await {
-                Ok(Reply::Row(r)) => r
-                    .view
-                    .tasks
-                    .iter()
-                    .rev()
-                    .find(|t| matches!(t.task.kind, TaskKind::Develop | TaskKind::Fix))
-                    .map(|t| t.task.id.clone()),
-                _ => None,
+        let work = async move {
+            let tasks = match engine.call(Command::RowGet { id: row }).await {
+                Ok(Reply::Row(r)) => r.view.tasks,
+                other => return Err(describe(other)),
             };
-            let _ = this.update(cx, |this, cx| match develop {
-                Some(id) => {
-                    let cmds = vec![Command::TaskReopen { id, note }];
-                    this.run_on(asked, cmds, "Sent back", cx)
-                }
-                None if this.target != asked => {}
-                None => {
-                    this.error = Some("This row has no develop or fix task to send back".into());
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+            let develop = (tasks.into_iter().rev())
+                .find(|t| matches!(t.task.kind, TaskKind::Develop | TaskKind::Fix))
+                .ok_or("This row has no develop or fix task to send back")?;
+            let id = develop.task.id;
+            let sent = engine.call(Command::TaskReopen { id, note }).await;
+            sent.map(|_| ()).map_err(|e| e.to_string())
+        };
+        self.run_work(work, None, "Sent back", cx);
     }
 
     /// Merge task "Not yet": snooze it; the engine keeps it out of the queue until then.
@@ -1438,8 +1495,40 @@ fn describe(r: Result<Reply, EngineError>) -> String {
     }
 }
 
+/// The text of mine a command takes out of its box.
+fn typed_text(cmd: &Command) -> Option<String> {
+    match cmd {
+        Command::TaskReply { text, .. } => Some(text.clone()),
+        Command::DecisionReview { note, .. } => note.clone(),
+        Command::TaskUpdate { patch, .. } => patch.body_md.clone(),
+        Command::RowUpdate { patch, .. } => patch.title.clone(),
+        _ => None,
+    }
+}
+
+/// A failure with no place left in `pane`, which may be closed: a message in the window, so it is
+/// not missed.
+fn say_failed(pane: gpui::EntityId, what: &str, error: &str, cx: &mut gpui::App) {
+    use gpui_component::{WindowExt as _, notification::Notification};
+    let text = format!("{what}: {error}");
+    #[cfg(test)]
+    left_tests::SAID.with(|s| s.borrow_mut().push(text.clone()));
+    let mut show = Some(Notification::error(text).autohide(false));
+    let mut push = |window: &mut Window, cx: &mut gpui::App| {
+        if let Some(n) = show.take() {
+            window.push_notification(n, cx)
+        }
+    };
+    if cx.with_window(pane, &mut push).is_none()
+        && let Some(w) = cx.windows().first()
+    {
+        let _ = w.update(cx, |_, window, cx| push(window, cx));
+    }
+}
+
 impl Render for DetailPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.away = false;
         self.heads.clear();
         self.thread_marks.clear();
         self.docs.borrow_mut().begin();

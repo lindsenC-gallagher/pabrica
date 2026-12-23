@@ -20,7 +20,7 @@ pub(crate) struct ThreadReply {
     input: Entity<TextareaState>,
     /// The text waiting for Post reply or Discard.
     pub(super) draft: Option<String>,
-    sending: bool,
+    pub(super) sending: bool,
     pub(super) error: Option<String>,
 }
 
@@ -125,43 +125,48 @@ impl DetailPane {
         };
         r.sending = true;
         r.error = None;
+        let text = body.clone();
         let cmd = Command::PrReply {
             pr,
             thread_id: r.thread.clone(),
             body,
         };
-        let (asked, thread) = (self.target.clone(), r.thread.clone());
+        let (asked, thread, id) = (self.target.clone(), r.thread.clone(), cx.entity_id());
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
-            let result = engine.call(cmd).await;
+            let mut failed = engine.call(cmd).await.err().map(|e| e.to_string());
             let _ = this.update(cx, |this, cx| {
                 let same = this.target == asked;
-                // Another reply may have been started meanwhile, here or on another PR.
-                let writing = same
-                    && this
-                        .thread_reply
-                        .as_ref()
-                        .is_some_and(|r| r.thread == thread);
-                match result {
-                    Ok(_) => {
-                        if writing {
-                            this.thread_reply = None;
-                        }
-                        if same {
-                            this.status = Some("Reply posted".into());
-                            this.refresh_remote(cx);
-                        }
+                let slot = match same {
+                    true => Some(&mut this.thread_reply),
+                    false => (this.typed.iter_mut())
+                        .find(|(t, _)| *t == asked)
+                        .map(|(_, t)| &mut t.thread_reply),
+                };
+                // Another reply may have been started meanwhile.
+                let slot = slot.filter(|r| r.as_ref().is_some_and(|r| r.thread == thread));
+                let found = slot.is_some();
+                match (slot, &failed) {
+                    (Some(slot), None) => *slot = None,
+                    (Some(Some(r)), Some(e)) => {
+                        r.sending = false;
+                        r.error = Some(e.clone());
                     }
-                    Err(e) if writing => {
-                        if let Some(r) = &mut this.thread_reply {
-                            r.sending = false;
-                            r.error = Some(e.to_string());
-                        }
-                    }
-                    Err(e) => this.say_failed(&what, &e.to_string(), cx),
+                    _ => {}
+                }
+                if same && failed.is_none() {
+                    this.status = Some("Reply posted".into());
+                    this.refresh_remote(cx);
+                }
+                if same && found && !this.away {
+                    failed = None;
                 }
                 cx.notify();
             });
+            if let Some(e) = failed {
+                let e = format!("{e}\nWhat you typed: {text}");
+                cx.update(|cx| super::say_failed(id, &what, &e, cx));
+            }
         })
         .detach();
         cx.notify();

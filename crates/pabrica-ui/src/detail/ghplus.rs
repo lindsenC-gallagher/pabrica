@@ -17,11 +17,11 @@ use super::views::{chip, muted, section};
 #[derive(Default)]
 pub(crate) struct GhPlus {
     pr: Option<PrRef>,
-    findings: Option<PrFindings>,
+    pub(super) findings: Option<PrFindings>,
     files: Vec<DiffFile>,
     /// The spec whose diff is open.
     open_spec: Option<usize>,
-    show_translations: bool,
+    pub(super) show_translations: bool,
     note: Option<String>,
 }
 
@@ -52,22 +52,22 @@ pub fn locales(files: &[DiffFile], foreign: &[usize]) -> String {
 impl DetailPane {
     /// Loads the findings and the diff for the PR the pane shows.
     pub(super) fn load_ghplus(&mut self, pr: PrRef, cx: &mut Context<Self>) {
+        if self.ghplus.pr.as_ref() != Some(&pr) {
+            self.ghplus = GhPlus {
+                pr: Some(pr.clone()),
+                ..Default::default()
+            };
+        }
         let asked = self.target.clone();
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let findings = engine.call(Command::PrFindings { pr: pr.clone() }).await;
             let diff = engine.call(Command::PrDiff { pr: pr.clone() }).await;
             let _ = this.update(cx, |this, cx| {
-                if this.target != asked {
+                if this.target != asked || this.ghplus.pr.as_ref() != Some(&pr) {
                     return;
                 }
                 let g = &mut this.ghplus;
-                if g.pr.as_ref() != Some(&pr) {
-                    *g = GhPlus {
-                        pr: Some(pr),
-                        ..Default::default()
-                    };
-                }
                 if let Ok(Reply::Findings(f)) = findings {
                     g.findings = f.map(|f| *f);
                 }
@@ -80,10 +80,23 @@ impl DetailPane {
         .detach();
     }
 
-    fn run_skill(&mut self, skill: PrSkillKind, cx: &mut Context<Self>) {
-        let Some(pr) = self.ghplus.pr.clone() else {
+    /// The PR the pane shows, which its buttons act on.
+    pub(super) fn shown_pr(&self) -> Option<PrRef> {
+        self.pr.as_ref().map(|d| d.snapshot.pr.clone())
+    }
+
+    /// Puts a failure in the note under the buttons, while they are still those of `pr`.
+    fn note_failed(&mut self, pr: &PrRef, failed: &mut Option<String>) {
+        if self.shown_pr().as_ref() == Some(pr) && !self.away && failed.is_some() {
+            self.ghplus.note = failed.take();
+        }
+    }
+
+    pub(super) fn run_skill(&mut self, skill: PrSkillKind, cx: &mut Context<Self>) {
+        let Some(pr) = self.shown_pr() else {
             return;
         };
+        let (what, id) = (self.name(), cx.entity_id());
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let r = engine
@@ -92,44 +105,46 @@ impl DetailPane {
                     skill,
                 })
                 .await;
+            let mut failed = r.err().map(|e| e.message);
             let _ = this.update(cx, |this, cx| {
-                if this.ghplus.pr.as_ref() != Some(&pr) {
-                    return;
-                }
-                this.ghplus.note = Some(match r {
-                    Ok(_) => match skill {
+                if failed.is_none() && this.shown_pr().as_ref() == Some(&pr) {
+                    this.ghplus.note = Some(match skill {
                         PrSkillKind::Summary => "pabrica started a summary.".into(),
                         PrSkillKind::Review => "pabrica started a code review.".into(),
-                    },
-                    Err(e) => e.message,
-                });
+                    });
+                }
+                this.note_failed(&pr, &mut failed);
                 cx.notify();
             });
+            if let Some(e) = failed {
+                cx.update(|cx| super::say_failed(id, &what, &e, cx));
+            }
         })
         .detach();
     }
 
-    fn open_summary_page(&mut self, cx: &mut Context<Self>) {
-        let Some(pr) = self.ghplus.pr.clone() else {
+    pub(super) fn open_summary_page(&mut self, cx: &mut Context<Self>) {
+        let Some(pr) = self.shown_pr() else {
             return;
         };
+        let (what, id) = (self.name(), cx.entity_id());
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let r = engine.call(Command::PrPage { pr: pr.clone() }).await;
+            let mut failed = r.as_ref().err().map(|e| e.message.clone());
             let _ = this.update(cx, |this, cx| {
-                if this.ghplus.pr.as_ref() != Some(&pr) {
-                    return;
+                if let Ok(Reply::Page { path, .. }) = &r
+                    && this.shown_pr().as_ref() == Some(&pr)
+                {
+                    crate::webview::open_summary_page(path, cx);
+                    this.ghplus.note = None;
                 }
-                match r {
-                    Ok(Reply::Page { path, .. }) => {
-                        crate::webview::open_summary_page(&path, cx);
-                        this.ghplus.note = None;
-                    }
-                    Ok(_) => {}
-                    Err(e) => this.ghplus.note = Some(e.message),
-                }
+                this.note_failed(&pr, &mut failed);
                 cx.notify();
             });
+            if let Some(e) = failed {
+                cx.update(|cx| super::say_failed(id, &what, &e, cx));
+            }
         })
         .detach();
     }

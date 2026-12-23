@@ -44,6 +44,10 @@ impl DetailPane {
 
     /// Makes one box per open question, keeping what was typed while they stay the same.
     pub(super) fn answer_boxes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Until the task is in, its questions are not known, and boxes may have come back for them.
+        if self.task.is_none() {
+            return;
+        }
         let items = self.open_questions().to_vec();
         let key = match &self.target {
             DetailTarget::Task(id) => format!("{id}\n{}", QuestionItem::as_markdown("", &items)),

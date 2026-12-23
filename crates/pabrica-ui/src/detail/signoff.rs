@@ -24,6 +24,12 @@ pub(super) struct SignoffState {
     pub note: Option<Entity<InputState>>,
 }
 
+impl SignoffState {
+    pub fn has_text(&self, cx: &gpui::App) -> bool {
+        (self.note.iter()).any(|n| !n.read(cx).value().trim().is_empty())
+    }
+}
+
 /// Decisions made on my behalf, most significant first.
 pub(super) fn ordered(decisions: &[Decision]) -> Vec<&Decision> {
     let mut ds: Vec<&Decision> = decisions

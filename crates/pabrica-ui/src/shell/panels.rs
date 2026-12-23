@@ -324,6 +324,7 @@ impl Workspace {
                     if let Some(d) = self.detail.take()
                         && d.0.read(cx).has_typed(cx)
                     {
+                        d.0.update(cx, |d, _| d.away = true);
                         self.aside.push(d);
                     }
                     self.board.update(cx, |b, cx| b.drop_detail(cx));

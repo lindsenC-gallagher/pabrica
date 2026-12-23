@@ -1,0 +1,295 @@
+//! What I typed or started on one task, after I open another one or close the pane.
+
+use pabrica_core::fixtures::{FakeEngine, FakeState};
+use pabrica_core::{BlockReason, PrSnapshot, QuestionItem};
+
+use super::*;
+
+thread_local! {
+    /// Every failure shown as a message in the window.
+    pub static SAID: std::cell::RefCell<Vec<String>> = Default::default();
+}
+
+fn said() -> Vec<String> {
+    SAID.with(|s| s.borrow_mut().drain(..).collect())
+}
+
+fn settle(engine: &EngineHandle, cx: &mut gpui::VisualTestContext) {
+    for _ in 0..10 {
+        cx.run_until_parked();
+        engine.call_blocking(Command::AgentList).unwrap();
+    }
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+/// Runs `test` on a pane that shows `target`, in a window.
+fn on_pane(
+    state: FakeState,
+    target: DetailTarget,
+    test: impl FnOnce(&EngineHandle, Entity<DetailPane>, &mut gpui::VisualTestContext) + Send + 'static,
+) {
+    let run = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let engine = FakeEngine::start_with(state);
+            let mut app = gpui::TestAppContext::single();
+            app.update(gpui_component::init);
+            let mut pane = None;
+            let (_, cx) = app.add_window_view(|window, cx| {
+                let p = cx.new(|cx| DetailPane::new(engine.clone(), target, cx));
+                pane = Some(p.clone());
+                gpui_component::Root::new(p, window, cx)
+            });
+            settle(&engine, cx);
+            test(&engine, pane.unwrap(), cx);
+        })
+        .unwrap();
+    run.join().unwrap();
+}
+
+fn tasks(state: &FakeState) -> (DetailTarget, DetailTarget) {
+    let task = |i: usize| DetailTarget::Task(state.tasks[i].id.clone());
+    (task(0), task(1))
+}
+
+fn detail_of(snap: &PrSnapshot) -> PrDetail {
+    let d = serde_json::json!({ "snapshot": snap, "author": "", "body_md": "", "checks": [],
+        "threads": [], "comments": [] });
+    serde_json::from_value(d).unwrap()
+}
+
+#[test]
+fn half_typed_text_belongs_to_the_task_it_was_typed_on() {
+    let mut state = FakeState::sample();
+    let ask = |n: &str| QuestionItem {
+        question: format!("Question {n}?"),
+        recommended: None,
+    };
+    state.tasks[0].block = Some(BlockReason::Question {
+        text: "Two things".into(),
+        questions: vec![ask("one"), ask("two")],
+    });
+    let (a, b) = tasks(&state);
+    on_pane(state, a.clone(), move |engine, pane, cx| {
+        pane.update_in(cx, |p, window, cx| {
+            p.type_reply("for the first", window, cx);
+            let answer = p.answers.boxes[0].clone();
+            answer.update(cx, |i, cx| i.set_value("answer", window, cx));
+            p.edit_description(window, cx);
+            let description = p.desc_edit.clone().unwrap();
+            description.update(cx, |i, cx| i.set_value("description", window, cx));
+            p.start_reject("dec_1".into(), window, cx);
+            let note = p.signoff.note.clone().unwrap();
+            note.update(cx, |i, cx| i.set_value("note", window, cx));
+        });
+        settle(engine, cx);
+        pane.update(cx, |p, cx| p.open(b.clone(), cx));
+        settle(engine, cx);
+        pane.read_with(cx, |p, cx| {
+            assert_eq!(p.typed_reply(cx), "");
+            assert!(p.answers.boxes.is_empty() && p.desc_edit.is_none());
+            assert!(p.signoff.note.is_none() && p.signoff.rejecting.is_none());
+            assert!(p.has_typed(cx), "closing the pane would lose it");
+        });
+        let unsaved = cx.update(|_, cx| crate::unsaved::names(cx));
+        for what in [
+            "a reply to the agent",
+            "an answer to the agent",
+            "a description",
+            "a sign-off note",
+        ] {
+            assert!(unsaved.iter().any(|n| n == what), "{what}: {unsaved:?}");
+        }
+
+        pane.update_in(cx, |p, window, cx| {
+            p.type_reply("for the second", window, cx)
+        });
+        pane.update(cx, |p, cx| p.open(a.clone(), cx));
+        settle(engine, cx);
+        pane.read_with(cx, |p, cx| {
+            assert_eq!(p.typed_reply(cx), "for the first");
+            assert_eq!(p.answers.boxes[0].read(cx).value(), "answer");
+            let description = p.desc_edit.as_ref().unwrap();
+            assert_eq!(description.read(cx).value(), "description");
+            assert_eq!(p.signoff.note.as_ref().unwrap().read(cx).value(), "note");
+            assert_eq!(p.signoff.rejecting, Some("dec_1".into()));
+        });
+        pane.update(cx, |p, cx| p.open(b.clone(), cx));
+        settle(engine, cx);
+        pane.read_with(cx, |p, cx| assert_eq!(p.typed_reply(cx), "for the second"));
+    });
+}
+
+#[test]
+fn a_reply_on_a_review_thread_waits_on_its_own_pr() {
+    let state = FakeState::sample();
+    let prs = [state.prs[0].clone(), state.prs[1].clone()];
+    let pr = |i: usize| DetailTarget::Pr(prs[i].pr.clone());
+    let (a, b, snap) = (pr(0), pr(1), prs[0].clone());
+    on_pane(state, a.clone(), move |engine, pane, cx| {
+        let write = |p: &mut DetailPane, window: &mut Window, cx: &mut Context<DetailPane>| {
+            p.pr = Some(detail_of(&snap));
+            p.open_thread_reply("T1".into(), window, cx);
+            p.thread_reply.as_mut().unwrap().draft = Some("Done.".into());
+        };
+        pane.update_in(cx, |p, window, cx| {
+            write(p, window, cx);
+            p.send_thread_reply(cx);
+            p.open(b.clone(), cx);
+            assert!(p.thread_reply.is_none());
+        });
+        settle(engine, cx);
+        // It could not be sent, so it is still there and can be sent again.
+        assert_eq!(said().len(), 1);
+        pane.update(cx, |p, cx| p.open(a.clone(), cx));
+        settle(engine, cx);
+        pane.read_with(cx, |p, _| {
+            let r = p.thread_reply.as_ref().expect("my text is still there");
+            assert_eq!(r.draft.as_deref(), Some("Done."));
+            assert!(r.error.is_some() && !r.sending);
+        });
+    });
+}
+
+#[test]
+fn review_and_summarise_act_on_the_pr_shown() {
+    let state = FakeState::sample();
+    let prs = [state.prs[0].clone(), state.prs[1].clone()];
+    let pr = |i: usize| DetailTarget::Pr(prs[i].pr.clone());
+    let (a, b) = (pr(0), pr(1));
+    on_pane(state, a, move |engine, pane, cx| {
+        pane.update(cx, |p, cx| {
+            p.pr = Some(detail_of(&prs[0]));
+            p.load_ghplus(prs[0].pr.clone(), cx);
+        });
+        settle(engine, cx);
+        // The second PR is in, and its diff is not.
+        pane.update(cx, |p, cx| {
+            p.open(b.clone(), cx);
+            assert_eq!(p.shown_pr(), None);
+            p.pr = Some(detail_of(&prs[1]));
+            assert_eq!(p.shown_pr().as_ref(), Some(&prs[1].pr));
+        });
+    });
+}
+
+/// Something that fails, with text of mine in it.
+fn bad_reply() -> Command {
+    Command::TaskReply {
+        id: "no_such_task".into(),
+        text: "use the blue door".into(),
+    }
+}
+
+#[test]
+fn a_failure_after_the_pane_closed_is_shown_with_what_i_typed() {
+    let state = FakeState::sample();
+    let title = state.tasks[0].title.clone();
+    let (a, b) = tasks(&state);
+    on_pane(state, b, move |engine, _shown, cx| {
+        let closed = cx.update(|_, cx| cx.new(|cx| DetailPane::new(engine.clone(), a, cx)));
+        settle(engine, cx);
+        closed.update(cx, |p, cx| p.run(vec![bad_reply()], "Reply sent", cx));
+        drop(closed);
+        settle(engine, cx);
+        let said = said();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with(&title), "{said:?}");
+        assert!(said[0].contains("use the blue door"), "{said:?}");
+        let shown = cx.update(|window, cx| {
+            use gpui_component::WindowExt as _;
+            window.notifications(cx).len()
+        });
+        assert_eq!(shown, 1);
+    });
+}
+
+#[test]
+fn a_send_back_that_fails_after_i_left_names_its_own_task() {
+    let mut state = FakeState::sample();
+    let row = state.tasks[0].row_id.clone();
+    state
+        .tasks
+        .retain(|t| t.row_id != row || !matches!(t.kind, TaskKind::Develop | TaskKind::Fix));
+    let first = state.tasks.iter().find(|t| t.row_id == row).unwrap();
+    let (a, title) = (DetailTarget::Task(first.id.clone()), first.title.clone());
+    let other = state.tasks.iter().find(|t| t.title != title).unwrap();
+    let b = DetailTarget::Task(other.id.clone());
+    on_pane(state, a, move |engine, pane, cx| {
+        pane.update(cx, |p, cx| {
+            p.send_back(cx);
+            p.open(b, cx);
+        });
+        settle(engine, cx);
+        let said = said();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with(&title), "{said:?}");
+        pane.read_with(cx, |p, _| assert_eq!(p.error, None));
+    });
+}
+
+#[test]
+fn a_review_that_fails_after_i_left_is_said() {
+    let state = FakeState::sample();
+    let prs = [state.prs[0].clone(), state.prs[1].clone()];
+    let pr = |i: usize| DetailTarget::Pr(prs[i].pr.clone());
+    let (a, b) = (pr(0), pr(1));
+    on_pane(state, a, move |engine, pane, cx| {
+        pane.update(cx, |p, cx| {
+            p.pr = Some(detail_of(&prs[0]));
+            p.load_ghplus(prs[0].pr.clone(), cx);
+        });
+        settle(engine, cx);
+        pane.update(cx, |p, cx| {
+            p.run_skill(pabrica_core::ghplus::PrSkillKind::Review, cx);
+            p.open_summary_page(cx);
+            p.open(b, cx);
+        });
+        settle(engine, cx);
+        // The fake engine knows neither.
+        assert_eq!(said().len(), 2);
+    });
+}
+
+#[test]
+fn a_load_that_works_again_clears_the_error_of_a_load() {
+    let state = FakeState::sample();
+    let (a, _) = tasks(&state);
+    on_pane(state, a.clone(), move |engine, pane, cx| {
+        pane.update(cx, |p, cx| p.run(vec![bad_reply()], "Reply sent", cx));
+        settle(engine, cx);
+        pane.update(cx, |p, cx| {
+            assert!(p.error.is_some(), "the action failed");
+            p.target = DetailTarget::Task("no_such_task".into());
+            p.load(cx);
+        });
+        settle(engine, cx);
+        pane.update(cx, |p, cx| {
+            assert!(p.error.is_some(), "the load failed");
+            p.target = a;
+            p.load(cx);
+        });
+        settle(engine, cx);
+        pane.read_with(cx, |p, _| assert_eq!(p.error, None));
+    });
+}
+
+#[test]
+fn a_work_item_that_fails_says_so_on_a_row_whose_pr_loaded() {
+    let mut state = FakeState::sample();
+    let i = (state.rows.iter())
+        .position(|r| r.pr.is_some() && r.work_item.is_some())
+        .expect("a row with both");
+    let row = DetailTarget::Row(state.rows[i].id.clone());
+    state.work_items.clear();
+    let snap = state.prs[0].clone();
+    on_pane(state, row, move |engine, pane, cx| {
+        pane.update(cx, |p, cx| {
+            p.pr = Some(detail_of(&snap));
+            p.set_tab(ROW_TAB_WI, cx);
+        });
+        settle(engine, cx);
+        pane.read_with(cx, |p, _| assert!(p.remote_note.is_some()));
+    });
+}

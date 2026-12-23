@@ -48,3 +48,32 @@ fn the_prs_page_cannot_open_more_than_20_web_tabs() {
         assert_eq!(open_now(cx), (first, Some(3)));
     });
 }
+
+#[test]
+fn a_closed_task_pane_gives_back_what_i_typed_on_that_task() {
+    use crate::detail::DetailTarget;
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let tasks = pabrica_core::fixtures::FakeState::sample().tasks;
+        let task = |i: usize| DetailTarget::Task(tasks[i].id.clone());
+        let show = |i: usize, cx: &mut gpui::VisualTestContext| {
+            let board = ws.read_with(cx, |w, _| w.board.clone());
+            board.update(cx, |b, cx| b.open_detail(task(i), None, cx));
+            settle(cx);
+            board.read_with(cx, |b, _| b.detail_pane()).unwrap()
+        };
+        show(0, cx).update_in(cx, |p, w, cx| p.type_reply("first", w, cx));
+        // Half-typed text on both, in one pane, and then it is closed.
+        let pane = show(1, cx);
+        pane.update_in(cx, |p, w, cx| p.type_reply("second", w, cx));
+        pane.update(cx, |_, cx| cx.emit(crate::detail::DetailEvent::Close));
+        drop(pane);
+        settle(cx);
+        assert_eq!(show(2, cx).read_with(cx, |p, cx| p.typed_reply(cx)), "");
+        for (i, text) in [(0, "first"), (1, "second"), (2, "")] {
+            let got = show(i, cx).read_with(cx, |p, cx| p.typed_reply(cx));
+            assert_eq!(got, text, "task {i}");
+        }
+    });
+}
