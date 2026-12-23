@@ -14,6 +14,7 @@ Ideas and leftovers we agreed to park. Newest first.
   - **Toolbar:** an Ask Claude button on every web tab. On a PR, also one that opens the PR pane beside the page.
   - **PR pane beside the page:** Summarise, Review, findings with Draft comment, summary page, Specs, Check description, Check work item, author and verdict pills, warnings. Use the pane we have. Do not build a second one.
   - **Later, on the page itself:** buttons and marks on review threads and files, as gh-plus draws them.
+  - **Left (2026-12-23):** both parts are written, and neither is in main. `wip/ask-claude-web-tab` has fixes for the Ask Claude button (1e25ffa), which could post on the wrong PR. `wip/pr-pane-beside-page` has the pane, on top of that. Neither branch has been compiled or tested yet.
 
 - **PRs page: grey out drafts (2026-12-23).** **Done (2026-12-23).** GitHub's own draft icon decides, so every draft with the icon is grey. "drafts in pr page i want to to be greyed out (the bg and the text)". The whole row of a draft PR gets a grey background and grey text, in the light and dark theme. The text must still be readable.
 
