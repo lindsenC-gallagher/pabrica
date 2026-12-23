@@ -148,7 +148,18 @@ fn pick(
         return None;
     }
     items.retain(|i| i.label.to_lowercase().contains(&typed));
-    items.sort_by_key(|i| !i.label.to_lowercase().starts_with(&typed));
+    // Enter takes the first: the one typed in full, then a variable by length. The fixed lists
+    // already have the most used first.
+    items.sort_by_key(|i| {
+        let label = i.label.to_lowercase();
+        let starts = !typed.is_empty() && label.starts_with(&typed);
+        let length = if starts && !i.detail.is_empty() {
+            label.len()
+        } else {
+            0
+        };
+        (label != typed, !starts, length)
+    });
     (!items.is_empty()).then_some((range, items))
 }
 
@@ -172,6 +183,29 @@ pub fn origin_label(o: &Origin) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_name_typed_in_full_comes_first_then_the_shortest() {
+        let text = "@my_host = 1\n@hostname = 2\n@hosts = 3\n@host = 4\nGET {{host}}\n";
+        let file = crate::variables(text);
+        let vars = Variables {
+            file: &file,
+            envs: &Default::default(),
+            env: None,
+            is_set: &|_| None,
+        };
+        let names = |typed: &str| -> Vec<String> {
+            let at = text.find(typed).unwrap() + typed.len();
+            let (_, items) = suggest(text, at, true, &vars).unwrap();
+            items.into_iter().map(|i| i.label).collect()
+        };
+        assert_eq!(names("{{host"), ["host", "hosts", "hostname", "my_host"]);
+        assert_eq!(
+            names("{{")[..2],
+            ["my_host", "hostname"],
+            "nothing typed: file order"
+        );
+    }
     use crate::{Dynamic, parse_env, variables};
 
     const ENVS: &str = r#"{ "$shared": { "version": "v2" },
