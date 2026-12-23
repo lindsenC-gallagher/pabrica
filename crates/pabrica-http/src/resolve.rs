@@ -59,13 +59,9 @@ impl Scope<'_> {
 
     fn fill(&mut self, text: &str, depth: usize) -> Result<String, ResolveError> {
         let mut out = String::with_capacity(text.len());
-        let mut rest = text;
-        while let Some(start) = rest.find("{{") {
-            let Some(len) = rest[start + 2..].find("}}") else {
-                break;
-            };
-            out.push_str(&rest[..start]);
-            let name = rest[start + 2..start + 2 + len].trim();
+        let mut from = 0;
+        for (range, name) in crate::placeholders(text) {
+            out.push_str(&text[from..range.start]);
             match self.value(name, depth)? {
                 Some(v) => out.push_str(&v),
                 None => {
@@ -74,9 +70,9 @@ impl Scope<'_> {
                     }
                 }
             }
-            rest = &rest[start + 2 + len + 2..];
+            from = range.end;
         }
-        out.push_str(rest);
+        out.push_str(&text[from..]);
         Ok(out)
     }
 }

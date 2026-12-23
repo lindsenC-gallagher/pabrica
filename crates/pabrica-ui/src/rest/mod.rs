@@ -2,6 +2,7 @@
 //! `http-client.env.json`, an editor for the file and the response below. Sending goes through
 //! `rest.send`, so keystore secrets fill in inside the engine. See `docs/specs/rest.md`.
 
+mod highlight;
 mod logic;
 
 use std::collections::HashMap;
@@ -356,13 +357,19 @@ impl RestPage {
             self.drafts.insert(o.name.clone(), edits);
         }
         let text = self.drafts.remove(name).unwrap_or(text);
-        let lang = if name == ENV_FILE { "json" } else { "text" };
+        let http = name != ENV_FILE;
+        let lang = if http { highlight::LANGUAGE } else { "json" };
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(lang)
                 .soft_wrap(false)
                 .default_value(text)
         });
+        if http {
+            editor.update(cx, |e, cx| {
+                e.set_highlighter_factory(highlight::factory(), cx)
+            });
+        }
         let sub = cx.subscribe(&editor, |this: &mut Self, _, ev: &InputEvent, cx| {
             if let InputEvent::Change = ev {
                 this.parse(cx);

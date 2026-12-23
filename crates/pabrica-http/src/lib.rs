@@ -7,8 +7,10 @@ mod dynamic;
 mod env;
 mod parse;
 mod resolve;
+mod scan;
 
 pub use dynamic::*;
 pub use env::*;
 pub use parse::*;
 pub use resolve::*;
+pub use scan::*;

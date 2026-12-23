@@ -2,7 +2,7 @@
 //! comments, a request line, headers, a blank line, then the body.
 
 /// The methods a request line may start with; anything else is read as a bare URL (GET).
-const METHODS: [&str; 9] = [
+pub(crate) const METHODS: [&str; 9] = [
     "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT",
 ];
 
@@ -96,7 +96,7 @@ pub fn request_at(text: &str, file: &HttpFile, line: usize) -> Option<usize> {
         .position(|r| block(r.line) == block(line))
 }
 
-fn variable(line: &str) -> Option<(String, String)> {
+pub(crate) fn variable(line: &str) -> Option<(String, String)> {
     let (name, value) = line.strip_prefix('@')?.split_once('=')?;
     let name = name.trim();
     let ok = !name.is_empty()
@@ -106,7 +106,7 @@ fn variable(line: &str) -> Option<(String, String)> {
     ok.then(|| (name.to_owned(), value.trim().to_owned()))
 }
 
-fn comment(line: &str) -> Option<&str> {
+pub(crate) fn comment(line: &str) -> Option<&str> {
     let t = line.trim_start();
     t.strip_prefix('#').or_else(|| t.strip_prefix("//"))
 }

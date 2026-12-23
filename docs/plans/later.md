@@ -17,7 +17,7 @@ Ideas and leftovers we agreed to park. Newest first.
   - **Hide it everywhere else:** a filled-in secret never shows in an error, the action log, the send history or Ask Claude. Hide it in the response too when the server sends it back.
 
 - **REST: syntax highlighting and IntelliSense for .http files (2026-12-23).** "for REST, i want syntax highlighting and intellisense for .http file and when i hover on variables". Three parts, all in the REST page's `.http` editor:
-  - **Highlighting:** colour methods, URLs, headers, `###` separators, comments, `@name` lines, `{{variables}}` and JSON bodies, in the theme's colours.
+  - **Highlighting:** colour methods, URLs, headers, `###` separators, comments, `@name` lines, `{{variables}}` and JSON bodies, in the theme's colours. **Done (2026-12-23).**
   - **IntelliSense:** suggest methods, header names and common values, and after `{{` the variables from the file, the picked environment and the built-in dynamic ones.
   - **Hover on a variable:** show its value and where it comes from (this file, which environment, or a keystore secret). Never show a secret's value, only whether it is set. Say so when a variable is not defined.
 
