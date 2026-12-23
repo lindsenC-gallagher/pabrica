@@ -416,7 +416,8 @@ mod tests {
         let mut app = TestAppContext::single();
         let (doc, cx) = run(&mut app, file);
         doc.update(cx, |d, _| d.text = Some(text));
-        cx.quit();
+        // Not on `cx`: quit frees it.
+        app.quit();
     }
 
     fn asks(cx: &mut VisualTestContext) -> bool {

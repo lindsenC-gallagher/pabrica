@@ -269,8 +269,9 @@ fn a_quit_keeps_every_session_mine() {
             !cx.simulate_close(),
             "the quit closes it, once the engine knows"
         );
-        cx.quit();
-        cx.run_until_parked();
+        // Not on `cx`: quit frees it.
+        app.quit();
+        app.run_until_parked();
         let Ok(Reply::Sessions(all)) = engine.call_blocking(Command::SessionList { task: None })
         else {
             panic!("no sessions");
