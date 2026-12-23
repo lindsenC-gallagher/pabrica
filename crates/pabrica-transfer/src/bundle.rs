@@ -10,6 +10,9 @@ use zeroize::Zeroizing;
 
 const FORMAT: &str = "pabrica-config-export";
 const VERSION: u32 = 1;
+/// The largest file written or read.
+pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_HEADER: usize = 1024;
 
 pub type Secrets = BTreeMap<String, Zeroizing<String>>;
 
@@ -57,16 +60,50 @@ pub fn encode(body: &Body) -> Result<Zeroizing<Vec<u8>>, String> {
     let mut json = Zeroizing::new(Vec::with_capacity(size + 64));
     // serde's own message could quote a value.
     serde_json::to_writer(&mut *json, body).map_err(|_| "could not build the file".to_owned())?;
+    if json.len() > MAX_BYTES - MAX_HEADER {
+        return Err("The config is too large to export (over 16 MB).".into());
+    }
+    with_header(&json)
+}
+
+pub(crate) fn with_header(json: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
     let header = serde_json::to_string(&Header {
         format: FORMAT.into(),
         version: VERSION,
         bytes: json.len(),
-        sha256: sha(&json),
+        sha256: sha(json),
     })
     .map_err(|e| e.to_string())?;
     let mut out = Zeroizing::new(Vec::with_capacity(header.len() + 1 + json.len()));
     out.extend_from_slice(header.as_bytes());
     out.push(b'\n');
-    out.extend_from_slice(&json);
+    out.extend_from_slice(json);
     Ok(out)
+}
+
+/// Checks the file is an export this pabrica can read and is whole. No error quotes the file.
+pub fn decode(bytes: &[u8]) -> Result<Body, String> {
+    const NOT_ONE: &str = "This is not a pabrica export.";
+    const DAMAGED: &str = "The file is damaged or was changed: its checksum does not match.";
+    if bytes.len() > MAX_BYTES {
+        return Err("The file is too large to be a pabrica export (over 16 MB).".into());
+    }
+    let end = (bytes.iter().take(MAX_HEADER))
+        .position(|b| *b == b'\n')
+        .ok_or(NOT_ONE)?;
+    // Read loosely first: a newer version may have other fields.
+    let head: serde_json::Value = serde_json::from_slice(&bytes[..end]).map_err(|_| NOT_ONE)?;
+    if head["format"] != FORMAT {
+        return Err(NOT_ONE.into());
+    }
+    if head["version"] != VERSION {
+        return Err("A newer pabrica made this file. Update pabrica, then import it.".into());
+    }
+    let header: Header = serde_json::from_value(head).map_err(|_| NOT_ONE)?;
+    let json = &bytes[end + 1..];
+    if json.len() != header.bytes || sha(json) != header.sha256 {
+        return Err(DAMAGED.into());
+    }
+    serde_json::from_slice(json)
+        .map_err(|_| "The file is damaged: its contents do not read.".into())
 }

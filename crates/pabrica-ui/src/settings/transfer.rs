@@ -31,25 +31,37 @@ impl SettingsPage {
         let muted = cx.theme().muted_foreground;
         v_flex()
             .gap_1()
-            .child(self.section_title("Export", cx))
+            .child(self.section_title("Export and import", cx))
             .child(div().text_sm().text_color(muted).pb_2().child(
                 "One file with config.yaml, themes, dashboards, REST files and timesheet rules. The secrets go in only if you tick them and Windows Hello says it is you.",
             ))
             .child(
-                h_flex().gap_3().child(
-                    Button::new("config-export")
-                        .label("Export config...")
-                        .tooltip("Export the config to a file  (e)")
-                        .outline()
-                        .small()
-                        .on_click(|_, window, cx| open_export(window, cx)),
-                ),
+                h_flex()
+                    .gap_3()
+                    .child(
+                        Button::new("config-export")
+                            .label("Export config...")
+                            .tooltip("Export the config to a file  (e)")
+                            .outline()
+                            .small()
+                            .on_click(|_, window, cx| open_export(window, cx)),
+                    )
+                    .child(
+                        Button::new("config-import")
+                            .label("Import config...")
+                            .tooltip("Import an exported file: shows the changes first  (i)")
+                            .outline()
+                            .small()
+                            .on_click(|_, window, cx| super::import::open_import(window, cx)),
+                    ),
             )
     }
 }
 
 /// `f` on a thread of its own, since it reads files and may wait for a person.
-fn off_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> flume::Receiver<T> {
+pub(super) fn off_thread<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> flume::Receiver<T> {
     let (tx, rx) = flume::bounded(1);
     std::thread::spawn(move || {
         let _ = tx.send(f());
@@ -67,7 +79,7 @@ fn hwnd(window: &Window) -> Option<isize> {
 }
 
 /// A plain letter key, not held down and with no modifier.
-fn letter(ev: &KeyDownEvent) -> Option<&str> {
+pub(super) fn letter(ev: &KeyDownEvent) -> Option<&str> {
     let m = &ev.keystroke.modifiers;
     (!ev.is_held && !m.control && !m.alt && !m.platform).then_some(ev.keystroke.key.as_str())
 }
@@ -219,6 +231,12 @@ impl ExportForm {
                             s += &format!(" and {} secrets", e.secrets.len());
                         }
                         s += &format!(" to {shown}.");
+                        if e.leftovers > 0 {
+                            s += &format!(
+                                " Deleted {} unfinished export files left in that folder when pabrica was cut off. They may have held secrets.",
+                                e.leftovers
+                            );
+                        }
                         if !e.links.is_empty() {
                             s += " Left out, because they are links: ";
                             s += &e.links.join(", ");

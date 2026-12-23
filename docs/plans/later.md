@@ -2,7 +2,7 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
-- **Export the config, secrets included (2026-12-23).** "add a way to export the config, even secrets. need to think of some way to validate this and not callable via api". **Decided (2026-12-23):** "windows hello should be enough", so no passphrase.
+- **Export the config, secrets included (2026-12-23).** "add a way to export the config, even secrets. need to think of some way to validate this and not callable via api". **Decided (2026-12-23):** "windows hello should be enough", so no passphrase. **Done (2026-12-23).** Settings, Data has Export config (`e`) and Import config (`i`). Both are off while either debug switch is set. Import does not ask for Windows Hello, because it shows no secret.
   - **What it writes:** one file with `config.yaml`, themes, dashboards, REST files and timesheet rules. Secrets are a separate tick box, off by default, and the dialog lists their names first.
   - **Proving it is me:** Windows Hello (face, fingerprint or PIN), asked every time secrets are included. If Hello is not set up or cannot be checked, secrets are not exported and the dialog says why.
   - **The file:** secrets in it are readable, since there is no passphrase. The dialog says so, the file can be read only by my Windows account, and the save box warns when the folder is synced (OneDrive) or inside a git repo.

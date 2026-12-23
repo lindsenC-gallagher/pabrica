@@ -16,14 +16,16 @@ impl Drop for Temp {
 }
 
 /// Writes `bytes` beside `target` and renames it into place. `keep_going` is asked just before
-/// the rename, so a cancelled export leaves nothing.
-pub fn write(target: &Path, bytes: &[u8], keep_going: &dyn Fn() -> bool) -> io::Result<()> {
+/// the rename, so a cancelled export leaves nothing. Returns how many old temporary files it
+/// deleted there, left by a pabrica that was killed before it could.
+pub fn write(target: &Path, bytes: &[u8], keep_going: &dyn Fn() -> bool) -> io::Result<usize> {
     let dir = target
         .parent()
         .ok_or_else(|| io::Error::other("the file has no folder"))?;
     let tmp = dir.join(format!(".pabrica-{}.tmp", uuid::Uuid::new_v4()));
     let mut file = create(&tmp)?;
     let mut guard = Temp(Some(tmp.clone()));
+    let me = owner(&file);
     let wrote = file.write_all(bytes).and_then(|()| file.sync_all());
     // Closed first: Windows will not rename or delete an open file.
     drop(file);
@@ -33,7 +35,43 @@ pub fn write(target: &Path, bytes: &[u8], keep_going: &dyn Fn() -> bool) -> io::
     }
     std::fs::rename(&tmp, target)?;
     guard.0 = None;
-    Ok(())
+    Ok(me.map_or(0, |me| remove_leftovers(dir, &me)))
+}
+
+/// Exactly the names `write` makes.
+fn is_temp_name(name: &str) -> bool {
+    (name.strip_prefix(".pabrica-"))
+        .and_then(|n| n.strip_suffix(".tmp"))
+        .is_some_and(|id| {
+            uuid::Uuid::parse_str(id).is_ok_and(|u| u.get_version_num() == 4 && u.to_string() == id)
+        })
+}
+
+/// Deletes plain files with a temporary name that `me` owns. One in use is left alone.
+fn remove_leftovers(dir: &Path, me: &str) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(is_temp_name))
+        // Does not follow a link, so a link is not a file here.
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.path())
+        .filter(|p| File::open(p).and_then(|f| owner(&f)).is_ok_and(|o| o == me))
+        .filter(|p| std::fs::remove_file(p).is_ok())
+        .count()
+}
+
+#[cfg(unix)]
+fn owner(file: &File) -> io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(file.metadata()?.uid().to_string())
+}
+
+#[cfg(windows)]
+fn owner(file: &File) -> io::Result<String> {
+    win::owner_of(file)
 }
 
 #[cfg(unix)]
@@ -63,8 +101,9 @@ mod win {
         SE_FILE_OBJECT,
     };
     use windows::Win32::Security::{
-        DACL_SECURITY_INFORMATION, GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
-        TOKEN_QUERY, TOKEN_USER, TokenUser,
+        DACL_SECURITY_INFORMATION, GetTokenInformation, OBJECT_SECURITY_INFORMATION,
+        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+        TOKEN_USER, TokenUser,
     };
     use windows::Win32::Storage::FileSystem::{
         CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE,
@@ -116,14 +155,14 @@ mod win {
         Ok(format!("D:P(A;;FA;;;{})", take(sid)?))
     }
 
-    fn text_of(sd: PSECURITY_DESCRIPTOR) -> io::Result<String> {
+    fn text_of(sd: PSECURITY_DESCRIPTOR, part: OBJECT_SECURITY_INFORMATION) -> io::Result<String> {
         let mut s = PWSTR::null();
         // SAFETY: `sd` is a valid descriptor; `take` frees the string.
         unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
                 sd,
                 SDDL_REVISION_1,
-                DACL_SECURITY_INFORMATION,
+                part,
                 &mut s,
                 None,
             )
@@ -133,13 +172,21 @@ mod win {
 
     /// The access list Windows really put on `file`.
     pub(super) fn access_of(file: &File) -> io::Result<String> {
+        security_of(file, DACL_SECURITY_INFORMATION)
+    }
+
+    pub(super) fn owner_of(file: &File) -> io::Result<String> {
+        security_of(file, OWNER_SECURITY_INFORMATION)
+    }
+
+    fn security_of(file: &File, part: OBJECT_SECURITY_INFORMATION) -> io::Result<String> {
         let mut sd = PSECURITY_DESCRIPTOR::default();
         // SAFETY: the handle is open; `sd` is freed by `Local`.
         unsafe {
             GetSecurityInfo(
                 HANDLE(file.as_raw_handle()),
                 SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
+                part,
                 None,
                 None,
                 None,
@@ -149,7 +196,7 @@ mod win {
         }
         .ok()?;
         let _free = Local(sd.0);
-        text_of(sd)
+        text_of(sd, part)
     }
 
     pub(super) fn create(path: &Path) -> io::Result<File> {
@@ -164,7 +211,7 @@ mod win {
             )
         }?;
         let _free = Local(sd.0);
-        let want = text_of(sd)?;
+        let want = text_of(sd, DACL_SECURITY_INFORMATION)?;
         let attrs = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: sd.0,
@@ -232,6 +279,45 @@ mod tests {
         .unwrap();
         check(&target);
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    }
+
+    #[test]
+    fn an_export_cut_off_by_a_kill_is_deleted_by_the_next_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |n: &str| dir.path().join(n);
+        let id = uuid::Uuid::new_v4();
+        let old = at(&format!(".pabrica-{id}.tmp"));
+        drop(create(&old).unwrap());
+        let keep = [
+            ".pabrica-notes.tmp".to_owned(),
+            format!(".pabrica-{}.tmp", id.simple()),
+            format!(".pabrica-{id}.tmp.txt"),
+            format!("my.pabrica-{id}.tmp"),
+        ];
+        keep.iter()
+            .for_each(|n| std::fs::write(at(n), "mine").unwrap());
+        // A folder with the name is not a file.
+        let folder = at(&format!(".pabrica-{}.tmp", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(remove_leftovers(dir.path(), "someone else"), 0);
+        assert!(old.exists(), "another account's file stays");
+
+        assert!(write(&at("a.pabrica"), b"x", &|| true).is_ok_and(|n| n == 1));
+        assert!(!old.exists());
+        assert!(keep.iter().all(|n| at(n).exists()) && folder.exists());
+        assert!(write(&at("a.pabrica"), b"x", &|| true).is_ok_and(|n| n == 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_with_a_temporary_name_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir
+            .path()
+            .join(format!(".pabrica-{}.tmp", uuid::Uuid::new_v4()));
+        std::os::unix::fs::symlink("/etc/hosts", &link).unwrap();
+        assert!(write(&dir.path().join("a"), b"x", &|| true).is_ok_and(|n| n == 0));
+        assert!(link.symlink_metadata().is_ok());
     }
 
     #[test]

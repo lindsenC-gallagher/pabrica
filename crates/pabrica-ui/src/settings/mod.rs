@@ -5,6 +5,7 @@
 
 mod devops;
 mod form;
+mod import;
 mod pagerduty;
 mod sections;
 mod transfer;
@@ -1100,6 +1101,7 @@ impl SettingsPage {
                 self.scan_repos(pabrica_config::default_scan_root(), cx)
             }
             "e" if self.section == Section::Data => transfer::open_export(window, cx),
+            "i" if self.section == Section::Data => import::open_import(window, cx),
             "t" if self.section == Section::Pagerduty => self.test_pagerduty(cx),
             "t" if account_section(self.section).is_some() => {
                 if let Some(p) = account_section(self.section) {

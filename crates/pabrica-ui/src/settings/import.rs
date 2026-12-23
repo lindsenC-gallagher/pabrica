@@ -1,0 +1,338 @@
+//! Settings, Data: import an exported config. Like the export, started by a click or key only.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use gpui::{
+    App, AppContext, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString, Styled,
+    Window, div, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
+use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
+use pabrica_core::ActionKind;
+use pabrica_transfer::{Cancel, Import, Preview, Transfer, TransferError};
+use serde_json::json;
+
+use super::transfer::{Transfers, letter, off_thread};
+
+pub(super) fn open_import(window: &mut Window, cx: &mut App) {
+    let form = cx.new(ImportForm::new);
+    let focus = form.focus_handle(cx);
+    window.open_dialog(cx, move |d, _, _| {
+        d.title("Import config").w(px(760.0)).child(form.clone())
+    });
+    window.focus(&focus, cx);
+}
+
+pub(super) struct ImportForm {
+    transfer: Option<Arc<Transfer>>,
+    file: Option<String>,
+    /// The checked file; dropping it clears its secrets from memory.
+    import: Option<Import>,
+    ticked: BTreeSet<String>,
+    busy: bool,
+    note: Option<String>,
+    cancel: Cancel,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+}
+
+impl Drop for ImportForm {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+impl Focusable for ImportForm {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl ImportForm {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let transfer = cx.try_global::<Transfers>().map(|t| t.0.clone());
+        let note = match &transfer {
+            None => Some("Import is not available in this run of pabrica.".to_owned()),
+            Some(t) => t.off().map(str::to_owned),
+        };
+        Self {
+            transfer: transfer.filter(|t| t.off().is_none()),
+            file: None,
+            import: None,
+            ticked: BTreeSet::new(),
+            busy: false,
+            note,
+            cancel: Cancel::default(),
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    fn choose(&mut self, cx: &mut Context<Self>) {
+        let Some(transfer) = self.transfer.clone().filter(|_| !self.busy) else {
+            return;
+        };
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let shown = path.display().to_string();
+            let found = off_thread(move || transfer.open_import(&path))
+                .recv_async()
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.file = Some(shown);
+                this.ticked.clear();
+                (this.import, this.note) = match found {
+                    Ok(Ok(i)) => {
+                        // Only new secrets start ticked: replacing one is always a choice.
+                        this.ticked = (i.preview().secrets.iter())
+                            .filter(|s| !s.exists)
+                            .map(|s| s.name.clone())
+                            .collect();
+                        (Some(i), None)
+                    }
+                    Ok(Err(e)) => (None, Some(e.to_string())),
+                    Err(_) => (None, Some("Could not read the file.".into())),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.ticked.remove(name) {
+            self.ticked.insert(name.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn apply(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let (Some(transfer), Some(import)) = (self.transfer.clone(), self.import.take()) else {
+            return;
+        };
+        self.busy = true;
+        self.note = Some("Importing...".into());
+        let (ticked, cancel) = (self.ticked.clone(), self.cancel.clone());
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let rx = off_thread(move || transfer.import(import, &ticked, &stamp, &cancel));
+        cx.spawn(async move |this, cx| {
+            let r = rx.recv_async().await.unwrap_or(Err(TransferError::Refused(
+                "The import stopped part way. The old files are in the backups folder.".into(),
+            )));
+            let payload = match &r {
+                Ok(d) => json!({ "ok": true, "files": d.files, "secrets": d.secrets }),
+                Err(_) => json!({ "ok": false }),
+            };
+            cx.update(|cx| {
+                crate::telemetry::track(
+                    cx,
+                    ActionKind::ConfigChange,
+                    "config.imported",
+                    None,
+                    payload,
+                )
+            });
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.note = Some(match r {
+                    Ok(d) => format!(
+                        "Imported {} files and {} secrets. The files as they were are in {}.",
+                        d.files,
+                        d.secrets.len(),
+                        d.backup.display()
+                    ),
+                    Err(e) => e.to_string(),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        match letter(ev) {
+            Some("f") => self.choose(cx),
+            Some("i") => self.apply(cx),
+            Some(k @ ("j" | "down" | "k" | "up")) => {
+                let max = self.scroll.max_offset().y;
+                let mut off = self.scroll.offset();
+                off.y += if matches!(k, "j" | "down") {
+                    px(-60.0)
+                } else {
+                    px(60.0)
+                };
+                off.y = off.y.clamp(-max, px(0.0));
+                self.scroll.set_offset(off);
+                cx.notify();
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn preview(&self, p: &Preview, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = cx.theme().clone();
+        let head = |t: &str| {
+            div()
+                .pt_2()
+                .text_sm()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(t.to_owned())
+        };
+        let mut col = v_flex().gap_1().pr_3();
+        if p.config.is_empty() && p.files.is_empty() {
+            col = col.child(head("Your config files are already the same"));
+        }
+        let mut group = None;
+        for c in &p.config {
+            if group != Some(c.care.is_some()) {
+                group = Some(c.care.is_some());
+                col = col.child(match c.care {
+                    Some(_) => head("Look at these first").text_color(theme.warning),
+                    None => head("Other settings"),
+                });
+            }
+            let was = c.old.as_deref().map_or("not set".into(), shorten);
+            let now = c.new.as_deref().map_or("not set".into(), shorten);
+            col = col.child(
+                div()
+                    .text_xs()
+                    .font_family("monospace")
+                    .child(format!("{}: {was} -> {now}", c.key)),
+            );
+            if let Some(why) = c.care {
+                let why = format!("Changes {why}");
+                col = col.child(div().pl_3().text_xs().text_color(theme.warning).child(why));
+            }
+        }
+        if !p.files.is_empty() {
+            col = col.child(head("Files"));
+        }
+        for f in &p.files {
+            let what = if f.new { "new" } else { "replaces yours" };
+            col = col.child(div().text_xs().child(format!("{}  ({what})", f.path)));
+            if !f.hosts.is_empty() {
+                let hosts = format!("New addresses in it: {}", f.hosts.join(", "));
+                col = col.child(
+                    div()
+                        .pl_3()
+                        .text_xs()
+                        .text_color(theme.warning)
+                        .child(hosts),
+                );
+            }
+        }
+        if !p.secrets.is_empty() {
+            col = col.child(head("Secrets"));
+        }
+        for s in &p.secrets {
+            let label = if s.exists {
+                format!(
+                    "{}  (replaces the one you have, which is not backed up)",
+                    s.name
+                )
+            } else {
+                format!("{}  (new)", s.name)
+            };
+            let name = s.name.clone();
+            col = col.child(
+                Checkbox::new(SharedString::from(format!("import-secret-{}", s.name)))
+                    .label(label)
+                    .checked(self.ticked.contains(&s.name))
+                    .disabled(self.busy)
+                    .on_click(cx.listener(move |f, _, _, cx| f.toggle(&name, cx))),
+            );
+        }
+        col
+    }
+}
+
+/// Long values are cut, and say so, so nothing hides past the end unnoticed.
+fn shorten(v: &str) -> String {
+    const MAX: usize = 600;
+    match v.char_indices().nth(MAX) {
+        Some((i, _)) => format!(
+            "{}... ({} more characters)",
+            &v[..i],
+            v[i..].chars().count()
+        ),
+        None => format!("\"{v}\""),
+    }
+}
+
+impl Render for ImportForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let off = self.transfer.is_none();
+        let line = |t: String, color| div().text_sm().text_color(color).child(t);
+        let changes = (self.import.as_ref()).map(|i| i.preview().clone());
+        let changes = changes.map(|p| self.preview(&p, cx));
+        v_flex()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .gap_3()
+            .child(line(
+                "Only import a file you made. pabrica checks that the file is not damaged, but it cannot tell who made it. An import can change the commands agents run and the hosts pabrica talks to. Files you have that are not in it stay.".into(),
+                muted,
+            ))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        Button::new("import-file")
+                            .label("Choose file...")
+                            .tooltip("Choose the export to read  (f)")
+                            .outline()
+                            .small()
+                            .disabled(off || self.busy)
+                            .on_click(cx.listener(|f, _, _, cx| f.choose(cx))),
+                    )
+                    .child(div().flex_1().min_w(px(0.0)).child(line(
+                        self.file.clone().unwrap_or("No file chosen".into()),
+                        muted,
+                    ))),
+            )
+            .children(changes.map(|c| {
+                div()
+                    .h(px(380.0))
+                    .flex()
+                    .flex_col()
+                    .child(crate::hover_scroll::hover_scroll(
+                        "import-changes",
+                        &self.scroll,
+                        c,
+                    ))
+            }))
+            .children(self.note.clone().map(|n| line(n, cx.theme().foreground)))
+            .child(
+                h_flex().gap_3().child(
+                    Button::new("import-go")
+                        .label("Import")
+                        .tooltip("Back up the config, then import  (i)")
+                        .primary()
+                        .small()
+                        .disabled(off || self.busy || self.import.is_none())
+                        .on_click(cx.listener(|f, _, _, cx| f.apply(cx))),
+                ),
+            )
+    }
+}

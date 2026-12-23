@@ -101,6 +101,16 @@ impl SecretStore for OsKeyring {
             Err(e) => Err(map_keyring(e)),
         }
     }
+
+    /// Windows has no call that finds an entry without its value. This one never copies the
+    /// value out, and the keyring crate wipes Windows' own copy at once.
+    fn is_set(&self, key: &SecretKey) -> Result<bool, SecretError> {
+        match self.entry(key)?.inner.get_credential() {
+            Ok(_) => Ok(true),
+            Err(keyring::Error::NoEntry) => Ok(false),
+            Err(e) => Err(map_keyring(e)),
+        }
+    }
 }
 
 /// Reads `PABRICA_SECRET_<ID>` when the inner store has no value or is unavailable.

@@ -159,7 +159,7 @@ Settings → Data writes the config to one file. Code: the `pabrica-transfer` cr
 
 - **What is in it:** `config.yaml`, `themes/*.yaml`, `dashboards/*.yaml`, `rest/*.http`, `rest/http-client.env.json` and `timesheet/config.yml`. This is an allow list (`files::allowed`). Links are never followed: they are left out and named.
 - **The file:** one JSON header line (format, version 1, length, SHA-256), then a JSON body with the files' text.
-- **Private from the first byte:** it is created with an access list that names only this Windows account (mode 0600 elsewhere), under a temporary name in the same folder, then renamed. pabrica reads the access list back, so a drive that ignores it (FAT, some network drives) is refused. A failure or a closed dialog leaves nothing behind.
+- **Private from the first byte:** it is created with an access list that names only this Windows account (mode 0600 elsewhere), under a temporary name in the same folder, then renamed. pabrica reads the access list back, so a drive that ignores it (FAT, some network drives) is refused. A failure or a closed dialog leaves nothing behind. If pabrica is killed part way, the temporary file stays; the next export to that folder deletes it and says so. It deletes only plain files with that exact name pattern that your account owns.
 - **Where it may go:** not into pabrica's own config or data folder, because the daily backup would copy it.
 - **Only the window can start it:** the window holds a `Transfer` object that no other part has. There is no engine command, API method, UI action or CLI command. The engine and API crates may not depend on `pabrica-transfer`.
 - **Debug switches:** with `PABRICA_E2E_SOCKET_AS_UI` or `PABRICA_UI_DEMO` set, it is off and the dialog says so. The demo steps can press keys, so this check is what stops them.
@@ -168,10 +168,27 @@ Settings → Data writes the config to one file. Code: the `pabrica-transfer` cr
 ### Secrets in an export
 
 - **Which ones:** only names pabrica's own config uses (accounts, `pagerduty`, `prometheus:<env>`, `verify:<env>` and the REST environments' keystore references), read from pabrica's own keystore entries. A `PABRICA_SECRET_*` variable does not count.
-- **Windows Hello each time:** `Vault` is the only code here that can read a value. Reading takes an `Allowed`, which only a yes from Windows Hello makes. It covers the names asked for and is used up by that one export. There is no passphrase and no password fallback.
+- **Windows Hello each time:** `Vault` is the only code here that can read a value. Reading takes an `Allowed`, which only a yes from Windows Hello makes. It covers the names asked for and is used up by that one export. The prompt names the file and its folder, shortened in the middle if long. There is no passphrase and no password fallback.
+- **Listing the names:** the dialog looks up each name before Windows Hello asks. Windows has no call that finds an entry without its value, so Windows does hand the value over. `OsKeyring::is_set` never copies it, and the keyring crate wipes it at once.
 - **Anything but a clear yes means no secrets and no file:** not set up, no device, turned off by policy, busy, cancelled, too many tries, an unknown answer, an error, or a dialog closed while the prompt was up. Over Remote Desktop the dialog adds that Windows Hello often does not work there.
 - **macOS and Linux:** the box is off and says why.
 - **The secrets in the file are not encrypted.** The dialog says so. pabrica clears its own copies from memory when done.
 - **Limit:** this stops agents and scripts that go through pabrica. A program running as you can read the keystore directly.
 
-Tests: `an_export_holds_the_config_files_and_nothing_else`, `the_file_is_private_from_the_start_and_after_the_rename`, `the_debug_switches_turn_it_off`, `only_the_window_and_the_app_depend_on_this_crate`, `no_api_method_exports_imports_or_reads_a_secret`, `no_ui_action_exports_or_imports`, `no_app_action_can_press_export_but_a_key_can`, `any_answer_but_verified_reads_and_writes_nothing`, `each_export_with_secrets_asks_once_and_one_without_does_not`, `a_dialog_closed_while_hello_is_up_exports_nothing_even_after_a_yes`, `only_pabricas_own_stored_secrets_are_listed_and_by_name`, `the_action_log_names_the_secrets_and_never_their_values`, `the_cli_has_no_export_or_import`.
+Tests: `an_export_holds_the_config_files_and_nothing_else`, `the_file_is_private_from_the_start_and_after_the_rename`, `the_debug_switches_turn_it_off`, `only_the_window_and_the_app_depend_on_this_crate`, `no_api_method_exports_imports_or_reads_a_secret`, `no_ui_action_exports_or_imports`, `no_app_action_can_press_export_but_a_key_can`, `any_answer_but_verified_reads_and_writes_nothing`, `each_export_with_secrets_asks_once_and_one_without_does_not`, `a_dialog_closed_while_hello_is_up_exports_nothing_even_after_a_yes`, `only_pabricas_own_stored_secrets_are_listed_and_by_name`, `no_value_is_read_from_the_windows_keystore_before_hello`, `an_export_cut_off_by_a_kill_is_deleted_by_the_next_one`, `a_long_folder_keeps_its_drive_and_last_folders`, `the_action_log_names_the_secrets_and_never_their_values`, `the_cli_has_no_export_or_import`.
+
+## Import (2026-12-23)
+
+Settings → Data reads an export back. The file is untrusted. Code: `pabrica-transfer/src/import.rs`.
+
+1. **Check the file:** at most 16 MB, the right format and version, and the length and SHA-256 in its header. The checksum finds damage. It does not prove who made the file, and the dialog says so.
+2. **Check what is in it:** only the paths an export may hold, so nothing outside the config folder. A path that is a link on this PC is refused. So is a secret its own config does not use. `config.yaml` must load here, which includes that every repo folder exists.
+3. **Show the changes.** Text from the file loses control and direction marks, so it cannot disguise itself. Nothing is changed yet, and what is shown is what is applied: the file is not read again.
+4. **Apply all or nothing:** if a file or secret here changed since step 3, it stops. The config files are copied to `<data>/backups/before-import-<time>/config`. New files are staged, then secrets are stored, then files are renamed in, `config.yaml` last. A failure puts back the files and secrets. If something cannot be put back, the message names it.
+
+- **Secrets:** a new one starts ticked, one you have does not. A replaced secret is not backed up and cannot be undone. Only names go to the action log, as `config.imported`.
+- **Who can start it:** the same rules as the export, debug switches included. It does not ask for Windows Hello, because it shows no secret.
+- **Files you have that are not in the export stay.**
+- **Limit:** a power cut in the middle of step 4 can leave some files new and some old. The backup has the old ones.
+
+Tests: `it_shows_the_changes_then_applies_them_and_only_the_ticked_secrets`, `a_damaged_unknown_or_huge_file_is_refused_without_quoting_it`, `a_path_out_of_the_config_folder_and_a_foreign_secret_are_refused`, `it_does_not_write_through_a_link`, `a_failure_part_way_puts_everything_back`, `a_change_after_the_preview_stops_the_import`, `the_debug_switches_turn_import_off`.

@@ -14,6 +14,7 @@ pub(crate) const MARKER: &str = "sk-MARKER-A7f3-never-show-me";
 pub(crate) struct Store {
     values: Arc<Mutex<BTreeMap<String, String>>>,
     pub reads: Arc<AtomicUsize>,
+    refuse: Option<&'static str>,
 }
 
 impl Store {
@@ -21,6 +22,11 @@ impl Store {
         let s = Self::default();
         v.iter().for_each(|(k, v)| s.put(k, v));
         s
+    }
+
+    pub fn refusing(mut self, key: &'static str) -> Self {
+        self.refuse = Some(key);
+        self
     }
 
     pub fn put(&self, k: &str, v: &str) {
@@ -43,6 +49,10 @@ impl SecretStore for Store {
     }
 
     fn set(&self, k: &SecretKey, v: &str) -> Result<(), SecretError> {
+        if self.refuse == Some(k.0.as_str()) {
+            // A careless keystore error that quotes the value.
+            return Err(SecretError::Other(format!("cannot store {v}")));
+        }
         self.put(&k.0, v);
         Ok(())
     }
@@ -281,10 +291,12 @@ fn each_export_with_secrets_asks_once_and_one_without_does_not() {
         assert_eq!(done.secrets, ["gh"]);
         assert!(!format!("{done:?}").contains(MARKER));
     }
-    assert_eq!(
-        hello.asked.lock().unwrap()[0],
-        "pabrica wants to export 1 secret, readable, to me.pabrica"
+    let asked = hello.asked.lock().unwrap()[0].clone();
+    assert!(
+        asked.starts_with("pabrica wants to export 1 secret, readable, to me.pabrica in "),
+        "{asked}"
     );
+    assert!(asked.ends_with("out"), "the folder too: {asked}");
     assert_eq!(store.reads(), 2, "only the secret asked for");
     let text = std::fs::read_to_string(h.out()).unwrap();
     assert_eq!(text.matches(MARKER).count(), 1);

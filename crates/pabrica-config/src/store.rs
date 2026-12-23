@@ -278,6 +278,43 @@ impl ConfigStore {
         Ok(config)
     }
 
+    /// Replaces the whole file with `text`, if it still reads `expected` (`None`: no file).
+    /// Always tells subscribers, so the engine also picks up secrets stored just before.
+    pub fn replace_text(&self, expected: Option<&str>, text: &str) -> Result<(), ConfigError> {
+        let _guard = lock(&self.inner.write);
+        let now = match std::fs::read_to_string(&self.inner.path) {
+            Ok(t) => Some(t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        if now.as_deref() != expected {
+            return Err(ConfigError::Other(
+                "config.yaml changed in the meantime".into(),
+            ));
+        }
+        let parsed = parse(text).map_err(ConfigError::Invalid)?;
+        if now.as_deref() != Some(text) {
+            if let Err(e) = self.copy_before_rewrite() {
+                tracing::warn!("no copy of the config before rewriting it: {e}");
+            }
+            write_atomic(&self.inner.path, text)?;
+        }
+        let change = {
+            let mut st = write(&self.inner.state);
+            st.config = Arc::new(parsed.config);
+            st.raw = parsed.raw;
+            st.text = Some(text.to_owned());
+            st.problems = parsed.warnings;
+            st.broken = false;
+            ConfigChange {
+                config: st.config.clone(),
+                problems: st.problems.clone(),
+            }
+        };
+        self.notify(change);
+        Ok(())
+    }
+
     fn notify(&self, change: ConfigChange) {
         lock(&self.inner.subscribers).retain(|tx| tx.send(change.clone()).is_ok());
     }
@@ -351,6 +388,11 @@ pub fn describe(p: &ConfigProblem) -> String {
 
 fn list(problems: &[ConfigProblem]) -> String {
     problems.iter().map(describe).collect::<Vec<_>>().join("; ")
+}
+
+/// Reads and checks config text without using it: the config, and its keys as written.
+pub fn read_config(text: &str) -> Result<(Config, Value), Vec<ConfigProblem>> {
+    parse(text).map(|p| (p.config, p.raw))
 }
 
 /// Parses and validates file text. Errors leave the caller's config as it was.
@@ -1118,5 +1160,25 @@ mod tests {
         let mut v = json!({ "a": { "b": 1, "c": 2 }, "d": [1] });
         merge_patch(&mut v, &json!({ "a": { "b": null, "e": 3 }, "d": [2, 3] }));
         assert_eq!(v, json!({ "a": { "c": 2, "e": 3 }, "d": [2, 3] }));
+    }
+
+    #[test]
+    fn replacing_the_text_needs_the_file_as_expected_and_always_tells_subscribers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(&path, "app: {}\n").unwrap();
+        let store = ConfigStore::open(&path).unwrap();
+        let rx = store.watch();
+        let new = "# kept\nagents: { chat_model: opus }\n";
+        assert!(store.replace_text(Some("other"), new).is_err());
+        assert!(store.replace_text(Some("app: {}\n"), "app: [\n").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "app: {}\n");
+        assert!(rx.try_recv().is_err());
+        store.replace_text(Some("app: {}\n"), new).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), new);
+        assert_eq!(store.current().agents.chat_model, "opus");
+        assert!(rx.try_recv().is_ok());
+        store.replace_text(Some(new), new).unwrap();
+        assert!(rx.try_recv().is_ok(), "told even when the text is the same");
     }
 }

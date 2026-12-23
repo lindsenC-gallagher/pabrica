@@ -1,4 +1,4 @@
-//! Exports the config to one file. See `docs/specs/config-and-secrets.md`.
+//! Exports the config to one file and imports it back. See `docs/specs/config-and-secrets.md`.
 //!
 //! The window holds a [`Transfer`] directly. There is no engine command, API method, UI action
 //! or CLI command for it, so nothing that talks to the engine or the socket can reach it.
@@ -7,6 +7,7 @@
 mod bundle;
 mod files;
 mod hello;
+mod import;
 mod private;
 mod vault;
 
@@ -20,6 +21,7 @@ use pabrica_core::SecretKey;
 use bundle::{Body, Secrets};
 
 pub use hello::{Hello, Presence, SystemHello};
+pub use import::{FileChange, Import, Imported, KeyChange, Preview, SecretChange};
 pub use vault::Vault;
 
 #[derive(Debug, thiserror::Error)]
@@ -27,7 +29,7 @@ pub enum TransferError {
     /// Off for this run of the app, and why.
     #[error("{0}")]
     Off(String),
-    #[error("Cancelled. Nothing was written.")]
+    #[error("Cancelled. Nothing was changed.")]
     Cancelled,
     #[error("{0}")]
     Refused(String),
@@ -70,6 +72,8 @@ pub struct Exported {
     pub secrets: Vec<String>,
     /// Links in the config folder, which are never followed.
     pub links: Vec<String>,
+    /// Unfinished exports in that folder, from a pabrica that was cut off, now deleted.
+    pub leftovers: usize,
 }
 
 pub struct Transfer {
@@ -154,8 +158,7 @@ impl Transfer {
             None
         } else {
             let names = request.secrets.iter().cloned().map(SecretKey).collect();
-            let file = target.file_name().unwrap_or_default().to_string_lossy();
-            Some(self.vault.ask(names, &file, window)?)
+            Some(self.vault.ask(names, target, window)?)
         };
         // The dialog may have closed while Windows Hello was up.
         cancel.check()?;
@@ -178,17 +181,18 @@ impl Transfer {
                 self.vault.read(allowed)?
             }
         };
-        let done = Exported {
+        let mut done = Exported {
             files: files.len(),
             secrets: request.secrets.clone(),
             links,
+            leftovers: 0,
         };
         let body = Body { files, secrets };
-        self.write(target, &body, cancel)?;
+        done.leftovers = self.write(target, &body, cancel)?;
         Ok(done)
     }
 
-    fn write(&self, target: &Path, body: &Body, cancel: &Cancel) -> Result<(), TransferError> {
+    fn write(&self, target: &Path, body: &Body, cancel: &Cancel) -> Result<usize, TransferError> {
         let bytes = bundle::encode(body).map_err(TransferError::Refused)?;
         cancel.check()?;
         private::write(target, &bytes, &|| cancel.check().is_ok()).map_err(|e| {

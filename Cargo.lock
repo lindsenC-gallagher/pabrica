@@ -6710,6 +6710,8 @@ dependencies = [
 name = "pabrica-transfer"
 version = "0.1.0"
 dependencies = [
+ "keyring",
+ "keyring-core",
  "pabrica-config",
  "pabrica-core",
  "pabrica-http",
