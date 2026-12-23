@@ -1624,3 +1624,91 @@ fn new_lines_use_the_files_own_line_ending() {
     assert_eq!(text(cx).matches('\n').count(), 5);
     assert_eq!(text(cx).matches("\r\n").count(), 5);
 }
+
+/// Without this, only emptying its text stops every quit from asking.
+#[test]
+fn an_unsaved_file_that_was_never_on_disk_can_be_discarded() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("a.http"), LISTED).unwrap();
+    let mut app = gpui::TestAppContext::single();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    let lost = |text: &str| crate::recovery::Lost {
+        kind: disk::KIND.into(),
+        name: "a.http".into(),
+        text: text.into(),
+        base: Some(LISTED.into()),
+    };
+    page.update_in(cx, |p, window, cx| {
+        for text in [
+            "GET https://new\n",
+            "GET https://old\n",
+            "GET https://older\n",
+        ] {
+            assert!(p.take_back(lost(text), window, cx));
+        }
+        p.focus_editor(window, cx);
+    });
+    let press = |keys: &str, cx: &mut VisualTestContext| {
+        for k in keys.split(' ') {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_keystrokes(k);
+            cx.run_until_parked();
+        }
+    };
+    let unsaved = |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.unsaved(cx));
+    // a.http is on disk, so its edits are not dropped here.
+    press("ctrl-shift-delete", cx);
+    assert!(!asks(cx) && cx.debug_bounds("rest-discard").is_none());
+    assert_eq!(unsaved(cx).len(), 3);
+
+    // Open in the editor. Esc and Enter keep it.
+    let (one, two) = ("a (recovered).http", "a (recovered 2).http");
+    page.update_in(cx, |p, window, cx| {
+        p.open_file(one, window, cx);
+        p.focus_editor(window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("rest-discard").is_some());
+    press("ctrl-shift-delete", cx);
+    assert!(asks(cx));
+    press("enter escape", cx);
+    assert_eq!(unsaved(cx).len(), 3);
+    press("ctrl-shift-delete alt-d", cx);
+    assert!(!asks(cx));
+    page.read_with(cx, |p, _| {
+        assert_ne!(p.open_name(), Some(one));
+        assert!(!p.files.contains(&one.to_owned()));
+    });
+    assert_eq!(unsaved(cx).len(), 2);
+
+    // Not open, under the list's cursor: the open file and its edits are left alone.
+    page.update_in(cx, |p, window, cx| {
+        p.open_file("a.http", window, cx);
+        window.focus(&p.list_focus, cx);
+        p.in_list = true;
+        p.cursor_to_file(two);
+    });
+    press("ctrl-shift-delete alt-d", cx);
+    assert_eq!(unsaved(cx), ["a.http (REST)"]);
+    assert!(page.read_with(cx, |p, cx| p.text(cx).unwrap().contains("new")));
+
+    // The environments template, which has no file yet either.
+    page.update_in(cx, |p, window, cx| {
+        p.open_file(ENV_FILE, window, cx);
+        p.focus_editor(window, cx);
+    });
+    assert_eq!(unsaved(cx).len(), 2);
+    // From its right-click menu, where Discard is the only item.
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let row = cx.debug_bounds("rest-file-http-client.env.json").unwrap();
+    let right = gpui::MouseButton::Right;
+    cx.simulate_mouse_down(row.center(), right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(row.center(), right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    press("down enter", cx);
+    assert!(asks(cx));
+    press("alt-d", cx);
+    assert_eq!(unsaved(cx), ["a.http (REST)"]);
+    let on_disk = std::fs::read_dir(d.path()).unwrap().count();
+    assert_eq!(on_disk, 1);
+}

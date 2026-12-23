@@ -97,6 +97,7 @@ Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Setti
   - `.http` is added when you leave it out. A name in use, or one Windows cannot hold (`con`, `a|b`), is refused with the reason under the box. Another file is never overwritten.
   - Changing only the case works (`cc.http` to `CC.http`). The environments file keeps its name.
 - **Unsaved edits** stay when you open another file. The file shows ` *` in the list until you open it again and save it. Closing pabrica asks first, and a Windows logoff keeps them for the next start.
+- **Discard a file that was never saved:** a `name (recovered).http` or the environments template has only its text here, and closing pabrica asks about it each time. `Ctrl+Shift+Delete`, the **Discard** button, or right-click → **Discard** drops it. It asks first: `Alt+D` discards, Esc keeps. A file that is on disk has no Discard. The key acts on the open file, or on the list's cursor. An agent cannot run it through the API (test `an_unsaved_file_that_was_never_on_disk_can_be_discarded`).
 - **Changed by something else** (an editor, git, OneDrive): pabrica watches the folder.
   - With no unsaved edits, the page shows the new text and keeps your cursor, and a note says so.
   - With unsaved edits, yours stay, and a note says the file changed or was deleted.
@@ -135,6 +136,7 @@ Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Setti
 | Alt+N | New request at the end of the file |
 | Ctrl+Alt+N | New `.http` file |
 | F2 | Rename the open file |
+| Ctrl+Shift+Delete | Discard a file that was never saved |
 | Ctrl+Shift+E | Move the keys to the list |
 | Ctrl+Space | Suggestions at the cursor (insert mode in vim) |
 | Alt+Q | What the variable at the cursor is (`K` in vim's normal mode) |

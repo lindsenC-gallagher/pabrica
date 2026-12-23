@@ -209,6 +209,51 @@ impl RestPage {
         true
     }
 
+    /// Whether `name` is only unsaved text here, with no file on disk before or now.
+    pub(super) fn never_saved(&self, name: &str, cx: &App) -> bool {
+        let new = match self.open.as_ref().filter(|o| o.name == name) {
+            Some(o) => o.saved.is_none() && self.dirty(cx),
+            None => self.drafts.get(name).is_some_and(|d| d.saved.is_none()),
+        };
+        new && !self.dir.join(name).exists()
+    }
+
+    /// Asks before dropping a file that was never saved: this is the only copy of its text.
+    pub(super) fn ask_discard(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.never_saved(name, cx) {
+            self.note = Some(format!(
+                "{name} is on disk or has no unsaved text, so there is nothing to discard."
+            ));
+            return cx.notify();
+        }
+        let (this, name) = (cx.entity().downgrade(), name.to_owned());
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, name) = (this.clone(), name.clone());
+            let alert = alert
+                .title(format!("Discard {name}?"))
+                .description("It was never saved, so its text is gone for good.");
+            ask::one_act(alert, "Discard", 'd', "Keep", move |window, cx| {
+                let _ = this.update(cx, |p, cx| p.discard(&name, window, cx));
+            })
+        });
+    }
+
+    fn discard(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // It may have been saved since the question opened.
+        if !self.never_saved(name, cx) {
+            return;
+        }
+        self.drafts.remove(name);
+        self.renaming.take_if(|r| r.from == name);
+        let was_open = self.open.take_if(|o| o.name == name).is_some();
+        self.reload(window, cx);
+        self.note = Some(format!("Discarded {name}"));
+        // The closing question gives the keys back to an editor that is gone.
+        if was_open && !self.in_list {
+            self.focus_editor(window, cx);
+        }
+    }
+
     /// `a (recovered).http` for `a.http`, or the first such name that is free.
     fn recovered_name(&self, name: &str, cx: &App) -> String {
         let stem = Path::new(name).file_stem().unwrap_or_default();

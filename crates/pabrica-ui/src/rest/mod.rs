@@ -60,6 +60,7 @@ gpui::actions!(
         Suggest,
         ShowVariable,
         MakeSecret,
+        Discard,
     ]
 );
 
@@ -76,6 +77,7 @@ const SAVE_KEYS: &str = "ctrl-s";
 const NEW_REQUEST_KEYS: &str = "alt-n";
 const NEW_FILE_KEYS: &str = "ctrl-alt-n";
 const RENAME_KEYS: &str = "f2";
+const DISCARD_KEYS: &str = "ctrl-shift-delete";
 /// VS Code's key for its file list. Vim style also gets here with Ctrl+H.
 const LIST_KEYS: &str = "ctrl-shift-e";
 /// Vim's normal mode has `K` too.
@@ -106,6 +108,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new(NEW_REQUEST_KEYS, NewRequest, c),
         KeyBinding::new(NEW_FILE_KEYS, NewFile, c),
         KeyBinding::new(RENAME_KEYS, Rename, c),
+        KeyBinding::new(DISCARD_KEYS, Discard, c),
         KeyBinding::new(LIST_KEYS, FocusList, c),
         KeyBinding::new("j", ListDown, Some(LIST)),
         KeyBinding::new("down", ListDown, Some(LIST)),
@@ -778,6 +781,15 @@ impl RestPage {
         }
     }
 
+    /// The file a key acts on: on the list, the one under the cursor, else the open one.
+    fn keyed_file(&self, window: &Window) -> Option<String> {
+        let item = self.items().get(self.cursor).cloned();
+        match item.filter(|_| self.list_focus.is_focused(window)) {
+            Some(Item::File(name)) => Some(name),
+            _ => self.open_name().map(str::to_owned),
+        }
+    }
+
     /// F2, a double-click or the right-click menu: a box over `name` in the list.
     fn start_rename(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if name == ENV_FILE {
@@ -1264,6 +1276,7 @@ impl RestPage {
             let open = self.open_name() == Some(name.as_str());
             let renaming = self.renaming.as_ref().filter(|r| r.from == name);
             let unsaved = self.drafts.contains_key(&name);
+            let (env, discard) = (name == ENV_FILE, self.never_saved(&name, cx));
             let (n, menu_name, page) = (name.clone(), name.clone(), cx.entity().downgrade());
             let row = match renaming {
                 Some(r) => {
@@ -1317,20 +1330,26 @@ impl RestPage {
                             gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
                         })
                     })
-                    .map(|d| match name == ENV_FILE {
+                    .map(|d| match env && !discard {
                         true => d.into_any_element(),
                         false => d
                             .context_menu(move |menu, _, _| {
                                 let (page, name) = (page.clone(), menu_name.clone());
-                                menu.item(
-                                    PopupMenuItem::new("Rename")
-                                        .action(Box::new(Rename))
-                                        .on_click(move |_, window, cx| {
-                                            let _ = page.update(cx, |p, cx| {
-                                                p.start_rename(&name, window, cx)
-                                            });
-                                        }),
-                                )
+                                let (page_, name_) = (page.clone(), name.clone());
+                                let rename = PopupMenuItem::new("Rename")
+                                    .action(Box::new(Rename))
+                                    .on_click(move |_, window, cx| {
+                                        let _ = page
+                                            .update(cx, |p, cx| p.start_rename(&name, window, cx));
+                                    });
+                                let drop = PopupMenuItem::new("Discard")
+                                    .action(Box::new(Discard))
+                                    .on_click(move |_, window, cx| {
+                                        let _ = page_
+                                            .update(cx, |p, cx| p.ask_discard(&name_, window, cx));
+                                    });
+                                menu.when(!env, |m| m.item(rename))
+                                    .when(discard, |m| m.item(drop))
                             })
                             .into_any_element(),
                     }),
@@ -1460,6 +1479,8 @@ impl RestPage {
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let dirty = self.dirty(cx);
+        let discard = self.open_name().filter(|n| self.never_saved(n, cx));
+        let discard = discard.map(str::to_owned);
         let muted = |id: &'static str, text: String, tip: String| {
             div()
                 .id(id)
@@ -1521,6 +1542,20 @@ impl RestPage {
                     .child(hint(NEW_REQUEST_KEYS))
                     .on_click(cx.listener(|this, _, window, cx| this.new_request(window, cx))),
             )
+            .when_some(discard, |d, name| {
+                d.child(
+                    Button::new("rest-discard")
+                        .debug_selector(|| "rest-discard".into())
+                        .label("Discard")
+                        .tooltip("Drop this file: it was never saved")
+                        .small()
+                        .ghost()
+                        .child(hint(DISCARD_KEYS))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.ask_discard(&name, window, cx)
+                        })),
+                )
+            })
             .child(
                 Button::new("rest-save")
                     .label(if dirty { "Save *" } else { "Save" })
@@ -1862,14 +1897,13 @@ impl Render for RestPage {
             .on_action(cx.listener(|this, _: &NewRequest, window, cx| this.new_request(window, cx)))
             .on_action(cx.listener(|this, _: &NewFile, window, cx| this.start_new_file(window, cx)))
             .on_action(cx.listener(|this, _: &Rename, window, cx| {
-                // On the list, the file under the cursor.
-                let item = this.items().get(this.cursor).cloned();
-                let name = match item.filter(|_| this.list_focus.is_focused(window)) {
-                    Some(Item::File(name)) => Some(name),
-                    _ => this.open_name().map(str::to_owned),
-                };
-                if let Some(name) = name {
+                if let Some(name) = this.keyed_file(window) {
                     this.start_rename(&name, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Discard, window, cx| {
+                if let Some(name) = this.keyed_file(window) {
+                    this.ask_discard(&name, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusList, window, cx| {

@@ -297,6 +297,7 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "pabrica::ZoomOut",
         "pabrica::ZoomReset",
         "palette::Open",
+        "rest::Discard",
         "rest::MakeSecret",
         "rest::Save",
         "rest::SaveResponse",
