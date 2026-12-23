@@ -162,20 +162,21 @@ pub fn app_keys(keys: &crate::keymap::ActiveKeys) -> Value {
 /// A page can post the message itself, so the keyboard decides.
 pub fn app_key_held(keys: &crate::keymap::ActiveKeys, name: &str, held: &[u16]) -> bool {
     let map = app_keys(keys);
-    (map.as_object().into_iter().flatten())
-        .filter(|(_, n)| *n == name)
-        .any(|(chord, _)| {
-            let mut key = chord.as_str();
-            for (prefix, code) in [("ctrl-", 0x11), ("alt-", 0x12), ("shift-", 0x10)] {
-                if let Some(rest) = key.strip_prefix(prefix) {
-                    if !held.contains(&code) {
-                        return false;
-                    }
-                    key = rest;
-                }
+    (map.as_object().into_iter().flatten()).any(|(chord, n)| *n == name && chord_held(chord, held))
+}
+
+/// Whether the keys of `chord`, such as `ctrl-j`, are all among the key codes `held` down.
+pub fn chord_held(chord: &str, held: &[u16]) -> bool {
+    let mut key = chord;
+    for (prefix, code) in [("ctrl-", 0x11), ("alt-", 0x12), ("shift-", 0x10)] {
+        if let Some(rest) = key.strip_prefix(prefix) {
+            if !held.contains(&code) {
+                return false;
             }
-            super::pane::key_code(key).is_some_and(|k| held.contains(&k))
-        })
+            key = rest;
+        }
+    }
+    super::pane::key_code(key).is_some_and(|k| held.contains(&k))
 }
 
 /// The key in the page for the action `name`, as people write it.

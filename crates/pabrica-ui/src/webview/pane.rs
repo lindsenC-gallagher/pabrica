@@ -35,6 +35,8 @@ enum Report {
     Page(super::PageMessage),
     /// The web view's address changed, with or without a page load.
     Moved,
+    /// A message that acts as a key press (`webview::pressed_key`), with the keys down at that moment.
+    Key(super::PageMessage, Vec<u16>),
     /// The page says the key of this app action was pressed, with the keys down at that moment.
     AppKey(&'static str, Vec<u16>),
     /// A script pabrica ran posted this (page URL, script id, message).
@@ -183,6 +185,11 @@ impl WebPane {
                             // Else the page keeps the keys, and typing never reaches the panel that opens.
                             this.release_keys();
                             super::run_app(name, true, cx);
+                        }
+                    }
+                    Report::Key(m, held) => {
+                        if this.pressed(&m, &held, window.is_window_active()) {
+                            this.on_page(m, cx);
                         }
                     }
                     Report::Url(u) => this.moved_to(u, window, cx),
@@ -379,6 +386,14 @@ impl WebPane {
             self.last_key.set(Some(std::time::Instant::now()));
         }
         ok
+    }
+
+    /// Whether the key behind `message` was pressed in this page. Without a keyboard to ask, off
+    /// Windows, the page is believed, or `Ctrl+\\ Ctrl+N` could never leave it.
+    pub(crate) fn pressed(&self, message: &super::PageMessage, held: &[u16], active: bool) -> bool {
+        let key = super::pressed_key(message);
+        let down = key.is_some_and(|k| super::keys::chord_held(k, held));
+        active && self.visible() && (down || cfg!(not(windows)))
     }
 
     /// Tests: the page says a key was pressed while `held` were down.
@@ -1017,7 +1032,10 @@ fn build(
                     }
                 }
                 Some(m) if super::page_may_send(&code, &from, &m) => {
-                    let _ = page.send(Report::Page(m));
+                    let _ = page.send(match super::pressed_key(&m) {
+                        Some(_) => Report::Key(m, platform::held_keys()),
+                        None => Report::Page(m),
+                    });
                 }
                 _ => {}
             }

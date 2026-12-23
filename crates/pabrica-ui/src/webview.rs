@@ -289,6 +289,17 @@ pub fn address_url(text: &str) -> Option<String> {
     may_navigate(&url).then_some(url)
 }
 
+/// The last key of a message that acts as a key press. A page can post the message itself, so
+/// it counts only while that key is down.
+pub fn pressed_key(message: &PageMessage) -> Option<&'static str> {
+    match message {
+        PageMessage::Release => Some("ctrl-n"),
+        PageMessage::Close => Some("x"),
+        PageMessage::Copy(_) => Some("y"),
+        _ => None,
+    }
+}
+
 /// Whether page `from` may send `message`. Copy and icon fetches only from code hosts (S11).
 pub fn page_may_send(policy: &LinkPolicy, from: &str, message: &PageMessage) -> bool {
     matches!(

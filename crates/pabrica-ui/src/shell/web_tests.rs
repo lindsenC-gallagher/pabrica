@@ -114,6 +114,35 @@ fn a_page_cannot_fake_the_key() {
 }
 
 #[test]
+fn a_page_cannot_fake_leaving_closing_or_copying() {
+    use crate::webview::PageMessage as M;
+    with_tab(|ws, cx| {
+        let pane = ws.read_with(cx, |w, cx| w.shown_web(cx)).unwrap();
+        let says = |m: &M, held: &[u16], active, cx: &mut VisualTestContext| {
+            pane.read_with(cx, |p, _| p.pressed(m, held, active))
+        };
+        let ctrl = 0x11;
+        for (m, keys) in [
+            (M::Release, vec![ctrl, 0x4E]),
+            (M::Close, vec![0x58]),
+            (M::Copy("x".into()), vec![0x59]),
+        ] {
+            assert_eq!(says(&m, &[], true, cx), !cfg!(windows), "{m:?}: no key");
+            assert_eq!(
+                says(&m, &[ctrl], true, cx),
+                !cfg!(windows),
+                "{m:?}: another"
+            );
+            assert!(says(&m, &keys, true, cx), "{m:?}: pressed");
+            assert!(!says(&m, &keys, false, cx), "{m:?}: the window is behind");
+            pane.update(cx, |p, _| p.set_shown(false));
+            assert!(!says(&m, &keys, true, cx), "{m:?}: a hidden tab");
+            pane.update(cx, |p, _| p.set_shown(true));
+        }
+    });
+}
+
+#[test]
 fn half_typed_text_in_the_pane_is_back_when_the_chat_closes() {
     with_tab(|ws, cx| {
         ws.update_in(cx, |w, window, cx| w.go(Route::Board, window, cx));
