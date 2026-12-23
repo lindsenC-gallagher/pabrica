@@ -623,8 +623,7 @@ impl RestPage {
         };
         let text = open.editor.read(cx).value().to_string();
         let path = self.dir.join(&open.name);
-        let wrote = std::fs::create_dir_all(&self.dir).and_then(|_| std::fs::write(&path, &text));
-        match wrote {
+        match pabrica_config::write_atomic(&path, &text) {
             Ok(()) => {
                 open.saved = text;
                 self.note = Some(format!("Saved {}", path.display()));

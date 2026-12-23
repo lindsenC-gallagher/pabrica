@@ -977,3 +977,68 @@ fn a_secret_in_a_http_file_moves_to_the_picked_environment() {
     );
     page.read_with(cx, |p, _| assert!(p.warnings.is_empty()));
 }
+
+#[test]
+fn make_secret_says_when_the_file_on_disk_still_has_the_old_text() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let env = d.path().join(ENV_FILE);
+    std::fs::write(&env, PLAIN_ENV).unwrap();
+    let (engine, _) = keystore(d.path().into(), Keystore::default());
+    let (page, cx) = open_with(app, d.path().to_path_buf(), engine);
+    page.update_in(cx, |p, window, cx| {
+        p.open_file(ENV_FILE, window, cx);
+        p.focus_editor(window, cx);
+        // Typed over the value on disk, and not saved.
+        let e = p.open.as_ref().unwrap().editor.clone();
+        let text = PLAIN_ENV.replace("marker-dev", "marker-new");
+        e.update(cx, |e, cx| e.set_value(text, window, cx));
+        p.parse(cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let note = make_secret_at(&page, cx, "marker-new");
+    assert!(
+        note.contains("not saved") && note.contains("Ctrl+S"),
+        "{note}"
+    );
+    assert_eq!(std::fs::read_to_string(&env).unwrap(), PLAIN_ENV);
+    cx.simulate_keystrokes("ctrl-s");
+    assert!(
+        !std::fs::read_to_string(&env)
+            .unwrap()
+            .contains("marker-dev")
+    );
+    // Saved text says nothing of the kind.
+    let note = make_secret_at(&page, cx, "marker-prod");
+    assert!(!note.contains("not saved"), "{note}");
+}
+
+/// The file is replaced whole: when that fails, all of it is still there.
+#[test]
+fn a_file_that_cannot_be_written_keeps_its_text() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let env = d.path().join(ENV_FILE);
+    std::fs::write(&env, PLAIN_ENV).unwrap();
+    // A folder where the new text would be written first.
+    let tmp = format!(".{ENV_FILE}.{}.tmp", std::process::id());
+    std::fs::create_dir(d.path().join(tmp)).unwrap();
+    let (engine, store) = keystore(d.path().into(), Keystore::default());
+    let (page, cx) = open_with(app, d.path().to_path_buf(), engine);
+    page.update_in(cx, |p, window, cx| {
+        p.open_file(ENV_FILE, window, cx);
+        p.focus_editor(window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let note = make_secret_at(&page, cx, "marker-dev");
+    assert!(note.contains("still in a file"), "{note}");
+    assert_eq!(std::fs::read_to_string(&env).unwrap(), PLAIN_ENV);
+    assert!(store.lock().unwrap().values.contains_key("rest:dev:token"));
+    let note = page.update_in(cx, |p, window, cx| {
+        p.save(window, cx);
+        p.note.clone().unwrap()
+    });
+    assert!(note.contains("Could not save"), "{note}");
+}

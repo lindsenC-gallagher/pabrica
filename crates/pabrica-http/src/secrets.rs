@@ -127,13 +127,14 @@ pub fn env_spans(text: &str) -> Vec<EnvSpan> {
     read(text).spans
 }
 
-/// The keystore entry for `name` in `env`: never one that another variable already uses.
+/// The keystore entry for `name` in `env`: never one that another variable already uses. Windows
+/// ignores case in an entry's name, so this does too.
 pub fn keystore_name(envs: &Environments, env: &str, name: &str) -> String {
     let used = |key: &str| {
         envs.0.iter().any(|(e, vars)| {
             vars.iter().any(|(n, v)| {
                 (e != env || n != name)
-                    && matches!(v, crate::EnvValue::Secret { keystore } if keystore == key)
+                    && matches!(v, crate::EnvValue::Secret { keystore } if same_entry(keystore, key))
             })
         })
     };
@@ -145,12 +146,19 @@ pub fn keystore_name(envs: &Environments, env: &str, name: &str) -> String {
         .unwrap_or(base)
 }
 
+fn same_entry(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 /// Another environment that names the keystore entry `key`. `$shared` is meant for all of them.
 pub fn sharer<'a>(spans: &'a [EnvSpan], env: &str, key: &str) -> Option<&'a str> {
     spans
         .iter()
         .find(|s| {
-            s.env != env && s.env != SHARED && env != SHARED && s.keystore.as_deref() == Some(key)
+            s.env != env
+                && s.env != SHARED
+                && env != SHARED
+                && s.keystore.as_deref().is_some_and(|k| same_entry(k, key))
         })
         .map(|s| s.env.as_str())
 }
@@ -389,6 +397,18 @@ mod tests {
         let spans = env_spans(ENV);
         assert_eq!(sharer(&spans, "dev", "rest:x"), Some("prod"));
         assert_eq!(sharer(&spans, "prod", "k"), None, "$shared is for all");
+    }
+
+    /// Windows takes `rest:Dev:t` and `rest:dev:t` for one credential.
+    #[test]
+    fn names_that_differ_only_in_case_do_not_share_an_entry() {
+        let text = r#"{ "dev": { "t": { "keystore": "rest:dev:t" } }, "Dev": { "t": "x" } }"#;
+        let envs = parse_env(text).unwrap();
+        assert_eq!(keystore_name(&envs, "Dev", "t"), "rest:Dev:t-2");
+        assert_eq!(keystore_name(&envs, "dev", "T"), "rest:dev:T-2");
+        assert_eq!(keystore_name(&envs, "dev", "t"), "rest:dev:t", "its own");
+        let text = text.replace("\"x\"", r#"{ "keystore": "REST:dev:t" }"#);
+        assert_eq!(sharer(&env_spans(&text), "dev", "rest:dev:t"), Some("Dev"));
     }
 
     #[test]

@@ -51,7 +51,7 @@ impl DirWatcher {
 }
 
 /// Writes through a temp file in the same folder, then renames, so readers never see half a file.
-pub(crate) fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     use std::io::Write;
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;

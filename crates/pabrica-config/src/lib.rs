@@ -30,3 +30,4 @@ pub use store::*;
 pub use theme::*;
 pub use verification::*;
 pub use voice::*;
+pub use watch::write_atomic;

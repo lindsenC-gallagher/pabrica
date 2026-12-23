@@ -89,7 +89,7 @@ impl RestPage {
                 return Err(format!("{} is already in the keystore, as {old}.", s.name));
             };
             // Only the name changes: the page cannot read the old value to copy it.
-            self.edit_file(
+            let saved = self.edit_file(
                 ENV_FILE,
                 |t| {
                     pabrica_http::point_at_keystore(t, &s.env, &s.name, &key, |x| {
@@ -100,6 +100,13 @@ impl RestPage {
                 cx,
             )?;
             self.reload(window, cx);
+            if !saved {
+                return Err(format!(
+                    "{} now names {key}, but Environments is not saved. {} saves it.",
+                    s.env,
+                    crate::keymap::display_keys(SAVE_KEYS)
+                ));
+            }
             return Err(format!(
                 "{} no longer shares {old} with {other}. Its own secret is {key}: pick {} and set it in the Keystore row.",
                 s.env, s.env
@@ -193,8 +200,8 @@ impl RestPage {
             let (this, m) = (this.clone(), m.clone());
             alert
                 .confirm()
-                .title(format!("Replace {}?", m.key))
-                .description("The keystore already has a value under this name. Replacing it cannot be undone. Enter replaces it, Esc cancels.")
+                .title(format!("Replace the secret of {} in {}?", m.name, m.env))
+                .description(format!("The keystore already has a value under {}, the entry for {} in {}. No other variable in Environments uses it. Replacing it cannot be undone. Enter replaces it, Esc cancels.", m.key, m.name, m.env))
                 .ok_text("Replace")
                 .on_ok(move |_, window, cx| {
                     let _ = this.update(cx, |p, cx| p.store(m.clone(), window, cx));
@@ -264,10 +271,27 @@ impl RestPage {
                 )
             })
         };
-        if let Err(e) = named {
+        let saved = match named {
+            Ok(saved) => saved,
+            Err(e) => {
+                return format!(
+                    "The keystore has the value as {}, but it is still in a file too. {e}",
+                    m.key
+                );
+            }
+        };
+        if !saved {
+            let reads = if m.file == ENV_FILE {
+                ", and a send reads that"
+            } else {
+                ""
+            };
             return format!(
-                "The keystore has the value as {}, but it is still in a file too. {e}",
-                m.key
+                "The keystore has {} as {}, but {} is not saved: on disk it still has its old text{reads}. {} saves it.",
+                m.name,
+                m.key,
+                m.file,
+                crate::keymap::display_keys(SAVE_KEYS)
             );
         }
         let mut note = format!(
@@ -281,19 +305,20 @@ impl RestPage {
     }
 
     /// Makes one change to a file on disk and to its unsaved text, leaving other unsaved edits
-    /// unsaved. An error when neither has what the change looks for.
+    /// unsaved. Whether the file on disk has the change; an error when neither text could take it.
     fn edit_file(
         &mut self,
         name: &str,
         edit: impl Fn(&str) -> Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let path = self.dir.join(name);
         let on_disk = std::fs::read_to_string(&path).ok();
         let disk = on_disk.as_deref().and_then(&edit);
         if let Some(t) = &disk {
-            std::fs::write(&path, t).map_err(|e| format!("Could not save {name}: {e}."))?;
+            pabrica_config::write_atomic(&path, t)
+                .map_err(|e| format!("Could not save {name}: {e}."))?;
         }
         let mut shown = false;
         if let Some(d) = self.drafts.get_mut(name)
@@ -332,7 +357,7 @@ impl RestPage {
                 "{name} changed meanwhile, so it was left as it is."
             ));
         }
-        Ok(())
+        Ok(disk.is_some())
     }
 
     /// Marks secrets in plain text, and shared ones, in the open editor.
