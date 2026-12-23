@@ -1044,7 +1044,6 @@ pub const SOCKET_ACTIONS: &[&str] = &[
     "todo::AddReminder",
     "todo::Snooze",
     "todo::AddLink",
-    "todo::Undo",
     "todo::Filter",
     "todo::ClearFilter",
     "todo::Promote",

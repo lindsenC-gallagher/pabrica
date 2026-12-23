@@ -89,21 +89,21 @@ async fn app_action_from_the_socket_runs_only_listed_actions() {
         // Enter by another name: opens the link under the cursor, picks a task.
         "chat::StartTyping",
         "timesheet::EditHours",
+        // Closes a promoted row, or puts back a deleted item, account or token.
+        "todo::Undo",
+        "pabrica::UndoDelete",
         // Not listed yet, as a new action would be.
         "board::BrandNew",
     ] {
         let err = sock.call(act(name)).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::Forbidden, "{name}");
     }
-    for name in [
-        "pabrica::ShowTodo",
-        "pabrica::Quit",
-        "board::NewRow",
-        "todo::Undo",
-    ] {
+    for name in ["pabrica::ShowTodo", "pabrica::Quit", "board::NewRow"] {
         assert_eq!(sock.call(act(name)).await, Ok(Reply::Ok), "{name}");
     }
-    assert_eq!(h.engine.call(act("detail::CloseTask")).await, Ok(Reply::Ok));
+    for name in ["detail::CloseTask", "todo::Undo"] {
+        assert_eq!(h.engine.call(act(name)).await, Ok(Reply::Ok), "{name}");
+    }
 }
 
 /// A client writes a .http file that sends a keystore secret to its own server, then asks the

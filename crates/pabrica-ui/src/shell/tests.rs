@@ -298,6 +298,7 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "todo::ChipRemove",
         "todo::Delete",
         "todo::OpenLink",
+        "todo::Undo",
     ];
     let space = |name: &str| name.split("::").next().unwrap_or_default().to_owned();
     let marked = || pabrica_core::SOCKET_ACTIONS.iter().chain(WINDOW_ONLY);

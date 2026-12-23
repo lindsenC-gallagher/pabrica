@@ -42,7 +42,7 @@ A call with no session token can read anything. A few writes wait until you answ
 - **Work and approvals:** approve, merge, allow or deny an agent, close, reopen, start, move or reassign a task or row, update a branch, change an incident, open a shell.
 - **Sending and scripts:** send a REST request, read Outlook, sync or fill OnePlan.
 - **Settings:** zoom, panel sizes and pins, the DevOps environment, region and dashboards, the chat model, timesheet edits. A direct `config.patch` waits for your OK, so a key press may not skip it.
-- **Files and deletes:** save a file, use the code search and language server in the Files tab, delete a todo, clear history.
+- **Files and deletes:** save a file, use the code search and language server in the Files tab, delete a todo, clear history, undo.
 - **Links and dialogs:** open a link, pick from the search list or a picker, press Enter or a dialog's button.
 
 Call the method itself instead, such as `row.close`.
