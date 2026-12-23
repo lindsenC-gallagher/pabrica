@@ -438,6 +438,7 @@ impl Core {
                 title: format!("An API client wants to {what}"),
                 command: Box::new(command.clone()),
                 per_connection: connection.is_some(),
+                mine: false,
             });
             self.approvals.insert(
                 id,
@@ -450,7 +451,13 @@ impl Core {
             );
             return;
         }
-        self.execute(command, reply).await;
+        match command {
+            Command::PrMerge { pr, method } => {
+                let mine = origin == Origin::Ui && session.is_none();
+                self.ask_merge(pr, method, mine, reply);
+            }
+            command => self.execute(command, reply).await,
+        }
     }
 
     /// Runs the commands I allowed since the last message.
@@ -470,22 +477,25 @@ impl Core {
             .unwrap_or_default();
         let s = |k: &str| params.get(k).and_then(serde_json::Value::as_str);
         if method.starts_with("secret.") && command.writes() {
-            return Some(format!("{method} {}", s("key").unwrap_or("")));
+            let what = if method == "secret.delete" {
+                "delete a stored secret"
+            } else {
+                "store a secret"
+            };
+            return Some(format!("{what}\n{}", s("key").unwrap_or("")));
         }
         // Every key, so a harmful one cannot hide past a cut (security review 2026-12-21).
         if let Command::ConfigPatch { patch } = command {
-            let keys = pabrica_core::actions::changed_keys(patch)
-                .iter()
-                .map(|k| format!("\n• {k}"))
-                .collect::<String>();
-            return Some(format!("config.patch, changing:{keys}"));
+            let now = serde_json::to_value(&*self.deps.config.current()).unwrap_or_default();
+            let lines = pabrica_core::actions::setting_changes(&now, patch);
+            return Some(format!("change your settings\n{}", lines.join("\n")));
         }
         if command.access() == Access::Confirm {
-            let mut p = params.to_string();
+            let mut p = pabrica_core::actions::scrub_payload(&params).to_string();
             if method == "terminal.input" {
                 p = "(keystrokes)".into();
             }
-            return Some(format!("{method} {}", short_text(&p, 160)));
+            return Some(format!("run a command\n{}", short_text(&p, 160)));
         }
         if !command.writes() {
             return None;
@@ -500,8 +510,9 @@ impl Core {
             .filter_map(|t| self.state.task(t).ok())
             .find(|t| task == Some(t.id.0.as_str()) || row == Some(t.row_id.0.as_str()))?;
         Some(format!(
-            "{method} on \"{}\", which an agent is working on",
-            owned.title
+            "change \"{}\"\nStatus: {}. An agent is working on it now.",
+            owned.title,
+            owned.status.label()
         ))
     }
 }

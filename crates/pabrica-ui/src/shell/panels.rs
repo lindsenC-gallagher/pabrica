@@ -2,11 +2,14 @@
 
 use gpui::prelude::FluentBuilder as _;
 
-use gpui::{Context, Focusable, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
+use gpui::{
+    Context, Focusable, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
 use gpui_component::{
     ActiveTheme, IconName, Sizable, WindowExt,
     button::{Button, ButtonVariants},
-    h_flex,
+    h_flex, v_flex,
 };
 use pabrica_core::{Appearance, Command, EntityRef, Event, Page, ScreenContext};
 
@@ -18,6 +21,36 @@ use crate::sidebar::{self};
 use crate::theme::{apply_theme, builtin};
 
 use super::*;
+
+/// The words of a confirm dialog.
+pub(super) struct ConfirmText {
+    pub head: String,
+    pub body: String,
+    /// The API command it would run, in small text; none on my own question.
+    pub command: Option<String>,
+    pub yes: &'static str,
+    pub no: &'static str,
+    mine: bool,
+}
+
+/// My own question names the act on its button; anyone else's says what would run.
+pub(super) fn confirm_text(title: &str, method: &str, mine: bool) -> ConfirmText {
+    let (head, rest) = title.split_once('\n').unwrap_or((title, ""));
+    let (yes, no) = match (mine, method) {
+        (true, "pr.merge") => ("Merge", "Cancel"),
+        (true, _) => ("OK", "Cancel"),
+        (false, _) => ("Allow once", "Deny"),
+    };
+    ConfirmText {
+        head: head.to_owned(),
+        // Everything after the first line, such as each setting it changes, in full.
+        body: rest.to_owned(),
+        command: (!mine).then(|| format!("Command: {method}")),
+        yes,
+        no,
+        mine,
+    }
+}
 
 impl Workspace {
     /// Opens the feed on `group` (`None` for all); the same group again closes it.
@@ -120,28 +153,33 @@ impl Workspace {
                 title,
                 command,
                 per_connection,
-            } => self.confirm(id, title, command.method(), per_connection, window, cx),
+                mine,
+            } => {
+                let text = confirm_text(&title, command.method(), mine);
+                self.confirm(id, text, per_connection, window, cx)
+            }
             _ => {}
         }
     }
 
     /// Asks you to allow a command an API client or agent wants to run, e.g. a merge. An API
     /// client's call can also be allowed for its whole connection, for 10 minutes (DECISIONS C7).
-    /// Closing the dialog leaves it unanswered; the engine denies it after a while.
+    /// Closing the dialog leaves it unanswered; the engine denies it after a while. Esc on my
+    /// own question answers no at once.
     pub(super) fn confirm(
         &mut self,
         id: String,
-        title: String,
-        method: &'static str,
+        text: ConfirmText,
         per_connection: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let engine = self.engine.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, window, cx| {
             let answer = |label: &'static str, allow: bool, for_connection: bool| {
                 let (engine, id) = (engine.clone(), id.clone());
                 Button::new(label)
+                    .debug_selector(move || format!("confirm-{label}"))
                     .label(label)
                     .when(allow && !for_connection, |b| b.primary())
                     .on_click(move |_, window, cx| {
@@ -155,19 +193,52 @@ impl Workspace {
                         window.close_dialog(cx);
                     })
             };
+            // They wrap, so a large font or a small window never pushes one out.
             let mut buttons = h_flex()
+                .w_full()
+                .flex_wrap()
                 .gap_2()
                 .justify_end()
-                .child(answer("Deny", false, false));
+                .child(answer(text.no, false, false));
             if per_connection {
-                buttons = buttons.child(answer("Allow this connection for 10 minutes", true, true));
+                buttons = buttons.child(answer("Allow for 10 minutes", true, true));
             }
-            // Lines after the first (a config.patch's keys) go in full under the title.
-            let (head, rest) = title.split_once('\n').unwrap_or((&title, ""));
+            let (engine, id, mine) = (engine.clone(), id.clone(), text.mine);
             alert
-                .title(head.to_owned())
-                .description(format!("{rest}\nRuns `{method}`.").trim_start().to_owned())
-                .footer(buttons.child(answer("Allow once", true, false)))
+                .title(text.head.clone())
+                .width(px(560.))
+                .description(
+                    // Many settings scroll here, so the buttons are always in view.
+                    v_flex()
+                        .id("confirm-text")
+                        .gap_2()
+                        .max_h(window.viewport_size().height * 0.4)
+                        .overflow_y_scroll()
+                        .child(text.body.clone())
+                        .children(per_connection.then_some(
+                            "Allow for 10 minutes covers every request on this connection.",
+                        ))
+                        .children(text.command.clone().map(|c| {
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(c)
+                        })),
+                )
+                .footer(buttons.child(answer(text.yes, true, false)))
+                // Enter off the buttons would close it with no answer sent.
+                .on_ok(|_, _, _| false)
+                .on_cancel(move |_, _, cx| {
+                    if mine {
+                        let cmd = Command::AppConfirm {
+                            id: id.clone(),
+                            allow: false,
+                            for_connection: false,
+                        };
+                        send(&engine, cmd, cx);
+                    }
+                    true
+                })
         });
     }
 

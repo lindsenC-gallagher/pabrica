@@ -204,7 +204,7 @@ async fn the_config_patch_card_names_every_key() {
     let call = tokio::spawn(async move { sock.call(Command::ConfigPatch { patch }).await });
     let (id, title, _) = next_confirm(&h).await;
     for key in ["agents.chat_model", "agents.claude_path", "app.zoom"] {
-        assert!(title.contains(&format!("• {key}")), "{title}");
+        assert!(title.contains(&format!("\n{key}: ")), "{title}");
     }
     h.call(Command::AppConfirm {
         id,

@@ -1,6 +1,23 @@
 use pabrica_core::{RowId, TodoId};
 
 use super::*;
+
+#[test]
+fn a_confirm_is_my_question_or_says_who_asks_and_never_shows_backticks() {
+    let t = panels::confirm_text("Merge \"Fix login\"?\nChecks: all pass", "pr.merge", true);
+    assert_eq!((t.yes, t.no), ("Merge", "Cancel"));
+    assert_eq!(t.head, "Merge \"Fix login\"?");
+    assert_eq!(
+        t.body, "Checks: all pass",
+        "no command name on my own question"
+    );
+    let ask = "An API client wants to change your settings\nui.x: 1 -> 2";
+    let t = panels::confirm_text(ask, "config.patch", false);
+    assert_eq!((t.yes, t.no), ("Allow once", "Deny"));
+    assert_eq!(t.head, "An API client wants to change your settings");
+    assert_eq!(t.body, "ui.x: 1 -> 2");
+    assert_eq!(t.command.as_deref(), Some("Command: config.patch"));
+}
 use crate::detail::DETAIL_MIN_W;
 
 fn row(id: &str) -> Route {

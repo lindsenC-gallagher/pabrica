@@ -2272,7 +2272,8 @@ pub enum Event {
     },
     /// `app.focus`, or a second launch.
     Focus,
-    /// The human must confirm `command`, e.g. a merge requested over the socket.
+    /// The human must confirm `command`. The first line of `title` is the question, the rest
+    /// what I need to answer it.
     ConfirmRequest {
         id: String,
         title: String,
@@ -2280,6 +2281,9 @@ pub enum Event {
         /// An API client asked, so I may also allow its connection for 10 minutes.
         #[serde(default)]
         per_connection: bool,
+        /// I asked for it myself in the window, so it reads as my own question.
+        #[serde(default)]
+        mine: bool,
     },
     OrchestratorChanged {
         state: OrchestratorState,

@@ -58,7 +58,7 @@ async fn a_tokenless_socket_client_needs_my_ok_for_trust_sensitive_writes() {
     let call = spawn(&sock, patch());
     let (id, title, per_connection) = next_confirm(&h).await;
     assert!(
-        title.starts_with("An API client wants to config.patch"),
+        title.starts_with("An API client wants to change your settings"),
         "{title}"
     );
     assert!(per_connection);
@@ -76,7 +76,7 @@ async fn a_tokenless_socket_client_needs_my_ok_for_trust_sensitive_writes() {
         },
     );
     let (id, title, _) = next_confirm(&h).await;
-    assert!(title.contains("an agent is working on"), "{title}");
+    assert!(title.contains("An agent is working on it"), "{title}");
     h.call(confirm(id, false, false)).await;
     assert_eq!(call.await.unwrap().unwrap_err().code, ErrorCode::Denied);
     assert_eq!(h.task(&owned).await.status, TaskStatus::InProgress);

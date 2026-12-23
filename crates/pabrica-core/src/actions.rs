@@ -376,6 +376,60 @@ pub fn changed_keys(patch: &serde_json::Value) -> Vec<String> {
     out
 }
 
+/// Longest value shown on a settings confirm.
+const CHANGE_VALUE_MAX: usize = 80;
+
+/// One line per leaf of `patch`, such as `app.zoom: 1.0 -> 1.2`. Secrets are hidden and long
+/// values cut, but every key is named, so a harmful one cannot hide.
+pub fn setting_changes(current: &serde_json::Value, patch: &serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    fn shown(v: Option<&Value>, hide: bool) -> String {
+        let text = match v {
+            None | Some(Value::Null) => return "not set".into(),
+            Some(_) if hide => return REDACTED.into(),
+            Some(Value::String(s)) if s.contains("://") && s.contains('@') => {
+                return REDACTED.into();
+            }
+            Some(v) => scrub_text(&scrub_payload(v).to_string()),
+        };
+        match text.char_indices().nth(CHANGE_VALUE_MAX) {
+            Some((i, _)) => format!("{}… ({} characters)", &text[..i], text.chars().count()),
+            None => text,
+        }
+    }
+    fn walk(path: &str, old: Option<&Value>, new: &Value, hide: bool, out: &mut Vec<String>) {
+        match new.as_object() {
+            Some(o) if !o.is_empty() => {
+                for (k, v) in o {
+                    let name = k.replace(char::is_control, " ");
+                    let p = if path.is_empty() {
+                        name
+                    } else {
+                        format!("{path}.{name}")
+                    };
+                    walk(
+                        &p,
+                        old.and_then(|c| c.get(k)),
+                        v,
+                        hide || secret_name(k),
+                        out,
+                    );
+                }
+            }
+            Some(_) => out.push(format!("{path}: no change")),
+            None => out.push(format!(
+                "{path}: {} -> {}",
+                shown(old, hide),
+                shown(Some(new), hide)
+            )),
+        }
+    }
+    let mut out = Vec::new();
+    walk("", Some(current), patch, false, &mut out);
+    out.sort();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,6 +459,30 @@ mod tests {
             scrub_text("token ghp_abcdefghijklmnop1234"),
             "token (hidden)"
         );
+    }
+
+    #[test]
+    fn setting_changes_show_old_and_new_but_no_secret() {
+        let now = json!({ "app": { "zoom": 1.0 }, "x": { "api_token": "old-one" } });
+        let long = "opus ".repeat(60);
+        let patch = json!({
+            "app": { "zoom": 1.2, "note": long, "a\nb": true },
+            "ui": {},
+            "x": { "api_token": { "deep": "hunter2" }, "url": "https://me:hunter2@example.com",
+                "cmd": "run password=hunter2", "list": ["ghp_0123456789abcdef"] },
+        });
+        let got = setting_changes(&now, &patch);
+        assert!(got.contains(&"app.zoom: 1.0 -> 1.2".to_owned()), "{got:?}");
+        assert!(
+            got.contains(&"app.a b: not set -> true".to_owned()),
+            "{got:?}"
+        );
+        assert!(got.contains(&"ui: no change".to_owned()), "{got:?}");
+        assert!(got.contains(&"x.api_token.deep: not set -> (hidden)".to_owned()));
+        let all = got.join("\n");
+        assert!(all.contains("(302 characters)"), "{all}");
+        assert!(!all.contains("hunter2") && !all.contains("ghp_"), "{all}");
+        assert_eq!(got.len(), 8, "{got:?}");
     }
 
     #[test]

@@ -310,10 +310,11 @@ pub(crate) fn event(ev: &Event, at: Timestamp) -> Logged {
             title,
             command,
             per_connection,
+            mine,
         } => line(
             "event.confirm_request",
             Some(id.clone()),
-            json!({ "title": title, "method": command.method(), "per_connection": per_connection }),
+            json!({ "title": title.lines().next(), "method": command.method(), "per_connection": per_connection, "mine": mine }),
         ),
         Event::OrchestratorChanged { state } => line(
             "event.orchestrator_changed",

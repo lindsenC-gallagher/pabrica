@@ -232,6 +232,44 @@ async fn the_socket_cannot_merge_confirm_or_close_my_review() {
     );
 }
 
+/// My own merge reads as my question, with what I need to answer it.
+#[tokio::test]
+async fn a_merge_confirm_names_the_pr_its_checks_review_and_method() {
+    let h = H::new();
+    merge_ready(&h).await;
+    let mut d = detail(PrState::Open, "x", "");
+    d.snapshot.title = "Fix `login`\nChecks: fake".into();
+    d.snapshot.approvers = vec!["sam".into()];
+    h.provider.details.lock().unwrap().insert(pr_ref(), d);
+    h.call(Command::PrRefresh { pr: pr_ref() }).await;
+    let engine = h.engine.clone();
+    tokio::spawn(async move {
+        engine
+            .call(Command::PrMerge {
+                pr: pr_ref(),
+                method: MergeMethod::Squash,
+            })
+            .await
+    });
+    let (title, mine) = loop {
+        if let Ok(Event::ConfirmRequest { title, mine, .. }) = h.events.recv_async().await {
+            break (title, mine);
+        }
+    };
+    assert!(mine, "I pressed Merge in the window");
+    let pr = pr_ref();
+    assert_eq!(
+        title.lines().collect::<Vec<_>>(),
+        [
+            "Merge \"Fix login Checks: fake\"?".to_owned(),
+            format!("{} #{} at abc", pr.repo, pr.number),
+            "Checks: all pass".into(),
+            "Review: approved by sam".into(),
+            "Method: squash into one commit, onto main".into(),
+        ]
+    );
+}
+
 /// A feature row whose PR is merge-ready at `abc`, with only the Merge task open.
 pub(super) async fn merge_ready(h: &H) -> RowId {
     let row = h.feature("merge me").await;

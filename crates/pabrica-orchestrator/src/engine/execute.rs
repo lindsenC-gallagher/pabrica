@@ -1,6 +1,79 @@
 use super::*;
 
+/// What a merge confirm asks, then the PR's state as last read. The title is someone's text, so
+/// it is kept to one short line.
+fn merge_question(
+    snap: Option<&PrSnapshot>,
+    pr: &PrRef,
+    method: MergeMethod,
+    sha: &str,
+    mine: bool,
+) -> String {
+    let at = format!("{} #{} at {}", pr.repo, pr.number, short(sha));
+    let title = snap.map(|s| {
+        let line = s.title.replace('`', "");
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("\"{}\"", short_text(&line, 120))
+    });
+    let mut lines = match (title, mine) {
+        (Some(t), true) => vec![format!("Merge {t}?"), at],
+        (None, true) => vec![format!("Merge {at}?")],
+        (Some(t), false) => vec![format!("An API client or agent wants to merge {t}"), at],
+        (None, false) => vec![format!("An API client or agent wants to merge {at}")],
+    };
+    if let Some(s) = snap {
+        lines.push(format!(
+            "Checks: {}",
+            match s.checks {
+                CheckRollup::Success => "all pass",
+                CheckRollup::Failure => "some fail",
+                CheckRollup::Pending => "still running",
+                CheckRollup::None => "none",
+            }
+        ));
+        lines.push(match (s.review, s.approvers.as_slice()) {
+            (ReviewDecision::Approved, []) => "Review: approved".into(),
+            (ReviewDecision::Approved, by) => format!("Review: approved by {}", by.join(", ")),
+            (ReviewDecision::ChangesRequested, _) => "Review: changes requested".into(),
+            (ReviewDecision::ReviewRequired, _) => "Review: not approved yet".into(),
+            (ReviewDecision::None, _) => "Review: none".into(),
+        });
+    }
+    let how = match method {
+        MergeMethod::Squash => "squash into one commit",
+        MergeMethod::Merge => "merge commit",
+        MergeMethod::Rebase => "rebase",
+    };
+    let into = snap.map_or(String::new(), |s| format!(", onto {}", s.base_branch));
+    lines.push(format!("Method: {how}{into}"));
+    lines.join("\n")
+}
+
 impl Core {
+    /// Only the human merges (D11), only the head they approved, after an `app.confirm`.
+    pub(super) fn ask_merge(&mut self, pr: PrRef, method: MergeMethod, mine: bool, reply: ReplyTx) {
+        let now = self.now();
+        let sha = match self.state.approved_merge_sha(&pr, now) {
+            Ok(sha) => sha,
+            Err(e) => {
+                let _ = reply.send(Err(e));
+                return;
+            }
+        };
+        let id = NotificationId::new().0;
+        self.bus.publish(Event::ConfirmRequest {
+            id: id.clone(),
+            title: merge_question(self.state.pr_snapshot(&pr), &pr, method, &sha, mine),
+            command: Box::new(Command::PrMerge {
+                pr: pr.clone(),
+                method,
+            }),
+            per_connection: false,
+            mine,
+        });
+        self.confirms.insert(id, (pr, method, sha, reply, now));
+    }
+
     /// Runs a command that passed every check.
     pub(super) async fn execute(&mut self, command: Command, reply: ReplyTx) {
         let now = self.now();
@@ -80,28 +153,7 @@ impl Core {
                     return self.act(ProviderAction::MarkReady(pr), reply, None);
                 }
             }
-            PrMerge { pr, method } => {
-                // Only the human merges (D11), only the head they approved, after an `app.confirm`.
-                let sha = match self.state.approved_merge_sha(&pr, now) {
-                    Ok(sha) => sha,
-                    Err(e) => {
-                        let _ = reply.send(Err(e));
-                        return;
-                    }
-                };
-                let id = NotificationId::new().0;
-                self.bus.publish(Event::ConfirmRequest {
-                    id: id.clone(),
-                    title: format!("Merge {} #{} at {}?", pr.repo, pr.number, short(&sha)),
-                    command: Box::new(PrMerge {
-                        pr: pr.clone(),
-                        method,
-                    }),
-                    per_connection: false,
-                });
-                self.confirms.insert(id, (pr, method, sha, reply, now));
-                return;
-            }
+            PrMerge { pr, method } => return self.ask_merge(pr, method, false, reply),
             // Window only (the access table): I typed it and saw the draft before Post reply.
             PrReply {
                 pr,

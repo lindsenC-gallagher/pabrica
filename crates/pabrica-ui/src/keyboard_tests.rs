@@ -1030,6 +1030,100 @@ fn a_approves_a_review_shift_c_reopens_and_shift_m_merges_after_a_confirm() {
     });
 }
 
+/// The API client's confirm has three buttons and can name many settings: all stay in the dialog.
+#[test]
+fn every_confirm_button_is_inside_the_dialog_at_any_size() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let long = format!(
+            "{}: not set -> {}\n",
+            "long.setting.name".repeat(9),
+            "x".repeat(99)
+        );
+        let ask = format!(
+            "An API client wants to {}\n{}",
+            "change ".repeat(30),
+            long.repeat(40)
+        );
+        for (w, h) in [(1100., 700.), (640., 420.), (2560., 1400.)] {
+            for font in [12., 16., 28.] {
+                cx.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
+                // Root sets the rem from the theme on every draw.
+                cx.update(|_, cx| gpui_component::Theme::global_mut(cx).font_size = gpui::px(font));
+                ws.update_in(cx, |ws, window, cx| {
+                    let text = super::panels::confirm_text(&ask, "config.patch", false);
+                    ws.confirm("c1".into(), text, true, window, cx);
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let dialog = cx.debug_bounds("dialog-0").expect("dialog drawn");
+                for b in ["Deny", "Allow for 10 minutes", "Allow once"] {
+                    let name: &'static str = format!("confirm-{b}").leak();
+                    let at = cx.debug_bounds(name).expect(name);
+                    assert!(
+                        at.left() >= dialog.left()
+                            && at.right() <= dialog.right()
+                            && at.top() >= dialog.top()
+                            && at.bottom() <= dialog.bottom(),
+                        "{b} {at:?} outside {dialog:?} at {w}x{h}, font {font}"
+                    );
+                }
+                cx.update(|window, cx| window.close_dialog(cx));
+                cx.run_until_parked();
+            }
+        }
+    });
+}
+
+/// Every answer sent for a confirm: Merge and Cancel, Esc, and Enter off the buttons.
+#[test]
+fn my_merge_question_is_answered_by_its_buttons_and_esc_but_not_a_stray_enter() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let (engine, inbox) = pabrica_core::EngineHandle::channel();
+        let ask = |mine: bool, cx: &mut VisualTestContext| {
+            let engine = engine.clone();
+            ws.update_in(cx, |w, window, cx| {
+                w.engine = engine;
+                let text = super::panels::confirm_text("Merge \"Fix login\"?", "pr.merge", mine);
+                w.confirm("c1".into(), text, false, window, cx);
+            });
+            cx.run_until_parked();
+        };
+        let answers = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            inbox
+                .requests
+                .drain()
+                .filter_map(|e| match e.command {
+                    pabrica_core::Command::AppConfirm { allow, .. } => Some(allow),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let open = |cx: &mut VisualTestContext| cx.update(|w, cx| w.has_active_dialog(cx));
+        for (button, allow) in [("confirm-Merge", true), ("confirm-Cancel", false)] {
+            ask(true, cx);
+            let at = cx.debug_bounds(button).expect(button).center();
+            cx.simulate_click(at, Default::default());
+            assert_eq!(answers(cx), [allow], "{button}");
+        }
+        ask(true, cx);
+        cx.simulate_keystrokes("enter");
+        assert!(open(cx), "Enter leaves the question open");
+        assert_eq!(answers(cx), [] as [bool; 0]);
+        cx.simulate_keystrokes("escape");
+        assert!(!open(cx));
+        assert_eq!(answers(cx), [false], "Esc cancels the merge");
+        ask(false, cx);
+        assert!(cx.debug_bounds("confirm-Allow once").is_some());
+        cx.simulate_keystrokes("escape");
+        assert_eq!(answers(cx), [] as [bool; 0], "closed, not answered");
+    });
+}
+
 #[test]
 fn m_and_e_pick_the_chat_model_and_effort() {
     big_stack(|| {
