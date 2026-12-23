@@ -11,8 +11,9 @@ use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use pabrica_core::{Command, ReviewThreadView};
 
-use super::DetailPane;
 use super::views::markdown;
+use super::{DetailPane, DetailTarget, ROW_TAB_PR};
+use crate::reading_cursor::{bring_into_view, mark};
 
 /// The one reply being written, on the thread `thread`.
 pub(crate) struct ThreadReply {
@@ -22,6 +23,9 @@ pub(crate) struct ThreadReply {
     pub(super) draft: Option<String>,
     pub(super) sending: bool,
     pub(super) error: Option<String>,
+    /// Where the draft was last drawn, and that a key asked to see it first.
+    at: Option<gpui::Bounds<gpui::Pixels>>,
+    show: bool,
 }
 
 impl ThreadReply {
@@ -75,6 +79,8 @@ impl DetailPane {
             draft: None,
             sending: false,
             error: None,
+            at: None,
+            show: false,
         });
         cx.notify();
     }
@@ -160,16 +166,54 @@ impl DetailPane {
     }
 
     /// Back from the draft to the box, text kept.
-    fn edit_thread_reply(&mut self, cx: &mut Context<Self>) {
-        if let Some(r) = &mut self.thread_reply {
+    /// False when no draft waits.
+    pub(super) fn edit_thread_reply(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(r) = self.thread_reply.as_mut().filter(|r| r.draft.is_some()) else {
+            return false;
+        };
+        if !r.sending {
             r.draft = None;
             r.error = None;
+            r.input.update(cx, |i, cx| i.focus(window, cx));
         }
         cx.notify();
+        true
+    }
+
+    /// Before a key posts or drops the draft: false when it was not on screen. It is now.
+    pub(super) fn draft_shown(&mut self, cx: &mut Context<Self>) -> bool {
+        let at = self.thread_reply.as_mut().and_then(|r| r.at.take());
+        if at.is_some_and(|b| bring_into_view(&self.body_scroll, b)) {
+            return true;
+        }
+        if let (DetailTarget::Row(_), true) = (&self.target, self.tab != ROW_TAB_PR) {
+            self.set_tab(ROW_TAB_PR, cx);
+        }
+        if let Some(r) = &mut self.thread_reply {
+            r.show = true;
+        }
+        self.status = Some("Read your reply, then press the key again".into());
+        cx.notify();
+        false
+    }
+
+    fn draft_drawn(&mut self, b: gpui::Bounds<gpui::Pixels>) {
+        let Some(r) = &mut self.thread_reply else {
+            return;
+        };
+        r.at = Some(b);
+        // It scrolls on the frame that first has it: the PR may still load when its tab opens.
+        if std::mem::take(&mut r.show) {
+            bring_into_view(&self.body_scroll, b);
+        }
     }
 
     /// Discard or Cancel: nothing is posted.
-    fn discard_thread_reply(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn discard_thread_reply(&mut self, cx: &mut Context<Self>) {
         self.thread_reply = None;
         cx.notify();
     }
@@ -213,6 +257,8 @@ pub(super) fn reply_area(
             .border_1()
             .border_color(theme.warning)
             .rounded(theme.radius)
+            .relative()
+            .child(mark(cx, DetailPane::draft_drawn))
             .child(
                 div()
                     .text_xs()
@@ -228,6 +274,7 @@ pub(super) fn reply_area(
                     .child(
                         Button::new(("th-reply-discard", i))
                             .label("Discard")
+                            .child(crate::keymap::key_hint("B"))
                             .small()
                             .ghost()
                             .on_click(cx.listener(|p, _, _, cx| p.discard_thread_reply(cx))),
@@ -235,10 +282,13 @@ pub(super) fn reply_area(
                     .child(
                         Button::new(("th-reply-edit", i))
                             .label("Edit")
+                            .child(crate::keymap::key_hint("E"))
                             .small()
                             .ghost()
                             .disabled(r.sending)
-                            .on_click(cx.listener(|p, _, _, cx| p.edit_thread_reply(cx))),
+                            .on_click(cx.listener(|p, _, w, cx| {
+                                p.edit_thread_reply(w, cx);
+                            })),
                     )
                     .child(
                         Button::new(("th-reply-post", i))
@@ -247,6 +297,7 @@ pub(super) fn reply_area(
                             } else {
                                 "Post reply"
                             })
+                            .child(crate::keymap::key_hint("A"))
                             .small()
                             .primary()
                             .disabled(r.sending)
@@ -266,6 +317,7 @@ pub(super) fn reply_area(
                 .child(
                     Button::new(("th-reply-cancel", i))
                         .label("Cancel")
+                        .child(crate::keymap::key_hint("Shift+Esc"))
                         .small()
                         .ghost()
                         .on_click(cx.listener(|p, _, _, cx| p.discard_thread_reply(cx))),

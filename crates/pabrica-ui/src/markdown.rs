@@ -505,8 +505,9 @@ pub fn picks(
                 items.push(crate::link_picker::Item {
                     label: format!("Diagram {diagrams}"),
                     does: std::rc::Rc::new(move |window, cx| {
-                        if let Ok((image, svg)) = rendered(&src, dark, renderer.as_ref()) {
-                            crate::lightbox::open(image, &svg, window, cx);
+                        match rendered(&src, dark, renderer.as_ref()) {
+                            Ok((image, svg)) => crate::lightbox::open(image, &svg, window, cx),
+                            Err(_) => open_temp(cx, &mermaid_page(&src), "html"),
                         }
                     }),
                 });

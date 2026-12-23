@@ -9,7 +9,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use pabrica_core::{
     CheckRollup, Comment, EntityRef, PrDetail, PrRef, PrSnapshot, RemoteState, Timestamp,
-    WorkItemLink, WorkItemRef,
+    WorkItemLink,
 };
 
 use super::avatar::{avatar, avatar_url};
@@ -138,19 +138,37 @@ pub(super) fn ask_button(
     label: &'static str,
     target: EntityRef,
     prompt: Option<String>,
+    key: &str,
 ) -> Button {
     Button::new(id)
         .label(label)
         .small()
         .ghost()
-        .on_click(move |_, window, cx| {
-            let ask = crate::chat::AskAbout {
-                target: target.clone(),
-                prompt: prompt.clone(),
-            };
-            crate::telemetry::action(cx, &ask, "click");
-            window.dispatch_action(Box::new(ask), cx);
-        })
+        .child(crate::keymap::key_hint(key))
+        .on_click(move |_, window, cx| ask(&target, prompt.as_deref(), "click", window, cx))
+}
+
+/// Opens the chat about `target`, as the button and its key do.
+pub(super) fn ask(
+    target: &EntityRef,
+    prompt: Option<&str>,
+    how: &'static str,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) {
+    let ask = crate::chat::AskAbout {
+        target: target.clone(),
+        prompt: prompt.map(str::to_owned),
+    };
+    crate::telemetry::action(cx, &ask, how);
+    window.dispatch_action(Box::new(ask), cx);
+}
+
+/// The key of the global Ask Claude, which asks about what the pane shows.
+pub(super) fn ask_key(cx: &gpui::App) -> String {
+    crate::keymap::ActiveKeys::get(cx)
+        .label(&crate::keymap::AskClaude)
+        .unwrap_or_default()
 }
 
 /// Claude's description and work item checks, then the warnings that need no Claude.
@@ -164,28 +182,16 @@ fn check_bar(pane: &DetailPane, d: &PrDetail, pr: &EntityRef, cx: &Context<Detai
             "Check description",
             pr.clone(),
             Some(checks::DESCRIPTION_PROMPT.into()),
+            "M D",
         )),
     };
-    let linked = pane
-        .row
-        .as_ref()
-        .and_then(|r| r.view.row.work_item.clone())
-        .or_else(|| {
-            let (provider, project) = pane.ado.clone()?;
-            let s = &d.snapshot;
-            let id = *checks::ab_ids(&s.title, &s.head_branch, &d.body_md).first()?;
-            Some(WorkItemRef {
-                provider: provider.into(),
-                project,
-                id,
-            })
-        });
-    if let Some(wi) = linked {
+    if let Some(wi) = pane.linked_work_item() {
         buttons = buttons.child(ask_button(
             "pr-check-wi",
             "Check work item",
             pr.clone(),
             Some(checks::work_item_prompt(&wi)),
+            "M W",
         ));
     }
     let mut out = v_flex().gap_1().child(buttons);
@@ -220,6 +226,7 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
             "Ask Claude",
             pr.clone(),
             None,
+            &ask_key(cx),
         )));
     let Some(d) = &pane.pr else {
         return body;
@@ -309,6 +316,7 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
                     .ghost()
                     .xsmall()
                     .label(label)
+                    .child(crate::keymap::key_hint("M T"))
                     .on_click(cx.listener(|p, _, _, cx| {
                         p.show_resolved_threads = !p.show_resolved_threads;
                         cx.notify();
@@ -344,6 +352,14 @@ pub fn thread_groups(
         }
     }
     groups
+}
+
+pub(super) fn reply_prompt(t: &pabrica_core::ReviewThreadView) -> String {
+    format!(
+        "Draft a reply to the review thread {} ({}). Read the thread and the code it points at first.",
+        t.id,
+        thread_place(t)
+    )
 }
 
 /// Where a thread sits: `path:line`, the path alone, or "General".
@@ -387,7 +403,6 @@ fn review_thread(
     cx: &Context<DetailPane>,
 ) -> AnyElement {
     let theme = cx.theme();
-    let place = thread_place(t);
     let line = t
         .line
         .map_or_else(|| "File".to_owned(), |l| format!("Line {l}"));
@@ -406,7 +421,8 @@ fn review_thread(
         .gap_1()
         .children(pills.author.map(|(l, t)| chip(l, tone(t))))
         .children(pills.verdict.map(|(l, t)| chip(l, tone(t))));
-    let mut thread = v_flex()
+    let mut thread =
+        v_flex()
             .p_2()
             .gap_1()
             .rounded_md()
@@ -422,23 +438,14 @@ fn review_thread(
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!(
-                                        "{line}{}",
-                                        if t.resolved { " · resolved" } else { "" }
-                                    )),
-                            )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                format!("{line}{}", if t.resolved { " · resolved" } else { "" }),
+                            ))
                             .child(pill_row),
                     )
                     .children((!t.resolved).then(|| {
-                        let prompt = format!(
-                            "Draft a reply to the review thread {} ({place}). Read the thread and the code it points at first.",
-                            t.id
-                        );
-                        ask_button(("pr-th-ask", i), "Draft reply", pr.clone(), Some(prompt))
+                        let prompt = Some(reply_prompt(t));
+                        ask_button(("pr-th-ask", i), "Draft reply", pr.clone(), prompt, "M Y")
                             .xsmall()
                     })),
             );

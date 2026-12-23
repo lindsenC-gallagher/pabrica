@@ -85,6 +85,7 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
         "Ask Claude",
         EntityRef::WorkItem(snap.wi.clone()),
         None,
+        &super::remote::ask_key(cx),
     )));
     let d = pane.wi.as_ref();
     let color: Hsla = gpui::rgb(type_color(&snap.kind)).into();

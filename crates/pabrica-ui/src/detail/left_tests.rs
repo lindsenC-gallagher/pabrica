@@ -457,3 +457,44 @@ fn a_pane_that_comes_back_to_the_front_has_the_text_again() {
         pane.read_with(cx, |p, cx| assert_eq!(p.typed_reply(cx), "typed"));
     });
 }
+
+/// A key posts what I can read: with another tab in front, the first press only opens the PR tab.
+#[test]
+fn a_reply_that_is_not_on_screen_is_shown_before_a_key_posts_or_drops_it() {
+    for yes in [true, false] {
+        let state = FakeState::sample();
+        let mut detail = detail_of(&state.prs[0]);
+        let thread = |i: usize| {
+            serde_json::json!({ "id": format!("T{i}"), "resolved": false, "comments": [{
+                "id": "c", "author": "ann", "is_bot": false, "body_md": "Line.\n\n".repeat(20),
+                "created_at": "2026-12-23T00:00:00Z" }] })
+        };
+        let threads = (1..6).map(|i| serde_json::from_value(thread(i)).unwrap());
+        detail.threads = threads.collect();
+        let row = DetailTarget::Row("row_feature".into());
+        on_pane(state, row, move |engine, pane, cx| {
+            pane.update_in(cx, |p, window, cx| {
+                p.pr = Some(detail);
+                p.open_thread_reply("T5".into(), window, cx);
+                p.thread_reply.as_mut().unwrap().draft = Some("Done.".into());
+                p.decide(yes, window, cx);
+                assert_eq!(p.tab, ROW_TAB_PR);
+            });
+            settle(engine, cx);
+            settle(engine, cx);
+            pane.update_in(cx, |p, window, cx| {
+                let r = p
+                    .thread_reply
+                    .as_ref()
+                    .expect("the first press drops nothing");
+                assert!(
+                    !r.sending && r.error.is_none(),
+                    "the first press posts nothing"
+                );
+                p.decide(yes, window, cx);
+                let r = p.thread_reply.as_ref();
+                assert_eq!(r.map(|r| r.sending), yes.then_some(true));
+            });
+        });
+    }
+}

@@ -190,6 +190,7 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
         .child(
             Button::new("pr-skill-summary")
                 .label("Summarise")
+                .child(crate::keymap::key_hint("M S"))
                 .small()
                 .ghost()
                 .on_click(cx.listener(|p, _, _, cx| p.run_skill(PrSkillKind::Summary, cx))),
@@ -197,6 +198,7 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
         .child(
             Button::new("pr-skill-review")
                 .label("Review")
+                .child(crate::keymap::key_hint("M R"))
                 .small()
                 .ghost()
                 .on_click(cx.listener(|p, _, _, cx| p.run_skill(PrSkillKind::Review, cx))),
@@ -204,6 +206,7 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
         .child(
             Button::new("pr-summary-page")
                 .label("Open summary page")
+                .child(crate::keymap::key_hint("M P"))
                 .small()
                 .ghost()
                 .on_click(cx.listener(|p, _, _, cx| p.open_summary_page(cx))),
@@ -254,6 +257,7 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
                         "Draft comment",
                         pr.clone(),
                         Some(it.comment_prompt()),
+                        "M C",
                     ))),
             );
         }
@@ -332,6 +336,7 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
                     .ghost()
                     .xsmall()
                     .label(label)
+                    .child(crate::keymap::key_hint("M L"))
                     .on_click(cx.listener(|p, _, _, cx| {
                         p.ghplus.show_translations = !p.ghplus.show_translations;
                         cx.notify();

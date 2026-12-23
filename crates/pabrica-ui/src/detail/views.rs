@@ -250,6 +250,7 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
                 .map(|_| {
                     Button::new("detail-close-row")
                         .label("Close row")
+                        .child(crate::keymap::key_hint("Shift+X"))
                         .small()
                         .ghost()
                         .on_click(cx.listener(|this, _, window, cx| this.close_row(window, cx)))
@@ -311,6 +312,7 @@ pub(super) fn tab_bar(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
         let mut b = Button::new(("detail-tab", i))
             .label(*name)
             .small()
+            .tooltip(format!("{name}  ([ previous tab, ] next tab)"))
             .on_click(cx.listener(move |this, _, _, cx| this.set_tab(i, cx)));
         b = if selected { b.primary() } else { b.ghost() };
         bar = bar.child(div().py_1().child(b));
@@ -350,6 +352,7 @@ fn row_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement {
                 Button::new("open-shell")
                     .label("Open shell")
                     .small()
+                    .child(crate::keymap::key_hint("Ctrl+T"))
                     .primary()
                     .on_click(cx.listener(|this, _, window, cx| this.open_shell(window, cx))),
             ),
@@ -381,6 +384,7 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
                 h_flex().child(
                     Button::new("take-over-tab")
                         .label("Take over")
+                        .child(crate::keymap::key_hint("Ctrl+Shift+T"))
                         .small()
                         .primary()
                         .disabled(!has_session)
@@ -417,6 +421,7 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
                         } else {
                             "Hand back"
                         })
+                        .child(crate::keymap::key_hint("Ctrl+Shift+T"))
                         .small()
                         .ghost()
                         .on_click(cx.listener(|this, _, _, cx| this.hand_back(cx))),
@@ -451,6 +456,7 @@ fn assignee_menu(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
         .label(label)
         .xsmall()
         .ghost()
+        .child(crate::keymap::key_hint("Shift+A"))
         .tooltip("Assign to someone")
         .dropdown_menu(move |mut menu, _, _| {
             for (name, who) in &choices {
@@ -501,6 +507,7 @@ fn task_overview(
         let link = Button::new("task-pr-link")
             .icon(gpui_component::IconName::Github)
             .label(format!("PR #{number} on GitHub"))
+            .child(crate::keymap::key_hint("O"))
             .xsmall()
             .outline()
             .tooltip(crate::webview::link_tip(&url))
@@ -519,6 +526,7 @@ fn task_overview(
         meta = meta.child(
             Button::new("waits-on")
                 .label(format!("Waits on {} task(s)", open_deps.len()))
+                .child(crate::keymap::key_hint("M O"))
                 .xsmall()
                 .ghost()
                 .tooltip(tip)
@@ -626,6 +634,14 @@ fn artifact_task(t: &pabrica_core::Task) -> String {
     format!("{} {}", t.short_ref(), t.kind.label())
 }
 
+/// Who may run a row's tasks, as `(label, agent)`.
+pub(super) fn row_agent_choices(roster: &[Agent]) -> Vec<(String, Option<AgentId>)> {
+    let agents = roster.iter().filter(|a| a.enabled && !a.is_human());
+    std::iter::once(("Any free agent".to_owned(), None))
+        .chain(agents.map(|a| (a.name.clone(), Some(a.id.clone()))))
+        .collect()
+}
+
 /// The row's agent: runs its tasks unless a task names its own.
 fn row_agent_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> Option<gpui::AnyElement> {
     let r = pane
@@ -640,21 +656,14 @@ fn row_agent_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> Option<g
             .map_or(id.0.clone(), |a| a.name.clone())
     };
     let label = format!("Agent: {}", current.as_ref().map_or("any".to_owned(), name));
-    let choices: Vec<(String, Option<AgentId>)> =
-        std::iter::once(("Any free agent".to_owned(), None))
-            .chain(
-                r.roster
-                    .iter()
-                    .filter(|a| a.enabled && !a.is_human())
-                    .map(|a| (a.name.clone(), Some(a.id.clone()))),
-            )
-            .collect();
+    let choices = row_agent_choices(&r.roster);
     let entity = cx.entity().downgrade();
     Some(
         Button::new("row-agent")
             .label(label)
             .small()
             .ghost()
+            .child(crate::keymap::key_hint("Shift+A"))
             .tooltip("Which agent runs this row's tasks")
             .dropdown_menu(move |mut menu, _, _| {
                 for (n, who) in &choices {
@@ -705,6 +714,7 @@ fn description(pane: &DetailPane, body_md: &str, cx: &mut Context<DetailPane>) -
         .child(
             Button::new("desc-cancel")
                 .label("Cancel")
+                .child(crate::keymap::key_hint("Shift+Esc"))
                 .small()
                 .on_click(cx.listener(|this, _, window, cx| this.cancel_description(window, cx))),
         )
@@ -965,6 +975,7 @@ fn merge_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
     .child(
         Button::new("not-yet")
             .label("Not yet")
+            .child(crate::keymap::key_hint("M Z"))
             .small()
             .tooltip("Snooze the Merge task")
             .dropdown_menu(move |mut menu, _, _| {
@@ -985,6 +996,7 @@ fn open_actions(mut row: Div, task: &Task, cx: &mut Context<DetailPane>) -> Div 
         row = row.child(
             Button::new("start")
                 .label("Start")
+                .child(crate::keymap::key_hint("S"))
                 .small()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.run(
@@ -1010,30 +1022,23 @@ pub(super) const RUN_AGAIN_NOTE: &str = "Run this task again from the start. The
      again and report fresh results; do not just repeat your last answer.";
 
 /// Agent tasks can be run again; human steps only reopen.
-fn can_run_again(kind: pabrica_core::TaskKind) -> bool {
+pub(super) fn can_run_again(kind: pabrica_core::TaskKind) -> bool {
     !matches!(pabrica_core::role_for(kind), pabrica_core::AgentRole::Human)
         && !kind.runs_in_engine()
 }
 
 fn closed_actions(row: Div, task: &Task, cx: &mut Context<DetailPane>) -> Div {
     let id = task.id.clone();
-    let again = id.clone();
     let row = gpui::prelude::FluentBuilder::when(row, can_run_again(task.kind), |r| {
         r.child(
             Button::new("run-again")
                 .label("Run again")
+                .child(crate::keymap::key_hint("Shift+T"))
                 .small()
                 .primary()
                 .tooltip("Reopens the task and has its agent do it again from the start")
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.run(
-                        vec![pabrica_core::Command::TaskReopen {
-                            id: again.clone(),
-                            note: Some(RUN_AGAIN_NOTE.into()),
-                        }],
-                        "Running again",
-                        cx,
-                    )
+                    this.run_again(cx);
                 })),
         )
     });
@@ -1245,6 +1250,7 @@ pub(super) fn session_footer(
         h_flex().child(
             Button::new("take-over")
                 .label("Take over in terminal")
+                .child(crate::keymap::key_hint("Ctrl+Shift+T"))
                 .small()
                 .ghost()
                 .disabled(!has_session)
@@ -1541,14 +1547,14 @@ mod assign_tests {
     use super::*;
     use pabrica_core::fixtures::{FakeState, sample};
 
-    /// `a` approves in the pane, so the Assignee button must not show it.
+    /// `a` approves in the pane, so the Assignee button has another key.
     #[test]
-    fn the_assignee_button_shows_no_key() {
+    fn the_assignee_button_shows_its_own_key() {
         let src = include_str!("views.rs");
         let from = src.find("fn assignee_menu(").unwrap();
         let body = &src[from..from + src[from..].find("\n}\n").unwrap()];
         assert!(body.contains("Button::new(\"assignee\")"));
-        assert!(!body.contains("key_hint"), "{body}");
+        assert!(body.contains("key_hint(\"Shift+A\")"), "{body}");
     }
 
     #[test]

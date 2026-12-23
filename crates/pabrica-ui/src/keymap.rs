@@ -216,7 +216,23 @@ pub mod detail {
             Merge,
             Reopen,
             NextThread,
-            PrevThread
+            PrevThread,
+            CloseRow,
+            Assign,
+            TakeOver,
+            NotYet,
+            WaitsOn,
+            DropText,
+            AcceptDecision,
+            CheckDescription,
+            CheckWorkItem,
+            Summarise,
+            Review,
+            SummaryPage,
+            ResolvedThreads,
+            Translations,
+            DraftComment,
+            DraftReply
         ]
     );
 }
@@ -1065,7 +1081,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         Some(DETAIL),
         || Box::new(detail::StartOver),
         DETAIL_GROUP,
-        "Start a failed task over, on a fresh session",
+        "Start a failed task over on a fresh session, or run a finished one again",
         false,
     ),
     s(
@@ -1162,6 +1178,135 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(detail::Reopen),
         DETAIL_GROUP,
         "Reopen a closed task",
+        false,
+    ),
+    s(
+        "shift-x",
+        Some(DETAIL),
+        || Box::new(detail::CloseRow),
+        DETAIL_GROUP,
+        "Close the row",
+        false,
+    ),
+    s(
+        "shift-a",
+        Some(DETAIL),
+        || Box::new(detail::Assign),
+        DETAIL_GROUP,
+        "Pick the agent for the task or the row",
+        false,
+    ),
+    s(
+        "m z",
+        Some(DETAIL),
+        || Box::new(detail::NotYet),
+        DETAIL_GROUP,
+        "Merge task: snooze it",
+        false,
+    ),
+    s(
+        "m o",
+        Some(DETAIL),
+        || Box::new(detail::WaitsOn),
+        DETAIL_GROUP,
+        "Open a task this one waits on",
+        false,
+    ),
+    s(
+        "m a",
+        Some(DETAIL),
+        || Box::new(detail::AcceptDecision),
+        DETAIL_GROUP,
+        "Signoff: accept the first waiting decision",
+        false,
+    ),
+    s(
+        "m d",
+        Some(DETAIL),
+        || Box::new(detail::CheckDescription),
+        DETAIL_GROUP,
+        "PR: Claude checks the description",
+        false,
+    ),
+    s(
+        "m w",
+        Some(DETAIL),
+        || Box::new(detail::CheckWorkItem),
+        DETAIL_GROUP,
+        "PR: Claude checks it against the work item",
+        false,
+    ),
+    s(
+        "m s",
+        Some(DETAIL),
+        || Box::new(detail::Summarise),
+        DETAIL_GROUP,
+        "PR: summarise it",
+        false,
+    ),
+    s(
+        "m r",
+        Some(DETAIL),
+        || Box::new(detail::Review),
+        DETAIL_GROUP,
+        "PR: review the code",
+        false,
+    ),
+    s(
+        "m p",
+        Some(DETAIL),
+        || Box::new(detail::SummaryPage),
+        DETAIL_GROUP,
+        "PR: open the summary page",
+        false,
+    ),
+    s(
+        "m t",
+        Some(DETAIL),
+        || Box::new(detail::ResolvedThreads),
+        DETAIL_GROUP,
+        "PR: show or hide the resolved threads",
+        false,
+    ),
+    s(
+        "m l",
+        Some(DETAIL),
+        || Box::new(detail::Translations),
+        DETAIL_GROUP,
+        "PR: show or hide the files in other languages",
+        false,
+    ),
+    s(
+        "m c",
+        Some(DETAIL),
+        || Box::new(detail::DraftComment),
+        DETAIL_GROUP,
+        "PR: draft a comment for a review finding",
+        false,
+    ),
+    s(
+        "m y",
+        Some(DETAIL),
+        || Box::new(detail::DraftReply),
+        DETAIL_GROUP,
+        "PR: draft a reply to the thread at the cursor",
+        false,
+    ),
+    // From inside the terminal too, so its keys do not trap you there.
+    s(
+        "ctrl-shift-t",
+        Some("Detail && !Input && !FilesView"),
+        || Box::new(detail::TakeOver),
+        DETAIL_GROUP,
+        "Take over the session in a terminal, or hand it back",
+        false,
+    ),
+    s(
+        "shift-escape",
+        Some("Detail > Input"),
+        || Box::new(detail::DropText),
+        DETAIL_GROUP,
+        "Cancel the text box and throw away its text",
         false,
     ),
     s(
@@ -1763,7 +1908,17 @@ pub fn shortcut_for(action: &dyn Action) -> Option<&'static Shortcut> {
 /// A key chip for a button, e.g. `Button::new(..).label("Close").child(key_hint("Esc"))`.
 /// Buttons show their shortcut on the button itself, not only on hover (U24).
 pub fn key_hint(keys: &str) -> impl gpui::IntoElement + use<> {
-    gpui_component::kbd::Kbd::label(keys.to_owned())
+    use gpui::{
+        InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    };
+    let keys = gpui::SharedString::from(keys.to_owned());
+    // Its own node for screen readers, which also lets a test see that a button shows a key.
+    gpui::div()
+        .id(gpui::SharedString::from(format!("key-{keys}")))
+        .role(gpui::accesskit::Role::Label)
+        .aria_label(keys.clone())
+        .flex_none()
+        .child(gpui_component::kbd::Kbd::label(keys))
 }
 
 /// Keys as people write them: `ctrl-shift-n` becomes `Ctrl+Shift+N`, `space e` `Space E`.

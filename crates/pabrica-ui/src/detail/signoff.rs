@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Styled,
     Window, div,
@@ -225,11 +226,13 @@ pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> i
                             .label("Reject and send back")
                             .small()
                             .danger()
+                            .child(crate::keymap::key_hint("Enter"))
                             .on_click(cx.listener(|this, _, _, cx| this.reject(cx))),
                     )
                     .child(
                         Button::new(("cancel-reject", i))
                             .label("Cancel")
+                            .child(crate::keymap::key_hint("Shift+Esc"))
                             .small()
                             .ghost()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -242,15 +245,23 @@ pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> i
             }
             None => {
                 let accept = id.clone();
+                let keyed = pane.first_decision().as_ref() == Some(&id);
                 card.child(
                     h_flex()
                         .gap_2()
-                        .child(Button::new(("accept", i)).label("Accept").small().on_click(
-                            cx.listener(move |this, _, _, cx| this.accept(accept.clone(), cx)),
-                        ))
+                        .child(
+                            Button::new(("accept", i))
+                                .label("Accept")
+                                .small()
+                                .when(keyed, |b| b.child(crate::keymap::key_hint("M A")))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.accept(accept.clone(), cx)
+                                })),
+                        )
                         .child(
                             Button::new(("reject", i))
                                 .label("Reject with note")
+                                .when(keyed, |b| b.child(crate::keymap::key_hint("B")))
                                 .small()
                                 .ghost()
                                 .on_click(cx.listener(move |this, _, window, cx| {

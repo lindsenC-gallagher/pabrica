@@ -71,7 +71,14 @@ gpui::actions!(
         OpenLinkOutside,
         NextModel,
         NextEffort,
-        SearchChats
+        SearchChats,
+        AllowCall,
+        DenyCall,
+        PostDraft,
+        PlainWords,
+        RejectDraft,
+        CopyMessage,
+        ToggleContext
     ]
 );
 
@@ -526,6 +533,9 @@ pub struct ChatPanel {
     drafts: std::collections::HashMap<String, (ChatId, Entity<TextareaState>)>,
     /// The question was spoken: read the first sentence of its answer aloud.
     speak_answer: bool,
+    /// Where the draft card and the call that the keys act on were last drawn.
+    card_at: Option<gpui::Bounds<gpui::Pixels>>,
+    call_at: Option<gpui::Bounds<gpui::Pixels>>,
 }
 
 impl EventEmitter<ChatPanelEvent> for ChatPanel {}
@@ -658,6 +668,14 @@ impl ChatPanel {
                 gpui::KeyBinding::new("m", NextModel, Some("ChatPanel && !Input")),
                 gpui::KeyBinding::new("e", NextEffort, Some("ChatPanel && !Input")),
                 gpui::KeyBinding::new("/", SearchChats, Some("ChatPanel && !Input")),
+                // They work while you type too, so never a plain letter.
+                gpui::KeyBinding::new("alt-y", AllowCall, Some("ChatPanel")),
+                gpui::KeyBinding::new("alt-n", DenyCall, Some("ChatPanel")),
+                gpui::KeyBinding::new("alt-a", PostDraft, Some("ChatPanel && !Input")),
+                gpui::KeyBinding::new("w", PlainWords, Some("ChatPanel && !Input")),
+                gpui::KeyBinding::new("b", RejectDraft, Some("ChatPanel && !Input")),
+                gpui::KeyBinding::new("y", CopyMessage, Some("ChatPanel && !Input")),
+                gpui::KeyBinding::new("c", ToggleContext, Some("ChatPanel && !Input")),
             ]);
             cx.bind_keys(crate::reading_cursor::bindings("ChatPanel && !Input"));
             cx.bind_keys(crate::reading_cursor::page_bindings("ChatPanel && !Input"));
@@ -723,6 +741,8 @@ impl ChatPanel {
             model: "opus".into(),
             effort: None,
             drafts: Default::default(),
+            card_at: None,
+            call_at: None,
             speak_answer: false,
         };
         panel.load_latest(cx);
@@ -1253,7 +1273,7 @@ impl ChatPanel {
             .unwrap_or_default();
         let history = Button::new("chat-history")
             .icon(IconName::Inbox)
-            .tooltip("Your chats: pick one to open it")
+            .tooltip("Your chats: pick one to open it  /")
             .ghost()
             .xsmall()
             .disabled(chats.is_empty())
@@ -1469,7 +1489,12 @@ impl ChatPanel {
                 }
                 let (msg, c1, c2) = (m.id.clone(), p.id.clone(), p.id.clone());
                 let msg2 = msg.clone();
+                let keyed = self.keyed_card().is_some_and(|(m, c)| m == msg && c == c1);
                 let (msg3, c3) = (msg.clone(), p.id.clone());
+                if keyed {
+                    let mark = crate::reading_cursor::mark(cx, |p, b| p.card_at = Some(b));
+                    card = card.relative().child(mark);
+                }
                 card = card.child(
                     h_flex()
                         .gap_2()
@@ -1477,6 +1502,7 @@ impl ChatPanel {
                             Button::new(id("post"))
                                 .debug_selector(|| "card-post".into())
                                 .label("Post")
+                                .when(keyed, |b| b.child(crate::keymap::key_hint("Alt+A")))
                                 .primary()
                                 .xsmall()
                                 .on_click(cx.listener(move |c, _: &ClickEvent, _, cx| {
@@ -1486,6 +1512,7 @@ impl ChatPanel {
                         .child(
                             Button::new(id("plain"))
                                 .label("Plain words")
+                                .when(keyed, |b| b.child(crate::keymap::key_hint("W")))
                                 .ghost()
                                 .xsmall()
                                 .tooltip("Reject this draft and ask for it again in plain words")
@@ -1496,6 +1523,7 @@ impl ChatPanel {
                         .child(
                             Button::new(id("reject"))
                                 .label("Reject")
+                                .when(keyed, |b| b.child(crate::keymap::key_hint("B")))
                                 .outline()
                                 .xsmall()
                                 .on_click(cx.listener(move |c, _: &ClickEvent, _, cx| {
@@ -1549,6 +1577,9 @@ impl ChatPanel {
         if call.state != ToolCallState::AwaitingConfirm {
             return line.into_any_element();
         }
+        // The keys answer the oldest one that waits.
+        let first = self.convo.pending_confirms().first().map(|c| &c.call_id);
+        let keyed = first == Some(&call.call_id);
         let (allow_id, deny_id) = (call.call_id.clone(), call.call_id.clone());
         v_flex()
             .gap_2()
@@ -1556,6 +1587,10 @@ impl ChatPanel {
             .rounded_md()
             .border_1()
             .border_color(theme.warning)
+            .relative()
+            .when(keyed, |d| {
+                d.child(crate::reading_cursor::mark(cx, |p, b| p.call_at = Some(b)))
+            })
             .child(div().text_sm().child("Claude wants to make a change:"))
             .child(line)
             .child(
@@ -1564,6 +1599,7 @@ impl ChatPanel {
                     .child(
                         Button::new(SharedString::from(format!("allow-{ix}-{j}")))
                             .label("Allow")
+                            .when(keyed, |b| b.child(crate::keymap::key_hint("Alt+Y")))
                             .primary()
                             .xsmall()
                             .on_click(cx.listener(move |p, _: &ClickEvent, _, cx| {
@@ -1573,6 +1609,7 @@ impl ChatPanel {
                     .child(
                         Button::new(SharedString::from(format!("deny-{ix}-{j}")))
                             .label("Deny")
+                            .when(keyed, |b| b.child(crate::keymap::key_hint("Alt+N")))
                             .outline()
                             .xsmall()
                             .on_click(cx.listener(move |p, _: &ClickEvent, _, cx| {
@@ -1581,6 +1618,47 @@ impl ChatPanel {
                     ),
             )
             .into_any_element()
+    }
+
+    /// Before a key acts on a card: false when it was not on screen whole. The view goes there.
+    fn shown(&self, at: Option<gpui::Bounds<gpui::Pixels>>, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        at.is_some_and(|b| crate::reading_cursor::bring_into_view(&self.scroll, b))
+    }
+
+    /// The draft card the keys act on: on the message at the cursor, or else the oldest open one.
+    fn keyed_card(&self) -> Option<(MessageId, String)> {
+        let open = |m: &ChatMessage| {
+            let mut cards = m.proposals.iter();
+            let p = cards.find(|p| self.drafts.contains_key(&format!("{}/{}", m.id, p.id)))?;
+            Some((m.id.clone(), p.id.clone()))
+        };
+        let here = match self.at() {
+            Some(Stop::Message(i)) => self.convo.messages.get(i).and_then(open),
+            _ => None,
+        };
+        here.or_else(|| self.convo.messages.iter().find_map(open))
+    }
+
+    /// Asks the `i`th suggestion of an empty chat. False when there is none.
+    fn suggest(&mut self, i: usize, cx: &mut Context<Self>) -> bool {
+        let q = suggestions(self.context().as_ref()).into_iter().nth(i);
+        let Some(q) = q.filter(|_| self.convo.messages.is_empty()) else {
+            return false;
+        };
+        self.refresh_context(cx);
+        self.ask(q.to_owned(), cx);
+        true
+    }
+
+    fn answer_first(&mut self, allow: bool, cx: &mut Context<Self>) {
+        if !self.shown(self.call_at, cx) {
+            return;
+        }
+        let waiting = self.convo.pending_confirms();
+        if let Some(id) = waiting.first().map(|c| c.call_id.clone()) {
+            self.confirm(id, allow, cx);
+        }
     }
 
     fn empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1594,11 +1672,11 @@ impl ChatPanel {
             col = col.child(
                 Button::new(("chat-suggest", i))
                     .label(q)
+                    .child(crate::keymap::key_hint(&(i + 1).to_string()))
                     .outline()
                     .small()
                     .on_click(cx.listener(move |p, _, _, cx| {
-                        p.refresh_context(cx);
-                        p.ask(q.to_owned(), cx)
+                        p.suggest(i, cx);
                     })),
             );
         }
@@ -1618,6 +1696,7 @@ impl ChatPanel {
                 .child(
                     Button::new("chat-drop-context")
                         .icon(IconName::Close)
+                        .tooltip("Leave the screen out  C")
                         .ghost()
                         .xsmall()
                         .on_click(cx.listener(|p, _, _, cx| {
@@ -1628,6 +1707,7 @@ impl ChatPanel {
                 .into_any_element(),
             (Some(_), false) => Button::new("chat-add-context")
                 .label("Include screen")
+                .child(crate::keymap::key_hint("C"))
                 .ghost()
                 .xsmall()
                 .on_click(cx.listener(|p, _, _, cx| {
@@ -1645,6 +1725,7 @@ impl ChatPanel {
             let (this, current) = (this.clone(), self.model.clone());
             Button::new("chat-model")
                 .label(self.model.clone())
+                .child(crate::keymap::key_hint("M"))
                 .ghost()
                 .xsmall()
                 .tooltip("Model for Ask Claude  (m, with the panel focused, picks the next)")
@@ -1671,6 +1752,7 @@ impl ChatPanel {
             });
             Button::new("chat-effort")
                 .label(label)
+                .child(crate::keymap::key_hint("E"))
                 .ghost()
                 .xsmall()
                 .tooltip("Effort for Ask Claude  (e, with the panel focused, picks the next)")
@@ -1781,6 +1863,7 @@ impl Render for ChatPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keyed = self.focus.is_focused(window);
         self.sync_drafts(window, cx);
+        (self.card_at, self.call_at) = (None, None);
         let theme = cx.theme().clone();
         let mut list = v_flex()
             .id("chat-messages")
@@ -1855,6 +1938,37 @@ impl Render for ChatPanel {
             p.set_model(None, Some(picks[at].clone()), cx);
         }))
         .on_action(cx.listener(|p, _: &SearchChats, w, cx| p.pick_chat(true, w, cx)))
+        .on_action(cx.listener(|p, _: &AllowCall, _, cx| p.answer_first(true, cx)))
+        .on_action(cx.listener(|p, _: &DenyCall, _, cx| p.answer_first(false, cx)))
+        .on_action(cx.listener(|p, _: &PostDraft, _, cx| {
+            if let Some((m, c)) = p.keyed_card().filter(|_| p.shown(p.card_at, cx)) {
+                p.decide_card(m, c, true, cx)
+            }
+        }))
+        .on_action(cx.listener(|p, _: &RejectDraft, _, cx| {
+            if let Some((m, c)) = p.keyed_card().filter(|_| p.shown(p.card_at, cx)) {
+                p.decide_card(m, c, false, cx)
+            }
+        }))
+        .on_action(cx.listener(|p, _: &PlainWords, _, cx| {
+            if let Some((m, c)) = p.keyed_card().filter(|_| p.shown(p.card_at, cx)) {
+                p.plain_words(m, c, cx)
+            }
+        }))
+        .on_action(cx.listener(|p, _: &CopyMessage, _, cx| {
+            let at = match p.at() {
+                Some(Stop::Message(i) | Stop::Tool(i, _) | Stop::Link(i, _)) => Some(i),
+                _ => None,
+            };
+            let text = at.and_then(|i| copy_text(p.convo.messages.get(i)?));
+            if let Some(t) = text {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(t));
+            }
+        }))
+        .on_action(cx.listener(|p, _: &ToggleContext, _, cx| {
+            p.include_context = !p.include_context;
+            cx.notify();
+        }))
         .on_action(cx.listener(|p, _: &PickLink, window, cx| {
             // Through the same channel a click uses, so pabrica links open in the app.
             let links = p
@@ -1878,6 +1992,17 @@ impl Render for ChatPanel {
         .on_key_down(cx.listener(|p, ev: &gpui::KeyDownEvent, window, cx| {
             let k = &ev.keystroke;
             let vim = crate::keymap::ActiveKeys::get(cx).vim();
+            let digit = k
+                .key
+                .parse::<usize>()
+                .ok()
+                .filter(|_| !k.modifiers.modified());
+            if let Some(i) = digit.and_then(|d| d.checked_sub(1))
+                && p.focus.is_focused(window)
+                && p.suggest(i, cx)
+            {
+                return cx.stop_propagation();
+            }
             if vim && k.key == "i" && !k.modifiers.modified() && p.focus.is_focused(window) {
                 p.start_typing(window, cx);
                 cx.stop_propagation();

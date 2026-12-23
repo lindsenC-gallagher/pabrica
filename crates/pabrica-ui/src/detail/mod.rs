@@ -9,6 +9,7 @@ mod ghplus;
 mod left_tests;
 #[cfg(test)]
 mod load_tests;
+mod more_keys;
 mod pr_page;
 mod questions;
 mod remote;
@@ -1241,6 +1242,9 @@ impl DetailPane {
     /// rejects the first decision still waiting, with a note.
     fn decide(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
         use pabrica_core::BlockReason;
+        if self.decide_reply(yes, cx) {
+            return;
+        }
         let Some(t) = &self.task else { return };
         let task = &t.view.task;
         if task.status == TaskStatus::Closed {
@@ -1251,11 +1255,7 @@ impl DetailPane {
             TaskKind::HumanReview => self.send_back(cx),
             TaskKind::Signoff if yes => self.approve(cx),
             TaskKind::Signoff => {
-                let waiting = signoff::ordered(&self.signoff.decisions)
-                    .into_iter()
-                    .find(|d| d.awaits_signoff())
-                    .map(|d| d.id.clone());
-                if let Some(id) = waiting {
+                if let Some(id) = self.first_decision() {
                     self.start_reject(id, window, cx);
                 }
             }
@@ -1299,6 +1299,9 @@ impl DetailPane {
 
     /// `e`: the row title or the task description, as a click on it does.
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit_thread_reply(window, cx) {
+            return;
+        }
         match self.target {
             DetailTarget::Row(_) => self.edit_title(window, cx),
             DetailTarget::Task(_) => {
@@ -1688,6 +1691,7 @@ impl Render for DetailPane {
         let pane =
             crate::reading_cursor::on_moves(v_flex().id("detail-pane"), cx, Self::move_cursor);
         let pane = crate::reading_cursor::on_sections(pane, cx, Self::jump_section);
+        let pane = more_keys::bind(pane, cx);
         let keyed = self.focus.contains_focused(window, cx);
         let pane = pane
             .relative()
@@ -1751,7 +1755,11 @@ impl Render for DetailPane {
             .on_action(cx.listener(|this, _: &k::CloseTask, _, cx| this.close_task(cx)))
             .on_action(cx.listener(|this, _: &k::StartTask, _, cx| this.start_task(cx)))
             .on_action(cx.listener(|this, _: &k::TryAgain, _, cx| this.retry(false, cx)))
-            .on_action(cx.listener(|this, _: &k::StartOver, _, cx| this.retry(true, cx)))
+            .on_action(cx.listener(|this, _: &k::StartOver, _, cx| {
+                if !this.run_again(cx) {
+                    this.retry(true, cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &k::LeaveInput, w, cx| this.leave_input(w, cx)))
             .on_action(cx.listener(|this, _: &k::Edit, w, cx| this.edit(w, cx)))
             .on_action(cx.listener(|this, _: &k::Files, _, cx| this.open_files(cx)))

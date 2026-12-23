@@ -23,6 +23,44 @@ gpui::actions!(
     ]
 );
 
+/// Tells `V` where the `relative` element it is in was drawn.
+pub fn mark<V: 'static>(
+    cx: &Context<V>,
+    set: fn(&mut V, gpui::Bounds<Pixels>),
+) -> impl IntoElement + use<V> {
+    let view = cx.entity().downgrade();
+    gpui::canvas(
+        move |b, _, cx| {
+            let _ = view.update(cx, |v, _| set(v, b));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// Whether `b`, as last drawn, shows in `scroll`. If it does not, it scrolls there. Of one that
+/// is too tall, the end must show.
+pub fn bring_into_view(scroll: &ScrollHandle, b: gpui::Bounds<Pixels>) -> bool {
+    let (view, slack) = (scroll.bounds(), px(1.));
+    let tall = b.size.height > view.size.height;
+    let shown = if tall {
+        b.bottom() <= view.bottom() + slack && b.bottom() >= view.center().y
+    } else {
+        b.top() >= view.top() - slack && b.bottom() <= view.bottom() + slack
+    };
+    if !shown {
+        let up = !tall && b.top() < view.top();
+        let by = if up {
+            view.top() - b.top()
+        } else {
+            view.bottom() - b.bottom()
+        };
+        scroll.set_offset(scroll.offset() + point(px(0.), by));
+    }
+    shown
+}
+
 /// Ctrl+F and Ctrl+B, and PageDown and PageUp, for a pane that does not use them for anything else.
 pub fn page_bindings(context: &'static str) -> Vec<KeyBinding> {
     let c = Some(context);

@@ -7,6 +7,9 @@ use pabrica_core::fixtures::{FakeEngine, FakeState};
 use super::Workspace;
 use crate::keymap::{self, KeymapStyle};
 
+#[path = "keyboard_tests/answers.rs"]
+mod answers;
+
 /// The fake engine behind the window, for [`settle`].
 struct TestEngine(pabrica_core::EngineHandle);
 

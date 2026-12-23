@@ -1,0 +1,254 @@
+//! Keys for the pane's less common buttons: the `m` chords on a PR, and lists picked by key.
+
+use std::rc::Rc;
+
+use gpui::{Context, Div, Focusable as _, InteractiveElement as _, Stateful, Window};
+use pabrica_core::ghplus::PrSkillKind;
+use pabrica_core::{BlockReason, Command, EntityRef, TaskKind, TaskStatus, WorkItemRef};
+
+use super::{DetailPane, DetailTarget, checks, remote, signoff, snooze, views};
+use crate::keymap::detail as k;
+use crate::link_picker::{Item, open_titled};
+
+type Act = Rc<dyn Fn(&mut DetailPane, &mut Context<DetailPane>)>;
+
+pub(super) fn bind(pane: Stateful<Div>, cx: &mut Context<DetailPane>) -> Stateful<Div> {
+    pane.on_action(cx.listener(|p, _: &k::CloseRow, w, cx| p.close_row(w, cx)))
+        .on_action(cx.listener(|p, _: &k::Assign, w, cx| p.pick_agent(w, cx)))
+        .on_action(cx.listener(|p, _: &k::TakeOver, w, cx| {
+            if p.terminal().is_some() {
+                p.hand_back(cx);
+                w.focus(&p.focus, cx);
+            } else {
+                p.take_over(w, cx)
+            }
+        }))
+        .on_action(cx.listener(|p, _: &k::NotYet, w, cx| p.pick_snooze(w, cx)))
+        .on_action(cx.listener(|p, _: &k::WaitsOn, w, cx| p.pick_dep(w, cx)))
+        .on_action(cx.listener(|p, _: &k::DropText, w, cx| p.drop_text(w, cx)))
+        .on_action(cx.listener(|p, _: &k::AcceptDecision, _, cx| {
+            let Some(id) = p.first_decision() else { return };
+            match p.tab {
+                0 => p.accept(id, cx),
+                _ => p.set_tab(0, cx),
+            }
+        }))
+        .on_action(cx.listener(|p, _: &k::CheckDescription, w, cx| {
+            let body = p.pr.as_ref().map(|d| d.body_md.as_str());
+            if body.is_some_and(|b| !pabrica_core::description_opted_out(b)) {
+                p.ask_about_pr(checks::DESCRIPTION_PROMPT, w, cx)
+            }
+        }))
+        .on_action(cx.listener(|p, _: &k::CheckWorkItem, w, cx| {
+            if let Some(wi) = p.linked_work_item() {
+                p.ask_about_pr(&checks::work_item_prompt(&wi), w, cx)
+            }
+        }))
+        .on_action(cx.listener(|p, _: &k::Summarise, _, cx| p.run_skill(PrSkillKind::Summary, cx)))
+        .on_action(cx.listener(|p, _: &k::Review, _, cx| p.run_skill(PrSkillKind::Review, cx)))
+        .on_action(cx.listener(|p, _: &k::SummaryPage, _, cx| p.open_summary_page(cx)))
+        .on_action(cx.listener(|p, _: &k::ResolvedThreads, _, cx| {
+            p.show_resolved_threads = !p.show_resolved_threads;
+            cx.notify();
+        }))
+        .on_action(cx.listener(|p, _: &k::Translations, _, cx| {
+            p.ghplus.show_translations = !p.ghplus.show_translations;
+            cx.notify();
+        }))
+        .on_action(cx.listener(|p, _: &k::DraftComment, w, cx| p.draft_comment(w, cx)))
+        .on_action(cx.listener(|p, _: &k::DraftReply, w, cx| p.draft_reply(w, cx)))
+}
+
+impl DetailPane {
+    fn pick(
+        &self,
+        title: &'static str,
+        picks: Vec<(String, Act)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if picks.is_empty() {
+            return;
+        }
+        let me = cx.entity().downgrade();
+        let items = picks.into_iter().map(|(label, act)| {
+            let me = me.clone();
+            Item {
+                label,
+                does: Rc::new(move |window, cx| {
+                    let _ = me.update(cx, |p, cx| {
+                        window.focus(&p.focus, cx);
+                        act(p, cx)
+                    });
+                }),
+            }
+        });
+        open_titled(title, items.collect(), false, window, cx);
+    }
+
+    /// Who runs the task, or the row's tasks.
+    fn pick_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut picks: Vec<(String, Act)> = Vec::new();
+        match (&self.target, &self.task, &self.row) {
+            (DetailTarget::Task(_), Some(t), _) if t.view.task.is_open() => {
+                for (name, who) in views::assign_choices(&t.roster, t.view.task.kind) {
+                    picks.push((name, Rc::new(move |p, cx| p.assign(who.clone(), cx))));
+                }
+            }
+            (DetailTarget::Row(_), _, Some(r)) if r.view.row.is_open() => {
+                for (name, who) in views::row_agent_choices(&r.roster) {
+                    picks.push((name, Rc::new(move |p, cx| p.set_row_agent(who.clone(), cx))));
+                }
+            }
+            _ => {}
+        }
+        let title = "Which agent?  (j k move · Enter picks · 1-9 picks · Esc closes)";
+        self.pick(title, picks, window, cx);
+    }
+
+    fn pick_snooze(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = self.task.as_ref().map(|t| &t.view.task);
+        if !task.is_some_and(|t| t.kind == TaskKind::Merge && t.is_open()) {
+            return;
+        }
+        let picks = snooze::Snooze::ALL.into_iter().map(|s| {
+            let act: Act = Rc::new(move |p, cx| p.snooze(s, cx));
+            (s.label().to_string(), act)
+        });
+        let title = "Snooze the merge until?  (j k move · Enter picks · 1-9 picks · Esc closes)";
+        self.pick(title, picks.collect(), window, cx);
+    }
+
+    fn pick_dep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let deps = self.task.as_ref().map(|t| views::waits_on(&t.deps));
+        let picks = deps.into_iter().flatten().map(|(id, line)| {
+            let act: Act = Rc::new(move |p, cx| p.open(DetailTarget::Task(id.clone()), cx));
+            (line, act)
+        });
+        let title = "This task waits on  (j k move · Enter opens · 1-9 opens · Esc closes)";
+        self.pick(title, picks.collect(), window, cx);
+    }
+
+    /// Cancel: throws away the text of the box being typed in.
+    fn drop_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if (self.desc_edit.iter()).any(|i| i.focus_handle(cx).is_focused(window)) {
+            return self.cancel_description(window, cx);
+        }
+        if (self.signoff.note.iter()).any(|i| i.focus_handle(cx).is_focused(window)) {
+            self.signoff.rejecting = None;
+            self.signoff.note = None;
+        } else if (self.thread_reply.iter()).any(|r| r.input.focus_handle(cx).is_focused(window)) {
+            self.thread_reply = None;
+        } else {
+            return cx.propagate();
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// The first decision on a Signoff that waits for me: the one the keys act on.
+    pub(super) fn first_decision(&self) -> Option<pabrica_core::DecisionId> {
+        let task = &self.task.as_ref()?.view.task;
+        if task.kind != TaskKind::Signoff || task.status == TaskStatus::Closed {
+            return None;
+        }
+        signoff::ordered(&self.signoff.decisions)
+            .into_iter()
+            .find(|d| d.awaits_signoff())
+            .map(|d| d.id.clone())
+    }
+
+    /// The work item of the row, or the one the PR names with `AB#`.
+    pub(super) fn linked_work_item(&self) -> Option<WorkItemRef> {
+        let row = self.row.as_ref();
+        row.and_then(|r| r.view.row.work_item.clone()).or_else(|| {
+            let (provider, project) = self.ado.clone()?;
+            let d = self.pr.as_ref()?;
+            let s = &d.snapshot;
+            let id = *checks::ab_ids(&s.title, &s.head_branch, &d.body_md).first()?;
+            Some(WorkItemRef {
+                provider: provider.into(),
+                project,
+                id,
+            })
+        })
+    }
+
+    fn ask_about_pr(&self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(s) = &self.pr_snap {
+            remote::ask(
+                &EntityRef::Pr(s.pr.clone()),
+                Some(prompt),
+                "key",
+                window,
+                cx,
+            );
+        }
+    }
+
+    /// A review finding as a comment draft; a list when there are several.
+    fn draft_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = &self.pr_snap else { return };
+        let pr = EntityRef::Pr(s.pr.clone());
+        let found = self.ghplus.findings.iter().flat_map(|f| &f.items);
+        let items = found.map(|it| {
+            let (pr, prompt) = (pr.clone(), it.comment_prompt());
+            Item {
+                label: it.title.clone(),
+                does: Rc::new(move |w, cx| remote::ask(&pr, Some(&prompt), "key", w, cx)),
+            }
+        });
+        let items: Vec<Item> = items.collect();
+        match items.as_slice() {
+            [] => {}
+            [one] => (one.does.clone())(window, cx),
+            _ => {
+                let title =
+                    "Draft a comment for  (j k move · Enter picks · 1-9 picks · Esc closes)";
+                open_titled(title, items, false, window, cx)
+            }
+        }
+    }
+
+    /// A reply draft for the open thread the cursor is on, or else the first one.
+    fn draft_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let marks = self.thread_ys();
+        let on = (marks.iter().rev()).find(|(_, y)| *y <= self.cursor.y + 1.);
+        let at = on.or(marks.first()).map(|(i, _)| *i);
+        let threads = self.pr.as_ref().map(|d| &d.threads);
+        if let Some(t) = at.and_then(|i| threads?.get(i)) {
+            self.ask_about_pr(&remote::reply_prompt(t), window, cx);
+        }
+    }
+
+    /// `a` and `b` while my reply waits to be posted: post it, or throw it away. False when none does.
+    pub(super) fn decide_reply(&mut self, yes: bool, cx: &mut Context<Self>) -> bool {
+        let Some(r) = self.thread_reply.as_ref().filter(|r| r.draft.is_some()) else {
+            return false;
+        };
+        if r.sending || !self.draft_shown(cx) {
+            return true;
+        }
+        match yes {
+            true => self.send_thread_reply(cx),
+            false => self.discard_thread_reply(cx),
+        }
+        true
+    }
+
+    /// A finished agent task, done again from the start. False when this is not one.
+    pub(super) fn run_again(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(t) = &self.task else { return false };
+        let task = &t.view.task;
+        let failed = matches!(task.block, Some(BlockReason::AgentFailed { .. }));
+        if task.is_open() || failed || !views::can_run_again(task.kind) {
+            return false;
+        }
+        let cmd = Command::TaskReopen {
+            id: task.id.clone(),
+            note: Some(views::RUN_AGAIN_NOTE.into()),
+        };
+        self.run(vec![cmd], "Running again", cx);
+        true
+    }
+}
