@@ -202,30 +202,36 @@ pub async fn send(
         // It may quote the URL.
         .map_err(|e| EngineError::new(ErrorCode::Remote, hider.hide(&e.to_string()).0))?;
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let size = resp.body.len() as u64;
-    let (body, binary) = match String::from_utf8(resp.body) {
-        Ok(s) => (s, false),
-        Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
-    };
-    let mut hidden = false;
-    let mut hide = |text: &str| {
-        let (out, any) = hider.hide(text);
-        hidden |= any;
-        out
-    };
-    let headers = resp.headers.iter().map(|(k, v)| (hide(k), hide(v)));
-    let headers = headers.collect();
-    let body = hide(&body);
-    Ok(RestResponse {
-        status: resp.status,
-        headers,
-        body,
-        binary,
-        size,
-        elapsed_ms,
-        request: hide_plain(&hider.hide(&req.label()).0),
-        hidden,
-    })
+    let label = req.label();
+    // A body can be 32 MB, so this stays off the async threads.
+    let read = tokio::task::spawn_blocking(move || {
+        let size = resp.body.len() as u64;
+        let (body, binary) = match String::from_utf8(resp.body) {
+            Ok(s) => (s, false),
+            Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
+        };
+        let mut hidden = false;
+        let mut hide = |text: &str| {
+            let (out, any) = hider.hide(text);
+            hidden |= any;
+            out
+        };
+        let headers = resp.headers.iter().map(|(k, v)| (hide(k), hide(v)));
+        let headers = headers.collect();
+        let body = hide(&body);
+        RestResponse {
+            status: resp.status,
+            headers,
+            body,
+            binary,
+            size,
+            elapsed_ms,
+            request: hide_plain(&hider.hide(&label).0),
+            hidden,
+        }
+    });
+    read.await
+        .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
 }
 
 #[cfg(test)]

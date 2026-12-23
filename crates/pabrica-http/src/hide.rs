@@ -1,5 +1,7 @@
 //! Takes secrets out of text from outside, such as a server's reply, in the forms they come in.
 
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, Input, MatchKind};
+
 use crate::{HIDDEN, looks_secret};
 
 /// Shorter secrets are left alone: hiding every `1234` would spoil the text and give it away.
@@ -7,41 +9,81 @@ pub const MIN_HIDDEN: usize = 6;
 
 /// The secrets to look for, as they are and as Base64.
 pub struct Hider {
-    needles: Vec<(Vec<char>, bool)>,
+    needles: Vec<Needle>,
+    /// Finds where a needle may start, so only those places are checked in full.
+    starts: Option<AhoCorasick>,
 }
+
+struct Needle {
+    /// Each character's written forms.
+    chars: Vec<Vec<Form>>,
+    base64: bool,
+}
+
+/// One way to write a character: itself, or encoded, when upper and lower case mean the same.
+enum Form {
+    Itself(String),
+    Encoded(String),
+}
+
+/// Enough characters to make a chance match rare.
+const START: usize = 3;
 
 impl Hider {
     pub fn new(secrets: impl IntoIterator<Item = String>) -> Self {
-        let mut needles = Vec::new();
+        let mut all: Vec<(String, bool)> = Vec::new();
         for s in secrets {
             let s = s.trim();
             if s.chars().count() < MIN_HIDDEN {
                 continue;
             }
-            needles.push((s.chars().collect(), false));
-            for b in base64_forms(s.as_bytes()) {
-                needles.push((
-                    b.replace('+', "-").replace('/', "_").chars().collect(),
-                    true,
-                ));
-                needles.push((b.chars().collect(), true));
-            }
+            let forms = base64_forms(s.as_bytes());
+            let url = forms.iter().map(|b| b.replace('+', "-").replace('/', "_"));
+            all.push((s.to_owned(), false));
+            all.extend(url.chain(forms.clone()).map(|b| (b, true)));
         }
-        Self { needles }
+        all.sort();
+        all.dedup();
+        let needles: Vec<_> = all
+            .into_iter()
+            .map(|(s, base64)| Needle {
+                chars: s.chars().map(written).collect(),
+                base64,
+            })
+            .collect();
+        let starts: Vec<String> = needles.iter().flat_map(Needle::starts).collect();
+        Self {
+            needles,
+            starts: AhoCorasickBuilder::new()
+                .ascii_case_insensitive(true)
+                .match_kind(MatchKind::LeftmostFirst)
+                .build(&starts)
+                .ok()
+                .filter(|_| !starts.is_empty()),
+        }
     }
 
     /// `text` with every secret as [`HIDDEN`], and whether there was one.
     pub fn hide(&self, text: &str) -> (String, bool) {
+        self.hide_from(text, |at| {
+            let found = self.starts.as_ref()?.find(Input::new(text).range(at..))?;
+            Some(found.start())
+        })
+    }
+
+    /// `next` gives the first place at or after another where a needle may start.
+    fn hide_from(&self, text: &str, next: impl Fn(usize) -> Option<usize>) -> (String, bool) {
         let mut out = String::with_capacity(text.len());
         let (mut at, mut kept) = (0, 0);
-        while let Some(c) = text[at..].chars().next() {
+        while let Some(found) = next(at) {
+            at = found;
             let end = self
                 .needles
                 .iter()
-                .filter_map(|(n, base64)| Some((ends(text, at, n)?, *base64)))
+                .filter_map(|n| Some((n.end(text, at)?, n.base64)))
                 .max();
             let Some((mut end, base64)) = end else {
-                at += c.len_utf8();
+                at += text[at..].chars().next().map_or(1, char::len_utf8);
                 continue;
             };
             let mut start = at;
@@ -66,82 +108,84 @@ impl Hider {
     }
 }
 
-/// Where `needle` ends if it starts at `at`. Each character may be itself, URL-encoded or
-/// escaped as in JSON or HTML.
-fn ends(text: &str, at: usize, needle: &[char]) -> Option<usize> {
-    let mut places = vec![at];
-    for c in needle {
-        let mut next = Vec::new();
-        for p in places {
-            for len in forms(&text[p..], *c).into_iter().flatten() {
-                if !next.contains(&(p + len)) {
-                    next.push(p + len);
+impl Needle {
+    /// Where it ends if it starts at `at`.
+    fn end(&self, text: &str, at: usize) -> Option<usize> {
+        let mut places = vec![at];
+        for forms in &self.chars {
+            let mut next = Vec::new();
+            for p in places {
+                for end in forms.iter().filter_map(|f| Some(p + f.len_in(&text[p..])?)) {
+                    if !next.contains(&end) {
+                        next.push(end);
+                    }
                 }
             }
+            if next.is_empty() {
+                return None;
+            }
+            places = next;
         }
-        if next.is_empty() {
-            return None;
-        }
-        places = next;
+        places.into_iter().max()
     }
-    places.into_iter().max()
+
+    /// Every way to write its first characters.
+    fn starts(&self) -> Vec<String> {
+        let mut out = vec![String::new()];
+        for forms in self.chars.iter().take(START) {
+            let longer = |s: &String| -> Vec<String> {
+                forms.iter().map(|f| format!("{s}{}", f.text())).collect()
+            };
+            out = out.iter().flat_map(longer).collect();
+        }
+        out
+    }
 }
 
-/// The length of each form of `c` that `text` starts with.
-fn forms(text: &str, c: char) -> [Option<usize>; 4] {
-    let itself = text.starts_with(c).then(|| c.len_utf8());
-    let mut out = [itself, None, None, None];
-    match text.as_bytes().first() {
-        Some(b'+') if c == ' ' => out[1] = Some(1),
-        Some(b'%') => {
-            let mut utf8 = [0; 4];
-            let mut rest = text;
-            let all = c.encode_utf8(&mut utf8).bytes().all(|b| {
-                let hex = rest.strip_prefix('%').and_then(|r| r.get(..2));
-                let same = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) == Some(b);
-                rest = rest.get(3..).unwrap_or("");
-                same
-            });
-            out[1] = all.then_some(3 * c.len_utf8());
+impl Form {
+    fn text(&self) -> &str {
+        match self {
+            Self::Itself(s) | Self::Encoded(s) => s,
         }
-        Some(b'\\') => {
-            let after = text.get(1..2).unwrap_or("");
-            let short = match c {
-                '\n' => "n",
-                '\t' => "t",
-                '\r' => "r",
-                '"' => "\"",
-                '\\' => "\\",
-                '/' => "/",
-                _ => "-",
-            };
-            out[1] = (after == short).then_some(2);
-            let mut utf16 = [0; 2];
-            let units = c.encode_utf16(&mut utf16);
-            let all = units.iter().enumerate().all(|(i, u)| {
-                let hex = text
-                    .get(6 * i..6 * i + 6)
-                    .and_then(|h| h.strip_prefix("\\u"));
-                hex.and_then(|h| u16::from_str_radix(h, 16).ok()) == Some(*u)
-            });
-            out[2] = all.then_some(6 * units.len());
-        }
-        Some(b'&') => {
-            let names: &[&str] = match c {
-                '&' => &["&amp;"],
-                '<' => &["&lt;"],
-                '>' => &["&gt;"],
-                '"' => &["&quot;", "&#34;"],
-                '\'' => &["&#39;", "&#x27;", "&apos;"],
-                _ => &[],
-            };
-            out[1] = names
-                .iter()
-                .find(|n| text.starts_with(**n))
-                .map(|n| n.len());
-        }
-        _ => {}
     }
+
+    /// Its length when `text` starts with it.
+    fn len_in(&self, text: &str) -> Option<usize> {
+        let start = text.get(..self.text().len())?;
+        let same = match self {
+            Self::Itself(s) => start == s,
+            Self::Encoded(s) => start.eq_ignore_ascii_case(s),
+        };
+        same.then_some(start.len())
+    }
+}
+
+/// `c` as itself, URL-encoded, and escaped as in JSON or HTML.
+fn written(c: char) -> Vec<Form> {
+    let mut utf16 = [0; 2];
+    let units = c.encode_utf16(&mut utf16).iter();
+    let bytes = c.to_string().into_bytes();
+    let mut out = vec![
+        bytes.iter().map(|b| format!("%{b:02x}")).collect(),
+        units.map(|u| format!("\\u{u:04x}")).collect::<String>(),
+    ];
+    let more: &[&str] = match c {
+        ' ' => &["+"],
+        '\n' => &["\\n"],
+        '\t' => &["\\t"],
+        '\r' => &["\\r"],
+        '\\' => &["\\\\"],
+        '/' => &["\\/"],
+        '"' => &["\\\"", "&quot;", "&#34;"],
+        '&' => &["&amp;"],
+        '<' => &["&lt;"],
+        '>' => &["&gt;"],
+        '\'' => &["&#39;", "&#x27;", "&apos;"],
+        _ => &[],
+    };
+    out.extend(more.iter().map(|s| (*s).to_owned()));
+    let mut out: Vec<_> = out.into_iter().map(Form::Encoded).collect();
+    out.push(Form::Itself(c.to_string()));
     out
 }
 
@@ -249,6 +293,47 @@ mod tests {
         for text in ["Pz8+Pj8/Pj4=", "Pz8-Pj8_Pj4", "Pz8%2BPj8%2FPj4%3D"] {
             assert!(h.hide(text).1, "{text}");
         }
+    }
+
+    /// The quick search skips no place that a check of every place would find.
+    #[test]
+    fn the_quick_search_finds_what_a_check_of_every_place_finds() {
+        let secrets = ["aab/+\"&", "ab%2f<é ", "QUJDREVG"].map(str::to_owned);
+        let h = Hider::new(secrets.clone());
+        let mut parts = vec![
+            "a".to_owned(),
+            "%".into(),
+            "\\".into(),
+            "&".into(),
+            "é".into(),
+        ];
+        for s in &secrets {
+            for n in 0..6 {
+                // Each secret with a mix of its characters' forms.
+                let mix = s.chars().enumerate().map(|(i, c)| {
+                    let forms = written(c);
+                    let t = forms[(i * n + n) % forms.len()].text().to_owned();
+                    if n % 2 == 0 { t } else { t.to_uppercase() }
+                });
+                parts.push(mix.collect());
+            }
+            parts.extend(base64_forms(s.as_bytes()));
+            parts.push(s.clone());
+        }
+        let mut seed = 7_usize;
+        let mut hits = 0;
+        for _ in 0..3000 {
+            let mut text = String::new();
+            for _ in 0..4 {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                text.push_str(&parts[(seed >> 33) % parts.len()]);
+            }
+            let every = |at: usize| (at < text.len()).then_some(at);
+            let slow = h.hide_from(&text, every);
+            assert_eq!(h.hide(&text), slow, "{text}");
+            hits += usize::from(slow.1);
+        }
+        assert!(hits > 1000, "{hits}");
     }
 
     #[test]

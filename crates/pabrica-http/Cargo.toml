@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# Already in the build through `regex`.
+aho-corasick = "1.1"
 pabrica-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
