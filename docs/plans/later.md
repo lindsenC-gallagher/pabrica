@@ -2,6 +2,11 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **CPU as a percentage of the limit (2026-12-23).** "change the cpu to be a percentage of 100%. 100% means it is using all its cores. i dont want to remember whats the max for a service". The "CPU by pod" panel of the overview dashboard (DevOps, Dashboards) shows cores.
+  - **Show:** CPU used divided by the CPU limit of the pod, so 100% means every core it may use. The axis starts at 0.
+  - **No limit set:** say so. Do not show a made-up percentage.
+  - **Check first:** the limit needs `kube_pod_container_resource_limits` in Prometheus, for every region.
+
 - **Notifications side bar: a way to pin it (2026-12-23).** "notifications side bar no way to pin it like the other side bars". Give it the same pin button, key and saved state as the detail pane and Ask Claude.
 
 - **Left over from the second demo walkthrough (2026-12-23, build 3f4c8ea).**
