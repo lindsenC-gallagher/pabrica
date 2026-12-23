@@ -42,6 +42,28 @@ pub fn short_number(v: f64) -> String {
     format!("{t}{s}")
 }
 
+/// A value with its unit: `12 req/s`, but `45%`.
+fn with_unit(v: f64, unit: &str) -> String {
+    match unit {
+        "" => short_number(v),
+        "%" => format!("{}%", short_number(v)),
+        _ => format!("{} {unit}", short_number(v)),
+    }
+}
+
+/// The value axis: from 0, or below it for negative values. Percentages always reach 100, so a
+/// line's height says how full it is.
+fn axis(values: impl Iterator<Item = f64>, unit: &str) -> (f64, f64) {
+    let (lo, hi) = values.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    if unit == "%" {
+        (lo.min(0.0), hi.max(100.0))
+    } else if lo >= hi {
+        (lo - 1.0, hi + 1.0)
+    } else {
+        (lo.min(0.0), hi)
+    }
+}
+
 /// Puts the environment's name in place of `$environment`, as a Grafana variable, so one file serves them all.
 pub fn with_environment(query: &str, env: &str) -> String {
     query.replace("$environment", env)
@@ -407,11 +429,11 @@ impl DevopsPage {
                         let v = series
                             .iter()
                             .find_map(latest)
-                            .map_or("-".into(), short_number);
+                            .map_or("-".into(), |v| with_unit(v, &unit));
                         div()
                             .text_3xl()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("{v} {unit}"))
+                            .child(v)
                             .into_any_element()
                     }
                     PanelKind::Table => {
@@ -421,15 +443,12 @@ impl DevopsPage {
                                 h_flex()
                                     .gap_2()
                                     .child(div().flex_1().truncate().child(s.legend.clone()))
-                                    .child(
-                                        latest(s).map_or("-".into(), short_number)
-                                            + &format!(" {unit}"),
-                                    ),
+                                    .child(latest(s).map_or("-".into(), |v| with_unit(v, &unit))),
                             );
                         }
                         rows.into_any_element()
                     }
-                    PanelKind::Timeseries => self.timeseries(ix, p, series, &colors, cx),
+                    PanelKind::Timeseries => self.timeseries(ix, p, series, &unit, &colors, cx),
                 },
             };
             grid = grid.child(
@@ -548,6 +567,7 @@ impl DevopsPage {
         dash: usize,
         panel: usize,
         series: &[MetricSeries],
+        unit: &str,
         colors: &[gpui::Hsla; 5],
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -566,15 +586,13 @@ impl DevopsPage {
             .copied()
             .filter(|(_, s)| pick.shows(&legend_name(s)))
             .collect();
-        let (lo, hi) = shown
-            .iter()
-            .flat_map(|(_, s)| s.points.iter().map(|p| p.1))
-            .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
-        let (lo, hi) = if lo >= hi {
-            (lo - 1.0, hi + 1.0)
-        } else {
-            (lo.min(0.0), hi)
-        };
+        let values = (shown.iter()).flat_map(|(_, s)| s.points.iter().map(|p| p.1));
+        let (lo, hi) = axis(values, unit);
+        // Other units are in the panel's title.
+        let percent = unit == "%";
+        let tick = if percent { "%" } else { "" };
+        // The 10 px is the chart default. Without it 100% is the top line, so ticks fall on 25%.
+        let headroom = if percent { 0. } else { 10. };
         let mut stack = div().relative().h(px(180.));
         for (n, (i, s)) in shown.iter().enumerate() {
             let first = n == 0;
@@ -592,12 +610,14 @@ impl DevopsPage {
                         .x(time)
                         .y(|p| p.1)
                         .y_domain(lo, hi)
+                        .y_padding(headroom, 0.)
                         .stroke(colors[i % colors.len()])
                         .linear()
                         .name(s.legend.clone())
                         .grid(first)
                         .y_axis(true)
-                        .y_tick_format(short_number)
+                        .y_tick_format(move |v| with_unit(v, tick))
+                        .tooltip_value(move |_, v| with_unit(v, tick).into())
                         .x_tick_count(6)
                         .interactive(first)
                         .tooltip_title(move |p| {
@@ -651,7 +671,18 @@ impl DevopsPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{LegendPick, short_number};
+    use super::{LegendPick, axis, short_number, with_unit};
+
+    #[test]
+    fn a_percentage_reads_45_and_its_axis_runs_from_0_to_100() {
+        assert_eq!(with_unit(45.0, "%"), "45%");
+        assert_eq!(with_unit(12.0, "req/s"), "12 req/s");
+        assert_eq!(with_unit(12.0, ""), "12");
+        assert_eq!(axis([18.0, 22.0].into_iter(), "%"), (0.0, 100.0));
+        assert_eq!(axis([130.0].into_iter(), "%"), (0.0, 130.0));
+        assert_eq!(axis([18.0, 22.0].into_iter(), "cores"), (0.0, 22.0));
+        assert_eq!(axis([5.0].into_iter(), "cores"), (4.0, 6.0));
+    }
 
     #[test]
     fn a_legend_click_shows_one_line_and_ctrl_click_adds_or_removes_one() {

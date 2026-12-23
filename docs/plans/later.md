@@ -16,9 +16,11 @@ Ideas and leftovers we agreed to park. Newest first.
 - **PRs page: grey out drafts (2026-12-23).** "drafts in pr page i want to to be greyed out (the bg and the text)". The whole row of a draft PR gets a grey background and grey text, in the light and dark theme. The text must still be readable.
 
 - **CPU as a percentage of the limit (2026-12-23).** "change the cpu to be a percentage of 100%. 100% means it is using all its cores. i dont want to remember whats the max for a service". The "CPU by pod" panel of the overview dashboard (DevOps, Dashboards) shows cores.
-  - **Show:** CPU used divided by the CPU limit of the pod, so 100% means every core it may use. The axis starts at 0.
-  - **No limit set:** say so. Do not show a made-up percentage.
-  - **Check first:** the limit needs `kube_pod_container_resource_limits` in Prometheus, for every region.
+  - **Found:** all three Prometheus servers have `kube_pod_container_resource_limits`, but nearly no pod has a CPU limit. Pods without one: 17 of 18 on integration, 18 of 19 on staging, 26 of 26 on production.
+  - **Decision:** a pod with a limit shows "(% of its limit)" in the legend. A pod without one can use every core of its node, so it shows "(no limit, % of node)".
+  - **Done:** `unit: "%"` shows `45%` on an axis from 0 to 100.
+  - **Left:** put the new query in the user's own `overview.yaml`, once the running app has the new unit. "Memory by pod" still shows bytes.
+  - **To check:** every node these servers list is in `ap-southeast-2`, so no US data was seen. `docs/specs/devops.md` says they cover the US too.
 
 - **Notifications side bar: a way to pin it (2026-12-23).** **Done (2026-12-23).** "notifications side bar no way to pin it like the other side bars". Give it the same pin button, key and saved state as the detail pane and Ask Claude.
 
