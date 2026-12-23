@@ -420,12 +420,16 @@ impl HistoryPage {
         h_flex()
             .px_3()
             .py_2()
-            .gap_3()
+            .gap_x_3()
+            .gap_y_1()
+            .flex_wrap()
             .border_b_1()
             .border_color(theme.border)
             .child(chips)
             .child(
                 div()
+                    .debug_selector(|| "filter-box".into())
+                    .flex_none()
                     .w(gpui::px(240.0))
                     .key_context(FILTER_CONTEXT)
                     // Esc leaves the box with the text kept; Esc again, on the list, clears.
@@ -447,6 +451,7 @@ impl HistoryPage {
             )
             .child(
                 Button::new("hist-clear-all")
+                    .debug_selector(|| "filter-end".into())
                     .label("Clear history")
                     .small()
                     .ghost()

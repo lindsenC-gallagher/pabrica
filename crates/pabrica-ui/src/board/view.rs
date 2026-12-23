@@ -169,9 +169,12 @@ fn toolbar(
         .child(
             h_flex()
                 .gap_2()
+                .flex_wrap()
                 .child(div().flex_1())
                 .child(
                     div()
+                        .debug_selector(|| "filter-box".into())
+                        .flex_none()
                         .w(px(200.0))
                         .key_context(keys::FILTER_CONTEXT)
                         // Esc leaves the box for the board and keeps the text, as Todo and History do.
@@ -193,6 +196,7 @@ fn toolbar(
                 )
                 .child(
                     Button::new("new-row")
+                        .debug_selector(|| "filter-end".into())
                         .label("New row")
                         .small()
                         .primary()

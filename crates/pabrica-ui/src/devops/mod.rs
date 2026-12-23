@@ -2083,8 +2083,11 @@ impl DevopsPage {
         let toolbar = v_flex().px_3().py_2().gap_2().child(kinds).child(
             h_flex()
                 .gap_2()
+                .flex_wrap()
                 .child(
                     div()
+                        .debug_selector(|| "filter-box".into())
+                        .flex_none()
                         .w(px(340.0))
                         .child(Input::new(&self.pod_filter).small()),
                 )
@@ -2100,6 +2103,7 @@ impl DevopsPage {
                 .child(columns_menu)
                 .child(
                     Button::new("devops-pods-refresh")
+                        .debug_selector(|| "filter-end".into())
                         .child(hint(REFRESH_KEYS))
                         .label(if self.pods_busy {
                             "Loading..."
@@ -2892,8 +2896,10 @@ impl DevopsPage {
             .px_3()
             .py_2()
             .gap_2()
+            .flex_wrap()
             .child(
                 div()
+                    .flex_none()
                     .w(px(240.0))
                     .child(Input::new(&self.dash_name).small()),
             )

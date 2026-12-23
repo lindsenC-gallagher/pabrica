@@ -313,6 +313,7 @@ impl DevopsPage {
             .px_3()
             .py_2()
             .gap_2()
+            .flex_wrap()
             .child(
                 div()
                     .text_sm()
@@ -371,6 +372,7 @@ impl DevopsPage {
             )
             .child(
                 div()
+                    .flex_none()
                     .w(px(260.))
                     .child(Input::new(&self.metrics_custom).small()),
             )

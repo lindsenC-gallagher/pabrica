@@ -149,6 +149,8 @@ History page built by S12 (`pabrica-ui/src/history.rs`). The sidebar, `NavStack`
 
 **Shell side done (S10):** the sidebar has Board, Todo, History and Settings with `Ctrl+1` to `Ctrl+4`, badges, Recent (pinned first, state dots, `p` pins), the agents summary and queue toggle, and a footer with the bell, search and Ask Claude. `Ctrl+B` collapses it, `Ctrl+0` focuses it, arrows and Enter drive it. `NavStack` gives `Alt+Left` and `Alt+Right`. The shell shows `HistoryPage` and opens its `OpenEntity` events. `Ctrl+Tab` is not bound yet. The app opens on `app.default_page`, and only the current page is highlighted: hover is fainter, and the keyboard cursor follows the page.
 
+- **Toolbar on a narrow page (2026-12-23):** the toolbar wraps, and the filter box keeps its 240 px. Board, the Kubernetes view and both kinds of dashboard do the same. Test: `a_filter_box_keeps_its_width_and_the_last_button_shows_on_a_narrow_page`.
+
 **Left**
 
 - **Deleted targets** are not greyed out yet. That needs an engine flag on `HistoryEntry`.
