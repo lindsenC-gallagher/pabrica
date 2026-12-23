@@ -67,6 +67,8 @@ impl Default for Keyboard {
 }
 
 impl Keyboard {
+    // Only Windows tells the app about keys in a page.
+    #[cfg(windows)]
     pub fn press(&self, chord: Chord) {
         let mut all = self.presses.borrow_mut();
         all.retain(|(_, at)| at.elapsed() < KEPT);
@@ -81,6 +83,7 @@ impl Keyboard {
         found.map(|i| all.remove(i)).is_some()
     }
 
+    #[cfg(windows)]
     pub fn focus(&self, on: bool) {
         self.focused.set(on);
     }
