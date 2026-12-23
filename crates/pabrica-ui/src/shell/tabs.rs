@@ -184,6 +184,31 @@ impl Workspace {
         tab.or(pin).or(prs).cloned()
     }
 
+    /// Whether chat and notifications dock beside a web page whatever their pin says.
+    pub(super) fn panels_dock_by_web(&self, cx: &gpui::App) -> bool {
+        // On the PRs page an open detail pane shares the side, as on the other pages.
+        let tab = self.active_tab.is_some() || self.active_pin.is_some();
+        self.shown_web(cx).is_some() && (tab || self.detail.is_none())
+    }
+
+    /// An app action from a web page's toolbar, or its key pressed in the page (`in_page`).
+    pub(super) fn run_from_page(
+        &mut self,
+        name: &'static str,
+        in_page: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_named(name, window, cx);
+        // The key closed the panel: the page it was pressed in keeps the keys.
+        if in_page
+            && !self.chat_open
+            && let Some(p) = self.shown_web(cx)
+        {
+            p.read(cx).focus_page();
+        }
+    }
+
     /// Ctrl+Tab: the next of the app and its web tabs, wrapping round.
     pub(super) fn step_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
         let at = self.active_tab.map_or(0, |i| i + 1);

@@ -23,6 +23,7 @@ use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, Wind
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 use super::cover;
+use crate::keymap::ActiveKeys;
 
 /// What the web view reports back to the pane.
 enum Report {
@@ -70,6 +71,8 @@ pub struct WebPane {
     /// The key settings the page last got, so only a change is sent.
     keys: pabrica_config::WebKeysConfig,
     _keys: gpui::Subscription,
+    /// Too narrow for labels on the toolbar.
+    narrow: Cell<bool>,
     /// Set on the PRs page: links leave the inbox for app tabs, and rows get pabrica's line.
     inbox: Option<crate::prs::InboxMode>,
 }
@@ -132,12 +135,21 @@ impl WebPane {
                         executor.timer(Duration::from_millis(50)).await;
                     }
                     let policy = cx.update(|cx| super::policy(cx));
+                    let app_keys = cx.update(|cx| super::keys::app_script(&ActiveKeys::get(cx)));
                     start(
                         platform::browser_args(&policy.ado_hosts),
                         &IN_USE,
                         |args| {
                             let tx = tx.clone();
-                            build(&home, &p, context, tx, &policy, args, mode.as_ref())
+                            build(
+                                &home,
+                                &p,
+                                context,
+                                tx,
+                                &policy,
+                                (args, &app_keys),
+                                mode.as_ref(),
+                            )
                         },
                         async || executor.timer(Duration::from_millis(500)).await,
                     )
@@ -196,6 +208,11 @@ impl WebPane {
                 cx.notify();
             }
         });
+        let app_keys = cx.observe_global::<ActiveKeys>(|this, cx| {
+            let js = super::keys::app_update_script(&ActiveKeys::get(cx));
+            this.with_view(|v| v.evaluate_script(&js));
+            cx.notify();
+        });
         let address = cx.new(|cx| InputState::new(window, cx).default_value(url.clone()));
         let typed = cx.subscribe_in(&address, window, |this, _, ev, window, cx| match ev {
             InputEvent::PressEnter { secondary, .. } => this.go_to_address(*secondary, window, cx),
@@ -221,7 +238,8 @@ impl WebPane {
             _build: build_task,
             _pump: pump,
             keys: super::policy(cx).keys,
-            _keys: keys,
+            _keys: gpui::Subscription::join(keys, app_keys),
+            narrow: Cell::new(false),
             inbox,
         }
     }
@@ -284,6 +302,8 @@ impl WebPane {
                     self.load(url);
                 }
             }
+            #[cfg(test)]
+            Err(_) if cx.has_global::<KeepTabs>() => {}
             Err(e) => {
                 eprintln!("pabrica: web view: {e}");
                 let p = serde_json::json!({ "error": e.to_string() });
@@ -328,7 +348,12 @@ impl WebPane {
                 let p = serde_json::json!({ "key": k });
                 crate::telemetry::ui(cx, "web.key", Some(self.url.clone()), p);
             }
-            super::PageMessage::Release => self.with_view(|v| v.focus_parent()),
+            super::PageMessage::Release => self.release_keys(),
+            super::PageMessage::App(name) => {
+                // Else the page keeps the keys, and typing never reaches the panel that opens.
+                self.release_keys();
+                super::run_app(name, true, cx);
+            }
             // Script messages go to the bridge before they reach here.
             super::PageMessage::Script { .. } => {}
             super::PageMessage::Close => {
@@ -457,6 +482,11 @@ impl WebPane {
         self.with_view(|v| v.focus());
     }
 
+    /// Takes the keys back from the page.
+    pub fn release_keys(&self) {
+        self.with_view(|v| v.focus_parent());
+    }
+
     /// Shows or hides the native view.
     pub fn set_shown(&self, on: bool) {
         // A menu left open on a tab that hides would keep the page hidden when it comes back.
@@ -471,6 +501,11 @@ impl WebPane {
     #[cfg(test)]
     pub(crate) fn inbox_mode(&self) -> Option<crate::prs::InboxMode> {
         self.inbox.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_shown(&self) -> bool {
+        self.visible()
     }
 
     #[cfg(test)]
@@ -548,6 +583,31 @@ impl WebPane {
                     let _ = pane.update(cx, |p, _| p.set_menu_open(*open));
                 }),
         )
+    }
+
+    /// A button for one of the app's own actions, with the keys that work here and in the page.
+    fn app_button(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        text: &'static str,
+        icon: IconName,
+        cx: &Context<Self>,
+    ) -> Button {
+        let keys = ActiveKeys::get(cx);
+        let here = crate::keymap::SHORTCUTS
+            .iter()
+            .find(|s| (s.action)().name() == name)
+            .and_then(|s| keys.label((s.action)().as_ref()));
+        let tip = app_tip(text, here, super::keys::app_key_label(&keys, name));
+        Button::new(id)
+            .debug_selector(move || id.into())
+            .icon(icon)
+            .when(!self.narrow.get(), |b| b.label(text))
+            .tooltip(tip)
+            .tooltip_placement(Placement::Left)
+            .small()
+            .on_click(move |_, _, cx| super::run_app(name, false, cx))
     }
 
     /// The PRs page's toolbar: Reload, Back to inbox and Open in browser, around the title.
@@ -675,12 +735,22 @@ impl WebPane {
             .child(
                 Button::new("web-browser")
                     .icon(IconName::ExternalLink)
-                    .label("Open in browser")
+                    .when(!self.narrow.get(), |b| b.label("Open in browser"))
                     .tooltip("Open in your browser  Ctrl+O")
                     .tooltip_placement(Placement::Left)
                     .ghost()
                     .small()
                     .on_click(move |_, _, cx| super::open_external(&url, cx)),
+            )
+            .child(
+                self.app_button(
+                    "web-ask",
+                    "pabrica::AskClaude",
+                    "Ask Claude",
+                    IconName::Bot,
+                    cx,
+                )
+                .primary(),
             )
             .into_any_element()
     }
@@ -689,6 +759,7 @@ impl WebPane {
 impl Render for WebPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (view, cut) = (self.view.clone(), self.cut.clone());
+        let pane = cx.entity().downgrade();
         // Keeps the native view over this area as the window and panels resize.
         let body = canvas(
             move |bounds, window, cx| {
@@ -696,6 +767,14 @@ impl Render for WebPane {
                     let _ = v.set_bounds(rect(bounds));
                 }
                 cover::start_frame(window, cx);
+                let narrow = bounds.size.width < NARROW;
+                let _ = pane.update(cx, |p, cx| {
+                    if p.narrow.replace(narrow) != narrow {
+                        // Next frame: this one is already being drawn.
+                        let me = cx.entity();
+                        cx.defer(move |cx| me.update(cx, |_, cx| cx.notify()));
+                    }
+                });
                 let page = window.insert_hitbox(bounds, HitboxBehavior::Normal);
                 // Once this frame is drawn: popups are laid out after the page.
                 window.defer(cx, move |window, cx| {
@@ -726,7 +805,31 @@ impl Render for WebPane {
                         .child("The web view did not start, so this page opened in your browser."),
                 )
             })
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .debug_selector(|| "web-page".into())
+                    .flex_1()
+                    .min_h_0()
+                    .child(body),
+            )
+    }
+}
+
+/// Tests of the shell set this: a test window has no native view, and the tab would close.
+#[cfg(test)]
+pub(crate) struct KeepTabs;
+#[cfg(test)]
+impl gpui::Global for KeepTabs {}
+
+/// Below this width the toolbar's buttons lose their labels, so the address keeps some room.
+const NARROW: gpui::Pixels = px(700.0);
+
+/// The tooltip of an app action: its key, and the one in the page when that differs.
+fn app_tip(text: &str, here: Option<String>, in_page: Option<String>) -> String {
+    match (here, in_page) {
+        (Some(h), Some(p)) if h != p => format!("{text}  {h}, or {p} in the page"),
+        (Some(k), _) | (None, Some(k)) => format!("{text}  {k}"),
+        (None, None) => text.to_owned(),
     }
 }
 
@@ -796,7 +899,7 @@ fn build(
     context: &mut WebContext,
     tx: flume::Sender<Report>,
     policy: &super::LinkPolicy,
-    args: &str,
+    (args, app_keys): (&str, &str),
     inbox: Option<&crate::prs::InboxMode>,
 ) -> anyhow::Result<WebView> {
     let (title, nav, open, page, pr) = (tx.clone(), tx.clone(), tx.clone(), tx.clone(), tx);
@@ -809,6 +912,7 @@ fn build(
         .with_url(url)
         .with_initialization_script(super::ICON_SCRIPT)
         .with_initialization_script(super::keys::script(&policy.keys))
+        .with_initialization_script(app_keys)
         // Outlook and OnePlan helpers for the Timesheet page; inert on every other site.
         .with_initialization_script(pabrica_timesheet::script::init_script())
         .with_initialization_script(

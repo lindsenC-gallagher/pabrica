@@ -555,6 +555,18 @@ impl Workspace {
             },
             cx,
         );
+        let (this, handle) = (cx.entity().downgrade(), window.window_handle());
+        crate::webview::set_runner(
+            move |name, in_page, cx| {
+                let this = this.clone();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        this.update(cx, |ws, cx| ws.run_from_page(name, in_page, window, cx))
+                    });
+                });
+            },
+            cx,
+        );
         ws.load_config(true, window, cx);
         ws.start_window_state(window, cx);
         ws.load_theme(cx);
@@ -692,6 +704,12 @@ pub fn docked(avail: f32, detail_min: f32, panels: &[f32]) -> Vec<bool> {
         .collect()
 }
 
+/// The width of a panel beside a web page: the page keeps `PAGE_MIN_W` until the panel is at
+/// its own minimum.
+pub fn beside_web(avail: f32, w: f32) -> f32 {
+    w.min(avail - PAGE_MIN_W).max(panel::DETAIL_MIN)
+}
+
 fn side_panel(w: f32, cx: &Context<Workspace>) -> gpui::Div {
     let theme = cx.theme();
     use gpui::InteractiveElement as _;
@@ -753,3 +771,5 @@ mod window_state;
 #[cfg(test)]
 #[path = "../keyboard_tests.rs"]
 mod keyboard_tests;
+#[cfg(test)]
+mod web_tests;

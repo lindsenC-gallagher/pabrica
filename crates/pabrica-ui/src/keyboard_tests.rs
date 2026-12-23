@@ -13,7 +13,7 @@ struct TestEngine(pabrica_core::EngineHandle);
 impl gpui::Global for TestEngine {}
 
 /// A whole window on the sample state, with the vim keymap in force.
-fn open(app: &mut gpui::TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+pub(super) fn open(app: &mut gpui::TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     open_with(app, FakeState::sample())
 }
 
@@ -42,7 +42,7 @@ fn open_with(
 }
 
 /// Runs `f` on a thread with a big stack: a whole window overflows the default in debug.
-fn big_stack(f: impl FnOnce() + Send + 'static) {
+pub(super) fn big_stack(f: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(f)
@@ -257,7 +257,7 @@ fn e_edits_the_row_title_and_esc_drops_the_edit() {
 
 /// Waits until the fake engine, on its own thread, has answered all it was asked. It answers in
 /// order, so one more reply means every earlier one is in. A round per call an answer leads to.
-fn settle(cx: &mut VisualTestContext) {
+pub(super) fn settle(cx: &mut VisualTestContext) {
     let engine = cx.read_global(|e: &TestEngine, _| e.0.clone());
     for _ in 0..20 {
         cx.run_until_parked();
