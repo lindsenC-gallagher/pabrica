@@ -1644,9 +1644,9 @@ fn the_rest_editor_is_left_with_the_pane_keys_in_any_mode() {
         let list = rest.read_with(cx, |r, _| r.list_focus.clone());
         for vim in [true, false] {
             rest.update(cx, |r, cx| r.set_vim(vim, cx));
-            let editor = cx.update(|_, cx| rest.focus_handle(cx));
-            cx.update(|window, cx| window.focus(&editor, cx));
+            rest.update_in(cx, |r, window, cx| r.focus_editor(window, cx));
             settle(cx);
+            let editor = cx.update(|_, cx| rest.focus_handle(cx));
             // Insert mode, or plain typing with the editor's vim keys off.
             cx.simulate_keystrokes("i ctrl-h");
             assert_eq!(
@@ -1671,6 +1671,15 @@ fn the_rest_editor_is_left_with_the_pane_keys_in_any_mode() {
                 "Ctrl+H on the list: the sidebar"
             );
         }
+        // A palette action goes to the pane last used: the list, on a file, so nothing is sent.
+        rest.update(cx, |r, _| r.cursor = 0);
+        ws.update_in(cx, |w, window, cx| {
+            w.focus_page(window, cx);
+            w.run_named("rest::Send", window, cx);
+        });
+        settle(cx);
+        assert_eq!(focused(cx), Some(list.clone()));
+        rest.read_with(cx, |r, _| assert!(!r.busy && r.response.is_none()));
         // The list is no text box, so the leader opens there.
         cx.update(|window, cx| window.focus(&list, cx));
         cx.simulate_keystrokes("space");

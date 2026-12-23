@@ -421,3 +421,141 @@ fn every_toolbar_button_fits_beside_the_sidebar_at_the_smallest_window() {
         assert!(b.bottom() < px(300.0), "{b:?}");
     }
 }
+
+fn past(request: &str) -> Sent {
+    Sent {
+        at_ms: 0,
+        request: request.into(),
+        env: None,
+        status: 200,
+        elapsed_ms: 1,
+        size: 1,
+    }
+}
+
+/// Runs `act` and says which request went out, as the fake engine labels it, or the page's note.
+fn sends(
+    page: &Entity<RestPage>,
+    cx: &mut VisualTestContext,
+    act: impl FnOnce(&mut VisualTestContext),
+) -> Result<String, String> {
+    page.update(cx, |p, _| {
+        p.response = None;
+        p.note = None;
+    });
+    act(cx);
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if page.read_with(cx, |p, _| !p.busy) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    page.read_with(cx, |p, _| match &p.response {
+        Some(r) => {
+            assert_eq!(p.note, None, "one key, one send");
+            Ok(r.request.clone())
+        }
+        None => Err(p.note.clone().unwrap_or_default()),
+    })
+}
+
+#[test]
+fn a_send_from_the_list_is_the_request_under_its_cursor_or_nothing() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let text = "### Read\nGET https://a\n\n### Remove\nDELETE https://a\n";
+    std::fs::write(d.path().join("a.http"), text).unwrap();
+    std::fs::write(d.path().join("b.http"), "### B\nGET https://b\n").unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    page.update_in(cx, |p, window, cx| {
+        p.focus_editor(window, cx);
+        // Items: a.http, Read, Remove, the three below, b.http, Environments.
+        p.history = vec![past("Gone"), past("Read"), past("Remove")];
+    });
+    let key = |cx: &mut VisualTestContext| cx.simulate_keystrokes("ctrl-enter");
+    cx.simulate_keystrokes("ctrl-shift-e g g j j");
+    assert_eq!(sends(&page, cx, key), Ok("request 1".into()));
+    // A past send whose request is gone.
+    cx.simulate_keystrokes("j");
+    let why = sends(&page, cx, key).unwrap_err();
+    assert!(why.contains("nothing was sent"), "{why}");
+    cx.simulate_keystrokes("j");
+    assert_eq!(sends(&page, cx, key), Ok("request 0".into()));
+    // From the DELETE on to another file: the DELETE must not go.
+    cx.simulate_keystrokes("j j");
+    let why = sends(&page, cx, key).unwrap_err();
+    assert!(
+        why.contains("b.http") && why.contains("nothing was sent"),
+        "{why}"
+    );
+    // The Send button acts on the same line, wherever the keys are by then.
+    let other = cx.update(|_, cx| cx.focus_handle());
+    let button = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.focus(&other, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        page.update_in(cx, |p, window, cx| p.send_here(window, cx));
+    };
+    assert!(sends(&page, cx, button).is_err());
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.items()[p.cursor], Item::File("b.http".into()))
+    });
+    // The shell focuses this to run a palette or leader action.
+    let back = cx.update(|_, cx| page.focus_handle(cx));
+    cx.update(|window, cx| window.focus(&back, cx));
+    assert!(sends(&page, cx, key).is_err());
+    // Back in the editor, its own cursor counts again.
+    page.update_in(cx, |p, window, cx| p.jump_to(1, window, cx));
+    assert_eq!(sends(&page, cx, key), Ok("request 0".into()));
+    page.read_with(cx, |p, cx| {
+        assert!(!p.dirty(cx), "and no new line is typed")
+    });
+}
+
+#[test]
+fn the_lists_cursor_stays_on_its_line_when_the_list_changes() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let text = "### Read\nGET https://a\n\n### Remove\nDELETE https://a\n";
+    std::fs::write(d.path().join("b.http"), text).unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    let sent = |name: &str| RestResponse {
+        request: name.into(),
+        ..Default::default()
+    };
+    page.update_in(cx, |p, window, cx| {
+        p.history_dir = Some(d.path().join("history"));
+        p.remember_send("b.http", None, &sent("Remove"));
+        p.remember_send("b.http", None, &sent("Read"));
+        p.focus_editor(window, cx);
+    });
+    // Items: b.http, Read, Remove, then the sends Read and Remove.
+    cx.simulate_keystrokes("ctrl-shift-e g g j j j");
+    let on = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.items()[p.cursor].clone());
+    let read = on(cx);
+    assert_eq!(read, Item::Request(Some(1)));
+    // A send that ends now adds a line above it; a new file adds one above that.
+    page.update(cx, |p, _| p.remember_send("b.http", None, &sent("Remove")));
+    assert_eq!(on(cx), read);
+    std::fs::write(d.path().join("a.http"), "").unwrap();
+    page.update_in(cx, |p, window, cx| p.reload(window, cx));
+    assert_eq!(on(cx), read);
+    // Lines that move under it take it along.
+    page.update_in(cx, |p, window, cx| {
+        let e = p.open.as_ref().unwrap().editor.clone();
+        e.update(cx, |e, cx| e.set_value(format!("\n\n\n{text}"), window, cx));
+        p.parse(cx);
+    });
+    assert_eq!(on(cx), Item::Request(Some(4)));
+    // While another send runs, a second one says it did not go.
+    page.update_in(cx, |p, window, cx| {
+        p.busy = true;
+        p.send_here(window, cx);
+        assert!(p.note.as_ref().unwrap().contains("nothing was sent"));
+        p.busy = false;
+    });
+    let key = |cx: &mut VisualTestContext| cx.simulate_keystrokes("ctrl-enter");
+    assert_eq!(sends(&page, cx, key), Ok("request 0".into()));
+}

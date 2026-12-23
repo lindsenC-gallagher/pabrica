@@ -264,11 +264,14 @@ impl Sent {
         })
     }
 
-    /// The row this send came from: its label is the name, or the method and URL.
+    /// The row this send came from: its label is the name, or the method and URL. None when two
+    /// rows fit, as picking one could send the wrong request.
     pub fn row(&self, rows: &[RequestRow]) -> Option<usize> {
-        rows.iter().position(|r| {
+        let mut fit = rows.iter().enumerate().filter(|(_, r)| {
             r.label == self.request || format!("{} {}", r.method, r.label) == self.request
-        })
+        });
+        let (i, _) = fit.next()?;
+        fit.next().is_none().then_some(i)
     }
 }
 
@@ -452,6 +455,8 @@ mod tests {
         );
         assert_eq!(all[1].row(&rows), Some(0));
         assert_eq!(sent(0, "gone").row(&rows), None);
+        let twice = [rows[0].clone(), rows[0].clone()];
+        assert_eq!(all[1].row(&twice), None, "either could be the one");
         std::fs::write(dir.join("cc.http.json"), "not json").unwrap();
         assert!(load_history(&dir, "cc.http").is_empty());
     }

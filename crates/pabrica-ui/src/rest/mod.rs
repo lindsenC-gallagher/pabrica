@@ -126,6 +126,13 @@ pub(crate) enum Item {
     Request(Option<usize>),
 }
 
+/// What the list's cursor is on, to find again once the list has changed.
+enum Place {
+    File(String),
+    Row(usize, RequestRow),
+    Sent(Sent),
+}
+
 /// The page's own panes, left to right then down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pane {
@@ -170,8 +177,11 @@ pub struct RestPage {
     clicked: Option<String>,
     pub(crate) list_focus: FocusHandle,
     list_scroll: ScrollHandle,
-    /// The [`Item`] under the list's cursor. It follows the editor while the list has no keys.
+    /// The [`Item`] under the list's cursor. It follows the editor unless `in_list`.
     pub(crate) cursor: usize,
+    /// The list had the keys later than the editor, so Send means its cursor's request. It holds
+    /// while something else has them, such as the palette.
+    in_list: bool,
     /// The environment's keystore keys and whether each is set.
     pub(crate) secrets: Vec<(String, bool)>,
     /// The key being set and its masked box.
@@ -190,6 +200,8 @@ pub struct RestPage {
 impl Focusable for RestPage {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.open {
+            // The keys come back to the pane they left.
+            _ if self.in_list => self.list_focus.clone(),
             Some(o) => o.editor.read(cx).focus_handle(cx),
             None => self.focus.clone(),
         }
@@ -228,6 +240,7 @@ impl RestPage {
             list_focus: cx.focus_handle(),
             list_scroll: ScrollHandle::new(),
             cursor: 0,
+            in_list: false,
             secrets: Vec::new(),
             secret_input: None,
             // Tests set their own folder, so they never write to the real data folder.
@@ -282,6 +295,7 @@ impl RestPage {
 
     /// Re-reads the folder and env names, keeping the open file when it is still there.
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.place();
         self.files = list_files(&self.dir);
         match env_names(&self.dir) {
             Ok(names) => {
@@ -301,6 +315,7 @@ impl RestPage {
                 None => self.open = None,
             },
         }
+        self.hold(place);
         self.refresh_secrets(cx);
         cx.notify();
     }
@@ -348,20 +363,12 @@ impl RestPage {
                 .soft_wrap(false)
                 .default_value(text)
         });
-        let sub = cx.subscribe(
-            &editor,
-            |this: &mut Self, _, ev: &InputEvent, cx| match ev {
-                InputEvent::Change => {
-                    this.parse(cx);
-                    cx.notify();
-                }
-                // Ctrl+Enter in the editor: it does not insert a line, it sends.
-                InputEvent::PressEnter {
-                    secondary: true, ..
-                } => this.send(cx),
-                _ => {}
-            },
-        );
+        let sub = cx.subscribe(&editor, |this: &mut Self, _, ev: &InputEvent, cx| {
+            if let InputEvent::Change = ev {
+                this.parse(cx);
+                cx.notify();
+            }
+        });
         if let Some(v) = &mut self.vim {
             v.change_text();
         }
@@ -393,18 +400,58 @@ impl RestPage {
         }
         match requests(&text) {
             Ok((_, rows)) => {
+                let place = self.place();
                 self.rows = rows;
+                self.hold(place);
                 self.parse_error = None;
             }
             Err(e) => self.parse_error = Some(e),
         }
     }
 
-    /// Ctrl+Enter: the request under the cursor, with the editor's text as it stands.
+    /// Notes which of the list and the editor has the keys. Neither changes nothing.
+    fn track_pane(&mut self, window: &Window, cx: &App) {
+        let editor = self.open.as_ref().map(|o| o.editor.focus_handle(cx));
+        if self.list_focus.is_focused(window) {
+            self.in_list = true;
+        } else if editor.is_some_and(|e| e.is_focused(window)) {
+            self.in_list = false;
+        }
+    }
+
+    /// The line of the request under the list's cursor, or why there is none to send.
+    fn listed_line(&self) -> Result<usize, String> {
+        match self.items().into_iter().nth(self.cursor) {
+            Some(Item::Request(Some(line))) => Ok(line),
+            Some(Item::File(name)) => Err(format!(
+                "The list is on {name}, not on a request, so nothing was sent."
+            )),
+            _ => Err("That request is gone from the file, or two there have its name, so nothing was sent.".into()),
+        }
+    }
+
+    /// Ctrl+Enter, the Send button or the palette.
+    fn send_here(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.track_pane(window, cx);
+        self.send(cx);
+    }
+
+    /// Sends the highlighted request, with the editor's text as it stands: the one under the
+    /// list's cursor when the list was last in use, else the one under the editor's.
     pub(crate) fn send(&mut self, cx: &mut Context<Self>) {
         if self.busy {
+            self.note = Some("Still waiting for the last send, so nothing was sent.".into());
+            cx.notify();
             return;
         }
+        let listed = match self.in_list.then(|| self.listed_line()).transpose() {
+            Ok(l) => l,
+            Err(why) => {
+                self.note = Some(why);
+                cx.notify();
+                return;
+            }
+        };
         let Some(open) = &self.open else {
             return;
         };
@@ -423,7 +470,11 @@ impl RestPage {
                 return;
             }
         };
-        let Some(request) = request_for_cursor(&text, &file, line) else {
+        let request = match listed {
+            Some(line) => file.requests.iter().position(|r| r.line == line + 1),
+            None => request_for_cursor(&text, &file, line),
+        };
+        let Some(request) = request else {
             self.error = Some("This file has no request to send.".into());
             cx.notify();
             return;
@@ -437,6 +488,7 @@ impl RestPage {
         });
         self.busy = true;
         self.sending = Some(open.name.clone());
+        self.note = None;
         self.error = None;
         cx.notify();
         let engine = self.engine.clone();
@@ -477,7 +529,11 @@ impl RestPage {
             size: r.size,
         };
         match record_send(dir, file, sent) {
-            Ok(all) if self.open_name() == Some(file) => self.history = all,
+            Ok(all) if self.open_name() == Some(file) => {
+                let place = self.place();
+                self.history = all;
+                self.hold(place);
+            }
             Ok(_) => {}
             Err(e) => self.note = Some(format!("Could not keep the send history: {e}")),
         }
@@ -833,7 +889,7 @@ impl RestPage {
         self.focus_editor(window, cx);
     }
 
-    fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(o) = &self.open {
             o.editor.update(cx, |e, cx| e.focus(window, cx));
         }
@@ -882,6 +938,60 @@ impl RestPage {
             }
         }
         out
+    }
+
+    fn place(&self) -> Option<Place> {
+        let files = self.files.iter().map(String::as_str).chain([ENV_FILE]);
+        let mut at = self.cursor;
+        for name in files {
+            if at == 0 {
+                return Some(Place::File(name.to_owned()));
+            }
+            at -= 1;
+            if self.open_name() != Some(name) {
+                continue;
+            }
+            if let Some(r) = self.rows.get(at) {
+                return Some(Place::Row(at, r.clone()));
+            }
+            at -= self.rows.len();
+            let shown = self.history.len().min(HISTORY_SHOWN);
+            if let Some(s) = self.history[..shown].get(at) {
+                return Some(Place::Sent(s.clone()));
+            }
+            at -= shown;
+        }
+        None
+    }
+
+    /// Puts the list's cursor back on `place` after the list changed. When it is gone, the cursor
+    /// goes to the open file, which sends nothing.
+    fn hold(&mut self, place: Option<Place>) {
+        if !self.in_list {
+            return;
+        }
+        let first = {
+            let open = self.open_name().unwrap_or(ENV_FILE);
+            let at = self.files.iter().position(|f| f == open);
+            at.unwrap_or(self.files.len()) + 1
+        };
+        let sent = self.history.iter().take(HISTORY_SHOWN);
+        let at = match place {
+            Some(Place::File(name)) => {
+                self.cursor_to_file(&name);
+                return;
+            }
+            // An edit may move a request, so the nearest one with its method and name.
+            Some(Place::Row(was, r)) => (0..self.rows.len())
+                .filter(|i| self.rows[*i].method == r.method && self.rows[*i].label == r.label)
+                .min_by_key(|i| i.abs_diff(was)),
+            Some(Place::Sent(s)) => sent
+                .enumerate()
+                .find(|(_, x)| **x == s)
+                .map(|(i, _)| self.rows.len() + i),
+            None => None,
+        };
+        self.cursor = at.map_or(first - 1, |i| first + i);
     }
 
     /// The request the editor's cursor is in.
@@ -1274,7 +1384,7 @@ impl RestPage {
                     .small()
                     .primary()
                     .child(hint(SEND_KEYS))
-                    .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.send_here(window, cx))),
             );
         // Too narrow for one line, the buttons take a second one rather than run off the edge.
         h_flex()
@@ -1498,7 +1608,8 @@ impl RestPage {
 impl Render for RestPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        if !self.list_focus.is_focused(window) {
+        self.track_pane(window, cx);
+        if !self.in_list {
             let open = self.open_name().map(str::to_owned);
             self.cursor_to_file(open.as_deref().unwrap_or_default());
             self.cursor += self.current_request(cx).map_or(0, |i| i + 1);
@@ -1573,7 +1684,7 @@ impl Render for RestPage {
             .size_full()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)))
+            .on_action(cx.listener(|this, _: &Send, window, cx| this.send_here(window, cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
             .on_action(cx.listener(|this, _: &SaveResponse, _, cx| this.save_response(cx)))
             .on_action(cx.listener(|this, _: &NewRequest, window, cx| this.new_request(window, cx)))
