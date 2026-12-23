@@ -33,6 +33,7 @@ impl RestPage {
         if self.moving {
             return Err("Still moving the last value to the keystore.".into());
         }
+        self.follow_disk(window, cx);
         let Some(open) = &self.open else {
             return Err("Open a file first.".into());
         };
@@ -339,15 +340,19 @@ impl RestPage {
                 .map_err(|e| format!("Could not save {name}: {e}."))?;
         }
         let mut shown = false;
-        if let Some(d) = self.drafts.get_mut(name)
-            && let Some(t) = edit(d)
-        {
-            *d = t;
-            shown = true;
+        if let Some(d) = self.drafts.get_mut(name) {
+            if disk.is_some() && d.saved == on_disk {
+                d.saved = disk.clone();
+            }
+            if let Some(t) = edit(&d.text) {
+                d.text = t;
+                shown = true;
+            }
         }
         if let Some(o) = self.open.as_mut().filter(|o| o.name == name) {
-            if let Some(t) = &disk {
-                o.saved = t.clone();
+            // Someone else's change stays one, so the next save still asks about it.
+            if disk.is_some() && o.saved == on_disk {
+                o.saved = disk.clone();
             }
             let editor = o.editor.clone();
             let text = editor.read(cx).value().to_string();

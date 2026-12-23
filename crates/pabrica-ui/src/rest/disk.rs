@@ -1,0 +1,237 @@
+//! Keeps the page in step with its files when something else changes them: an editor, git, OneDrive.
+
+use std::path::Path;
+
+use gpui::{Context, Window};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::{WindowExt as _, h_flex};
+
+use super::*;
+use crate::detail::files::vim::Mode;
+
+/// Unsaved text of a file that is not open.
+pub(super) struct Draft {
+    pub text: String,
+    /// The text on disk it started from, as in [`Open::saved`].
+    pub saved: Option<String>,
+}
+
+/// The file's text; `None` when there is no such file.
+pub(super) fn read(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+impl RestPage {
+    /// Reads the folder again whenever a file in it changes.
+    pub(super) fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (tx, rx) = flume::unbounded();
+        let ours = |p: &Path| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            name.ends_with(EXT) || name == ENV_FILE
+        };
+        // No folder yet: the next reload tries again.
+        let Ok(w) = pabrica_config::DirWatcher::new(&self.dir, ours, move |_| {
+            let _ = tx.send(());
+        }) else {
+            return;
+        };
+        self.watcher = Some(w);
+        cx.spawn_in(window, async move |this, cx| {
+            while rx.recv_async().await.is_ok() {
+                if this
+                    .update_in(cx, |p, window, cx| p.reload(window, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The files on disk, and those that only live on as unsaved text here.
+    pub(super) fn all_files(&self, cx: &App) -> Vec<String> {
+        let mut all = list_files(&self.dir);
+        let open = self.open.as_ref().filter(|_| self.dirty(cx));
+        let ours = open.map(|o| &o.name).into_iter().chain(self.drafts.keys());
+        for name in ours.filter(|n| *n != ENV_FILE) {
+            if !all.contains(name) {
+                all.push(name.clone());
+            }
+        }
+        all.sort_by_key(|n| n.to_lowercase());
+        all
+    }
+
+    /// Takes over what changed in the open file on disk, unless that would drop unsaved edits.
+    /// Returns what to tell the user.
+    pub(super) fn follow_disk(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let mine = self.text(cx)?;
+        let dirty = self.dirty(cx);
+        let o = self.open.as_mut()?;
+        let name = o.name.clone();
+        let disk = match read(&self.dir.join(&name)) {
+            Ok(d) => d,
+            Err(e) => return Some(e),
+        };
+        if disk == o.saved {
+            return None;
+        }
+        if disk.as_ref() == Some(&mine) {
+            o.saved = disk;
+            return None;
+        }
+        let key = crate::keymap::display_keys(SAVE_KEYS);
+        // The untouched example for a missing environments file is nobody's edit.
+        let sample = o.saved.is_none() && mine == NEW_ENV;
+        match disk {
+            Some(_) if dirty && !sample => Some(format!(
+                "{name} changed on disk. Your unsaved edits are still here, and {key} asks which to keep."
+            )),
+            Some(t) => {
+                self.load(t, window, cx);
+                Some(format!("{name} changed on disk, so it was read again."))
+            }
+            None if dirty => Some(format!(
+                "{name} was deleted on disk. Your unsaved edits are still here."
+            )),
+            None => {
+                if name == ENV_FILE {
+                    o.saved = None;
+                }
+                Some(format!("{name} was deleted on disk."))
+            }
+        }
+    }
+
+    /// Shows `text` as the open file's text on disk. The cursor and the keys stay where they are.
+    fn load(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let keys = window.focused(cx);
+        let editor = o.editor.clone();
+        let (old, cursor, at) = {
+            let e = editor.read(cx);
+            (e.value().to_string(), e.cursor(), e.cursor_position())
+        };
+        if let Some(v) = &mut self.vim {
+            // A selection is of the old text.
+            if !matches!(v.mode, Mode::Normal | Mode::Insert) {
+                v.change_text();
+            }
+            v.snapshot(&old, cursor);
+        }
+        o.saved = Some(text.clone());
+        editor.update(cx, |e, cx| {
+            e.replace_all(text, window, cx);
+            e.set_cursor_position(at, window, cx);
+        });
+        match keys {
+            Some(k) => window.focus(&k, cx),
+            None => window.blur(cx),
+        }
+        self.parse(cx);
+    }
+
+    /// The file on disk is not the one these edits started from: nothing is written until I choose.
+    pub(super) fn ask_which(
+        &mut self,
+        disk: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self.open_name().map(str::to_owned) else {
+            return;
+        };
+        let gone = disk.is_none();
+        self.note = Some(match gone {
+            true => format!("{name} was deleted on disk, so nothing was saved yet."),
+            false => format!("{name} changed on disk, so nothing was saved yet."),
+        });
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (theirs, mine) = (this.clone(), this.clone());
+            let (file, name_, disk) = (name.clone(), name.clone(), disk.clone());
+            let buttons = h_flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    Button::new("rest-disk-cancel")
+                        .label("Cancel")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .when(!gone, |d| {
+                    d.child(
+                        Button::new("rest-disk-theirs")
+                            .label("Use the file on disk")
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = theirs.update(cx, |p, cx| p.keep_theirs(&file, window, cx));
+                            }),
+                    )
+                })
+                .child(
+                    Button::new("rest-disk-mine")
+                        .label(if gone { "Save it again" } else { "Overwrite with mine" })
+                        .danger()
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let _ = mine.update(cx, |p, cx| {
+                                p.save_over(&name_, disk.clone(), window, cx)
+                            });
+                        }),
+                );
+            let (title, why) = match gone {
+                true => (
+                    format!("{name} was deleted on disk"),
+                    "Save your text as a new file, or cancel and keep it unsaved.",
+                ),
+                false => (
+                    format!("{name} changed on disk"),
+                    "Something else changed it after you opened it. Using the file on disk drops your unsaved edits; overwriting drops the other change.",
+                ),
+            };
+            alert.title(title).description(why).footer(buttons)
+        });
+        cx.notify();
+    }
+
+    pub(super) fn keep_theirs(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_name() != Some(name) {
+            return;
+        }
+        match read(&self.dir.join(name)) {
+            Ok(Some(t)) => {
+                self.load(t, window, cx);
+                self.note = Some(format!("{name} is as on disk now."));
+                self.reload(window, cx);
+            }
+            Ok(None) => self.note = Some(format!("{name} was deleted on disk.")),
+            Err(e) => self.note = Some(e),
+        }
+        cx.notify();
+    }
+
+    /// Saves over `disk`, the text I was asked about. Another change since then asks again.
+    pub(super) fn save_over(
+        &mut self,
+        name: &str,
+        disk: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(o) = self.open.as_mut().filter(|o| o.name == name) {
+            o.saved = disk;
+            self.save(window, cx);
+        }
+    }
+}

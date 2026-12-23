@@ -3,6 +3,7 @@
 //! `rest.send`, so keystore secrets fill in inside the engine. See `docs/specs/rest.md`.
 
 mod assist;
+mod disk;
 mod highlight;
 mod logic;
 mod secrets;
@@ -132,8 +133,9 @@ fn hint(keys: &str) -> impl IntoElement + use<> {
 struct Open {
     name: String,
     editor: Entity<EditorState>,
-    /// The text on disk, to tell unsaved edits.
-    saved: String,
+    /// The text on disk when last read or written, to tell unsaved edits and changes by others.
+    /// `None`: there was no file.
+    saved: Option<String>,
     _sub: Subscription,
 }
 
@@ -179,7 +181,8 @@ pub struct RestPage {
     pub(crate) env: Option<String>,
     open: Option<Open>,
     /// Unsaved text of files that are not open, by name.
-    drafts: HashMap<String, String>,
+    drafts: HashMap<String, disk::Draft>,
+    watcher: Option<pabrica_config::DirWatcher>,
     pub(crate) rows: Vec<RequestRow>,
     parse_error: Option<String>,
     pub(crate) busy: bool,
@@ -250,6 +253,7 @@ impl RestPage {
             env: None,
             open: None,
             drafts: HashMap::new(),
+            watcher: None,
             rows: Vec::new(),
             parse_error: None,
             busy: false,
@@ -327,8 +331,13 @@ impl RestPage {
 
     /// Re-reads the folder and env names, keeping the open file when it is still there.
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Tests start it themselves.
+        if self.watcher.is_none() && !cfg!(test) {
+            self.watch(window, cx);
+        }
         let place = self.place();
-        self.files = list_files(&self.dir);
+        let changed = self.follow_disk(window, cx);
+        self.files = self.all_files(cx);
         match env_names(&self.dir) {
             Ok(names) => {
                 self.env_error = None;
@@ -347,6 +356,9 @@ impl RestPage {
                 None => self.open = None,
             },
         }
+        if changed.is_some() {
+            self.note = changed;
+        }
         self.hold(place);
         self.refresh_secrets(cx);
         cx.notify();
@@ -363,31 +375,40 @@ impl RestPage {
     }
 
     fn dirty(&self, cx: &App) -> bool {
-        self.open
-            .as_ref()
-            .is_some_and(|o| o.editor.read(cx).value().as_ref() != o.saved.as_str())
+        self.open.as_ref().is_some_and(|o| {
+            o.editor.read(cx).value().as_ref() != o.saved.as_deref().unwrap_or_default()
+        })
     }
 
     /// Opens `name` from the folder; the env file opens with a template when it is missing.
     /// Unsaved edits in the file it replaces are kept for when that one is opened again.
     pub(crate) fn open_file(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.dir.join(name);
-        let (text, saved) = match std::fs::read_to_string(&path) {
-            Ok(t) => (t.clone(), t),
-            Err(_) if name == ENV_FILE => (NEW_ENV.to_owned(), String::new()),
+        let disk = match disk::read(&path) {
+            Ok(d) => d,
             Err(e) => {
-                self.note = Some(format!("{}: {e}", path.display()));
+                self.note = Some(e);
                 return;
             }
         };
+        if disk.is_none() && name != ENV_FILE && !self.drafts.contains_key(name) {
+            self.note = Some(format!("{name} was deleted on disk."));
+            return;
+        }
         self.renaming = None;
         if self.dirty(cx)
             && let Some(o) = &self.open
         {
-            let edits = o.editor.read(cx).value().to_string();
+            let edits = disk::Draft {
+                text: o.editor.read(cx).value().to_string(),
+                saved: o.saved.clone(),
+            };
             self.drafts.insert(o.name.clone(), edits);
         }
-        let text = self.drafts.remove(name).unwrap_or(text);
+        let (text, saved) = match self.drafts.remove(name) {
+            Some(d) => (d.text, d.saved),
+            None => (disk.clone().unwrap_or_else(|| NEW_ENV.to_owned()), disk),
+        };
         let http = name != ENV_FILE;
         let lang = if http { highlight::LANGUAGE } else { "json" };
         let editor = cx.new(|cx| {
@@ -425,7 +446,7 @@ impl RestPage {
             .as_ref()
             .map(|d| load_history(d, name))
             .unwrap_or_default();
-        self.note = None;
+        self.note = self.follow_disk(window, cx);
         self.parse(cx);
         cx.notify();
     }
@@ -623,9 +644,21 @@ impl RestPage {
         };
         let text = open.editor.read(cx).value().to_string();
         let path = self.dir.join(&open.name);
+        match disk::read(&path) {
+            Ok(d) if d != open.saved && d.as_ref() != Some(&text) => {
+                self.ask_which(d, window, cx);
+                return;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                self.note = Some(format!("Could not save. {e}"));
+                cx.notify();
+                return;
+            }
+        }
         match pabrica_config::write_atomic(&path, &text) {
             Ok(()) => {
-                open.saved = text;
+                open.saved = Some(text);
                 self.note = Some(format!("Saved {}", path.display()));
                 // The env file may have new environments.
                 self.reload(window, cx);
@@ -784,7 +817,7 @@ impl RestPage {
             if let Some(edits) = self.drafts.remove(&from) {
                 self.drafts.insert(to, edits);
             }
-            self.files = list_files(&self.dir);
+            self.files = self.all_files(cx);
         }
         self.leave_rename(from_list, &now, window, cx);
     }

@@ -1043,3 +1043,207 @@ fn a_file_that_cannot_be_written_keeps_its_text() {
     });
     assert!(note.contains("Could not save"), "{note}");
 }
+
+const LISTED: &str = "### A\nGET https://a\n\n### B\nGET https://b\n";
+
+fn type_at_end(page: &Entity<RestPage>, cx: &mut VisualTestContext, more: &str) {
+    page.update_in(cx, |p, window, cx| {
+        let e = p.open.as_ref().unwrap().editor.clone();
+        let text = format!("{}{more}", e.read(cx).value());
+        e.update(cx, |e, cx| e.set_value(text, window, cx));
+        p.parse(cx);
+    });
+}
+
+fn asks(cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.update(gpui_component::WindowExt::has_active_dialog)
+}
+
+#[test]
+fn a_file_changed_on_disk_is_read_again_and_a_save_keeps_the_change() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let (a, env) = (d.path().join("a.http"), d.path().join(ENV_FILE));
+    std::fs::write(&a, LISTED).unwrap();
+    std::fs::write(&env, PLAIN_ENV).unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    page.update_in(cx, |p, window, cx| {
+        p.jump_to(4, window, cx);
+        p.history = vec![past("A")];
+        window.focus(&p.list_focus, cx);
+    });
+    let more = format!("{LISTED}\n### C\nGET https://c\n");
+    std::fs::write(&a, &more).unwrap();
+    page.update_in(cx, |p, window, cx| {
+        p.reload(window, cx);
+        assert_eq!(p.text(cx).unwrap(), more);
+        assert_eq!(
+            (p.rows.len(), p.current_request(cx)),
+            (3, Some(1)),
+            "the cursor stays"
+        );
+        assert_eq!(p.history.len(), 1);
+        assert!(
+            p.list_focus.is_focused(window),
+            "the keys stay where they were"
+        );
+        assert!(!p.dirty(cx));
+        p.save(window, cx);
+    });
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), more);
+    // Shorter than where the cursor was.
+    std::fs::write(&a, "GET https://z").unwrap();
+    page.update_in(cx, |p, window, cx| p.reload(window, cx));
+    assert_eq!(
+        page.read_with(cx, |p, cx| p.text(cx).unwrap()),
+        "GET https://z"
+    );
+    page.update_in(cx, |p, window, cx| p.open_file(ENV_FILE, window, cx));
+    let changed = PLAIN_ENV.replace("https://prod", "https://new");
+    std::fs::write(&env, &changed).unwrap();
+    page.update_in(cx, |p, window, cx| p.reload(window, cx));
+    assert_eq!(page.read_with(cx, |p, cx| p.text(cx).unwrap()), changed);
+    assert!(!asks(cx));
+}
+
+#[test]
+fn a_save_over_a_change_on_disk_writes_nothing_until_i_choose() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let a = d.path().join("a.http");
+    std::fs::write(&a, LISTED).unwrap();
+    std::fs::write(d.path().join("b.http"), "GET https://b\n").unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    let disk = || std::fs::read_to_string(&a).unwrap();
+    type_at_end(&page, cx, "# mine\n");
+    let mine = format!("{LISTED}# mine\n");
+    let theirs = format!("{LISTED}# theirs\n");
+    std::fs::write(&a, &theirs).unwrap();
+    // My edits stay, through another file and back too.
+    page.update_in(cx, |p, window, cx| {
+        p.reload(window, cx);
+        assert!(p.note.as_ref().unwrap().contains("changed on disk"));
+        p.open_file("b.http", window, cx);
+        p.open_file("a.http", window, cx);
+        assert_eq!(p.text(cx).unwrap(), mine);
+        p.save(window, cx);
+    });
+    assert_eq!(disk(), theirs, "nothing is written");
+    assert!(asks(cx));
+    page.update_in(cx, |p, window, cx| {
+        gpui_component::WindowExt::close_all_dialogs(window, cx);
+        p.keep_theirs("a.http", window, cx);
+        assert_eq!(p.text(cx).unwrap(), theirs);
+        assert!(!p.dirty(cx));
+    });
+    type_at_end(&page, cx, "# mine\n");
+    std::fs::write(&a, LISTED).unwrap();
+    page.update_in(cx, |p, window, cx| p.save(window, cx));
+    assert!(asks(cx));
+    // It changed again while the question was up: that one is asked about too.
+    std::fs::write(&a, "# third\n").unwrap();
+    page.update_in(cx, |p, window, cx| {
+        gpui_component::WindowExt::close_all_dialogs(window, cx);
+        p.save_over("a.http", Some(LISTED.into()), window, cx);
+    });
+    assert_eq!(disk(), "# third\n");
+    assert!(asks(cx));
+    page.update_in(cx, |p, window, cx| {
+        gpui_component::WindowExt::close_all_dialogs(window, cx);
+        p.save_over("a.http", Some("# third\n".into()), window, cx);
+    });
+    assert_eq!(disk(), format!("{theirs}# mine\n"));
+    assert!(!asks(cx));
+}
+
+#[test]
+fn a_file_deleted_on_disk_is_said_and_unsaved_edits_stay() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let a = d.path().join("a.http");
+    std::fs::write(&a, LISTED).unwrap();
+    std::fs::write(d.path().join("b.http"), "GET https://b\n").unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    type_at_end(&page, cx, "# mine\n");
+    std::fs::remove_file(&a).unwrap();
+    page.update_in(cx, |p, window, cx| {
+        p.reload(window, cx);
+        assert!(p.note.as_ref().unwrap().contains("deleted"));
+        assert_eq!(p.open_name(), Some("a.http"));
+        assert!(p.files.contains(&"a.http".to_owned()), "still in the list");
+        p.save(window, cx);
+    });
+    assert!(!a.exists() && asks(cx), "it is not made again unasked");
+    page.update_in(cx, |p, window, cx| {
+        gpui_component::WindowExt::close_all_dialogs(window, cx);
+        p.save_over("a.http", None, window, cx);
+    });
+    assert_eq!(
+        std::fs::read_to_string(&a).unwrap(),
+        format!("{LISTED}# mine\n")
+    );
+    // With nothing unsaved, the page goes on to a file that exists.
+    std::fs::remove_file(&a).unwrap();
+    page.update_in(cx, |p, window, cx| {
+        p.reload(window, cx);
+        assert_eq!(p.open_name(), Some("b.http"));
+        assert!(p.note.as_ref().unwrap().contains("a.http was deleted"));
+    });
+}
+
+#[test]
+fn make_secret_keeps_what_changed_on_disk() {
+    for unsaved in [false, true] {
+        let mut app = gpui::TestAppContext::single();
+        let app = &mut app;
+        let d = tempfile::tempdir().unwrap();
+        let env = d.path().join(ENV_FILE);
+        std::fs::write(&env, PLAIN_ENV).unwrap();
+        let (engine, _) = keystore(d.path().into(), Keystore::default());
+        let (page, cx) = open_with(app, d.path().to_path_buf(), engine);
+        page.update_in(cx, |p, window, cx| {
+            p.open_file(ENV_FILE, window, cx);
+            p.focus_editor(window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        if unsaved {
+            type_at_end(&page, cx, "\n");
+        }
+        let theirs = PLAIN_ENV.replace("https://prod", "https://theirs");
+        std::fs::write(&env, &theirs).unwrap();
+        make_secret_at(&page, cx, "marker-dev");
+        let moved = theirs.replace("\"marker-dev\"", r#"{ "keystore": "rest:dev:token" }"#);
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), moved);
+        cx.simulate_keystrokes("ctrl-s");
+        assert_eq!(asks(cx), unsaved);
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            moved,
+            "a save drops nothing"
+        );
+    }
+}
+
+#[test]
+fn the_page_sees_a_change_by_itself() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("a.http"), LISTED).unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    page.update_in(cx, |p, window, cx| p.watch(window, cx));
+    std::fs::write(d.path().join("a.http"), "GET https://new\n").unwrap();
+    std::fs::write(d.path().join("b.http"), "GET https://b\n").unwrap();
+    let seen = (0..300).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        page.read_with(cx, |p, cx| {
+            p.text(cx).as_deref() == Some("GET https://new\n") && p.files.len() == 2
+        })
+    });
+    assert!(seen);
+}
