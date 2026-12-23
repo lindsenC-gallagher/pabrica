@@ -1,5 +1,7 @@
 //! Pure rules behind the Todo page: grouping, filtering, labels and input parsing.
 
+use std::collections::HashMap;
+
 use chrono::{Datelike, Duration, FixedOffset};
 use pabrica_core::{
     EntityRef, PrRef, Reminder, ReminderWhen, RowId, TaskId, Timestamp, Todo, TodoId, TodoSection,
@@ -220,12 +222,15 @@ pub fn parse_link(text: &str) -> Option<EntityRef> {
     Some(EntityRef::Url(t.to_string()))
 }
 
-/// Short chip text for a link.
-pub fn link_label(r: &EntityRef) -> String {
+/// Short chip text for a link. `refs` has the `R11` or `T42` of the rows and tasks looked up.
+pub fn link_label(r: &EntityRef, refs: &HashMap<EntityRef, String>) -> String {
+    if let Some(short) = refs.get(r) {
+        return short.clone();
+    }
     match r {
-        EntityRef::Row(id) => format!("row {}", short(id.as_str())),
-        EntityRef::Task(id) => format!("task {}", short(id.as_str())),
-        EntityRef::Todo(id) => format!("todo {}", short(id.as_str())),
+        EntityRef::Row(_) => "row".into(),
+        EntityRef::Task(_) => "task".into(),
+        EntityRef::Todo(_) => "todo".into(),
         EntityRef::Pr(pr) => {
             let repo = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
             format!("{repo}#{}", pr.number)
@@ -237,12 +242,6 @@ pub fn link_label(r: &EntityRef) -> String {
             host.trim_start_matches("www.").to_string()
         }
     }
-}
-
-/// The part after the prefix, capped at 12 characters.
-fn short(id: &str) -> &str {
-    let body = id.split_once('_').map_or(id, |(_, b)| b);
-    body.get(..12).unwrap_or(body)
 }
 
 /// New `order` values that move `id` one place up or down inside its section.
@@ -503,16 +502,19 @@ mod tests {
 
     #[test]
     fn link_labels() {
+        let row = parse_link("row_personal").unwrap();
+        let refs = HashMap::from([(row.clone(), "R5".to_owned())]);
+        assert_eq!(link_label(&row, &refs), "R5");
+        assert_eq!(link_label(&row, &HashMap::new()), "row", "never a raw id");
         assert_eq!(
-            link_label(&parse_link("row_personal").unwrap()),
-            "row personal"
-        );
-        assert_eq!(
-            link_label(&parse_link("https://github.com/o/doors/pull/57").unwrap()),
+            link_label(
+                &parse_link("https://github.com/o/doors/pull/57").unwrap(),
+                &refs
+            ),
             "doors#57"
         );
         assert_eq!(
-            link_label(&EntityRef::Url("https://www.example.com/a".into())),
+            link_label(&EntityRef::Url("https://www.example.com/a".into()), &refs),
             "example.com"
         );
     }

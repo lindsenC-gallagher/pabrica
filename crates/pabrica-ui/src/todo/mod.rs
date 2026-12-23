@@ -2,6 +2,7 @@
 
 pub mod logic;
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -185,6 +186,8 @@ pub(crate) struct Editor {
 pub struct TodoPage {
     engine: EngineHandle,
     todos: Vec<TodoView>,
+    /// `R11` or `T42` for each linked row and task.
+    pub(crate) refs: HashMap<EntityRef, String>,
     pub(crate) sel: Option<TodoId>,
     done_open: bool,
     filter: String,
@@ -250,6 +253,7 @@ impl TodoPage {
         let mut page = Self {
             engine,
             todos: Vec::new(),
+            refs: HashMap::new(),
             sel: None,
             done_open: false,
             filter: String::new(),
@@ -285,6 +289,7 @@ impl TodoPage {
                         this.todos = list;
                         this.normalize_sel();
                         this.error = None;
+                        this.look_up_refs(cx);
                     }
                     Ok(other) => this.error = Some(format!("Unexpected reply: {other:?}")),
                     Err(e) => this.error = Some(e.to_string()),
@@ -293,6 +298,35 @@ impl TodoPage {
             });
         })
         .detach();
+    }
+
+    /// Asks for the short refs of linked rows and tasks not looked up yet. They never change.
+    fn look_up_refs(&mut self, cx: &mut Context<Self>) {
+        let links = self.todos.iter().flat_map(|t| &t.todo.links);
+        let new: HashSet<EntityRef> = links
+            .filter(|l| !self.refs.contains_key(l))
+            .cloned()
+            .collect();
+        for link in new {
+            let cmd = match &link {
+                EntityRef::Row(id) => Command::RowGet { id: id.clone() },
+                EntityRef::Task(id) => Command::TaskGet { id: id.clone() },
+                _ => continue,
+            };
+            let engine = self.engine.clone();
+            cx.spawn(async move |this, cx| {
+                let short = match engine.call(cmd).await {
+                    Ok(Reply::Row(d)) => d.view.row.short_ref(),
+                    Ok(Reply::Task(d)) => d.view.task.short_ref(),
+                    _ => return,
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.refs.insert(link, short);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     /// Sends commands in order; the engine's events trigger the refetch.
@@ -845,7 +879,7 @@ impl TodoPage {
         for l in t.todo.links {
             let me = me.clone();
             items.push(crate::link_picker::Item {
-                label: logic::link_label(&l),
+                label: logic::link_label(&l, &self.refs),
                 does: std::rc::Rc::new(move |window, cx| {
                     let _ = me.update(cx, |p, cx| p.open_link(l.clone(), window, cx));
                 }),
@@ -1122,7 +1156,7 @@ impl TodoPage {
             chips = chips.child(
                 chip(
                     format!("{}-link-{i}", id.as_str()).into(),
-                    logic::link_label(link),
+                    logic::link_label(link, &self.refs),
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1304,7 +1338,11 @@ impl TodoPage {
                 meta = meta
                     .child(
                         crate::theme::keyboard_cursor(
-                            chip(format!("ed-link-{i}").into(), logic::link_label(link), cx),
+                            chip(
+                                format!("ed-link-{i}").into(),
+                                logic::link_label(link, &self.refs),
+                                cx,
+                            ),
                             on(2 + t.reminders.len() + i),
                             true,
                             cx,

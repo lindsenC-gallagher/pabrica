@@ -398,7 +398,15 @@ impl Workspace {
                     .detail
                     .as_ref()
                     .and_then(|(p, _)| p.read(cx).heading().1);
-                let name = loaded.unwrap_or_else(|| format!("{} {}", kind_label(e), e.key()));
+                let name = loaded
+                    .or_else(|| self.board.read(cx).label_of(e))
+                    .unwrap_or_else(|| match e {
+                        // Their ids are ours alone, so the kind says more.
+                        EntityRef::Row(_) | EntityRef::Task(_) | EntityRef::Todo(_) => {
+                            kind_label(e).to_owned()
+                        }
+                        _ => format!("{} {}", kind_label(e), e.key()),
+                    });
                 format!("{}  /  {name}", self.page.label()).into()
             }
             None if self.page == Page::Devops => {

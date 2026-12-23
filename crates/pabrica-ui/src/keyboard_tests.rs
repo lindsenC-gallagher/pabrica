@@ -1698,6 +1698,26 @@ fn a_card_held_up_by_its_row_names_the_task_and_w_opens_it() {
 }
 
 #[test]
+fn a_todo_link_to_a_row_shows_its_short_ref() {
+    big_stack(|| {
+        let state = FakeState::sample();
+        let personal = pabrica_core::RowId::from("row_personal");
+        let row = state.rows.iter().find(|r| r.id == personal).unwrap();
+        let short = row.short_ref();
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_with(&mut app, state);
+        settle(cx);
+        ws.read_with(cx, |w, cx| {
+            let refs = &w.todo.read(cx).refs;
+            assert_eq!(
+                refs.get(&pabrica_core::EntityRef::Row(personal)),
+                Some(&short)
+            );
+        });
+    });
+}
+
+#[test]
 fn log_empty_states_wrap_inside_a_narrow_window() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();
