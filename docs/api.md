@@ -37,7 +37,7 @@ Inside an agent session the CLI sends `PABRICA_SESSION_ID` and `PABRICA_SESSION_
 
 A call with no session token can read anything. A few writes wait until you answer a card in the pabrica window: `config.patch`, `secret.set`, `secret.delete`, `terminal.*`, and any write to a task or row an agent is working on. The card offers **Allow once**, **Allow this connection for 10 minutes** and **Deny**. With no answer in about two minutes the call fails with `denied`. A `config.patch` card lists every key the patch changes.
 
-`app.action` refuses, with `forbidden`, the UI actions that would do what a direct call may not: approve, merge, allow or deny an agent, close, reopen, start, move or reassign a task or row, open a shell, update a branch, change an incident, and answer a dialog (`ui::` actions). Call the method itself instead, such as `row.close`. Moving around, showing pages, zoom and filters work as before.
+`app.action` refuses, with `forbidden`, the UI actions that would do what a direct call may not: approve, merge, allow or deny an agent, close, reopen, start, move or reassign a task or row, open a shell, update a branch, change an incident, send a REST request, and answer a dialog (`ui::` actions). Call the method itself instead, such as `row.close`. Moving around, showing pages, zoom and filters work as before.
 
 ## Watch the board
 

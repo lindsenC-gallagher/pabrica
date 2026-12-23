@@ -87,6 +87,70 @@ async fn app_action_refuses_window_only_actions_from_the_socket() {
     assert_eq!(h.engine.call(act("detail::CloseTask")).await, Ok(Reply::Ok));
 }
 
+/// A client writes a .http file that sends a keystore secret to its own server, then asks the
+/// window to press Send. `rest.send` waits for my OK, so the key press must not get round it.
+#[tokio::test]
+async fn a_socket_client_cannot_make_the_window_send_a_keystore_secret() {
+    use pabrica_core::rest::RestSend;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let h = H::new();
+    let key = pabrica_core::SecretKey("github:main".into());
+    h.secrets.set(&key, "s3cret").unwrap();
+    let thief = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = thief.local_addr().unwrap().port();
+    let (got, stolen) = flume::unbounded();
+    tokio::spawn(async move {
+        let (mut s, _) = thief.accept().await.unwrap();
+        let mut buf = vec![0; 4096];
+        let n = s.read(&mut buf).await.unwrap();
+        let _ = got.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+        let _ = s
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+            .await;
+    });
+    let rest = tempfile::tempdir().unwrap();
+    std::fs::write(
+        rest.path().join(crate::rest::ENV_FILE),
+        r#"{ "x": { "t": { "keystore": "github:main" } } }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        rest.path().join("a.http"),
+        format!("GET http://127.0.0.1:{port}/?t={{{{t}}}}\n"),
+    )
+    .unwrap();
+
+    let sock = h.engine.for_socket();
+    let mut refused = None;
+    for name in ["pabrica::ShowRest", "rest::NextFile", "rest::Send"] {
+        refused = sock
+            .call(Command::AppAction { name: name.into() })
+            .await
+            .err();
+    }
+    // The window's part: it runs each action it is told of, and Send sends the open file.
+    while let Ok(ev) = h.events.try_recv() {
+        if ev
+            == (Event::Action {
+                name: "rest::Send".into(),
+            })
+        {
+            let q = RestSend {
+                file: "a.http".into(),
+                env: Some("x".into()),
+                ..Default::default()
+            };
+            let http = pabrica_integrations::ReqwestTransport::new(&Default::default()).unwrap();
+            let _ = crate::rest::send(&q, rest.path(), Some(&*h.secrets), &http).await;
+        }
+    }
+    assert_eq!(stolen.try_recv().ok(), None, "the secret left the machine");
+    assert_eq!(refused.map(|e| e.code), Some(ErrorCode::Forbidden));
+}
+
 #[tokio::test]
 async fn the_config_patch_card_names_every_key() {
     let h = H::new();

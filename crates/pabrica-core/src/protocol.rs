@@ -831,6 +831,7 @@ pub const WINDOW_ONLY_ACTIONS: &[&str] = &[
     "devops::AckIncident",
     "devops::ResolveIncident",
     "devops::DeleteDashboard",
+    "rest::Send",
     "timesheet::ConfirmFill",
     "pabrica::CloseAppTab",
     "palette::Open",
