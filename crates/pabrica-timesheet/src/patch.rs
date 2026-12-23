@@ -81,6 +81,11 @@ fn section(lines: &[&str], key: &str) -> Option<(usize, usize)> {
         }
         end = i + 1;
     }
+    // Comments set deeper than the items belong to the last one.
+    if let Some(first) = lines[start + 1..end].iter().find(|l| !is_note(l)) {
+        let deeper = |l: &&&str| !l.trim().is_empty() && is_note(l) && indent(l) > indent(first);
+        end += lines[end..].iter().take_while(deeper).count();
+    }
     Some((start, end))
 }
 
@@ -142,6 +147,12 @@ fn split_items(lines: &[&str]) -> Option<(Vec<Item>, usize, String)> {
             last.body.push_str(l);
         }
         notes.clear();
+    }
+    let own = (notes.iter())
+        .take_while(|n| !n.trim().is_empty() && indent(n) > at)
+        .count();
+    if let Some(last) = items.last_mut() {
+        last.body.extend(notes.drain(..own));
     }
     Some((items, at, notes.concat()))
 }
@@ -291,6 +302,29 @@ events:
         let back = edit(&out, |f| assert!(!f.toggle_ignored("book club")));
         assert!(back.contains("ignore_tasks: []\n"), "{back}");
         edit(&back, |f| assert!(f.toggle_ignored("Book Club")));
+    }
+
+    #[test]
+    fn a_deeper_note_under_the_last_item_goes_with_it() {
+        let text = "version: 1
+timezone: UTC
+tasks:
+  labour: { name: Labour, residual_fill: true }
+  holiday: { name: Holiday, is_public_holiday: true }
+  club:
+    name: Book Club
+    # not in July
+# Rules
+events: []
+";
+        let moved = edit(text, |f| assert!(f.move_task("club", false)));
+        let club = "  club:\n    name: Book Club\n    # not in July\n  holiday:";
+        assert!(moved.contains(club), "{moved}");
+        let removed = edit(text, |f| {
+            crate::oneplan::remove_task(f, "club", None);
+        });
+        assert!(!removed.contains("July"), "{removed}");
+        assert!(removed.contains("# Rules\nevents:"), "{removed}");
     }
 
     #[test]
