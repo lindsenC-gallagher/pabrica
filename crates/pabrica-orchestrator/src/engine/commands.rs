@@ -491,11 +491,11 @@ impl Core {
             return Some(format!("change your settings\n{}", lines.join("\n")));
         }
         if command.access() == Access::Confirm {
-            let mut p = pabrica_core::actions::scrub_payload(&params).to_string();
+            let mut p = pabrica_core::actions::shown_params(&params);
             if method == "terminal.input" {
                 p = "(keystrokes)".into();
             }
-            return Some(format!("run a command\n{}", short_text(&p, 160)));
+            return Some(format!("run a command\n{p}"));
         }
         if !command.writes() {
             return None;

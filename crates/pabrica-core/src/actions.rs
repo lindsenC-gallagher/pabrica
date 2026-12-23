@@ -294,6 +294,10 @@ fn bare_secret(word: &str) -> bool {
 
 /// `params` safe to keep: secret-looking fields hidden, long text cut to its length.
 pub fn scrub_payload(params: &serde_json::Value) -> serde_json::Value {
+    scrub(params, PAYLOAD_TEXT_MAX)
+}
+
+fn scrub(params: &serde_json::Value, longest: usize) -> serde_json::Value {
     use serde_json::Value;
     match params {
         Value::Object(o) => Value::Object(
@@ -302,15 +306,15 @@ pub fn scrub_payload(params: &serde_json::Value) -> serde_json::Value {
                     let v = if secret_name(k) && !v.is_null() {
                         Value::from(REDACTED)
                     } else {
-                        scrub_payload(v)
+                        scrub(v, longest)
                     };
                     (k.clone(), v)
                 })
                 .collect(),
         ),
-        Value::Array(a) => Value::Array(a.iter().map(scrub_payload).collect()),
+        Value::Array(a) => Value::Array(a.iter().map(|v| scrub(v, longest)).collect()),
         Value::String(s) if secret_value(s) => Value::from(REDACTED),
-        Value::String(s) if s.chars().count() > PAYLOAD_TEXT_MAX => {
+        Value::String(s) if s.chars().count() > longest => {
             Value::from(format!("({} chars)", s.chars().count()))
         }
         v => v.clone(),
@@ -376,57 +380,139 @@ pub fn changed_keys(patch: &serde_json::Value) -> Vec<String> {
     out
 }
 
-/// Longest value shown on a settings confirm.
-const CHANGE_VALUE_MAX: usize = 80;
+/// Longest value shown on a confirm. The dialog scrolls, so this is generous.
+const SHOWN_MAX: usize = 2000;
 
-/// One line per leaf of `patch`, such as `app.zoom: 1.0 -> 1.2`. Secrets are hidden and long
-/// values cut, but every key is named, so a harmful one cannot hide.
-pub fn setting_changes(current: &serde_json::Value, patch: &serde_json::Value) -> Vec<String> {
-    use serde_json::Value;
-    fn shown(v: Option<&Value>, hide: bool) -> String {
-        let text = match v {
-            None | Some(Value::Null) => return "not set".into(),
-            Some(_) if hide => return REDACTED.into(),
-            Some(Value::String(s)) if s.contains("://") && s.contains('@') => {
-                return REDACTED.into();
-            }
-            Some(v) => scrub_text(&scrub_payload(v).to_string()),
-        };
-        match text.char_indices().nth(CHANGE_VALUE_MAX) {
-            Some((i, _)) => format!("{}… ({} characters)", &text[..i], text.chars().count()),
-            None => text,
+/// `v` in full for a confirm: secrets hidden, characters that hide or reorder text spelled out.
+fn shown_in_full(v: &serde_json::Value) -> String {
+    let text = scrub_text(&hide_logins(&scrub(v, usize::MAX).to_string()));
+    let odd = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    text.chars()
+        .map(|c| match odd(c) {
+            true => c.escape_unicode().to_string(),
+            false => c.to_string(),
+        })
+        .collect()
+}
+
+/// `https://user:password@host` without the login; the host still shows.
+fn hide_logins(text: &str) -> String {
+    let mut parts = text.split("://");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let end = part.find(['/', '"', ' ', '?', '#']).unwrap_or(part.len());
+        out.push_str("://");
+        match part[..end].rfind('@') {
+            Some(at) => out.push_str(&format!("{REDACTED}{}", &part[at..])),
+            None => out.push_str(part),
         }
     }
-    fn walk(path: &str, old: Option<&Value>, new: &Value, hide: bool, out: &mut Vec<String>) {
+    out
+}
+
+/// `text` from character `from`, saying so where either end is cut.
+fn cut(text: &str, from: usize) -> String {
+    let total = text.chars().count();
+    let left = total.saturating_sub(from + SHOWN_MAX);
+    let mut out: String = text.chars().skip(from).take(SHOWN_MAX).collect();
+    if from > 0 {
+        out = format!("(first {from} characters are the same) {out}");
+    }
+    if left > 0 {
+        out.push_str(&format!(" (CUT: {left} more characters are not shown)"));
+    }
+    out
+}
+
+/// A command's params for a confirm.
+pub fn shown_params(params: &serde_json::Value) -> String {
+    cut(&shown_in_full(params), 0)
+}
+
+/// What `patch` changes, for the human to approve: `app.zoom: 1.0 -> 1.2`, and for a list one
+/// line per entry added or removed. Every key is named and every cut says so, so nothing hides.
+pub fn setting_changes(current: &serde_json::Value, patch: &serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    /// Entries of `a` that `b` does not have, counting repeats.
+    fn missing<'a>(a: &'a [Value], b: &[Value]) -> Vec<&'a Value> {
+        let mut b: Vec<&Value> = b.iter().collect();
+        a.iter()
+            .filter(|v| match b.iter().position(|x| x == v) {
+                Some(i) => {
+                    b.swap_remove(i);
+                    false
+                }
+                None => true,
+            })
+            .collect()
+    }
+    fn leaf(path: &str, old: &Value, new: &Value, hide: bool) -> Vec<String> {
+        let shown = |v: &Value| match v {
+            Value::Null => "not set".to_owned(),
+            _ if hide => REDACTED.to_owned(),
+            v => shown_in_full(v),
+        };
+        if old == new {
+            return vec![format!("{path}: no change")];
+        }
+        let before = match old {
+            Value::Null => Some(&[][..]),
+            old => old.as_array().map(Vec::as_slice),
+        };
+        if let (Some(before), Some(after)) = (before, new.as_array())
+            && !(after.is_empty() && old.is_null())
+        {
+            let line = |what: &str, v: &Value| format!("{path}: {what} {}", cut(&shown(v), 0));
+            let mut out: Vec<String> = (missing(after, before).into_iter())
+                .map(|v| line("added", v))
+                .collect();
+            out.extend(
+                missing(before, after)
+                    .into_iter()
+                    .map(|v| line("removed", v)),
+            );
+            if out.is_empty() {
+                out.push(line("same entries in a new order", new));
+            }
+            return out;
+        }
+        let (a, b) = (shown(old), shown(new));
+        let long = a.chars().count().max(b.chars().count()) > SHOWN_MAX;
+        let same = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+        // A little before the first difference, so it can be placed.
+        let from = if long && !old.is_null() {
+            same.saturating_sub(40)
+        } else {
+            0
+        };
+        vec![format!("{path}: {} -> {}", cut(&a, from), cut(&b, from))]
+    }
+    fn walk(path: &str, old: &Value, new: &Value, hide: bool, out: &mut Vec<String>) {
         match new.as_object() {
             Some(o) if !o.is_empty() => {
                 for (k, v) in o {
-                    let name = k.replace(char::is_control, " ");
+                    let quoted = shown_in_full(&Value::from(k.as_str()));
+                    let name = quoted.trim_matches('"');
                     let p = if path.is_empty() {
-                        name
+                        name.to_owned()
                     } else {
                         format!("{path}.{name}")
                     };
-                    walk(
-                        &p,
-                        old.and_then(|c| c.get(k)),
-                        v,
-                        hide || secret_name(k),
-                        out,
-                    );
+                    let old = old.get(k).unwrap_or(&Value::Null);
+                    walk(&p, old, v, hide || secret_name(k), out);
                 }
             }
-            Some(_) => out.push(format!("{path}: no change")),
-            None => out.push(format!(
-                "{path}: {} -> {}",
-                shown(old, hide),
-                shown(Some(new), hide)
-            )),
+            // A merge patch with an empty object changes nothing in an object.
+            Some(_) if old.is_object() => out.push(format!("{path}: no change")),
+            _ => out.extend(leaf(path, old, new, hide)),
         }
     }
     let mut out = Vec::new();
-    walk("", Some(current), patch, false, &mut out);
-    out.sort();
+    walk("", current, patch, false, &mut out);
     out
 }
 
@@ -463,26 +549,81 @@ mod tests {
 
     #[test]
     fn setting_changes_show_old_and_new_but_no_secret() {
-        let now = json!({ "app": { "zoom": 1.0 }, "x": { "api_token": "old-one" } });
-        let long = "opus ".repeat(60);
+        let now =
+            json!({ "app": { "zoom": 1.0 }, "ui": { "a": 1 }, "x": { "api_token": "old-one" } });
         let patch = json!({
-            "app": { "zoom": 1.2, "note": long, "a\nb": true },
+            "app": { "zoom": 1.2, "a\nb": true, "zoo\u{202e}m": 1 },
             "ui": {},
-            "x": { "api_token": { "deep": "hunter2" }, "url": "https://me:hunter2@example.com",
+            "x": { "api_token": { "deep": "hunter2" }, "url": "https://me:hunter2@example.com/a@b",
                 "cmd": "run password=hunter2", "list": ["ghp_0123456789abcdef"] },
         });
         let got = setting_changes(&now, &patch);
-        assert!(got.contains(&"app.zoom: 1.0 -> 1.2".to_owned()), "{got:?}");
-        assert!(
-            got.contains(&"app.a b: not set -> true".to_owned()),
-            "{got:?}"
-        );
-        assert!(got.contains(&"ui: no change".to_owned()), "{got:?}");
-        assert!(got.contains(&"x.api_token.deep: not set -> (hidden)".to_owned()));
+        for want in [
+            "app.zoom: 1.0 -> 1.2",
+            r"app.a\nb: not set -> true",
+            r"app.zoo\u{202e}m: not set -> 1",
+            "ui: no change",
+            "x.api_token.deep: not set -> (hidden)",
+            r#"x.url: not set -> "https://(hidden)@example.com/a@b""#,
+            r#"x.list: added "(hidden)""#,
+        ] {
+            assert!(got.iter().any(|g| g == want), "{want} in {got:#?}");
+        }
         let all = got.join("\n");
-        assert!(all.contains("(302 characters)"), "{all}");
         assert!(!all.contains("hunter2") && !all.contains("ghp_"), "{all}");
         assert_eq!(got.len(), 8, "{got:?}");
+    }
+
+    #[test]
+    fn a_new_entry_in_a_long_list_is_shown_whole() {
+        let tools: Vec<String> = (0..200).map(|i| format!("Bash(tool-{i}:*)")).collect();
+        let now = json!({ "agents": { "allowed_tools": tools } });
+        let with = |list: &[String]| json!({ "agents": { "allowed_tools": list } });
+        let mut more = tools.clone();
+        more.push("Bash(rm:*)".into());
+        more.remove(3);
+        assert_eq!(
+            setting_changes(&now, &with(&more)),
+            [
+                r#"agents.allowed_tools: added "Bash(rm:*)""#,
+                r#"agents.allowed_tools: removed "Bash(tool-3:*)""#,
+            ]
+        );
+        // An entry already there counts again when it is added twice.
+        let mut twice = tools.clone();
+        twice.push(tools[0].clone());
+        assert_eq!(setting_changes(&now, &with(&twice)).len(), 1);
+        let mut turned = tools.clone();
+        turned.reverse();
+        let got = setting_changes(&now, &with(&turned));
+        assert!(got[0].contains("same entries in a new order"), "{got:?}");
+        assert!(got[0].contains("CUT:"), "{got:?}");
+        assert_eq!(setting_changes(&json!({}), &with(&tools)).len(), 200);
+        assert_eq!(
+            setting_changes(&now, &with(&[])).len(),
+            200,
+            "every removed entry"
+        );
+    }
+
+    #[test]
+    fn long_text_starts_at_the_first_difference_and_a_cut_is_said() {
+        let long = "words ".repeat(1000);
+        let now = json!({ "prompt": long });
+        let got = setting_changes(
+            &now,
+            &json!({ "prompt": format!("{long}and delete it all") }),
+        );
+        assert!(got[0].ends_with(r#"and delete it all""#), "{got:?}");
+        assert!(got[0].contains("characters are the same)"), "{got:?}");
+        let got = setting_changes(&json!({}), &json!({ "prompt": long }));
+        assert!(
+            got[0].ends_with("more characters are not shown)"),
+            "{got:?}"
+        );
+        // Text past the log's limit still shows here.
+        let half = "x".repeat(PAYLOAD_TEXT_MAX + 100);
+        assert!(shown_params(&json!({ "text": half })).contains(&half));
     }
 
     #[test]
