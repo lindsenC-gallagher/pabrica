@@ -27,17 +27,6 @@ pub(super) struct Base {
     undone: bool,
     /// In a draft: the save that was writing as its editor closed.
     during: Option<u64>,
-    /// Undo and redo swap the editor's text for the one "Use it" replaced, and back.
-    other: Option<Box<Swap>>,
-}
-
-/// Two texts of one editor that started from different files.
-#[derive(Clone)]
-struct Swap {
-    /// Hashes: the text the base in use came with, and the one that brings `base` back.
-    here: u64,
-    there: u64,
-    base: Base,
 }
 
 impl Base {
@@ -56,29 +45,10 @@ impl Base {
     fn set(&mut self, bytes: Option<Vec<u8>>) {
         self.bytes = bytes;
         self.undone = false;
-        self.other = None;
-    }
-
-    /// `text` with its own `base` takes the place of `old`, which has this one.
-    fn swap(&mut self, old: &str, text: &str, base: Base) {
-        let was = std::mem::replace(self, base);
-        self.other = Some(Box::new(Swap {
-            here: hash(text),
-            there: hash(old),
-            base: was,
-        }));
     }
 
     /// Takes in an edit. True when `text` has edits this file does not.
     pub fn edited(&mut self, text: &str) -> bool {
-        if let Some(o) = self.other.take_if(|o| o.there == hash(text)) {
-            let was = std::mem::replace(self, o.base);
-            self.other = Some(Box::new(Swap {
-                here: o.there,
-                there: o.here,
-                base: was,
-            }));
-        }
         let differs = self.differs(text);
         self.undone = differs && (self.undone || self.replaced.contains(&hash(text)));
         differs
@@ -99,6 +69,8 @@ pub(super) struct Draft {
     pub refused: Option<String>,
     /// What its row is called.
     pub label: String,
+    /// The Files tab that shows it after "Use it", and names and saves it until it is put back.
+    pub used_by: Option<gpui::EntityId>,
 }
 
 /// No row: from the recovery file of an older pabrica, which did not say.
@@ -159,6 +131,13 @@ pub(crate) fn unsaved_name(l: &crate::recovery::Lost) -> String {
     }
 }
 
+fn from_label(label: &str) -> String {
+    match label {
+        "" => "an earlier version".into(),
+        label => label.into(),
+    }
+}
+
 fn labelled(file: String, label: &str) -> String {
     match label {
         "" => file,
@@ -189,7 +168,7 @@ pub(super) fn drafts(cx: &mut App) -> Entity<Drafts> {
         |d, cx| {
             d.all = std::mem::take(&mut d.all)
                 .into_iter()
-                .filter(|(k, _)| !d.is_stray(k))
+                .filter(|(k, t)| !d.is_stray(k, t))
                 .collect();
             cx.notify();
         },
@@ -257,23 +236,28 @@ impl Drafts {
         row.is_none_or(|r| self.rows.get(r).copied().unwrap_or_default())
     }
 
-    fn is_stray(&self, (path, row): &Key) -> bool {
-        self.is_gone(row.as_ref()) || folder_gone(path)
+    fn is_stray(&self, (path, row): &Key, draft: &Draft) -> bool {
+        draft.used_by.is_none() && (self.is_gone(row.as_ref()) || folder_gone(path))
     }
 
-    fn lost_where(&self, keep: impl Fn(&Key) -> bool) -> Vec<crate::recovery::Lost> {
-        let all = self.all.iter().filter(|(k, _)| keep(k));
+    /// The text that this Files tab uses.
+    pub fn used(&self, by: gpui::EntityId) -> Option<(&Key, &Draft)> {
+        self.all.iter().find(|(_, d)| d.used_by == Some(by))
+    }
+
+    fn lost_where(&self, keep: impl Fn(&Key, &Draft) -> bool) -> Vec<crate::recovery::Lost> {
+        let all = self.all.iter().filter(|(k, d)| keep(k, d));
         all.map(|((path, row), d)| lost(path, row.as_ref(), &d.label, d.text.clone(), &d.base))
             .collect()
     }
 
     pub(super) fn lost(&self) -> Vec<crate::recovery::Lost> {
-        self.lost_where(|_| true)
+        self.lost_where(|_, _| true)
     }
 
     /// Never saved by "Save all": the folder can be another row's by now.
     fn stray(&self) -> Vec<crate::recovery::Lost> {
-        self.lost_where(|k| self.is_stray(k))
+        self.lost_where(|k, d| self.is_stray(k, d))
     }
 
     /// Newer edits here win.
@@ -296,6 +280,7 @@ impl Drafts {
             base,
             refused: None,
             label,
+            used_by: None,
         };
         let key = (PathBuf::from(path), row);
         if self.all.contains_key(&key) {
@@ -328,8 +313,9 @@ impl Drafts {
 
     /// The first text of the file whose row is closed or not known, and which I did not `leave`.
     fn offer(&self, path: &Path, row: &RowId, leave: &HashSet<Key>) -> Option<(&Key, &Draft)> {
-        self.all.iter().find(|(k, _)| {
-            k.0 == path
+        self.all.iter().find(|(k, d)| {
+            d.used_by.is_none()
+                && k.0 == path
                 && k.1.as_ref() != Some(row)
                 && self.is_gone(k.1.as_ref())
                 && !leave.contains(k)
@@ -340,11 +326,12 @@ impl Drafts {
         let name = |(key, d): (&Key, &Draft)| {
             let name = labelled(short_name(&key.0), &d.label);
             match &d.refused {
-                Some(why) if !self.is_stray(key) => format!("{name} ({why})"),
+                Some(why) if !self.is_stray(key, d) => format!("{name} ({why})"),
                 _ => name,
             }
         };
-        self.all.iter().map(name).collect()
+        let all = self.all.iter().filter(|(_, d)| d.used_by.is_none());
+        all.map(name).collect()
     }
 
     /// `text` is on disk now, so a draft of it is not needed. One typed on top of it during the
@@ -371,7 +358,8 @@ impl Drafts {
     }
 
     fn save_known(&mut self, cx: &mut Context<Self>) {
-        for (key, draft) in self.all.iter().filter(|(k, _)| !self.is_stray(k)) {
+        let own = |(k, d): &(&Key, &Draft)| d.used_by.is_none() && !self.is_stray(k, d);
+        for (key, draft) in self.all.iter().filter(own) {
             let (key, draft) = (key.clone(), draft.clone());
             cx.spawn(async move |this, cx| {
                 let (p, d) = (key.0.clone(), draft.clone());
@@ -524,8 +512,15 @@ impl FilesView {
         open.map(|p| labelled(short_name(p), &self.label)).collect()
     }
 
-    /// The open file's unsaved edits, for the recovery file.
+    /// The open file's unsaved edits, for the recovery file. A text it uses is in the drafts.
     pub(super) fn lost(&self, cx: &App) -> Vec<crate::recovery::Lost> {
+        match self.using(cx) {
+            Some(_) => Vec::new(),
+            None => self.unsaved_text(cx),
+        }
+    }
+
+    fn unsaved_text(&self, cx: &App) -> Vec<crate::recovery::Lost> {
         let (true, Some(path), Some(editor)) = (self.dirty, &self.selected, &self.editor) else {
             return Vec::new();
         };
@@ -538,7 +533,47 @@ impl FilesView {
         let kept = cx.try_global::<KeptDrafts>();
         let gone = kept.is_some_and(|d| d.0.read(cx).is_gone(Some(&self.row)))
             || self.selected.as_deref().is_some_and(folder_gone);
-        if gone { self.lost(cx) } else { Vec::new() }
+        if gone {
+            self.unsaved_text(cx)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The text of a closed row that the editor shows, and what to call it.
+    pub(super) fn using(&self, cx: &App) -> Option<(Key, String)> {
+        let drafts = cx.try_global::<KeptDrafts>()?.0.read(cx);
+        let (key, d) = drafts.used(self.id)?;
+        Some((key.clone(), from_label(&d.label)))
+    }
+
+    /// The kept text goes along with my edits.
+    pub(super) fn follow_use(&mut self, cx: &mut App) {
+        if let (Some((key, _)), Some(e)) = (self.using(cx), &self.editor) {
+            let text = e.read(cx).value().to_string();
+            drafts(cx).update(cx, |d, _| {
+                if let Some(d) = d.all.get_mut(&key) {
+                    d.text = text;
+                }
+            });
+        }
+    }
+
+    /// The text of a closed row is only offered again, with my edits. False when none is in use.
+    pub(super) fn put_down(&mut self, cx: &mut App) -> bool {
+        let Some((key, _)) = self.using(cx) else {
+            return false;
+        };
+        let mut base = self.base.clone();
+        base.during = self.saving;
+        self.dirty = false;
+        drafts(cx).update(cx, |d, cx| {
+            if let Some(d) = d.all.get_mut(&key) {
+                (d.base, d.used_by) = (base, None);
+            }
+            cx.notify();
+        });
+        true
     }
 
     /// Tells the quit question and the recovery file about this tab.
@@ -556,6 +591,9 @@ impl FilesView {
         );
         crate::unsaved::watch_stray(&me, cx, Self::stray, |v, cx| {
             if !v.stray(cx).is_empty() {
+                if let Some((key, _)) = v.using(cx) {
+                    drafts(cx).update(cx, |d, cx| d.take_key(&key, cx));
+                }
                 v.dirty = false;
                 cx.notify();
             }
@@ -567,24 +605,33 @@ impl FilesView {
 
     /// Text of the open file that another row left, and what to call it.
     pub(super) fn offer(&self, cx: &App) -> Option<(Key, String)> {
+        if self.using(cx).is_some() {
+            return None;
+        }
         let drafts = cx.try_global::<KeptDrafts>()?.0.read(cx);
         let (key, d) = drafts.offer(self.selected.as_ref()?, &self.row, &self.left)?;
-        let from = match d.label.as_str() {
-            "" => "an earlier version".to_owned(),
-            label => label.to_owned(),
-        };
-        Some((key.clone(), from))
+        Some((key.clone(), from_label(&d.label)))
     }
 
-    /// Puts that text in the editor, still unsaved. What it started from comes with it, so a save
-    /// asks when the file here is not the same. Not over edits of this row: the bar says so.
+    /// Shows that text in a new editor, still unsaved, or puts it back and shows the disk. Undo
+    /// does not cross either. What the text started from comes with it, so a save asks when the
+    /// file here is not the same. Not over edits of this row: the bar says so.
     pub(super) fn use_unsaved(
         &mut self,
         _: &UseUnsaved,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some((key, from)), None) = (self.offer(cx), self.saving) else {
+        let keys = |e: &Entity<EditorState>| e.focus_handle(cx).is_focused(window);
+        let keyed = self.editor.as_ref().is_some_and(keys);
+        if let Some(((path, _), _)) = self.using(cx) {
+            if self.saving.is_none() {
+                self.focus_editor = keyed;
+                self.load(&path, None, window, cx);
+            }
+            return;
+        }
+        let (Some((key, _)), None) = (self.offer(cx), self.saving) else {
             return cx.propagate();
         };
         if self.dirty {
@@ -594,25 +641,15 @@ impl FilesView {
             self.note = Some("This file is read only here, so the text cannot go in.".into());
             return cx.notify();
         }
-        let Some(d) = drafts(cx).update(cx, |d, cx| d.take_key(&key, cx)) else {
-            return;
-        };
-        self._load_task = None;
-        self._disk_task = None;
-        if let Some(e) = &self.editor {
-            let old = e.read(cx).value();
-            self.base.swap(&old, &d.text, d.base);
-            self.replace_text(d.text, window, cx);
-            self.changed(cx);
-        } else {
-            self.base = d.base;
-            self.dirty = true;
-            self.show(&key.0, d.text, None, window, cx);
-        }
-        self.note = Some(format!(
-            "This is the unsaved text from {from}. Undo takes it out."
-        ));
-        self.check_disk(window, cx);
+        let id = self.id;
+        drafts(cx).update(cx, |d, cx| {
+            if let Some(d) = d.all.get_mut(&key) {
+                d.used_by = Some(id);
+            }
+            cx.notify();
+        });
+        self.focus_editor = keyed;
+        self.load_text(&key.0, None, window, cx);
         cx.notify();
     }
 
@@ -650,7 +687,13 @@ impl FilesView {
     }
 
     pub(super) fn render_offer(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let (_, from) = self.offer(cx)?;
+        let using = self.using(cx).map(|(_, from)| from);
+        let used = using.is_some();
+        let from = using.or_else(|| Some(self.offer(cx)?.1))?;
+        let says = match used {
+            true => format!("Using unsaved text from {from}"),
+            false => format!("Unsaved text from {from}"),
+        };
         let theme = cx.theme();
         let button = |id: &'static str, label: &'static str, keys: &'static str| {
             Button::new(id)
@@ -659,44 +702,50 @@ impl FilesView {
                 .xsmall()
                 .child(crate::keymap::key_hint(&crate::keymap::display_keys(keys)))
         };
+        let bar = h_flex()
+            .flex_none()
+            .flex_wrap()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .text_xs()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.secondary)
+            .child(div().min_w_0().child(says));
+        if used {
+            let back = button("files-unsaved-back", "Put it back", USE_KEYS)
+                .on_click(cx.listener(|v, _, w, cx| v.use_unsaved(&UseUnsaved, w, cx)));
+            return Some(bar.child(back).into_any_element());
+        }
         Some(
-            h_flex()
-                .flex_none()
-                .flex_wrap()
-                .gap_2()
-                .px_3()
-                .py_1()
-                .text_xs()
-                .border_b_1()
-                .border_color(theme.border)
-                .bg(theme.secondary)
-                .child(div().min_w_0().child(format!("Unsaved text from {from}")))
-                .children(self.dirty.then(|| {
-                    let why = "To use it, first save or undo your own edits to this file.";
-                    div().text_color(theme.muted_foreground).child(why)
-                }))
-                .child(
-                    button("files-unsaved-use", "Use it", USE_KEYS)
-                        .disabled(self.dirty)
-                        .on_click(cx.listener(|v, _, w, cx| v.use_unsaved(&UseUnsaved, w, cx))),
-                )
-                .child(
-                    button("files-unsaved-leave", "Leave it", LEAVE_KEYS)
-                        .on_click(cx.listener(|v, _, w, cx| v.leave_unsaved(&LeaveUnsaved, w, cx))),
-                )
-                .child(
-                    button("files-unsaved-delete", "Delete", DELETE_KEYS)
-                        .danger()
-                        .on_click(
-                            cx.listener(|v, _, w, cx| v.delete_unsaved(&DeleteUnsaved, w, cx)),
-                        ),
-                )
-                .into_any_element(),
+            bar.children(self.dirty.then(|| {
+                let why = "To use it, first save or undo your own edits to this file.";
+                div().text_color(theme.muted_foreground).child(why)
+            }))
+            .child(
+                button("files-unsaved-use", "Use it", USE_KEYS)
+                    .disabled(self.dirty)
+                    .on_click(cx.listener(|v, _, w, cx| v.use_unsaved(&UseUnsaved, w, cx))),
+            )
+            .child(
+                button("files-unsaved-leave", "Leave it", LEAVE_KEYS)
+                    .on_click(cx.listener(|v, _, w, cx| v.leave_unsaved(&LeaveUnsaved, w, cx))),
+            )
+            .child(
+                button("files-unsaved-delete", "Delete", DELETE_KEYS)
+                    .danger()
+                    .on_click(cx.listener(|v, _, w, cx| v.delete_unsaved(&DeleteUnsaved, w, cx))),
+            )
+            .into_any_element(),
         )
     }
 
     /// Unsaved edits outlive their editor as a draft.
     pub(super) fn keep_draft(&mut self, cx: &mut App) {
+        if self.put_down(cx) {
+            return;
+        }
         if let (true, Some(path), Some(editor)) = (self.dirty, &self.selected, &self.editor) {
             let text = editor.read(cx).value().to_string();
             let mut base = self.base.clone();
@@ -706,6 +755,7 @@ impl FilesView {
                 base,
                 refused: None,
                 label: self.label.clone(),
+                used_by: None,
             };
             let path = path.clone();
             self.dirty = false;
@@ -793,6 +843,9 @@ impl FilesView {
             self.base.set(disk);
             self.dirty = false;
             self.disk_note = None;
+            if let Some((key, _)) = self.using(cx) {
+                drafts(cx).update(cx, |d, cx| d.take_key(&key, cx));
+            }
             return;
         }
         let key = crate::keymap::display_keys(SAVE_KEYS);
@@ -826,6 +879,7 @@ impl FilesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.put_down(cx);
         if let Some(e) = &self.editor {
             self.base.replaced.insert(hash(&e.read(cx).value()));
         }
@@ -866,6 +920,11 @@ impl FilesView {
 
     /// Saves the open file on the background executor, then opens `then` if it saved.
     pub(super) fn write(&mut self, then: Next, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_over(self.base.clone(), then, window, cx);
+    }
+
+    /// The disk has to be as in `base`.
+    fn write_over(&mut self, base: Base, then: Next, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(path), Some(editor)) = (self.selected.clone(), &self.editor) else {
             return;
         };
@@ -879,7 +938,7 @@ impl FilesView {
         // A read from before this save would bring the old text back.
         self._disk_task = None;
         let text = editor.read(cx).value().to_string();
-        let (base, untrusted, loads) = (self.base.clone(), self.untrusted, self.loads);
+        let (untrusted, loads) = (self.untrusted, self.loads);
         let size = json!({ "chars": text.chars().count() });
         crate::telemetry::ui(cx, "files.save", Some(path.display().to_string()), size);
         cx.spawn_in(window, async move |this, cx| {
@@ -905,6 +964,7 @@ impl FilesView {
                 }
                 match saved {
                     Ok(Saved::Done) => {
+                        v.base.replaced.remove(&hash(&text));
                         v.base.set(Some(text.into_bytes()));
                         // Edits typed while it saved are still unsaved.
                         v.dirty = v
@@ -1057,9 +1117,10 @@ impl FilesView {
         let (Some(editor), true) = (&self.editor, self.loads == loads) else {
             return;
         };
-        let mine = hash(&editor.read(cx).value());
-        self.base.replaced.remove(&mine);
-        self.base.set(disk);
-        self.write(then, window, cx);
+        // This row's base is kept until the write is through: it can fail.
+        let mut base = self.base.clone();
+        base.replaced.remove(&hash(&editor.read(cx).value()));
+        base.set(disk);
+        self.write_over(base, then, window, cx);
     }
 }

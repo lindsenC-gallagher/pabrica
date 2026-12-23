@@ -384,6 +384,7 @@ struct KeysBound;
 impl gpui::Global for KeysBound {}
 
 pub struct FilesView {
+    id: gpui::EntityId,
     engine: EngineHandle,
     row: RowId,
     /// The row's short ref and title, for the name of an unsaved file.
@@ -585,6 +586,7 @@ impl FilesView {
             v.keep_draft(cx);
         });
         Self {
+            id: cx.entity_id(),
             engine: engine_kept,
             row: row_kept,
             label: String::new(),
@@ -818,7 +820,8 @@ impl FilesView {
             self.remember(cx);
         }
         if other {
-            if self.dirty {
+            // The text of a closed row goes back to where it is offered.
+            if self.dirty && self.using(cx).is_none() {
                 return self.confirm_leave(path, at, window, cx);
             }
             // Back to a tab: where its cursor was.
@@ -856,6 +859,17 @@ impl FilesView {
 
     /// Opens `path`: a draft straight away, else read on the background executor.
     fn load(&mut self, path: &Path, at: Option<At>, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_down(cx);
+        self.load_text(path, at, window, cx);
+    }
+
+    fn load_text(
+        &mut self,
+        path: &Path,
+        at: Option<At>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         crate::telemetry::ui(
             cx,
             "files.open",
@@ -891,7 +905,11 @@ impl FilesView {
         self.changes.view = None;
         self.changes.file = None;
         self.changes.gutter = None;
-        let draft = drafts(cx).update(cx, |d, cx| d.take(path, &self.row, cx));
+        let draft = drafts(cx).update(cx, |d, cx| {
+            let used = d.used(self.id).filter(|(k, _)| k.0 == path);
+            let used = used.map(|(_, d)| d.clone());
+            used.or_else(|| d.take(path, &self.row, cx))
+        });
         self.dirty = draft.is_some();
         if let Some(Draft { text, base, .. }) = draft {
             self._load_task = None;
@@ -976,6 +994,7 @@ impl FilesView {
     /// After an edit: mark the file unsaved and send the new text to the server.
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.edits += 1;
+        self.follow_use(cx);
         let dirty = self
             .editor
             .as_ref()

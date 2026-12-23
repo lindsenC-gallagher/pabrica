@@ -354,7 +354,7 @@ fn go_on(go: Rc<dyn Fn(&mut App)>, copied: Vec<String>, window: &mut Window, cx:
     if !left(&copied, cx).is_empty() {
         return ask(go, copied, window, cx);
     }
-    drop_strays(cx);
+    crate::recovery::copied(copied, cx);
     go(cx);
 }
 

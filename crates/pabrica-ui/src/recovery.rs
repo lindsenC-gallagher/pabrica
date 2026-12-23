@@ -44,6 +44,8 @@ struct Recovery {
     waiting: Vec<Lost>,
     /// I picked "Quit without saving".
     dropped: bool,
+    /// Texts I copied, as [`as_text`] has them. They go with the app.
+    copied: Vec<String>,
 }
 impl Global for Recovery {}
 
@@ -84,9 +86,16 @@ pub fn drop_all(cx: &mut App) {
     cx.default_global::<Recovery>().dropped = true;
 }
 
+/// I copied these texts, so the file does not need them.
+pub fn copied(texts: Vec<String>, cx: &mut App) {
+    cx.default_global::<Recovery>().copied = texts;
+}
+
 /// The app did not end after all, so that answer no longer counts.
 pub fn keep_again(cx: &mut App) {
-    cx.default_global::<Recovery>().dropped = false;
+    let r = cx.default_global::<Recovery>();
+    r.dropped = false;
+    r.copied.clear();
 }
 
 /// Writes what is unsaved as the app ends, and offers what the last run left in `file`.
@@ -111,11 +120,25 @@ pub fn start(file: PathBuf, window: &mut Window, cx: &mut App) {
     }
 }
 
+impl Recovery {
+    fn unsaved(&self, cx: &App) -> Vec<Lost> {
+        let mut new: Vec<Lost> = self.texts.iter().flat_map(|t| t(cx)).collect();
+        new.retain(|l| !self.copied.contains(&as_text(std::slice::from_ref(l))));
+        new
+    }
+}
+
+/// How many texts the file would get if the app quit now.
+#[cfg(test)]
+pub fn at_quit(cx: &mut gpui::VisualTestContext) -> usize {
+    cx.update(|_, cx| cx.global::<Recovery>().unsaved(cx).len())
+}
+
 fn write(cx: &mut App) {
     let Some(r) = cx.try_global::<Recovery>().filter(|r| !r.dropped) else {
         return;
     };
-    let new: Vec<Lost> = r.texts.iter().flat_map(|t| t(cx)).collect();
+    let new = r.unsaved(cx);
     if new.is_empty() {
         return;
     }

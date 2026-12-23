@@ -611,12 +611,6 @@ fn the_text_of_a_closed_row_is_only_offered_in_every_mode() {
             assert!(asks(cx), "{mode:?}");
             press("escape", &tab, cx);
             assert_eq!(tab.disk(), b"mine\n");
-            let undo = match mode {
-                Keys::VimNormal => "u",
-                _ => "ctrl-z",
-            };
-            press(undo, &tab, cx);
-            assert_eq!(tab.text(cx), "mine\n", "{mode:?}");
         });
     }
 }
@@ -640,38 +634,142 @@ fn use_it_never_takes_the_place_of_my_own_edits() {
     }
 }
 
+fn undo(mode: Keys) -> &'static str {
+    match mode {
+        Keys::VimNormal => "u",
+        _ => "ctrl-z",
+    }
+}
+
+/// Use it, and back to the mode under test: a text that opens starts vim in normal mode.
+fn use_it(mode: Keys, tab: &Tab, cx: &mut VisualTestContext) {
+    press("alt-u", tab, cx);
+    if mode == Keys::VimInsert {
+        press("i", tab, cx);
+    }
+}
+
+/// The bar's words while the text of a closed row is in the editor.
+fn used(tab: &Tab, cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    let from = tab.files.read_with(cx, |f, cx| f.using(cx)).map(|u| u.1);
+    let bar = cx.debug_bounds("files-unsaved-back").is_some();
+    assert_eq!(bar, from.is_some());
+    from
+}
+
 #[test]
-fn each_text_keeps_what_it_started_from_through_undo_and_redo() {
+fn undo_does_not_go_back_across_use_it_and_put_it_back_keeps_my_edits() {
     for mode in KEYS {
         with_tab(b"one\n", move |tab, cx| {
-            let (undo, redo) = match mode {
-                Keys::VimNormal => ("u", "ctrl-r"),
-                _ => ("ctrl-z", "ctrl-y"),
-            };
-            closed_row(&tab, cx);
+            let (_, _, label) = closed_row(&tab, cx);
             tab.put("two\n");
             tab.check(cx);
             mode.on(&tab, cx);
-            press("alt-u", &tab, cx);
-            assert_eq!(tab.text(cx), "B\none\n");
-            // Back on the text of the file as it is now: nothing to save, and an edit just saves.
-            press(undo, &tab, cx);
-            assert_eq!(tab.text(cx), "two\n", "{mode:?}");
-            assert!(!tab.dirty(cx), "{mode:?}");
-            if mode != Keys::VimNormal {
-                press(redo, &tab, cx);
+            use_it(mode, &tab, cx);
+            assert_eq!(used(&tab, cx).as_ref(), Some(&label), "{mode:?}");
+            for _ in 0..3 {
+                press(undo(mode), &tab, cx);
                 assert_eq!(tab.text(cx), "B\none\n", "{mode:?}");
-                press("ctrl-s", &tab, cx);
-                assert!(asks(cx), "{mode:?}: that text started from another file");
-                press("escape", &tab, cx);
-                press(undo, &tab, cx);
             }
             tab.type_at_start("C\n", cx);
+            press("alt-u", &tab, cx);
+            assert_eq!(tab.text(cx), "two\n", "{mode:?}: the file on disk");
+            assert!(!tab.dirty(cx) && used(&tab, cx).is_none());
+            assert_eq!(offered(&tab, cx).as_ref(), Some(&label), "{mode:?}");
+            press(undo(mode), &tab, cx);
+            assert_eq!(tab.text(cx), "two\n", "{mode:?}");
+
+            // Again, with my edit. A save asks, as the file here is another one.
+            press("alt-u", &tab, cx);
+            assert_eq!(tab.text(cx), "C\nB\none\n", "{mode:?}");
             press("ctrl-s", &tab, cx);
-            assert!(!asks(cx), "{mode:?}");
-            assert_eq!(tab.disk(), b"C\ntwo\n");
+            assert!(asks(cx), "{mode:?}");
+            assert_eq!(unsaved(cx).len(), 1);
+            press("alt-o", &tab, cx);
+            assert_eq!(tab.disk(), b"C\nB\none\n", "{mode:?}");
+            assert_eq!((used(&tab, cx), offered(&tab, cx)), (None, None));
+            assert!(unsaved(cx).is_empty(), "{mode:?}");
         });
     }
+}
+
+/// The reviewer's five steps: Use it, save, use the file on disk, Undo twice, save.
+#[test]
+fn undo_after_the_file_on_disk_won_never_saves_over_it_unasked() {
+    for mode in KEYS {
+        with_tab(b"one\n", move |tab, cx| {
+            let (_, _, label) = closed_row(&tab, cx);
+            tab.put("two\n");
+            tab.check(cx);
+            mode.on(&tab, cx);
+            use_it(mode, &tab, cx);
+            press("ctrl-s", &tab, cx);
+            assert!(asks(cx), "{mode:?}");
+            press("alt-d", &tab, cx);
+            assert_eq!(tab.text(cx), "two\n", "{mode:?}");
+            assert_eq!(offered(&tab, cx).as_ref(), Some(&label), "{mode:?}");
+            press(undo(mode), &tab, cx);
+            press(undo(mode), &tab, cx);
+            assert_eq!(tab.text(cx), "B\none\n", "{mode:?}");
+            press("ctrl-s", &tab, cx);
+            assert!(asks(cx), "{mode:?}: the old text is back");
+            assert_eq!(tab.disk(), b"two\n", "{mode:?}");
+        });
+    }
+}
+
+#[test]
+fn closing_the_tab_or_opening_another_file_puts_the_text_back() {
+    for mode in KEYS {
+        for closes in [true, false] {
+            with_tab(b"one\n", move |tab, cx| {
+                let (_, _, label) = closed_row(&tab, cx);
+                mode.on(&tab, cx);
+                press("alt-u", &tab, cx);
+                tab.type_at_start("C\n", cx);
+                let kept =
+                    |cx: &mut VisualTestContext| cx.update(|_, cx| drafts(cx).read(cx).lost());
+                assert_eq!(kept(cx).len(), 1, "a crash finds it");
+                assert_eq!(kept(cx)[0].text, "C\nB\none\n");
+                match closes {
+                    true => close(&tab, cx),
+                    false => tab.open("b.txt", cx),
+                }
+                assert!(!asks(cx), "{mode:?}: nothing is lost, so no question");
+                assert_eq!(unsaved(cx).len(), 1);
+                tab.open("a.txt", cx);
+                assert_eq!(tab.text(cx), "one\n");
+                assert_eq!(offered(&tab, cx).as_ref(), Some(&label), "{mode:?}");
+                assert_eq!(kept(cx)[0].text, "C\nB\none\n");
+            });
+        }
+    }
+}
+
+/// An overwrite that fails leaves this row's base as it was, so the next save asks again.
+#[test]
+fn an_overwrite_that_fails_asks_again() {
+    with_tab(b"one\n", |tab, cx| {
+        tab.type_at_start("A\n", cx);
+        tab.put("theirs\n");
+        tab.save(cx);
+        assert!(asks(cx));
+        let path = tab.dir.path().join("a.txt");
+        let locked = |on: bool| {
+            let mut p = std::fs::metadata(&path).unwrap().permissions();
+            p.set_readonly(on);
+            std::fs::set_permissions(&path, p).unwrap();
+        };
+        locked(true);
+        press("alt-o", &tab, cx);
+        locked(false);
+        assert_eq!(tab.disk(), b"theirs\n");
+        assert!(tab.dirty(cx) && !asks(cx));
+        tab.save(cx);
+        assert!(asks(cx), "it is still not the file I started from");
+        assert_eq!(tab.disk(), b"theirs\n");
+    });
 }
 
 #[test]
@@ -763,7 +861,11 @@ fn the_quit_question_copies_or_deletes_text_that_nothing_may_save() {
             cx.executor().advance_clock(Duration::from_secs(1));
             settle(&tab, cx);
             assert!(left.get(), "{mode:?} {key}");
-            assert!(unsaved(cx).is_empty(), "{mode:?} {key}");
+            // A restart can fail, so copied text is there until the app has quit.
+            assert_eq!(unsaved(cx).len(), kept, "{mode:?} {key}");
+            assert_eq!(crate::recovery::at_quit(cx), 0, "{mode:?} {key}");
+            cx.update(|_, cx| crate::recovery::keep_again(cx));
+            assert_eq!(crate::recovery::at_quit(cx), kept, "{mode:?} {key}");
             assert_eq!(tab.disk(), b"A\none\n");
         });
     }
@@ -795,6 +897,7 @@ fn the_recovery_file_keeps_one_text_for_each_row() {
             base: Base::new(b"old".to_vec()),
             refused: None,
             label: label.into(),
+            used_by: None,
         };
         let (a, b) = (RowId("row_a".into()), RowId("row_b".into()));
         let d = drafts(cx);
