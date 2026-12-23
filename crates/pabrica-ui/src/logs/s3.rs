@@ -139,13 +139,17 @@ impl LogsPage {
                     Ok(Reply::S3Listing(l)) => {
                         // Kept after an error, so listing again still ticks them.
                         let wanted = s.wanted.take().map_or(Vec::new(), |(_, keys)| keys);
-                        let here = |k: &String| l.objects.iter().any(|o| o.key == *k);
+                        // A cut-off listing cannot say that one is gone; the read then can.
+                        let here = |k: &String| l.truncated || l.objects.iter().any(|o| o.key == *k);
                         s.ticked = wanted.iter().filter(|k| here(k)).cloned().collect();
                         let gone = wanted.len() - s.ticked.len();
                         if gone > 0 {
                             s.error = Some(format!("{gone} of its objects are not here any more."));
                         }
                         s.all_gone = !wanted.is_empty() && s.ticked.is_empty();
+                        if l.truncated && !wanted.is_empty() {
+                            s.error = Some("The list is cut off, so some of the ticked objects may not show in it. Read takes them by name.".into());
+                        }
                         Ok(*l)
                     }
                     Ok(other) => Err(format!("Unexpected reply: {other:?}")),
@@ -650,6 +654,41 @@ mod tests {
     }
 
     #[test]
+    fn enter_lists_the_folder_and_ctrl_enter_reads_it_in_both_key_styles() {
+        for style in [
+            crate::keymap::KeymapStyle::Vim,
+            crate::keymap::KeymapStyle::Default,
+        ] {
+            on_page(bucket(&["edge/a.gz"]), move |page, cx| {
+                cx.update(|_, cx| {
+                    crate::keymap::bind(cx);
+                    crate::logs::bind(cx);
+                    crate::keymap::apply(&Default::default(), style, cx);
+                });
+                let place = page.update_in(cx, |p, window, cx| {
+                    p.cloud_open = true;
+                    p.cloud.source = super::super::cloud::Source::S3;
+                    cx.notify();
+                    let place = p.s3.place.clone();
+                    place.update(cx, |s, cx| s.focus(window, cx));
+                    place
+                });
+                settle(cx);
+                cx.simulate_input("logs/edge/");
+                assert_eq!(place.read_with(cx, |s, _| s.value()), "logs/edge/");
+                cx.simulate_keystrokes("enter");
+                settle(cx);
+                page.read_with(cx, |p, _| {
+                    assert!(matches!(&p.s3.listing, Some(Ok(l)) if l.objects.len() == 1));
+                });
+                cx.simulate_keystrokes("ctrl-enter");
+                settle(cx);
+                page.read_with(cx, |p, _| assert_eq!(p.tabs.len(), 1, "{style:?}"));
+            });
+        }
+    }
+
+    #[test]
     fn a_recent_read_whose_objects_are_gone_reads_nothing_else() {
         on_page(bucket(&["edge/a.gz"]), |page, cx| {
             let read = read_of("dev", &["edge/gone.gz"]);
@@ -668,6 +707,32 @@ mod tests {
             page.update(cx, |p, cx| p.read_s3(cx));
             settle(cx);
             page.read_with(cx, |p, _| assert_eq!(p.tabs.len(), 1));
+        });
+    }
+
+    #[test]
+    fn a_recent_read_past_a_cut_off_listing_is_still_ticked() {
+        let (engine, inbox) = EngineHandle::channel();
+        on_page(engine, move |page, cx| {
+            let read = read_of("dev", &["edge/z.gz"]);
+            page.update_in(cx, |p, window, cx| p.fill_s3(&read, window, cx));
+            settle(cx);
+            for e in inbox.requests.try_iter() {
+                if let Command::LogsS3List(q) = e.command {
+                    let _ = e.reply.send(Ok(Reply::S3Listing(Box::new(S3Listing {
+                        bucket: q.bucket,
+                        prefix: q.prefix,
+                        truncated: true,
+                        ..S3Listing::default()
+                    }))));
+                }
+            }
+            settle(cx);
+            page.read_with(cx, |p, _| {
+                assert_eq!(p.s3.ticked, ["edge/z.gz"]);
+                let said = p.s3.error.clone().unwrap_or_default();
+                assert!(said.contains("cut off"), "{said}");
+            });
         });
     }
 
