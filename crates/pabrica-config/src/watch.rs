@@ -113,6 +113,15 @@ pub fn write_atomic_if(
     contents: &str,
     still: impl FnOnce() -> bool,
 ) -> std::io::Result<bool> {
+    write_with(path, contents, still, replace)
+}
+
+fn write_with(
+    path: &Path,
+    contents: &str,
+    still: impl FnOnce() -> bool,
+    replace: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<bool> {
     use std::io::Write;
     // Through a link, so the link stays and its target does not keep the old text.
     let target = path.is_symlink().then(|| path.canonicalize()).transpose()?;
@@ -124,6 +133,7 @@ pub fn write_atomic_if(
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
     let tmp = dir.join(temp_name(&name, std::process::id()));
+    let was = path.exists();
     let result = (|| {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(contents.as_bytes())?;
@@ -139,10 +149,18 @@ pub fn write_atomic_if(
         }
         replace(&tmp, path).map(|()| true)
     })();
-    if !matches!(result, Ok(true)) {
-        let _ = std::fs::remove_file(&tmp);
+    match result {
+        // Windows can fail with the old file gone, and then this is the only copy.
+        Err(e) if was && !path.exists() => Err(std::io::Error::new(
+            e.kind(),
+            format!("{e}. The new text is in {}", tmp.display()),
+        )),
+        Ok(true) => Ok(true),
+        other => {
+            let _ = std::fs::remove_file(&tmp);
+            other
+        }
     }
-    result
 }
 
 #[cfg(test)]
@@ -180,6 +198,31 @@ mod tests {
         write_atomic(&p, "new").unwrap();
         let mode = std::fs::metadata(&p).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
+    }
+
+    #[test]
+    fn the_last_copy_of_the_text_is_never_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.yaml");
+        std::fs::write(&p, "old").unwrap();
+        let fail = || Err(std::io::Error::other("no swap"));
+        // The old file is still there: only the temp file goes.
+        let e = write_with(&p, "new", || true, |_, _| fail()).unwrap_err();
+        assert_eq!(e.to_string(), "no swap");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        // Windows took the old file away and then failed.
+        let half = |_: &Path, to: &Path| {
+            std::fs::remove_file(to).unwrap();
+            fail()
+        };
+        let e = write_with(&p, "new", || true, half)
+            .unwrap_err()
+            .to_string();
+        let kept = std::fs::read_dir(dir.path()).unwrap().next();
+        let kept = kept.expect("the temp file").unwrap().path();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "new");
+        assert!(e.contains(&kept.display().to_string()), "{e}");
     }
 
     #[test]

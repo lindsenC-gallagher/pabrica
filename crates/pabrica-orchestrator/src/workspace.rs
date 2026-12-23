@@ -516,6 +516,8 @@ impl Git<'_> {
     }
 }
 
+const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
 /// Deletes what a save in the Files tab leaves in a repo when pabrica is killed during it, so
 /// `git add -A` cannot take it. Files git tracks or ignores are not looked at.
 pub(crate) async fn remove_leftovers(folder: &Path, running: impl FnOnce() -> Vec<u32>) {
@@ -530,8 +532,13 @@ pub(crate) async fn remove_leftovers(folder: &Path, running: impl FnOnce() -> Ve
     let found: Vec<_> = new
         .split('\0')
         .filter_map(|rel| Some((folder.join(rel), writer(rel)?)))
-        // Of the entry itself, so a link is not a file here.
-        .filter(|(p, _)| p.symlink_metadata().is_ok_and(|m| m.is_file()))
+        // Of the entry itself, so a link is not a file here. A pabrica in WSL or a container is
+        // not in `running`, so a new file is left alone.
+        .filter(|(p, _)| {
+            let old = |m: &std::fs::Metadata| m.modified().ok()?.elapsed().ok();
+            p.symlink_metadata()
+                .is_ok_and(|m| m.is_file() && old(&m).is_some_and(|a| a > LEFTOVER_AGE))
+        })
         .collect();
     if found.is_empty() {
         return;
@@ -1293,6 +1300,13 @@ mod tests {
     async fn half_saved_files_go_and_nothing_else_in_the_repo_does() {
         let d = tempfile::tempdir().unwrap();
         let put = |rel: &str| std::fs::write(d.path().join(rel), "x").unwrap();
+        let age = |rel: &str| {
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 3600);
+            let f = std::fs::File::options()
+                .write(true)
+                .open(d.path().join(rel));
+            f.unwrap().set_modified(old).unwrap();
+        };
         std::fs::create_dir(d.path().join("src")).unwrap();
         let gone = [".a.rs.41.pabrica-tmp", "src/.b.rs.41.pabrica-tmp"];
         let kept = [
@@ -1304,6 +1318,9 @@ mod tests {
             ".tracked.rs.41.pabrica-tmp",
         ];
         gone.iter().chain(&kept).for_each(|f| put(f));
+        // A pabrica in WSL may be writing this one: its process is not in our list.
+        put(".new.rs.41.pabrica-tmp");
+        gone.iter().chain(&kept).for_each(|f| age(f));
         // Not a repo: nothing is touched.
         remove_leftovers(d.path(), || unreachable!()).await;
         git(d.path(), &["init", "-q"]).await.unwrap();
@@ -1314,7 +1331,7 @@ mod tests {
         for f in gone {
             assert!(!d.path().join(f).exists(), "{f}");
         }
-        for f in kept {
+        for f in kept.iter().chain(&[".new.rs.41.pabrica-tmp"]) {
             assert!(d.path().join(f).exists(), "{f}");
         }
     }
