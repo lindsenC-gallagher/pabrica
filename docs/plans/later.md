@@ -2,6 +2,12 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Left over from the second demo walkthrough (2026-12-23, build 3f4c8ea).**
+  - The Artifacts tab lists several identical "Summary" entries.
+  - History's filter box shrinks to "Filter (" at the smallest window size.
+  - The demo gives out PR 101 again after a restart.
+  - **Not reached:** right-click menus, menus over a web page, and dragging. Someone still has to check these by hand.
+
 - **macOS is out of CI (2026-12-23).** pabrica is used on Windows, so macOS came out of the CI matrix by the user's choice. The macOS code in the app stays. To pick it up again, put `macos-latest` back in `.github/workflows/ci.yml`. On `3d5a730`, clippy passed there and four `pabrica-ui` tests failed:
   - `detail::files::files_key_tests::ctrl_p_opens_a_file_by_name_and_ctrl_f_finds_in_it`
   - `rest::tests::f2_renames_the_open_file_in_place_and_keeps_its_edits_and_history`
