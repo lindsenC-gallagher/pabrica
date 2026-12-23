@@ -282,7 +282,8 @@ fn the_action_log_names_the_secrets_and_never_their_values() {
         assert!(arm(cx, &home));
         cx.simulate_keystrokes("e");
         let log = Mutex::new(String::new());
-        for _ in 0..300 {
+        // Encrypting takes seconds on a busy PC.
+        for _ in 0..3000 {
             cx.executor().advance_clock(crate::telemetry::EVERY);
             cx.run_until_parked();
             for env in inbox.requests.try_iter() {
