@@ -106,9 +106,28 @@ impl State {
         let Some(from) = all.iter().filter(|s| s.1 == kind).map(|s| s.2).min() else {
             return;
         };
+        // All close before anything settles, so none of them (Mark PR ready) runs on the way.
         for (id, ..) in all.into_iter().filter(|s| s.2 < from) {
-            self.engine_close(&id, Resolution::Done, now);
+            let Ok(i) = self.task_index(&id) else {
+                continue;
+            };
+            let (was, session) = (self.tasks[i].status, self.tasks[i].session.clone());
+            let resolution = Resolution::Done;
+            let done = TransitionCause::Close { resolution };
+            match transition(&self.tasks[i], TaskStatus::Closed, done) {
+                Ok(t) => self.tasks[i] = t,
+                Err(e) => {
+                    tracing::warn!("could not close {id}: {e}");
+                    continue;
+                }
+            }
+            self.save_task(i);
+            self.record_status(i, was, "pabrica".into(), now);
+            if let Some(s) = session {
+                self.finish_session(&s, now);
+            }
         }
+        self.settle_all(now);
     }
 
     /// An `Auto` row waiting on its PR's state: start where the PR says, then let it run.
@@ -506,20 +525,24 @@ impl State {
         Err(EngineError::new(ErrorCode::Rule, why))
     }
 
-    /// Only its own live agent may add a Summary to a task whose reply waits for me or is on its
-    /// way: that text is the reply.
+    /// Only its own live agent may add a reply or a work item draft to a task where one waits for
+    /// me or is on its way.
     pub(crate) fn swaps_reply(&self, command: &Command, from: Option<&SessionId>) -> bool {
         let Command::ArtifactAdd(a) = command else {
             return false;
         };
         let task = a.task_id.as_ref().and_then(|t| self.task(t).ok());
-        a.kind == ArtifactKind::Summary
-            && task.is_some_and(|t| {
-                let waits = t.block == Some(BlockReason::ReplyDraft) || t.reply_on_its_way();
-                let own =
-                    from.is_some_and(|s| t.session.as_ref() == Some(s) && self.live.contains(s));
-                waits && !own
-            })
+        task.is_some_and(|t| {
+            let waits = match a.kind {
+                ArtifactKind::Summary => {
+                    t.block == Some(BlockReason::ReplyDraft) || t.reply_on_its_way()
+                }
+                ArtifactKind::WorkItemDraft => t.block == Some(BlockReason::WorkItemDraft),
+                _ => false,
+            };
+            let own = from.is_some_and(|s| t.session.as_ref() == Some(s) && self.live.contains(s));
+            waits && !own
+        })
     }
 
     /// What `command` makes pabrica write to GitHub, GitLab or Azure DevOps, or `None`. True when
@@ -616,9 +639,12 @@ impl State {
             t.status = TaskStatus::Closed;
             t.resolution = Some(Resolution::Done);
         }
+        // A step that is due anyway, such as a snoozed one, does not come from this call.
+        let due = settle(&mut self.tasks.clone());
         let started = settle(&mut tasks);
         let kinds = started
             .iter()
+            .filter(|id| !due.contains(id))
             .filter_map(|id| Some(self.task(id).ok()?.kind));
         kinds.into_iter().find(|k| k.runs_in_engine())
     }
@@ -645,11 +671,14 @@ impl State {
 
     /// The task's latest work item draft.
     fn draft_of(&self, task: &TaskId) -> Option<WorkItemDraft> {
+        WorkItemDraft::from_markdown(&self.draft_artifact(task)?.content_md)
+    }
+
+    fn draft_artifact(&self, task: &TaskId) -> Option<&Artifact> {
         self.artifacts
             .iter()
             .filter(|a| a.task_id.as_ref() == Some(task) && a.kind == ArtifactKind::WorkItemDraft)
             .max_by_key(|a| a.created_at)
-            .and_then(|a| WorkItemDraft::from_markdown(&a.content_md))
     }
 
     /// The agent reported; the task now waits on me to decide.
@@ -752,7 +781,13 @@ impl State {
                 };
                 self.move_task_as(id, TaskStatus::Closed, done, me(), now)
             }
-            (TaskKind::FillTfs, true, _) => {
+            // The note names the draft that I read.
+            (TaskKind::FillTfs, true, read) => {
+                let latest = self.draft_artifact(id).map(|a| a.id.0.clone());
+                if read.is_some() && read != latest {
+                    let why = "the draft changed after you read it; read it again";
+                    return Err(EngineError::new(ErrorCode::Conflict, why));
+                }
                 let Some(draft) = self.draft_of(id) else {
                     return rule("the task has no draft to write");
                 };

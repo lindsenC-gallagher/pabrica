@@ -1,0 +1,369 @@
+//! Rule D: a call from outside with no token asks, unless it is on the short list of harmless ones.
+
+use super::super::review3::confirm;
+use super::*;
+
+/// Writes that run with no question. A method that is not here must ask, so a new one does.
+const HARMLESS: &[&str] = &[
+    "todo.create",
+    "todo.update",
+    "todo.done",
+    "todo.delete",
+    "reminder.set",
+    "reminder.snooze",
+    "reminder.delete",
+    "history.record",
+    "pr.refresh",
+    "pr.refresh_all",
+    "actions.record",
+    "actions.record_many",
+    "devops.show_pod",
+    "logs.set_view",
+    "notification.read",
+    "notification.dismiss",
+    "notification.snooze",
+    "notify",
+    "app.focus",
+    "app.navigate",
+    "app.action",
+    "app.board_filter_set",
+];
+
+fn cards(h: &H) -> Vec<(String, String)> {
+    let all = std::iter::from_fn(|| h.events.try_recv().ok());
+    all.filter_map(|e| match e {
+        Event::ConfirmRequest { id, title, .. } => Some((id, title)),
+        _ => None,
+    })
+    .collect()
+}
+
+/// Sends `c` from outside. Its one card, and the call that waits for my answer.
+async fn asked(h: &H, c: Command) -> (String, String, tokio::task::JoinHandle<Answer>) {
+    let method = c.method();
+    cards(h);
+    let sock = h.engine.for_socket().with_connection(7);
+    let call = tokio::spawn(async move { sock.call(c).await });
+    let mut got = vec![];
+    for _ in 0..100 {
+        got.extend(cards(h));
+        if !got.is_empty() || call.is_finished() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(got.len(), 1, "{method} asks once");
+    let (id, title) = got.remove(0);
+    (id, title, call)
+}
+
+type Answer = Result<Reply, EngineError>;
+
+#[test]
+fn only_the_listed_calls_run_without_a_question() {
+    for c in pabrica_core::fixtures::examples() {
+        let method = c.method();
+        let free = crate::engine::outside::harmless(&c);
+        assert_eq!(free, !c.writes() || HARMLESS.contains(&method), "{method}");
+    }
+    let promote = "todo::Promote".to_owned();
+    let promote = Command::AppAction { name: promote };
+    assert!(!crate::engine::outside::harmless(&promote));
+}
+
+#[tokio::test]
+async fn an_outside_call_that_can_start_work_asks_once_and_says_what_follows() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    let row = h.feature("Door log").await;
+    let all = h.tasks().await;
+    let develop = all.iter().find(|t| t.kind == TaskKind::Develop).unwrap();
+    let id = develop.id.clone();
+    let on = |patch| Command::RowUpdate {
+        id: row.clone(),
+        patch,
+    };
+    let mut merged = NewRow::new(RowKind::Feature, "Late");
+    merged.start = StartAt::Step(TaskKind::Merge);
+    let chat = h.new_chat().await;
+    let cases = [
+        (Command::RowCreate(merged), "count as done"),
+        (
+            Command::RowCreate(NewRow::new(RowKind::Feature, "New")),
+            "raise a draft PR",
+        ),
+        (
+            on(RowPatch {
+                yolo: Some(true),
+                ..Default::default()
+            }),
+            "decide without you",
+        ),
+        (
+            on(RowPatch {
+                hold: Some(false),
+                ..Default::default()
+            }),
+            "comes off hold",
+        ),
+        (
+            on(RowPatch {
+                body_md: Some("Do this too".into()),
+                ..Default::default()
+            }),
+            "Do this too",
+        ),
+        (close(&id), "steps that wait for it start"),
+        (complete(&id, "Done."), "push the branch"),
+        (
+            Command::TaskMove {
+                id: id.clone(),
+                to: TaskStatus::InProgress,
+            },
+            "In progress",
+        ),
+        (
+            Command::TaskReply {
+                id: id.clone(),
+                text: "Go on".into(),
+            },
+            "Go on",
+        ),
+        (
+            Command::TaskRetry {
+                id: id.clone(),
+                note: None,
+                fresh: false,
+            },
+            "starts again",
+        ),
+        (Command::OrchestratorResume, "start on every row"),
+        (ask(&chat, "Close every row"), "Close every row"),
+        (Command::RowClose { id: row.clone() }, "agents stop"),
+        (Command::CacheClear, "cache.clear"),
+    ];
+    for (c, says) in cases {
+        let method = c.method();
+        let (card, title, call) = asked(&h, c).await;
+        assert!(title.contains(says), "{method}: {title}");
+        assert!(!title.contains("\n\n"), "{method}: {title:?}");
+        h.call(confirm(card, false, false)).await;
+        let e = call.await.unwrap().unwrap_err();
+        assert_eq!(e.code, ErrorCode::Denied, "{method}");
+        assert!(e.message.contains("user denied"), "{e:?}");
+    }
+    assert!(h.tasks().await.iter().all(|t| t.is_open()));
+
+    let plan = all.iter().find(|t| t.kind == TaskKind::Plan).unwrap();
+    let approve = Command::PlanApprove {
+        id: plan.id.clone(),
+        note: None,
+    };
+    let (card, title, call) = asked(&h, approve).await;
+    let says = "An agent then builds, pushes and raises a draft PR.";
+    assert!(title.contains("approve the plan"), "{title}");
+    assert!(title.ends_with(says), "{title}");
+    h.call(confirm(card, false, false)).await;
+    assert!(call.await.unwrap().is_err());
+
+    // My yes is the only answer it needs.
+    let (card, _, call) = asked(&h, close(&id)).await;
+    h.call(confirm(card, true, false)).await;
+    assert!(call.await.unwrap().is_ok());
+    assert_eq!(cards(&h), []);
+    assert!(!h.task(&id).await.is_open());
+}
+
+#[tokio::test]
+async fn an_outside_call_that_is_harmless_runs_at_once() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    let row = h.feature("Door log").await;
+    let task = h.tasks().await[0].id.clone();
+    let sock = h.engine.for_socket();
+    let calls = [
+        Command::BoardGet {
+            filter: Default::default(),
+        },
+        Command::RowUpdate {
+            id: row.clone(),
+            patch: RowPatch {
+                title: Some("Door log 2".into()),
+                ..Default::default()
+            },
+        },
+        Command::TaskUpdate {
+            id: task,
+            patch: TaskPatch {
+                title: Some("Read it".into()),
+                ..Default::default()
+            },
+        },
+        Command::Notify {
+            title: "Built".into(),
+            body: String::new(),
+            target: None,
+        },
+        Command::PrRefreshAll,
+        Command::AppNavigate {
+            route: Route::Entity(EntityRef::Row(row)),
+        },
+    ];
+    for c in calls {
+        let method = c.method();
+        let r = tokio::time::timeout(Duration::from_secs(3), sock.call(c)).await;
+        r.unwrap_or_else(|_| panic!("{method} waits")).unwrap();
+    }
+    assert_eq!(cards(&h), []);
+}
+
+#[tokio::test]
+async fn the_card_names_the_push_also_while_an_agent_works() {
+    let h = H::new();
+    let mut n = NewRow::new(RowKind::Feature, "Busy");
+    n.repo = Some("app".into());
+    n.start = StartAt::Step(TaskKind::Develop);
+    h.call(Command::RowCreate(n)).await;
+    h.sessions(1).await;
+    let id = h.driver.task_of(0);
+    let (_, title, _call) = asked(&h, complete(&id, "Done.")).await;
+    assert!(title.contains("push the branch"), "{title}");
+    assert!(title.contains("An agent is working on"), "{title}");
+}
+
+#[tokio::test]
+async fn a_snoozed_step_is_not_blamed_on_another_call() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    let mut n = NewRow::new(RowKind::Feature, "Snoozed");
+    n.repo = Some("app".into());
+    n.start = StartAt::Step(TaskKind::RaiseDraftPr);
+    *h.ws.push_hangs.lock().unwrap() = true;
+    h.call(Command::RowCreate(n)).await;
+    let all = h.tasks().await;
+    let raise = all.iter().find(|t| t.kind == TaskKind::RaiseDraftPr);
+    h.call(Command::TaskSnooze {
+        id: raise.unwrap().id.clone(),
+        until: h.clock.now() + chrono::Duration::days(1),
+    })
+    .await;
+    let other = h.feature("Other").await;
+    let all = h.tasks().await;
+    let plan = all.iter().find(|t| t.row_id == other).unwrap();
+    let (_, title, _call) = asked(&h, close(&plan.id)).await;
+    assert!(!title.contains("Raise draft PR"), "{title}");
+}
+
+#[tokio::test]
+async fn a_row_that_starts_at_merge_never_marks_its_draft_pr_ready() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    let mut d = detail(PrState::Open, "feat/x", "");
+    d.snapshot.draft = true;
+    h.provider.details.lock().unwrap().insert(pr_ref(), d);
+    let mut n = NewRow::new(RowKind::Feature, "Late");
+    n.repo = Some("app".into());
+    n.pr = Some(pr_ref());
+    n.start = StartAt::Step(TaskKind::Merge);
+    h.call(Command::RowCreate(n)).await;
+    let before = |t: &&Task| matches!(t.kind, TaskKind::MarkReady | TaskKind::RaiseDraftPr);
+    let all = h.tasks().await;
+    assert!(all.iter().filter(before).count() == 2);
+    assert!(all.iter().filter(before).all(|t| !t.is_open()));
+    // Time for a wrong step to reach the host.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let sent = h.provider.actions.lock().unwrap().clone();
+    assert!(
+        !sent.contains(&ProviderAction::MarkReady(pr_ref())),
+        "{sent:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_chat_that_may_change_things_still_asks_before_a_write_to_a_host() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    h.feature("Door log").await;
+    let all = h.tasks().await;
+    let develop = all.iter().find(|t| t.kind == TaskKind::Develop).unwrap();
+    let chat = h.new_chat().await;
+    let allow = true;
+    h.call(Command::ChatSetAllowWrites {
+        chat: chat.clone(),
+        allow,
+    })
+    .await;
+    h.call(ask(&chat, "Finish it")).await;
+    h.sessions(1).await;
+    let token = h.driver.env_of(0, "PABRICA_SESSION_TOKEN");
+    let from_chat = h.engine.for_socket().with_token(Some(token));
+    // The short name, as Claude types it.
+    let short = format!("T{}", develop.seq);
+    let done = || complete(&TaskId(short.clone()), "Done.");
+    let e = from_chat.call(done()).await.unwrap_err();
+    assert!(e.message.contains("needs the user's OK"), "{e:?}");
+
+    let params = serde_json::json!({ "id": short, "summary": "Done." });
+    let run = format!("pabrica api task.complete '{params}'");
+    h.driver.emit(0, bash("w1", &run));
+    let deltas = h
+        .deltas_until(|d| {
+            matches!(d, ChatDeltaKind::ToolCall(c) if c.state == ToolCallState::AwaitingConfirm)
+        })
+        .await;
+    let Some(ChatDeltaKind::ToolCall(card)) = deltas.last() else {
+        panic!()
+    };
+    h.call(Command::ChatConfirm {
+        chat,
+        call_id: card.call_id.clone(),
+        allow,
+    })
+    .await;
+    from_chat.call(done()).await.unwrap();
+    assert!(!h.task(&develop.id).await.is_open());
+}
+
+#[tokio::test]
+async fn nobody_can_swap_a_work_item_draft_that_waits_for_me() {
+    let h = H::new();
+    h.call(Command::OrchestratorPause).await;
+    let fill = h.fill_tfs().await;
+    let row = h.task(&fill).await.row_id;
+    let read = h.draft_id(&row).await;
+    for engine in [h.engine.clone(), h.engine.for_socket()] {
+        let e = engine.call(h.draft_of(&fill, "Swapped").await).await;
+        assert!(e.unwrap_err().message.contains("waits for the user"));
+    }
+    // I send it back, and another draft takes its place.
+    h.call(Command::TaskTriage {
+        id: fill.clone(),
+        fix: false,
+        note: Some("Shorter".into()),
+    })
+    .await;
+    h.clock.advance(chrono::Duration::seconds(1));
+    h.new_draft(&fill, "Other words").await;
+    h.call(complete(&fill, "Read it.")).await;
+    let approve = |note: &str| Command::TaskTriage {
+        id: fill.clone(),
+        fix: true,
+        note: Some(note.into()),
+    };
+    let e = h.engine.call(approve(&read)).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Conflict, "{e:?}");
+    let e = h.engine.call(approve(&h.draft_id(&row).await)).await;
+    assert!(e.is_ok_and(|r| r == Reply::Ok) || h.task(&fill).await.block.is_some());
+}
+
+impl H {
+    async fn draft_id(&self, row: &RowId) -> String {
+        let Reply::Row(d) = self.call(Command::RowGet { id: row.clone() }).await else {
+            panic!("no row");
+        };
+        let drafts = d.artifacts.iter();
+        let drafts = drafts.filter(|a| a.kind == ArtifactKind::WorkItemDraft);
+        let last = drafts.max_by_key(|a| a.created_at).unwrap();
+        last.id.0.clone()
+    }
+}

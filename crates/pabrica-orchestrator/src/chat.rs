@@ -75,6 +75,8 @@ pub struct Chats {
     pub fresh_at: f32,
     /// The disclaimer for drafts from the next turn: the chat model and effort (`ai_footer`).
     pub footer: String,
+    /// Whether the call the next event asks about writes to a host.
+    pub writes_host: bool,
     /// Cards being posted now, so a second click does not post twice.
     posting: std::collections::HashSet<String>,
     /// Chats answering my `@claude` comment, and whether the answer posts with no click (YOLO).
@@ -109,6 +111,7 @@ impl Chats {
             out,
             fresh_at: pabrica_agents::ContextPolicy::default().fresh_at,
             footer: ai_footer("opus", None),
+            writes_host: false,
             posting: Default::default(),
             answering: HashMap::new(),
         }
@@ -401,19 +404,28 @@ impl Chats {
     /// Why a socket call from chat session `session` is refused: the chat may not make it without
     /// asking me, and I did not allow that exact call on a card this turn (review 3, finding 10).
     /// `None` lets it through, as for other callers.
-    pub fn refuses(&mut self, session: &SessionId, command: &Command) -> Option<String> {
+    ///
+    /// `typed` is the call before `T42` became a full id, as the card has it. One that writes to a
+    /// host asks also when the chat may change things.
+    pub fn refuses(
+        &mut self,
+        session: &SessionId,
+        command: &Command,
+        typed: Option<Value>,
+        writes_host: bool,
+    ) -> Option<String> {
         let id = self.by_session(session)?;
         let i = self.index(&id).ok()?;
         let method = command.method();
         if command.access().chat_denied() {
             return Some(format!("{method} does not work from a chat"));
         }
-        if !command.writes() || (self.list[i].detail.chat.allow_writes && !always_ask(method)) {
+        let free = self.list[i].detail.chat.allow_writes && !always_ask(method) && !writes_host;
+        if !command.writes() || free {
             return None;
         }
-        let call = serde_json::to_value(command).ok();
         let passes = &mut self.runs.entry(id).or_default().passes;
-        match passes.iter().position(|p| Some(p) == call.as_ref()) {
+        match passes.iter().position(|p| Some(p) == typed.as_ref()) {
             Some(p) => {
                 passes.remove(p);
                 None
@@ -550,7 +562,10 @@ impl Chats {
         let allow = match &call {
             Some((method, _)) => match Command::METHODS.iter().find(|m| m.name == method) {
                 Some(m) if !m.writes => true,
-                Some(m) => self.list[i].detail.chat.allow_writes && !always_ask(m.name),
+                Some(m) => {
+                    let may = self.list[i].detail.chat.allow_writes;
+                    may && !always_ask(m.name) && !self.writes_host
+                }
                 None => false,
             },
             None => false,

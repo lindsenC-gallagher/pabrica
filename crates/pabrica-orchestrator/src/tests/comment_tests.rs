@@ -874,160 +874,6 @@ async fn a_post_always_ends() {
     assert_eq!(ok, ReplyPost::Posted);
 }
 
-/// What a call can lead to at GitHub, GitLab or Azure DevOps.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Host {
-    Never,
-    /// It writes, or starts a step that does: a client with no session gets a question.
-    Asks,
-    /// Only the window may send it.
-    Window,
-    /// It writes nothing itself. This is what may write after it.
-    Later(&'static str),
-}
-
-/// A new method has no mark, so the test below fails until someone decides.
-fn host_mark(method: &str) -> Option<Host> {
-    use Host::*;
-    Some(match method {
-        "task.create" | "task.update" | "task.close" | "task.reopen" | "task.complete"
-        | "task.reply" | "task.retry" | "task.start" | "task.snooze" | "task.assign"
-        | "task.move" | "task.triage" | "plan.approve" | "row.create" | "row.reopen"
-        | "row.update_branch" => Asks,
-        "workitem.fix" | "config.patch" | "secret.set" | "secret.delete" | "rest.send"
-        | "terminal.open" | "terminal.input" | "terminal.resize" | "terminal.close" => Asks,
-        "pr.reply"
-        | "pr.mark_ready"
-        | "pr.merge"
-        | "chat.approve"
-        | "chat.confirm"
-        | "chat.set_allow_writes"
-        | "session.permission"
-        | "session.hand_back"
-        | "decision.review"
-        | "backup.restore"
-        | "trash.restore"
-        | "trash.drop"
-        | "incident.set_status"
-        | "app.set_actions"
-        | "app.confirm"
-        | "lsp.open"
-        | "lsp.change"
-        | "lsp.close"
-        | "lsp.request"
-        | "lsp.stop"
-        | "demo" => Window,
-        "row.update" => Later("a row off hold: its agents work, and its PR steps start"),
-        "row.split" | "todo.promote" | "pr.skill" => Later("an agent works on the new task"),
-        "task.fail" => Later("Fix runs again, and pushes when its agent is done"),
-        "orchestrator.resume" => Later("agents start, and push when they are done"),
-        "chat.send" => Later("a card in the window asks before the chat posts"),
-        "board.get"
-        | "row.get"
-        | "row.folder"
-        | "row.move"
-        | "row.close"
-        | "task.get"
-        | "task.block"
-        | "agent.list"
-        | "session.list"
-        | "session.transcript"
-        | "artifact.add"
-        | "artifact.list"
-        | "decision.add"
-        | "decision.list"
-        | "todo.list"
-        | "todo.create"
-        | "todo.update"
-        | "todo.done"
-        | "todo.delete"
-        | "reminder.set"
-        | "reminder.snooze"
-        | "reminder.delete"
-        | "attachment.add"
-        | "search"
-        | "search.remote"
-        | "history.record"
-        | "history.list"
-        | "history.recent"
-        | "history.pin"
-        | "history.clear"
-        | "pr.get"
-        | "pr.refresh"
-        | "pr.refresh_all"
-        | "pr.diff"
-        | "pr.findings"
-        | "pr.page"
-        | "workitem.get"
-        | "workitem.checks"
-        | "inbox.get"
-        | "inbox.rows"
-        | "robot.jobs"
-        | "image.get"
-        | "web.icon"
-        | "web.title"
-        | "integration.status"
-        | "integration.test"
-        | "config.get"
-        | "config.problems"
-        | "secret.status"
-        | "theme.list"
-        | "theme.get"
-        | "theme.set"
-        | "theme.save"
-        | "autostart.get"
-        | "autostart.set"
-        | "backup.list"
-        | "backup.now"
-        | "backup.offer"
-        | "cache.clear"
-        | "usage.summary"
-        | "actions.list"
-        | "actions.record"
-        | "actions.record_many"
-        | "devops.pods"
-        | "devops.pod"
-        | "devops.logs"
-        | "devops.trace"
-        | "devops.aws"
-        | "devops.log_groups"
-        | "metrics.query"
-        | "devops.resources"
-        | "devops.pod_logs"
-        | "devops.show_pod"
-        | "logs.set_view"
-        | "logs.s3_list"
-        | "logs.s3_read"
-        | "incident.list"
-        | "pagerduty.test"
-        | "orchestrator.status"
-        | "orchestrator.pause"
-        | "notification.list"
-        | "notification.read"
-        | "notification.dismiss"
-        | "notification.snooze"
-        | "notify"
-        | "dnd.set"
-        | "chat.list"
-        | "chat.create"
-        | "chat.get"
-        | "chat.stop"
-        | "chat.delete"
-        | "chat.for"
-        | "app.focus"
-        | "app.navigate"
-        | "app.action"
-        | "app.screen"
-        | "app.set_screen"
-        | "app.board_filter"
-        | "app.board_filter_set"
-        | "app.repo_ranking"
-        | "events.subscribe"
-        | "version" => Never,
-        _ => return None,
-    })
-}
-
 /// Every command that can make pabrica write to GitHub, GitLab or Azure DevOps. A socket client
 /// with no token gets a question for each, or a refusal when only the window may send it.
 #[tokio::test]
@@ -1199,10 +1045,8 @@ async fn a_socket_client_never_writes_to_a_host_unasked() {
         let s = sock.clone();
         tokio::spawn(async move { s.call(c).await })
     };
-    let mut seen = std::collections::HashSet::new();
     for (says, c) in asks {
         let method = c.method();
-        seen.insert(method);
         let call = ask(c);
         let card = tokio::time::timeout(Duration::from_secs(20), next_confirm(&h)).await;
         let (card, title, _) = card.unwrap_or_else(|_| panic!("{method} ran without a question"));
@@ -1210,23 +1054,6 @@ async fn a_socket_client_never_writes_to_a_host_unasked() {
         h.call(confirm(card, false, false)).await;
         let e = call.await.unwrap().unwrap_err();
         assert_eq!(e.code, ErrorCode::Denied, "{method}");
-    }
-    for m in Command::METHODS {
-        let Some(mark) = host_mark(m.name) else {
-            panic!(
-                "{}: say in host_mark whether it can write to a host",
-                m.name
-            );
-        };
-        let window = m.access == Access::WindowOnly;
-        assert_eq!(mark == Host::Window, window, "{}", m.name);
-        let asked = seen.contains(m.name) || m.access == Access::Confirm;
-        assert_eq!(
-            mark == Host::Asks,
-            asked,
-            "{}: the list asks for it",
-            m.name
-        );
     }
     assert_eq!(h.provider.actions.lock().unwrap().len(), before);
 
@@ -1246,7 +1073,15 @@ async fn a_socket_client_never_writes_to_a_host_unasked() {
     // The draft changed after I read it: nothing is written.
     let call = ask(decide(&fill));
     let (card, ..) = next_confirm(&h).await;
+    h.call(Command::TaskTriage {
+        id: fill.clone(),
+        fix: false,
+        note: Some("Shorter".into()),
+    })
+    .await;
+    h.clock.advance(chrono::Duration::seconds(1));
     h.new_draft(&fill, "Other words").await;
+    h.call(complete(&fill, "Read it.")).await;
     h.call(confirm(card, true, false)).await;
     let e = call.await.unwrap().unwrap_err();
     assert!(e.message.contains("changed"), "{e:?}");
@@ -1299,16 +1134,19 @@ impl H {
     }
 
     async fn new_draft(&self, id: &TaskId, text: &str) {
+        self.call(self.draft_of(id, text).await).await;
+    }
+
+    async fn draft_of(&self, id: &TaskId, text: &str) -> Command {
         let draft = serde_json::json!({ "fields": { "System.Description": text } });
-        self.call(Command::ArtifactAdd(NewArtifact {
+        Command::ArtifactAdd(NewArtifact {
             row_id: Some(self.task(id).await.row_id),
             task_id: Some(id.clone()),
             kind: ArtifactKind::WorkItemDraft,
             title: "Draft".into(),
             content_md: format!("```json\n{draft}\n```"),
             path: None,
-        }))
-        .await;
+        })
     }
 }
 
@@ -1339,3 +1177,6 @@ async fn nobody_else_can_swap_a_reply_that_waits_for_me() {
     assert!(h.engine.call(add(ArtifactKind::Summary)).await.is_err());
     assert_eq!(h.draft(&id).await, "My exact words.");
 }
+
+#[path = "outside_tests.rs"]
+mod outside;

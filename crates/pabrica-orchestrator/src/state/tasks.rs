@@ -53,7 +53,7 @@ impl State {
     }
 
     /// Keeps a status change of task `i` (now in its new status) for the row history.
-    pub(super) fn record_status(&mut self, i: usize, from: TaskStatus, by: String, at: Timestamp) {
+    pub(crate) fn record_status(&mut self, i: usize, from: TaskStatus, by: String, at: Timestamp) {
         let change = TaskStatusChange {
             task_id: self.tasks[i].id.clone(),
             row_id: self.tasks[i].row_id.clone(),

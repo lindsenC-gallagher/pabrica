@@ -40,6 +40,10 @@ pabrica api docs                # the whole API reference
 ## 3. Change things
 
 - **Data:** rows, tasks, todos, notifications. For example `pabrica api row.close '{"id":"R3"}'`.
+- **Most changes wait for the user.** Reads, showing pages, todos, reminders, titles, notifications and a refresh run at once. Every other call (create, close, move, approve, reply, retry, resume, hold off, YOLO, a chat message) shows the user one card in the window and waits up to two minutes for the answer. So:
+  1. Tell the user that a card is waiting, and what it is for.
+  2. Give the command a timeout of 150 seconds or more, and send the call once. A second call makes a second card.
+  3. If it fails with `denied`, the user said no or did not answer. Say so and stop. Don't send it again or try another method for the same change.
 - **Show something:** `pabrica api app.navigate '{"route":{"target":{"kind":"row","ref":"R1"},"type":"entity"}}'`.
 - **Run a UI action, as its key would:** `pabrica api app.action '{"name":"pabrica::ShowTodo"}'`. Page actions such as `board::NewRow` or `todo::AddTodo` switch to their page first. Only the actions in `SOCKET_ACTIONS` (`pabrica-core`) run from the API: showing pages, moving the selection, filters, new row and most todo edits. The rest are refused, such as approving, merging, closing, moving or starting work, shells, sending a REST request, deletes, undo, links, zoom and layout, and answering a dialog: call the method itself, such as `row.close`. Names are the ones in the leader menu and the search list (`crates/pabrica-ui/src/leader.rs`, `keymap.rs`). An unknown name is refused with an error once the window has started.
 - **Bring the window forward:** `pabrica api app.focus`.

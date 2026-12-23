@@ -33,6 +33,7 @@ mod ghplus;
 mod idle;
 mod internal;
 mod language;
+pub(crate) mod outside;
 mod providers;
 mod record;
 mod terminals;

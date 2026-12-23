@@ -35,7 +35,19 @@ Inside an agent session the CLI sends `PABRICA_SESSION_ID` and `PABRICA_SESSION_
 
 ### Calls the window must allow
 
-A call with no session token can read anything. A few writes wait until you answer a card in the pabrica window: `config.patch`, `secret.set`, `secret.delete`, `terminal.*`, and any write to a task or row an agent is working on. So does a call that makes pabrica write to GitHub, GitLab or Azure DevOps, also when no agent runs: `task.complete` on a bot's review thread, `row.update_branch`, `task.complete` on a task whose row pushes its branch, and any call that starts Raise draft PR or Mark PR ready (`State::host_write`). `artifact.add` cannot add a Summary to a task whose reply waits for you, unless its own agent still runs. Two of them wait every time, also on a connection you allowed: a reply on a review thread, and a Fill in TFS draft. Their card shows the text. If it changed before you answer, the call fails with `conflict`. The card offers **Allow once**, **Allow for 10 minutes** (every request on this connection) and **Deny**. With no answer in about two minutes the call fails with `denied`. A `config.patch` card lists every key the patch changes.
+A call with no session token waits until you answer a card in the pabrica window, unless it is harmless. The harmless calls are listed in `harmless` (`crates/pabrica-orchestrator/src/engine/outside.rs`):
+
+- **Reads:** every method that changes nothing.
+- **Showing things:** `app.focus`, `app.navigate`, `app.action` (except `todo::Promote`), `app.board_filter_set`, `devops.show_pod`, `logs.set_view`.
+- **Todos and reminders:** `todo.create`, `todo.update`, `todo.done`, `todo.delete` and `reminder.*`.
+- **Titles:** `row.update` and `task.update` that change only the title.
+- **Notifications and refresh:** `notify`, `notification.*`, `pr.refresh`, `pr.refresh_all`. Also the lines pabrica logs itself, `history.record` and `actions.record`.
+
+Every other call asks, such as `row.create`, `task.close`, `plan.approve`, `orchestrator.resume` and `chat.send`. A new method asks until someone adds it to the list. A harmless call also asks when it changes a row or task that an agent is working on.
+
+The card says what the call does and what follows from it, for example "An agent then builds, pushes and raises a draft PR." It also names a push or a step that pabrica does as you on GitHub, GitLab or Azure DevOps. One call gets one card, with **Allow once**, **Allow for 10 minutes** (every request on this connection) and **Deny**. Each run of `pabrica api` is a new connection. If you deny it, the call fails with `denied` and "The user denied this call in the pabrica window". With no answer in about two minutes it also fails with `denied`. A `config.patch` card lists every key the patch changes.
+
+A reply on a review thread and a Fill in TFS draft wait every time, also on a connection you allowed. Their card shows the text. If it changed before you answer, the call fails with `conflict`. While one of them waits for you, `artifact.add` cannot replace it, unless its own agent still runs. To approve a Fill in TFS draft you have read, put the id of its artifact in `note`: another draft then gives `conflict`.
 
 `app.action` runs only the UI actions listed in `SOCKET_ACTIONS` (`crates/pabrica-core/src/protocol.rs`) and answers `forbidden` for any other name. Showing pages and tabs, moving the selection, filters, refresh, opening a new row or task form, most todo edits, marking notifications and `pabrica::Quit` work. `pabrica::Quit` answers `forbidden` while the window has unsaved text, and names it; no call can force it. `app.screen` lists the same names in `unsaved`. These do not work:
 

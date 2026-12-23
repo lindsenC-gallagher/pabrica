@@ -402,6 +402,7 @@ impl Core {
                 return;
             }
         };
+        let typed = session.is_some().then(|| serde_json::to_value(&command));
         // `R7`/`T42` become full ids once, here, before any check reads them.
         let command = match self
             .state
@@ -430,7 +431,9 @@ impl Core {
             })
             .or_else(|| {
                 let s = session.as_ref()?;
-                self.chats.refuses(s, &command)
+                let typed = typed.and_then(Result::ok);
+                let writes_host = self.state.host_write(&command).is_some();
+                self.chats.refuses(s, &command, typed, writes_host)
             })
             .or_else(|| {
                 // Only I switch YOLO on or off, never an agent or a chat (U9).
@@ -529,8 +532,8 @@ impl Core {
         }
     }
 
-    /// What a write from a socket client without a token would do, when it needs my OK: config,
-    /// secrets, terminals, and any write to a task or row a running agent session owns.
+    /// What a call from a socket client without a token would do, when it needs my OK: every call
+    /// that is not harmless, and any write to a task or row a running agent session owns.
     pub(super) fn needs_approval(&self, command: &Command) -> Option<String> {
         let method = command.method();
         let params = serde_json::to_value(command)
@@ -563,9 +566,6 @@ impl Core {
             }
             return Some(format!("run a command\n{p}"));
         }
-        if !command.writes() {
-            return None;
-        }
         let task = s("task_id").or_else(|| method.starts_with("task.").then(|| s("id")).flatten());
         let row = s("row_id").or_else(|| method.starts_with("row.").then(|| s("id")).flatten());
         let owned = self
@@ -575,13 +575,18 @@ impl Core {
             .filter_map(|id| self.state.session(id)?.task_id.as_ref())
             .filter_map(|t| self.state.task(t).ok())
             .find(|t| task == Some(t.id.0.as_str()) || row == Some(t.row_id.0.as_str()));
-        let Some(owned) = owned else {
-            return sends.map(|(what, _)| what);
-        };
-        Some(format!(
-            "change \"{}\"\nStatus: {}. An agent is working on it now.",
-            owned.title,
-            owned.status.label()
-        ))
+        let owned = owned.filter(|_| command.writes());
+        if owned.is_none() && sends.is_none() && super::outside::harmless(command) {
+            return None;
+        }
+        // One card for one call, so it says all that follows.
+        let mut card = self.state.outcome(command);
+        if let Some((what, _)) = sends {
+            card += &format!("\nIt also wants to {what}");
+        }
+        if owned.is_some() {
+            card += "\nAn agent is working on it now.";
+        }
+        Some(card)
     }
 }
