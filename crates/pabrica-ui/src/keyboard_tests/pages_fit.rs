@@ -1,0 +1,98 @@
+//! No page cuts a text or a box off on its right, in the smallest window and a normal one.
+
+use gpui::{AppContext as _, ScaledPixels, VisualTestContext, px, size};
+use pabrica_core::fixtures::{FakeEngine, FakeState};
+use pabrica_core::{DevopsView, EntityRef, Route};
+
+use super::{TestEngine, big_stack, settle};
+use crate::detail::cut_tests::Lined;
+use crate::keymap;
+use crate::shell::Workspace;
+
+/// What is cut off on the right, as "what y: x to x of the edge".
+fn cut(cx: &mut VisualTestContext) -> Vec<String> {
+    for _ in 0..3 {
+        settle(cx);
+    }
+    let lines = cx.update(|window, _| window.painted_underlines());
+    assert!(lines.len() > 5, "the texts are drawn");
+    let mut out: Vec<String> = (lines.iter())
+        .filter(|l| {
+            let mask = l.content_mask.bounds;
+            let on = l.bounds.top() < mask.bottom() && l.bounds.bottom() > mask.top();
+            on && l.bounds.right() > mask.right() + ScaledPixels::from(2.)
+        })
+        .map(|l| {
+            let (b, m) = (l.bounds, l.content_mask.bounds.right());
+            format!(
+                "y {:?}: {:?} to {:?} of {m:?}",
+                b.top(),
+                b.left(),
+                b.right()
+            )
+        })
+        .collect();
+    out.dedup();
+    out
+}
+
+#[test]
+fn every_page_fits_in_a_small_and_a_normal_window() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let engine = FakeEngine::start_with(FakeState::sample());
+        app.update(|cx| {
+            gpui_component::init(cx);
+            keymap::bind(cx);
+            cx.set_global(TestEngine(engine.clone()));
+        });
+        let mut ws = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let w = cx.new(|cx| Workspace::new(engine, window, cx));
+            ws = Some(w.clone());
+            let lined = cx.new(|_| Lined(w.into()));
+            gpui_component::Root::new(lined, window, cx)
+        });
+        let ws = ws.unwrap();
+        let _rules = super::buttons::own_rules(&ws, cx);
+        settle(cx);
+        let mut wrong = Vec::new();
+        for (w, h) in [(1100., 600.), (1400., 860.)] {
+            cx.simulate_resize(size(px(w), px(h)));
+            let mut routes = vec![
+                Route::Board,
+                Route::Todo,
+                Route::History,
+                Route::Rest,
+                Route::Logs,
+                Route::Timesheet,
+                Route::Prs,
+                Route::Entity(EntityRef::Row("row_feature".into())),
+            ];
+            routes.extend(
+                [
+                    DevopsView::Dashboards,
+                    DevopsView::Logs,
+                    DevopsView::Aws,
+                    DevopsView::Kubernetes,
+                    DevopsView::Pagerduty,
+                ]
+                .map(|v| Route::Devops(Some(v))),
+            );
+            let sections = crate::settings::Section::ALL.iter();
+            routes.extend(sections.map(|s| Route::Settings(Some(s.slug().into()))));
+            for route in routes {
+                // These two scroll sideways when there is no room for every column.
+                let wide = Route::Devops(Some(DevopsView::Kubernetes));
+                if w < 1200. && (route == wide || matches!(route, Route::Entity(_))) {
+                    continue;
+                }
+                ws.update_in(cx, |w, window, cx| w.go(route.clone(), window, cx));
+                for l in cut(cx) {
+                    wrong.push(format!("{w}x{h} {route:?} {l}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    });
+}

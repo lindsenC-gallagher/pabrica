@@ -166,6 +166,18 @@ impl Found {
     }
 }
 
+/// Never my own folder: the week shows only with a rules file, which a build machine lacks.
+pub(super) fn own_rules(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.yml"), RULES).unwrap();
+    let timesheet = ws.read_with(cx, |w, _| w.timesheet.clone());
+    timesheet.update(cx, |p, cx| {
+        p.dir = dir.path().to_path_buf();
+        p.reload(cx);
+    });
+    dir
+}
+
 const RULES: &str = "version: 1
 timezone: Pacific/Auckland
 tasks:
