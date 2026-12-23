@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use crate::ask::{self, Answer};
 use files_disk::{Base, Draft, Next, drafts};
-pub(crate) use files_disk::{ROW_KIND, shown as shown_lost, start as start_drafts};
+pub(crate) use files_disk::{ROW_KIND, shown as shown_lost, start as start_drafts, unsaved_name};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding,

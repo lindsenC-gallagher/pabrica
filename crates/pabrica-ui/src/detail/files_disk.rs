@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use gpui_component::Disableable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 
 use super::*;
@@ -26,6 +27,17 @@ pub(super) struct Base {
     undone: bool,
     /// In a draft: the save that was writing as its editor closed.
     during: Option<u64>,
+    /// Undo and redo swap the editor's text for the one "Use it" replaced, and back.
+    other: Option<Box<Swap>>,
+}
+
+/// Two texts of one editor that started from different files.
+#[derive(Clone)]
+struct Swap {
+    /// Hashes: the text the base in use came with, and the one that brings `base` back.
+    here: u64,
+    there: u64,
+    base: Base,
 }
 
 impl Base {
@@ -44,10 +56,29 @@ impl Base {
     fn set(&mut self, bytes: Option<Vec<u8>>) {
         self.bytes = bytes;
         self.undone = false;
+        self.other = None;
+    }
+
+    /// `text` with its own `base` takes the place of `old`, which has this one.
+    fn swap(&mut self, old: &str, text: &str, base: Base) {
+        let was = std::mem::replace(self, base);
+        self.other = Some(Box::new(Swap {
+            here: hash(text),
+            there: hash(old),
+            base: was,
+        }));
     }
 
     /// Takes in an edit. True when `text` has edits this file does not.
     pub fn edited(&mut self, text: &str) -> bool {
+        if let Some(o) = self.other.take_if(|o| o.there == hash(text)) {
+            let was = std::mem::replace(self, o.base);
+            self.other = Some(Box::new(Swap {
+                here: o.there,
+                there: o.here,
+                base: was,
+            }));
+        }
         let differs = self.differs(text);
         self.undone = differs && (self.undone || self.replaced.contains(&hash(text)));
         differs
@@ -116,6 +147,16 @@ fn lost(
 pub(crate) fn shown(name: &str) -> Option<String> {
     let (path, _, label) = serde_json::from_str::<RowFile>(name).ok()?;
     Some(labelled(path, &label))
+}
+
+/// How [`crate::unsaved::names`] names a text that no save may write.
+pub(crate) fn unsaved_name(l: &crate::recovery::Lost) -> String {
+    match serde_json::from_str::<RowFile>(&l.name) {
+        Ok((path, _, label)) if l.kind == ROW_KIND => {
+            labelled(short_name(Path::new(&path)), &label)
+        }
+        _ => short_name(Path::new(&l.name)),
+    }
 }
 
 fn labelled(file: String, label: &str) -> String {
@@ -296,11 +337,11 @@ impl Drafts {
     }
 
     fn names(&self) -> Vec<String> {
-        let name = |((path, _), d): (&Key, &Draft)| {
-            let name = labelled(short_name(path), &d.label);
+        let name = |(key, d): (&Key, &Draft)| {
+            let name = labelled(short_name(&key.0), &d.label);
             match &d.refused {
-                Some(why) => format!("{name} ({why})"),
-                None => name,
+                Some(why) if !self.is_stray(key) => format!("{name} ({why})"),
+                _ => name,
             }
         };
         self.all.iter().map(name).collect()
@@ -536,7 +577,7 @@ impl FilesView {
     }
 
     /// Puts that text in the editor, still unsaved. What it started from comes with it, so a save
-    /// asks when the file here is not the same.
+    /// asks when the file here is not the same. Not over edits of this row: the bar says so.
     pub(super) fn use_unsaved(
         &mut self,
         _: &UseUnsaved,
@@ -546,6 +587,9 @@ impl FilesView {
         let (Some((key, from)), None) = (self.offer(cx), self.saving) else {
             return cx.propagate();
         };
+        if self.dirty {
+            return;
+        }
         if self.read_only() {
             self.note = Some("This file is read only here, so the text cannot go in.".into());
             return cx.notify();
@@ -555,11 +599,13 @@ impl FilesView {
         };
         self._load_task = None;
         self._disk_task = None;
-        self.base = d.base;
-        if self.editor.is_some() {
+        if let Some(e) = &self.editor {
+            let old = e.read(cx).value();
+            self.base.swap(&old, &d.text, d.base);
             self.replace_text(d.text, window, cx);
             self.changed(cx);
         } else {
+            self.base = d.base;
             self.dirty = true;
             self.show(&key.0, d.text, None, window, cx);
         }
@@ -586,14 +632,21 @@ impl FilesView {
     pub(super) fn delete_unsaved(
         &mut self,
         _: &DeleteUnsaved,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((key, _)) = self.offer(cx) else {
+        let Some((key, from)) = self.offer(cx) else {
             return cx.propagate();
         };
-        drafts(cx).update(cx, |d, cx| d.take_key(&key, cx));
-        cx.notify();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let key = key.clone();
+            let alert = alert
+                .title("Delete the unsaved text?")
+                .description(format!("The text from {from} is kept nowhere else."));
+            ask::one_act(alert, "Delete", 'd', "Cancel", move |_, cx| {
+                drafts(cx).update(cx, |d, cx| d.take_key(&key, cx));
+            })
+        });
     }
 
     pub(super) fn render_offer(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -618,8 +671,13 @@ impl FilesView {
                 .border_color(theme.border)
                 .bg(theme.secondary)
                 .child(div().min_w_0().child(format!("Unsaved text from {from}")))
+                .children(self.dirty.then(|| {
+                    let why = "To use it, first save or undo your own edits to this file.";
+                    div().text_color(theme.muted_foreground).child(why)
+                }))
                 .child(
                     button("files-unsaved-use", "Use it", USE_KEYS)
+                        .disabled(self.dirty)
                         .on_click(cx.listener(|v, _, w, cx| v.use_unsaved(&UseUnsaved, w, cx))),
                 )
                 .child(

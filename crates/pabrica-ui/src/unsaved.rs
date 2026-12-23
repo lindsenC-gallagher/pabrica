@@ -59,6 +59,30 @@ fn strays(cx: &App) -> Vec<Lost> {
     all.flat_map(|s| (s.texts)(cx)).collect()
 }
 
+/// The strays that are not on the clipboard yet, among `copied`.
+fn uncopied(copied: &[String], cx: &App) -> Vec<Lost> {
+    let mut all = strays(cx);
+    all.retain(|l| !copied.contains(&crate::recovery::as_text(std::slice::from_ref(l))));
+    all
+}
+
+/// Everything unsaved but what is copied. That is dropped as the app goes, so a Cancel keeps it.
+fn left(copied: &[String], cx: &App) -> Vec<String> {
+    let sources = cx.try_global::<Sources>().into_iter().flat_map(|s| &s.0);
+    let count: usize = sources.map(|s| (s.names)(cx).map_or(0, |n| n.len())).sum();
+    let (all, texts) = (names(cx), strays(cx));
+    if count <= texts.len() && uncopied(copied, cx).is_empty() {
+        return Vec::new();
+    }
+    let done = texts
+        .iter()
+        .filter(|l| copied.contains(&crate::recovery::as_text(std::slice::from_ref(l))));
+    let done: Vec<String> = done.map(crate::detail::files::unsaved_name).collect();
+    let rest: Vec<String> = all.iter().filter(|n| !done.contains(n)).cloned().collect();
+    // Two texts can have one name. Something is left, so say which.
+    if rest.is_empty() { all } else { rest }
+}
+
 fn drop_strays(cx: &mut App) {
     let all = cx.default_global::<Strays>().0.iter();
     for drop_ in all.map(|s| s.drop_.clone()).collect::<Vec<_>>() {
@@ -211,7 +235,7 @@ pub fn guard(window: &mut Window, cx: &mut App) {
         if names(cx).is_empty() {
             cx.quit();
         } else {
-            ask(Rc::new(|cx: &mut App| cx.quit()), window, cx);
+            ask(Rc::new(|cx: &mut App| cx.quit()), Vec::new(), window, cx);
         }
         false
     });
@@ -233,7 +257,7 @@ pub fn leave(cx: &mut App, go: impl Fn(&mut App) + 'static) {
         if let Some(w) = cx.try_global::<MainWindow>().map(|w| w.0) {
             let _ = w.update(cx, |_, window, cx| {
                 window.activate_window();
-                ask(go, window, cx);
+                ask(go, Vec::new(), window, cx);
             });
         }
     });
@@ -246,15 +270,17 @@ fn close_question(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
+/// `copied`: the texts Copy has put on the clipboard already.
+fn ask(go: Rc<dyn Fn(&mut App)>, copied: Vec<String>, window: &mut Window, cx: &mut App) {
     let all = cx.try_global::<Sources>().into_iter().flat_map(|s| &s.0);
     let files = all
         .filter(|s| s.save.is_some())
         .map(|s| (s.names)(cx).map_or(0, |n| n.len()));
     let files: usize = files.sum();
-    let stray: Vec<String> = strays(cx).iter().map(crate::recovery::shown).collect();
-    let can_save = files > stray.len();
-    let list = names(cx).join(", ");
+    let can_save = files > strays(cx).len();
+    let stray = uncopied(&copied, cx);
+    let stray: Vec<String> = stray.iter().map(crate::recovery::shown).collect();
+    let list = left(&copied, cx).join(", ");
     // Asked twice: the newer question takes the place of the older.
     close_question(window, cx);
     let id = window.open_alert_dialog(cx, move |alert, _, _| {
@@ -269,28 +295,33 @@ fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
             .danger(),
         ];
         if can_save {
+            let copied = copied.clone();
             let save = Answer::new("quit-save", "Save all", 's', move |window, cx| {
                 close_question(window, cx);
-                save_all(save.clone(), window, cx);
+                save_rest(save.clone(), copied.clone(), window, cx);
             });
             buttons.push(save.primary());
         }
         if !stray.is_empty() {
             let (copy, delete) = (go.clone(), go.clone());
+            let (had, copied) = (copied.clone(), copied.clone());
             buttons.push(
                 Answer::new("quit-stray-delete", "Delete", 'd', move |window, cx| {
                     close_question(window, cx);
                     drop_strays(cx);
-                    go_on(delete.clone(), window, cx);
+                    go_on(delete.clone(), copied.clone(), window, cx);
                 })
                 .danger(),
             );
             buttons.push(Answer::new("quit-stray-copy", "Copy", 'c', move |window, cx| {
                 close_question(window, cx);
-                let text = crate::recovery::as_text(&strays(cx));
+                // All of them, as the clipboard has only the last copy.
+                let texts = strays(cx);
+                let text = crate::recovery::as_text(&texts);
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                drop_strays(cx);
-                go_on(copy.clone(), window, cx);
+                let mut had = had.clone();
+                had.extend(texts.chunks(1).map(crate::recovery::as_text));
+                go_on(copy.clone(), had, window, cx);
             }));
         }
         let gone = match stray.is_empty() {
@@ -300,6 +331,10 @@ fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
                 stray.join(", ")
             ),
         };
+        let kept = match copied.is_empty() {
+            true => "",
+            false => " The text you copied is dropped only when pabrica quits.",
+        };
         let how = match can_save {
             _ if files > 0 && !can_save => "",
             true => "Save all writes the files, then quits. Text in a box is not a file: send or copy it first.",
@@ -307,7 +342,7 @@ fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
         };
         let alert = alert
             .title("Quit with unsaved text?")
-            .description(format!("Not saved: {list}. {how}{gone}"))
+            .description(format!("Not saved: {list}. {how}{gone}{kept}"))
             .on_close(|_, _, cx| cx.default_global::<Question>().0 = None);
         ask::answers(alert, buttons)
     });
@@ -315,15 +350,21 @@ fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
 }
 
 /// Goes if nothing else is unsaved, else asks about that.
-fn go_on(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
-    match names(cx).is_empty() {
-        true => go(cx),
-        false => ask(go, window, cx),
+fn go_on(go: Rc<dyn Fn(&mut App)>, copied: Vec<String>, window: &mut Window, cx: &mut App) {
+    if !left(&copied, cx).is_empty() {
+        return ask(go, copied, window, cx);
     }
+    drop_strays(cx);
+    go(cx);
+}
+
+#[cfg(test)]
+pub fn save_all(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
+    save_rest(go, Vec::new(), window, cx);
 }
 
 /// Saves every file, then goes, or asks again about what could not be saved.
-pub fn save_all(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
+fn save_rest(go: Rc<dyn Fn(&mut App)>, copied: Vec<String>, window: &mut Window, cx: &mut App) {
     let all = cx.try_global::<Sources>().into_iter().flat_map(|s| &s.0);
     let saves: Vec<_> = all
         .filter(|s| (s.names)(cx).is_some_and(|n| !n.is_empty()))
@@ -341,7 +382,8 @@ pub fn save_all(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
         .spawn(cx, async move |cx| {
             // Some editors save in the background.
             for _ in 0..30 {
-                if cx.update(|_, cx| names(cx).is_empty()).unwrap_or(true) {
+                let done = cx.update(|_, cx| left(&copied, cx).is_empty());
+                if done.unwrap_or(true) {
                     break;
                 }
                 cx.background_executor()
@@ -349,10 +391,8 @@ pub fn save_all(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
                     .await;
             }
             let _ = cx.update(|window, cx| {
-                if names(cx).is_empty() {
-                    go(cx);
-                } else if cx.default_global::<Asked>().0 == before {
-                    ask(go, window, cx);
+                if cx.default_global::<Asked>().0 == before || left(&copied, cx).is_empty() {
+                    go_on(go, copied, window, cx);
                 }
             });
         })

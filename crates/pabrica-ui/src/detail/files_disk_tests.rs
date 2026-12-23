@@ -622,12 +622,71 @@ fn the_text_of_a_closed_row_is_only_offered_in_every_mode() {
 }
 
 #[test]
+fn use_it_never_takes_the_place_of_my_own_edits() {
+    for mode in KEYS {
+        with_tab(b"one\n", move |tab, cx| {
+            tab.type_at_start("A\n", cx);
+            let (_, _, label) = closed_row(&tab, cx);
+            tab.put("theirs\n");
+            tab.check(cx);
+            mode.on(&tab, cx);
+            press("alt-u", &tab, cx);
+            assert_eq!(tab.text(cx), "A\none\n", "{mode:?}");
+            assert_eq!(offered(&tab, cx).as_ref(), Some(&label), "still offered");
+            press("ctrl-s", &tab, cx);
+            assert!(asks(cx), "{mode:?}: the base is still that of my edits");
+            assert_eq!(tab.disk(), b"theirs\n");
+        });
+    }
+}
+
+#[test]
+fn each_text_keeps_what_it_started_from_through_undo_and_redo() {
+    for mode in KEYS {
+        with_tab(b"one\n", move |tab, cx| {
+            let (undo, redo) = match mode {
+                Keys::VimNormal => ("u", "ctrl-r"),
+                _ => ("ctrl-z", "ctrl-y"),
+            };
+            closed_row(&tab, cx);
+            tab.put("two\n");
+            tab.check(cx);
+            mode.on(&tab, cx);
+            press("alt-u", &tab, cx);
+            assert_eq!(tab.text(cx), "B\none\n");
+            // Back on the text of the file as it is now: nothing to save, and an edit just saves.
+            press(undo, &tab, cx);
+            assert_eq!(tab.text(cx), "two\n", "{mode:?}");
+            assert!(!tab.dirty(cx), "{mode:?}");
+            if mode != Keys::VimNormal {
+                press(redo, &tab, cx);
+                assert_eq!(tab.text(cx), "B\none\n", "{mode:?}");
+                press("ctrl-s", &tab, cx);
+                assert!(asks(cx), "{mode:?}: that text started from another file");
+                press("escape", &tab, cx);
+                press(undo, &tab, cx);
+            }
+            tab.type_at_start("C\n", cx);
+            press("ctrl-s", &tab, cx);
+            assert!(!asks(cx), "{mode:?}");
+            assert_eq!(tab.disk(), b"C\ntwo\n");
+        });
+    }
+}
+
+#[test]
 fn delete_drops_the_text_of_a_closed_row_in_every_mode() {
     for mode in KEYS {
         with_tab(b"one\n", move |tab, cx| {
             closed_row(&tab, cx);
             mode.on(&tab, cx);
             press("alt-shift-d", &tab, cx);
+            assert!(asks(cx) && unsaved(cx).len() == 1, "{mode:?}");
+            press("enter", &tab, cx);
+            press("escape", &tab, cx);
+            assert!(offered(&tab, cx).is_some(), "{mode:?}");
+            press("alt-shift-d", &tab, cx);
+            press("alt-d", &tab, cx);
             assert_eq!(offered(&tab, cx), None);
             assert!(unsaved(cx).is_empty(), "{mode:?}");
             assert_eq!(tab.text(cx), "one\n");
@@ -686,11 +745,25 @@ fn the_quit_question_copies_or_deletes_text_that_nothing_may_save() {
             }
             // My own edits are asked about next, and can be saved.
             assert!(asks(cx) && !left.get(), "{mode:?} {key}");
-            assert_eq!(unsaved(cx).len(), 1);
+            let kept = usize::from(key == "alt-c");
+            assert_eq!(
+                unsaved(cx).len(),
+                1 + kept,
+                "copied text waits for the quit"
+            );
+            if key == "alt-c" {
+                press("escape", &tab, cx);
+                assert_eq!(unsaved(cx).len(), 2, "{mode:?}: Cancel keeps it");
+                let go = left.clone();
+                cx.update(|_, cx| crate::unsaved::leave(cx, move |_| go.set(true)));
+                settle(&tab, cx);
+                press("alt-c", &tab, cx);
+            }
             press("alt-s", &tab, cx);
             cx.executor().advance_clock(Duration::from_secs(1));
             settle(&tab, cx);
             assert!(left.get(), "{mode:?} {key}");
+            assert!(unsaved(cx).is_empty(), "{mode:?} {key}");
             assert_eq!(tab.disk(), b"A\none\n");
         });
     }

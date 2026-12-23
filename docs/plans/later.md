@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **Files tab: unsaved text whose folder is gone can only be reached by quitting (2026-12-23).** No Files tab can open a file in a folder that does not exist, so the bar with Use it and Delete never shows. Only the quit question offers Copy and Delete. Give such text a place of its own, for example on the row or in a list of unsaved text.
+
 - **Files tab: a worktree can be removed while it has unsaved text (2026-12-23).** The check before the removal looks only at git, so it does not see text that is not saved yet. The text is kept, and quitting offers to copy it, but it can no longer be saved to its file. Let the check ask the window first.
 
 - **REST: secrets under 6 characters are not hidden in a response (2026-12-23).** Hiding a short one would also hide ordinary text that happens to match. Decide whether to hide them anyway, or to warn when one is stored.
