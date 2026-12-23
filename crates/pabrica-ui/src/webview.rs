@@ -11,6 +11,7 @@ pub mod cover;
 #[cfg(test)]
 pub(crate) mod edge_test;
 pub mod keys;
+pub(crate) mod keyboard;
 mod pane;
 mod work_items;
 

@@ -168,28 +168,6 @@ pub fn app_chords(keys: &crate::keymap::ActiveKeys, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// The key code of the last key of `chord`.
-pub fn chord_key(chord: &str) -> Option<u16> {
-    let key = ["ctrl-", "alt-", "shift-"]
-        .iter()
-        .fold(chord, |k, m| k.strip_prefix(m).unwrap_or(k));
-    super::pane::key_code(key)
-}
-
-/// Whether the keys of `chord`, such as `ctrl-j`, are all among the key codes `held` down.
-pub fn chord_held(chord: &str, held: &[u16]) -> bool {
-    let mut key = chord;
-    for (prefix, code) in [("ctrl-", 0x11), ("alt-", 0x12), ("shift-", 0x10)] {
-        if let Some(rest) = key.strip_prefix(prefix) {
-            if !held.contains(&code) {
-                return false;
-            }
-            key = rest;
-        }
-    }
-    super::pane::key_code(key).is_some_and(|k| held.contains(&k))
-}
-
 /// The key in the page for the action `name`, as people write it.
 pub fn app_key_label(keys: &crate::keymap::ActiveKeys, name: &str) -> Option<String> {
     let map = app_keys(keys);

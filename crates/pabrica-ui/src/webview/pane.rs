@@ -23,6 +23,7 @@ use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, Wind
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 use super::cover;
+use super::keyboard::{self, Chord};
 use crate::keymap::ActiveKeys;
 
 /// What the web view reports back to the pane.
@@ -81,17 +82,10 @@ pub struct WebPane {
     narrow: Cell<bool>,
     /// When a key pressed in the page last ran an app action.
     last_key: Cell<Option<Instant>>,
-    /// Keys WebView2 saw pressed with Ctrl or Alt, for which no message has come yet.
-    presses: Presses,
+    keyboard: keyboard::Shared,
     /// Set on the PRs page: links leave the inbox for app tabs, and rows get pabrica's line.
     inbox: Option<crate::prs::InboxMode>,
 }
-
-/// Key codes and when each was pressed.
-type Presses = Rc<RefCell<Vec<(u16, Instant)>>>;
-
-/// How long a press waits for the page's message about it.
-const PRESS_KEPT: Duration = Duration::from_secs(10);
 
 type Cut = (Bounds<gpui::Pixels>, Vec<Bounds<gpui::Pixels>>);
 
@@ -134,8 +128,8 @@ impl WebPane {
             .map_err(|e| anyhow::anyhow!("no window handle: {e}"))
             .and_then(|h| platform::init().map(|()| Parent(h.as_raw())));
         let (home, mode) = (url.clone(), inbox.clone());
-        let presses = Presses::default();
-        let seen = presses.clone();
+        let keyboard = keyboard::Shared::default();
+        let seen = keyboard.clone();
         // WebView2 runs its own message loop while it starts. Inside an update, a window
         // message in that loop found the app borrowed and crashed it (the Mentoring pin).
         let build_task = cx.spawn(async move |this, cx| {
@@ -267,7 +261,7 @@ impl WebPane {
             _keys: gpui::Subscription::join(keys, app_keys),
             narrow: Cell::new(false),
             last_key: Cell::new(None),
-            presses,
+            keyboard,
             inbox,
         }
     }
@@ -396,9 +390,9 @@ impl WebPane {
         let chords = super::keys::app_chords(&ActiveKeys::get(cx), name);
         active
             && self.visible()
-            && chords.iter().any(|c| {
-                self.used_press(c)
-                    || super::keys::chord_held(c, held)
+            && chords.iter().filter_map(|c| Chord::parse(c)).any(|c| {
+                self.keyboard.used(c)
+                    || c.held(held)
                         && (self.last_key.get())
                             .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
             })
@@ -414,20 +408,8 @@ impl WebPane {
         let Some(key) = super::pressed_key(message) else {
             return false;
         };
-        let was = self.used_press(key) || super::keys::chord_held(key, held);
+        let was = Chord::parse(key).is_some_and(|c| self.keyboard.used(c) || c.held(held));
         active && self.visible() && (was || cfg!(not(windows)))
-    }
-
-    /// Whether WebView2 saw `chord` pressed. Each press counts for one message, however late the
-    /// app gets to it.
-    fn used_press(&self, chord: &str) -> bool {
-        let Some(key) = super::keys::chord_key(chord) else {
-            return false;
-        };
-        let mut presses = self.presses.borrow_mut();
-        presses.retain(|(_, at)| at.elapsed() < PRESS_KEPT);
-        let found = presses.iter().position(|(k, _)| *k == key);
-        found.map(|i| presses.remove(i)).is_some()
     }
 
     /// Logs a key message that was not believed, once per key and site, as a page can flood it.
@@ -437,9 +419,9 @@ impl WebPane {
     }
 
     /// Tests: WebView2 saw this key pressed with Ctrl or Alt.
-    #[cfg(test)]
-    pub(crate) fn press(&self, key: u16) {
-        self.presses.borrow_mut().push((key, Instant::now()));
+    #[cfg(all(test, windows))]
+    pub(crate) fn press(&self, chord: &str) {
+        self.keyboard.press(Chord::parse(chord).unwrap());
     }
 
     /// Tests: the page says a key was pressed while `held` were down.
@@ -1027,11 +1009,12 @@ fn build(
     context: &mut WebContext,
     tx: flume::Sender<Report>,
     policy: &super::LinkPolicy,
-    (args, app_keys, presses): (&str, &str, Presses),
+    (args, app_keys, keyboard): (&str, &str, keyboard::Shared),
     inbox: Option<&crate::prs::InboxMode>,
 ) -> anyhow::Result<WebView> {
     let (title, nav, open, page, pr) = (tx.clone(), tx.clone(), tx.clone(), tx.clone(), tx.clone());
     let code = policy.clone();
+    let typed = keyboard.clone();
     let (github, pr_hosts) = (
         inbox.map(|m| m.hosts.clone()),
         inbox.map(|m| m.hosts.clone()),
@@ -1061,7 +1044,10 @@ fn build(
                     let _ = page.send(Report::Script(from, id, body));
                 }
                 Some(super::PageMessage::App(name)) => {
-                    let _ = page.send(Report::AppKey(name, platform::held_keys(false)));
+                    let _ = page.send(Report::AppKey(
+                        name,
+                        typed.held(|| platform::held_keys(false)),
+                    ));
                 }
                 // The PRs page's own messages, only from a GitHub page in it.
                 Some(m @ (super::PageMessage::Open { .. } | super::PageMessage::PrRows { .. })) => {
@@ -1081,7 +1067,8 @@ fn build(
                     let _ = page.send(match super::pressed_key(&m) {
                         // WebView2 reports no press of a plain key, so a quick tap counts too.
                         Some(key) => {
-                            let held = platform::held_keys(!key.contains('-'));
+                            let plain = !key.contains('-');
+                            let held = typed.held(|| platform::held_keys(plain));
                             Report::Key(m, held)
                         }
                         None => Report::Page(m),
@@ -1116,7 +1103,7 @@ fn build(
         });
     let builder = platform::configure(builder, args);
     let view = platform::build_child(builder, parent)?;
-    platform::on_accelerator(&view, presses);
+    platform::on_keyboard(&view, keyboard);
     platform::on_source_changed(&view, move || {
         let _ = tx.send(Report::Moved);
     });
@@ -1133,7 +1120,7 @@ pub(super) use platform::key_code;
 mod no_keyboard {
     pub fn on_source_changed(_: &wry::WebView, _: impl Fn() + 'static) {}
 
-    pub fn on_accelerator(_: &wry::WebView, _: super::Presses) {}
+    pub fn on_keyboard(_: &wry::WebView, _: super::keyboard::Shared) {}
 
     pub fn held_keys(_: bool) -> Vec<u16> {
         Vec::new()
@@ -1152,6 +1139,7 @@ mod platform {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetAsyncKeyState(key: i32) -> i16;
+        fn GetKeyState(key: i32) -> i16;
         fn VkKeyScanW(ch: u16) -> i16;
     }
 
@@ -1197,10 +1185,14 @@ mod platform {
 
     /// The Windows key codes that are down now. It only reads the keyboard.
     /// With `tapped`, also those pressed since the last look, for an app too busy to look in time.
+    /// Not Shift, Ctrl and Alt: one tapped earlier does not belong to this key.
     pub fn held_keys(tapped: bool) -> Vec<u16> {
         // SAFETY: no pointers; it takes any key code.
         (0x08..0xFF)
-            .filter(|k| is_down(unsafe { GetAsyncKeyState(i32::from(*k)) }, tapped))
+            .filter(|k| {
+                let tapped = tapped && !(0x10..=0x12).contains(k);
+                is_down(unsafe { GetAsyncKeyState(i32::from(*k)) }, tapped)
+            })
             .collect()
     }
 
@@ -1209,13 +1201,14 @@ mod platform {
         state < 0 || tapped && state & 1 == 1
     }
 
-    /// Notes each key pressed with Ctrl or Alt while the page has the keys. The browser says so
-    /// before the page hears of the key, and a page cannot fake it.
-    pub fn on_accelerator(view: &wry::WebView, presses: super::Presses) {
+    /// Notes each key pressed with Ctrl or Alt in the page, and whether the page has the keys. The
+    /// browser says so before the page hears of the key, and a page cannot fake it.
+    pub fn on_keyboard(view: &wry::WebView, keyboard: super::keyboard::Shared) {
         use webview2_com::Microsoft::Web::WebView2::Win32::{
             COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
             COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
         };
+        let (on, off) = (keyboard.clone(), keyboard.clone());
         let handler =
             webview2_com::AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
@@ -1232,15 +1225,37 @@ mod platform {
                     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
                 ];
                 if down.contains(&kind) && !status.WasKeyDown.as_bool() {
-                    let mut p = presses.borrow_mut();
-                    p.retain(|(_, at)| at.elapsed() < super::PRESS_KEPT);
-                    p.push((key as u16, super::Instant::now()));
+                    // SAFETY: no pointers. During this event it gives the state for this key.
+                    let with = |code| unsafe { GetKeyState(code) } < 0;
+                    // Its "pressed since the last look" is used up: Ctrl+X is no tap of x.
+                    unsafe { GetAsyncKeyState(key as i32) };
+                    keyboard.press(super::Chord {
+                        key: key as u16,
+                        ctrl: with(0x11),
+                        alt: with(0x12),
+                        shift: with(0x10),
+                    });
                 }
                 Ok(())
             }));
-        let mut token = 0;
-        // SAFETY: the web view is alive here, and its controller keeps the handler.
-        let added = unsafe { (view.controller()).add_AcceleratorKeyPressed(&handler, &mut token) };
+        let got = webview2_com::FocusChangedEventHandler::create(Box::new(move |_, _| {
+            // Forgets what was typed elsewhere since the last look.
+            held_keys(true);
+            on.focus(true);
+            Ok(())
+        }));
+        let lost = webview2_com::FocusChangedEventHandler::create(Box::new(move |_, _| {
+            off.focus(false);
+            Ok(())
+        }));
+        held_keys(true);
+        let (c, mut token) = (view.controller(), 0);
+        // SAFETY: the web view is alive here, and its controller keeps the handlers.
+        let added = unsafe {
+            c.add_AcceleratorKeyPressed(&handler, &mut token)
+                .and_then(|()| c.add_GotFocus(&got, &mut token))
+                .and_then(|()| c.add_LostFocus(&lost, &mut token))
+        };
         if let Err(e) = added {
             eprintln!("pabrica: web view: {e}");
         }

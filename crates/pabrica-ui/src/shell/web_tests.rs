@@ -274,9 +274,9 @@ fn a_quick_tap_of_a_page_key_counts_once_however_late_the_app_is() {
         // The keys are up again when the app hears of them.
         pane.update(cx, |p, cx| {
             assert!(!p.page_key(&[], true, cx), "not pressed");
-            p.press(0x4A);
-            p.press(0x4E);
-            p.press(0x4A);
+            p.press("ctrl-j");
+            p.press("ctrl-n");
+            p.press("ctrl-j");
             assert!(p.pressed(&M::Release, &[], true), "Ctrl+N");
             assert!(p.page_key(&[], true, cx) && p.page_key(&[], true, cx));
             assert!(!p.page_key(&[], true, cx), "each press runs one action");
