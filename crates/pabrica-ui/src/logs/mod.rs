@@ -377,11 +377,15 @@ impl LogsPage {
         });
         let reads = self.settings.recent_reads.iter().cloned().map(|r| {
             let me = me.clone();
-            let label = match r.keys.as_slice() {
+            let mut label = match r.keys.as_slice() {
                 [] => format!("CloudWatch: {} ({})", r.group, r.env),
                 [key] => format!("S3: {}/{key} ({})", logic::split_place(&r.group).0, r.env),
                 keys => format!("S3: {}, {} objects ({})", r.group, keys.len(), r.env),
             };
+            let note = self.other_profile(&r);
+            if let Some(n) = &note {
+                label = format!("{label}. {n}");
+            }
             crate::link_picker::Item {
                 label,
                 does: std::rc::Rc::new(move |window, cx| {
@@ -396,7 +400,12 @@ impl LogsPage {
                         fill_only: true,
                         ..LogsView::default()
                     };
-                    let _ = me.update(cx, |this, cx| this.apply_view(view, window, cx));
+                    let _ = me.update(cx, |this, cx| {
+                        this.apply_view(view, window, cx);
+                        if note.is_some() {
+                            this.status = note.clone();
+                        }
+                    });
                 }),
             }
         });

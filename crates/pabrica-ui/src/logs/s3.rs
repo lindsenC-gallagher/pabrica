@@ -28,8 +28,14 @@ pub struct S3Panel {
     listing: Option<Result<S3Listing, String>>,
     busy: bool,
     ticked: Vec<String>,
-    /// Objects of a read picked under Recent, ticked once their folder is listed.
-    wanted: Vec<String>,
+    /// A read picked under Recent: its folder, and the objects to tick once that is listed.
+    wanted: Option<(String, Vec<String>)>,
+    /// None of the objects picked under Recent is there, so Read must not take the others.
+    all_gone: bool,
+    /// The newest listing asked for: an older one that lands late is dropped.
+    asked: u64,
+    /// Said before a read: the environment's profile is not the one it was read with.
+    note: Option<String>,
     error: Option<String>,
 }
 
@@ -57,7 +63,10 @@ impl S3Panel {
             listing: None,
             busy: false,
             ticked: Vec::new(),
-            wanted: Vec::new(),
+            wanted: None,
+            all_gone: false,
+            asked: 0,
+            note: None,
             error: None,
         }
     }
@@ -66,7 +75,11 @@ impl S3Panel {
     pub fn reset(&mut self) {
         self.listing = None;
         self.ticked.clear();
-        self.wanted.clear();
+        self.wanted = None;
+        self.all_gone = false;
+        self.asked += 1;
+        self.busy = false;
+        self.note = None;
         self.error = None;
     }
 
@@ -108,22 +121,31 @@ impl LogsPage {
         };
         s.busy = true;
         s.error = None;
+        s.asked += 1;
+        let asked = s.asked;
+        let folder = format!("{}/{}", q.bucket, q.prefix);
+        s.wanted.take_if(|(at, _)| *at != folder);
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let got = engine.call(Command::LogsS3List(q)).await;
             let _ = this.update(cx, |this, cx| {
                 let s = &mut this.s3;
+                if s.asked != asked {
+                    return;
+                }
                 s.busy = false;
                 s.ticked.clear();
-                let wanted = std::mem::take(&mut s.wanted);
                 s.listing = Some(match got {
                     Ok(Reply::S3Listing(l)) => {
+                        // Kept after an error, so listing again still ticks them.
+                        let wanted = s.wanted.take().map_or(Vec::new(), |(_, keys)| keys);
                         let here = |k: &String| l.objects.iter().any(|o| o.key == *k);
                         s.ticked = wanted.iter().filter(|k| here(k)).cloned().collect();
                         let gone = wanted.len() - s.ticked.len();
                         if gone > 0 {
                             s.error = Some(format!("{gone} of its objects are not here any more."));
                         }
+                        s.all_gone = !wanted.is_empty() && s.ticked.is_empty();
                         Ok(*l)
                     }
                     Ok(other) => Err(format!("Unexpected reply: {other:?}")),
@@ -143,9 +165,21 @@ impl LogsPage {
         self.pick_env(r.env.clone(), window, cx);
         let dates = self.s3.dates.clone();
         dates.update(cx, |d, cx| d.set_value("", window, cx));
-        self.s3.wanted = r.keys.clone();
+        self.s3.note = self.other_profile(r);
         let (bucket, prefix) = logic::split_place(&r.group);
+        self.s3.wanted = Some((format!("{bucket}/{prefix}"), r.keys.clone()));
         self.open_s3_folder(&bucket, &prefix, window, cx);
+    }
+
+    /// Says that a read under Recent will now go through another profile than it did.
+    pub(super) fn other_profile(&self, r: &RecentFetch) -> Option<String> {
+        let now = self.cloud.cfg.env(&r.env);
+        let now = now.map_or("", |e| e.aws.profile.as_str());
+        let name = |p: &str| match p {
+            "" => "the default profile".to_owned(),
+            p => format!("profile {p}"),
+        };
+        (now != r.profile).then(|| format!("Was read with {}, now {}", name(&r.profile), name(now)))
     }
 
     fn open_s3_folder(
@@ -165,10 +199,20 @@ impl LogsPage {
     /// Reads the ticked objects, or every one listed, into a tab.
     pub(super) fn read_s3(&mut self, cx: &mut Context<Self>) {
         let s = &mut self.s3;
+        if s.busy {
+            return;
+        }
         let (Some(env), Some(Ok(listing))) = (self.cloud.form.env.clone(), &s.listing) else {
             s.error = Some("List a folder first.".into());
             return cx.notify();
         };
+        if s.all_gone && s.ticked.is_empty() {
+            s.error = Some(
+                "The objects of that read are not here any more. Tick others, or press List and then Read for all of them."
+                    .into(),
+            );
+            return cx.notify();
+        }
         let keys: Vec<String> = if s.ticked.is_empty() {
             listing.objects.iter().map(|o| o.key.clone()).collect()
         } else {
@@ -413,6 +457,7 @@ impl LogsPage {
             }
         }
         let what = match (&s.listing, s.ticked.len()) {
+            _ if s.all_gone && s.ticked.is_empty() => String::new(),
             (Some(Ok(l)), 0) => format!("Reads the {} objects listed.", l.objects.len()),
             (_, n) if n > 0 => format!("Reads the {n} ticked objects."),
             _ => String::new(),
@@ -451,6 +496,13 @@ impl LogsPage {
                     .child(list),
             )
             .child(muted(&what, &theme))
+            .children(s.note.as_ref().map(|n| {
+                div()
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .whitespace_normal()
+                    .child(format!("{n}."))
+            }))
             .child(
                 h_flex()
                     .gap_1()
@@ -519,56 +571,167 @@ mod tests {
         handle
     }
 
-    #[test]
-    fn an_s3_read_comes_back_from_recent_with_its_objects_ticked() {
+    /// The Logs page on `engine`, with environments dev and prod.
+    fn on_page(
+        engine: EngineHandle,
+        test: impl FnOnce(&Entity<LogsPage>, &mut gpui::VisualTestContext) + Send + 'static,
+    ) {
         let run = std::thread::Builder::new()
             .stack_size(8 * 1024 * 1024)
             .spawn(|| {
                 let mut app = gpui::TestAppContext::single();
                 app.update(gpui_component::init);
-                let engine = bucket(&["edge/a.gz", "edge/b.gz", "edge/c.gz"]);
                 let (page, cx) =
                     app.add_window_view(|window, cx| LogsPage::new(engine, window, cx));
-                let settle = |cx: &mut gpui::VisualTestContext| {
-                    for _ in 0..20 {
-                        cx.run_until_parked();
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                };
                 let dir = tempfile::tempdir().unwrap();
                 settle(cx);
                 page.update_in(cx, |p, window, cx| {
                     p.dir = dir.path().join("settings");
                     p.settings = LogSettings::default();
-                    p.cloud.cfg.environments = vec![pabrica_config::Environment {
-                        name: "dev".into(),
+                    let env = |name: &str| pabrica_config::Environment {
+                        name: name.into(),
                         ..Default::default()
-                    }];
+                    };
+                    p.cloud.cfg.environments = vec![env("dev"), env("prod")];
                     p.pick_env("dev".into(), window, cx);
-                    p.open_s3_folder("logs", "edge/", window, cx);
                 });
-                settle(cx);
-                page.update(cx, |p, cx| {
-                    p.s3.ticked = vec!["edge/b.gz".into(), "edge/gone.gz".into()];
-                    p.read_s3(cx);
-                });
-                settle(cx);
-                let read = page.update_in(cx, |p, window, cx| {
-                    assert_eq!(p.tabs.len(), 1);
-                    assert_eq!(p.settings.recent_reads.len(), 1);
-                    p.s3.reset();
-                    p.s3.place.update(cx, |s, cx| s.set_value("", window, cx));
-                    p.settings.recent_reads[0].clone()
-                });
-                page.update_in(cx, |p, window, cx| p.fill_s3(&read, window, cx));
-                settle(cx);
-                page.read_with(cx, |p, cx| {
-                    assert_eq!(p.s3.place(cx), ("logs".into(), "edge/".into()));
-                    assert_eq!(p.s3.ticked, ["edge/b.gz"]);
-                    let said = p.s3.error.clone().unwrap_or_default();
-                    assert!(said.starts_with("1 of its objects"), "{said}");
-                });
+                test(&page, cx);
             });
         run.unwrap().join().unwrap();
+    }
+
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..20 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn read_of(env: &str, keys: &[&str]) -> RecentFetch {
+        RecentFetch {
+            group: "logs/edge/".into(),
+            env: env.into(),
+            keys: keys.iter().map(|k| (*k).into()).collect(),
+            ..RecentFetch::default()
+        }
+    }
+
+    #[test]
+    fn an_s3_read_comes_back_from_recent_with_its_objects_ticked() {
+        let engine = bucket(&["edge/a.gz", "edge/b.gz", "edge/c.gz"]);
+        on_page(engine, |page, cx| {
+            page.update_in(cx, |p, window, cx| {
+                p.open_s3_folder("logs", "edge/", window, cx)
+            });
+            settle(cx);
+            page.update(cx, |p, cx| {
+                p.s3.ticked = vec!["edge/b.gz".into(), "edge/gone.gz".into()];
+                p.read_s3(cx);
+            });
+            settle(cx);
+            let read = page.update_in(cx, |p, window, cx| {
+                assert_eq!(p.tabs.len(), 1);
+                assert_eq!(p.settings.recent_reads.len(), 1);
+                p.s3.reset();
+                p.s3.place.update(cx, |s, cx| s.set_value("", window, cx));
+                p.settings.recent_reads[0].clone()
+            });
+            page.update_in(cx, |p, window, cx| p.fill_s3(&read, window, cx));
+            settle(cx);
+            page.read_with(cx, |p, cx| {
+                assert!(p.cloud.source == super::super::cloud::Source::S3);
+                assert_eq!(p.s3.place(cx), ("logs".into(), "edge/".into()));
+                assert_eq!(p.s3.ticked, ["edge/b.gz"]);
+                let said = p.s3.error.clone().unwrap_or_default();
+                assert!(said.starts_with("1 of its objects"), "{said}");
+                assert_eq!(p.s3.note, None);
+            });
+        });
+    }
+
+    #[test]
+    fn a_recent_read_whose_objects_are_gone_reads_nothing_else() {
+        on_page(bucket(&["edge/a.gz"]), |page, cx| {
+            let read = read_of("dev", &["edge/gone.gz"]);
+            page.update_in(cx, |p, window, cx| p.fill_s3(&read, window, cx));
+            settle(cx);
+            page.update(cx, |p, cx| p.read_s3(cx));
+            settle(cx);
+            page.update(cx, |p, cx| {
+                assert!(p.tabs.is_empty());
+                let said = p.s3.error.clone().unwrap_or_default();
+                assert!(said.contains("not here any more"), "{said}");
+                // I ask for the folder myself: then Read takes all of it.
+                p.list_s3(cx);
+            });
+            settle(cx);
+            page.update(cx, |p, cx| p.read_s3(cx));
+            settle(cx);
+            page.read_with(cx, |p, _| assert_eq!(p.tabs.len(), 1));
+        });
+    }
+
+    #[test]
+    fn a_listing_that_lands_late_changes_nothing() {
+        let (engine, inbox) = EngineHandle::channel();
+        on_page(engine, move |page, cx| {
+            let read = read_of("prod", &["edge/b.gz"]);
+            page.update_in(cx, |p, window, cx| {
+                p.open_s3_folder("old", "", window, cx);
+                p.fill_s3(&read, window, cx);
+            });
+            settle(cx);
+            let lists = inbox.requests.try_iter().filter_map(|e| match e.command {
+                Command::LogsS3List(q) => Some((q, e.reply)),
+                _ => None,
+            });
+            let mut lists: Vec<_> = lists.collect();
+            assert_eq!(lists.len(), 2);
+            // The newer one lands first, then the older one.
+            lists.sort_by_key(|(q, _)| q.bucket == "old");
+            for (q, reply) in lists {
+                let objects = ["edge/a.gz", "edge/b.gz"].map(|k| S3Object {
+                    key: k.into(),
+                    ..S3Object::default()
+                });
+                let _ = reply.send(Ok(Reply::S3Listing(Box::new(S3Listing {
+                    bucket: q.bucket,
+                    prefix: q.prefix,
+                    objects: objects.into(),
+                    ..S3Listing::default()
+                }))));
+                settle(cx);
+                page.read_with(cx, |p, _| {
+                    let Some(Ok(l)) = &p.s3.listing else {
+                        panic!("no listing")
+                    };
+                    assert_eq!(l.bucket, "logs");
+                    assert_eq!(p.s3.ticked, ["edge/b.gz"]);
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_recent_read_says_that_its_environment_has_another_profile_now() {
+        on_page(bucket(&["edge/a.gz"]), |page, cx| {
+            page.update_in(cx, |p, window, cx| {
+                p.cloud.cfg.environments[0].aws.profile = "new-sso".into();
+                let read = RecentFetch {
+                    profile: "old-sso".into(),
+                    ..read_of("dev", &["edge/a.gz"])
+                };
+                let cloud = RecentFetch {
+                    keys: Vec::new(),
+                    ..read.clone()
+                };
+                p.settings.recent_reads = vec![read.clone(), cloud];
+                let items = p.recent(cx.entity().downgrade());
+                let note = "Was read with profile old-sso, now profile new-sso";
+                assert!(items.iter().all(|i| i.label.ends_with(note)));
+                p.fill_s3(&read, window, cx);
+                assert_eq!(p.s3.note.as_deref(), Some(note));
+            });
+        });
     }
 }

@@ -26,7 +26,7 @@ The Logs page reads local log files, CloudWatch log groups and S3 log objects in
 4. Tick the groups to read. With none ticked, the starred groups are read; with no stars, the environment's configured `log_groups`.
 5. Set the range, a filter, and **Filter** or **Insights**, then press **Read** (or Enter).
 
-The lines become a scratch file (`<time> [group] message`, ISO 8601 UTC) opened as a tab, so every viewer feature works on them. Each read goes into **Recent**.
+The lines become a scratch file (`<time> [group] message`, ISO 8601 UTC) opened as a tab, so every viewer feature works on them. Each read goes into **Recent**. An entry says when its environment has another profile now. Picking an S3 entry ticks its objects again. If none of them is there any more, Read refuses until you tick others or list the folder again.
 
 ### Set the range
 

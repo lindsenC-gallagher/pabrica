@@ -410,8 +410,9 @@ impl LogsPage {
             fill_only: true,
             ..LogsView::default()
         };
-        let zone = self.range_zone();
+        let (zone, source) = (self.range_zone(), self.cloud.source);
         self.cloud.apply_view(&v, zone, window, cx);
+        self.cloud.source = source;
         self.s3.reset();
         cx.notify();
     }
