@@ -308,6 +308,15 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
+    /// The file's rules, or `None` when this account may not read them.
+    #[cfg(windows)]
+    fn rules_of(p: &Path) -> Option<String> {
+        let out = std::process::Command::new("icacls").arg(p).output();
+        let out = out.unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        out.status.success().then_some(text)
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_file_whose_access_rules_cannot_be_read_is_not_replaced() {
@@ -321,6 +330,12 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
+        // An administrator, as on CI, may read the rules anyway: then the save must keep them.
+        if let Some(rules) = rules_of(&p) {
+            write_atomic(&p, "new").unwrap();
+            assert_eq!(rules_of(&p), Some(rules));
+            return;
+        }
         let e = write_atomic(&p, "new").unwrap_err().to_string();
         assert!(e.contains("access rules") && e.contains("a.yaml"), "{e}");
         assert_eq!(std::fs::metadata(&p).unwrap().len(), 8);
@@ -347,6 +362,15 @@ mod tests {
         std::fs::write(&p, "old").unwrap();
         write_atomic(&p, "new").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
+        // An administrator may change rules anyway: then the save must keep them.
+        let mut change = std::process::Command::new("icacls");
+        change.arg(&p).args(["/grant", "*S-1-1-0:R"]);
+        if change.output().unwrap().status.success() {
+            let rules = rules_of(&other).unwrap();
+            write_atomic(&other, "new").unwrap();
+            assert_eq!(rules_of(&other), Some(rules));
+            return;
+        }
         // The new file would not get these.
         let e = write_atomic(&other, "new").unwrap_err().to_string();
         assert!(e.contains("access rules"), "{e}");
