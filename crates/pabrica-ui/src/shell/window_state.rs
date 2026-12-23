@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{Context, Global, Window};
-use pabrica_core::{Command, Reply, RowId, Session, SessionState};
+use pabrica_core::{Command, Reply, RowId, Session, SessionId, SessionState, TaskId};
 use serde_json::{Value, json};
 
 use crate::detail::DetailTarget;
@@ -112,11 +112,19 @@ impl WindowState {
     }
 }
 
-/// The session to open in a terminal again: the newest one still held by me when pabrica stopped.
-pub(super) fn taken_over(sessions: &[Session]) -> Option<&Session> {
-    (sessions.iter())
-        .filter(|s| s.state == SessionState::Interactive && s.task_id.is_some())
-        .max_by_key(|s| s.updated_at)
+/// The sessions to open in a terminal again: those still held by me when pabrica stopped, one
+/// per task, newest first.
+fn taken_over(sessions: Vec<Session>) -> Vec<(SessionId, TaskId)> {
+    let mut held: Vec<_> = (sessions.into_iter())
+        .filter(|s| s.state == SessionState::Interactive)
+        .filter_map(|s| Some((s.updated_at, s.id, s.task_id?)))
+        .collect();
+    held.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
+    let mut seen = std::collections::HashSet::new();
+    (held.into_iter())
+        .filter(|(_, _, task)| seen.insert(task.clone()))
+        .map(|(_, id, task)| (id, task))
+        .collect()
 }
 
 fn file() -> PathBuf {
@@ -154,11 +162,16 @@ impl Workspace {
                 }),
                 Tab::Pod(_) => (self.devops.read(cx).open_pod_key())
                     .map(|(c, ns, name)| SavedTab::Pod(c, ns, name)),
+                // The engine knows which sessions were taken over.
+                Tab::Session { .. } => None,
             })
             .collect::<Vec<_>>();
-        // A pod tab with no pod open is not saved, so count only the tabs that are.
-        let saved =
-            |t: &Tab| !matches!(t, Tab::Pod(_)) || self.devops.read(cx).open_pod_key().is_some();
+        // Not every tab is saved, so count only the tabs that are.
+        let saved = |t: &Tab| match t {
+            Tab::Pod(_) => self.devops.read(cx).open_pod_key().is_some(),
+            Tab::Session { .. } => false,
+            Tab::Web(..) | Tab::Files { .. } => true,
+        };
         let active_tab = (self.active_tab)
             .filter(|i| self.tabs.get(*i).is_some_and(saved))
             .map(|i| self.tabs[..i].iter().filter(|t| saved(t)).count());
@@ -218,7 +231,12 @@ impl Workspace {
         .detach();
     }
 
-    fn restore_window(&mut self, s: WindowState, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn restore_window(
+        &mut self,
+        s: WindowState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for url in &s.pins {
             self.open_pin(url.clone(), window, cx);
         }
@@ -251,7 +269,8 @@ impl Workspace {
         if let Some((profile, dir)) = &s.sign_in {
             self.open_sign_in(profile, dir.clone(), window, cx);
         }
-        // A taken-over session wins the one detail pane over a plain shell.
+        // The newest taken-over session wins the one detail pane over a plain shell. The others
+        // get a tab each.
         let engine = self.engine.clone();
         let shell = s.shell;
         cx.spawn_in(window, async move |this, cx| {
@@ -259,9 +278,13 @@ impl Workspace {
                 Ok(Reply::Sessions(s)) => s,
                 _ => Vec::new(),
             };
-            let held = taken_over(&sessions).and_then(|s| Some((s.id.clone(), s.task_id.clone()?)));
+            let mut held = taken_over(sessions).into_iter();
             let _ = this.update_in(cx, |ws, window, cx| {
-                let (target, session) = match (held, shell) {
+                let newest = held.next();
+                for (id, task) in held {
+                    ws.add_session_tab(task, id, window, cx);
+                }
+                let (target, session) = match (newest, shell) {
                     (Some((id, task)), _) => (DetailTarget::Task(task), Some(id)),
                     (None, Some(row)) => (DetailTarget::Row(row), None),
                     (None, None) => return,
@@ -284,7 +307,7 @@ impl Workspace {
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
-    use pabrica_core::{AgentId, SessionId, TaskId};
+    use pabrica_core::AgentId;
 
     #[test]
     fn the_open_tabs_round_trip_through_the_file() {
@@ -329,7 +352,7 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_taken_over_session_opens_again() {
+    fn every_taken_over_session_opens_again_newest_first() {
         let session = |state, mins, task: Option<&str>| Session {
             id: SessionId::new(),
             claude_session_id: Some("c".into()),
@@ -350,9 +373,11 @@ mod tests {
             session(SessionState::Interactive, 5, Some("new")),
             session(SessionState::Running, 9, Some("agent")),
             session(SessionState::Interactive, 9, None),
+            session(SessionState::Interactive, 3, Some("new")),
         ];
-        let got = taken_over(&list).and_then(|s| s.task_id.clone());
-        assert_eq!(got, Some(TaskId("new".into())));
-        assert!(taken_over(&list[2..3]).is_none());
+        let got: Vec<_> = (taken_over(list.into()).into_iter())
+            .map(|(_, task)| task.0)
+            .collect();
+        assert_eq!(got, ["new", "old"], "one per task");
     }
 }

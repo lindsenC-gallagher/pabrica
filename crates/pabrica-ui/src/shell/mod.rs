@@ -164,13 +164,20 @@ enum Tab {
     },
     /// The DevOps pod pane, moved out of the page.
     Pod(Entity<crate::devops::PodTab>),
+    /// A session taken over before the last restart. Claude starts when the tab is first shown.
+    Session {
+        pane: Entity<DetailPane>,
+        session: pabrica_core::SessionId,
+        started: bool,
+        _sub: Subscription,
+    },
 }
 
 impl Tab {
     fn web(&self) -> Option<&Entity<WebPane>> {
         match self {
             Tab::Web(p, _) => Some(p),
-            Tab::Files { .. } | Tab::Pod(_) => None,
+            Tab::Files { .. } | Tab::Pod(_) | Tab::Session { .. } => None,
         }
     }
 }
@@ -216,6 +223,8 @@ pub struct Workspace {
     active_pin: Option<usize>,
     /// A temporary tab, shown over the others while it lasts.
     preview: Option<Preview>,
+    /// The session tab in front, so it takes the keys once as it comes forward.
+    session_shown: Option<gpui::EntityId>,
     chat_panel: Entity<ChatPanel>,
     /// Microphone mode: hold Space to ask Claude out loud.
     voice: Entity<crate::voice::Voice>,
@@ -537,6 +546,7 @@ impl Workspace {
             pinned: Vec::new(),
             active_pin: None,
             preview: None,
+            session_shown: None,
             chat_panel,
             voice,
             palette,
@@ -794,5 +804,7 @@ mod window_state;
 mod keyboard_tests;
 #[cfg(test)]
 mod narrow_tests;
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 mod web_tests;

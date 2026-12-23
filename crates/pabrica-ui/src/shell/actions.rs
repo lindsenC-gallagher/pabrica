@@ -491,7 +491,10 @@ impl Workspace {
                     .as_ref()
                     .map(|(v, _, _)| v.focus_handle(cx))
                     .unwrap_or_else(|| self.focus.clone()),
-                (None, Some(_)) => self.focus.clone(),
+                (None, Some(i)) => match self.tabs.get(i) {
+                    Some(Tab::Session { pane, .. }) => tabs::session_focus(pane.read(cx), cx),
+                    _ => self.focus.clone(),
+                },
                 (None, None) => match self.page {
                     Page::Board => self.board.focus_handle(cx),
                     Page::Todo => self.todo.focus_handle(cx),

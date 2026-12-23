@@ -962,6 +962,10 @@ impl DetailPane {
         cx.notify();
     }
 
+    pub(crate) fn task_and_row(&self) -> Option<(&pabrica_core::Task, &pabrica_core::Row)> {
+        self.task.as_ref().map(|t| (&t.view.task, &t.row))
+    }
+
     pub(crate) fn shell(&self) -> bool {
         self.shell
     }

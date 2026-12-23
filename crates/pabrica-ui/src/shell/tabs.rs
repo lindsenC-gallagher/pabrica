@@ -319,6 +319,73 @@ impl Workspace {
         self.switch_tab(Some(i), cx);
     }
 
+    /// A tab for a session you had taken over before a restart. Claude waits until you show it,
+    /// so ten sessions do not start ten processes.
+    pub(super) fn add_session_tab(
+        &mut self,
+        task: pabrica_core::TaskId,
+        session: pabrica_core::SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = cx.new(|cx| {
+            let mut p = DetailPane::new(self.engine.clone(), DetailTarget::Task(task), cx);
+            p.fill = true;
+            p
+        });
+        let sub = cx.subscribe_in(&pane, window, |ws, pane, ev: &DetailEvent, window, cx| {
+            if let DetailEvent::OpenFiles { row, title } = ev {
+                return ws.open_files(row.clone(), title.clone(), window, cx);
+            }
+            let at = (ws.tabs.iter())
+                .position(|t| matches!(t, Tab::Session { pane: p, .. } if p == pane));
+            if let (DetailEvent::Close, Some(i)) = (ev, at) {
+                ws.close_tab(i, cx);
+            }
+            ws.focus_page(window, cx);
+        });
+        // The strip shows the task's title, which loads after the tab opens.
+        let titled = cx.observe(&pane, |_, _, cx| cx.notify());
+        self.tabs.push(Tab::Session {
+            pane,
+            session,
+            started: false,
+            _sub: Subscription::join(sub, titled),
+        });
+        cx.notify();
+    }
+
+    /// The session tab in front starts Claude the first time, and takes the keys every time.
+    /// With none in front, a hidden terminal gives the keys back, else it would take your typing.
+    pub(super) fn show_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.active_tab.and_then(|i| self.tabs.get_mut(i));
+        let Some(Tab::Session {
+            pane,
+            session,
+            started,
+            ..
+        }) = tab
+        else {
+            let hidden = self.tabs.iter().any(|t| match t {
+                Tab::Session { pane, .. } => {
+                    pane.focus_handle(cx).contains_focused(window, cx)
+                        || session_focus(pane.read(cx), cx).is_focused(window)
+                }
+                _ => false,
+            });
+            if hidden {
+                self.focus_page(window, cx);
+            }
+            return;
+        };
+        if std::mem::replace(started, true) {
+            let focus = session_focus(pane.read(cx), cx);
+            return window.focus(&focus, cx);
+        }
+        let id = session.clone();
+        pane.update(cx, |p, cx| p.take_over_session(id, window, cx));
+    }
+
     pub(super) fn close_tab(&mut self, i: usize, cx: &mut Context<Self>) {
         match self.tabs.remove(i) {
             Tab::Web(pane, _) => {
@@ -330,7 +397,8 @@ impl Workspace {
                 d.pod_in_tab = false;
                 cx.notify();
             }),
-            Tab::Files { .. } => {}
+            // Dropping its pane closes the terminal, which hands the session back.
+            Tab::Files { .. } | Tab::Session { .. } => {}
         }
         self.active_tab = after_close(self.active_tab, i, self.tabs.len());
         cx.notify();
@@ -407,6 +475,12 @@ impl Workspace {
                 Tab::Pod(v) => (
                     v.read(cx).title(cx),
                     Icon::new(gpui_kit_assets::IconName::ShipWheel)
+                        .small()
+                        .into_any_element(),
+                ),
+                Tab::Session { pane, .. } => (
+                    session_title(pane.read(cx)),
+                    Icon::new(IconName::SquareTerminal)
                         .small()
                         .into_any_element(),
                 ),
@@ -498,5 +572,21 @@ impl Workspace {
             );
         }
         strip
+    }
+}
+
+/// `T9 Fix · Login fails`, as many tasks are called "Review"; "Task" until it has loaded.
+pub(super) fn session_title(pane: &DetailPane) -> String {
+    let Some((task, row)) = pane.task_and_row() else {
+        return "Task".into();
+    };
+    format!("{} {} · {}", task.short_ref(), task.title, row.title)
+}
+
+/// What takes the keys in a session tab: its terminal, or the pane once you handed it back.
+pub(super) fn session_focus(pane: &DetailPane, cx: &gpui::App) -> gpui::FocusHandle {
+    match pane.terminal() {
+        Some(t) => t.focus_handle(cx),
+        None => pane.focus_handle(cx),
     }
 }

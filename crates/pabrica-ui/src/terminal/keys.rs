@@ -31,6 +31,10 @@ pub fn key_action(k: &Keystroke, app_cursor: bool) -> KeyAction {
             _ => {}
         }
     }
+    // The app's own tabs, as in Windows Terminal; programs would only see a plain Tab.
+    if m.control && !m.alt && key == "tab" {
+        return KeyAction::Ignore;
+    }
     if m.control && !m.shift && !m.alt && key == "\\" {
         return KeyAction::ReleasePrefix;
     }

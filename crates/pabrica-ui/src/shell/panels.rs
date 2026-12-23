@@ -261,6 +261,11 @@ impl Workspace {
                     vec![EntityRef::Row(row.clone())],
                 ),
                 Tab::Pod(v) => (format!("{} tab", v.read(cx).title(cx)), Vec::new()),
+                Tab::Session { pane, .. } => {
+                    let p = pane.read(cx);
+                    let title = tabs::session_title(p);
+                    (format!("Session tab: {title}"), p.context_entities())
+                }
             });
         }
         let (pin, _) = self.active_pin.and_then(|i| self.pinned.get(i))?;

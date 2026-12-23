@@ -115,6 +115,8 @@ pub enum PtyError {
     Open(String),
     #[error("could not spawn {program}: {message}")]
     Spawn { program: String, message: String },
+    #[error("the folder {} is gone", .0.display())]
+    NoFolder(PathBuf),
 }
 
 /// How long the waiter waits for trailing output after the child exits. A grandchild that
@@ -122,6 +124,10 @@ pub enum PtyError {
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub fn spawn_pty(spec: PtySpec) -> Result<PtyHandle, PtyError> {
+    // portable-pty would start in the home folder without saying so.
+    if !spec.cwd.is_dir() {
+        return Err(PtyError::NoFolder(spec.cwd));
+    }
     let pair = native_pty_system()
         .openpty(native_size(spec.size))
         .map_err(open_err)?;
@@ -367,6 +373,14 @@ mod tests {
     fn missing_program_is_a_spawn_error() {
         let err = spawn_pty(spec("pabrica-no-such-program", &[]));
         assert!(matches!(err, Err(PtyError::Spawn { .. })));
+    }
+
+    #[test]
+    fn a_missing_folder_is_named_and_nothing_starts() {
+        let mut spec = spec("cmd", &["/c", "exit 0"]);
+        spec.cwd = spec.cwd.join("pabrica-no-such-folder");
+        let err = spawn_pty(spec).err().unwrap().to_string();
+        assert!(err.contains("pabrica-no-such-folder is gone"), "{err}");
     }
 
     #[test]

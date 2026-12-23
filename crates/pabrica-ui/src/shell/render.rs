@@ -96,8 +96,17 @@ impl Render for Workspace {
         let files: Option<gpui::AnyView> = shown_tab.and_then(|t| match t {
             Tab::Files { view, .. } => Some(view.clone().into()),
             Tab::Pod(view) => Some(view.clone().into()),
+            Tab::Session { pane, .. } => Some(pane.clone().into()),
             Tab::Web(..) => None,
         });
+        let session = shown_tab.and_then(|t| match t {
+            Tab::Session { pane, .. } => Some(pane.entity_id()),
+            _ => None,
+        });
+        if self.session_shown != session {
+            self.session_shown = session;
+            cx.defer_in(window, |ws, window, cx| ws.show_session(window, cx));
+        }
         let web = shown_tab.and_then(Tab::web).cloned().or(pin);
         let term = self
             .term
