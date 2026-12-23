@@ -17,10 +17,16 @@ function Test-Watched([string]$path) {
 
 # False when pabrica stays open: it has unsaved text, or it is waiting for an answer. Never kills it.
 function Stop-Pabrica {
+    $all = @(Get-CimInstance Win32_Process -Filter "Name = 'pabrica.exe'" | Where-Object { $_.ExecutablePath -eq $exe })
     # Only the user's own window: not a --demo one, nor an `api` call that is still running.
-    $running = Get-CimInstance Win32_Process -Filter "Name = 'pabrica.exe'" |
-        Where-Object { $_.ExecutablePath -eq $exe -and $_.CommandLine -match '^\s*("[^"]*"|\S+)\s*(--restarted)?\s*$' } |
-        ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
+    $mine = @($all | Where-Object { $_.CommandLine -match '^\s*("[^"]*"|\S+)(\s+--(restarted|at-login))*\s*$' })
+    $others = @($all | Where-Object { $_ -notin $mine })
+    if ($others) {
+        # They lock the exe, so the build would fail after closing the user's window.
+        Write-Host "pabrica stays open: close the other pabrica on this exe first (pid $($others.ProcessId -join ', '))." -ForegroundColor Yellow
+        return $false
+    }
+    $running = $mine | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
     if (-not $running) { return $true }
     $answer = & $exe api app.action '{"name":"pabrica::Quit"}' 2>&1
     if ($LASTEXITCODE -ne 0) { Write-Host "pabrica stays open: $answer" -ForegroundColor Yellow; return $false }

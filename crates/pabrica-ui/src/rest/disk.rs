@@ -348,7 +348,8 @@ impl RestPage {
     ) {
         if let Some(o) = self.open.as_mut().filter(|o| o.name == name) {
             o.saved = disk;
-            o.replaced.clear();
+            let mine = o.editor.read(cx).value();
+            o.replaced.retain(|t| t != mine.as_ref());
             o.undone = false;
             self.save(window, cx);
         }

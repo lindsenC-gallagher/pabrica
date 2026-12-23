@@ -183,6 +183,15 @@ pub(crate) struct Editor {
     _subs: Vec<Subscription>,
 }
 
+fn put_text(todo: &mut pabrica_core::Todo, patch: &TodoPatch) {
+    if let Some(t) = &patch.title {
+        todo.title.clone_from(t);
+    }
+    if let Some(b) = &patch.body_md {
+        todo.body_md.clone_from(b);
+    }
+}
+
 struct Saving {
     patch: TodoPatch,
     failed: bool,
@@ -810,17 +819,24 @@ impl TodoPage {
 
     /// Opens a todo in the editor and records the visit. The shell calls this for `Route::Entity(Todo)`.
     pub fn open_todo(&mut self, id: TodoId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(e) = self.editor.as_ref().filter(|e| e.id == id) {
+            e.body.update(cx, |s, cx| s.focus(window, cx));
+            return cx.notify();
+        }
         self.save_editor(cx);
         let Some(t) = self.view(&id).cloned() else {
             self.error = Some(format!("Todo {id} is gone"));
             return cx.notify();
         };
         let mut t = t;
-        // Text whose save failed comes back, still unsaved.
-        let failed = self.saving.get(&id).is_some_and(|s| s.failed);
-        if failed && let Some(s) = self.saving.remove(&id) {
-            t.todo.title = s.patch.title.unwrap_or(t.todo.title);
-            t.todo.body_md = s.patch.body_md.unwrap_or(t.todo.body_md);
+        // The list may be older than the last save. If that failed, the text is unsaved again.
+        let mut failed = false;
+        if let Some(s) = self.saving.get(&id) {
+            failed = s.failed;
+            put_text(&mut t.todo, &s.patch);
+        }
+        if failed {
+            self.saving.remove(&id);
         }
         self.sel = Some(id.clone());
         let title = cx.new(|cx| {
@@ -932,6 +948,10 @@ impl TodoPage {
                         this.status = Some("Saved".into());
                         if last {
                             this.saving.remove(&id);
+                        }
+                        let old = this.todos.iter_mut().find(|t| t.todo.id == id);
+                        if let Some(t) = old {
+                            put_text(&mut t.todo, &patch);
                         }
                     }
                     Err(e) => {
@@ -1801,6 +1821,33 @@ mod save_tests {
         assert!(page.read_with(cx, |p, _| p.editor.as_ref().unwrap().dirty));
         page.update(cx, |p, cx| p.save_editor(cx));
         answer(&held, Ok(Reply::Ok), cx);
+        assert!(!unsaved(cx));
+    }
+
+    #[test]
+    fn opening_a_todo_again_shows_what_i_typed() {
+        let mut app = TestAppContext::single();
+        let (page, held, cx) = page(&mut app);
+        let id = page.read_with(cx, |p, _| p.todos[0].todo.id.clone());
+        let body = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |p, cx| p.editor.as_ref().unwrap().body.read(cx).value())
+        };
+        // Already open: nothing is saved or replaced.
+        page.update_in(cx, |p, window, cx| p.open_todo(id.clone(), window, cx));
+        assert_eq!(body(cx).as_ref(), "new text");
+        assert!(page.read_with(cx, |p, _| p.editor.as_ref().unwrap().dirty));
+        // Closed and opened before the engine has answered, then before the list is read again.
+        page.update_in(cx, |p, window, cx| {
+            p.close_editor(window, cx);
+            p.open_todo(id.clone(), window, cx);
+        });
+        assert_eq!(body(cx).as_ref(), "new text");
+        answer(&held, Ok(Reply::Ok), cx);
+        page.update_in(cx, |p, window, cx| {
+            p.close_editor(window, cx);
+            p.open_todo(id, window, cx);
+        });
+        assert_eq!(body(cx).as_ref(), "new text");
         assert!(!unsaved(cx));
     }
 

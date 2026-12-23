@@ -1479,3 +1479,31 @@ fn a_folder_made_again_between_two_checks_is_watched() {
     });
     assert!(seen, "the new folder is watched");
 }
+
+/// The save in between does not make the older text safe.
+#[test]
+fn undoing_past_a_save_to_the_text_before_a_reload_asks() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let a = d.path().join("a.http");
+    std::fs::write(&a, LISTED).unwrap();
+    let (page, cx) = open(app, d.path().to_path_buf());
+    let theirs = format!("{LISTED}# theirs\n");
+    std::fs::write(&a, &theirs).unwrap();
+    page.update_in(cx, |p, window, cx| {
+        p.reload(window, cx);
+        let e = p.open.as_ref().unwrap().editor.clone();
+        e.update(cx, |e, cx| e.insert("x", window, cx));
+        p.save(window, cx);
+        p.focus_editor(window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let saved = std::fs::read_to_string(&a).unwrap();
+    assert!(saved.contains('x') && saved.contains("# theirs"));
+    cx.simulate_keystrokes("ctrl-z ctrl-z");
+    assert_eq!(page.read_with(cx, |p, cx| p.text(cx).unwrap()), LISTED);
+    page.update_in(cx, |p, window, cx| p.save(window, cx));
+    assert!(asks(cx));
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), saved);
+}

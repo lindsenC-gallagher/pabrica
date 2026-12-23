@@ -137,7 +137,7 @@ struct Open {
     /// The text on disk when last read or written, to tell unsaved edits and changes by others.
     /// `None`: there was no file.
     saved: Option<String>,
-    /// Texts a reload took away since the last save, which undo can bring back.
+    /// Texts a reload took away, which undo can bring back, also past a save.
     replaced: Vec<String>,
     /// Undo did, so the text may lack a change made on disk: saving it asks.
     undone: bool,
@@ -684,7 +684,7 @@ impl RestPage {
                 Err(e) => self.note = Some(format!("Could not save. {e}")),
             },
             Ok(true) => {
-                open.replaced.clear();
+                open.replaced.retain(|t| *t != text);
                 open.undone = false;
                 open.saved = Some(text);
                 self.note = Some(format!("Saved {}", path.display()));
