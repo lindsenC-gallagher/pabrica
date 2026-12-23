@@ -2,6 +2,8 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
+- **PRs page: grey out drafts (2026-12-23).** "drafts in pr page i want to to be greyed out (the bg and the text)". The whole row of a draft PR gets a grey background and grey text, in the light and dark theme. The text must still be readable.
+
 - **CPU as a percentage of the limit (2026-12-23).** "change the cpu to be a percentage of 100%. 100% means it is using all its cores. i dont want to remember whats the max for a service". The "CPU by pod" panel of the overview dashboard (DevOps, Dashboards) shows cores.
   - **Show:** CPU used divided by the CPU limit of the pod, so 100% means every core it may use. The axis starts at 0.
   - **No limit set:** say so. Do not show a made-up percentage.
