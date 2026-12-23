@@ -4,8 +4,8 @@ use gpui::VisualTestContext;
 
 use super::*;
 
-struct Tab {
-    files: Entity<FilesView>,
+pub(super) struct Tab {
+    pub files: Entity<FilesView>,
     dir: tempfile::TempDir,
 }
 
@@ -77,7 +77,7 @@ impl Tab {
     }
 }
 
-fn settle(tab: &Tab, cx: &mut VisualTestContext) {
+pub(super) fn settle(tab: &Tab, cx: &mut VisualTestContext) {
     let engine = tab.files.read_with(cx, |f, _| f.engine.clone());
     for _ in 0..8 {
         cx.run_until_parked();
@@ -95,7 +95,10 @@ fn asks(cx: &mut VisualTestContext) -> bool {
 }
 
 /// Runs `body` on a Files tab with `a.txt` (holding `text`) open and `b.txt` beside it.
-fn with_tab(text: &'static [u8], body: impl FnOnce(Tab, &mut VisualTestContext) + Send + 'static) {
+pub(super) fn with_tab(
+    text: &'static [u8],
+    body: impl FnOnce(Tab, &mut VisualTestContext) + Send + 'static,
+) {
     let run = std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
         .spawn(move || {

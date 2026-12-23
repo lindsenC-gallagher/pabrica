@@ -265,6 +265,7 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "files::SymbolInFile",
         "files::SymbolInRepo",
         "files::ToggleChanges",
+        "files::ToggleMinimap",
         "files::ToggleOutline",
         "files::ToggleWrap",
         "files::TreeOpen",

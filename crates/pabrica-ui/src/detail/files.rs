@@ -10,6 +10,8 @@ mod diff;
 mod files_changes;
 #[path = "files_disk.rs"]
 mod files_disk;
+#[path = "files_minimap.rs"]
+mod files_minimap;
 #[path = "files_outline.rs"]
 mod files_outline;
 #[path = "lsp.rs"]
@@ -66,6 +68,7 @@ gpui::actions!(
         QuickPrev,
         QuickPick,
         QuickClose,
+        ToggleMinimap,
         ToggleWrap,
         SymbolInFile,
         SymbolInRepo,
@@ -425,6 +428,8 @@ pub struct FilesView {
     tabs: Vec<FileTab>,
     /// Long lines wrap (Alt+Z), for every file in this tab.
     wrap: bool,
+    minimap_on: bool,
+    minimap: files_minimap::Minimap,
     /// Raised on every edit, so work done on older text can tell.
     edits: u64,
     /// The open file's symbols, from the server or the line scanner.
@@ -480,6 +485,7 @@ impl FilesView {
                 KeyBinding::new("enter", QuickPick, Some(QUICK)),
                 KeyBinding::new("escape", QuickClose, Some(QUICK)),
                 KeyBinding::new("alt-z", ToggleWrap, Some(CONTEXT)),
+                KeyBinding::new("alt-m", ToggleMinimap, Some(CONTEXT)),
                 KeyBinding::new("ctrl-shift-o", SymbolInFile, Some(CONTEXT)),
                 KeyBinding::new("ctrl-t", SymbolInRepo, Some(CONTEXT)),
                 KeyBinding::new("alt-o", ToggleOutline, Some(CONTEXT)),
@@ -601,6 +607,8 @@ impl FilesView {
             focus_editor: false,
             tabs: Vec::new(),
             wrap: false,
+            minimap_on: true,
+            minimap: files_minimap::Minimap::default(),
             edits: 0,
             symbols: Vec::new(),
             symbols_lsp: false,
@@ -1880,12 +1888,9 @@ impl Render for FilesView {
                         .h_full()
                         .into_any_element()
                 });
-                let sticky = self
-                    .changes
-                    .view
-                    .is_none()
-                    .then(|| self.render_sticky(cx))
-                    .flatten();
+                let plain = self.changes.view.is_none();
+                let sticky = plain.then(|| self.render_sticky(cx)).flatten();
+                let minimap = plain.then(|| self.render_minimap(cx)).flatten();
                 h_flex()
                     .flex_1()
                     .min_h_0()
@@ -1900,6 +1905,7 @@ impl Render for FilesView {
                             .child(main)
                             .children(sticky),
                     )
+                    .children(minimap)
                     .children(self.render_outline(cx))
                     .into_any_element()
             }
@@ -1975,6 +1981,11 @@ impl Render for FilesView {
                         button("files-wrap", "Wrap".into(), self.wrap)
                             .on_click(cx.listener(|v, _, w, cx| v.toggle_wrap(w, cx))),
                     )
+                    .child(
+                        button("files-map", "Minimap".into(), self.minimap_on)
+                            .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Show the whole file small beside the code, when there is room (Alt+M)").build(w, cx))
+                            .on_click(cx.listener(|v, _, _, cx| v.toggle_minimap(cx))),
+                    )
                     .children(self.vim.as_ref().map(|v| {
                         div()
                             .flex_none()
@@ -2020,6 +2031,7 @@ impl Render for FilesView {
                 }
             }))
             .on_action(cx.listener(|v, _: &ToggleWrap, w, cx| v.toggle_wrap(w, cx)))
+            .on_action(cx.listener(|v, _: &ToggleMinimap, _, cx| v.toggle_minimap(cx)))
             .on_action(cx.listener(|v, _: &SymbolInFile, w, cx| v.open_symbols(false, w, cx)))
             .on_action(cx.listener(|v, _: &SymbolInRepo, w, cx| v.open_symbols(true, w, cx)))
             .on_action(cx.listener(|v, _: &ToggleOutline, _, cx| v.toggle_outline(cx)))
@@ -2231,6 +2243,10 @@ mod tests {
         assert_eq!(under_root(Path::new("/r"), other.clone()), other);
     }
 }
+
+#[cfg(test)]
+#[path = "files_minimap_tests.rs"]
+mod files_minimap_tests;
 
 #[cfg(test)]
 #[path = "files_disk_tests.rs"]
