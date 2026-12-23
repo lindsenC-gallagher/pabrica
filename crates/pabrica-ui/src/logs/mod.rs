@@ -20,7 +20,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use pabrica_core::{EngineHandle, LogsView};
@@ -58,7 +57,31 @@ gpui::actions!(
         Escape,
         CopyLines,
         ToggleFollow,
-        ToggleCloud
+        ToggleCloud,
+        PickRecent,
+        MergeOpen,
+        SaveShownToFile,
+        OpenConsole,
+        ToggleWrap,
+        ToggleJson,
+        ToggleGap,
+        ToggleZone,
+        ToggleFileZone,
+        ToggleMinimap,
+        ToggleTimeline,
+        ToggleSplit,
+        SideFilters,
+        SideBookmarks,
+        SideSummary,
+        SideTrace,
+        FindRegex,
+        FindCase,
+        FindAllTabs,
+        NextEnv,
+        NextSource,
+        ToggleMode,
+        Read,
+        AskAboutLog
     ]
 );
 
@@ -102,6 +125,30 @@ fn bind(cx: &mut App) {
         K::new("home", Top, rows),
         K::new("end", Bottom, rows),
         K::new("ctrl-c", CopyLines, rows),
+        K::new("r", PickRecent, rows),
+        K::new("m", MergeOpen, rows),
+        K::new("x", SaveShownToFile, rows),
+        K::new("c", OpenConsole, rows),
+        K::new("w", ToggleWrap, rows),
+        K::new("e", ToggleJson, rows),
+        K::new("s", ToggleGap, rows),
+        K::new("z", ToggleZone, rows),
+        K::new("shift-z", ToggleFileZone, rows),
+        K::new("shift-m", ToggleMinimap, rows),
+        K::new("t", ToggleTimeline, rows),
+        K::new("v", ToggleSplit, rows),
+        K::new("1", SideFilters, rows),
+        K::new("2", SideBookmarks, rows),
+        K::new("3", SideSummary, rows),
+        K::new("4", SideTrace, rows),
+        K::new("a", AskAboutLog, rows),
+        K::new("alt-r", FindRegex, c),
+        K::new("alt-x", FindCase, c),
+        K::new("alt-a", FindAllTabs, c),
+        K::new("alt-e", NextEnv, c),
+        K::new("alt-n", NextSource, c),
+        K::new("alt-m", ToggleMode, c),
+        K::new("ctrl-enter", Read, c),
     ]);
 }
 
@@ -271,6 +318,91 @@ impl LogsPage {
             minimap: self.settings.minimap,
             timeline: self.settings.timeline,
         }
+    }
+
+    /// Changes a view setting and keeps it.
+    fn set(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut LogSettings)) {
+        change(&mut self.settings);
+        self.save_settings(cx)
+    }
+
+    fn toggle_cloud(&mut self, cx: &mut Context<Self>) {
+        self.cloud_open = !self.cloud_open;
+        if self.cloud_open {
+            self.cloud.load(cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_split(&mut self, cx: &mut Context<Self>) {
+        self.split = match self.split {
+            Some(_) => None,
+            None if self.tabs.len() > 1 => Some((self.active + 1) % self.tabs.len()),
+            None => None,
+        };
+        self.last_sync = None;
+        cx.notify();
+    }
+
+    fn toggle_side(&mut self, side: Side, cx: &mut Context<Self>) {
+        self.side = (self.side != Some(side)).then_some(side);
+        if self.side == Some(Side::Summary) {
+            self.panels.start_summary(&self.tabs, self.active, cx);
+        }
+        cx.notify();
+    }
+
+    fn set_find(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Self)) {
+        change(self);
+        self.run_find(cx);
+        cx.notify();
+    }
+
+    /// The AWS console page the log on show was read from.
+    fn console_link(&self, cx: &App) -> Option<String> {
+        let tab = self.active_tab()?;
+        self.links.get(&tab.read(cx).doc.path).cloned()
+    }
+
+    /// The files opened and the CloudWatch reads made lately, newest first.
+    fn recent(&self, me: gpui::WeakEntity<Self>) -> Vec<crate::link_picker::Item> {
+        let files = self.settings.recent_files.iter().cloned().map(|p| {
+            let me = me.clone();
+            crate::link_picker::Item {
+                label: p.display().to_string(),
+                does: std::rc::Rc::new(move |_, cx| {
+                    let _ = me.update(cx, |this, cx| this.open_path(&p, cx));
+                }),
+            }
+        });
+        let reads = self.settings.recent_reads.iter().cloned().map(|r| {
+            let me = me.clone();
+            let label = format!("CloudWatch: {} ({})", r.group, r.env);
+            crate::link_picker::Item {
+                label,
+                does: std::rc::Rc::new(move |window, cx| {
+                    let view = LogsView {
+                        env: Some(r.env.clone()),
+                        groups: Some(vec![r.group.clone()]),
+                        filter: Some(r.filter.clone()),
+                        fill_only: true,
+                        ..LogsView::default()
+                    };
+                    let _ = me.update(cx, |this, cx| this.apply_view(view, window, cx));
+                }),
+            }
+        });
+        files.chain(reads).collect()
+    }
+
+    fn pick_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.recent(cx.entity().downgrade());
+        if items.is_empty() {
+            self.status = Some("Nothing opened yet.".into());
+            return cx.notify();
+        }
+        let title = "Recent logs  (j k move · Enter opens · / filters · Esc closes)";
+        crate::link_picker::open_titled(title, items, false, window, cx)
     }
 
     fn save_settings(&mut self, cx: &mut Context<Self>) {
@@ -863,54 +995,15 @@ impl LogsPage {
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let me = cx.entity().downgrade();
-        let recent_files = self.settings.recent_files.clone();
-        let recent_reads = self.settings.recent_reads.clone();
-        let recent = Button::new("logs-recent")
-            .label("Recent")
-            .small()
-            .ghost()
-            .dropdown_menu(move |mut menu, _, _| {
-                if recent_files.is_empty() && recent_reads.is_empty() {
-                    return menu.item(PopupMenuItem::new("Nothing opened yet").disabled(true));
-                }
-                for p in recent_files.clone() {
-                    let me = me.clone();
-                    menu = menu.item(PopupMenuItem::new(p.display().to_string()).on_click(
-                        move |_, _, cx| {
-                            let _ = me.update(cx, |this, cx| this.open_path(&p, cx));
-                        },
-                    ));
-                }
-                if !recent_reads.is_empty() {
-                    menu = menu.separator();
-                }
-                for r in recent_reads.clone() {
-                    let me = me.clone();
-                    let label = format!("CloudWatch: {} ({})", r.group, r.env);
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        let _ = me.update(cx, |this, cx| {
-                            let view = LogsView {
-                                env: Some(r.env.clone()),
-                                groups: Some(vec![r.group.clone()]),
-                                filter: Some(r.filter.clone()),
-                                fill_only: true,
-                                ..LogsView::default()
-                            };
-                            this.apply_view(view, window, cx);
-                        });
-                    }));
-                }
-                menu
-            });
         let s = &self.settings;
-        let toggle = |id: &'static str, label: &'static str, on: bool, tip: &'static str| {
+        let tool = |id: &'static str, label: &str, on: bool, tip: &'static str, key: &str| {
             Button::new(id)
-                .label(label)
+                .label(label.to_owned())
                 .small()
                 .ghost()
                 .selected(on)
                 .tooltip(tip)
+                .child(crate::keymap::key_hint(key))
         };
         let following = self
             .active_tab()
@@ -918,9 +1011,19 @@ impl LogsPage {
         let filters = self
             .active_tab()
             .map_or(0, |t| t.read(cx).doc.rules.rules.len());
-        let link = self
-            .active_tab()
-            .and_then(|t| self.links.get(&t.read(cx).doc.path).cloned());
+        let link = self.console_link(cx);
+        let zone = match s.zone {
+            Zone::Utc => "UTC",
+            Zone::Local => "Local",
+        };
+        let file_zone = match s.file_zone {
+            Zone::Utc => "File: UTC",
+            Zone::Local => "File: local",
+        };
+        let filters = match filters {
+            0 => "Filters".to_owned(),
+            n => format!("Filters ({n})"),
+        };
         h_flex()
             .px_3()
             .py_1()
@@ -931,188 +1034,160 @@ impl LogsPage {
                     .label("Open…")
                     .small()
                     .primary()
-                    .tooltip("Open log files (Ctrl+O). Rotated and .gz parts are joined")
+                    .tooltip("Open log files. Rotated and .gz parts are joined")
+                    .child(crate::keymap::key_hint("Ctrl+O"))
                     .on_click(cx.listener(|this, _, _, cx| this.prompt_open(cx))),
             )
-            .child(recent)
             .child(
-                Button::new("logs-cloud")
-                    .label("CloudWatch")
-                    .small()
-                    .ghost()
-                    .selected(self.cloud_open)
-                    .tooltip("Browse the log groups of a DevOps environment (Alt+C)")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.cloud_open = !this.cloud_open;
-                        if this.cloud_open {
-                            this.cloud.load(cx);
-                        }
-                        cx.notify();
-                    })),
+                tool(
+                    "logs-recent",
+                    "Recent",
+                    false,
+                    "Files and reads opened lately",
+                    "R",
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.pick_recent(window, cx))),
             )
             .child(
-                Button::new("logs-merge")
-                    .label("Merge open")
-                    .small()
-                    .ghost()
-                    .tooltip("Every open log in one timeline")
-                    .on_click(cx.listener(|this, _, _, cx| this.merge_open(cx))),
+                tool(
+                    "logs-cloud",
+                    "CloudWatch",
+                    self.cloud_open,
+                    "Browse the log groups of a DevOps environment",
+                    "Alt+C",
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_cloud(cx))),
             )
             .child(
-                Button::new("logs-export")
-                    .label("Export…")
-                    .small()
-                    .ghost()
-                    .tooltip("Write the lines the filters show to a file")
-                    .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
+                tool(
+                    "logs-merge",
+                    "Merge open",
+                    false,
+                    "Every open log in one timeline",
+                    "M",
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.merge_open(cx))),
+            )
+            .child(
+                tool(
+                    "logs-export",
+                    "Export…",
+                    false,
+                    "Write the lines the filters show to a file",
+                    "X",
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
             )
             .children(link.map(|url| {
-                Button::new("logs-console")
-                    .label("AWS console")
-                    .small()
-                    .ghost()
-                    .tooltip("Open this read in the AWS console: Logs Insights, or the S3 object")
+                let tip = "Open this read in the AWS console: Logs Insights, or the S3 object";
+                tool("logs-console", "AWS console", false, tip, "C")
                     .on_click(move |_, _, cx| crate::webview::open_external(&url, cx))
             }))
             .child(div().w(px(8.0)))
             .child(
-                toggle("logs-wrap", "Wrap", s.wrap, "Wrap long lines").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.settings.wrap = !this.settings.wrap;
-                        this.save_settings(cx)
-                    },
-                )),
+                tool("logs-wrap", "Wrap", s.wrap, "Wrap long lines", "W")
+                    .on_click(cx.listener(|this, _, _, cx| this.set(cx, |s| s.wrap = !s.wrap))),
             )
             .child(
-                toggle(
+                tool(
                     "logs-json",
                     "JSON",
                     s.expand_json,
                     "Expand JSON, one field a row",
+                    "E",
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.expand_json = !this.settings.expand_json;
-                    this.save_settings(cx)
-                })),
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.set(cx, |s| s.expand_json = !s.expand_json)),
+                ),
             )
             .child(
-                toggle(
+                tool(
                     "logs-gap",
                     "Gap",
                     s.show_gap,
                     "Time since the previous line",
+                    "S",
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.show_gap = !this.settings.show_gap;
-                    this.save_settings(cx)
-                })),
+                .on_click(cx.listener(|this, _, _, cx| this.set(cx, |s| s.show_gap = !s.show_gap))),
             )
             .child(
-                Button::new("logs-zone")
-                    .label(match s.zone {
-                        Zone::Utc => "UTC",
-                        Zone::Local => "Local",
-                    })
-                    .small()
-                    .ghost()
-                    .tooltip("Show times in UTC or local time. Hover a time to see the other")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.zone = match this.settings.zone {
-                            Zone::Utc => Zone::Local,
-                            Zone::Local => Zone::Utc,
-                        };
-                        this.save_settings(cx)
-                    })),
+                tool(
+                    "logs-zone",
+                    zone,
+                    false,
+                    "Show times in UTC or local time. Hover a time to see the other",
+                    "Z",
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.set(cx, |s| s.zone = other(s.zone)))),
             )
             .child(
-                Button::new("logs-file-zone")
-                    .label(match s.file_zone {
-                        Zone::Utc => "File: UTC",
-                        Zone::Local => "File: local",
-                    })
-                    .small()
-                    .ghost()
-                    .tooltip("How a time with no zone in the file is read")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.file_zone = match this.settings.file_zone {
-                            Zone::Utc => Zone::Local,
-                            Zone::Local => Zone::Utc,
-                        };
-                        this.save_settings(cx)
-                    })),
+                tool(
+                    "logs-file-zone",
+                    file_zone,
+                    false,
+                    "How a time with no zone in the file is read",
+                    "Shift+Z",
+                )
+                .on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.set(cx, |s| s.file_zone = other(s.file_zone))
+                    }),
+                ),
             )
             .child(
-                toggle(
+                tool(
                     "logs-minimap",
                     "Minimap",
                     s.minimap,
                     "The whole file down the right",
+                    "Shift+M",
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.minimap = !this.settings.minimap;
-                    this.save_settings(cx)
-                })),
+                .on_click(cx.listener(|this, _, _, cx| this.set(cx, |s| s.minimap = !s.minimap))),
             )
             .child(
-                toggle(
+                tool(
                     "logs-timeline",
                     "Timeline",
                     s.timeline,
                     "When things happened",
+                    "T",
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.timeline = !this.settings.timeline;
-                    this.save_settings(cx)
-                })),
+                .on_click(cx.listener(|this, _, _, cx| this.set(cx, |s| s.timeline = !s.timeline))),
             )
             .child(
-                toggle("logs-follow", "Follow", following, "Tail the file (Alt+F)")
+                tool("logs-follow", "Follow", following, "Tail the file", "Alt+F")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_follow(cx))),
             )
             .child(
-                toggle(
+                tool(
                     "logs-split",
                     "Split",
                     self.split.is_some(),
                     "Show the next tab beside this one, lined up by time",
+                    "V",
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.split = match this.split {
-                        Some(_) => None,
-                        None if this.tabs.len() > 1 => Some((this.active + 1) % this.tabs.len()),
-                        None => None,
-                    };
-                    this.last_sync = None;
-                    cx.notify();
-                })),
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
             )
             .child(div().w(px(8.0)))
             .children(
                 [
-                    (Side::Filters, "logs-side-filters", "Filters"),
+                    (Side::Filters, "logs-side-filters", filters.as_str()),
                     (Side::Bookmarks, "logs-side-bookmarks", "Bookmarks"),
                     (Side::Summary, "logs-side-summary", "Summary"),
                     (Side::Trace, "logs-side-trace", "Trace"),
                 ]
                 .into_iter()
-                .map(|(side, id, label)| {
-                    let label = if side == Side::Filters && filters > 0 {
-                        format!("{label} ({filters})")
-                    } else {
-                        label.to_owned()
-                    };
-                    Button::new(id)
-                        .label(label)
-                        .small()
-                        .ghost()
-                        .selected(self.side == Some(side))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.side = (this.side != Some(side)).then_some(side);
-                            if this.side == Some(Side::Summary) {
-                                this.panels.start_summary(&this.tabs, this.active, cx);
-                            }
-                            cx.notify();
-                        }))
+                .enumerate()
+                .map(|(i, (side, id, label))| {
+                    let on = self.side == Some(side);
+                    tool(
+                        id,
+                        label,
+                        on,
+                        "Show or hide this panel",
+                        &(i + 1).to_string(),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_side(side, cx)))
                 }),
             )
             .into_any_element()
@@ -1142,6 +1217,16 @@ impl LogsPage {
         } else {
             Vec::new()
         };
+        let find =
+            |id: &'static str, label: &'static str, on: bool, tip: &'static str, key: &str| {
+                Button::new(id)
+                    .label(label)
+                    .small()
+                    .ghost()
+                    .selected(on)
+                    .tooltip(tip)
+                    .child(crate::keymap::key_hint(key))
+            };
         h_flex()
             .px_3()
             .pb_1()
@@ -1149,42 +1234,42 @@ impl LogsPage {
             .flex_wrap()
             .child(div().w(px(260.0)).child(Input::new(&self.find).small()))
             .child(
-                Button::new("logs-find-regex")
-                    .label(".*")
-                    .small()
-                    .ghost()
-                    .selected(self.find_regex)
-                    .tooltip("Regular expression")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.find_regex = !this.find_regex;
-                        this.run_find(cx);
-                        cx.notify();
-                    })),
+                find(
+                    "logs-find-regex",
+                    ".*",
+                    self.find_regex,
+                    "Regular expression",
+                    "Alt+R",
+                )
+                .on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.set_find(cx, |t| t.find_regex = !t.find_regex)
+                    }),
+                ),
             )
             .child(
-                Button::new("logs-find-case")
-                    .label("Aa")
-                    .small()
-                    .ghost()
-                    .selected(self.find_case)
-                    .tooltip("Match case")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.find_case = !this.find_case;
-                        this.run_find(cx);
-                        cx.notify();
-                    })),
+                find(
+                    "logs-find-case",
+                    "Aa",
+                    self.find_case,
+                    "Match case",
+                    "Alt+X",
+                )
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.set_find(cx, |t| t.find_case = !t.find_case)),
+                ),
             )
             .child(
-                Button::new("logs-find-all")
-                    .label("All tabs")
-                    .small()
-                    .ghost()
-                    .selected(self.find_all)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.find_all = !this.find_all;
-                        this.run_find(cx);
-                        cx.notify();
-                    })),
+                find(
+                    "logs-find-all",
+                    "All tabs",
+                    self.find_all,
+                    "Search every open log",
+                    "Alt+A",
+                )
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.set_find(cx, |t| t.find_all = !t.find_all)),
+                ),
             )
             .child(
                 Button::new("logs-find-prev")
@@ -1325,6 +1410,13 @@ impl LogsPage {
     }
 }
 
+fn other(z: Zone) -> Zone {
+    match z {
+        Zone::Utc => Zone::Local,
+        Zone::Local => Zone::Utc,
+    }
+}
+
 fn file_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1417,13 +1509,63 @@ impl Render for LogsPage {
                 this.with_active(cx, |t| t.scroll_by(isize::MAX / 2));
             }))
             .on_action(cx.listener(|this, _: &ToggleFollow, _, cx| this.toggle_follow(cx)))
-            .on_action(cx.listener(|this, _: &ToggleCloud, _, cx| {
-                this.cloud_open = !this.cloud_open;
-                if this.cloud_open {
-                    this.cloud.load(cx);
+            .on_action(cx.listener(|this, _: &ToggleCloud, _, cx| this.toggle_cloud(cx)))
+            .on_action(cx.listener(|this, _: &PickRecent, w, cx| this.pick_recent(w, cx)))
+            .on_action(cx.listener(|this, _: &MergeOpen, _, cx| this.merge_open(cx)))
+            .on_action(cx.listener(|this, _: &SaveShownToFile, _, cx| this.export(cx)))
+            .on_action(cx.listener(|this, _: &OpenConsole, _, cx| {
+                if let Some(url) = this.console_link(cx) {
+                    crate::webview::open_external(&url, cx)
                 }
-                cx.notify();
             }))
+            .on_action(
+                cx.listener(|this, _: &ToggleWrap, _, cx| this.set(cx, |s| s.wrap = !s.wrap)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleJson, _, cx| {
+                this.set(cx, |s| s.expand_json = !s.expand_json)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleGap, _, cx| {
+                    this.set(cx, |s| s.show_gap = !s.show_gap)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleZone, _, cx| this.set(cx, |s| s.zone = other(s.zone))),
+            )
+            .on_action(cx.listener(|this, _: &ToggleFileZone, _, cx| {
+                this.set(cx, |s| s.file_zone = other(s.file_zone))
+            }))
+            .on_action(cx.listener(|this, _: &ToggleMinimap, _, cx| {
+                this.set(cx, |s| s.minimap = !s.minimap)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTimeline, _, cx| {
+                this.set(cx, |s| s.timeline = !s.timeline)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.toggle_split(cx)))
+            .on_action(
+                cx.listener(|this, _: &SideFilters, _, cx| this.toggle_side(Side::Filters, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SideBookmarks, _, cx| this.toggle_side(Side::Bookmarks, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SideSummary, _, cx| this.toggle_side(Side::Summary, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SideTrace, _, cx| this.toggle_side(Side::Trace, cx)))
+            .on_action(cx.listener(|this, _: &FindRegex, _, cx| {
+                this.set_find(cx, |t| t.find_regex = !t.find_regex)
+            }))
+            .on_action(cx.listener(|this, _: &NextEnv, w, cx| this.next_env(w, cx)))
+            .on_action(cx.listener(|this, _: &NextSource, _, cx| this.next_source(cx)))
+            .on_action(cx.listener(|this, _: &ToggleMode, _, cx| this.toggle_mode(cx)))
+            .on_action(cx.listener(|this, _: &FindCase, _, cx| {
+                this.set_find(cx, |t| t.find_case = !t.find_case)
+            }))
+            .on_action(cx.listener(|this, _: &FindAllTabs, _, cx| {
+                this.set_find(cx, |t| t.find_all = !t.find_all)
+            }))
+            .on_action(cx.listener(|this, _: &Read, _, cx| this.read(cx)))
+            .on_action(cx.listener(|this, _: &AskAboutLog, w, cx| this.ask_claude(w, cx)))
             .on_action(cx.listener(|this, _: &Escape, _, cx| {
                 this.with_active(cx, |t| t.doc.detail_line = None);
             }))

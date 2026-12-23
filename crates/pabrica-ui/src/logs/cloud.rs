@@ -394,9 +394,66 @@ impl LogsPage {
         cx.notify();
     }
 
+    /// Reads what the browser on the left has picked.
+    pub(super) fn read(&mut self, cx: &mut Context<Self>) {
+        match self.cloud.source {
+            _ if !self.cloud_open => {}
+            Source::S3 => self.read_s3(cx),
+            Source::CloudWatch => self.read_cloud(cx),
+        }
+    }
+
+    pub(super) fn pick_env(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let v = LogsView {
+            env: Some(name),
+            fill_only: true,
+            ..LogsView::default()
+        };
+        let zone = self.range_zone();
+        self.cloud.apply_view(&v, zone, window, cx);
+        self.s3.reset();
+        cx.notify();
+    }
+
+    /// `Alt+E`: the next environment that has logs.
+    pub(super) fn next_env(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let all = self.cloud.cfg.environments.iter();
+        let all = all.filter(|e| !e.aws.profile.is_empty() || !e.log_groups.is_empty());
+        let names: Vec<String> = all.map(|e| e.name.clone()).collect();
+        let at = names
+            .iter()
+            .position(|n| Some(n) == self.cloud.form.env.as_ref());
+        let next = at.map_or(0, |i| (i + 1) % names.len());
+        if let (true, Some(name)) = (self.cloud_open, names.get(next)) {
+            self.pick_env(name.clone(), window, cx);
+        }
+    }
+
+    pub(super) fn next_source(&mut self, cx: &mut Context<Self>) {
+        if self.cloud_open {
+            self.cloud.source = match self.cloud.source {
+                Source::CloudWatch => Source::S3,
+                Source::S3 => Source::CloudWatch,
+            };
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_mode(&mut self, cx: &mut Context<Self>) {
+        if self.cloud_open && self.cloud.source == Source::CloudWatch {
+            let mode = &mut self.cloud.form.mode;
+            *mode = match mode {
+                LogMode::Insights => LogMode::Filter,
+                LogMode::Filter => LogMode::Insights,
+            };
+            cx.notify();
+        }
+    }
+
     pub(super) fn render_cloud(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let c = &self.cloud;
+        let envs_shown = !c.cfg.environments.is_empty();
         let mut envs = h_flex().gap_1().flex_wrap();
         for (i, e) in c.cfg.environments.iter().enumerate() {
             let usable = !e.aws.profile.is_empty() || !e.log_groups.is_empty();
@@ -409,17 +466,12 @@ impl LogsPage {
                     .disabled(!usable)
                     .selected(c.form.env.as_deref() == Some(name.as_str()))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let v = LogsView {
-                            env: Some(name.clone()),
-                            fill_only: true,
-                            ..LogsView::default()
-                        };
-                        let zone = this.range_zone();
-                        this.cloud.apply_view(&v, zone, window, cx);
-                        this.s3.reset();
-                        cx.notify();
+                        this.pick_env(name.clone(), window, cx)
                     })),
             );
+        }
+        if envs_shown {
+            envs = envs.child(crate::keymap::key_hint("Alt+E"));
         }
         let source = c.source;
         let pick = |id: &'static str, label: &'static str, s: Source, cx: &mut Context<Self>| {
@@ -436,7 +488,8 @@ impl LogsPage {
         let head = h_flex()
             .gap_1()
             .child(pick("logs-src-cw", "CloudWatch", Source::CloudWatch, cx))
-            .child(pick("logs-src-s3", "S3", Source::S3, cx));
+            .child(pick("logs-src-s3", "S3", Source::S3, cx))
+            .child(crate::keymap::key_hint("Alt+N"));
         if source == Source::S3 {
             let body = self.render_s3(cx);
             return v_flex()
@@ -597,12 +650,14 @@ impl LogsPage {
                                 this.cloud.form.mode = LogMode::Insights;
                                 cx.notify();
                             })),
-                    ),
+                    )
+                    .child(crate::keymap::key_hint("Alt+M")),
             )
             .child(Input::new(&c.filter).small())
             .child(
                 Button::new("logs-read")
                     .label(if c.busy { "Reading…" } else { "Read" })
+                    .child(crate::keymap::key_hint("Ctrl+Enter"))
                     .small()
                     .primary()
                     .on_click(cx.listener(|this, _, _, cx| this.read_cloud(cx))),

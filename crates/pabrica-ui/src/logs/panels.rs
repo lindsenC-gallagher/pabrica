@@ -150,7 +150,7 @@ impl LogsPage {
     }
 
     /// Asks Claude what the shown lines say, in a new chat; the local count stays as it is.
-    fn ask_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab() else {
             self.status = Some("Open a log first.".into());
             return cx.notify();
@@ -449,6 +449,7 @@ impl LogsPage {
                     .child(
                         Button::new("logs-rule-add")
                             .label("Add rule")
+                            .child(crate::keymap::key_hint("Enter"))
                             .xsmall()
                             .primary()
                             .on_click(cx.listener(|this, _, _, cx| this.add_typed_rule(cx))),
@@ -527,6 +528,7 @@ impl LogsPage {
             .child(
                 Button::new("logs-ask-claude")
                     .label("Ask Claude")
+                    .child(crate::keymap::key_hint("A"))
                     .xsmall()
                     .ghost()
                     .tooltip("Claude reads the lines shown (capped, secrets hidden) and says what they mean. It only reads.")

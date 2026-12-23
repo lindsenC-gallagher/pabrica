@@ -137,7 +137,7 @@ impl LogsPage {
     }
 
     /// Reads the ticked objects, or every one listed, into a tab.
-    fn read_s3(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn read_s3(&mut self, cx: &mut Context<Self>) {
         let s = &mut self.s3;
         let (Some(env), Some(Ok(listing))) = (self.cloud.form.env.clone(), &s.listing) else {
             s.error = Some("List a folder first.".into());
@@ -421,6 +421,7 @@ impl LogsPage {
                     .child(
                         Button::new("logs-s3-list-btn")
                             .label(if s.busy { "Working…" } else { "List" })
+                            .child(crate::keymap::key_hint("Enter"))
                             .small()
                             .ghost()
                             .on_click(cx.listener(|this, _, _, cx| this.list_s3(cx))),
@@ -428,6 +429,7 @@ impl LogsPage {
                     .child(
                         Button::new("logs-s3-read")
                             .label("Read")
+                            .child(crate::keymap::key_hint("Ctrl+Enter"))
                             .small()
                             .primary()
                             .disabled(s.busy)
