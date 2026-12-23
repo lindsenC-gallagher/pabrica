@@ -1,8 +1,11 @@
 //! What I typed in a detail pane, by task, row or PR. However a pane closes, its text waits here
 //! for the next pane on the same thing.
 
-use gpui::{App, Context, Entity, EntityId, Focusable as _, Global, WeakEntity, Window};
+use gpui::{
+    App, AppContext as _, Context, Entity, EntityId, Focusable as _, Global, WeakEntity, Window,
+};
 use gpui_component::input::{InputEvent, TextareaState};
+use pabrica_core::{ArtifactKind, BlockReason};
 
 use super::{DetailPane, DetailTarget, questions, signoff, thread_reply};
 
@@ -14,6 +17,20 @@ pub(super) struct Typed {
     desc_edit: Option<Entity<TextareaState>>,
     pub thread_reply: Option<thread_reply::ThreadReply>,
     signoff: signoff::SignoffState,
+    post: Option<Post>,
+}
+
+/// The agent's draft for a reviewer's thread, as I edit it. Apart from the reply box, so a note
+/// to the agent is never posted.
+pub(super) struct Post {
+    pub input: Entity<TextareaState>,
+    draft: String,
+}
+
+impl Post {
+    pub fn edited(&self, cx: &App) -> bool {
+        filled(&self.input, cx) && self.input.read(cx).value().trim() != self.draft.trim()
+    }
 }
 
 impl Typed {
@@ -21,6 +38,7 @@ impl Typed {
         self.desc_edit.is_some()
             || (self.reply.iter().chain(&self.answers.boxes)).any(|i| filled(i, cx))
             || self.signoff.has_text(cx)
+            || self.post.iter().any(|p| p.edited(cx))
             || self.thread_reply.iter().any(|r| r.has_text(cx))
     }
 }
@@ -49,7 +67,11 @@ pub(crate) fn all_away(cx: &mut App) {
     let panes = &mut cx.default_global::<Store>().panes;
     panes.retain(|p| p.upgrade().is_some());
     for p in panes.clone() {
-        let _ = p.update(cx, |p, _| p.away = true);
+        let _ = p.update(cx, |p, _| {
+            // Away for a whole draw: another pane may have its text by now.
+            p.hidden |= p.away;
+            p.away = true;
+        });
     }
 }
 
@@ -108,6 +130,7 @@ impl DetailPane {
             desc_edit: self.desc_edit.take(),
             thread_reply: self.thread_reply.take(),
             signoff: std::mem::take(&mut self.signoff),
+            post: self.post.take_if(|p| p.edited(cx)),
         };
         here.has_text(cx).then_some(here)
     }
@@ -152,18 +175,19 @@ impl DetailPane {
                 p.thread_reply = back.thread_reply;
                 p.signoff.rejecting = back.signoff.rejecting;
                 p.signoff.note = back.signoff.note;
+                p.post = back.post.or(p.post.take());
                 p.relisten = true;
                 cx.notify();
             });
         });
     }
 
-    /// On each draw: text that came to wait after this pane opened, and the keys of the boxes.
+    /// On each draw: text that came to wait after this pane opened or that another pane took while
+    /// this one was hidden, and the keys of the boxes.
     pub(super) fn sync_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let store = cx.try_global::<Store>();
-        if store.is_some_and(|s| s.waiting.iter().any(|(t, _)| *t == self.target))
-            && !self.has_typed(cx)
-        {
+        let waits = store.is_some_and(|s| s.waiting.iter().any(|(t, _)| *t == self.target));
+        if (std::mem::take(&mut self.hidden) || waits) && !self.has_typed(cx) {
             self.claim_typed(cx);
         }
         if let (Some(old), Some(new)) = (self.replaced.take(), &self.reply)
@@ -179,6 +203,8 @@ impl DetailPane {
             self.send_key(answers, Self::send_answers, window, cx);
             self.send_key(self.desc_edit.clone(), Self::save_description, window, cx);
             self.send_key(thread, Self::post_thread_reply, window, cx);
+            let post = self.post.as_ref().map(|p| p.input.clone());
+            self.send_key(post, |p, _, cx| p.triage(true, cx), window, cx);
             if let Some(note) = &self.signoff.note {
                 let sub = cx.subscribe(note, |p, _, ev, cx| {
                     if let InputEvent::PressEnter { .. } = ev {
@@ -209,6 +235,52 @@ impl DetailPane {
             });
             self.typed_subs.push(sub);
         }
+    }
+
+    /// The agent's draft, while it waits for me to post it.
+    pub(super) fn reply_draft(&self) -> Option<String> {
+        let task = self.task.as_ref()?;
+        let waits = task.view.task.block == Some(BlockReason::ReplyDraft);
+        let all = task.artifacts.iter();
+        waits.then(|| {
+            all.filter(|a| a.kind == ArtifactKind::Summary)
+                .max_by_key(|a| a.created_at)
+                .map(|a| a.content_md.clone())
+                .unwrap_or_default()
+        })
+    }
+
+    /// On each draw: the box with the draft in it. One I have edited is kept.
+    pub(super) fn sync_post(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.reply_draft();
+        let edited = self.post.as_ref().is_some_and(|p| p.edited(cx));
+        if self.task.is_none() || edited || self.post.as_ref().map(|p| &p.draft) == draft.as_ref() {
+            return;
+        }
+        self.post = draft.map(|draft| {
+            let input = cx.new(|cx| {
+                let mut s = TextareaState::new(window, cx).placeholder("The reply to post");
+                s.set_value(draft.clone(), window, cx);
+                s
+            });
+            crate::unsaved::watch_text(&input, self.on_this("a reply to a reviewer"), cx);
+            Post { input, draft }
+        });
+        self.relisten = true;
+    }
+
+    /// Before a key sends the reply or my note: false when it was not on screen. It is now.
+    pub(super) fn text_shown(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.tab == 0 {
+            return true;
+        }
+        self.set_tab(0, cx);
+        self.status = Some("Read the text that goes out, then press the key again".into());
+        false
+    }
+
+    pub(super) fn has_note(&self, cx: &App) -> bool {
+        self.reply.as_ref().is_some_and(|i| filled(i, cx))
     }
 
     /// The reply box's text as a note for the agent. It leaves the box, so it goes out once.

@@ -377,3 +377,83 @@ fn ctrl_enter_sends_text_that_came_from_another_pane() {
         });
     });
 }
+
+/// A task whose agent wrote a reply for a reviewer's thread, which waits for me to post it.
+fn reply_waits() -> (FakeState, DetailTarget) {
+    let mut state = FakeState::sample();
+    let t = &mut state.tasks[0];
+    (t.kind, t.status) = (TaskKind::AddressComment, TaskStatus::Blocked);
+    t.block = Some(BlockReason::ReplyDraft);
+    let a = serde_json::json!({ "id": "art_reply", "row_id": t.row_id, "task_id": t.id,
+        "kind": "summary", "title": "Reply", "content_md": "Dropped the second redirect.",
+        "created_at": "2026-12-23T00:00:00Z" });
+    let id = t.id.clone();
+    state.artifacts.retain(|x| x.task_id.as_ref() != Some(&id));
+    state.artifacts.push(serde_json::from_value(a).unwrap());
+    (state, DetailTarget::Task(id))
+}
+
+#[test]
+fn post_reply_posts_the_draft_and_never_my_note_to_the_agent() {
+    let (state, target) = reply_waits();
+    on_pane(state, target, |engine, pane, cx| {
+        pane.update_in(cx, |p, window, cx| {
+            p.type_reply("check the blue door", window, cx);
+            // The reply is not on this tab, so the key shows it first.
+            p.set_tab(TASK_TAB_SESSION, cx);
+            p.decide(true, window, cx);
+            assert_eq!(p.tab, 0);
+        });
+        settle(engine, cx);
+        pane.update_in(cx, |p, window, cx| {
+            assert_eq!(p.error, None, "nothing was sent");
+            p.task.as_mut().unwrap().view.task.id = "no_such_task".into();
+            p.decide(true, window, cx);
+        });
+        settle(engine, cx);
+        pane.read_with(cx, |p, cx| {
+            let e = p.error.clone().unwrap();
+            assert!(e.ends_with("Dropped the second redirect."), "{e}");
+            assert_eq!(p.typed_reply(cx), "check the blue door");
+        });
+    });
+}
+
+#[test]
+fn dismiss_leaves_my_note_in_its_box() {
+    let mut state = FakeState::sample();
+    let t = &mut state.tasks[0];
+    (t.kind, t.status) = (TaskKind::TriageComment, TaskStatus::Blocked);
+    let (a, _) = tasks(&state);
+    on_pane(state, a, |engine, pane, cx| {
+        for (fix, left) in [(false, "note"), (true, "")] {
+            pane.update_in(cx, |p, window, cx| {
+                p.type_reply("note", window, cx);
+                p.task.as_mut().unwrap().view.task.id = "no_such_task".into();
+                p.triage(fix, cx);
+            });
+            settle(engine, cx);
+            pane.read_with(cx, |p, cx| assert_eq!(p.typed_reply(cx), left));
+        }
+    });
+}
+
+#[test]
+fn a_pane_that_comes_back_to_the_front_has_the_text_again() {
+    let state = FakeState::sample();
+    let (a, _) = tasks(&state);
+    on_pane(state, a.clone(), move |engine, pane, cx| {
+        pane.update_in(cx, |p, window, cx| p.type_reply("typed", window, cx));
+        let tab = cx.update(|_, cx| cx.new(|cx| DetailPane::new(engine.clone(), a, cx)));
+        settle(engine, cx);
+        tab.read_with(cx, |p, cx| assert_eq!(p.typed_reply(cx), "typed"));
+        // The window draws twice without the first pane, then with it.
+        cx.update(|_, cx| {
+            all_away(cx);
+            all_away(cx);
+        });
+        pane.update(cx, |_, cx| cx.notify());
+        settle(engine, cx);
+        pane.read_with(cx, |p, cx| assert_eq!(p.typed_reply(cx), "typed"));
+    });
+}

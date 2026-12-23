@@ -163,6 +163,10 @@ pub struct DetailPane {
     /// The send keys of the text boxes, set again on the next draw when `relisten` is on.
     typed_subs: Vec<Subscription>,
     relisten: bool,
+    /// Another pane was drawn in place of this one since its last draw.
+    hidden: bool,
+    /// The reply that Post reply sends to a reviewer's thread.
+    post: Option<typed::Post>,
     /// Something may have changed: the next draw reads again, so a pane that is not on screen waits.
     due: bool,
     /// Counts down to the first read of a PR or work item, so moving quickly past one reads nothing.
@@ -257,6 +261,8 @@ impl DetailPane {
             away: false,
             typed_subs: Vec::new(),
             relisten: false,
+            hidden: false,
+            post: None,
             due: false,
             opening: None,
             replaced: None,
@@ -996,7 +1002,14 @@ impl DetailPane {
 
     /// Shows the reply box and puts the cursor in it.
     pub fn focus_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let DetailTarget::Task(_) = self.target {
+        // Its agent has finished, so what I can write now is the reply it drafted.
+        if self.reply_draft().is_some() {
+            self.tab = 0;
+            if let Some(p) = &self.post {
+                p.input.update(cx, |s, cx| s.focus(window, cx));
+            }
+            cx.notify();
+        } else if let DetailTarget::Task(_) = self.target {
             self.tab = TASK_TAB_SESSION;
             let input = self.reply_input(window, cx);
             input.update(cx, |s, cx| s.focus(window, cx));
@@ -1010,6 +1023,7 @@ impl DetailPane {
             || self.title_edit.is_some()
             || (self.reply.iter().chain(&self.answers.boxes)).any(|i| typed::filled(i, cx))
             || self.signoff.has_text(cx)
+            || self.post.iter().any(|p| p.edited(cx))
             || self.thread_reply.iter().any(|r| r.has_text(cx))
     }
 
@@ -1376,6 +1390,9 @@ impl DetailPane {
     fn send_back(&mut self, cx: &mut Context<Self>) {
         let Some(t) = &self.task else { return };
         let row = t.row.id.clone();
+        if self.has_note(cx) && !self.text_shown(cx) {
+            return;
+        }
         let note = self.take_note(cx);
         let engine = self.engine.clone();
         let mine = note.clone();
@@ -1416,6 +1433,9 @@ impl DetailPane {
             return;
         }
         let id = t.view.task.id.clone();
+        if self.has_note(cx) && !self.text_shown(cx) {
+            return;
+        }
         let cmd = Command::TaskRetry {
             id,
             note: self.take_note(cx),
@@ -1432,11 +1452,13 @@ impl DetailPane {
         );
     }
 
-    /// A blocked Triage comment: fix it (with the reply box as a note) or dismiss it.
+    /// My call on a comment, a plan or a drafted reply. Post reply sends its own box; the others
+    /// take the reply box as a note, when the engine passes one on.
     fn triage(&mut self, fix: bool, cx: &mut Context<Self>) {
         let Some(t) = &self.task else { return };
         let id = t.view.task.id.clone();
-        let plan = t.view.task.kind == pabrica_core::TaskKind::Plan;
+        let kind = t.view.task.kind;
+        let plan = kind == TaskKind::Plan;
         let draft = t.view.task.block == Some(pabrica_core::BlockReason::ReplyDraft);
         let msg = match (plan, fix) {
             _ if draft && fix => "Reply posted",
@@ -1446,7 +1468,32 @@ impl DetailPane {
             (false, true) => "Sent to an agent to fix",
             (false, false) => "Dismissed",
         };
-        let note = self.take_note(cx);
+        let takes_note = match kind {
+            _ if draft => false,
+            TaskKind::Plan => true,
+            TaskKind::FillTfs => !fix,
+            _ => fix,
+        };
+        let goes_out = draft && fix || takes_note && self.has_note(cx);
+        if goes_out && !self.text_shown(cx) {
+            return;
+        }
+        let post = self.post.take_if(|_| draft);
+        let note = match post {
+            Some(p) if fix => {
+                let text = p.input.read(cx).value().trim().to_owned();
+                if text.is_empty() {
+                    self.post = Some(p);
+                    self.error = Some("Write the reply first, or press Discard".into());
+                    return cx.notify();
+                }
+                Some(text)
+            }
+            // Not drawn yet, so I have not read it.
+            None if draft && fix => return,
+            _ if takes_note => self.take_note(cx),
+            _ => None,
+        };
         self.run(vec![Command::TaskTriage { id, fix, note }], msg, cx);
     }
 
@@ -1566,6 +1613,7 @@ impl Render for DetailPane {
             }
             _ => None,
         };
+        self.sync_post(window, cx);
         self.sync_typed(window, cx);
         let session_footer = (matches!(self.target, DetailTarget::Task(_))
             && self.tab == TASK_TAB_SESSION)

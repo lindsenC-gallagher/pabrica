@@ -752,26 +752,32 @@ fn task_actions(
         (_, true) => open_actions(row, task, cx),
         (_, false) => closed_actions(row, task, cx),
     };
-    // A failed task's reply box is the note Try again sends; it has no Send of its own.
-    if matches!(task.block, Some(BlockReason::AgentFailed { .. }))
-        && let Some(reply) = reply
+    // What the buttons send is beside them, and says where it goes. It has no Send of its own.
+    let goes = note_goes(task).filter(|_| reply.is_some());
+    let noted = goes.is_some();
+    let row = match (goes, &reply) {
+        (Some(goes), Some(reply)) => with_box(row, goes, reply, 72.0, cx),
+        _ => row,
+    };
+    if let Some(post) = &pane.post
+        && pane.reply_draft().is_some()
     {
-        return h_flex().child(
-            v_flex()
-                .w_full()
-                .gap_2()
-                .child(row)
-                .child(Textarea::new(&reply).h(px(72.0))),
-        );
+        let row = with_box(row, POST_GOES, &post.input, 160.0, cx);
+        return match &reply {
+            Some(r) if pane.has_note(cx) => with_box(row, NOTE_KEPT, r, 72.0, cx),
+            _ => row,
+        };
     }
     if !pane.answers.boxes.is_empty() {
         return super::questions::form(pane, row, cx);
     }
     // A question or a human review note is answered from the overview too.
-    if matches!(
-        task.block,
-        Some(BlockReason::Question { .. } | BlockReason::HumanReview)
-    ) && let Some(reply) = reply
+    if !noted
+        && matches!(
+            task.block,
+            Some(BlockReason::Question { .. } | BlockReason::HumanReview)
+        )
+        && let Some(reply) = reply
     {
         return h_flex().child(
             v_flex()
@@ -782,6 +788,46 @@ fn task_actions(
         );
     }
     row
+}
+
+const POST_GOES: &str = "This goes on the reviewer's thread, as you. Edit it or post it as it is.";
+const NOTE_KEPT: &str = "Your note to the agent. It is kept here and is not posted.";
+
+/// Which buttons of `task` send the reply box to the agent, or `None` when none does.
+fn note_goes(task: &Task) -> Option<&'static str> {
+    let block = task.block.as_ref();
+    match task.kind {
+        _ if task.status == TaskStatus::Closed || block == Some(&BlockReason::ReplyDraft) => None,
+        TaskKind::HumanReview => Some("Your note to the agent. Send back sends it."),
+        TaskKind::Plan if block == Some(&BlockReason::PlanReview) => {
+            Some("Your note to the agent. Approve plan and Send back both send it.")
+        }
+        TaskKind::TriageComment if task.status == TaskStatus::Blocked => {
+            Some("Your note to the agent. Fix it sends it. Dismiss does not.")
+        }
+        _ if matches!(block, Some(BlockReason::AgentFailed { .. })) => {
+            Some("Your note to the agent. Try again and Start over both send it.")
+        }
+        _ => None,
+    }
+}
+
+/// `row` with a text box under it, and a line that says where the text goes.
+fn with_box(
+    row: Div,
+    goes: &'static str,
+    input: &Entity<TextareaState>,
+    h: f32,
+    cx: &Context<DetailPane>,
+) -> Div {
+    h_flex().child(
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(row)
+            .child(muted(goes, cx))
+            .child(Textarea::new(input).h(px(h))),
+    )
 }
 
 fn review_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
@@ -859,7 +905,7 @@ fn reply_draft_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
             .small()
             .primary()
             .child(crate::keymap::key_hint("A"))
-            .tooltip("Posts the agent's summary on the thread and resolves it; text in the reply box is posted instead")
+            .tooltip("Posts the text in the box below on the reviewer's thread, as you, and resolves the thread")
             .on_click(cx.listener(|this, _, _, cx| this.triage(true, cx))),
     )
     .child(
@@ -1187,7 +1233,12 @@ pub(super) fn session_footer(
         .gap_2()
         .border_t_1()
         .border_color(cx.theme().border);
-    if let Some(reply) = reply {
+    if pane.reply_draft().is_some() {
+        f = f.child(muted(
+            "The agent has finished. Its reply is on Overview.",
+            cx,
+        ));
+    } else if let Some(reply) = reply {
         f = f.child(reply_box(reply, cx));
     }
     f.child(
