@@ -98,6 +98,7 @@ pub fn run(engine: EngineHandle, transfer: Option<std::sync::Arc<pabrica_transfe
                         }
                     })
                     .detach();
+                    crate::unsaved::guard(window, cx);
                     let workspace = cx.new(|cx| Workspace::new(engine, window, cx));
                     cx.new(|cx| Root::new(workspace, window, cx))
                 },

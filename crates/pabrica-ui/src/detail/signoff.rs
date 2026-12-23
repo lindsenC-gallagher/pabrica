@@ -83,9 +83,11 @@ impl DetailPane {
             .signoff
             .note
             .get_or_insert_with(|| {
-                cx.new(|cx| {
+                let note = cx.new(|cx| {
                     InputState::new(window, cx).placeholder("Why, and what the agent should do")
-                })
+                });
+                crate::unsaved::watch_text(&note, "a sign-off note", cx);
+                note
             })
             .clone();
         note.update(cx, |s, cx| {
@@ -108,6 +110,7 @@ impl DetailPane {
             return;
         }
         self.signoff.rejecting = None;
+        self.signoff.note = None;
         self.run(
             vec![Command::DecisionReview {
                 id,
@@ -215,6 +218,7 @@ pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> i
                             .ghost()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.signoff.rejecting = None;
+                                this.signoff.note = None;
                                 cx.notify();
                             })),
                     ),

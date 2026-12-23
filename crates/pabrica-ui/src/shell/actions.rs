@@ -307,7 +307,7 @@ impl Workspace {
         } else if is(&keymap::UndoDelete) {
             crate::undo::undo_last(cx);
         } else if is(&Quit) {
-            cx.quit();
+            crate::unsaved::quit(cx);
         } else if is(&Leader) {
             self.leader = Some(("Leader", leader::ROOT));
             cx.notify();

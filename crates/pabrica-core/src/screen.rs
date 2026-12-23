@@ -94,6 +94,9 @@ pub struct ScreenContext {
     /// `None` when the page itself shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<String>,
+    /// Files and boxes with text that closing the window would lose; names only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsaved: Vec<String>,
 }
 
 impl ScreenContext {
@@ -109,6 +112,7 @@ impl ScreenContext {
             detail: None,
             focus_label: None,
             tab: None,
+            unsaved: Vec::new(),
         }
     }
 }

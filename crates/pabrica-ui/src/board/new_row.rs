@@ -278,6 +278,8 @@ impl NewRowForm {
         let link =
             cx.new(|cx| InputState::new(window, cx).placeholder("PR or work item URL (optional)"));
         link.update(cx, |s, cx| s.focus(window, cx));
+        crate::unsaved::watch_text(&title, "a new row", cx);
+        crate::unsaved::watch_text(&body, "a new row", cx);
         let enter = cx.subscribe_in(&title, window, |this, _, ev: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 this.submit(cx);

@@ -632,6 +632,7 @@ impl ChatPanel {
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Ask about the board or what is on screen")
         });
+        crate::unsaved::watch_text(&input, "a chat message", cx);
         let subs =
             vec![cx.subscribe_in(
                 &input,
@@ -1076,6 +1077,7 @@ impl ChatPanel {
                         s.set_value(body, window, cx);
                         s
                     });
+                    crate::unsaved::watch_text(&d, "a draft in the chat", cx);
                     self.drafts.insert(key, d);
                 }
             }

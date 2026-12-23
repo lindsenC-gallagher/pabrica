@@ -288,6 +288,7 @@ impl RestPage {
             focus: cx.focus_handle(),
         };
         page.reload(window, cx);
+        crate::unsaved::watch(&cx.entity(), cx, Self::unsaved, Self::save_all);
         page
     }
 

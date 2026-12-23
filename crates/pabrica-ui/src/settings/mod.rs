@@ -130,6 +130,11 @@ impl Focusable for SettingsPage {
 
 impl SettingsPage {
     pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::unsaved::watch(&cx.entity(), cx, Self::unsaved, |s, _, cx| {
+            if let Some(k) = s.editing.clone() {
+                s.commit(&k, cx);
+            }
+        });
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter settings  /"));
         let subs = vec![cx.subscribe(&filter, |this, _, ev: &InputEvent, cx| {
             if let InputEvent::Change = ev {
@@ -480,6 +485,7 @@ impl SettingsPage {
     fn on_input(&mut self, key: &str, ev: &InputEvent, multi: bool, cx: &mut Context<Self>) {
         match ev {
             InputEvent::Focus => self.editing = Some(key.to_owned()),
+            InputEvent::Change => cx.notify(),
             InputEvent::Blur => {
                 self.editing = None;
                 self.commit(key, cx);
@@ -489,6 +495,17 @@ impl SettingsPage {
             }
             _ => {}
         }
+    }
+
+    /// The field being typed in, when its text is not saved yet.
+    fn unsaved(&self, cx: &gpui::App) -> Vec<String> {
+        let key = self.editing.as_ref();
+        let changed = key.and_then(|k| Some((k, self.fields.get(k)?)));
+        changed
+            .filter(|(k, f)| f.state.text(cx).trim() != text_at(&self.value, k).trim())
+            .map(|_| "a setting".to_owned())
+            .into_iter()
+            .collect()
     }
 
     /// Validates the field's text and, if it changed, sends the patch.

@@ -60,6 +60,7 @@ impl DetailPane {
         cx: &mut Context<Self>,
     ) {
         let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("Write a reply"));
+        crate::unsaved::watch_text(&input, "a reply to a review comment", cx);
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter {
                 secondary: true, ..

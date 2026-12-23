@@ -37,7 +37,7 @@ Inside an agent session the CLI sends `PABRICA_SESSION_ID` and `PABRICA_SESSION_
 
 A call with no session token can read anything. A few writes wait until you answer a card in the pabrica window: `config.patch`, `secret.set`, `secret.delete`, `terminal.*`, and any write to a task or row an agent is working on. The card offers **Allow once**, **Allow this connection for 10 minutes** and **Deny**. With no answer in about two minutes the call fails with `denied`. A `config.patch` card lists every key the patch changes.
 
-`app.action` runs only the UI actions listed in `SOCKET_ACTIONS` (`crates/pabrica-core/src/protocol.rs`) and answers `forbidden` for any other name. Showing pages and tabs, moving the selection, filters, refresh, opening a new row or task form, most todo edits, marking notifications and `pabrica::Quit` work. These do not:
+`app.action` runs only the UI actions listed in `SOCKET_ACTIONS` (`crates/pabrica-core/src/protocol.rs`) and answers `forbidden` for any other name. Showing pages and tabs, moving the selection, filters, refresh, opening a new row or task form, most todo edits, marking notifications and `pabrica::Quit` work. `pabrica::Quit` answers `forbidden` while the window has unsaved text, and names it; no call can force it. `app.screen` lists the same names in `unsaved`. These do not work:
 
 - **Work and approvals:** approve, merge, allow or deny an agent, close, reopen, start, move or reassign a task or row, update a branch, change an incident, open a shell.
 - **Sending and scripts:** send a REST request, read Outlook, sync or fill OnePlan.

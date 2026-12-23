@@ -62,6 +62,7 @@ impl DetailPane {
                 None => "Answer, or ask a question back".to_owned(),
             };
             let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(hint));
+            crate::unsaved::watch_text(&input, "an answer to the agent", cx);
             answers._subs.push(cx.subscribe_in(
                 &input,
                 window,

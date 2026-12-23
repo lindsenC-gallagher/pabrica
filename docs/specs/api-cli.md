@@ -120,6 +120,17 @@ pub fn method_table() -> Vec<MethodInfo>;
 
 Stream S9 writes it. It is the page a Claude session reads to learn the API. It holds: how to call, one section per method with params and an example, the theme file keys, the config keys, and recipes such as "what is blocked on me" and "add a todo with a reminder". A test fails if a `Command` variant is missing from the page.
 
+## Closing with unsaved text
+
+Quit, closing the window and the restart after a restore all go through `crates/pabrica-ui/src/unsaved.rs`. An editor registers there with `watch` (a file it can save) or `watch_text` (a box only you can send).
+
+- **From the window:** it names what is unsaved and offers **Save all**, **Quit without saving** and **Cancel**. Enter and Esc cancel. Save all follows each editor's own rules, so a file that changed on disk still asks. It never quits while something is left.
+- **From the API:** `pabrica::Quit` answers `forbidden` and names what is unsaved (`ScreenContext::unsaved`). There is no way to force it. `scripts/watch.ps1` stops there and never kills pabrica.
+- **Counted:** REST files, the open todo, a settings field, new row and new task forms, row descriptions, replies, answers, sign-off notes and chat messages.
+- **Not covered:** Windows logging off or shutting down (`later.md`), a timesheet hours box, and a row title being edited.
+
+Tests: `quitting_asks_only_while_something_is_unsaved`, `save_all_goes_only_when_everything_was_saved`, `typed_text_counts_until_it_is_sent`, `every_unsaved_file_is_named_and_saved_before_quitting`, `a_socket_client_cannot_quit_over_unsaved_text`.
+
 ## Acceptance criteria
 
 1. A round-trip test starts the server with `FakeEngine` and calls it through `ApiClient` on Windows and Linux.

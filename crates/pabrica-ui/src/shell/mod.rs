@@ -241,6 +241,8 @@ impl Workspace {
     pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.observe_global::<crate::unsaved::Unsaved>(|ws, cx| ws.report_screen(cx))
+            .detach();
         let board = cx.new(|cx| BoardView::new(engine.clone(), cx));
         let sidebar = cx.new(|cx| Sidebar::new(engine.clone(), cx));
         let palette = cx.new(|cx| Palette::new(engine.clone(), window, cx));

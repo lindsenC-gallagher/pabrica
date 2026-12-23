@@ -64,6 +64,10 @@ impl RestoreBanner {
 
 /// Starts a fresh pabrica that waits for this one to exit, then quits this one.
 fn restart(cx: &mut gpui::App) {
+    crate::unsaved::leave(cx, restart_now);
+}
+
+fn restart_now(cx: &mut gpui::App) {
     let started = std::env::current_exe().and_then(|exe| {
         let mut cmd = std::process::Command::new(exe);
         cmd.arg("--restarted");

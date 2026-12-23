@@ -151,6 +151,16 @@ impl Core {
                 "app.action {name} is not open to the API; call the API method it uses instead, or do it in the window"
             ));
         }
+        if let Command::AppAction { name } = command
+            && name == "pabrica::Quit"
+            && let Some(s) = &self.state.screen
+            && !s.unsaved.is_empty()
+        {
+            return Some(format!(
+                "pabrica has unsaved text and stays open: {}. Save it in the window first; the API cannot drop it",
+                s.unsaved.join(", ")
+            ));
+        }
         // Typing into a local shell runs anything: the window only (the user's ask, 2026-12-20).
         if let Command::TerminalInput { id, .. }
         | Command::TerminalResize { id, .. }

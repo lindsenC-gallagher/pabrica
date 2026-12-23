@@ -1,0 +1,357 @@
+//! What would be lost if pabrica closed now. Every editor registers here, and every way out asks.
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyWindowHandle, App, Context, Entity, Global, ParentElement as _, SharedString, Styled as _,
+    Window,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::dialog::DialogButtonProps;
+use gpui_component::input::{InputState, TextareaState};
+use gpui_component::{WindowExt as _, h_flex};
+
+type Names = Box<dyn Fn(&App) -> Option<Vec<String>>>;
+type Save = Rc<dyn Fn(&mut Window, &mut App)>;
+
+struct Source {
+    /// What is unsaved in it; `None` once it is gone.
+    names: Names,
+    /// `None`: typed text that only you can finish or send.
+    save: Option<Save>,
+}
+
+#[derive(Default)]
+struct Sources(Vec<Source>);
+impl Global for Sources {}
+
+/// The names as last seen, for the engine to refuse a quit from the API with.
+#[derive(Default, PartialEq)]
+pub struct Unsaved(pub Vec<String>);
+impl Global for Unsaved {}
+
+struct MainWindow(AnyWindowHandle);
+impl Global for MainWindow {}
+
+/// Registers an editor for as long as it lives. `names` says what is unsaved in it now; `save`
+/// writes it, and leaves it unsaved when that fails or needs an answer.
+pub fn watch<T: 'static>(
+    editor: &Entity<T>,
+    cx: &mut App,
+    names: impl Fn(&T, &App) -> Vec<String> + 'static,
+    save: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) {
+    let weak = editor.downgrade();
+    let save = move |window: &mut Window, cx: &mut App| {
+        let _ = weak.update(cx, |t, cx| save(t, window, cx));
+    };
+    add(editor, cx, names, Some(Rc::new(save)));
+}
+
+pub trait Typed: 'static {
+    fn typed(&self) -> SharedString;
+}
+impl Typed for InputState {
+    fn typed(&self) -> SharedString {
+        self.value()
+    }
+}
+impl Typed for TextareaState {
+    fn typed(&self) -> SharedString {
+        self.value()
+    }
+}
+
+/// Registers a box whose text is lost until I send or save it myself, such as a reply. Call it
+/// with the box as it opens: only a change from that counts.
+pub fn watch_text<T: Typed>(input: &Entity<T>, what: &'static str, cx: &mut App) {
+    let start = input.read(cx).typed();
+    let names = move |t: &T, _: &App| {
+        let now = t.typed();
+        let new = now != start && !now.trim().is_empty();
+        new.then(|| what.to_owned()).into_iter().collect()
+    };
+    add(input, cx, names, None);
+}
+
+fn add<T: 'static>(
+    editor: &Entity<T>,
+    cx: &mut App,
+    names: impl Fn(&T, &App) -> Vec<String> + 'static,
+    save: Option<Save>,
+) {
+    let weak = editor.downgrade();
+    cx.default_global::<Sources>().0.push(Source {
+        names: Box::new(move |cx| Some(names(weak.upgrade()?.read(cx), cx))),
+        save,
+    });
+    cx.observe(editor, |_, cx| cx.defer(refresh)).detach();
+    cx.observe_release(editor, |_, cx| cx.defer(refresh))
+        .detach();
+}
+
+/// Everything unsaved now, each name once.
+pub fn names(cx: &App) -> Vec<String> {
+    let all = cx.try_global::<Sources>().into_iter().flat_map(|s| &s.0);
+    let mut out: Vec<String> = all.filter_map(|s| (s.names)(cx)).flatten().collect();
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|n| seen.insert(n.clone()));
+    out
+}
+
+/// The names at the last change. Safe while an editor is being updated, unlike [`names`].
+pub fn seen(cx: &App) -> Vec<String> {
+    let last = cx.try_global::<Unsaved>();
+    last.map(|u| u.0.clone()).unwrap_or_default()
+}
+
+fn refresh(cx: &mut App) {
+    let mut all = std::mem::take(cx.default_global::<Sources>());
+    all.0.retain(|s| (s.names)(cx).is_some());
+    // Any added meanwhile come after.
+    let added = std::mem::replace(cx.global_mut::<Sources>(), all);
+    cx.global_mut::<Sources>().0.extend(added.0);
+    let now = Unsaved(names(cx));
+    if *cx.default_global::<Unsaved>() != now {
+        cx.set_global(now);
+    }
+}
+
+/// Makes closing `window` ask first.
+pub fn guard(window: &mut Window, cx: &mut App) {
+    cx.set_global(MainWindow(window.window_handle()));
+    window.on_window_should_close(cx, |window, cx| {
+        let free = names(cx).is_empty();
+        if !free {
+            ask(Rc::new(|cx: &mut App| cx.quit()), window, cx);
+        }
+        free
+    });
+}
+
+pub fn quit(cx: &mut App) {
+    leave(cx, |cx| cx.quit());
+}
+
+/// Runs `go`, which ends the app, once nothing is unsaved or I say to drop it.
+pub fn leave(cx: &mut App, go: impl Fn(&mut App) + 'static) {
+    let go: Rc<dyn Fn(&mut App)> = Rc::new(go);
+    // Deferred, as the window may be the one running this.
+    cx.defer(move |cx| {
+        if names(cx).is_empty() {
+            return go(cx);
+        }
+        // Without a window to ask in, nothing is lost by staying open.
+        if let Some(w) = cx.try_global::<MainWindow>().map(|w| w.0) {
+            let _ = w.update(cx, |_, window, cx| {
+                window.activate_window();
+                ask(go, window, cx);
+            });
+        }
+    });
+}
+
+fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
+    let all = cx.try_global::<Sources>().into_iter().flat_map(|s| &s.0);
+    let can_save = all
+        .filter(|s| s.save.is_some())
+        .any(|s| (s.names)(cx).is_some_and(|n| !n.is_empty()));
+    let list = names(cx).join(", ");
+    // Asked twice: the newer question takes the place of the older.
+    if window.has_active_dialog(cx) {
+        window.close_dialog(cx);
+    }
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let (save, drop_) = (go.clone(), go.clone());
+        let buttons = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .justify_end()
+            .child(
+                Button::new("quit-cancel")
+                    .label("Cancel")
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            )
+            .child(
+                Button::new("quit-drop")
+                    .label("Quit without saving")
+                    .danger()
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        drop_(cx);
+                    }),
+            )
+            .children(can_save.then(|| {
+                Button::new("quit-save")
+                    .label("Save all")
+                    .primary()
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        save_all(save.clone(), window, cx);
+                    })
+            }));
+        let how = match can_save {
+            true => "Save all writes the files, then quits. Text in a box is not a file: send or copy it first.",
+            false => "Pabrica cannot save text in a box: send or copy it first.",
+        };
+        alert
+            .title("Quit with unsaved text?")
+            .description(format!("Not saved: {list}. {how}"))
+            // Enter only closes this, so it can never drop anything.
+            .button_props(DialogButtonProps::default().ok_text("Cancel"))
+            .footer(buttons)
+    });
+}
+
+/// Saves every file, then goes, or asks again about what could not be saved.
+pub fn save_all(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
+    let all = cx.try_global::<Sources>().into_iter().flat_map(|s| &s.0);
+    let saves: Vec<_> = all
+        .filter(|s| (s.names)(cx).is_some_and(|n| !n.is_empty()))
+        .filter_map(|s| s.save.clone())
+        .collect();
+    for save in saves {
+        save(window, cx);
+        // It has a question of its own, such as which version to keep.
+        if window.has_active_dialog(cx) {
+            return;
+        }
+    }
+    window
+        .spawn(cx, async move |cx| {
+            // Some editors save in the background.
+            for _ in 0..30 {
+                if cx.update(|_, cx| names(cx).is_empty()).unwrap_or(true) {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+            }
+            let _ = cx.update(|window, cx| {
+                if names(cx).is_empty() {
+                    go(cx);
+                } else if !window.has_active_dialog(cx) {
+                    ask(go, window, cx);
+                }
+            });
+        })
+        .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui::{AppContext as _, TestAppContext, VisualTestContext};
+    use gpui_component::Root;
+
+    use super::*;
+
+    struct Doc {
+        unsaved: bool,
+        fails: bool,
+    }
+
+    fn window(app: &mut TestAppContext) -> (Rc<Cell<u32>>, &mut VisualTestContext) {
+        app.update(gpui_component::init);
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let empty = cx.new(|_| gpui::Empty);
+            Root::new(empty, window, cx)
+        });
+        cx.update(guard);
+        (Rc::default(), cx)
+    }
+
+    fn quit_into(left: &Rc<Cell<u32>>, cx: &mut VisualTestContext) {
+        let left = left.clone();
+        cx.update(|_, cx| leave(cx, move |_| left.set(left.get() + 1)));
+        cx.run_until_parked();
+    }
+
+    fn asks(cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    fn doc(cx: &mut VisualTestContext, unsaved: bool, fails: bool) -> Entity<Doc> {
+        cx.update(|_, cx| {
+            let d = cx.new(|_| Doc { unsaved, fails });
+            let names = |d: &Doc, _: &App| d.unsaved.then(|| "a.http".into()).into_iter().collect();
+            watch(&d, cx, names, |d, _, cx| {
+                d.unsaved = d.fails;
+                cx.notify();
+            });
+            d
+        })
+    }
+
+    #[test]
+    fn quitting_asks_only_while_something_is_unsaved() {
+        let mut app = TestAppContext::single();
+        let (left, cx) = window(&mut app);
+        let d = doc(cx, false, false);
+        quit_into(&left, cx);
+        assert_eq!((left.get(), asks(cx)), (1, false));
+        d.update(cx, |d, cx| {
+            d.unsaved = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| cx.global::<Unsaved>().0.clone()),
+            ["a.http"]
+        );
+        quit_into(&left, cx);
+        assert_eq!((left.get(), asks(cx)), (1, true));
+        // An editor that is gone has nothing to lose.
+        cx.update(|window, cx| window.close_all_dialogs(cx));
+        drop(d);
+        // An update ends with letting go of what was dropped.
+        cx.update(|_, _| {});
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| cx.global::<Unsaved>().0.is_empty()));
+        quit_into(&left, cx);
+        assert_eq!((left.get(), asks(cx)), (2, false));
+    }
+
+    #[test]
+    fn save_all_goes_only_when_everything_was_saved() {
+        for fails in [false, true] {
+            let mut app = TestAppContext::single();
+            let (left, cx) = window(&mut app);
+            let _d = doc(cx, true, fails);
+            let go = left.clone();
+            cx.update(|window, cx| save_all(Rc::new(move |_| go.set(1)), window, cx));
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(5));
+            cx.run_until_parked();
+            assert_eq!((left.get() == 1, asks(cx)), (!fails, fails));
+        }
+    }
+
+    #[test]
+    fn typed_text_counts_until_it_is_sent() {
+        let mut app = TestAppContext::single();
+        let (left, cx) = window(&mut app);
+        let set = |b: &Entity<TextareaState>, t: &'static str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| b.update(cx, |b, cx| b.set_value(t, window, cx)));
+        };
+        let b = cx.update(|window, cx| {
+            let b = cx.new(|cx| TextareaState::new(window, cx).default_value("as saved"));
+            watch_text(&b, "a reply", cx);
+            b
+        });
+        assert!(cx.update(|_, cx| names(cx)).is_empty(), "nothing typed yet");
+        set(&b, "half a thought", cx);
+        assert_eq!(cx.update(|_, cx| names(cx)), ["a reply"]);
+        // Saving files cannot send it, so pabrica stays open and asks again.
+        let go = left.clone();
+        cx.update(|window, cx| save_all(Rc::new(move |_| go.set(1)), window, cx));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(5));
+        cx.run_until_parked();
+        assert_eq!((left.get(), asks(cx)), (0, true));
+        set(&b, " ", cx);
+        assert!(cx.update(|_, cx| names(cx)).is_empty());
+    }
+}

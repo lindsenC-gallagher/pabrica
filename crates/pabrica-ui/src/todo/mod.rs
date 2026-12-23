@@ -227,6 +227,11 @@ impl TodoPage {
 
     pub fn new(engine: EngineHandle, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         bind(cx);
+        let names = |p: &Self, _: &App| {
+            let dirty = p.editor.as_ref().is_some_and(|e| e.dirty);
+            dirty.then(|| "a todo".to_owned()).into_iter().collect()
+        };
+        crate::unsaved::watch(&cx.entity(), cx, names, |p, _, cx| p.save_editor(cx));
         let events = engine.subscribe(Topics::of(&[Topic::Todo]));
         let watch = cx.spawn(async move |this, cx| {
             while events.recv_async().await.is_ok() {
@@ -867,6 +872,7 @@ impl TodoPage {
         };
         let id = e.id.clone();
         self.send(vec![Command::TodoUpdate { id, patch }], "Saved", cx);
+        cx.notify();
     }
 
     /// `g x`: the selected todo's links and diagrams, to pick by key.

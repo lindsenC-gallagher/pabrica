@@ -75,6 +75,8 @@ impl NewTaskForm {
                 .placeholder("What should the agent do? It runs in the row's worktree.")
         });
         prompt.update(cx, |s, cx| s.focus(window, cx));
+        crate::unsaved::watch_text(&title, "a new task", cx);
+        crate::unsaved::watch_text(&prompt, "a new task", cx);
         let submit = |this: &mut Self,
                       _: &Entity<_>,
                       ev: &InputEvent,

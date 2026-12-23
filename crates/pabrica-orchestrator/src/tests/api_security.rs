@@ -106,6 +106,28 @@ async fn app_action_from_the_socket_runs_only_listed_actions() {
     }
 }
 
+#[tokio::test]
+async fn a_socket_client_cannot_quit_over_unsaved_text() {
+    let h = H::new();
+    let sock = h.engine.for_socket();
+    let quit = || Command::AppAction {
+        name: "pabrica::Quit".into(),
+    };
+    let mut context = pabrica_core::ScreenContext::page_only(pabrica_core::Page::Rest);
+    context.unsaved = vec!["api.http".into(), "a reply to the agent".into()];
+    let set = |context| Command::AppScreenSet { context };
+    h.engine.call(set(context.clone())).await.unwrap();
+    let err = sock.call(quit()).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+    assert!(
+        err.message.contains("api.http, a reply to the agent"),
+        "{err:?}"
+    );
+    context.unsaved.clear();
+    h.engine.call(set(context)).await.unwrap();
+    assert_eq!(sock.call(quit()).await, Ok(Reply::Ok));
+}
+
 /// A client writes a .http file that sends a keystore secret to its own server, then asks the
 /// window to press Send. `rest.send` waits for my OK, so the key press must not get round it.
 #[tokio::test]

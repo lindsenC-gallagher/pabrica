@@ -15,13 +15,18 @@ function Test-Watched([string]$path) {
         ($rel -like '*.rs' -or $rel -like '*.toml')
 }
 
+# False when pabrica stays open: it has unsaved text, or it is waiting for an answer. Never kills it.
 function Stop-Pabrica {
     $running = Get-Process pabrica -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
-    if (-not $running) { return }
-    # Ask first, so the app saves its layout; kill only what is still up after 10 s.
-    & $exe api app.action '{"name":"pabrica::Quit"}' *> $null
+    if (-not $running) { return $true }
+    $answer = & $exe api app.action '{"name":"pabrica::Quit"}' 2>&1
+    if ($LASTEXITCODE -ne 0) { Write-Host "pabrica stays open: $answer" -ForegroundColor Yellow; return $false }
     $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
-    $running | Where-Object { -not $_.HasExited } | Stop-Process -Force
+    if ($running | Where-Object { -not $_.HasExited }) {
+        Write-Host 'pabrica did not close: look for a question in its window.' -ForegroundColor Yellow
+        return $false
+    }
+    return $true
 }
 
 function Update-Pabrica {
@@ -30,7 +35,7 @@ function Update-Pabrica {
         # Check while the app still runs: a broken build never closes it.
         & $cargo check --bin pabrica
         if ($LASTEXITCODE -ne 0) { Write-Host 'Build failed: pabrica keeps running.' -ForegroundColor Red; return }
-        Stop-Pabrica
+        if (-not (Stop-Pabrica)) { return }
         & $cargo build --bin pabrica
         if ($LASTEXITCODE -ne 0) { Write-Host 'Build failed after closing pabrica.' -ForegroundColor Red; return }
         # Through Explorer, so this shell's environment does not leak into the app.

@@ -53,6 +53,34 @@ impl RestPage {
         .detach();
     }
 
+    /// The files with unsaved edits, open or not.
+    pub(super) fn unsaved(&self, cx: &gpui::App) -> Vec<String> {
+        let open = self.open.as_ref().filter(|_| self.dirty(cx));
+        let all = open.map(|o| &o.name).into_iter().chain(self.drafts.keys());
+        let mut all: Vec<String> = all.map(|n| format!("{n} (REST)")).collect();
+        all.sort();
+        all
+    }
+
+    /// Saves every file with unsaved edits, and stops at one that cannot be saved or needs an answer.
+    pub(super) fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        loop {
+            if self.dirty(cx) {
+                self.save(window, cx);
+                if self.dirty(cx) {
+                    return;
+                }
+            }
+            let Some(next) = self.drafts.keys().next().cloned() else {
+                return;
+            };
+            self.open_file(&next, window, cx);
+            if self.open_name() != Some(&next) {
+                return;
+            }
+        }
+    }
+
     /// The files on disk, and those that only live on as unsaved text here.
     pub(super) fn all_files(&self, cx: &App) -> Vec<String> {
         let mut all = list_files(&self.dir);

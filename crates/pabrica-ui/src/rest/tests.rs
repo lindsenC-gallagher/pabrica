@@ -1247,3 +1247,35 @@ fn the_page_sees_a_change_by_itself() {
     });
     assert!(seen);
 }
+
+#[test]
+fn every_unsaved_file_is_named_and_saved_before_quitting() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    for n in ["a.http", "b.http"] {
+        std::fs::write(d.path().join(n), LISTED).unwrap();
+    }
+    let (page, cx) = open(app, d.path().to_path_buf());
+    assert!(cx.update(|_, cx| crate::unsaved::names(cx)).is_empty());
+    let unsaved = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::unsaved::names(cx));
+    type_at_end(&page, cx, "# mine\n");
+    page.update_in(cx, |p, window, cx| p.open_file("b.http", window, cx));
+    assert_eq!(
+        unsaved(cx),
+        ["a.http (REST)"],
+        "one that is not open counts"
+    );
+    type_at_end(&page, cx, "# mine\n");
+    assert_eq!(unsaved(cx), ["a.http (REST)", "b.http (REST)"]);
+    // One of them changed on disk: that one is asked about and stays unsaved.
+    std::fs::write(d.path().join("a.http"), "# theirs\n").unwrap();
+    page.update_in(cx, |p, window, cx| p.save_all(window, cx));
+    assert!(asks(cx));
+    assert_eq!(unsaved(cx), ["a.http (REST)"]);
+    let disk = |n: &str| std::fs::read_to_string(d.path().join(n)).unwrap();
+    assert_eq!(
+        (disk("a.http"), disk("b.http")),
+        ("# theirs\n".into(), format!("{LISTED}# mine\n"))
+    );
+}

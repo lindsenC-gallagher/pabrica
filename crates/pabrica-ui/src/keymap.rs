@@ -1553,7 +1553,7 @@ pub fn bind(cx: &mut App) {
         })
         .collect();
     cx.bind_keys(bindings);
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| crate::unsaved::quit(cx));
     cx.on_action(|_: &UndoDelete, cx| {
         crate::undo::undo_last(cx);
     });

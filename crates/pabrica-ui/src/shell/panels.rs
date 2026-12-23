@@ -232,13 +232,15 @@ impl Workspace {
 
     /// Tells the engine (for `app.screen`) and an open chat what is on screen.
     pub(super) fn report_screen(&mut self, cx: &mut Context<Self>) {
-        let ctx = self.screen(cx);
+        let mut ctx = self.screen(cx);
         let front = ctx.tab.is_some();
         self.sidebar.update(cx, |s, cx| s.set_tab_front(front, cx));
         if self.chat_open {
             let c = ctx.clone();
             self.chat_panel.update(cx, |p, cx| p.set_context(c, cx));
         }
+        // After the chat's copy: only the engine needs it, to refuse a quit.
+        ctx.unsaved = crate::unsaved::seen(cx);
         if self.reported.as_ref() != Some(&ctx) {
             self.reported = Some(ctx.clone());
             crate::telemetry::set_page(cx, &format!("{:?}", ctx.page).to_lowercase());

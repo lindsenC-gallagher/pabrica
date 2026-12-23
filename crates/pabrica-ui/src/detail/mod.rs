@@ -856,6 +856,7 @@ impl DetailPane {
             return i.clone();
         }
         let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("Reply to the agent"));
+        crate::unsaved::watch_text(&input, "a reply to the agent", cx);
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter {
                 secondary: true, ..
@@ -893,6 +894,7 @@ impl DetailPane {
             s.set_value(text, window, cx);
             s
         });
+        crate::unsaved::watch_text(&input, "a description", cx);
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter {
                 secondary: true, ..
