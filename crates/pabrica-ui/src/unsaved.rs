@@ -7,7 +7,7 @@ use gpui::{
     Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::dialog::DialogButtonProps;
+use gpui_component::dialog::{DialogButtonProps, DialogId};
 use gpui_component::input::{InputState, TextareaState};
 use gpui_component::{WindowExt as _, h_flex};
 
@@ -29,6 +29,27 @@ impl Global for Sources {}
 #[derive(Default, PartialEq)]
 pub struct Unsaved(pub Vec<String>);
 impl Global for Unsaved {}
+
+/// The open question, while it is up.
+#[derive(Default)]
+struct Question(Option<DialogId>);
+impl Global for Question {}
+
+/// Whether the question is up. It takes the keys, and a box that saves as it loses them must not:
+/// I may yet pick "Quit without saving".
+pub fn asking(cx: &App) -> bool {
+    cx.try_global::<Question>().is_some_and(|q| q.0.is_some())
+}
+
+/// How often a save had to ask something of its own.
+#[derive(Default)]
+struct Asked(u32);
+impl Global for Asked {}
+
+/// An editor calls this when its save opens a question, so "Save all" waits for the answer.
+pub fn save_asked(cx: &mut App) {
+    cx.default_global::<Asked>().0 += 1;
+}
 
 struct MainWindow(AnyWindowHandle);
 impl Global for MainWindow {}
@@ -151,6 +172,13 @@ pub fn leave(cx: &mut App, go: impl Fn(&mut App) + 'static) {
     });
 }
 
+/// Closes the question and nothing else: a form with the unsaved text may be open under it.
+fn close_question(window: &mut Window, cx: &mut App) {
+    if let Some(id) = cx.default_global::<Question>().0.take() {
+        window.close_dialog_by_id(id, cx);
+    }
+}
+
 fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
     let all = cx.try_global::<Sources>().into_iter().flat_map(|s| &s.0);
     let can_save = all
@@ -158,10 +186,8 @@ fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
         .any(|s| (s.names)(cx).is_some_and(|n| !n.is_empty()));
     let list = names(cx).join(", ");
     // Asked twice: the newer question takes the place of the older.
-    if window.has_active_dialog(cx) {
-        window.close_dialog(cx);
-    }
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    close_question(window, cx);
+    let id = window.open_alert_dialog(cx, move |alert, _, _| {
         let (save, drop_) = (go.clone(), go.clone());
         let buttons = h_flex()
             .gap_2()
@@ -170,14 +196,14 @@ fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
             .child(
                 Button::new("quit-cancel")
                     .label("Cancel")
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                    .on_click(|_, window, cx| close_question(window, cx)),
             )
             .child(
                 Button::new("quit-drop")
                     .label("Quit without saving")
                     .danger()
                     .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
+                        close_question(window, cx);
                         drop_(cx);
                     }),
             )
@@ -186,7 +212,7 @@ fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
                     .label("Save all")
                     .primary()
                     .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
+                        close_question(window, cx);
                         save_all(save.clone(), window, cx);
                     })
             }));
@@ -199,8 +225,10 @@ fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
             .description(format!("Not saved: {list}. {how}"))
             // Enter only closes this, so it can never drop anything.
             .button_props(DialogButtonProps::default().ok_text("Cancel"))
+            .on_close(|_, _, cx| cx.default_global::<Question>().0 = None)
             .footer(buttons)
     });
+    cx.set_global(Question(Some(id)));
 }
 
 /// Saves every file, then goes, or asks again about what could not be saved.
@@ -210,10 +238,11 @@ pub fn save_all(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
         .filter(|s| (s.names)(cx).is_some_and(|n| !n.is_empty()))
         .filter_map(|s| s.save.clone())
         .collect();
+    let before = cx.default_global::<Asked>().0;
     for save in saves {
         save(window, cx);
         // It has a question of its own, such as which version to keep.
-        if window.has_active_dialog(cx) {
+        if cx.default_global::<Asked>().0 != before {
             return;
         }
     }
@@ -231,7 +260,7 @@ pub fn save_all(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
             let _ = cx.update(|window, cx| {
                 if names(cx).is_empty() {
                     go(cx);
-                } else if !window.has_active_dialog(cx) {
+                } else if cx.default_global::<Asked>().0 == before {
                     ask(go, window, cx);
                 }
             });
@@ -312,6 +341,45 @@ mod tests {
         assert!(cx.update(|_, cx| cx.global::<Unsaved>().0.is_empty()));
         quit_into(&left, cx);
         assert_eq!((left.get(), asks(cx)), (2, false));
+    }
+
+    /// The unsaved text may be in a dialog itself, such as New row.
+    #[test]
+    fn the_question_leaves_the_form_it_is_about_open() {
+        let mut app = TestAppContext::single();
+        let (left, cx) = window(&mut app);
+        let form = Rc::new(Cell::new(true));
+        let closed = form.clone();
+        cx.update(|window, cx| {
+            window.open_dialog(cx, move |d, _, _| {
+                let closed = closed.clone();
+                d.on_close(move |_, _, _| closed.set(false))
+            })
+        });
+        let _d = doc(cx, true, true);
+        // Asked twice, then cancelled.
+        quit_into(&left, cx);
+        quit_into(&left, cx);
+        cx.update(close_question);
+        cx.run_until_parked();
+        assert!(asks(cx) && form.get(), "the form is still there");
+        // Only the form is left: no second question under the first.
+        cx.update(|window, cx| window.close_dialog(cx));
+        assert!(!asks(cx));
+    }
+
+    #[test]
+    fn save_all_works_with_a_form_open() {
+        let mut app = TestAppContext::single();
+        let (left, cx) = window(&mut app);
+        cx.update(|window, cx| window.open_dialog(cx, |d, _, _| d));
+        let _d = doc(cx, true, false);
+        let go = left.clone();
+        cx.update(|window, cx| save_all(Rc::new(move |_| go.set(1)), window, cx));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(5));
+        cx.run_until_parked();
+        assert_eq!(left.get(), 1);
     }
 
     #[test]

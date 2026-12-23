@@ -183,6 +183,11 @@ pub(crate) struct Editor {
     _subs: Vec<Subscription>,
 }
 
+struct Saving {
+    patch: TodoPatch,
+    failed: bool,
+}
+
 pub struct TodoPage {
     engine: EngineHandle,
     todos: Vec<TodoView>,
@@ -193,6 +198,8 @@ pub struct TodoPage {
     filter: String,
     prompt: Option<Prompt>,
     pub(crate) editor: Option<Editor>,
+    /// Text sent to the engine and not saved yet, or that failed after its editor closed.
+    saving: HashMap<TodoId, Saving>,
     /// The last deleted todo, so `u` or Ctrl+Z can bring it back.
     undo: Option<UndoStep>,
     status: Option<String>,
@@ -229,9 +236,15 @@ impl TodoPage {
         bind(cx);
         let names = |p: &Self, _: &App| {
             let dirty = p.editor.as_ref().is_some_and(|e| e.dirty);
-            dirty.then(|| "a todo".to_owned()).into_iter().collect()
+            (dirty || !p.saving.is_empty())
+                .then(|| "a todo".to_owned())
+                .into_iter()
+                .collect()
         };
-        crate::unsaved::watch(&cx.entity(), cx, names, |p, _, cx| p.save_editor(cx));
+        crate::unsaved::watch(&cx.entity(), cx, names, |p, _, cx| {
+            p.save_editor(cx);
+            p.send_failed(cx);
+        });
         let events = engine.subscribe(Topics::of(&[Topic::Todo]));
         let watch = cx.spawn(async move |this, cx| {
             while events.recv_async().await.is_ok() {
@@ -264,6 +277,7 @@ impl TodoPage {
             filter: String::new(),
             prompt: None,
             editor: None,
+            saving: HashMap::new(),
             undo: None,
             status: None,
             error: None,
@@ -685,6 +699,9 @@ impl TodoPage {
         input.update(cx, |s, cx| s.focus(window, cx));
         // The subscription lives as long as the prompt: dropping the input ends it.
         sub.detach();
+        if kind != PromptKind::Filter {
+            crate::unsaved::watch_text(&input, "a todo", cx);
+        }
         self.prompt = Some(Prompt {
             kind,
             input,
@@ -798,6 +815,13 @@ impl TodoPage {
             self.error = Some(format!("Todo {id} is gone"));
             return cx.notify();
         };
+        let mut t = t;
+        // Text whose save failed comes back, still unsaved.
+        let failed = self.saving.get(&id).is_some_and(|s| s.failed);
+        if failed && let Some(s) = self.saving.remove(&id) {
+            t.todo.title = s.patch.title.unwrap_or(t.todo.title);
+            t.todo.body_md = s.patch.body_md.unwrap_or(t.todo.body_md);
+        }
         self.sel = Some(id.clone());
         let title = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
@@ -843,7 +867,7 @@ impl TodoPage {
             body,
             preview: t.todo.body_md.clone().into(),
             mode: ViewMode::Both,
-            dirty: false,
+            dirty: failed,
             _subs: subs,
         });
         self.send(
@@ -871,8 +895,63 @@ impl TodoPage {
             ..Default::default()
         };
         let id = e.id.clone();
-        self.send(vec![Command::TodoUpdate { id, patch }], "Saved", cx);
+        self.save_patch(id, patch, cx);
+    }
+
+    /// Saves again what failed after its editor closed.
+    fn send_failed(&mut self, cx: &mut Context<Self>) {
+        let failed = self.saving.iter().filter(|(_, s)| s.failed);
+        let failed: Vec<_> = failed
+            .map(|(id, s)| (id.clone(), s.patch.clone()))
+            .collect();
+        for (id, patch) in failed {
+            self.save_patch(id, patch, cx);
+        }
+    }
+
+    fn save_patch(&mut self, id: TodoId, patch: TodoPatch, cx: &mut Context<Self>) {
+        let saving = Saving {
+            patch: patch.clone(),
+            failed: false,
+        };
+        self.saving.insert(id.clone(), saving);
         cx.notify();
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let update = Command::TodoUpdate {
+                id: id.clone(),
+                patch: patch.clone(),
+            };
+            let result = engine.call(update).await;
+            let _ = this.update(cx, |this, cx| {
+                // A newer save of the same todo answers for both.
+                let last = this.saving.get(&id).is_some_and(|s| s.patch == patch);
+                match result {
+                    Ok(_) => {
+                        this.error = None;
+                        this.status = Some("Saved".into());
+                        if last {
+                            this.saving.remove(&id);
+                        }
+                    }
+                    Err(e) => {
+                        this.error = Some(e.to_string());
+                        let gone = e.code == pabrica_core::ErrorCode::NotFound;
+                        let open = this.editor.as_mut().filter(|x| x.id == id);
+                        if last && (gone || open.is_some()) {
+                            this.saving.remove(&id);
+                        } else if last && let Some(s) = this.saving.get_mut(&id) {
+                            s.failed = true;
+                        }
+                        if !gone && let Some(x) = open {
+                            x.dirty = true;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// `g x`: the selected todo's links and diagrams, to pick by key.
@@ -1636,5 +1715,118 @@ impl Render for TodoPage {
                     .children(editor),
             )
             .child(footer)
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use std::sync::Mutex;
+
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use pabrica_core::EngineError;
+
+    use super::*;
+
+    type Held = Arc<Mutex<Vec<flume::Sender<Result<Reply, EngineError>>>>>;
+
+    /// The page on one todo, and its saves, which wait until a test answers them.
+    fn page(app: &mut TestAppContext) -> (Entity<TodoPage>, Held, &mut VisualTestContext) {
+        app.update(gpui_component::init);
+        let (engine, inbox) = EngineHandle::channel();
+        let held = Held::default();
+        let saves = held.clone();
+        std::thread::spawn(move || {
+            while let Ok(r) = inbox.requests.recv() {
+                match r.command {
+                    Command::TodoUpdate { .. } => saves.lock().unwrap().push(r.reply),
+                    _ => drop(r.reply.send(Ok(Reply::Ok))),
+                }
+            }
+        });
+        let (page, cx) = app.add_window_view(|window, cx| TodoPage::new(engine, window, cx));
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            let todo: TodoView = serde_json::from_value(serde_json::json!({
+                "todo": { "id": "todo_1", "title": "Call", "body_md": "old", "order": 0, "created_at": "2026-12-23T00:00:00Z", "updated_at": "2026-12-23T00:00:00Z" },
+                "reminders": []
+            }))
+            .unwrap();
+            let id = todo.todo.id.clone();
+            p.todos = vec![todo];
+            p.open_todo(id, window, cx);
+            type_body(p, "new text", window, cx);
+        });
+        (page, held, cx)
+    }
+
+    fn type_body(p: &mut TodoPage, text: &str, window: &mut Window, cx: &mut Context<TodoPage>) {
+        let e = p.editor.as_mut().unwrap();
+        let text = text.to_owned();
+        e.body.update(cx, |b, cx| b.set_value(text, window, cx));
+        e.dirty = true;
+    }
+
+    fn unsaved(cx: &mut VisualTestContext) -> bool {
+        cx.run_until_parked();
+        cx.update(|_, cx| !crate::unsaved::names(cx).is_empty())
+    }
+
+    fn answer(held: &Held, with: Result<Reply, EngineError>, cx: &mut VisualTestContext) {
+        let reply = (0..500).find_map(|_| {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+            held.lock().unwrap().pop()
+        });
+        reply.expect("a save was sent").send(with).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn a_todo_counts_as_unsaved_until_the_engine_has_it() {
+        let mut app = TestAppContext::single();
+        let (page, held, cx) = page(&mut app);
+        assert!(unsaved(cx));
+        page.update(cx, |p, cx| p.save_editor(cx));
+        assert!(unsaved(cx), "sent, but not saved yet");
+        answer(
+            &held,
+            Err(EngineError::new(
+                pabrica_core::ErrorCode::Internal,
+                "disk full",
+            )),
+            cx,
+        );
+        assert!(unsaved(cx), "it failed");
+        assert!(page.read_with(cx, |p, _| p.editor.as_ref().unwrap().dirty));
+        page.update(cx, |p, cx| p.save_editor(cx));
+        answer(&held, Ok(Reply::Ok), cx);
+        assert!(!unsaved(cx));
+    }
+
+    #[test]
+    fn a_save_that_fails_after_the_editor_closed_keeps_the_text() {
+        let mut app = TestAppContext::single();
+        let (page, held, cx) = page(&mut app);
+        page.update_in(cx, |p, window, cx| p.close_editor(window, cx));
+        answer(
+            &held,
+            Err(EngineError::new(
+                pabrica_core::ErrorCode::Internal,
+                "disk full",
+            )),
+            cx,
+        );
+        assert!(unsaved(cx));
+        page.update_in(cx, |p, window, cx| {
+            let id = p.todos[0].todo.id.clone();
+            p.open_todo(id, window, cx);
+            let e = p.editor.as_ref().unwrap();
+            assert_eq!(e.body.read(cx).value().as_ref(), "new text");
+            assert!(e.dirty);
+            p.save_editor(cx);
+        });
+        answer(&held, Ok(Reply::Ok), cx);
+        assert!(!unsaved(cx));
     }
 }

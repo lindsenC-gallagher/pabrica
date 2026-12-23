@@ -137,8 +137,10 @@ struct Open {
     /// The text on disk when last read or written, to tell unsaved edits and changes by others.
     /// `None`: there was no file.
     saved: Option<String>,
-    /// Texts a reload took away since the last save. Undo can bring one back, so saving it asks.
+    /// Texts a reload took away since the last save, which undo can bring back.
     replaced: Vec<String>,
+    /// Undo did, so the text may lack a change made on disk: saving it asks.
+    undone: bool,
     _sub: Subscription,
 }
 
@@ -186,6 +188,8 @@ pub struct RestPage {
     /// Unsaved text of files that are not open, by name.
     drafts: HashMap<String, disk::Draft>,
     watcher: Option<pabrica_config::DirWatcher>,
+    /// When the watched folder was made, to notice one that was deleted and made again.
+    watched: Option<std::time::SystemTime>,
     _watching: Option<gpui::Task<()>>,
     pub(crate) rows: Vec<RequestRow>,
     parse_error: Option<String>,
@@ -258,6 +262,7 @@ impl RestPage {
             open: None,
             drafts: HashMap::new(),
             watcher: None,
+            watched: None,
             _watching: None,
             rows: Vec::new(),
             parse_error: None,
@@ -408,13 +413,18 @@ impl RestPage {
             let edits = disk::Draft {
                 text: o.editor.read(cx).value().to_string(),
                 saved: o.saved.clone(),
+                replaced: o.replaced.clone(),
+                undone: o.undone,
             };
             self.drafts.insert(o.name.clone(), edits);
         }
-        let (text, saved) = match self.drafts.remove(name) {
-            Some(d) => (d.text, d.saved),
-            None => (disk.clone().unwrap_or_else(|| NEW_ENV.to_owned()), disk),
-        };
+        let draft = self.drafts.remove(name).unwrap_or_else(|| disk::Draft {
+            text: disk.clone().unwrap_or_else(|| NEW_ENV.to_owned()),
+            saved: disk,
+            replaced: Vec::new(),
+            undone: false,
+        });
+        let text = draft.text;
         let http = name != ENV_FILE;
         let lang = if http { highlight::LANGUAGE } else { "json" };
         let editor = cx.new(|cx| {
@@ -444,8 +454,9 @@ impl RestPage {
         self.open = Some(Open {
             name: name.to_owned(),
             editor,
-            saved,
-            replaced: Vec::new(),
+            saved: draft.saved,
+            replaced: draft.replaced,
+            undone: draft.undone,
             _sub: sub,
         });
         self.history = self
@@ -459,6 +470,7 @@ impl RestPage {
     }
 
     fn parse(&mut self, cx: &mut App) {
+        self.note_undone(cx);
         let Some(text) = self.text(cx) else {
             self.rows.clear();
             self.warnings.clear();
@@ -653,7 +665,7 @@ impl RestPage {
         let path = self.dir.join(&open.name);
         let on_disk = match disk::read(&path) {
             Ok(d) if d.as_ref() == Some(&text) => d,
-            Ok(d) if d != open.saved || open.replaced.contains(&text) => {
+            Ok(d) if d != open.saved || open.undone => {
                 self.ask_which(d, window, cx);
                 return;
             }
@@ -673,6 +685,7 @@ impl RestPage {
             },
             Ok(true) => {
                 open.replaced.clear();
+                open.undone = false;
                 open.saved = Some(text);
                 self.note = Some(format!("Saved {}", path.display()));
                 // The env file may have new environments.
@@ -722,6 +735,7 @@ impl RestPage {
             },
         );
         input.update(cx, |s, cx| s.focus(window, cx));
+        crate::unsaved::watch_text(&input, "a file name", cx);
         self.new_file = Some((input, sub));
         cx.notify();
     }
@@ -781,6 +795,7 @@ impl RestPage {
             s.focus(window, cx);
             s.set_selected_range(0..name.len() - EXT.len(), cx);
         });
+        crate::unsaved::watch_text(&input, "a file name", cx);
         self.renaming = Some(Renaming {
             from: name.to_owned(),
             input,
@@ -970,6 +985,7 @@ impl RestPage {
             },
         );
         input.update(cx, |s, cx| s.focus(window, cx));
+        crate::unsaved::watch_text(&input, "a secret", cx);
         self.secret_input = Some((key, input, sub));
         cx.notify();
     }

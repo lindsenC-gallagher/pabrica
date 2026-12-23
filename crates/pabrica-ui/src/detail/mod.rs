@@ -952,6 +952,7 @@ impl DetailPane {
             window,
             |this, _, ev: &InputEvent, window, cx| match ev {
                 InputEvent::PressEnter { .. } => this.save_title(window, cx),
+                InputEvent::Blur if crate::unsaved::asking(cx) => {}
                 InputEvent::Blur => {
                     this.title_edit = None;
                     cx.notify();
@@ -961,6 +962,7 @@ impl DetailPane {
         );
         self._subs.push(sub);
         input.update(cx, |s, cx| s.focus(window, cx));
+        crate::unsaved::watch_text(&input, "a row title", cx);
         self.title_edit = Some(input);
         cx.notify();
     }

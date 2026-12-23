@@ -125,12 +125,13 @@ Stream S9 writes it. It is the page a Claude session reads to learn the API. It 
 
 Quit, closing the window and the restart after a restore all go through `crates/pabrica-ui/src/unsaved.rs`. An editor registers there with `watch` (a file it can save) or `watch_text` (a box only you can send).
 
-- **From the window:** it names what is unsaved and offers **Save all**, **Quit without saving** and **Cancel**. Enter and Esc cancel. Save all follows each editor's own rules, so a file that changed on disk still asks. It never quits while something is left.
-- **From the API:** `pabrica::Quit` answers `forbidden` and names what is unsaved (`ScreenContext::unsaved`). There is no way to force it. `scripts/watch.ps1` stops there and never kills pabrica.
-- **Counted:** REST files, the open todo, a settings field, new row and new task forms, row descriptions, replies, answers, sign-off notes and chat messages.
-- **Not covered:** Windows logging off or shutting down (`later.md`), a timesheet hours box, and a row title being edited.
+- **From the window:** it names what is unsaved and offers **Save all**, **Quit without saving** and **Cancel**. Enter and Esc cancel. Save all follows each editor's own rules, so a file that changed on disk still asks. It never quits while something is left. An open form, such as New row, is kept under the question. A todo counts until the engine has saved it; if that fails, the text is kept and comes back when you open the todo.
+- **From the API:** `pabrica::Quit` answers `forbidden` and names what is unsaved (`ScreenContext::unsaved`). There is no way to force it. `scripts/watch.ps1` stops there and never kills pabrica. It looks only at your own window, not at a `--demo` one or a running `api` call.
+- **Counted:** REST files and name boxes, a secret being typed (never its text), the open todo and the todo prompts, a settings field (also one with a refused value, or still being saved), new row and new task forms, row titles and descriptions, replies, answers, sign-off notes and chat messages.
+- **A box that saves when it loses the keys** does not do so while the question is up (`asking`), so **Quit without saving** saves nothing.
+- **Not covered:** Windows logging off or shutting down (`later.md`), and a timesheet hours box.
 
-Tests: `quitting_asks_only_while_something_is_unsaved`, `save_all_goes_only_when_everything_was_saved`, `typed_text_counts_until_it_is_sent`, `every_unsaved_file_is_named_and_saved_before_quitting`, `a_socket_client_cannot_quit_over_unsaved_text`.
+Tests: `quitting_asks_only_while_something_is_unsaved`, `save_all_goes_only_when_everything_was_saved`, `typed_text_counts_until_it_is_sent`, `the_question_leaves_the_form_it_is_about_open`, `save_all_works_with_a_form_open`, `a_todo_counts_as_unsaved_until_the_engine_has_it`, `a_save_that_fails_after_the_editor_closed_keeps_the_text`, `every_unsaved_file_is_named_and_saved_before_quitting`, `a_socket_client_cannot_quit_over_unsaved_text`.
 
 ## Acceptance criteria
 

@@ -14,6 +14,8 @@ pub(super) struct Draft {
     pub text: String,
     /// The text on disk it started from, as in [`Open::saved`].
     pub saved: Option<String>,
+    pub replaced: Vec<String>,
+    pub undone: bool,
 }
 
 /// Windows takes names that differ only in case for one file.
@@ -82,12 +84,21 @@ impl RestPage {
         .detach();
     }
 
+    fn folder_made(&self) -> Option<std::time::SystemTime> {
+        let m = std::fs::metadata(&self.dir).ok().filter(|m| m.is_dir())?;
+        // Some disks do not keep it; then only a folder that is missing is noticed.
+        Some(m.created().unwrap_or(std::time::UNIX_EPOCH))
+    }
+
     /// Starts watching, and again when the folder went and came back.
     pub(super) fn keep_watching(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.dir.is_dir() {
+        let made = self.folder_made();
+        if made != self.watched {
             self.watcher = None;
-        } else if self.watcher.is_none() {
+        }
+        if made.is_some() && self.watcher.is_none() {
             self.watch(window, cx);
+            self.watched = self.watcher.as_ref().and(made);
         }
         if self._watching.is_none() {
             self._watching = Some(cx.spawn_in(window, async move |this, cx| {
@@ -96,7 +107,7 @@ impl RestPage {
                         .timer(std::time::Duration::from_secs(5))
                         .await;
                     let look = this.update_in(cx, |p, window, cx| {
-                        if p.watcher.is_some() != p.dir.is_dir() {
+                        if p.watched != p.folder_made() {
                             p.keep_watching(window, cx);
                             p.reload(window, cx);
                         }
@@ -106,6 +117,18 @@ impl RestPage {
                     }
                 }
             }));
+        }
+    }
+
+    /// Notes when undo brings back a text from before a reload. Called on every change.
+    pub(super) fn note_undone(&mut self, cx: &App) {
+        if let Some(o) = &mut self.open {
+            let now = o.editor.read(cx).value();
+            if o.replaced.iter().any(|t| t == now.as_ref()) {
+                o.undone = true;
+            } else if o.saved.as_deref() == Some(now.as_ref()) {
+                o.undone = false;
+            }
         }
     }
 
@@ -221,7 +244,9 @@ impl RestPage {
             v.snapshot(&old, cursor);
         }
         o.saved = Some(text.clone());
+        o.replaced.retain(|t| *t != text);
         o.replaced.push(old);
+        o.undone = false;
         editor.update(cx, |e, cx| {
             e.replace_all(text, window, cx);
             e.set_cursor_position(at, window, cx);
@@ -243,6 +268,7 @@ impl RestPage {
         let Some(name) = self.open_name().map(str::to_owned) else {
             return;
         };
+        crate::unsaved::save_asked(cx);
         let gone = disk.is_none();
         self.note = Some(match gone {
             true => format!("{name} was deleted on disk, so nothing was saved yet."),
@@ -323,6 +349,7 @@ impl RestPage {
         if let Some(o) = self.open.as_mut().filter(|o| o.name == name) {
             o.saved = disk;
             o.replaced.clear();
+            o.undone = false;
             self.save(window, cx);
         }
     }

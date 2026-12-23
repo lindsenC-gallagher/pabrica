@@ -17,7 +17,10 @@ function Test-Watched([string]$path) {
 
 # False when pabrica stays open: it has unsaved text, or it is waiting for an answer. Never kills it.
 function Stop-Pabrica {
-    $running = Get-Process pabrica -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
+    # Only the user's own window: not a --demo one, nor an `api` call that is still running.
+    $running = Get-CimInstance Win32_Process -Filter "Name = 'pabrica.exe'" |
+        Where-Object { $_.ExecutablePath -eq $exe -and $_.CommandLine -match '^\s*("[^"]*"|\S+)\s*(--restarted)?\s*$' } |
+        ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
     if (-not $running) { return $true }
     $answer = & $exe api app.action '{"name":"pabrica::Quit"}' 2>&1
     if ($LASTEXITCODE -ne 0) { Write-Host "pabrica stays open: $answer" -ForegroundColor Yellow; return $false }

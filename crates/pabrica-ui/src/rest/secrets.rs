@@ -357,6 +357,7 @@ impl RestPage {
             if disk.is_some() && d.saved == on_disk {
                 d.saved = disk.clone();
             }
+            d.replaced.clear();
             if let Some(t) = edit(&d.text) {
                 d.text = t;
                 shown = true;

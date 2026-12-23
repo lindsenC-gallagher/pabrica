@@ -1403,3 +1403,79 @@ fn make_secret_warns_when_the_file_has_another_name_on_disk() {
         );
     }
 }
+
+/// Undo, then one more letter: the text is a new one, but still without the outside change.
+#[test]
+fn a_save_after_undo_and_more_typing_still_asks() {
+    for through in ["typing", "another file", "save all"] {
+        let mut app = gpui::TestAppContext::single();
+        let app = &mut app;
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a.http");
+        std::fs::write(&a, LISTED).unwrap();
+        std::fs::write(d.path().join("b.http"), LISTED).unwrap();
+        let (page, cx) = open(app, d.path().to_path_buf());
+        let theirs = format!("{LISTED}# theirs\n");
+        std::fs::write(&a, &theirs).unwrap();
+        page.update_in(cx, |p, window, cx| {
+            p.reload(window, cx);
+            p.focus_editor(window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("ctrl-z");
+        if through != "typing" {
+            page.update_in(cx, |p, window, cx| {
+                p.open_file("b.http", window, cx);
+                p.open_file("a.http", window, cx);
+            });
+        }
+        type_at_end(&page, cx, "x");
+        page.update_in(cx, |p, window, cx| match through {
+            "save all" => p.save_all(window, cx),
+            _ => p.save(window, cx),
+        });
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), theirs, "{through}");
+        assert!(asks(cx), "{through}");
+        page.update_in(cx, |p, window, cx| {
+            gpui_component::WindowExt::close_all_dialogs(window, cx);
+            p.save_over("a.http", Some(theirs.clone()), window, cx);
+        });
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), format!("{LISTED}x"));
+        // Answered once, so the next save does not ask.
+        type_at_end(&page, cx, "y");
+        page.update_in(cx, |p, window, cx| p.save(window, cx));
+        assert!(!asks(cx));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), format!("{LISTED}xy"));
+    }
+}
+
+#[test]
+fn a_folder_made_again_between_two_checks_is_watched() {
+    let mut app = gpui::TestAppContext::single();
+    let app = &mut app;
+    let d = tempfile::tempdir().unwrap();
+    let rest = d.path().join("rest");
+    std::fs::create_dir(&rest).unwrap();
+    let (page, cx) = open(app, rest.clone());
+    page.update_in(cx, |p, window, cx| p.keep_watching(window, cx));
+    std::fs::remove_dir(&rest).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    std::fs::create_dir(&rest).unwrap();
+    std::fs::write(rest.join("a.http"), LISTED).unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    cx.run_until_parked();
+    assert_eq!(
+        page.read_with(cx, |p, _| p.open_name().map(str::to_owned)),
+        Some("a.http".into())
+    );
+    std::fs::write(rest.join("a.http"), "GET https://new\n").unwrap();
+    let seen = (0..300).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        page.read_with(cx, |p, cx| {
+            p.text(cx).as_deref() == Some("GET https://new\n")
+        })
+    });
+    assert!(seen, "the new folder is watched");
+}
