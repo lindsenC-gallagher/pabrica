@@ -695,21 +695,22 @@ impl BoardView {
         let on = self.selected_task().and_then(|id| {
             let (_, t) = self.task_view(&id)?;
             match nav::mine(t) {
-                true => Some(id.clone()),
-                false => t.waiting_for.clone(),
+                true => t.session.as_ref().map(|s| s.id.clone()),
+                false => t.waits_on.as_ref()?.yours.clone(),
             }
         });
         if let Some(id) = on {
-            self.hand_back_on(&id, cx);
+            self.hand_back_session(id, cx);
         }
     }
 
-    pub(crate) fn hand_back_on(&mut self, id: &TaskId, cx: &mut Context<Self>) {
-        let held = self.task_view(id).filter(|(_, t)| nav::mine(t));
-        if let Some(s) = held.and_then(|(_, t)| t.session.as_ref()) {
-            let cmd = Command::SessionHandBack { id: s.id.clone() };
-            self.send(vec![cmd], "Handed back", cx);
-        }
+    pub(crate) fn hand_back_session(
+        &mut self,
+        id: pabrica_core::SessionId,
+        cx: &mut Context<Self>,
+    ) {
+        let cmd = Command::SessionHandBack { id };
+        self.send(vec![cmd], "Handed back", cx);
     }
 
     pub(crate) fn show_task(&mut self, id: TaskId, cx: &mut Context<Self>) {

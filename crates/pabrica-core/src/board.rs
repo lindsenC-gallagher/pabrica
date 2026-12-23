@@ -115,6 +115,22 @@ pub struct TaskView {
     /// Available, but this task of its row has to end first (the scheduler's `row_busy`).
     #[serde(default)]
     pub waiting_for: Option<TaskId>,
+    /// More about `waiting_for`, whose row may not be on the board.
+    #[serde(default)]
+    pub waits_on: Option<WaitsOn>,
+}
+
+/// What a card says about the task it waits for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitsOn {
+    /// Its short name, like `T3`.
+    pub name: String,
+    /// I have this session of it: it waits until I hand it back.
+    #[serde(default)]
+    pub yours: Option<SessionId>,
+    /// It is on another row, and all rows of this repo share one checkout.
+    #[serde(default)]
+    pub repo: Option<RepoId>,
 }
 
 impl TaskView {
@@ -262,6 +278,8 @@ pub struct BoardSource<'a> {
     pub paused: bool,
     /// `orchestrator.manual_kinds`: unassigned tasks of these kinds never start on their own.
     pub manual_kinds: &'a BTreeSet<TaskKind>,
+    /// Repos whose rows share one checkout, so one row works there at a time.
+    pub in_place: HashSet<RepoId>,
 }
 
 /// For a `BoardSource` with no manual kinds.
@@ -298,9 +316,15 @@ impl BoardSource<'_> {
         }
     }
 
-    fn i_have_session_of(&self, task: &TaskId) -> bool {
+    fn my_session_of(&self, task: &TaskId) -> Option<&Session> {
         (self.sessions.iter())
-            .any(|s| s.state == SessionState::Interactive && s.task_id.as_ref() == Some(task))
+            .find(|s| s.state == SessionState::Interactive && s.task_id.as_ref() == Some(task))
+    }
+
+    /// The row's repo, when all its rows work in one checkout.
+    fn shared_repo(&self, row: &RowId) -> Option<&RepoId> {
+        let repo = self.rows.iter().find(|r| &r.id == row)?.repo.as_ref()?;
+        self.in_place.contains(repo).then_some(repo)
     }
 
     pub fn task_view(&self, task: Task) -> TaskView {
@@ -315,17 +339,28 @@ impl BoardSource<'_> {
             && !task.is_assigned_to_me()
             && (task.assignee.is_some() || !self.manual_kinds.contains(&task.kind));
         let queue_paused = self.paused && ready;
-        // One that needs my answer comes before one that is running.
-        let waiting_for = (self.tasks.iter())
-            .filter(|t| ready && !self.paused && t.row_id == task.row_id)
-            .filter(|t| t.holds_row() || self.i_have_session_of(&t.id))
+        // My own session comes first, then this row, then one that needs my answer.
+        let shared = self.shared_repo(&task.row_id);
+        let blocker = (self.tasks.iter())
+            .filter(|_| ready && !self.paused)
+            .filter(|t| t.holds_row() || self.my_session_of(&t.id).is_some())
+            .filter(|t| {
+                t.row_id == task.row_id
+                    || (shared.is_some() && self.shared_repo(&t.row_id) == shared)
+            })
             .max_by_key(|t| {
                 (
-                    self.i_have_session_of(&t.id),
+                    self.my_session_of(&t.id).is_some(),
+                    t.row_id == task.row_id,
                     t.status == TaskStatus::Blocked,
                 )
-            })
-            .map(|t| t.id.clone());
+            });
+        let waiting_for = blocker.map(|t| t.id.clone());
+        let waits_on = blocker.map(|t| WaitsOn {
+            name: t.short_ref(),
+            yours: self.my_session_of(&t.id).map(|s| s.id.clone()),
+            repo: shared.filter(|_| t.row_id != task.row_id).cloned(),
+        });
         let mut view = TaskView {
             task,
             assignee_name: None,
@@ -333,6 +368,7 @@ impl BoardSource<'_> {
             available,
             queue_paused,
             waiting_for,
+            waits_on,
         };
         view.assignee_name = view.worker().map(|id| {
             self.agents

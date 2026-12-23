@@ -93,6 +93,7 @@ impl FakeState {
             snoozed: Default::default(),
             paused: self.paused,
             manual_kinds: &crate::board::NO_MANUAL_KINDS,
+            in_place: Default::default(),
         }
     }
 

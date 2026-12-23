@@ -155,6 +155,9 @@ impl Core {
                 self.state.on_work_item_written(&task, wi, result, now)
             }
             Internal::Pushed { row, result } => self.state.on_push(&row, result, now),
+            Internal::WorkspaceLeft(row) => {
+                self.state.removing.remove(&row);
+            }
             Internal::WorkspaceKept { row, path, why } => {
                 self.state.notify(
                     NotificationKind::RowClosed,
@@ -172,6 +175,7 @@ impl Core {
                 size,
                 reply,
             } => {
+                self.state.terminal_opened(&row);
                 let r = workspace
                     .map_err(|e| EngineError::new(ErrorCode::Internal, e))
                     .and_then(|(ws, container)| {
@@ -199,6 +203,9 @@ impl Core {
                 size,
                 reply,
             } => {
+                if let Some(row) = self.state.row_of_session(&session) {
+                    self.state.terminal_opened(&row);
+                }
                 let r = match container {
                     Ok(c) => self.open_session_terminal(session, size, Some(c), now),
                     // The session is still with who had it. Docker may not be up yet at sign-in.

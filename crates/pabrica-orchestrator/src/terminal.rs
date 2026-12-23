@@ -168,10 +168,14 @@ impl State {
             return;
         };
         let target = EntityRef::Task(task.id.clone());
+        let place = match self.shared_repo(&task.row_id) {
+            Some(repo) => format!("in the repo {repo}, whose rows share one folder,"),
+            None => "on this row".to_owned(),
+        };
         self.notify(
             NotificationKind::Custom,
             format!("Your Claude session is still open: {}", task.title),
-            "The task is done, and your session was left as it is. No agent starts on this row until you hand it back.".into(),
+            format!("The task is done, and your session was left as it is. No agent starts {place} until you hand it back."),
             Some(target.clone()),
             vec![crate::state::open_action(target)],
             format!("kept-open:{id}"),
@@ -197,21 +201,77 @@ impl State {
     pub fn rows_i_am_in(&self) -> std::collections::HashSet<RowId> {
         let mut rows = self.rows_with_my_claude();
         rows.extend(self.terms.values().map(|t| t.row.clone()));
+        rows.extend(self.opening.iter().cloned());
         rows
     }
 
-    /// Every removal of a row's folder goes through here: it waits until I am out of it.
+    /// Rows no agent may start on: I am there with Claude, or the folder is being given up.
+    pub fn rows_closed_to_agents(&self) -> std::collections::HashSet<RowId> {
+        let mut rows = self.rows_with_my_claude();
+        rows.extend(self.removing.iter().cloned());
+        rows
+    }
+
+    /// My Claude works in the folder of `row`: on that row, or on another one of a repo with
+    /// one shared checkout.
+    pub(crate) fn i_keep_agents_off(&self, row: &RowId) -> bool {
+        let shared = self.shared_repo(row);
+        (self.rows_with_my_claude().iter())
+            .any(|r| r == row || (shared.is_some() && self.shared_repo(r) == shared))
+    }
+
+    /// The row's repo, when all its rows work in one checkout.
+    fn shared_repo(&self, row: &RowId) -> Option<&RepoId> {
+        let repo = self.row(row).ok()?.repo.as_ref()?;
+        self.in_place.contains(repo).then_some(repo)
+    }
+
+    /// Before a terminal opens on `row`. Its folder is then kept until [`Self::terminal_opened`].
+    pub(crate) fn terminal_opens(&mut self, row: &RowId) -> Result<(), EngineError> {
+        if self.removing.contains(row) {
+            let why = "The folder of this row is being removed. Try again in a moment.";
+            return Err(EngineError::new(ErrorCode::Conflict, why));
+        }
+        self.opening.push(row.clone());
+        Ok(())
+    }
+
+    /// The terminal is open, or it failed.
+    pub(crate) fn terminal_opened(&mut self, row: &RowId) {
+        if let Some(i) = self.opening.iter().position(|r| r == row) {
+            self.opening.swap_remove(i);
+        }
+    }
+
+    /// Every removal of a row's folder goes through here: it waits until I am out of it, and
+    /// until it has ended no terminal opens there.
     pub(crate) fn free_workspace(&mut self, row: &Row) {
         if self.rows_i_am_in().contains(&row.id) {
             self.remove_later.push(row.id.clone());
-        } else {
+            self.save_remove_later();
+        } else if self.removing.insert(row.id.clone()) {
             (self.out.effects).push(Effect::RemoveWorkspace(row.clone()));
         }
     }
 
+    fn save_remove_later(&mut self) {
+        let v = serde_json::to_value(&self.remove_later).unwrap_or_default();
+        self.kv(crate::state::kv::REMOVE_LATER, v);
+    }
+
     /// Removes the folders that waited for me. A row that opened again keeps its folder.
     pub fn free_left_workspaces(&mut self) {
-        for id in std::mem::take(&mut self.remove_later) {
+        let mine = self.rows_i_am_in();
+        let closed = |s: &Self, id: &RowId| s.row(id).is_ok_and(|r| !r.is_open());
+        let (wait, done): (Vec<_>, Vec<_>) = std::mem::take(&mut self.remove_later)
+            .into_iter()
+            .partition(|id| mine.contains(id) && closed(self, id));
+        self.remove_later = wait;
+        if done.is_empty() {
+            return;
+        }
+        self.save_remove_later();
+        for id in done {
             if let Some(r) = self.row(&id).ok().filter(|r| !r.is_open()).cloned() {
                 self.free_workspace(&r);
             }

@@ -1043,10 +1043,14 @@ impl DetailPane {
             );
             let why = "The shell opens in its place. What you typed and did not send is lost. The conversation is kept.";
             let me = cx.weak_entity();
+            let asked = self.terminal.as_ref().map(|(t, _)| t.entity_id());
             return ask::closes_mine((title, why.into()), window, cx, move |window, cx| {
                 let _ = me.update(cx, |p, cx| {
-                    p.hand_back(cx);
-                    p.open_shell(window, cx)
+                    // The pane may show another task by now: that one was not asked about.
+                    if p.terminal.as_ref().map(|(t, _)| t.entity_id()) == asked {
+                        p.hand_back(cx);
+                        p.open_shell(window, cx)
+                    }
                 });
             });
         }

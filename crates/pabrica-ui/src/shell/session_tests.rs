@@ -387,6 +387,30 @@ fn a_card_that_waits_for_my_session_says_so_and_hands_it_back_by_button_or_key()
     });
 }
 
+#[test]
+fn a_yes_to_the_shell_never_closes_the_claude_of_another_task() {
+    in_styles(|style| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx, held) = restart(&mut app);
+        use_style(style, cx);
+        let pane = board_pane(&ws, cx);
+        let focus = pane.read_with(cx, |p, cx| p.focus_handle(cx));
+        cx.update(|w, cx| w.focus(&focus, cx));
+        cx.simulate_keystrokes("ctrl-t");
+        settle(cx);
+        let other = held[1].clone();
+        let task = DetailTarget::Task(other.task_id.clone().unwrap());
+        pane.update(cx, |p, cx| p.open(task, cx));
+        settle(cx);
+        pane.update_in(cx, |p, w, cx| p.take_over(w, cx));
+        settle(cx);
+        cx.simulate_keystrokes("alt-y");
+        settle(cx);
+        assert!(pane.read_with(cx, |p, _| p.terminal().is_some() && !p.shell()));
+        assert_eq!(state_of(&ws, &other.id, cx), SessionState::Interactive);
+    });
+}
+
 /// The board with its first taken-over session open in the pane, and that session.
 fn mine_on_board(
     app: &mut gpui::TestAppContext,

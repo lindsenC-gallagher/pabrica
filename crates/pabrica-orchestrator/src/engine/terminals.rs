@@ -205,6 +205,17 @@ impl Core {
         opened
     }
 
+    /// Before my terminal opens on a session: the folder whose dev container it needs, if any.
+    pub(super) fn session_terminal_opens(
+        &mut self,
+        id: &SessionId,
+    ) -> Result<Option<std::path::PathBuf>, EngineError> {
+        if let Some(row) = self.state.row_of_session(id) {
+            self.state.terminal_opens(&row)?;
+        }
+        Ok(self.container_folder(id))
+    }
+
     /// The folder whose dev container a session runs in, when its repo runs in one.
     pub(super) fn container_folder(&self, id: &SessionId) -> Option<std::path::PathBuf> {
         let s = self.state.session(id)?;

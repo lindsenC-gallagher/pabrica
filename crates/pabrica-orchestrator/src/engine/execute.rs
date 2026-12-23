@@ -656,11 +656,14 @@ impl Core {
             TerminalOpen {
                 target: TerminalTarget::Shell { row },
                 size,
-            } => match self.state.row(&row) {
-                Ok(r) => {
-                    self.open_shell(r.clone(), size, reply);
-                    return;
-                }
+            } => match self.state.row(&row).cloned() {
+                Ok(r) => match self.state.terminal_opens(&row) {
+                    Ok(()) => {
+                        self.open_shell(r, size, reply);
+                        return;
+                    }
+                    Err(e) => Err(e),
+                },
                 Err(e) => Err(e),
             },
             TerminalOpen {
@@ -687,8 +690,9 @@ impl Core {
             TerminalOpen {
                 target: TerminalTarget::Session { id },
                 size,
-            } => match self.container_folder(&id) {
-                Some(folder) => {
+            } => match self.session_terminal_opens(&id) {
+                Err(e) => Err(e),
+                Ok(Some(folder)) => {
                     let (tx, deps) = (self.tx.clone(), self.deps.clone());
                     tokio::spawn(async move {
                         let container = deps.containers.attach(&folder).await;
@@ -701,7 +705,14 @@ impl Core {
                     });
                     return;
                 }
-                None => self.open_session_terminal(id, size, None, now),
+                Ok(None) => {
+                    let row = self.state.row_of_session(&id);
+                    let r = self.open_session_terminal(id, size, None, now);
+                    if let Some(row) = row {
+                        self.state.terminal_opened(&row);
+                    }
+                    r
+                }
             },
             TerminalInput { id, bytes } => self.to_terminal(id, PtyInput::Bytes(bytes)),
             TerminalResize { id, size } => {

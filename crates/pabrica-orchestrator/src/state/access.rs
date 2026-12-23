@@ -54,6 +54,7 @@ impl State {
             snoozed: self.task_snoozes.keys().cloned().collect(),
             paused: self.paused,
             manual_kinds: &self.manual_kinds,
+            in_place: self.in_place.clone(),
         }
     }
 

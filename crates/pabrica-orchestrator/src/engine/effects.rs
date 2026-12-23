@@ -279,8 +279,9 @@ impl Core {
             .iter()
             .filter(|r| r.is_open())
             .map(|r| r.id.clone())
-            // I may still work in a closed row's clone.
+            // I may still work in a closed row's clone, or it is on its way back to its main branch.
             .chain(self.state.rows_i_am_in())
+            .chain(self.state.removing.iter().cloned())
             .collect();
         self.state.pools = cfg
             .repos
@@ -374,11 +375,12 @@ impl Core {
                 tokio::spawn(async move {
                     let cfg = deps.config.current();
                     let repo = row.repo.as_ref().and_then(|r| cfg.repo(r)).cloned();
-                    match deps
+                    let removed = deps
                         .workspaces
                         .remove(&row, repo.as_ref(), merged, untrusted)
-                        .await
-                    {
+                        .await;
+                    let _ = tx.send(Internal::WorkspaceLeft(row.id.clone()));
+                    match removed {
                         Ok(()) => {}
                         Err(crate::WorkspaceError::Kept { path, why }) => {
                             let row = Box::new(row);

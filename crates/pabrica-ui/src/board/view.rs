@@ -1415,11 +1415,8 @@ fn card(
                 ),
         );
     }
-    if let Some(d) =
-        (t.waiting_for.as_ref()).and_then(|w| row.tasks.iter().find(|x| &x.task.id == w))
-    {
-        let (wait_id, name) = (d.task.id.clone(), d.task.short_ref());
-        let mine = super::nav::mine(d);
+    if let Some((wait_id, on)) = t.waiting_for.clone().zip(t.waits_on.as_ref()) {
+        let (name, yours) = (on.name.clone(), on.yours.clone());
         card = card.child(
             h_flex()
                 .gap_x_1()
@@ -1427,7 +1424,11 @@ fn card(
                 .items_center()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(if mine { "You have" } else { "Waiting for" })
+                .child(if yours.is_some() {
+                    "You have"
+                } else {
+                    "Waiting for"
+                })
                 .child(
                     Button::new(SharedString::from(format!("waits-{}", id.0)))
                         .debug_selector({
@@ -1438,14 +1439,25 @@ fn card(
                         .when(selected, |b| b.child(crate::keymap::key_hint("W")))
                         .xsmall()
                         .ghost()
-                        .tooltip(format!("Agents do one task per row at a time. Open {name}"))
+                        .tooltip(match &on.repo {
+                            Some(r) => {
+                                format!(
+                                    "All rows of {r} share one folder, one at a time. Open {name}"
+                                )
+                            }
+                            None => format!("Agents do one task per row at a time. Open {name}"),
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.show_task(wait_id.clone(), cx)
                         })),
                 )
-                .children(mine.then(|| {
-                    let (dep, back) = (d.task.id.clone(), format!("back-{}", id.0));
+                .children((on.repo.as_ref()).map(|r| {
+                    let line = div().max_w_full().truncate().child(format!("in {r}"));
+                    line.debug_selector(|| format!("shared-{}", id.0))
+                }))
+                .children(yours.map(|session| {
+                    let back = format!("back-{}", id.0);
                     Button::new(SharedString::from(back.clone()))
                         .debug_selector(move || back.clone())
                         .label("Hand back")
@@ -1457,7 +1469,7 @@ fn card(
                         .tooltip("Closes your Claude, so an agent can start here")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.hand_back_on(&dep, cx)
+                            this.hand_back_session(session.clone(), cx)
                         }))
                 })),
         );

@@ -203,7 +203,7 @@ impl State {
             .chain(self.retry_at.keys())
             .cloned()
             .collect();
-        let yours = self.rows_with_my_claude();
+        let yours = self.rows_closed_to_agents();
         let (picked, skips) = crate::scheduler::plan_explained(&SchedInput {
             rows: &self.rows,
             tasks: &self.tasks,

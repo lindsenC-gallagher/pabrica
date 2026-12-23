@@ -185,6 +185,8 @@ enum Internal {
         row: RowId,
         result: Result<crate::PushOutcome, String>,
     },
+    /// The removal of a closed row's folder has ended, whether it went or not.
+    WorkspaceLeft(RowId),
     WorkspaceKept {
         row: Box<Row>,
         path: String,

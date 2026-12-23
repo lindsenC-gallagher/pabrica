@@ -141,8 +141,12 @@ pub struct State {
     pub end_later: HashSet<SessionId>,
     /// Set while a window command runs that asked me before it closes my Claude.
     pub may_close: bool,
-    /// Closed rows whose folder goes once I am out of it.
+    /// Closed rows whose folder goes once I am out of it. Saved: no other folder goes at start.
     pub remove_later: Vec<RowId>,
+    /// Rows a terminal of mine is opening on, once for each terminal.
+    pub opening: Vec<RowId>,
+    /// Rows whose folder or clone is being given up right now.
+    pub removing: HashSet<RowId>,
     /// Sessions I have whose terminal ended by itself, and when they go back. A shutdown can end
     /// `claude` before pabrica, and those are still mine at the next start.
     pub gone_at: HashMap<SessionId, Timestamp>,
@@ -237,6 +241,7 @@ pub(crate) mod kv {
     pub const PENDING_PROMPTS: &str = "tasks.pending_prompt";
     pub const SNOOZED_TASKS: &str = "tasks.snoozed";
     pub const BOARD_FILTER: &str = "ui.board_filter";
+    pub const REMOVE_LATER: &str = "rows.remove_later";
     /// YOLO tasks whose one auto-answered question is spent (U9).
     pub const YOLO_NUDGED: &str = "yolo.nudged";
     /// The last row and task short ref numbers, `[rows, tasks]`.
@@ -302,7 +307,13 @@ impl State {
             terms: HashMap::new(),
             end_later: HashSet::new(),
             may_close: false,
-            remove_later: Vec::new(),
+            remove_later: loaded
+                .kv
+                .get(kv::REMOVE_LATER)
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
+            opening: Vec::new(),
+            removing: HashSet::new(),
             gone_at: HashMap::new(),
             finishing: HashSet::new(),
             pending_prompt: loaded
@@ -486,20 +497,9 @@ impl State {
             })
             .map(|s| s.id.clone())
             .collect();
-        let handed: HashSet<RowId> = (old.iter())
-            .filter_map(|id| self.row_of_session(id))
-            .collect();
         for id in old {
             self.hand_back(&id, now);
             self.tell_handed_back(&id, now);
-        }
-        // I was still in these folders at the last quit, so they were left.
-        let left: Vec<Row> = (self.rows.iter())
-            .filter(|r| !r.is_open() && handed.contains(&r.id))
-            .cloned()
-            .collect();
-        for r in left {
-            self.free_workspace(&r);
         }
         for i in 0..self.sessions.len() {
             if !is_running(&self.sessions[i]) {
@@ -513,6 +513,11 @@ impl State {
                 continue;
             };
             if self.tasks[ti].status != TaskStatus::InProgress {
+                continue;
+            }
+            if self.i_keep_agents_off(&self.tasks[ti].row_id) {
+                let id = self.tasks[ti].id.clone();
+                let _ = self.move_task(&id, TaskStatus::Waiting, TransitionCause::Requeue, now);
                 continue;
             }
             match (

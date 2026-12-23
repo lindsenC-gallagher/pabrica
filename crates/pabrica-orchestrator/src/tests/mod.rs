@@ -138,6 +138,8 @@ impl AgentDriver for LiveDriver {
 #[derive(Default)]
 struct FakeWorkspaces {
     removed: Mutex<Vec<RowId>>,
+    /// How long `remove` takes, like `git worktree remove` on a big folder.
+    remove_delay: Mutex<Duration>,
     /// How long `ensure` takes, like a `git fetch` over a slow VPN.
     delay: Mutex<Duration>,
     pushed: Mutex<Vec<RowId>>,
@@ -231,6 +233,8 @@ impl Workspaces for Arc<FakeWorkspaces> {
         _merged: bool,
         _untrusted: bool,
     ) -> Result<(), WorkspaceError> {
+        let delay = *self.remove_delay.lock().unwrap();
+        tokio::time::sleep(delay).await;
         self.removed.lock().unwrap().push(row.id.clone());
         Ok(())
     }

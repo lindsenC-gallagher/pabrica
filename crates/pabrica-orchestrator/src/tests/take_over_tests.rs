@@ -580,3 +580,184 @@ async fn a_session_of_a_closed_task_is_handed_back_at_start_and_named() {
     let told = h.notifications().await;
     assert!(told.iter().any(|n| n.title.contains("of a closed task")));
 }
+
+fn shell_on(row: &RowId) -> Command {
+    Command::TerminalOpen {
+        target: TerminalTarget::Shell { row: row.clone() },
+        size: SIZE,
+    }
+}
+
+impl H {
+    /// Closes every open task of my one row but `keep`.
+    async fn close_others(&self, keep: &TaskId) {
+        for t in self.tasks().await.iter().filter(|t| t.is_open()) {
+            if t.id != *keep {
+                self.call(close(&t.id)).await;
+            }
+        }
+    }
+
+    async fn row_closed_itself(&self) {
+        let closed = |n: &Notification| n.kind == NotificationKind::RowClosed;
+        self.until(|| async { self.notifications().await.iter().any(closed) })
+            .await;
+    }
+
+    fn removed(&self) -> Vec<RowId> {
+        self.ws.removed.lock().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn a_folder_is_kept_while_a_shell_is_still_opening_in_it() {
+    let h = H::new();
+    let (task, ..) = h.take_over_one().await;
+    let (pty, row) = (h.take_pty(), h.task(&task).await.row_id);
+    h.close_others(&task).await;
+    *h.ws.delay.lock().unwrap() = Duration::from_millis(400);
+    let (engine, open) = (h.engine.clone(), shell_on(&row));
+    let shell = tokio::spawn(async move { engine.call(open).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    h.call(close(&task)).await;
+    gone(pty);
+    h.row_closed_itself().await;
+    let Ok(Reply::Terminal { id }) = shell.await.unwrap() else {
+        panic!("no shell");
+    };
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(h.removed(), [], "my shell opened in it");
+    h.call(Command::TerminalClose { id }).await;
+    gone(h.take_pty());
+    h.until(|| async { h.removed() == [row.clone()] }).await;
+}
+
+#[tokio::test]
+async fn no_terminal_opens_in_a_folder_that_is_being_removed() {
+    let h = H::new();
+    let (task, session, _) = h.take_over_one().await;
+    let (pty, row) = (h.take_pty(), h.task(&task).await.row_id);
+    h.close_others(&task).await;
+    *h.ws.remove_delay.lock().unwrap() = Duration::from_millis(400);
+    h.call(close(&task)).await;
+    gone(pty);
+    h.row_closed_itself().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(h.removed(), [], "the removal still runs");
+    for cmd in [shell_on(&row), open(&session)] {
+        let e = h.engine.call(cmd).await.unwrap_err();
+        assert!(e.message.contains("being removed"), "{e}");
+    }
+    h.until(|| async { h.removed() == [row.clone()] }).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(matches!(
+        h.call(shell_on(&row)).await,
+        Reply::Terminal { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_folder_my_shell_kept_goes_after_a_restart_and_one_i_closed_by_hand_is_kept() {
+    let store = Arc::new(MemoryStore::new());
+    let h = H::with(store.clone(), LiveDriver::default(), config());
+    let (task, ..) = h.take_over_one().await;
+    let (pty, row) = (h.take_pty(), h.task(&task).await.row_id);
+    h.call(shell_on(&row)).await;
+    h.close_others(&task).await;
+    h.call(close(&task)).await;
+    gone(pty);
+    h.row_closed_itself().await;
+    h.engine.stopping();
+    gone(h.take_pty());
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(h.removed(), []);
+    drop(h);
+    let h = H::with(store, LiveDriver::default(), config());
+    h.until(|| async { h.removed() == [row.clone()] }).await;
+
+    // Closed by hand while I had a session of a task that is done: nothing asked for a removal.
+    let store = Arc::new(MemoryStore::new());
+    let (h, task, session, ..) = on_a_fix(store.clone()).await;
+    h.call(done(&task)).await;
+    let id = h.task(&task).await.row_id;
+    h.engine.stopping();
+    h.call(Command::RowClose { id }).await;
+    drop(h);
+    let h = H::with(store, LiveDriver::default(), config());
+    assert_eq!(h.session(&session).await.state, SessionState::Ended);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(h.removed(), []);
+}
+
+#[tokio::test]
+async fn at_start_no_agent_goes_on_beside_my_claude() {
+    for other_row in [false, true] {
+        let mut cfg = config();
+        if other_row {
+            cfg.repos[0].isolation = pabrica_config::Isolation::InPlace;
+        }
+        let store = Arc::new(MemoryStore::new());
+        let h = H::with(store.clone(), LiveDriver::default(), cfg.clone());
+        let (task, mine, _) = h.take_over_one().await;
+        let row = h.task(&task).await.row_id;
+        if other_row {
+            h.feature("next door").await;
+        }
+        let all = h.tasks().await;
+        let mut next = (all.iter())
+            .find(|t| t.id != task && (t.row_id != row) == other_row && !t.kind.runs_remotely())
+            .cloned()
+            .unwrap();
+        let mut running = h.session(&mine).await;
+        drop(h);
+        running.id = SessionId::new();
+        running.task_id = Some(next.id.clone());
+        running.state = SessionState::Running;
+        running.claude_session_id = Some("claude-2".into());
+        next.status = TaskStatus::InProgress;
+        next.session = Some(running.id.clone());
+        let saved = vec![Change::Task(next.clone()), Change::Session(running.clone())];
+        store.apply(saved).await.unwrap();
+
+        let h = H::with(store, LiveDriver::default(), cfg);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(h.driver.count(), 0, "other row: {other_row}");
+        assert_eq!(h.task(&next.id).await.status, TaskStatus::Waiting);
+        assert_eq!(h.session(&mine).await.state, SessionState::Interactive);
+        // Once mine is back, the other goes on with its own conversation.
+        h.call(Command::SessionHandBack { id: mine }).await;
+        assert_eq!(
+            h.session(&running.id).await.claude_session_id.as_deref(),
+            Some("claude-2")
+        );
+        h.sessions(1).await;
+    }
+}
+
+#[tokio::test]
+async fn a_row_that_waits_for_my_claude_on_another_row_of_one_checkout_says_so() {
+    let mut cfg = config();
+    cfg.repos[0].isolation = pabrica_config::Isolation::InPlace;
+    let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
+    let (task, session, _) = h.take_over_one().await;
+    let row = h.feature("next door").await;
+    let Reply::Board(b) = h
+        .call(Command::BoardGet {
+            filter: BoardFilter::default(),
+        })
+        .await
+    else {
+        panic!("no board");
+    };
+    let next = b.rows.iter().find(|r| r.row.id == row).unwrap();
+    let on = next.tasks.iter().find_map(|t| t.waits_on.as_ref());
+    let on = on.expect("the card says why");
+    assert_eq!(on.yours.as_ref(), Some(&session));
+    assert_eq!(on.repo, Some("app".into()));
+
+    h.call(done(&task)).await;
+    let told = h.notifications().await;
+    let told = told.iter().find(|n| n.title.contains("still open"));
+    assert!(told.unwrap().body.contains("in the repo app"));
+    assert_eq!(h.driver.count(), 1, "no agent beside me");
+}
