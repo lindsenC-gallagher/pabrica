@@ -63,10 +63,7 @@ mod demo_window;
 
 /// Opens the main window and blocks until the app quits.
 /// `transfer` does Settings' export and import; without it they are off.
-pub fn run(
-    engine: EngineHandle,
-    transfer: Option<std::sync::Arc<pabrica_transfer::Transfer>>,
-) {
+pub fn run(engine: EngineHandle, transfer: Option<std::sync::Arc<pabrica_transfer::Transfer>>) {
     gpui_platform::application()
         .with_assets(crate::assets::Assets)
         .run(move |cx: &mut App| {
