@@ -347,7 +347,7 @@ impl SettingsPage {
             .child(self.switch_row(
                 "orchestrator.remove_folders",
                 "Remove folders of closed rows",
-                "Deletes the worktree or clone pabrica made for a row once the row is done and nobody works in it. A folder with work that is not pushed is always kept. Off keeps every folder.",
+                "Off: the folder of a finished row is kept, and you delete it yourself. On: pabrica deletes the worktree or clone it made for the row, also for rows that finished while this was off. A folder with work that is not pushed is kept.",
                 cx,
             ))
             .child(self.switch_row(

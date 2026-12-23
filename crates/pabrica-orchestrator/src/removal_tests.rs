@@ -399,6 +399,21 @@ async fn a_removal_that_was_cut_off_goes_on_at_the_next_try() {
     }
 }
 
+/// The folder of a worktree is only away for now, and a row that starts again must not make git forget it.
+#[tokio::test]
+async fn a_worktree_git_still_knows_is_not_forgotten_when_its_row_starts_again() {
+    let r = Repos::new(Worktree).await;
+    let row = a_row("Away");
+    let dir = r.folder(&row).await;
+    let mine = commit_in(&dir, "mine").await;
+    let away = dir.with_file_name("away");
+    std::fs::rename(&dir, &away).unwrap();
+    let _ = r.ws.ensure(&row, Some(&r.repo), false, None).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::rename(&away, &dir).unwrap();
+    assert_eq!(git(&dir, &["rev-parse", "HEAD"]).await, mine);
+}
+
 #[tokio::test]
 async fn a_folder_git_does_not_know_is_neither_used_nor_deleted() {
     for isolation in [Worktree, Clone] {

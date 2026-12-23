@@ -709,6 +709,7 @@ impl ProviderFactory for FakeFactory {
 
 fn config() -> Config {
     let mut c = Config::default();
+    c.orchestrator.remove_folders = true;
     c.repos.push(RepoConfig {
         devcontainer: false,
         agent_prefix: None,

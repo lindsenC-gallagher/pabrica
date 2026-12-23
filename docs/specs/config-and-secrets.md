@@ -34,7 +34,7 @@ orchestrator:
   auto_start: true
   max_parallel_agents: 3   # Agent 1 to 3, all general
   max_active_rows: 2
-  remove_folders: true     # delete a closed row's worktree or clone; one with work in it is always kept
+  remove_folders: false    # true deletes a finished row's worktree or clone; one with work in it is kept
 agents:
   context: { compact_at: 0.60, fresh_at: 0.85 }
   permission_mode: acceptEdits

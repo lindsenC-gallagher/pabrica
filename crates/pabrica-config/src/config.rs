@@ -399,7 +399,7 @@ pub struct OrchestratorConfig {
     /// Task kinds that integration events no longer make, e.g. `merge` to merge by hand.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub event_tasks_off: BTreeSet<pabrica_core::TaskKind>,
-    /// Remove the worktree or clone of a row that closed. One with work in it is always kept.
+    /// Delete the worktree or clone of a finished row. Off: nothing is deleted or renamed.
     pub remove_folders: bool,
 }
 
@@ -411,7 +411,7 @@ impl Default for OrchestratorConfig {
             max_active_rows: 2,
             manual_kinds: BTreeSet::new(),
             event_tasks_off: BTreeSet::new(),
-            remove_folders: true,
+            remove_folders: false,
         }
     }
 }
@@ -815,6 +815,7 @@ mod tests {
         assert_eq!(c.orchestrator.max_parallel_agents, 3);
         assert_eq!(c.orchestrator.max_active_rows, 2);
         assert!(c.orchestrator.auto_start);
+        assert!(!c.orchestrator.remove_folders);
         assert!(!c.app.launch_at_login);
         assert_eq!(c.app.theme.name_for(Appearance::Light), "pabrica-dark");
     }

@@ -69,7 +69,7 @@ pub trait Workspaces: Send + Sync {
 
 - **Work found:** a notification names the folder and what is in it, and it is yours to look at.
 - **Any other failure,** also a check that fails: the row is left on the list and tried again every 10 minutes. You hear of it once.
-- **`orchestrator.remove_folders`** (default on) switches the removal off. Rows then wait on the list. Pool clones are still freed, as they are never deleted. One that goes back with commits on a detached HEAD gets a branch `pabrica/kept-<sha>` for them first.
+- **`orchestrator.remove_folders`** (off by default) switches the removal on. While it is off, no folder is deleted or renamed. Finished rows wait on the list, and go when you switch it on. Pool clones are still freed, as they are never deleted. One that goes back with commits on a detached HEAD gets a branch `pabrica/kept-<sha>` for them first.
 - **`ensure` refuses a folder that git does not know,** which an older removal may have left half deleted.
 - **Time limits:** git gets 5 minutes, or 20 for calls that fetch, push or check out. Docker gets 3, `devcontainer up` 45.
 - Tests: `removal_tests.rs` (temporary git repos), `tests/folder_tests.rs` (engine).

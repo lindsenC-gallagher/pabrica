@@ -814,8 +814,16 @@ async fn add_worktree(
     p: &str,
     args: &[&str],
 ) -> Result<(), WorkspaceError> {
+    let before = g.run(main, &["worktree", "list", "--porcelain"]).await?;
+    // By name, as git may spell the rest of the path in another way. A slug is unique.
+    let name = Path::new(p).file_name();
+    let known = before
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .any(|w| Path::new(w).file_name() == name);
     let added = g.run(main, &[&["worktree", "add"], args].concat()).await;
-    if added.is_err() {
+    // One git knew before is not mine to undo: its files may only be somewhere else.
+    if added.is_err() && !known {
         // Forced, as nobody has worked in it.
         let _ = g.run(main, &["worktree", "remove", "--force", p]).await;
     }

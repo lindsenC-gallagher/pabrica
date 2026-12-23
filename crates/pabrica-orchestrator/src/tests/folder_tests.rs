@@ -157,7 +157,7 @@ async fn a_removal_and_a_folder_that_is_made_wait_for_each_other() {
 #[tokio::test]
 async fn with_the_setting_off_folders_are_kept_and_a_clone_is_still_freed() {
     let mut cfg = config();
-    cfg.orchestrator.remove_folders = false;
+    cfg.orchestrator = Default::default();
     let h = H::with(
         Arc::new(MemoryStore::new()),
         LiveDriver::default(),

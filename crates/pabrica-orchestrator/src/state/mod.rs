@@ -320,7 +320,7 @@ impl State {
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default(),
             remove_again_at: HashMap::new(),
-            remove_folders: true,
+            remove_folders: false,
             pooled: HashSet::new(),
             opening: Vec::new(),
             removing: HashSet::new(),
