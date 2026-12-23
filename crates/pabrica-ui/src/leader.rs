@@ -140,6 +140,7 @@ static FEED: &[Entry] = &[
     run("w", "pabrica::OpenWaiting"),
     run("p", "pabrica::OpenPrFeed"),
     run("o", "pabrica::OpenOtherFeed"),
+    run("P", "pabrica::TogglePinFeed"),
 ];
 
 static RECENT: &[Entry] = &[

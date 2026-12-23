@@ -1038,12 +1038,14 @@ mod tests {
         let ui: UiConfig = serde_json::from_value(serde_json::json!({
             "sidebar": { "pinned": false, "width": 300.0, "collapsed_sections": ["agents"] },
             "detail": { "width": 640.0 },
+            "feed": { "pinned": false },
         }))
         .unwrap();
         assert_eq!(ui.sidebar.pinned, Some(false));
         assert_eq!(ui.sidebar.width, Some(300.0));
         assert_eq!(ui.sidebar.collapsed_sections, ["agents"]);
         assert_eq!(ui.detail.pinned, None);
+        assert_eq!(ui.feed.pinned, Some(false));
         assert_eq!(ui.editor.vim, None, "no choice made");
         // Unset fields stay out of the file.
         assert_eq!(
@@ -1062,6 +1064,8 @@ pub struct UiConfig {
     pub sidebar: PanelUiConfig,
     /// The right detail pane: pinned or floating, and its width.
     pub detail: PanelUiConfig,
+    /// The notifications panel: pinned or floating. Its width is the detail pane's.
+    pub feed: PanelUiConfig,
     /// Open GitHub, GitLab and Azure DevOps links in pabrica's own web view, not the browser.
     pub webview: bool,
     /// Web pages pinned above Recent in the sidebar.
@@ -1155,6 +1159,7 @@ impl Default for UiConfig {
             board: BoardUiConfig::default(),
             sidebar: PanelUiConfig::default(),
             detail: PanelUiConfig::default(),
+            feed: PanelUiConfig::default(),
             webview: true,
             pins: Vec::new(),
             web_keys: WebKeysConfig::default(),

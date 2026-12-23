@@ -1537,6 +1537,39 @@ fn toasts_keep_clear_of_the_open_pane_and_chat() {
 }
 
 #[test]
+fn a_pinned_feed_docks_and_a_floating_one_closes_on_a_click_outside() {
+    smallest_with_a_row_open(|ws, cx| {
+        let open = |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.feed_open);
+        let at = |name: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}"))
+        };
+        cx.simulate_keystrokes("space n n");
+        settle(cx);
+        let (panel, icons) = (at("side-panel", cx), at("feed-icons", cx));
+        let page = gpui::px(crate::shell::PAGE_MIN_W);
+        let sidebar = gpui::px(ws.read_with(cx, |w, cx| w.sidebar.read(cx).width(cx)));
+        assert!(panel.left() >= sidebar + page, "the page keeps its width");
+        assert!(panel.right() <= gpui::px(1100.), "{panel:?}");
+        assert!(icons.right() <= panel.right(), "{icons:?} in {panel:?}");
+        let outside = gpui::point(sidebar + gpui::px(4.), gpui::px(60.));
+        cx.simulate_click(outside, gpui::Modifiers::none());
+        settle(cx);
+        assert!(open(cx), "a pinned feed stays on a click outside");
+        cx.simulate_keystrokes("space n P");
+        settle(cx);
+        assert!(at("side-panel", cx).left() < sidebar + page, "floats over");
+        cx.simulate_click(outside, gpui::Modifiers::none());
+        settle(cx);
+        assert!(!open(cx), "a floating feed closes on a click outside");
+        cx.simulate_keystrokes("space n n");
+        settle(cx);
+        cx.simulate_keystrokes("space a");
+        settle(cx);
+        assert!(!open(cx), "one right-hand panel at a time (U8)");
+    });
+}
+
+#[test]
 fn a_board_cards_merge_line_fits_the_narrowest_card() {
     smallest_with_a_row_open(|_, cx| {
         let card = cx.debug_bounds("row-card-0").expect("card drawn");

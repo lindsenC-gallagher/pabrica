@@ -16,7 +16,7 @@ Ideas and leftovers we agreed to park. Newest first.
   - **No limit set:** say so. Do not show a made-up percentage.
   - **Check first:** the limit needs `kube_pod_container_resource_limits` in Prometheus, for every region.
 
-- **Notifications side bar: a way to pin it (2026-12-23).** "notifications side bar no way to pin it like the other side bars". Give it the same pin button, key and saved state as the detail pane and Ask Claude.
+- **Notifications side bar: a way to pin it (2026-12-23).** **Done (2026-12-23).** "notifications side bar no way to pin it like the other side bars". Give it the same pin button, key and saved state as the detail pane and Ask Claude.
 
 - **Left over from the second demo walkthrough (2026-12-23, build 3f4c8ea).**
   - The Artifacts tab lists several identical "Summary" entries.

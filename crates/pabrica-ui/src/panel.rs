@@ -68,6 +68,8 @@ pub struct Panel {
 pub struct Panels {
     pub sidebar: Panel,
     pub detail: Panel,
+    /// The notifications panel docks beside the page, or floats over it.
+    pub feed_pinned: bool,
     /// The sidebar's Agents section height; `None` fits its content.
     pub agents_height: Option<f32>,
 }
@@ -83,6 +85,7 @@ impl Default for Panels {
         Self {
             sidebar: p(Side::Sidebar),
             detail: p(Side::Detail),
+            feed_pinned: true,
             agents_height: None,
         }
     }
@@ -148,6 +151,9 @@ impl Panels {
                 p.width = (w as f32).max(min);
             }
         }
+        if let Some(b) = config.pointer("/ui/feed/pinned").and_then(Value::as_bool) {
+            out.feed_pinned = b;
+        }
         out.agents_height = config
             .pointer("/ui/sidebar/agents_height")
             .and_then(Value::as_f64)
@@ -161,6 +167,7 @@ impl Panels {
         json!({ "ui": {
             "sidebar": { "collapsed": s.collapsed, "width": s.width.round(), "agents_height": self.agents_height.map(f32::round) },
             "detail": { "pinned": d.pinned, "modal": d.modal, "width": d.width.round() },
+            "feed": { "pinned": self.feed_pinned },
         } })
     }
 }
@@ -231,6 +238,12 @@ pub fn toggle_pin(side: Side, window: &mut Window, cx: &mut App) {
     window.refresh();
 }
 
+/// Pins the floating notifications panel or floats the pinned one, and redraws.
+pub fn toggle_feed_pin(window: &mut Window, cx: &mut App) {
+    update(cx, |p| p.feed_pinned = !p.feed_pinned);
+    window.refresh();
+}
+
 /// Collapses the sidebar to an icon rail, or expands it, and redraws.
 pub fn set_sidebar_collapsed(collapsed: bool, window: &mut Window, cx: &mut App) {
     update(cx, |p| p.sidebar.collapsed = collapsed);
@@ -239,28 +252,44 @@ pub fn set_sidebar_collapsed(collapsed: bool, window: &mut Window, cx: &mut App)
 
 /// The header button that pins or floats `side`.
 pub fn pin_button(side: Side, cx: &App) -> gpui_component::button::Button {
-    use gpui_component::Sizable;
-    use gpui_component::button::{Button, ButtonVariants};
     let pinned = panels(cx).get(side).pinned;
     let action: &dyn gpui::Action = match side {
         // The sidebar has no pin: it is always docked (U11).
         Side::Sidebar => &crate::keymap::ToggleSidebar,
         Side::Detail => &crate::keymap::TogglePinDetail,
     };
+    let id = match side {
+        Side::Sidebar => "sidebar-pin",
+        Side::Detail => "detail-pin",
+    };
+    pin_icon(id, pinned, action, cx).on_click(move |_, window, cx| toggle_pin(side, window, cx))
+}
+
+/// The notifications panel's pin button.
+pub fn feed_pin_button(cx: &App) -> gpui_component::button::Button {
+    let pinned = panels(cx).feed_pinned;
+    pin_icon("feed-pin", pinned, &crate::keymap::TogglePinFeed, cx)
+        .on_click(|_, window, cx| toggle_feed_pin(window, cx))
+}
+
+fn pin_icon(
+    id: &'static str,
+    pinned: bool,
+    action: &dyn gpui::Action,
+    cx: &App,
+) -> gpui_component::button::Button {
+    use gpui_component::Sizable;
+    use gpui_component::button::{Button, ButtonVariants};
     let keys = crate::keymap::ActiveKeys::get(cx)
         .label(action)
         .unwrap_or_default();
     let (icon, tip) = pin_look(pinned);
-    Button::new(match side {
-        Side::Sidebar => "sidebar-pin",
-        Side::Detail => "detail-pin",
-    })
-    .icon(icon)
-    .ghost()
-    // The same small size as the header's other icon buttons.
-    .small()
-    .tooltip(format!("{tip}  {keys}"))
-    .on_click(move |_, window, cx| toggle_pin(side, window, cx))
+    Button::new(id)
+        .icon(icon)
+        .ghost()
+        // The same small size as the header's other icon buttons.
+        .small()
+        .tooltip(format!("{tip}  {keys}"))
 }
 
 /// Makes the right-side panels a big modal, or puts them back, and redraws.
@@ -510,6 +539,15 @@ mod tests {
         use gpui_kit_assets::IconName;
         assert!(matches!(pin_look(true), (IconName::PinOff, "Unpin")));
         assert!(matches!(pin_look(false), (IconName::Pin, "Pin")));
+    }
+
+    #[test]
+    fn the_feeds_pin_is_saved_and_read_back() {
+        let mut p = Panels::from_config(&json!({}));
+        assert!(p.feed_pinned, "pinned until you float it");
+        p.feed_pinned = false;
+        assert!(!Panels::from_config(&p.patch()).feed_pinned);
+        assert!(p.detail.pinned, "the detail pane keeps its own");
     }
 
     #[test]

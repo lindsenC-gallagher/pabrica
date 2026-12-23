@@ -246,6 +246,8 @@ impl Workspace {
             panel::toggle_modal(window, cx);
         } else if is(&TogglePinDetail) {
             panel::toggle_pin(Side::Detail, window, cx);
+        } else if is(&keymap::TogglePinFeed) {
+            panel::toggle_feed_pin(window, cx);
         } else if is(&keymap::WidenPanel) || is(&keymap::NarrowPanel) {
             let side = if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
                 Side::Sidebar

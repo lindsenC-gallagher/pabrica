@@ -988,16 +988,21 @@ impl Render for Feed {
             .gap_2()
             .child(
                 h_flex()
-                    .justify_between()
+                    .items_start()
+                    .gap_1()
                     .px_3()
                     .pt_3()
-                    .child(div().text_lg().child(match self.group {
-                        Some(g) => g.label(),
-                        None => "Notifications",
-                    }))
                     .child(
+                        // Wraps in a narrow panel, so the icons beside it always show.
                         h_flex()
-                            .gap_1()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_wrap()
+                            .justify_between()
+                            .child(div().text_lg().child(match self.group {
+                                Some(g) => g.label(),
+                                None => "Notifications",
+                            }))
                             .child(
                                 Button::new("feed-read-all")
                                     .label("Mark all read")
@@ -1005,8 +1010,15 @@ impl Render for Feed {
                                     .ghost()
                                     .child(crate::keymap::key_hint("Shift+A"))
                                     .on_click(cx.listener(|f, _, _, cx| f.mark_all_read(cx))),
-                            )
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_1()
+                            .debug_selector(|| "feed-icons".into())
                             .child(crate::panel::modal_button("feed-modal", cx))
+                            .child(crate::panel::feed_pin_button(cx))
                             .child(
                                 Button::new("feed-close")
                                     .icon(gpui_component::IconName::Close)

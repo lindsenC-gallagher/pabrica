@@ -30,6 +30,7 @@ gpui::actions!(
         ToggleKeyHints,
         ToggleSidebar,
         TogglePinDetail,
+        TogglePinFeed,
         ToggleModalDetail,
         FocusSidebar,
         AskClaude,
@@ -591,6 +592,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(OpenFeed),
         TOOLS,
         "Notifications",
+        true,
+    ),
+    s(
+        "ctrl-alt-f",
+        None,
+        || Box::new(TogglePinFeed),
+        TOOLS,
+        "Pin or float notifications",
         true,
     ),
     s(

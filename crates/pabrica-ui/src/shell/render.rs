@@ -42,8 +42,16 @@ impl Render for Workspace {
         // Chat and feed take the detail pane's width and pin mode: they share the right side (U8).
         let right_w = layout.width(Side::Detail, f32::from(window.viewport_size().width));
         let mut panels: Vec<(f32, gpui::AnyElement)> = Vec::new();
+        let feed_pinned = layout.feed_pinned && !modal;
         if self.feed_open {
-            panels.push((right_w, self.feed.clone().into_any_element()));
+            // Pinned, it narrows to dock beside the page, as the detail pane does.
+            let room = (avail - PAGE_MIN_W - detail_min).max(panel::DETAIL_MIN);
+            let w = if feed_pinned {
+                right_w.min(room)
+            } else {
+                right_w
+            };
+            panels.push((w, self.feed.clone().into_any_element()));
         }
         if self.chat_open {
             panels.push((right_w, self.chat_panel.clone().into_any_element()));
@@ -54,7 +62,14 @@ impl Render for Workspace {
             &panels.iter().map(|p| p.0).collect::<Vec<_>>(),
         )
         .into_iter()
-        .map(|d| d && detail_pinned);
+        .enumerate()
+        .map(|(i, d)| {
+            d && if self.feed_open && i == 0 {
+                feed_pinned
+            } else {
+                detail_pinned
+            }
+        });
         let pin = self
             .active_pin
             .filter(|_| self.preview.is_none())
@@ -127,7 +142,7 @@ impl Render for Workspace {
             }
             None => {}
         }
-        for ((w, el), docks) in panels.into_iter().zip(dock) {
+        for (i, ((w, el), docks)) in panels.into_iter().zip(dock).enumerate() {
             if modal {
                 in_modal.push(
                     div()
@@ -146,7 +161,20 @@ impl Render for Workspace {
                 row = row.child(panel);
             } else {
                 covered = true;
-                overlay = overlay.child(panel.shadow_lg().occlude());
+                let floats = self.feed_open && i == 0 && !feed_pinned;
+                overlay = overlay.child(panel.shadow_lg().occlude().when(floats, |p| {
+                    p.on_mouse_down_out(cx.listener(
+                        move |ws, ev: &gpui::MouseDownEvent, window, cx| {
+                            // The sidebar's own buttons open and close it; a dialog is the feed's.
+                            if ev.position.x < px(sidebar_w) || window.has_active_dialog(cx) {
+                                return;
+                            }
+                            ws.feed_open = false;
+                            ws.focus_page(window, cx);
+                            cx.notify();
+                        },
+                    ))
+                }));
             }
         }
         let modal_el = (!in_modal.is_empty()).then(|| {
