@@ -2518,9 +2518,8 @@ mod files_key_tests {
                 open(&files, "src/detail/vim.rs", cx);
                 let first = cx.debug_bounds("file-tab-0").expect("drawn").center();
                 let second = cx.debug_bounds("file-tab-1").expect("drawn").center();
-                let count = |cx: &mut gpui::VisualTestContext| {
-                    files.read_with(cx, |f, _| f.tabs.len())
-                };
+                let count =
+                    |cx: &mut gpui::VisualTestContext| files.read_with(cx, |f, _| f.tabs.len());
                 crate::middle_click::simulate(first, Some(second), cx);
                 assert_eq!(count(cx), 2, "let go over another tab");
                 crate::middle_click::simulate(first, None, cx);
