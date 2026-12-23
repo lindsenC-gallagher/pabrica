@@ -41,6 +41,7 @@ A call with no session token waits until you answer a card in the pabrica window
 - **Showing things:** `app.focus`, `app.navigate`, `app.action` (except `todo::Promote`), `app.board_filter_set`, `devops.show_pod`, `logs.set_view`.
 - **Todos and reminders:** `todo.create`, `todo.update`, `todo.done`, `todo.delete` and `reminder.*`.
 - **Titles:** `row.update` and `task.update` that change only the title.
+- **Stopping work:** `orchestrator.pause`, and `row.update` that only puts a row on hold, also when an agent works on it.
 - **Notifications and refresh:** `notify`, `notification.*`, `pr.refresh`, `pr.refresh_all`. Also the lines pabrica logs itself, `history.record` and `actions.record`.
 
 Every other call asks, such as `row.create`, `task.close`, `plan.approve`, `orchestrator.resume` and `chat.send`. A new method asks until someone adds it to the list. A harmless call also asks when it changes a row or task that an agent is working on.

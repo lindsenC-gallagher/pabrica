@@ -75,8 +75,8 @@ pub struct Chats {
     pub fresh_at: f32,
     /// The disclaimer for drafts from the next turn: the chat model and effort (`ai_footer`).
     pub footer: String,
-    /// Whether the call the next event asks about writes to a host.
-    pub writes_host: bool,
+    /// Whether the call the next event asks about needs my OK in every chat (`State::chat_asks`).
+    pub must_ask: bool,
     /// Cards being posted now, so a second click does not post twice.
     posting: std::collections::HashSet<String>,
     /// Chats answering my `@claude` comment, and whether the answer posts with no click (YOLO).
@@ -111,7 +111,7 @@ impl Chats {
             out,
             fresh_at: pabrica_agents::ContextPolicy::default().fresh_at,
             footer: ai_footer("opus", None),
-            writes_host: false,
+            must_ask: false,
             posting: Default::default(),
             answering: HashMap::new(),
         }
@@ -225,6 +225,7 @@ impl Chats {
         &mut self,
         id: &ChatId,
         allow: bool,
+        asks: impl Fn(&ToolCallView) -> bool,
         now: Timestamp,
     ) -> Result<Reply, EngineError> {
         let i = self.index(id)?;
@@ -239,7 +240,7 @@ impl Chats {
                 .iter()
                 .flat_map(|m| &m.tool_calls)
                 .filter(|c| c.state == ToolCallState::AwaitingConfirm)
-                .filter(|c| !always_ask(&c.method))
+                .filter(|c| !always_ask(&c.method) && !asks(c))
                 .map(|c| c.call_id.clone())
                 .collect();
             for call in waiting {
@@ -405,14 +406,14 @@ impl Chats {
     /// asking me, and I did not allow that exact call on a card this turn (review 3, finding 10).
     /// `None` lets it through, as for other callers.
     ///
-    /// `typed` is the call before `T42` became a full id, as the card has it. One that writes to a
-    /// host asks also when the chat may change things.
+    /// `typed` is the call before `T42` became a full id, as the card has it. With
+    /// `must_ask` a chat that may change things asks too.
     pub fn refuses(
         &mut self,
         session: &SessionId,
         command: &Command,
         typed: Option<Value>,
-        writes_host: bool,
+        must_ask: bool,
     ) -> Option<String> {
         let id = self.by_session(session)?;
         let i = self.index(&id).ok()?;
@@ -420,7 +421,7 @@ impl Chats {
         if command.access().chat_denied() {
             return Some(format!("{method} does not work from a chat"));
         }
-        let free = self.list[i].detail.chat.allow_writes && !always_ask(method) && !writes_host;
+        let free = self.list[i].detail.chat.allow_writes && !always_ask(method) && !must_ask;
         if !command.writes() || free {
             return None;
         }
@@ -564,7 +565,7 @@ impl Chats {
                 Some(m) if !m.writes => true,
                 Some(m) => {
                     let may = self.list[i].detail.chat.allow_writes;
-                    may && !always_ask(m.name) && !self.writes_host
+                    may && !always_ask(m.name) && !self.must_ask
                 }
                 None => false,
             },

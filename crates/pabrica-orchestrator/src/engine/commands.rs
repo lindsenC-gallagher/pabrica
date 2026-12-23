@@ -432,8 +432,8 @@ impl Core {
             .or_else(|| {
                 let s = session.as_ref()?;
                 let typed = typed.and_then(Result::ok);
-                let writes_host = self.state.host_write(&command).is_some();
-                self.chats.refuses(s, &command, typed, writes_host)
+                let must_ask = self.state.chat_asks(&command);
+                self.chats.refuses(s, &command, typed, must_ask)
             })
             .or_else(|| {
                 // Only I switch YOLO on or off, never an agent or a chat (U9).
@@ -575,7 +575,7 @@ impl Core {
             .filter_map(|id| self.state.session(id)?.task_id.as_ref())
             .filter_map(|t| self.state.task(t).ok())
             .find(|t| task == Some(t.id.0.as_str()) || row == Some(t.row_id.0.as_str()));
-        let owned = owned.filter(|_| command.writes());
+        let owned = owned.filter(|_| command.writes() && !super::outside::stops_work(command));
         if owned.is_none() && sends.is_none() && super::outside::harmless(command) {
             return None;
         }

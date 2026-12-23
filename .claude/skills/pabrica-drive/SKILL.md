@@ -40,7 +40,7 @@ pabrica api docs                # the whole API reference
 ## 3. Change things
 
 - **Data:** rows, tasks, todos, notifications. For example `pabrica api row.close '{"id":"R3"}'`.
-- **Most changes wait for the user.** Reads, showing pages, todos, reminders, titles, notifications and a refresh run at once. Every other call (create, close, move, approve, reply, retry, resume, hold off, YOLO, a chat message) shows the user one card in the window and waits up to two minutes for the answer. So:
+- **Most changes wait for the user.** Reads, showing pages, todos, reminders, titles, notifications, a refresh, pausing the queue and putting a row on hold run at once. Every other call (create, close, move, approve, reply, retry, resume, hold off, YOLO, a chat message) shows the user one card in the window and waits up to two minutes for the answer. So:
   1. Tell the user that a card is waiting, and what it is for.
   2. Give the command a timeout of 150 seconds or more, and send the call once. A second call makes a second card.
   3. If it fails with `denied`, the user said no or did not answer. Say so and stop. Don't send it again or try another method for the same change.

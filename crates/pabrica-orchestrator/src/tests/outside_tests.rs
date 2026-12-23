@@ -27,6 +27,7 @@ const HARMLESS: &[&str] = &[
     "app.navigate",
     "app.action",
     "app.board_filter_set",
+    "orchestrator.pause",
 ];
 
 fn cards(h: &H) -> Vec<(String, String)> {
@@ -64,7 +65,9 @@ fn only_the_listed_calls_run_without_a_question() {
     for c in pabrica_core::fixtures::examples() {
         let method = c.method();
         let free = crate::engine::outside::harmless(&c);
-        assert_eq!(free, !c.writes() || HARMLESS.contains(&method), "{method}");
+        let stop = matches!(&c, Command::RowUpdate { patch, .. } if patch.hold == Some(true));
+        let listed = !c.writes() || stop || HARMLESS.contains(&method);
+        assert_eq!(free, listed, "{method}");
     }
     let promote = "todo::Promote".to_owned();
     let promote = Command::AppAction { name: promote };
@@ -218,6 +221,55 @@ async fn an_outside_call_that_is_harmless_runs_at_once() {
 }
 
 #[tokio::test]
+async fn stopping_work_never_waits_for_me() {
+    let h = H::new();
+    let row = h.feature("Busy").await;
+    h.sessions(1).await;
+    let hold = |hold| Command::RowUpdate {
+        id: row.clone(),
+        patch: RowPatch {
+            hold: Some(hold),
+            ..Default::default()
+        },
+    };
+    let sock = h.engine.for_socket();
+    for c in [hold(true), Command::OrchestratorPause] {
+        let method = c.method();
+        let r = tokio::time::timeout(Duration::from_secs(3), sock.call(c)).await;
+        r.unwrap_or_else(|_| panic!("{method} waits")).unwrap();
+    }
+    assert_eq!(cards(&h), []);
+
+    // To start it again asks, in a chat that may change things too.
+    let chat = h.new_chat().await;
+    h.call(Command::ChatSetAllowWrites {
+        chat: chat.clone(),
+        allow: true,
+    })
+    .await;
+    h.call(ask(&chat, "Go on")).await;
+    h.sessions(2).await;
+    let token = h.driver.env_of(1, "PABRICA_SESSION_TOKEN");
+    let from_chat = h.engine.for_socket().with_token(Some(token));
+    for c in [hold(false), Command::OrchestratorResume] {
+        let (method, params) = (c.method(), serde_json::to_value(&c).unwrap());
+        let e = from_chat.call(c).await.unwrap_err();
+        assert!(e.message.contains("needs the user's OK"), "{method}: {e:?}");
+        let run = match params.get("params") {
+            Some(p) => format!("pabrica api {method} '{p}'"),
+            None => format!("pabrica api {method}"),
+        };
+        h.driver.emit(1, bash(method, &run));
+        h.deltas_until(|d| {
+            matches!(d, ChatDeltaKind::ToolCall(c)
+                if c.method == method && c.state == ToolCallState::AwaitingConfirm)
+        })
+        .await;
+    }
+    from_chat.call(hold(true)).await.unwrap();
+}
+
+#[tokio::test]
 async fn the_card_names_the_push_also_while_an_agent_works() {
     let h = H::new();
     let mut n = NewRow::new(RowKind::Feature, "Busy");
@@ -314,6 +366,13 @@ async fn a_chat_that_may_change_things_still_asks_before_a_write_to_a_host() {
     let Some(ChatDeltaKind::ToolCall(card)) = deltas.last() else {
         panic!()
     };
+    // To allow changes again does not answer the card.
+    h.call(Command::ChatSetAllowWrites {
+        chat: chat.clone(),
+        allow,
+    })
+    .await;
+    assert!(from_chat.call(done()).await.is_err());
     h.call(Command::ChatConfirm {
         chat,
         call_id: card.call_id.clone(),

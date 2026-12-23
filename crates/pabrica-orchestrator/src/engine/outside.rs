@@ -4,12 +4,12 @@ use pabrica_core::*;
 
 use crate::state::State;
 
-/// Reads, navigation, todos, reminders, titles, notifications and a refresh. A method that is not
+/// Reads, navigation, todos, reminders, titles, notifications, a refresh, and a stop. A method that is not
 /// here asks, so a new one does too.
 pub(crate) fn harmless(command: &Command) -> bool {
     use Command::*;
     match command {
-        c if !c.writes() => true,
+        c if !c.writes() || stops_work(c) => true,
         RowUpdate { patch, .. } => {
             *patch
                 == RowPatch {
@@ -41,11 +41,41 @@ pub(crate) fn harmless(command: &Command) -> bool {
     }
 }
 
+/// A script must be able to stop work while I am away.
+pub(crate) fn stops_work(command: &Command) -> bool {
+    match command {
+        Command::OrchestratorPause => true,
+        Command::RowUpdate { patch, .. } => {
+            *patch
+                == RowPatch {
+                    hold: Some(true),
+                    ..Default::default()
+                }
+        }
+        _ => false,
+    }
+}
+
 const AGENTS_START: &str =
     "Agents can then start on it, push its branch and raise a draft PR, when the queue runs.";
 const NEXT_STEPS: &str = "It counts as done, and the steps that wait for it start.";
 
 impl State {
+    /// [`Self::chat_asks`] for a call as an agent types it.
+    pub(crate) fn chat_asks_api(&self, method: &str, params: serde_json::Value) -> bool {
+        let c = Command::from_method(method, params).ok();
+        let c = c.and_then(|c| self.resolve_short_refs(c).ok());
+        c.is_some_and(|c| self.chat_asks(&c))
+    }
+
+    /// A chat asks before this one also when it may change things: it writes to a host, or takes
+    /// a row off hold. Resume always asks (`Access::chat_asks`).
+    pub(crate) fn chat_asks(&self, command: &Command) -> bool {
+        let off_hold =
+            matches!(command, Command::RowUpdate { patch, .. } if patch.hold == Some(false));
+        off_hold || self.host_write(command).is_some()
+    }
+
     /// What `command` does and what follows from it, for the card.
     pub(crate) fn outcome(&self, command: &Command) -> String {
         use Command::*;
@@ -162,7 +192,6 @@ impl State {
             OrchestratorResume => {
                 "let the agents run again\nThey start on every row that is ready, push, and raise draft PRs.".into()
             }
-            OrchestratorPause => "pause the queue\nNo agent starts until you resume it.".into(),
             _ => format!(
                 "run {}\n{}",
                 command.method(),

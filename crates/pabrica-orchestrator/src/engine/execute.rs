@@ -551,7 +551,12 @@ impl Core {
             } => self.chats.confirm(&chat, &call_id, allow),
             ChatStop { chat } => self.chats.stop(&chat, now),
             ChatDelete { id } => self.chats.delete(&id),
-            ChatSetAllowWrites { chat, allow } => self.chats.set_allow_writes(&chat, allow, now),
+            ChatSetAllowWrites { chat, allow } => {
+                let asks = |c: &pabrica_core::ToolCallView| {
+                    self.state.chat_asks_api(&c.method, c.params.clone())
+                };
+                self.chats.set_allow_writes(&chat, allow, asks, now)
+            }
             ChatFor { target } => self.chats.for_subject(target, now),
             ChatApprove {
                 chat,

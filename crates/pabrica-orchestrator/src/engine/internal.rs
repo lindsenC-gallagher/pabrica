@@ -253,13 +253,11 @@ impl Core {
                     let a = crate::actions::tool_call(actor, None, name, summary, now);
                     self.state.out.changes.push(Change::Action(a));
                 }
-                self.chats.writes_host = match &event {
+                self.chats.must_ask = match &event {
                     AgentEvent::PermissionRequest { tool, input, .. } => {
                         let command = input.get("command").and_then(serde_json::Value::as_str);
                         crate::chat::shell_api_call(tool, command.unwrap_or_default())
-                            .and_then(|(m, p)| Command::from_method(&m, p).ok())
-                            .and_then(|c| self.state.resolve_short_refs(c).ok())
-                            .is_some_and(|c| self.state.host_write(&c).is_some())
+                            .is_some_and(|(m, p)| self.state.chat_asks_api(&m, p))
                     }
                     _ => false,
                 };
