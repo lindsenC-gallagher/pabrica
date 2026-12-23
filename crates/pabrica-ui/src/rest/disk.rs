@@ -270,12 +270,14 @@ impl RestPage {
         new
     }
 
-    /// Saves every file with unsaved edits, and stops at one that cannot be saved or needs an answer.
+    /// Saves every file with unsaved edits, and stops at one that cannot be saved or needs an
+    /// answer. After a lock that ends in time it goes on.
     pub(super) fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         loop {
             if self.dirty(cx) {
                 self.save(window, cx);
                 if self.dirty(cx) {
+                    self.saving_all = true;
                     return;
                 }
             }

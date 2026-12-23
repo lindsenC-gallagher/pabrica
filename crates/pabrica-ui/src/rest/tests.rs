@@ -1090,6 +1090,87 @@ fn a_save_waits_out_a_short_lock_and_keeps_the_text_after_a_long_one() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
 }
 
+#[cfg(windows)]
+#[test]
+fn a_short_lock_neither_stops_save_all_nor_asks_twice() {
+    use gpui_component::WindowExt as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let mut app = gpui::TestAppContext::single();
+    let d = folder();
+    let (a, b) = (d.path().join("a.http"), d.path().join("cc.http"));
+    std::fs::write(&a, LISTED).unwrap();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    // Others may read and write it, and not replace it.
+    let lock = |p: &std::path::Path| {
+        let mut o = std::fs::OpenOptions::new();
+        o.read(true).share_mode(3).open(p).unwrap()
+    };
+    let wait = |cx: &mut VisualTestContext| {
+        for _ in 0..10 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+        }
+    };
+    for name in ["a.http", "cc.http"] {
+        page.update_in(cx, |p, window, cx| p.open_file(name, window, cx));
+        type_at_end(&page, cx, "# mine\n");
+    }
+    let held = lock(&b);
+    page.update_in(cx, |p, window, cx| p.save_all(window, cx));
+    drop(held);
+    wait(cx);
+    assert!(page.read_with(cx, |p, cx| p.unsaved(cx).is_empty()));
+    for p in [&a, &b] {
+        assert!(std::fs::read_to_string(p).unwrap().ends_with("# mine\n"));
+    }
+
+    // Ctrl+S twice, and then the file changes while both wait.
+    page.update_in(cx, |p, window, cx| p.open_file("cc.http", window, cx));
+    type_at_end(&page, cx, "# more\n");
+    let held = lock(&b);
+    for _ in 0..2 {
+        page.update_in(cx, |p, window, cx| p.save(window, cx));
+    }
+    std::fs::write(&b, "### Theirs\nGET https://t\n").unwrap();
+    drop(held);
+    wait(cx);
+    let asks = |cx: &mut VisualTestContext| cx.update(|w, cx| w.has_active_dialog(cx));
+    assert!(asks(cx));
+    cx.update(|w, cx| w.close_dialog(cx));
+    cx.run_until_parked();
+    assert!(!asks(cx), "one question");
+}
+
+#[cfg(windows)]
+#[test]
+fn the_save_keys_wait_out_a_lock_in_normal_and_vim_mode() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    for (vim, keys) in [(false, "ctrl-s"), (true, "ctrl-s"), (true, ": w enter")] {
+        let mut app = gpui::TestAppContext::single();
+        let d = folder();
+        let file = d.path().join("cc.http");
+        let (page, cx) = open(&mut app, d.path().to_path_buf());
+        page.update_in(cx, |p, window, cx| {
+            p.set_vim(vim, cx);
+            p.focus_editor(window, cx);
+        });
+        type_at_end(&page, cx, "# mine\n");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let mut o = std::fs::OpenOptions::new();
+        let held = o.read(true).share_mode(1).open(&file).unwrap();
+        cx.simulate_keystrokes(keys);
+        let note = page.read_with(cx, |p, _| p.note.clone().unwrap());
+        assert!(note.contains("Could not save"), "{vim} {keys}: {note}");
+        drop(held);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.ends_with("# mine\n"), "{vim} {keys}");
+    }
+}
+
 const LISTED: &str = "### A\nGET https://a\n\n### B\nGET https://b\n";
 
 fn type_at_end(page: &Entity<RestPage>, cx: &mut VisualTestContext, more: &str) {
@@ -1758,10 +1839,16 @@ fn an_unsaved_file_that_was_never_on_disk_can_be_discarded() {
 
 #[test]
 fn discarding_the_only_file_gives_the_keys_to_the_list() {
+    discard_the_only_file(false);
+    discard_the_only_file(true);
+}
+
+fn discard_the_only_file(vim: bool) {
     let d = tempfile::tempdir().unwrap();
     let mut app = gpui::TestAppContext::single();
     let (page, cx) = open(&mut app, d.path().to_path_buf());
     page.update_in(cx, |p, window, cx| {
+        p.set_vim(vim, cx);
         p.open_file(ENV_FILE, window, cx);
         p.focus_editor(window, cx);
     });

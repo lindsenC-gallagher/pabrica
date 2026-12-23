@@ -196,6 +196,10 @@ pub struct RestPage {
     /// When the watched folder was made, to notice one that was deleted and made again.
     watched: Option<std::time::SystemTime>,
     _watching: Option<gpui::Task<()>>,
+    /// Tries the last save again.
+    _retry: Option<gpui::Task<()>>,
+    /// That save was for "Save all", which goes on after it.
+    saving_all: bool,
     pub(crate) rows: Vec<RequestRow>,
     parse_error: Option<String>,
     pub(crate) busy: bool,
@@ -269,6 +273,8 @@ impl RestPage {
             watcher: None,
             watched: None,
             _watching: None,
+            _retry: None,
+            saving_all: false,
             rows: Vec::new(),
             parse_error: None,
             busy: false,
@@ -668,12 +674,14 @@ impl RestPage {
 
     /// Ctrl+S: writes the editor's text back to its file, making the folder if needed.
     pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.saving_all = false;
         self.save_or_retry(5, window, cx);
     }
 
     /// A virus scanner or OneDrive can lock the file for a moment, so a failed save is tried
     /// `more` times, 40 ms apart.
     fn save_or_retry(&mut self, more: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self._retry = None;
         let Some(open) = &mut self.open else {
             return;
         };
@@ -695,10 +703,14 @@ impl RestPage {
         };
         let same = || disk::read(&path).as_ref() == Ok(&on_disk);
         match pabrica_config::try_write_atomic_if(&path, &text, same) {
-            // It changed in the moment since it was read.
+            // It changed in the moment since it was read, or could not be read.
             Ok(false) => match disk::read(&path) {
-                Ok(d) => return self.ask_which(d, window, cx),
-                Err(e) => self.note = Some(format!("Could not save. {e}")),
+                Ok(d) if d != on_disk => return self.ask_which(d, window, cx),
+                read => {
+                    let why = read.err().unwrap_or("The file was locked.".into());
+                    self.note = Some(format!("Could not save. {why}"));
+                    self.retry_save(more, window, cx);
+                }
             },
             Ok(true) => {
                 open.replaced.retain(|t| *t != text);
@@ -716,21 +728,23 @@ impl RestPage {
         cx.notify();
     }
 
-    fn retry_save(&self, more: u32, window: &mut Window, cx: &mut Context<Self>) {
+    fn retry_save(&mut self, more: u32, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(name), 1..) = (self.open_name().map(str::to_owned), more) else {
             return;
         };
-        cx.spawn_in(window, async move |this, cx| {
+        self._retry = Some(cx.spawn_in(window, async move |this, cx| {
             let wait = std::time::Duration::from_millis(40);
             cx.background_executor().timer(wait).await;
             let _ = this.update_in(cx, |p, window, cx| {
                 // With another file open, this one is still listed as unsaved.
                 if p.open_name() == Some(&*name) && p.dirty(cx) {
                     p.save_or_retry(more - 1, window, cx);
+                    if p.saving_all && !p.dirty(cx) {
+                        p.save_all(window, cx);
+                    }
                 }
             });
-        })
-        .detach();
+        }));
     }
 
     /// Alt+N: a new request at the end of the open file, with the cursor on it.

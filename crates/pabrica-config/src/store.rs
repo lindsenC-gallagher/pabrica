@@ -84,17 +84,25 @@ fn read_settled(path: &Path) -> std::io::Result<String> {
     std::fs::read_to_string(path)
 }
 
+/// Makes a file that is not there yet, whole or not at all.
+fn new_file(
+    path: &Path,
+    fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut f = std::fs::File::create_new(path)?;
+    fill(&mut f).inspect_err(|_| {
+        let _ = std::fs::remove_file(path);
+    })
+}
+
 /// Writes the defaults as a new file, or reads the one that is there after all.
 fn or_defaults(path: &Path) -> std::io::Result<String> {
     use std::io::Write as _;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    match std::fs::File::create_new(path) {
-        Ok(mut f) => {
-            f.write_all(DEFAULT_CONFIG_YAML.as_bytes())?;
-            Ok(DEFAULT_CONFIG_YAML.to_owned())
-        }
+    match new_file(path, |f| f.write_all(DEFAULT_CONFIG_YAML.as_bytes())) {
+        Ok(()) => Ok(DEFAULT_CONFIG_YAML.to_owned()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_settled(path),
         Err(e) => Err(e),
     }
@@ -910,6 +918,20 @@ mod tests {
         std::fs::write(&path, "app: {}\n").unwrap();
         assert_eq!(or_defaults(&path).unwrap(), "app: {}\n");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "app: {}\n");
+    }
+
+    #[test]
+    fn a_new_file_that_cannot_be_written_whole_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let full = |f: &mut std::fs::File| {
+            std::io::Write::write_all(f, b"app:")?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        };
+        assert!(new_file(&path, full).is_err() && !path.exists());
+        // Not one that was there before.
+        std::fs::write(&path, "app: {}\n").unwrap();
+        assert!(new_file(&path, full).is_err() && path.exists());
     }
 
     #[test]

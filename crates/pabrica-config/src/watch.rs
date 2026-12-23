@@ -96,23 +96,37 @@ fn copy_rules(from: &Path, to: &Path) -> std::io::Result<()> {
     };
     let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
     let (from, to) = (wide(from), wide(to));
-    let mut needs = 0;
-    // SAFETY: both names are zero-terminated and live through the calls, and `rules` has the bytes
-    // it is said to have.
-    unsafe {
-        GetFileSecurityW(from.as_ptr(), DACL, std::ptr::null_mut(), 0, &mut needs);
-        let mut rules = vec![0u16; needs.div_ceil(2) as usize];
-        let got = GetFileSecurityW(from.as_ptr(), DACL, rules.as_mut_ptr(), needs, &mut needs);
-        done(got)?;
-        if got != 0 {
-            // "Inherited from the folder" (0x400) is only taken over when asked for (0x100).
-            if let Some(control) = rules.get_mut(1).filter(|c| **c & 0x400 != 0) {
-                *control |= 0x100;
-            }
-            done(SetFileSecurityW(to.as_ptr(), DACL, rules.as_ptr()))?;
+    // Empty when the disk has none.
+    let rules_of = |name: &[u16]| {
+        let mut needs = 0;
+        // SAFETY: `name` is zero-terminated, and `rules` has the bytes it is said to have.
+        unsafe {
+            GetFileSecurityW(name.as_ptr(), DACL, std::ptr::null_mut(), 0, &mut needs);
+            let mut rules = vec![0u16; needs.div_ceil(2) as usize];
+            let got = GetFileSecurityW(name.as_ptr(), DACL, rules.as_mut_ptr(), needs, &mut needs);
+            done(got).map(|()| if got == 0 { Vec::new() } else { rules })
         }
-        SetFileAttributesW(to.as_ptr(), old.file_attributes() & !READ_ONLY);
+    };
+    let rules = rules_of(&from)?;
+    if let Some(&control) = rules.get(1) {
+        let mut set = rules.clone();
+        // "Inherited from the folder" (0x400) is only taken over when asked for (0x100).
+        if control & 0x400 != 0 {
+            set[1] |= 0x100;
+        }
+        // SAFETY: `to` is zero-terminated, and Windows wrote the rules.
+        let put = done(unsafe { SetFileSecurityW(to.as_ptr(), DACL, set.as_ptr()) });
+        // Some folders let nobody change rules. The new file can have the same ones from the start:
+        // the list is equal, and so is whether the folder adds to it (0x1000).
+        let same =
+            |new: Vec<u16>| new.get(2..) == rules.get(2..) && (new[1] ^ control) & 0x1000 == 0;
+        match put {
+            Err(e) if e.raw_os_error() == Some(5) && rules_of(&to).is_ok_and(same) => {}
+            put => put?,
+        }
     }
+    // SAFETY: `to` is zero-terminated.
+    unsafe { SetFileAttributesW(to.as_ptr(), old.file_attributes() & !READ_ONLY) };
     Ok(())
 }
 
@@ -311,6 +325,33 @@ mod tests {
         assert!(e.contains("access rules") && e.contains("a.yaml"), "{e}");
         assert_eq!(std::fs::metadata(&p).unwrap().len(), 8);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_that_lets_nobody_change_rules_still_saves_a_file_with_its_own_rules() {
+        let icacls = |p: &Path, args: &[&str]| {
+            let mut c = std::process::Command::new("icacls");
+            let out = c.arg(p).args(args).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (p, other) = (dir.path().join("a.yaml"), dir.path().join("b.yaml"));
+        std::fs::write(&other, "old").unwrap();
+        icacls(&other, &["/inheritance:r", "/grant", "*S-1-3-4:F"]);
+        // Its owner may do all but change the rules.
+        icacls(
+            dir.path(),
+            &["/inheritance:r", "/grant", "*S-1-3-4:(OI)(CI)M"],
+        );
+        std::fs::write(&p, "old").unwrap();
+        write_atomic(&p, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
+        // The new file would not get these.
+        let e = write_atomic(&other, "new").unwrap_err().to_string();
+        assert!(e.contains("access rules"), "{e}");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]

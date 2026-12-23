@@ -296,6 +296,17 @@ fn read_disk(path: &Path, max: u64) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+/// For a save, off the window's thread: waits 200 ms for a program that lets nobody read the file.
+fn read_waiting(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    for _ in 0..5 {
+        if let Ok(disk) = read_disk(path, u64::MAX) {
+            return Ok(disk);
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    read_disk(path, u64::MAX)
+}
+
 /// The file's text, and the bytes it came from.
 pub(super) fn read_file(path: &Path) -> Result<(String, Vec<u8>), String> {
     let bytes = read_disk(path, MAX_BYTES)?.ok_or("There is no such file.")?;
@@ -327,7 +338,7 @@ pub(super) fn save_file(
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     // My own edits may have made it bigger than the tab opens.
-    let disk = read_disk(path, u64::MAX)?;
+    let disk = read_waiting(path)?;
     if disk.as_deref() == Some(text.as_bytes()) {
         return Ok(Saved::Done);
     }
@@ -339,7 +350,7 @@ pub(super) fn save_file(
         return Err("the file is read only on disk".into());
     }
     let in_place = || std::fs::write(path, text).map(|()| true);
-    let unchanged = || read_disk(path, u64::MAX).is_ok_and(|now| now == disk);
+    let unchanged = || read_waiting(path).is_ok_and(|now| now == disk);
     let wrote = if disk.is_some() && !crate::rest::disk::only_name(path) {
         // Its other names (hard links) are to get the text too.
         in_place()
@@ -352,8 +363,12 @@ pub(super) fn save_file(
     };
     match wrote.map_err(|e| e.to_string())? {
         true => Ok(Saved::Done),
-        // It changed while the text was being written.
-        false => Ok(Saved::Asks(read_disk(path, u64::MAX)?)),
+        false => match read_waiting(path)? {
+            // It could not be read just before the swap.
+            now if now == disk => Err("another program has the file locked".into()),
+            // It changed while the text was being written.
+            now => Ok(Saved::Asks(now)),
+        },
     }
 }
 

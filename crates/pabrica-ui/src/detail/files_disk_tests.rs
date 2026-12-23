@@ -411,6 +411,35 @@ fn a_save_in_one_row_never_drops_the_text_of_another() {
     });
 }
 
+#[cfg(windows)]
+#[test]
+fn a_save_waits_for_a_program_that_lets_nobody_read_the_file() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, "one").unwrap();
+    let base = Base::new(b"one".to_vec());
+    let lock = || {
+        let mut o = std::fs::OpenOptions::new();
+        o.read(true).share_mode(0).open(&path).unwrap()
+    };
+    let save = || files_disk::save_file(&path, "mine", &base, false);
+    let held = lock();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+        assert_eq!(save(), Ok(files_disk::Saved::Done));
+    });
+    std::fs::write(&path, "one").unwrap();
+    let held = lock();
+    // Locked is not changed: no question.
+    save().unwrap_err();
+    drop(held);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "one");
+}
+
 #[test]
 fn two_saves_at_once_never_write_over_each_other() {
     let dir = tempfile::tempdir().unwrap();
@@ -431,6 +460,39 @@ fn two_saves_at_once_never_write_over_each_other() {
         assert!(done[0] != done[1], "{a:?} {b:?}");
         let won = if done[0] { "a" } else { "b" };
         assert_eq!(std::fs::read_to_string(&path).unwrap(), won);
+    }
+}
+
+#[test]
+fn the_save_keys_ask_about_another_rows_save_in_normal_and_vim_mode() {
+    for (vim, keys) in [(false, "ctrl-s"), (true, "ctrl-s"), (true, ": w enter")] {
+        with_tab(b"one\n", move |tab, cx| {
+            if vim {
+                tab.files.update(cx, |f, cx| f.start_vim(cx));
+            }
+            // Its unsaved text comes back from a closed tab first.
+            tab.type_at_start("A\n", cx);
+            close(&tab, cx);
+            reopen(&tab, &tab, cx);
+            let other = other_row(&tab, 1, cx);
+            other.type_at_start("B\n", cx);
+            other.save(cx);
+            edit_at(&tab, 0, cx);
+            let press = |keys: &str, cx: &mut VisualTestContext| {
+                cx.simulate_keystrokes(keys);
+                settle(&tab, cx);
+                cx.update(|w, cx| w.draw(cx).clear(cx));
+            };
+            press(keys, cx);
+            assert!(asks(cx), "{vim} {keys}");
+            press("escape", cx);
+            assert!(!asks(cx) && tab.dirty(cx), "{vim} {keys}");
+            assert_eq!(tab.disk(), b"B\none\n");
+            press(keys, cx);
+            press("alt-o", cx);
+            assert_eq!(tab.disk(), b"A\none\n", "{vim} {keys}");
+            assert!(!tab.dirty(cx));
+        });
     }
 }
 
