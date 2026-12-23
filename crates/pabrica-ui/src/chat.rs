@@ -255,6 +255,21 @@ fn filter_count(f: &BoardFilter) -> usize {
     .count()
 }
 
+/// Where Post sends a chat's cards: its line on the card, and the full name for the tooltip.
+/// Reads the chat's own subject, as the engine's `take_for_posting` does, never the screen.
+fn posts_to(chat: Option<&Chat>) -> Option<(String, String)> {
+    let subject = chat?.subject.as_ref()?;
+    let name = match subject {
+        EntityRef::Pr(pr) => {
+            let repo = pr.repo.rsplit('/').next().unwrap_or_default();
+            format!("{repo}#{}", pr.number)
+        }
+        EntityRef::WorkItem(wi) => format!("AB#{}", wi.id),
+        _ => return None,
+    };
+    Some((format!("Posts to {name}"), subject.key()))
+}
+
 /// Asks for a draft again in plain words, as one block of the same kind (unslop, from gh-plus).
 fn plain_words_prompt(action: &pabrica_core::ProposedAction, draft: &str) -> String {
     use pabrica_core::ProposedAction as A;
@@ -1308,6 +1323,21 @@ impl ChatPanel {
                             .child(format!("Ends with: {}", p.footer.trim_matches('*'))),
                     );
                 }
+                if let Some((line, full)) = posts_to(self.convo.chat.as_ref()) {
+                    let name = line.clone();
+                    card = card.child(
+                        div()
+                            .id(id("posts-to"))
+                            .debug_selector(|| name)
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(full.clone())
+                                    .build(window, cx)
+                            })
+                            .child(line),
+                    );
+                }
                 let (msg, c1, c2) = (m.id.clone(), p.id.clone(), p.id.clone());
                 let msg2 = msg.clone();
                 let (msg3, c3) = (msg.clone(), p.id.clone());
@@ -1316,6 +1346,7 @@ impl ChatPanel {
                         .gap_2()
                         .child(
                             Button::new(id("post"))
+                                .debug_selector(|| "card-post".into())
                                 .label("Post")
                                 .primary()
                                 .xsmall()

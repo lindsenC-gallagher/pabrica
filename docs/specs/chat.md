@@ -207,6 +207,8 @@ Tests: `my_claude_ask_on_a_work_item_is_drafted_and_waits_for_my_post`, `on_a_yo
 | **Maybe a duplicate** | no | Warns when another open PR on the board has the same head branch, or names the same `AB#` work item. |
 | **No team reviewer** | no | Warns when a ready, open GitHub PR has no team asked to review and no approvals yet. |
 
+**Where it posts (2026-12-23).** Every open card says above **Post** where it goes: "Posts to cc-workspaces#490" or "Posts to AB#1234", with the full name in the tooltip. It is the chat's own subject, the one `take_for_posting` uses, even when another PR is on screen. Test: `a_card_names_where_it_posts_not_what_is_on_screen`.
+
 **Plain words.** Every open card has a **Plain words** button. It rejects the card and asks Claude for the draft again, rewritten by the unslop rules gh-plus used, as a new card of the same kind.
 
 Tests: `detail::checks` tests (ids, prompts, warnings), `chat::plain_words_tests`.

@@ -1797,6 +1797,71 @@ fn a_cards_buttons_stay_inside_it() {
     });
 }
 
+/// The chat is about one PR while another is on screen: each card names the chat's own.
+#[test]
+fn a_card_names_where_it_posts_not_what_is_on_screen() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let pr = |repo: &str, number| {
+            pabrica_core::EntityRef::Pr(pabrica_core::PrRef {
+                provider: "github:github.com".into(),
+                repo: repo.into(),
+                number,
+            })
+        };
+        let item = pabrica_core::EntityRef::WorkItem(pabrica_core::WorkItemRef {
+            provider: "ado:tfs".into(),
+            project: "Doors".into(),
+            id: 1234,
+        });
+        cx.simulate_keystrokes("space a");
+        settle(cx);
+        let actions = [
+            serde_json::json!({ "kind": "reply", "body": "Fixed." }),
+            serde_json::json!({ "kind": "reply", "thread_id": "T1", "body": "Fixed." }),
+            serde_json::json!({ "kind": "resolve", "thread_id": "T1", "body": "" }),
+            serde_json::json!({ "kind": "description", "body": "New." }),
+        ];
+        let subjects = [
+            (pr("acme/cc-workspaces", 490), "Posts to cc-workspaces#490"),
+            (item, "Posts to AB#1234"),
+        ];
+        for (subject, line) in subjects {
+            for action in &actions {
+                let detail = serde_json::json!({
+                    "chat": {
+                        "id": "c1", "title": "t", "session": "s",
+                        "updated_at": "2026-12-23T00:00:00Z", "subject": subject,
+                    },
+                    "messages": [{
+                        "id": "m1", "chat": "c1", "role": "assistant", "text_md": "Draft.",
+                        "at": "2026-12-23T00:00:00Z",
+                        "proposals": [{ "id": "p1", "action": action, "state": "proposed" }],
+                    }],
+                });
+                let screen = serde_json::json!({
+                    "page": "prs", "focus": pr("acme/doors", 42), "focus_label": "PR #42 acme/doors",
+                });
+                ws.update(cx, |w, cx| {
+                    w.chat_panel.update(cx, |c, cx| {
+                        c.convo.load(serde_json::from_value(detail).unwrap());
+                        c.set_context(serde_json::from_value(screen).unwrap(), cx);
+                        cx.notify();
+                    })
+                });
+                settle(cx);
+                let to = cx
+                    .debug_bounds(line)
+                    .unwrap_or_else(|| panic!("no {line:?}: {action}"));
+                let post = cx.debug_bounds("card-post").expect("the Post button");
+                assert!(to.bottom() <= post.top(), "{to:?} above {post:?}");
+                assert!(cx.debug_bounds("Posts to doors#42").is_none());
+            }
+        }
+    });
+}
+
 #[test]
 fn a_pinned_feed_docks_and_a_floating_one_closes_on_a_click_outside() {
     smallest_with_a_row_open(|ws, cx| {
