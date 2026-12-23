@@ -66,7 +66,7 @@ A broken line is an error naming its line number, such as `line 7: expected a he
 - **Environment next:** text, numbers and true/false are used as written.
 - **Secrets last:** `{ "keystore": "rest:dev" }` is read from the OS keystore only when the request is resolved. A missing entry is an error. A secret may be in the path, the query, a header or the body, never in the address before the path. `https://{{secret}}@host/` is refused, because the secret could name another host (`ResolveError::HostNotPlain`). A dynamic value such as `{{$randomInt}}` is refused there too, because the import check could not name a host that changes with each send.
 - **Errors:** every unknown name is listed at once. Variables that refer to each other in a loop stop after 10 steps.
-- **Dynamic variables:** made fresh on each send, as VS Code REST Client defines them. `$processEnv` and `$dotenv` are left out, so a file cannot send the engine's environment to its host; they show as unknown.
+- **Dynamic variables:** made fresh on each send, as VS Code REST Client defines them. `$processEnv` and `$dotenv` are left out, so a file cannot send the engine's environment to its host; they show as unknown. So does an offset that goes past what a JavaScript date can hold, about 270,000 years.
 
 | Written | Gives |
 |---|---|

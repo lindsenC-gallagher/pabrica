@@ -13,6 +13,8 @@ pub struct Dynamic<'a> {
 }
 
 const DAY_MS: i64 = 86_400_000;
+/// The furthest a JavaScript date goes from 1970, so REST Client's limit too.
+const MAX_MS: i64 = 100_000_000 * DAY_MS;
 const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -66,8 +68,8 @@ impl Dynamic<'_> {
         if hi <= lo {
             return lo;
         }
-        let span = (hi - lo) as u128;
-        lo + ((self.random)() % span) as i64
+        let span = hi.abs_diff(lo);
+        lo.wrapping_add_unsigned(((self.random)() % u128::from(span)) as u64)
     }
 }
 
@@ -86,6 +88,7 @@ fn uuid_v4(bits: u128) -> String {
 }
 
 /// `ms` moved by `n` of `unit` (y, M, w, d, h, m, s, ms); months keep the day where they can.
+/// `None` past [`MAX_MS`].
 fn add(ms: i64, n: i64, unit: &str) -> Option<i64> {
     let step = match unit {
         "ms" => 1,
@@ -98,14 +101,21 @@ fn add(ms: i64, n: i64, unit: &str) -> Option<i64> {
             let months = if unit == "y" { n.checked_mul(12)? } else { n };
             let (day, rest) = (ms.div_euclid(DAY_MS), ms.rem_euclid(DAY_MS));
             let (y, m, d) = civil(day);
-            let total = y.checked_mul(12)? + i64::from(m) - 1 + months;
+            let total = (y * 12 + i64::from(m) - 1).checked_add(months)?;
+            if total.unsigned_abs() > 12 * 300_000 {
+                return None;
+            }
             let (y, m) = (total.div_euclid(12), total.rem_euclid(12) as u32 + 1);
             let d = d.min(month_len(y, m));
-            return Some(days_from_civil(y, m, d) * DAY_MS + rest);
+            return in_range(days_from_civil(y, m, d) * DAY_MS + rest);
         }
         _ => return None,
     };
-    ms.checked_add(n.checked_mul(step)?)
+    in_range(ms.checked_add(n.checked_mul(step)?)?)
+}
+
+fn in_range(ms: i64) -> Option<i64> {
+    (ms.unsigned_abs() <= MAX_MS as u64).then_some(ms)
 }
 
 fn month_len(y: i64, m: u32) -> u32 {
@@ -283,6 +293,28 @@ mod tests {
             ] {
                 assert_eq!(d.value(t), None, "{t}");
             }
+        });
+    }
+
+    #[test]
+    fn numbers_too_big_for_a_date_are_errors() {
+        with(u128::MAX, |d| {
+            for unit in ["ms", "s", "m", "h", "d", "w", "M", "y"] {
+                for n in [
+                    "999999999999999999",
+                    "-999999999999999999",
+                    "9223372036854775807",
+                    "-9223372036854775808",
+                ] {
+                    for name in ["$timestamp", "$datetime iso8601", "$localDatetime rfc1123"] {
+                        assert_eq!(d.value(&format!("{name} {n} {unit}")), None, "{n} {unit}");
+                    }
+                }
+            }
+            assert_eq!(d.value("$timestamp 999999999999 y"), None);
+            assert!(d.value("$datetime iso8601 100000 y").is_some());
+            let all = d.value("$randomInt -9223372036854775808 9223372036854775807");
+            assert!(all.is_some());
         });
     }
 
