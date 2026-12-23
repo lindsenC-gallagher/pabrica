@@ -1,6 +1,6 @@
 //! Esc leaves a box before it closes a form, and a closed form has its text when it opens again.
 
-use gpui::{Entity, Focusable as _, VisualTestContext, point, px};
+use gpui::{AppContext as _, Entity, Focusable as _, VisualTestContext, point, px};
 use gpui_component::WindowExt as _;
 use pabrica_core::{BoardFilter, Command, Reply};
 
@@ -152,11 +152,12 @@ fn the_snooze_picker_keeps_a_time_until_it_is_picked() {
             let (_ws, cx) = open(&mut app);
             cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
             let got = std::rc::Rc::new(std::cell::Cell::new(None));
-            let ask = |cx: &mut VisualTestContext| {
+            let ask = |item: &str, cx: &mut VisualTestContext| {
                 let got = got.clone();
                 cx.update(|window, cx| {
                     crate::snooze_picker::open(
                         "Snooze",
+                        item,
                         move |t, _, _| got.set(Some(t)),
                         window,
                         cx,
@@ -165,13 +166,20 @@ fn the_snooze_picker_keeps_a_time_until_it_is_picked() {
                 settle(cx);
                 keys("j j j j", cx);
             };
-            ask(cx);
+            ask("one", cx);
             cx.simulate_input("2");
             keys("escape", cx);
             assert!(dialog_open(cx), "{style:?}");
             keys("escape", cx);
             assert!(!dialog_open(cx), "{style:?}");
-            ask(cx);
+            // Another one starts empty: "h" alone is no time.
+            ask("two", cx);
+            cx.simulate_input("h");
+            keys("enter", cx);
+            assert!(got.get().is_none(), "{style:?}");
+            assert!(dialog_open(cx), "{style:?}: it says it cannot read that");
+            keys("escape escape", cx);
+            ask("one", cx);
             cx.simulate_input("h");
             keys("enter", cx);
             let hours = (got.get().unwrap() - chrono::Utc::now()).num_minutes();
@@ -207,6 +215,92 @@ fn a_form_opened_from_a_link_is_kept_only_when_i_typed_in_it() {
             assert_eq!(names, ["a new row"], "{style:?}");
             keys("escape escape", cx);
             assert!(!cx.update(|_, cx| crate::unsaved::names(cx)).is_empty());
+            // A quit asks about it, so `n` finds it.
+            cx.update(|window, _| window.activate_window());
+            self::board(&ws, cx);
+            keys("n", cx);
+            assert!(dialog_open(cx));
+            keys("escape escape", cx);
+            assert_eq!(cx.update(|_, cx| crate::unsaved::names(cx)), ["a new row"]);
+        }
+    });
+}
+
+#[test]
+fn alt_o_to_the_row_that_has_the_link_keeps_a_typed_title() {
+    big_stack(|| {
+        for style in STYLES {
+            for typed in [true, false] {
+                let mut app = gpui::TestAppContext::single();
+                let (ws, cx) = open(&mut app);
+                cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+                cx.update(|window, _| window.activate_window());
+                board(&ws, cx);
+                keys("n", cx);
+                cx.simulate_input("https://example.com/1");
+                if typed {
+                    keys("enter", cx);
+                    cx.simulate_input("My title");
+                }
+                // The link has been looked up.
+                settle(cx);
+                let row = pabrica_core::fixtures::FakeState::sample().rows[0]
+                    .id
+                    .clone();
+                let b = ws.read_with(cx, |w, _| w.board.clone());
+                b.update(cx, |b, cx| b.link_is_on(row, cx));
+                settle(cx);
+                keys("alt-o", cx);
+                assert!(!dialog_open(cx), "{style:?}");
+                let left = cx.update(|_, cx| crate::unsaved::names(cx));
+                assert_eq!(!left.is_empty(), typed, "{style:?}");
+            }
+        }
+    });
+}
+
+/// A refusal comes late: it neither loses its own text nor replaces what I typed since.
+#[test]
+fn a_refused_todo_or_form_keeps_its_text() {
+    big_stack(|| {
+        for style in STYLES {
+            let (engine, inbox) = pabrica_core::EngineHandle::channel();
+            let fake = pabrica_core::fixtures::FakeEngine::start();
+            std::thread::spawn(move || {
+                while let Ok(e) = inbox.requests.recv() {
+                    let _ = e.reply.send(match e.command {
+                        Command::TodoCreate(_) | Command::RowCreate(_) => {
+                            Err(pabrica_core::EngineError::not_found("the store is busy"))
+                        }
+                        c => fake.call_blocking(c),
+                    });
+                }
+            });
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = super::open_on(&mut app, engine);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            cx.update(|window, _| window.activate_window());
+            ws.update_in(cx, |w, window, cx| {
+                w.go(pabrica_core::Route::Todo, window, cx)
+            });
+            let todo = ws.read_with(cx, |w, _| w.todo.clone());
+            cx.update(|window, cx| window.focus(&todo.focus_handle(cx), cx));
+            settle(cx);
+            keys("n", cx);
+            cx.simulate_input("Buy milk");
+            keys("enter", cx);
+            settle(cx);
+            let text = todo.read_with(cx, |t, cx| t.prompt_text(cx));
+            assert_eq!(text.as_deref(), Some("Buy milk"), "{style:?}");
+
+            cx.update(|_, cx| {
+                let (old, new) = (cx.new(|_| 1), cx.new(|_| 2));
+                crate::kept::keep("f", &new, cx);
+                crate::kept::keep_refused("f", &old, cx);
+                assert_eq!(crate::kept::form::<i32>("f", cx), Some(new));
+                let (id, form) = crate::kept::waiting("f", cx, |n: &i32| *n == 1).unwrap();
+                assert_eq!((id.as_str(), form), ("f refused", old));
+            });
         }
     });
 }

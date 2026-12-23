@@ -364,10 +364,12 @@ S11, 2026-12-16. Built in `pabrica-ui/src/board/**` and `pabrica-ui/src/detail/*
 - **A form keeps what I typed (2026-12-23):** in New row, New task, New todo and the other small boxes, the first `Esc` only leaves the box. `i` goes back into it, and `Enter` or `Ctrl+Enter` sends the form.
   - `Esc` again closes the form and gives the keys back to the board. Cancel and a click outside close it at once.
   - However it closes, the text is there when the same form opens again, until it is sent or pabrica quits. New task has one text per row. Quit asks about the text of a closed New row, New task or New todo.
-  - If the engine refuses the row or task, the form has its text when you open it again.
+  - If the engine refuses the row or task, the form has its text when you open it again. A refused todo is back in its box. A refusal that comes late never replaces a newer form.
+  - `n` with no text of its own opens a New row form that I left with text, such as one opened from a link. `Alt+O` to the row that has the link keeps the form when it has a title or details.
+  - A snooze time is kept for that one item.
   - Due, reminder, link, snooze, star pattern and REST file name boxes work the same, but a quit does not ask about them once they are closed.
   - The first box has the keys as soon as the New row, New task or star pattern dialog shows. Before, the dialog kept them, and typed letters went nowhere until a click.
-  - A secret is never kept, so its box asks before it drops a typed value (REST spec).
+  - A secret is never kept, so its box asks before it drops a typed value (REST spec). A value the keystore refused is still in the box.
   - `kept.rs`. Tests: `keyboard_tests/typed.rs`, `esc_from_the_new_row_dialog_gives_the_keys_back_to_the_board`.
 - **Most-used repos first (2026-12-18):** the new-row dialog lists repos by use, not config order. `rules::repo_ranking` scores each repo by the rows that use it, each row's weight halving every 30 days, so a repo used often outranks one used once today. The board fetches it with `app.repo_ranking` on load and after each new row; `nav::rank_repos` puts unused repos after, in config order. The default repo is still the one picked first. Tests: `repos_rank_by_use_with_old_rows_fading`, `the_new_row_repo_list_puts_the_most_used_first`.
 - **Title from the link (2026-12-18):** a row made with a blank title (or a URL as its title) takes its PR's title once the PR is fetched, else its work item's. A work item title that landed first gives way to the PR's. A title you typed is never replaced, and closed rows are left alone. `rules::inferred_title`, applied by `State::infer_titles` on row create and on each PR or work item fetch. Tests: `a_row_from_a_link_takes_the_pr_title_then_the_work_item_title`, `a_row_made_from_a_pr_link_takes_the_pr_title`.

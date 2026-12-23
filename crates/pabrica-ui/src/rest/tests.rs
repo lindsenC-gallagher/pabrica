@@ -2021,3 +2021,48 @@ fn esc_leaves_a_box_first_and_only_a_secret_is_asked_about() {
         );
     }
 }
+
+/// Waits for the page to say something.
+fn noted(page: &Entity<RestPage>, cx: &mut VisualTestContext) -> String {
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if let Some(note) = page.read_with(cx, |p, _| p.note.clone()) {
+            return note;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    String::new()
+}
+
+#[test]
+fn a_refused_secret_is_still_in_its_box_and_the_box_shows_without_its_key() {
+    let mut app = gpui::TestAppContext::single();
+    let d = folder();
+    let refuses = Keystore {
+        refuses: true,
+        ..Default::default()
+    };
+    let (engine, store) = keystore(d.path().into(), refuses);
+    let (page, cx) = open_with(&mut app, d.path().to_path_buf(), engine);
+    page.update_in(cx, |p, window, cx| {
+        p.secrets = vec![("k".into(), false)];
+        p.start_secret("k".into(), window, cx)
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_input("hunter2");
+    cx.simulate_keystrokes("enter");
+    let note = noted(&page, cx);
+    assert!(note.contains("Could not store k"), "{note}");
+    // The env file has no such key, so the list does not have it either.
+    page.update_in(cx, |p, window, cx| {
+        assert!(!p.secrets.iter().any(|(k, _)| k == "k"));
+        p.start_secret("k".into(), window, cx)
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    store.lock().unwrap().refuses = false;
+    page.update(cx, |p, _| p.note = None);
+    cx.simulate_keystrokes("enter");
+    let note = noted(&page, cx);
+    assert!(note.contains("Stored k"), "{note}");
+    assert_eq!(store.lock().unwrap().values["k"], "hunter2");
+}

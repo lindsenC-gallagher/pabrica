@@ -28,6 +28,39 @@ pub fn keep<T: 'static>(id: &str, form: &Entity<T>, cx: &mut App) {
     cx.default_global::<Kept>().forms.insert(id.into(), form);
 }
 
+/// The form kept under `id`, or else one whose id goes on from it, that `has_text`. With its id.
+pub fn waiting<T: 'static>(
+    id: &str,
+    cx: &App,
+    has_text: impl Fn(&T) -> bool,
+) -> Option<(String, Entity<T>)> {
+    let forms = &cx.try_global::<Kept>()?.forms;
+    let more = |k: &str| {
+        k.strip_prefix(id)
+            .is_some_and(|r| r.is_empty() || r.starts_with(' '))
+    };
+    let mut ids: Vec<_> = forms.keys().filter(|k| more(k)).cloned().collect();
+    ids.sort();
+    ids.into_iter()
+        .filter_map(|id| form::<T>(&id, cx).map(|f| (id, f)))
+        .find(|(_, f)| has_text(f.read(cx)))
+}
+
+/// Keeps a form that was refused. One opened since then under this id is left as it is.
+pub fn keep_refused<T: 'static>(id: &str, form: &Entity<T>, cx: &mut App) {
+    let mut id = id.to_owned();
+    while cx.default_global::<Kept>().forms.contains_key(&id) {
+        id.push_str(" refused");
+    }
+    keep(&id, form, cx);
+}
+
+/// The same for a short text.
+pub fn put_back(id: &str, text: String, cx: &mut App) {
+    let texts = &mut cx.default_global::<Kept>().texts;
+    texts.entry(id.to_owned()).or_insert(text);
+}
+
 /// Puts back what I typed in this box before, and keeps what I type from now on.
 pub fn keep_text(id: &str, input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
     let start = input.read(cx).value();

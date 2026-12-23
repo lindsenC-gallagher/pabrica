@@ -394,6 +394,17 @@ impl TodoPage {
 
     /// Sends commands in order; the engine's events trigger the refetch.
     fn send(&mut self, cmds: Vec<Command>, done: impl Into<String>, cx: &mut Context<Self>) {
+        self.send_or(cmds, done, |_, _| {}, cx)
+    }
+
+    /// `refused` runs when a command failed, with the error already set.
+    fn send_or(
+        &mut self,
+        cmds: Vec<Command>,
+        done: impl Into<String>,
+        refused: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let engine = self.engine.clone();
         let done = done.into();
         cx.spawn(async move |this, cx| {
@@ -406,7 +417,10 @@ impl TodoPage {
             }
             let _ = this.update(cx, |this, cx| {
                 match failed {
-                    Some(e) => this.error = Some(e),
+                    Some(e) => {
+                        this.error = Some(e);
+                        refused(this, cx);
+                    }
                     None => {
                         this.error = None;
                         this.status = Some(done);
@@ -570,6 +584,7 @@ impl TodoPage {
         let (id, this) = (t.todo.id.clone(), cx.entity().downgrade());
         crate::snooze_picker::open(
             "Snooze todo",
+            &t.todo.id.0.clone(),
             move |until, _, cx| {
                 let patch = TodoPatch {
                     due_at: Some(Some(until)),
@@ -815,7 +830,21 @@ impl TodoPage {
                 if let Some(p) = &mut self.prompt {
                     p.drop_date = false;
                 }
-                return self.send(vec![cmd], "Added", cx);
+                let refused = move |this: &mut Self, cx: &mut Context<Self>| {
+                    if !input.read(cx).value().is_empty() {
+                        // A newer one is in the box.
+                        let why = this.error.take().unwrap_or_default();
+                        this.error = Some(format!("\"{text}\" was not added: {why}"));
+                        return;
+                    }
+                    let id = cx.entity_id();
+                    cx.defer(move |cx| {
+                        cx.with_window(id, |w, cx| {
+                            input.update(cx, |s, cx| s.set_value(text, w, cx));
+                        });
+                    });
+                };
+                return self.send_or(vec![cmd], "Added", refused, cx);
             }
             PromptKind::Due(id) => {
                 let t = text.trim().to_lowercase();
@@ -867,7 +896,10 @@ impl TodoPage {
             }
         };
         crate::kept::sent(&kind.id(), cx);
-        self.send(vec![cmd], "Saved", cx);
+        let refused = move |_: &mut Self, cx: &mut Context<Self>| {
+            crate::kept::put_back(&kind.id(), text, cx);
+        };
+        self.send_or(vec![cmd], "Saved", refused, cx);
         self.close_prompt(window, cx);
     }
 

@@ -406,6 +406,16 @@ impl NewRowForm {
         )
     }
 
+    #[cfg(test)]
+    pub(super) fn found(&mut self, row: RowId, cx: &mut Context<Self>) {
+        self.duplicate = Some(Duplicate {
+            row,
+            title: "There already".into(),
+            closed: false,
+        });
+        cx.notify();
+    }
+
     fn show_existing(&mut self, cx: &mut Context<Self>) {
         if let Some(d) = &self.duplicate {
             cx.emit(NewRowEvent::ShowExisting {
@@ -455,6 +465,13 @@ impl NewRowForm {
         typed(&link, self.given.as_ref())
             || typed(&title, self.auto_title.as_ref())
             || !self.body.read(cx).value().trim().is_empty()
+    }
+
+    /// More than the link, so opening the row that has the link would lose something.
+    pub fn has_details(&self, cx: &App) -> bool {
+        let title = self.title.read(cx).value();
+        let typed = !title.trim().is_empty() && self.auto_title.as_deref() != Some(&*title);
+        typed || !self.body.read(cx).value().trim().is_empty()
     }
 
     /// Shown again with what I typed before.

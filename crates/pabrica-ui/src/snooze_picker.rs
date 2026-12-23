@@ -122,8 +122,10 @@ pub struct SnoozePicker {
 }
 
 /// Opens the picker; `on_pick` runs with the chosen time after the modal closes.
+/// A typed time is kept for `item` only.
 pub fn open(
     title: &str,
+    item: &str,
     on_pick: impl Fn(DateTime<Utc>, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -141,7 +143,7 @@ pub fn open(
     }
     let cursor = cx.try_global::<Last>().map_or(1, |l| l.0);
     let on_pick: OnPick = Rc::new(on_pick);
-    let id = title.to_owned();
+    let id = format!("snooze {item}");
     let view = cx.new(|cx| {
         let custom = cx.new(|cx| InputState::new(window, cx).placeholder("45m, 2h, 3d or 16:30"));
         crate::kept::keep_text(&id, &custom, window, cx);
@@ -173,6 +175,8 @@ pub fn open(
         dialog
             .title(title.clone())
             .w(gpui::px(440.0))
+            // A time it cannot read keeps it open; a pick closes it itself.
+            .on_ok(|_, _, _| false)
             .child(view.clone())
     });
     window.focus(&focus, cx);

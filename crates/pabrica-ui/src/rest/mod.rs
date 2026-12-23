@@ -1120,7 +1120,7 @@ impl RestPage {
         cx.notify();
     }
 
-    /// Stores a secret through `secret.set`; the page keeps no copy.
+    /// Stores a secret through `secret.set`. The box comes back when it was refused.
     fn set_secret(
         &mut self,
         key: String,
@@ -1128,7 +1128,7 @@ impl RestPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.secret_input = None;
+        let mut sent = self.secret_input.take();
         self.focus_editor(window, cx);
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
@@ -1139,6 +1139,9 @@ impl RestPage {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if got.is_err() && this.secret_input.is_none() {
+                    this.secret_input = sent.take();
+                }
                 this.note = Some(match got {
                     Ok(_) => format!("Stored {key} in the keystore."),
                     Err(e) => format!("Could not store {key}: {}", e.message),
@@ -1860,7 +1863,13 @@ impl RestPage {
 impl RestPage {
     /// The environment's keystore keys: set ones muted, missing ones with a Set button.
     fn secrets_row(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if self.secrets.is_empty() {
+        let open = self.secret_input.as_ref().map(|(k, _, _)| k);
+        // A box I typed in shows until I close it, also when its key left the list.
+        let left = open.filter(|k| !self.secrets.iter().any(|(s, _)| s == *k));
+        let all: Vec<_> = (self.secrets.iter().cloned())
+            .chain(left.map(|k| (k.clone(), false)))
+            .collect();
+        if all.is_empty() {
             return None;
         }
         let theme = cx.theme().clone();
@@ -1880,7 +1889,7 @@ impl RestPage {
             .border_b_1()
             .border_color(theme.border)
             .child(div().text_color(theme.muted_foreground).child("Keystore:"));
-        for (i, (key, set)) in self.secrets.iter().enumerate() {
+        for (i, (key, set)) in all.iter().enumerate() {
             if let Some((k, input, _)) = &self.secret_input
                 && k == key
             {

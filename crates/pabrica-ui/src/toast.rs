@@ -83,6 +83,7 @@ fn ask_snooze(
     let engine = engine.clone();
     crate::snooze_picker::open(
         "Snooze notification",
+        &id.0.clone(),
         move |until, window, cx| {
             run(
                 &engine,

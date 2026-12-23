@@ -361,7 +361,7 @@ impl BoardView {
                         this.load_repo_ranking(cx);
                     }
                     Err(e) => {
-                        crate::kept::keep(&id, &form, cx);
+                        crate::kept::keep_refused(&id, &form, cx);
                         this.error = Some(e.to_string());
                     }
                 }
@@ -718,6 +718,13 @@ impl BoardView {
         Some(self.form.as_ref()?.upgrade()?.read(cx).kind)
     }
 
+    /// The open New row form finds that `row` has its link.
+    #[cfg(test)]
+    pub(crate) fn link_is_on(&self, row: RowId, cx: &mut Context<Self>) {
+        let form = self.form.as_ref().and_then(|f| f.upgrade()).unwrap();
+        form.update(cx, |f, cx| f.found(row, cx));
+    }
+
     /// `e`: `Try again` on the selected card.
     pub(crate) fn try_again_selected(&mut self, cx: &mut Context<Self>) {
         let failed = self.selected_task().filter(|id| {
@@ -961,8 +968,9 @@ impl BoardView {
         let pipelines = self.pipelines.clone();
         let (remotes, engine) = (self.repo_remotes.clone(), self.engine.clone());
         let id = link.map_or("new row".to_owned(), |l| format!("new row from {l}"));
-        let kept = crate::kept::form::<new_row::NewRowForm>(&id, cx);
-        let form = match kept.filter(|f| f.read(cx).has_text(cx)) {
+        let kept = crate::kept::waiting(&id, cx, |f: &new_row::NewRowForm| f.has_text(cx));
+        let (id, kept) = kept.map_or((id, None), |(id, f)| (id, Some(f)));
+        let form = match kept {
             Some(f) => {
                 f.update(cx, |f, _| f.reopened(repos, remotes));
                 f
@@ -989,7 +997,9 @@ impl BoardView {
                         this.create_row((**row).clone(), (id.clone(), form.clone()), cx);
                     }
                     new_row::NewRowEvent::ShowExisting { row, reopen } => {
-                        crate::kept::sent(&id, cx);
+                        if !form.read(cx).has_details(cx) {
+                            crate::kept::sent(&id, cx);
+                        }
                         if *reopen {
                             let id = row.clone();
                             this.send(vec![Command::RowReopen { id }], "Row reopened", cx);
@@ -1044,7 +1054,7 @@ impl BoardView {
             let result = engine.call(Command::TaskCreate(task)).await.map(|_| ());
             let _ = this.update(cx, |this, cx| {
                 if result.is_err() {
-                    crate::kept::keep(&id, &form, cx);
+                    crate::kept::keep_refused(&id, &form, cx);
                 }
                 this.sent(result, "Task added".into(), cx)
             });
@@ -1059,8 +1069,9 @@ impl BoardView {
             .map_or(String::new(), |r| r.row.title.clone());
         let agents = self.agents.clone();
         let id = format!("new task on {row}");
-        let kept = crate::kept::form::<new_task::NewTaskForm>(&id, cx);
-        let form = match kept.filter(|f| f.read(cx).has_text(cx)) {
+        let kept = crate::kept::waiting(&id, cx, |f: &new_task::NewTaskForm| f.has_text(cx));
+        let (id, kept) = kept.map_or((id, None), |(id, f)| (id, Some(f)));
+        let form = match kept {
             Some(f) => f,
             None => cx.new(|cx| new_task::NewTaskForm::new(row, title, &agents, window, cx)),
         };
