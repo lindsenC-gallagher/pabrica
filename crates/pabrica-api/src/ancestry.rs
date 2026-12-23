@@ -15,6 +15,10 @@ pub struct Proc {
 pub trait ProcessTable {
     fn parent(&self, pid: u32) -> Option<u32>;
     fn started(&self, pid: u32) -> Option<u64>;
+    /// The program's file name, where the table has it (Windows).
+    fn name(&self, _pid: u32) -> Option<String> {
+        None
+    }
     /// The session id, where the OS keeps one (Linux).
     fn session(&self, _pid: u32) -> Option<u32> {
         None
@@ -179,6 +183,11 @@ pub fn peer_pid(
     Ok(conn.peer_creds()?.pid().and_then(|p| u32::try_from(p).ok()))
 }
 
+/// The processes running now.
+pub(crate) fn snapshot() -> impl ProcessTable {
+    os::Table::snapshot()
+}
+
 #[cfg(windows)]
 mod os {
     use std::collections::HashMap;
@@ -192,8 +201,8 @@ mod os {
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
-    /// Parent ids from one Toolhelp snapshot; start times read live.
-    pub struct Table(HashMap<u32, u32>);
+    /// Parent ids and names from one Toolhelp snapshot; start times read live.
+    pub struct Table(HashMap<u32, (u32, String)>);
 
     impl Table {
         pub fn snapshot() -> Table {
@@ -210,7 +219,9 @@ mod os {
             // SAFETY: `snap` is a live snapshot and `e.dwSize` is set.
             let mut ok = unsafe { Process32FirstW(snap, &mut e) };
             while ok != 0 {
-                parents.insert(e.th32ProcessID, e.th32ParentProcessID);
+                let name = e.szExeFile.split(|c| *c == 0).next().unwrap_or_default();
+                let name = String::from_utf16_lossy(name);
+                parents.insert(e.th32ProcessID, (e.th32ParentProcessID, name));
                 // SAFETY: as above.
                 ok = unsafe { Process32NextW(snap, &mut e) };
             }
@@ -222,7 +233,11 @@ mod os {
 
     impl super::ProcessTable for Table {
         fn parent(&self, pid: u32) -> Option<u32> {
-            self.0.get(&pid).copied()
+            self.0.get(&pid).map(|p| p.0)
+        }
+
+        fn name(&self, pid: u32) -> Option<String> {
+            self.0.get(&pid).map(|p| p.1.clone())
         }
 
         /// Creation time in 100 ns ticks since 1601.

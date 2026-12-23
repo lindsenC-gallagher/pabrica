@@ -2,8 +2,10 @@
 //!
 //! Security rules (2026-12-20): a per-install secret, exact `Origin` and `Host` checks, no
 //! wildcard CORS, the extension is a plain API client with no session (DECISIONS C7), it never
-//! calls window-only, `app.*` or `secret.*` methods, and never acts on an untrusted row.
+//! calls window-only, `app.*` or `secret.*` methods, and never acts on an untrusted row. An agent on
+//! this PC could read the secret, so a call is also checked by who makes it (`peer.rs`).
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -385,11 +387,15 @@ pub fn extension_secret(data_dir: &Path) -> std::io::Result<String> {
     Ok(secret)
 }
 
-/// Serves `s` on 127.0.0.1 until the runtime stops.
+/// Says why the client of a connection (its address, then ours) may not call.
+pub type ClientCheck = fn(SocketAddr, SocketAddr) -> Result<(), &'static str>;
+
+/// Serves `s` on 127.0.0.1 until the runtime stops, to clients that pass `check`.
 pub async fn serve_extension(
     listener: tokio::net::TcpListener,
     s: ExtensionSettings,
     engine: EngineHandle,
+    check: ClientCheck,
 ) {
     let s = Arc::new(s);
     let open = Arc::new(tokio::sync::Semaphore::new(crate::MAX_CONNECTIONS));
@@ -402,21 +408,53 @@ pub async fn serve_extension(
         };
         let (s, engine) = (s.clone(), engine.clone());
         tokio::spawn(async move {
-            answer(conn, &s, &engine).await;
+            answer(conn, &s, &engine, check).await;
             drop(slot);
         });
     }
 }
 
-async fn answer(mut conn: TcpStream, s: &ExtensionSettings, engine: &EngineHandle) {
+async fn answer(
+    mut conn: TcpStream,
+    s: &ExtensionSettings,
+    engine: &EngineHandle,
+    check: ClientCheck,
+) {
     let read = tokio::time::timeout(std::time::Duration::from_secs(10), read_request(&mut conn));
     let resp = match read.await {
-        Ok(Ok(req)) => handle(&req, s, engine).await,
+        Ok(Ok(req)) => match may_call(&req, &conn, check).await {
+            Ok(()) => handle(&req, s, engine).await,
+            Err(why) => {
+                let r = HttpResponse::error(403, why);
+                match origin_ok(req.header("origin"), &s.origins) {
+                    Some(o) => r.with_cors(o),
+                    None => r,
+                }
+            }
+        },
         Ok(Err(code)) => HttpResponse::error(code, "bad request"),
         Err(_) => return,
     };
     let _ = conn.write_all(&resp.bytes()).await;
     let _ = conn.shutdown().await;
+}
+
+/// Checks who sends a call. Preflights and summary pages need no secret, so they pass.
+async fn may_call(
+    req: &HttpRequest,
+    conn: &TcpStream,
+    check: ClientCheck,
+) -> Result<(), &'static str> {
+    const FAILED: &str = "pabrica could not check which program is calling";
+    if req.method != "POST" {
+        return Ok(());
+    }
+    let (Ok(client), Ok(server)) = (conn.peer_addr(), conn.local_addr()) else {
+        return Err(FAILED);
+    };
+    tokio::task::spawn_blocking(move || check(client, server))
+        .await
+        .unwrap_or(Err(FAILED))
 }
 
 /// Reads `extension` from the config and, when it is on, serves it on its own thread.
@@ -463,7 +501,9 @@ pub fn spawn_extension_server(
         .spawn(move || {
             rt.block_on(async move {
                 match tokio::net::TcpListener::from_std(std_listener) {
-                    Ok(l) => serve_extension(l, settings, engine).await,
+                    Ok(l) => {
+                        serve_extension(l, settings, engine, crate::peer::check_connection).await
+                    }
                     Err(e) => tracing::warn!("extension endpoint: {e}"),
                 }
             });
@@ -631,6 +671,41 @@ mod tests {
             )
         );
         assert!(!r.headers.iter().any(|(_, v)| v == "*"), "no wildcard CORS");
+    }
+
+    /// Sends one good call to a server that uses `check`, and gives the whole answer.
+    async fn over_tcp(check: ClientCheck) -> String {
+        let engine = pabrica_core::fixtures::FakeEngine::start();
+        let dir = tempfile::tempdir().unwrap();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let s = ExtensionSettings {
+            port,
+            ..settings(dir.path().to_path_buf())
+        };
+        let secret = s.secret.clone();
+        tokio::spawn(serve_extension(l, s, engine, check));
+        let mut c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let body = r#"{"method":"board.get","params":{}}"#;
+        let req = format!(
+            "POST /api HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: chrome-extension://ext\r\n\
+             x-pabrica-secret: {secret}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        c.write_all(req.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        c.read_to_string(&mut out).await.unwrap();
+        out
+    }
+
+    #[tokio::test]
+    async fn a_refused_client_gets_no_answer_even_with_the_right_secret() {
+        assert!(over_tcp(|_, _| Ok(())).await.starts_with("HTTP/1.1 200"));
+        let no = over_tcp(|_, _| Err("an agent")).await;
+        assert!(no.starts_with("HTTP/1.1 403"), "{no}");
+        // The extension can read why.
+        assert!(no.contains("Access-Control-Allow-Origin: chrome-extension://ext"));
+        assert!(no.contains("an agent") && !no.contains("result"), "{no}");
     }
 
     #[tokio::test]

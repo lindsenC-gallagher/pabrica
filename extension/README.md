@@ -28,5 +28,6 @@ pabrica's own **PRs** page does not use this extension. It has its own script (s
 ## Security
 
 - pabrica listens on `127.0.0.1` only, and checks `Host`, the exact `Origin` and the per-install secret on every call. CORS names your extension's origin, never `*`.
+- pabrica also looks up the program behind each call. Only Edge and Chrome may call. An agent, or anything an agent started, is refused even with the right secret. If an agent opened your browser, close it and start it yourself.
 - The extension is a plain API client with no session. It may call only the methods in `api.js`. pabrica refuses window-only, `app.*` and `secret.*` methods whatever the extension sends.
 - It never acts on someone else's code: pabrica refuses a write to a PR whose row is untrusted.

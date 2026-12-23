@@ -240,8 +240,15 @@ These are gh-plus's features, rebuilt in pabrica. `docs/plans/gh-plus-in-pabrica
 5. Only the methods in `EXTENSION_METHODS` pass. Window-only, `app.*` and `secret.*` methods never do.
 6. A write that names a PR is refused when an open row with that PR is a PR review row or runs on the host as untrusted.
 7. `GET /page/<token>` serves a summary page with a CSP that runs no script.
+8. Only Edge and Chrome may call. An agent, or a program an agent started, gets 403, also with the right secret (`peer.rs`, 2026-12-23).
+   - **How:** the local port of the connection gives the process. Its parents are then walked with the rules in `ancestry.rs`, start times included.
+   - **pabrica's own part of the chain does not count.** So a browser that pabrica opened may call, also when pabrica was started by an agent or from a terminal.
+   - **A process that cannot be found is refused**, as on the socket without a token.
+   - **Not covered:** a browser that an agent started is refused until you start it yourself. A browser passes when the program between it and an agent has ended. Edge and Chrome are known by their file name only.
+   - **Why browsers only:** Git Bash ends the parent of each program it runs, so nothing leads from an agent's `curl` back to the agent.
+   - The check runs on Windows only. On other systems every program with the secret may call.
 
-Tests: `pabrica-api` `http::tests` (Host, Origin, secret, method list, untrusted PR, pages, body cap), `ghplus_tests` (engine), `ghplus` tests in core, and the PR pane's `file_groups`.
+Tests: `pabrica-api` `http::tests` (Host, Origin, secret, method list, untrusted PR, pages, body cap), `peer::tests` (who is behind a connection), `ghplus_tests` (engine), `ghplus` tests in core, and the PR pane's `file_groups`.
 
 ## Microphone mode (2026-12-22)
 

@@ -7,6 +7,7 @@ mod cli;
 mod client;
 mod http;
 mod methods;
+mod peer;
 mod server;
 mod socket;
 #[cfg(windows)]
