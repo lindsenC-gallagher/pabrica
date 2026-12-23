@@ -1,7 +1,7 @@
 //! A small vim mode for the app's code editors (E4 in DECISIONS), behind `ui.editor.vim`.
 //! `vim_editor` joins it to an editor.
 //! Pure: it reads the text and cursor and says what to change, so it tests without a window.
-//! Keys: counts, h j k l, w b, 0 $, gg G, i a o O, x, dd, yy, p, u, dw cw diw ciw, v V, / n N, ., :w, Esc.
+//! Keys: counts, h j k l, w b, 0 $, gg G, i a o O, x, dd, yy, p, u, dw cw diw ciw, v V, / n N, ., :w :q, Esc.
 
 use std::ops::Range;
 
@@ -42,6 +42,20 @@ pub struct Out {
     pub jump: bool,
     /// Something only the language server can answer.
     pub ask: Option<Ask>,
+    /// `:q` and its forms: close the file.
+    pub close: Option<Close>,
+    /// An ex command there is no such thing for here, as typed.
+    pub unknown: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Close {
+    /// `:q` asks about unsaved text.
+    Ask,
+    /// `:q!` drops it.
+    Drop,
+    /// `:wq` and `:x` save first.
+    Save,
 }
 
 /// `gd`, `gr` and `K`: asked of the language server by the Files tab; other editors ignore them.
@@ -129,16 +143,18 @@ impl Vim {
                         }
                     }
                     "enter" => {
-                        let save = matches!(cmd.trim(), "w" | "write" | "wq" | "x");
-                        if matches!(cmd.trim(), "noh" | "nohlsearch") {
-                            self.search = None;
+                        let mut out = Out::handled();
+                        match cmd.trim() {
+                            "" => {}
+                            "w" | "write" => out.save = true,
+                            "noh" | "nohlsearch" => self.search = None,
+                            "q" | "quit" | "close" => out.close = Some(Close::Ask),
+                            "q!" | "quit!" | "close!" => out.close = Some(Close::Drop),
+                            "wq" | "wq!" | "x" => out.close = Some(Close::Save),
+                            other => out.unknown = Some(format!(":{other}")),
                         }
                         self.mode = Mode::Normal;
-                        return Out {
-                            handled: true,
-                            save,
-                            ..Out::default()
-                        };
+                        return out;
                     }
                     k if k.chars().count() == 1 => cmd.push_str(k),
                     _ => {}
@@ -1216,6 +1232,18 @@ mod tests {
         assert_eq!(v.mode, Mode::Normal);
         let (_, _, saved) = run(&mut v, "x", 0, ": q escape");
         assert!(!saved);
+        for (typed, close, unknown) in [
+            ("q", Some(Close::Ask), None),
+            ("q !", Some(Close::Drop), None),
+            ("w q", Some(Close::Save), None),
+            ("x", Some(Close::Save), None),
+            ("z z", None, Some(":zz")),
+        ] {
+            run(&mut v, "x", 0, &format!(": {typed}"));
+            let out = v.key("enter", "x", 0);
+            assert_eq!((out.close, out.unknown.as_deref()), (close, unknown));
+            assert!(!out.save && v.mode == Mode::Normal, "{typed}");
+        }
         assert!(v.key("z", "x", 0).handled, "no stray typing in normal mode");
         assert!(!v.key("f12", "x", 0).handled, "named keys pass through");
         assert_eq!(v.label(), "NORMAL");

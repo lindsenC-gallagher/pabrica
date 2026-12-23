@@ -34,7 +34,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::ask::{self, Answer};
-use files_disk::{Base, Draft, Next, drafts};
+use files_disk::{Base, Draft, Next, Then, drafts};
 pub(crate) use files_disk::{ROW_KIND, shown as shown_lost, start as start_drafts, unsaved_name};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -82,6 +82,7 @@ gpui::actions!(
         ToggleProblems,
         PeekDefinition,
         ToggleChanges,
+        CloseFile,
         FindHere,
         UseUnsaved,
         LeaveUnsaved,
@@ -147,6 +148,14 @@ const SAVE_KEYS: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-s"
 };
+
+const CHANGES_KEYS: &str = "ctrl-shift-g";
+const PROBLEMS_KEYS: &str = "alt-shift-m";
+const OUTLINE_KEYS: &str = "alt-o";
+const WRAP_KEYS: &str = "alt-z";
+const MINIMAP_KEYS: &str = "alt-m";
+/// Ctrl+W closes the app's tab.
+pub(super) const CLOSE_KEYS: &str = "ctrl-f4";
 
 /// For text another row left. None is a vim key or a page's key.
 const USE_KEYS: &str = "alt-u";
@@ -504,17 +513,19 @@ impl FilesView {
                 KeyBinding::new("up", QuickPrev, Some(QUICK)),
                 KeyBinding::new("enter", QuickPick, Some(QUICK)),
                 KeyBinding::new("escape", QuickClose, Some(QUICK)),
-                KeyBinding::new("alt-z", ToggleWrap, Some(CONTEXT)),
-                KeyBinding::new("alt-m", ToggleMinimap, Some(CONTEXT)),
+                KeyBinding::new(WRAP_KEYS, ToggleWrap, Some(CONTEXT)),
+                KeyBinding::new(MINIMAP_KEYS, ToggleMinimap, Some(CONTEXT)),
+                KeyBinding::new(PROBLEMS_KEYS, ToggleProblems, Some(CONTEXT)),
+                KeyBinding::new(CLOSE_KEYS, CloseFile, Some(CONTEXT)),
                 KeyBinding::new("ctrl-shift-o", SymbolInFile, Some(CONTEXT)),
                 KeyBinding::new("ctrl-t", SymbolInRepo, Some(CONTEXT)),
-                KeyBinding::new("alt-o", ToggleOutline, Some(CONTEXT)),
+                KeyBinding::new(OUTLINE_KEYS, ToggleOutline, Some(CONTEXT)),
                 KeyBinding::new("ctrl-pagedown", NextTab, Some(CONTEXT)),
                 KeyBinding::new("ctrl-pageup", PrevTab, Some(CONTEXT)),
                 KeyBinding::new("f8", NextProblem, Some(CONTEXT)),
                 KeyBinding::new("shift-f8", PrevProblem, Some(CONTEXT)),
                 KeyBinding::new("alt-f12", PeekDefinition, Some(CONTEXT)),
-                KeyBinding::new("ctrl-shift-g", ToggleChanges, Some(CONTEXT)),
+                KeyBinding::new(CHANGES_KEYS, ToggleChanges, Some(CONTEXT)),
                 KeyBinding::new("/", FindHere, Some(TREE)),
             ]);
         }
@@ -822,7 +833,7 @@ impl FilesView {
         if other {
             // The text of a closed row goes back to where it is offered.
             if self.dirty && self.using(cx).is_none() {
-                return self.confirm_leave(path, at, window, cx);
+                return self.confirm_leave(Then::Open(path, at), window, cx);
             }
             // Back to a tab: where its cursor was.
             let at = at.or_else(|| {
@@ -1027,14 +1038,35 @@ impl FilesView {
         self.write(None, window, cx);
     }
 
+    /// `:q` and Ctrl+F4: closes the open file's tab, and asks first when it has unsaved edits.
+    fn close_file(&mut self, how: vim::Close, window: &mut Window, cx: &mut Context<Self>) {
+        // The text of a closed row goes back to where it is offered.
+        let mine = self.dirty && self.using(cx).is_none();
+        match how {
+            vim::Close::Ask if mine => self.confirm_leave(Then::Close, window, cx),
+            vim::Close::Save if self.dirty => self.write(Some(Then::Close), window, cx),
+            vim::Close::Drop if mine => {
+                self.dirty = false;
+                self.close_open(window, cx);
+            }
+            _ => self.close_open(window, cx),
+        }
+    }
+
+    /// Closes the open file's tab. The next file, or the tree, takes the keys.
+    fn close_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.active_tab() else {
+            return;
+        };
+        self.focus_editor = self.tabs.len() > 1;
+        if !self.focus_editor {
+            window.focus(&self.tree_focus, cx);
+        }
+        self.close_tab(i, window, cx);
+    }
+
     /// Asks before leaving a file with unsaved edits: save, drop them, or stay.
-    fn confirm_leave(
-        &mut self,
-        to: PathBuf,
-        at: Option<At>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn confirm_leave(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         let name = self
             .selected
             .as_ref()
@@ -1044,15 +1076,15 @@ impl FilesView {
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let go = |save: bool| {
-                let (this, to) = (this.clone(), to.clone());
+                let (this, then) = (this.clone(), then.clone());
                 move |window: &mut Window, cx: &mut App| {
                     window.close_dialog(cx);
                     let _ = this.update(cx, |v, cx| {
                         if save {
-                            v.write(Some((to.clone(), at)), window, cx);
+                            v.write(Some(then.clone()), window, cx);
                         } else {
                             v.dirty = false;
-                            v.open_at(to.clone(), at, window, cx);
+                            v.go(then.clone(), window, cx);
                         }
                     });
                 }
@@ -1429,7 +1461,10 @@ impl FilesView {
             Some(vim::Ask::Hover) => editor.update(cx, |e, cx| e.show_hover(window, cx)),
             None => {}
         }
-        let save = out.save;
+        let (save, close) = (out.save, out.close);
+        if let Some(c) = &out.unknown {
+            self.note = Some(vim_editor::unknown(c));
+        }
         if let Some(e) = &self.endings {
             e.hold(cx);
         }
@@ -1439,6 +1474,9 @@ impl FilesView {
         }
         if save {
             self.save(&SaveFile, window, cx);
+        }
+        if let Some(how) = close {
+            self.close_file(how, window, cx);
         }
         cx.notify();
     }
@@ -2019,34 +2057,39 @@ impl Render for FilesView {
                     .clone()
                     .or_else(|| self.note.clone())
                     .or_else(|| self.lsp_status());
-                let button = |id: &'static str, label: String, on: bool| {
-                    div()
+                let button = |id: &'static str, label: String, on: bool, keys: &str| {
+                    h_flex()
                         .id(id)
+                        .debug_selector(move || id.into())
                         .flex_none()
+                        .gap_1()
                         .px_1()
                         .rounded(theme.radius)
                         .cursor_pointer()
                         .when(on, |d| d.bg(theme.accent))
                         .hover(|s| s.bg(theme.secondary_hover))
                         .child(label)
+                        .child(crate::keymap::key_hint(&crate::keymap::display_keys(keys)))
                 };
                 let problems = self.diags.values().map(Vec::len).sum::<usize>();
+                // The path keeps a line of its own when the buttons leave it no room.
                 let line = h_flex()
-                    .gap_2()
+                    .flex_wrap()
+                    .gap_x_2()
                     .child(self.render_breadcrumbs(&path, cx))
                     .when(self.read_only(), |d| {
                         d.child(div().text_color(theme.muted_foreground).child("Read only"))
                     })
                     .when(self.changes.files.contains_key(&self.rel(&path).replace('\\', "/")), |d| {
                         d.child(
-                            button("files-diff", self.changes.mode_label().into(), self.changes.mode.is_some())
-                                .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Show the PR's changes to this file: inline, side by side, or off (Ctrl+Shift+G)").build(w, cx))
+                            button("files-diff", self.changes.mode_label().into(), self.changes.mode.is_some(), CHANGES_KEYS)
+                                .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Show the PR's changes to this file: inline, side by side, or off").build(w, cx))
                                 .on_click(cx.listener(|v, _, w, cx| v.toggle_changes(w, cx))),
                         )
                     })
                     .when(problems > 0 || matches!(self.lsp, LspState::Ready(_)), |d| {
                         d.child(
-                            button("files-problems", format!("Problems {problems}"), self.problems)
+                            button("files-problems", format!("Problems {problems}"), self.problems, PROBLEMS_KEYS)
                                 .on_click(cx.listener(|v, _, _, cx| {
                                     v.problems = !v.problems;
                                     cx.notify();
@@ -2054,16 +2097,16 @@ impl Render for FilesView {
                         )
                     })
                     .child(
-                        button("files-outline", "Outline".into(), self.outline)
+                        button("files-outline", "Outline".into(), self.outline, OUTLINE_KEYS)
                             .on_click(cx.listener(|v, _, _, cx| v.toggle_outline(cx))),
                     )
                     .child(
-                        button("files-wrap", "Wrap".into(), self.wrap)
+                        button("files-wrap", "Wrap".into(), self.wrap, WRAP_KEYS)
                             .on_click(cx.listener(|v, _, w, cx| v.toggle_wrap(w, cx))),
                     )
                     .child(
-                        button("files-map", "Minimap".into(), self.minimap_on)
-                            .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Show the whole file small beside the code, when there is room (Alt+M)").build(w, cx))
+                        button("files-map", "Minimap".into(), self.minimap_on, MINIMAP_KEYS)
+                            .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Show the whole file small beside the code, when there is room").build(w, cx))
                             .on_click(cx.listener(|v, _, _, cx| v.toggle_minimap(cx))),
                     )
                     .children(self.vim.as_ref().map(|v| {
@@ -2147,6 +2190,7 @@ impl Render for FilesView {
             }))
             .on_action(cx.listener(|v, _: &PeekDefinition, w, cx| v.peek_definition(w, cx)))
             .on_action(cx.listener(|v, _: &ToggleChanges, w, cx| v.toggle_changes(w, cx)))
+            .on_action(cx.listener(|v, _: &CloseFile, w, cx| v.close_file(vim::Close::Ask, w, cx)))
             .on_action(cx.listener(|v, _: &FindHere, w, cx| v.find_here(w, cx)))
             .child(
                 v_flex()

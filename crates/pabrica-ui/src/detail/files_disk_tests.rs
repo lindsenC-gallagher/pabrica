@@ -1092,7 +1092,7 @@ fn leaving_a_file_asks_too_and_a_draft_remembers_what_it_started_from() {
         tab.type_at_start("mine\n", cx);
         tab.put("theirs\n");
         // Save, in the question asked when another file opens.
-        let next = Some((b.clone(), None));
+        let next = Some(Then::Open(b.clone(), None));
         tab.files
             .update_in(cx, |f, w, cx| f.write(next.clone(), w, cx));
         settle(&tab, cx);
@@ -1117,6 +1117,112 @@ fn leaving_a_file_asks_too_and_a_draft_remembers_what_it_started_from() {
         assert_eq!(tab.disk(), b"mine\none\n");
         assert_eq!(tab.files.read_with(cx, |f, _| f.selected.clone()), Some(b));
     });
+}
+
+#[test]
+fn colon_q_and_its_key_close_the_file_and_ask_about_unsaved_text() {
+    let ask = |mode: Keys| match mode {
+        Keys::VimNormal => ": q enter",
+        _ => "ctrl-f4",
+    };
+    let open = |tab: &Tab, cx: &mut VisualTestContext| {
+        tab.files.read_with(cx, |f, _| {
+            let name = |t: &FileTab| t.path.file_name().unwrap().to_owned();
+            f.tabs.iter().map(name).collect::<Vec<_>>()
+        })
+    };
+    for mode in KEYS {
+        with_tab(b"one\n", move |tab, cx| {
+            tab.files.update(cx, |f, _| f.tabs[0].preview = false);
+            tab.open("b.txt", cx);
+            mode.on(&tab, cx);
+            // Nothing unsaved: the file before it takes the keys.
+            press(ask(mode), &tab, cx);
+            assert_eq!(open(&tab, cx), ["a.txt"], "{mode:?}");
+            assert!(!asks(cx) && cx.update(|w, cx| tab.files.read(cx).editor_keyed(w, cx)));
+
+            tab.type_at_start("mine\n", cx);
+            press(ask(mode), &tab, cx);
+            assert!(asks(cx), "{mode:?}");
+            press("escape", &tab, cx);
+            assert_eq!(tab.text(cx), "mine\none\n", "Esc keeps the file open");
+            press(ask(mode), &tab, cx);
+            press("alt-d", &tab, cx);
+            assert!(open(&tab, cx).is_empty() && unsaved(cx).is_empty());
+            assert_eq!(tab.disk(), b"one\n");
+            let tree = |w: &mut Window, cx: &mut App| tab.files.read(cx).tree_focus.is_focused(w);
+            assert!(cx.update(tree), "the tree takes the keys");
+
+            tab.open("a.txt", cx);
+            mode.on(&tab, cx);
+            tab.type_at_start("mine\n", cx);
+            press(ask(mode), &tab, cx);
+            press("alt-s", &tab, cx);
+            assert!(open(&tab, cx).is_empty() && !asks(cx));
+            assert_eq!(tab.disk(), b"mine\none\n", "saved, then closed");
+        });
+    }
+}
+
+#[test]
+fn colon_q_bang_drops_wq_saves_and_an_unknown_command_says_so() {
+    with_tab(b"one\n", |tab, cx| {
+        Keys::VimNormal.on(&tab, cx);
+        press(": f o o enter", &tab, cx);
+        assert!(tab.note(cx).contains("There is no :foo here"));
+        press("x : w q enter", &tab, cx);
+        assert_eq!(tab.disk(), b"ne\n");
+        assert!(tab.files.read_with(cx, |f, _| f.tabs.is_empty()));
+        tab.open("a.txt", cx);
+        Keys::VimNormal.on(&tab, cx);
+        press("x : q ! enter", &tab, cx);
+        assert_eq!(tab.disk(), b"ne\n");
+        assert!(tab.files.read_with(cx, |f, _| f.tabs.is_empty()));
+        assert!(!asks(cx) && unsaved(cx).is_empty());
+    });
+}
+
+#[test]
+fn the_files_toolbar_shows_its_keys_and_they_work() {
+    for mode in KEYS {
+        with_tab(b"one\n", move |tab, cx| {
+            mode.on(&tab, cx);
+            let on = |cx: &mut VisualTestContext| {
+                let f = |f: &FilesView, _: &App| (f.outline, f.wrap, f.minimap_on, f.problems);
+                tab.files.read_with(cx, f)
+            };
+            let was = on(cx);
+            cx.simulate_accessibility_activation();
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+            for (id, keys) in [
+                ("files-outline", OUTLINE_KEYS),
+                ("files-wrap", WRAP_KEYS),
+                ("files-map", MINIMAP_KEYS),
+            ] {
+                assert!(cx.debug_bounds(id).is_some(), "{id}");
+                let shown = crate::keymap::display_keys(keys);
+                let tree = cx
+                    .update(|w, _| w.debug_a11y_tree_json())
+                    .unwrap_or_default();
+                assert!(tree.contains(&shown), "{shown} is not on {id}");
+                press(keys, &tab, cx);
+            }
+            press(PROBLEMS_KEYS, &tab, cx);
+            assert_eq!(on(cx), (!was.0, !was.1, !was.2, !was.3), "{mode:?}");
+            assert_eq!(tab.text(cx), "one\n");
+            // At the smallest window every button is in view.
+            cx.simulate_resize(gpui::size(px(620.0), px(500.0)));
+            settle(&tab, cx);
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+            for id in ["files-outline", "files-wrap", "files-map"] {
+                let b = cx.debug_bounds(id).unwrap();
+                assert!(
+                    b.right() <= px(620.0) && b.left() >= px(260.0),
+                    "{id} {b:?}"
+                );
+            }
+        });
+    }
 }
 
 #[test]

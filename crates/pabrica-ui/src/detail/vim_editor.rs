@@ -11,6 +11,11 @@ pub fn holds_keys(vim: Option<&Vim>) -> bool {
     vim.is_some_and(|v| v.mode != Mode::Insert)
 }
 
+/// What to say about an ex command that does nothing here.
+pub fn unknown(command: &str) -> String {
+    format!("There is no {command} here. These work: :w, :q, :q!, :wq, :x and :noh.")
+}
+
 /// The key context around an editor whose vim is out of insert mode, for the app's own vim keys.
 pub const NORMAL: &str = "VimNormal";
 

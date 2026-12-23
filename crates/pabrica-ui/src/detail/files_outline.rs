@@ -536,7 +536,7 @@ impl FilesView {
                 .text_color(theme.muted_foreground)
                 .child("›")
         };
-        let mut row = h_flex().flex_1().min_w_0().gap_1().overflow_hidden();
+        let mut row = h_flex().flex_1().min_w(px(160.0)).gap_1().overflow_hidden();
         let parts: Vec<&str> = rel.split('/').collect();
         for (i, p) in parts.iter().enumerate() {
             if i > 0 {
@@ -692,6 +692,11 @@ impl FilesView {
                             .rounded(theme.radius)
                             .hover(|s| s.bg(theme.muted))
                             .child(if dirty { "●" } else { "×" })
+                            .tooltip(|w, cx| {
+                                let keys = crate::keymap::display_keys(super::CLOSE_KEYS);
+                                let tip = format!("Close ({keys}, or :q in vim)");
+                                gpui_component::tooltip::Tooltip::new(tip).build(w, cx)
+                            })
                             .on_click(cx.listener(move |v, _, w, cx| {
                                 cx.stop_propagation();
                                 v.close_tab(i, w, cx);

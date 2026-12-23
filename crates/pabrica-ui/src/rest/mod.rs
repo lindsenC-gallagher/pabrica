@@ -28,7 +28,7 @@ use pabrica_core::{Command, EngineHandle, Reply, SecretKey};
 
 use crate::detail::files::{
     line_endings::LineEndings,
-    vim::{Ask, Vim},
+    vim::{Ask, Close, Vim},
     vim_editor,
 };
 use crate::keymap::{FocusPaneLeft, FocusPaneNext, FocusPanePrev, FocusPaneRight};
@@ -348,8 +348,13 @@ impl RestPage {
         let Some(out) = vim_editor::press(vim, &editor, ks, "REST > Vim", window, cx) else {
             return;
         };
-        let save = out.save;
+        let save = out.save || out.close == Some(Close::Save);
         let hover = out.ask == Some(Ask::Hover);
+        if matches!(out.close, Some(Close::Ask | Close::Drop)) {
+            self.note = Some("A file is always open here. Pick another one in the list.".into());
+        } else if let Some(c) = &out.unknown {
+            self.note = Some(vim_editor::unknown(c));
+        }
         open.endings.hold(cx);
         // `u` sets the whole text, which sends no change event.
         if vim_editor::carry_out(out, &editor, true, window, cx) {

@@ -11,8 +11,15 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use super::*;
 use crate::ask::{self, Answer};
 
-/// The file to open once a save is through.
-pub(super) type Next = Option<(PathBuf, Option<At>)>;
+/// What leaves the open file: another one, or closing its tab.
+#[derive(Clone)]
+pub(super) enum Then {
+    Open(PathBuf, Option<At>),
+    Close,
+}
+
+/// What to do once a save is through.
+pub(super) type Next = Option<Then>;
 
 /// The open file as last read or written here, which a save compares with the disk.
 #[derive(Clone, Default)]
@@ -918,7 +925,15 @@ impl FilesView {
         }
     }
 
-    /// Saves the open file on the background executor, then opens `then` if it saved.
+    /// Leaves the open file. Its edits are saved or dropped by now.
+    pub(super) fn go(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        match then {
+            Then::Open(path, at) => self.open_at(path, at, window, cx),
+            Then::Close => self.close_open(window, cx),
+        }
+    }
+
+    /// Saves the open file on the background executor, then does `then` if it saved.
     pub(super) fn write(&mut self, then: Next, window: &mut Window, cx: &mut Context<Self>) {
         self.write_over(self.base.clone(), then, window, cx);
     }
@@ -977,8 +992,8 @@ impl FilesView {
                         let next = queued.flatten().or(then);
                         if v.dirty && (again || next.is_some()) {
                             v.write(next, window, cx);
-                        } else if let Some((to, at)) = next {
-                            v.open_at(to, at, window, cx);
+                        } else if let Some(then) = next {
+                            v.go(then, window, cx);
                         } else {
                             v.check_disk(window, cx);
                         }
@@ -1072,9 +1087,9 @@ impl FilesView {
         let (Some(path), true) = (self.selected.clone(), self.loads == loads) else {
             return;
         };
-        if let Some((to, at)) = then {
+        if let Some(then) = then {
             self.dirty = false;
-            return self.open_at(to, at, window, cx);
+            return self.go(then, window, cx);
         }
         cx.spawn_in(window, async move |this, cx| {
             let disk = cx
