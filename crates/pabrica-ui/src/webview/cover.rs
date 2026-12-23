@@ -94,6 +94,10 @@ pub fn mark() -> impl IntoElement + Styled {
         |bounds, window, cx| {
             let id = window.window_handle().window_id();
             cx.default_global::<Drawn>().0.push((id, bounds));
+            // Deferred twice: gone only after a page in this frame, deferred once, has read it.
+            window.defer(cx, |window, cx| {
+                window.defer(cx, |w, cx| start_frame(w, cx))
+            });
         },
         |_, _, _, _| {},
     )
@@ -101,7 +105,7 @@ pub fn mark() -> impl IntoElement + Styled {
     .inset_0()
 }
 
-/// Forgets last frame's marks. The page is laid out before the popups over it.
+/// Forgets this window's marks. The page is laid out before the popups over it.
 pub fn start_frame(window: &Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     cx.default_global::<Drawn>().0.retain(|(w, _)| *w != id);
@@ -272,6 +276,26 @@ mod tests {
         let inside = |x: f32, y: f32| rects.iter().any(|r| r.contains(&point(px(x), px(y))));
         assert!(inside(150.0, 150.0) && inside(400.0, 350.0) && inside(299.0, 250.0));
         assert!(!inside(400.0, 150.0) && !inside(150.0, 350.0));
+    }
+
+    /// A window with no web page has nothing to read the marks, so they must go by themselves.
+    #[gpui::test]
+    fn marks_do_not_pile_up_without_a_page(app: &mut gpui::TestAppContext) {
+        struct Toast;
+        impl gpui::Render for Toast {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().relative().size(px(50.0)).child(mark())
+            }
+        }
+        let (_, cx) = app.add_window_view(|_, _| Toast);
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                assert!(!cx.global::<Drawn>().0.is_empty(), "the frame marked it");
+            });
+        }
+        assert_eq!(cx.read_global(|d: &Drawn, _| d.0.len()), 0);
     }
 
     /// A tooltip of either kind and a menu each cut the page where they are drawn, and only there;
