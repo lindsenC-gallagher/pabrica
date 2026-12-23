@@ -23,6 +23,18 @@ This spec also covers the sidebar, because recent items live there.
 - `Alt+Left` and `Alt+Right` move through what you opened in this run, like a browser.
 - `Ctrl+Tab` switches to the previous item, and holding `Ctrl` while pressing `Tab` walks further back.
 
+**Keys of a question (both styles, 2026-12-23)**
+
+A question can open while you type, so no answer that changes anything has a plain key or Enter.
+
+- **`Esc`** is the only plain key. It is for the harmless answer: Cancel, Keep or Later.
+- **`Alt` and a letter** is for every other answer, shown on its button: `Alt+Q` quits without saving, `Alt+Y` allows or merges, `Alt+D` deletes.
+- **Enter** does nothing.
+- **A held key** does nothing, so the next question needs its own press.
+- **The app's own `Alt` keys** are off while a question is open, so `Alt+D` cannot open DevOps.
+
+`ask.rs` builds every question, and `Answer` takes only these two kinds of key. Tests: `no_question_has_a_plain_key_or_enter_for_a_risky_answer`, `a_question_takes_only_alt_and_a_letter_or_esc`, `a_held_key_answers_nothing_and_the_next_question_needs_its_own_press`.
+
 **Vim keyboard style** (`app.keymap_style: vim`, or Settings, Keyboard)
 
 Vim style keeps every default key and adds these. None of them fire in a text box or the terminal, so typing never loses a key.

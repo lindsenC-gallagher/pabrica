@@ -272,7 +272,7 @@ impl SettingsPage {
             let alert = alert
                 .title(format!("Delete {what}?"))
                 .description(description);
-            crate::ask::enter_or_esc(alert, "Delete", "Keep", move |_, cx| {
+            crate::ask::one_act(alert, "Delete", 'd', "Keep", move |_, cx| {
                 let _ = this.update(cx, |p, cx| p.delete_dashboard(doomed.clone(), cx));
             })
         });

@@ -452,7 +452,7 @@ impl DevopsPage {
             let alert = alert
                 .title(format!("Delete the dashboard {name}?"))
                 .description("The file moves to the backups folder, so it can be put back.");
-            crate::ask::enter_or_esc(alert, "Delete", "Keep", move |window, cx| {
+            crate::ask::one_act(alert, "Delete", 'd', "Keep", move |window, cx| {
                 let _ = me.update(cx, |this, cx| this.delete_file(kind, &path, window, cx));
             })
         });

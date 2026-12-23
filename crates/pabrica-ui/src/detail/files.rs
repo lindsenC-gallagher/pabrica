@@ -29,7 +29,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::ask::{Answer, Answers};
+use crate::ask::{self, Answer};
 pub(crate) use files_disk::start as start_drafts;
 use files_disk::{Base, Draft, Next, drafts};
 use gpui::prelude::FluentBuilder as _;
@@ -1006,15 +1006,15 @@ impl FilesView {
                     });
                 }
             };
-            let buttons = Answers(vec![
+            let buttons = vec![
                 Answer::cancel("files-leave-cancel"),
-                Answer::new("files-leave-drop", "Don't save", "d", go(false)).danger(),
-                Answer::new("files-leave-save", "Save", "s", go(true)).primary(),
-            ]);
-            alert
+                Answer::new("files-leave-drop", "Don't save", 'd', go(false)).danger(),
+                Answer::new("files-leave-save", "Save", 's', go(true)).primary(),
+            ];
+            let alert = alert
                 .title(format!("Save changes to {name}?"))
-                .description("Your edits are lost if you don't save them.")
-                .footer(buttons)
+                .description("Your edits are lost if you don't save them.");
+            ask::answers(alert, buttons)
         });
     }
 

@@ -11,7 +11,7 @@ use gpui_component::{
 };
 use pabrica_core::{Appearance, Command, EntityRef, Event, Page, ScreenContext};
 
-use crate::ask::{Answer, Answers};
+use crate::ask::{self, Answer};
 use crate::devops::DevopsPage;
 use crate::keymap::{self, ActiveKeys, AskClaude, OpenPalette};
 use crate::palette::kind_label;
@@ -177,7 +177,8 @@ impl Workspace {
         window.open_alert_dialog(cx, move |alert, window, cx| {
             let answer = |label: &'static str, key, allow: bool, for_connection: bool| {
                 let (engine, id) = (engine.clone(), id.clone());
-                Answer::new(format!("confirm-{label}"), label, key, move |window, cx| {
+                let name = format!("confirm-{label}");
+                let run = move |window: &mut Window, cx: &mut gpui::App| {
                     let id = id.clone();
                     let cmd = Command::AppConfirm {
                         id,
@@ -186,20 +187,21 @@ impl Workspace {
                     };
                     send(&engine, cmd, cx);
                     window.close_dialog(cx);
-                })
+                };
+                match key {
+                    Some(letter) => Answer::new(name, label, letter, run),
+                    None => Answer::no(name, label, run),
+                }
             };
-            // Someone else's question can open while I type, so its keys are never plain letters.
-            let (yes, no) = match text.mine {
-                true => ("y", "escape"),
-                false => ("alt-y", "alt-n"),
-            };
+            // Esc leaves someone else's question unanswered, so its no has a letter too.
+            let no = (!text.mine).then_some('n');
             let mut buttons = vec![answer(text.no, no, false, false)];
             if per_connection {
-                buttons.push(answer("Allow for 10 minutes", "alt-t", true, true));
+                buttons.push(answer("Allow for 10 minutes", Some('t'), true, true));
             }
-            buttons.push(answer(text.yes, yes, true, false).primary());
+            buttons.push(answer(text.yes, Some('y'), true, false).primary());
             let (engine, id, mine) = (engine.clone(), id.clone(), text.mine);
-            alert
+            let alert = alert
                 .title(text.head.clone())
                 .width(px(560.))
                 .description(
@@ -220,9 +222,6 @@ impl Workspace {
                                 .child(c)
                         })),
                 )
-                .footer(Answers(buttons))
-                // Enter off the buttons would close it with no answer sent.
-                .on_ok(|_, _, _| false)
                 .on_cancel(move |_, _, cx| {
                     if mine {
                         let cmd = Command::AppConfirm {
@@ -233,7 +232,8 @@ impl Workspace {
                         send(&engine, cmd, cx);
                     }
                     true
-                })
+                });
+            ask::answers(alert, buttons)
         });
     }
 

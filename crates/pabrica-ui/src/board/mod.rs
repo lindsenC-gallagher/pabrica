@@ -23,7 +23,7 @@ use pabrica_core::{
     TaskId, TaskPatch, TaskStatus, TaskView, Topics,
 };
 
-use crate::ask::{Answer, Answers};
+use crate::ask::{self, Answer};
 use crate::detail::{DetailEvent, DetailPane, DetailTarget, ROW_TAB_WI};
 use nav::{Chip, Column, Dir, Grid, Sel, column_widths, scroll_to_show};
 
@@ -897,20 +897,20 @@ impl BoardView {
         let board = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (board, cmd) = (board.clone(), cmd.clone());
-            let buttons = Answers(vec![
+            let buttons = vec![
                 Answer::cancel("last-task-cancel"),
-                Answer::new("last-task-ok", "Close task and row", "y", move |window, cx| {
+                Answer::new("last-task-ok", "Close task and row", 'y', move |window, cx| {
                     let _ = board.update(cx, |b, cx| {
                         b.send(vec![cmd.clone()], "Task and row closed", cx)
                     });
                     window.close_dialog(cx);
                 })
                 .danger(),
-            ]);
-            alert
+            ];
+            let alert = alert
                 .title("Close the row too?")
-                .description("This is the row's last open task. Closing it closes the row; you can reopen it from the graveyard.")
-                .footer(buttons)
+                .description("This is the row's last open task. Closing it closes the row; you can reopen it from the graveyard.");
+            ask::answers(alert, buttons)
         });
     }
 
@@ -1037,19 +1037,17 @@ impl BoardView {
         let board = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (board, cmd, done) = (board.clone(), cmd.clone(), done.clone());
-            let buttons = Answers(vec![
+            let buttons = vec![
                 Answer::cancel("drag-cancel"),
-                Answer::new("drag-move", "Move", "y", move |window, cx| {
+                Answer::new("drag-move", "Move", 'y', move |window, cx| {
                     let (cmd, done) = (cmd.clone(), done.clone());
                     let _ = board.update(cx, |b, cx| b.send_drag(cmd, col, done, cx));
                     window.close_dialog(cx);
                 })
                 .primary(),
-            ]);
-            alert
-                .title(title.clone())
-                .description(description.clone())
-                .footer(buttons)
+            ];
+            let alert = alert.title(title.clone()).description(description.clone());
+            ask::answers(alert, buttons)
         });
     }
 

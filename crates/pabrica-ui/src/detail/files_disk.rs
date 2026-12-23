@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
-use crate::ask::{Answer, Answers};
+use crate::ask::{self, Answer};
 
 /// The file to open once a save is through.
 pub(super) type Next = Option<(PathBuf, Option<At>)>;
@@ -560,7 +560,7 @@ impl FilesView {
                 buttons.push(Answer::new(
                     "files-disk-theirs",
                     "Use the file on disk",
-                    "d",
+                    'd',
                     move |window, cx| {
                         window.close_dialog(cx);
                         let _ = theirs
@@ -569,8 +569,8 @@ impl FilesView {
                 ));
             }
             let (label, key) = match gone {
-                true => ("Save it again", "s"),
-                false => ("Overwrite with mine", "o"),
+                true => ("Save it again", 's'),
+                false => ("Overwrite with mine", 'o'),
             };
             buttons.push(
                 Answer::new("files-disk-mine", label, key, move |window, cx| {
@@ -590,10 +590,10 @@ impl FilesView {
                     "Something else changed it after you opened it. Using the file on disk drops your unsaved edits. Overwriting drops the other change."
                 }
             };
-            alert
+            let alert = alert
                 .title(format!("{name} {did} on disk"))
-                .description(why)
-                .footer(Answers(buttons))
+                .description(why);
+            ask::answers(alert, buttons)
         });
     }
 

@@ -784,7 +784,7 @@ impl SettingsPage {
             let alert = alert.title(format!("Remove {id}?")).description(
                 "Its token is removed from the keystore too. Tracked PRs stop updating.",
             );
-            crate::ask::enter_or_esc(alert, "Remove", "Keep", move |_, cx| {
+            crate::ask::one_act(alert, "Remove", 'r', "Keep", move |_, cx| {
                 let _ = this.update(cx, |p, cx| {
                     let path = provider.list_path();
                     let items = form::without(&p.value, path, index);
@@ -810,7 +810,7 @@ impl SettingsPage {
             let alert = alert
                 .title(format!("Remove {what}?"))
                 .description("A running session keeps going; nothing new starts for it.");
-            crate::ask::enter_or_esc(alert, "Remove", "Keep", move |_, cx| {
+            crate::ask::one_act(alert, "Remove", 'r', "Keep", move |_, cx| {
                 let _ = this.update(cx, |p, cx| {
                     let items = form::without(&p.value, path, index);
                     p.set_list(path, items, cx);

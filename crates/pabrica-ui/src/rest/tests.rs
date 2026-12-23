@@ -916,6 +916,9 @@ fn make_secret_leaves_the_file_alone_when_the_keystore_does_not_take_it() {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.simulate_keystrokes("enter");
             settle(&page, cx);
+            assert_eq!(store.lock().unwrap().values, had, "Enter replaces nothing");
+            cx.simulate_keystrokes("alt-r");
+            settle(&page, cx);
             assert_eq!(store.lock().unwrap().values["rest:dev:token"], "marker-dev");
             let disk = std::fs::read_to_string(d.path().join(ENV_FILE)).unwrap();
             assert!(!disk.contains("marker-dev"));

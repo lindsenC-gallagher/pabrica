@@ -6,7 +6,7 @@ use gpui::{Context, Window};
 use gpui_component::WindowExt as _;
 
 use super::*;
-use crate::ask::{Answer, Answers};
+use crate::ask::{self, Answer};
 use crate::detail::files::vim::Mode;
 use crate::recovery::Lost;
 
@@ -328,7 +328,7 @@ impl RestPage {
                 buttons.push(Answer::new(
                     "rest-disk-theirs",
                     "Use the file on disk",
-                    "d",
+                    'd',
                     move |window, cx| {
                         window.close_dialog(cx);
                         let _ = theirs.update(cx, |p, cx| p.keep_theirs(&file, window, cx));
@@ -336,8 +336,8 @@ impl RestPage {
                 ));
             }
             let (label, key) = match gone {
-                true => ("Save it again", "s"),
-                false => ("Overwrite with mine", "o"),
+                true => ("Save it again", 's'),
+                false => ("Overwrite with mine", 'o'),
             };
             buttons.push(
                 Answer::new("rest-disk-mine", label, key, move |window, cx| {
@@ -356,7 +356,7 @@ impl RestPage {
                     "Something else changed it after you opened it. Using the file on disk drops your unsaved edits; overwriting drops the other change.",
                 ),
             };
-            alert.title(title).description(why).footer(Answers(buttons))
+            ask::answers(alert.title(title).description(why), buttons)
         });
         cx.notify();
     }

@@ -1552,7 +1552,7 @@ pub fn bind(cx: &mut App) {
             KeyBinding::load(s.keys, (s.action)(), predicate, false, None, cx).ok()
         })
         .collect();
-    cx.bind_keys(bindings);
+    cx.bind_keys(bindings.into_iter().chain(crate::ask::quiet_keys()));
     cx.on_action(|_: &Quit, cx| crate::unsaved::quit(cx));
     cx.on_action(|_: &UndoDelete, cx| {
         crate::undo::undo_last(cx);
@@ -1669,7 +1669,7 @@ pub fn apply(raw: &BTreeMap<String, String>, style: KeymapStyle, cx: &mut App) -
         .key_bindings()
         .borrow()
         .bindings()
-        .filter(|b| b.meta() != Some(OVERRIDE))
+        .filter(|b| b.meta() != Some(OVERRIDE) && !b.action().as_any().is::<gpui::NoAction>())
         .cloned()
         .collect();
     let mut added = Vec::new();
@@ -1720,7 +1720,8 @@ pub fn apply(raw: &BTreeMap<String, String>, style: KeymapStyle, cx: &mut App) -
         added.extend(vim.into_iter().map(|b| b.with_meta(OVERRIDE)));
     }
     cx.clear_key_bindings();
-    cx.bind_keys(kept.into_iter().chain(added));
+    let quiet = crate::ask::quiet_keys();
+    cx.bind_keys(kept.into_iter().chain(added).chain(quiet));
     cx.set_global(active);
     problems
 }

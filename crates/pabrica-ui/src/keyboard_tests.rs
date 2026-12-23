@@ -1137,7 +1137,7 @@ fn my_merge_question_is_answered_by_its_buttons_and_esc_but_not_a_stray_enter() 
             ws.update_in(cx, |w, window, cx| {
                 w.engine = engine;
                 let text = super::panels::confirm_text("Merge \"Fix login\"?", "pr.merge", mine);
-                w.confirm("c1".into(), text, false, window, cx);
+                w.confirm("c1".into(), text, !mine, window, cx);
             });
             cx.run_until_parked();
         };
@@ -1170,16 +1170,19 @@ fn my_merge_question_is_answered_by_its_buttons_and_esc_but_not_a_stray_enter() 
         assert!(cx.debug_bounds("confirm-Allow once").is_some());
         cx.simulate_keystrokes("escape");
         assert_eq!(answers(cx), [] as [bool; 0], "closed, not answered");
-        // It can open while I type, so a plain letter never answers it.
+        // It can open while I type, so a plain letter never answers it. Alt+T is also Todo.
         for (mine, keys, want) in [
-            (true, "y", vec![true]),
+            (true, "y", vec![]),
+            (true, "alt-y", vec![true]),
             (false, "y", vec![]),
             (false, "alt-y", vec![true]),
             (false, "alt-n", vec![false]),
+            (false, "alt-t", vec![true]),
         ] {
             ask(mine, cx);
             cx.simulate_keystrokes(keys);
             assert_eq!(answers(cx), want, "mine: {mine}, {keys}");
+            assert_eq!(open(cx), want.is_empty(), "mine: {mine}, {keys}");
             cx.update(|window, cx| window.close_all_dialogs(cx));
             cx.run_until_parked();
         }

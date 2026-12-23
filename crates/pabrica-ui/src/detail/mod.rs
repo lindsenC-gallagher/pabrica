@@ -37,7 +37,7 @@ use pabrica_core::{
 
 pub use session::{PendingPermission, pending_permission};
 
-use crate::ask::{Answer, Answers};
+use crate::ask::{self, Answer};
 use crate::keymap::detail as k;
 use crate::panel::{self, Side};
 use crate::reading_cursor::Move;
@@ -1771,9 +1771,9 @@ pub(crate) fn confirm_close_row(
     let label = format!("Closed row {}", crate::undo::quoted(&row.row.title));
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (id, send, label) = (id.clone(), send.clone(), label.clone());
-        let buttons = Answers(vec![
+        let buttons = vec![
             Answer::cancel("row-close-cancel"),
-            Answer::new("row-close-ok", "Close row", "y", move |window, cx| {
+            Answer::new("row-close-ok", "Close row", 'y', move |window, cx| {
                 send(Command::RowClose { id: id.clone() }, cx);
                 let (send, id) = (send.clone(), id.clone());
                 crate::undo::push(
@@ -1784,11 +1784,11 @@ pub(crate) fn confirm_close_row(
                 window.close_dialog(cx);
             })
             .danger(),
-        ]);
-        alert
+        ];
+        let alert = alert
             .title("Close this row?")
-            .description(description.clone())
-            .footer(buttons)
+            .description(description.clone());
+        ask::answers(alert, buttons)
     });
 }
 

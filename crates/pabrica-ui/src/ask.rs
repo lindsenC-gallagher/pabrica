@@ -1,10 +1,13 @@
 //! The buttons of a question: each shows its key, and the key works from anywhere in the dialog.
+//!
+//! A question can open while I type, so only a cancel has a plain key (Esc). Every other answer
+//! takes Alt and a letter, pressed afresh, and Enter answers nothing.
 
 use std::rc::Rc;
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ParentElement as _,
-    RenderOnce, SharedString, Styled as _, Window,
+    App, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, Modifiers, NoAction,
+    ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -13,26 +16,52 @@ use gpui_component::h_flex;
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// One button: its id, text, key (`y`, `alt-y`) and what it does.
+/// The only two kinds of key an answer can have.
+#[derive(Clone, Copy, PartialEq)]
+enum Key {
+    Esc,
+    Alt(char),
+}
+
+/// One button: its id, text, key and what it does.
 #[derive(Clone)]
 pub struct Answer {
     id: SharedString,
     label: SharedString,
-    key: &'static str,
+    key: Key,
     variant: ButtonVariant,
     run: Run,
 }
 
 impl Answer {
+    /// Answered by Alt and `letter`.
     pub fn new(
         id: impl Into<SharedString>,
         label: impl Into<SharedString>,
-        key: &'static str,
+        letter: char,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self::with(id.into(), label.into(), Key::Alt(letter), run)
+    }
+
+    /// Answered by Esc, so it must change nothing.
+    pub fn no(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self::with(id.into(), label.into(), Key::Esc, run)
+    }
+
+    fn with(
+        id: SharedString,
+        label: SharedString,
+        key: Key,
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
-            id: id.into(),
-            label: label.into(),
+            id,
+            label,
             key,
             variant: ButtonVariant::default(),
             run: Rc::new(run),
@@ -41,7 +70,7 @@ impl Answer {
 
     /// Closes the question and does nothing else.
     pub fn cancel(id: impl Into<SharedString>) -> Self {
-        Self::new(id, "Cancel", "escape", |window, cx| window.close_dialog(cx))
+        Self::no(id, "Cancel", |window, cx| window.close_dialog(cx))
     }
 
     pub fn primary(mut self) -> Self {
@@ -55,34 +84,44 @@ impl Answer {
     }
 }
 
-/// A question with one act: Enter does it, Esc closes.
-pub fn enter_or_esc(
+/// Puts the answers in `alert`. Enter does nothing: it may be meant for what I was typing.
+pub fn answers(alert: AlertDialog, buttons: Vec<Answer>) -> AlertDialog {
+    alert.footer(Answers(buttons)).on_ok(|_, _, _| false)
+}
+
+/// A question with one act, on Alt and `letter`. Esc closes it.
+pub fn one_act(
     alert: AlertDialog,
     yes: &'static str,
+    letter: char,
     no: &'static str,
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AlertDialog {
-    let (run, click) = {
-        let run = Rc::new(run);
-        (run.clone(), run)
-    };
-    let mut keep = Answer::cancel("cancel");
-    keep.label = no.into();
-    let act = Answer::new("ok", yes, "enter", move |window, cx| {
-        click(window, cx);
+    let act = Answer::new("ok", yes, letter, move |window, cx| {
         window.close_dialog(cx);
+        run(window, cx);
     });
-    alert
-        .footer(Answers(vec![keep, act.danger()]))
-        .on_ok(move |_, window, cx| {
-            run(window, cx);
-            true
-        })
+    let keep = Answer::no("cancel", no, |window, cx| window.close_dialog(cx));
+    answers(alert, vec![keep, act.danger()])
+}
+
+const CONTEXT: &str = "Question";
+const ALT: [&str; 26] = [
+    "alt-a", "alt-b", "alt-c", "alt-d", "alt-e", "alt-f", "alt-g", "alt-h", "alt-i", "alt-j",
+    "alt-k", "alt-l", "alt-m", "alt-n", "alt-o", "alt-p", "alt-q", "alt-r", "alt-s", "alt-t",
+    "alt-u", "alt-v", "alt-w", "alt-x", "alt-y", "alt-z",
+];
+
+/// Turns off the app's Alt keys while a question has the keys: Alt+D would open DevOps before the
+/// answer heard it. Must be bound last, as the later of two bindings wins.
+pub fn quiet_keys() -> impl Iterator<Item = KeyBinding> {
+    ALT.into_iter()
+        .map(|k| KeyBinding::new(k, NoAction {}, Some(CONTEXT)))
 }
 
 /// The footer of a question dialog.
 #[derive(IntoElement)]
-pub struct Answers(pub Vec<Answer>);
+struct Answers(Vec<Answer>);
 
 impl RenderOnce for Answers {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -97,16 +136,20 @@ impl RenderOnce for Answers {
         let keys: Vec<_> = self.0.iter().map(|a| (a.key, a.run.clone())).collect();
         // They wrap, so a large font or a small window never pushes one out.
         h_flex()
+            .key_context(CONTEXT)
             .track_focus(&focus)
             .w_full()
             .flex_wrap()
             .gap_2()
             .justify_end()
             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
-                // Enter and Esc are the dialog's own keys.
-                let hit = keys.iter().find(|(key, _)| {
-                    !matches!(*key, "enter" | "escape") && pressed(key, &ev.keystroke)
-                });
+                // A key held since before the question opened is not an answer to it.
+                if ev.is_held || ev.keystroke.modifiers != Modifiers::alt() {
+                    return;
+                }
+                let hit = keys.iter().find(
+                    |(key, _)| matches!(key, Key::Alt(c) if ev.keystroke.key == c.to_string()),
+                );
                 if let Some((_, run)) = hit {
                     cx.stop_propagation();
                     run(window, cx);
@@ -124,105 +167,13 @@ impl RenderOnce for Answers {
     }
 }
 
-fn pressed(key: &'static str, k: &Keystroke) -> bool {
-    Keystroke::parse(key).is_ok_and(|want| want.key == k.key && want.modifiers == k.modifiers)
-}
-
-/// A lone letter in capitals, as the detail pane's buttons show theirs.
-fn shown(key: &str) -> String {
-    let s = crate::keymap::display_keys(key);
-    if s.len() == 1 { s.to_uppercase() } else { s }
+fn shown(key: Key) -> String {
+    match key {
+        Key::Esc => "Esc".to_owned(),
+        Key::Alt(c) => format!("Alt+{}", c.to_ascii_uppercase()),
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::RefCell;
-
-    use super::*;
-    use gpui::{AppContext as _, Context, Render, TestAppContext, VisualTestContext, div};
-
-    struct Page;
-
-    impl Render for Page {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-        }
-    }
-
-    fn window(app: &mut TestAppContext) -> &mut VisualTestContext {
-        app.update(gpui_component::init);
-        let (_, cx) = app.add_window_view(|window, cx| {
-            let page = cx.new(|_| Page);
-            gpui_component::Root::new(page, window, cx)
-        });
-        cx
-    }
-
-    fn is_open(cx: &mut VisualTestContext) -> bool {
-        cx.update(|window, cx| window.has_active_dialog(cx))
-    }
-
-    #[test]
-    fn a_question_takes_only_the_keys_it_shows() {
-        let mut app = TestAppContext::single();
-        let cx = window(&mut app);
-        let said = Rc::new(RefCell::new(Vec::new()));
-        for (keys, want, open) in [
-            ("y", Some("drop"), true),
-            ("alt-s", Some("save"), true),
-            ("s", None, true),
-            ("shift-y", None, true),
-            ("escape", None, false),
-        ] {
-            let answers = {
-                let say = |what: &'static str| {
-                    let said = said.clone();
-                    move |_: &mut Window, _: &mut App| said.borrow_mut().push(what)
-                };
-                vec![
-                    Answer::cancel("a-cancel"),
-                    Answer::new("a-drop", "Drop", "y", say("drop")).danger(),
-                    Answer::new("a-save", "Save", "alt-s", say("save")).primary(),
-                ]
-            };
-            cx.update(|window, cx| {
-                window.open_alert_dialog(cx, move |alert, _, _| {
-                    alert.title("Sure?").footer(Answers(answers.clone()))
-                })
-            });
-            cx.run_until_parked();
-            for id in ["a-cancel", "a-drop", "a-save"] {
-                assert!(cx.debug_bounds(id).is_some(), "{id}");
-            }
-            cx.simulate_keystrokes(keys);
-            let got: Vec<_> = said.borrow_mut().drain(..).collect();
-            assert_eq!(got, want.into_iter().collect::<Vec<_>>(), "{keys}");
-            assert_eq!(is_open(cx), open, "{keys}");
-            cx.update(|window, cx| window.close_all_dialogs(cx));
-            cx.run_until_parked();
-        }
-    }
-
-    #[test]
-    fn enter_does_the_one_act_once_and_esc_does_not() {
-        let mut app = TestAppContext::single();
-        let cx = window(&mut app);
-        for (keys, times) in [("enter", 1), ("escape", 0)] {
-            let ran = Rc::new(RefCell::new(0));
-            let count = ran.clone();
-            cx.update(|window, cx| {
-                window.open_alert_dialog(cx, move |alert, _, _| {
-                    let count = count.clone();
-                    enter_or_esc(alert, "Delete", "Keep", move |_, _| {
-                        *count.borrow_mut() += 1
-                    })
-                })
-            });
-            cx.run_until_parked();
-            cx.simulate_keystrokes(keys);
-            cx.run_until_parked();
-            assert_eq!(*ran.borrow(), times, "{keys}");
-            assert!(!is_open(cx), "{keys}");
-        }
-    }
-}
+#[path = "ask_tests.rs"]
+mod tests;

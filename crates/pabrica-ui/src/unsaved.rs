@@ -2,10 +2,10 @@
 
 use std::rc::Rc;
 
-use crate::ask::{Answer, Answers};
+use crate::ask::{self, Answer};
 use gpui::{AnyWindowHandle, App, Context, Entity, Global, SharedString, Window};
 use gpui_component::WindowExt as _;
-use gpui_component::dialog::{DialogButtonProps, DialogId};
+use gpui_component::dialog::DialogId;
 use gpui_component::input::{InputState, TextareaState};
 
 type Names = Box<dyn Fn(&App) -> Option<Vec<String>>>;
@@ -209,8 +209,8 @@ fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
     let id = window.open_alert_dialog(cx, move |alert, _, _| {
         let (save, drop_) = (go.clone(), go.clone());
         let mut buttons = vec![
-            Answer::new("quit-cancel", "Cancel", "escape", close_question),
-            Answer::new("quit-drop", "Quit without saving", "q", move |window, cx| {
+            Answer::no("quit-cancel", "Cancel", close_question),
+            Answer::new("quit-drop", "Quit without saving", 'q', move |window, cx| {
                 close_question(window, cx);
                 crate::recovery::drop_all(cx);
                 drop_(cx);
@@ -218,7 +218,7 @@ fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
             .danger(),
         ];
         if can_save {
-            let save = Answer::new("quit-save", "Save all", "s", move |window, cx| {
+            let save = Answer::new("quit-save", "Save all", 's', move |window, cx| {
                 close_question(window, cx);
                 save_all(save.clone(), window, cx);
             });
@@ -228,13 +228,11 @@ fn ask(go: Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
             true => "Save all writes the files, then quits. Text in a box is not a file: send or copy it first.",
             false => "Pabrica cannot save text in a box: send or copy it first.",
         };
-        alert
+        let alert = alert
             .title("Quit with unsaved text?")
             .description(format!("Not saved: {list}. {how}"))
-            // Enter only closes this, so it can never drop anything.
-            .button_props(DialogButtonProps::default().ok_text("Cancel"))
-            .on_close(|_, _, cx| cx.default_global::<Question>().0 = None)
-            .footer(Answers(buttons))
+            .on_close(|_, _, cx| cx.default_global::<Question>().0 = None);
+        ask::answers(alert, buttons)
     });
     cx.set_global(Question(Some(id)));
 }
@@ -340,6 +338,13 @@ mod tests {
         );
         quit_into(&left, cx);
         assert_eq!((left.get(), asks(cx)), (1, true));
+        // Ctrl+Q held a moment too long types a q.
+        cx.simulate_keystrokes("q enter s");
+        assert_eq!((left.get(), asks(cx)), (1, true));
+        cx.simulate_keystrokes("alt-q");
+        assert_eq!((left.get(), asks(cx)), (2, false));
+        quit_into(&left, cx);
+        assert_eq!((left.get(), asks(cx)), (2, true));
         // An editor that is gone has nothing to lose.
         cx.update(|window, cx| window.close_all_dialogs(cx));
         drop(d);
@@ -348,7 +353,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.update(|_, cx| cx.global::<Unsaved>().0.is_empty()));
         quit_into(&left, cx);
-        assert_eq!((left.get(), asks(cx)), (2, false));
+        assert_eq!((left.get(), asks(cx)), (3, false));
     }
 
     /// The unsaved text may be in a dialog itself, such as New row.
