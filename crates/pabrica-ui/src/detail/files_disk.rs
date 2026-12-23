@@ -1,0 +1,474 @@
+//! Keeps the open file in step with the disk, where agents, git and other editors change it too.
+//! The rules are the REST page's (`rest/disk.rs`), on bytes and off the UI thread.
+
+use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
+use super::*;
+
+/// The file to open once a save is through.
+pub(super) type Next = Option<(PathBuf, Option<At>)>;
+
+/// The open file as last read or written here, which a save compares with the disk.
+#[derive(Clone, Default)]
+pub(super) struct Base {
+    /// `None` when there is no file.
+    bytes: Option<Vec<u8>>,
+    /// Not UTF-8, so the editor's text is not what the file says: never saved.
+    pub lossy: bool,
+    /// Hashes of the texts a reload replaced. Undo brings them back over the other change.
+    replaced: HashSet<u64>,
+}
+
+impl Base {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        let mut base = Self::default();
+        base.set(Some(bytes));
+        base
+    }
+
+    fn set(&mut self, bytes: Option<Vec<u8>>) {
+        self.lossy = bytes
+            .as_ref()
+            .is_some_and(|b| std::str::from_utf8(b).is_err());
+        self.bytes = bytes;
+    }
+
+    /// `text` has edits this file does not.
+    pub fn differs(&self, text: &str) -> bool {
+        !self.lossy && self.bytes.as_deref() != Some(text.as_bytes())
+    }
+}
+
+/// Unsaved text of a file that is not open.
+pub(super) struct Draft {
+    pub text: String,
+    pub base: Base,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Saved {
+    Done,
+    /// Nothing is written: saving would drop what the disk has now (`None`: the file is gone).
+    Asks(Option<Vec<u8>>),
+}
+
+fn hash(text: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// The file's bytes; `None` when there is no such file.
+pub(super) fn read_disk(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let read = std::fs::metadata(path).and_then(|m| {
+        Ok(match m.len() {
+            n if n > MAX_BYTES => Err(format!("Too big to show ({} KB).", n / 1024)),
+            _ => Ok(std::fs::read(path)?),
+        })
+    });
+    match read {
+        Ok(bytes) => bytes.map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The file's text, and the bytes it came from.
+pub(super) fn read_file(path: &Path) -> Result<(String, Vec<u8>), String> {
+    let bytes = read_disk(path)?.ok_or("There is no such file.")?;
+    Ok((decode(&bytes)?, bytes))
+}
+
+fn decode(bytes: &[u8]) -> Result<String, String> {
+    if bytes.iter().take(8192).any(|b| *b == 0) {
+        return Err("A binary file.".into());
+    }
+    Ok(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// Writes an edited file, unless the disk no longer has what the edits started from. Never on
+/// someone else's code, where the editor is read only too.
+pub(super) fn save_file(
+    path: &Path,
+    text: &str,
+    base: &Base,
+    untrusted: bool,
+) -> Result<Saved, String> {
+    if untrusted {
+        return Err("this is someone else's code, so it is read only".into());
+    }
+    if base.lossy {
+        return Err("the file is not UTF-8 text, so it is read only".into());
+    }
+    let disk = read_disk(path)?;
+    if disk.as_deref() == Some(text.as_bytes()) {
+        return Ok(Saved::Done);
+    }
+    if disk != base.bytes || base.replaced.contains(&hash(text)) {
+        return Ok(Saved::Asks(disk));
+    }
+    if let (None, Some(dir)) = (&disk, path.parent()) {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, text).map_err(|e| e.to_string())?;
+    Ok(Saved::Done)
+}
+
+impl FilesView {
+    fn open_name(&self) -> String {
+        let name = self.selected.as_ref().and_then(|p| p.file_name());
+        name.map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn read_only(&self) -> bool {
+        self.untrusted || self.base.lossy
+    }
+
+    /// Unsaved edits outlive their editor as a draft.
+    pub(super) fn keep_draft(&mut self, cx: &mut App) {
+        if let (true, Some(path), Some(editor)) = (self.dirty, &self.selected, &self.editor) {
+            let text = editor.read(cx).value().to_string();
+            let base = self.base.clone();
+            let drafts = &mut cx.default_global::<Drafts>().0;
+            drafts.insert(path.clone(), Draft { text, base });
+            self.dirty = false;
+        }
+    }
+
+    /// Forgets how the open file and the disk compare, before another takes its place.
+    pub(super) fn leave_file(&mut self) {
+        self.loads += 1;
+        self.base = Base::default();
+        self.disk_note = None;
+        self.queued = None;
+        self.recheck = None;
+        self._watcher = None;
+        self._watch_task = None;
+        self._disk_task = None;
+    }
+
+    /// Checks the open file again whenever something writes it.
+    pub(super) fn watch(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let (tx, rx) = flume::unbounded();
+        let name = path.file_name().unwrap_or_default().to_owned();
+        let ours = move |p: &Path| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(&name));
+        let told = tx.clone();
+        // With no watcher (the folder is gone, say) the once a minute check still runs.
+        self._watcher = path.parent().and_then(|dir| {
+            pabrica_config::DirWatcher::new(dir, ours, move |_| {
+                let _ = told.send(());
+            })
+            .ok()
+        });
+        self.recheck = Some(tx);
+        self._watch_task = Some(cx.spawn_in(window, async move |this, cx| {
+            while rx.recv_async().await.is_ok() {
+                if this.update_in(cx, |v, w, cx| v.check_disk(w, cx)).is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Reads the open file again on the background executor, then follows what changed.
+    pub(super) fn check_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(path), Some(_), false) = (self.selected.clone(), &self.editor, self.saving)
+        else {
+            return;
+        };
+        self._disk_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let disk = cx.background_spawn(async move { read_disk(&path) }).await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                v.follow_disk(disk, window, cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Takes over what changed on disk, unless that would drop unsaved edits.
+    fn follow_disk(
+        &mut self,
+        disk: Result<Option<Vec<u8>>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let name = self.open_name();
+        let disk = match disk {
+            Ok(d) => d,
+            Err(e) => {
+                self.disk_note = Some(format!("Could not read {name} again: {e}"));
+                return;
+            }
+        };
+        if disk == self.base.bytes {
+            self.disk_note = None;
+            return;
+        }
+        if disk.as_deref() == Some(editor.read(cx).value().as_bytes()) {
+            self.base.set(disk);
+            self.dirty = false;
+            self.disk_note = None;
+            return;
+        }
+        let key = crate::keymap::display_keys(SAVE_KEYS);
+        self.disk_note = match disk {
+            Some(_) if self.dirty => Some(format!(
+                "{name} changed on disk. Your unsaved edits are still here, and {key} asks which to keep."
+            )),
+            Some(bytes) => match decode(&bytes) {
+                Ok(text) => {
+                    self.reload(bytes, text, window, cx);
+                    self.note = Some(format!("{name} changed on disk, so it was read again."));
+                    None
+                }
+                Err(e) => Some(format!("{name} changed on disk and cannot be shown: {e}")),
+            },
+            None if self.dirty => Some(format!(
+                "{name} was deleted on disk. Your unsaved edits are still here."
+            )),
+            None => Some(format!(
+                "{name} was deleted on disk. This is its last text."
+            )),
+        };
+    }
+
+    /// Shows the text on disk in the same editor: the cursor, the undo steps and the keys are kept,
+    /// and the editor's change event sends the text to the language server.
+    fn reload(
+        &mut self,
+        bytes: Vec<u8>,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let keys = window.focused(cx);
+        let (old, cursor, at) = {
+            let e = editor.read(cx);
+            (e.value().to_string(), e.cursor(), e.cursor_position())
+        };
+        if let Some(v) = &mut self.vim {
+            // A selection is of the old text.
+            if !matches!(v.mode, vim::Mode::Normal | vim::Mode::Insert) {
+                v.change_text();
+            }
+            v.snapshot(&old, cursor);
+        }
+        self.base.replaced.insert(hash(&old));
+        self.base.set(Some(bytes));
+        self.dirty = false;
+        editor.update(cx, |e, cx| {
+            e.replace_all(text, window, cx);
+            e.set_cursor_position(at, window, cx);
+        });
+        match keys {
+            Some(k) => window.focus(&k, cx),
+            None => window.blur(cx),
+        }
+        self.load_file_changes(window, cx);
+    }
+
+    /// Saves the open file on the background executor, then opens `then` if it saved.
+    pub(super) fn write(&mut self, then: Next, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(path), Some(editor)) = (self.selected.clone(), &self.editor) else {
+            return;
+        };
+        if self.saving {
+            self.queued = Some(then);
+            return;
+        }
+        self.saving = true;
+        // A read from before this save would bring the old text back.
+        self._disk_task = None;
+        let text = editor.read(cx).value().to_string();
+        let (base, untrusted, loads) = (self.base.clone(), self.untrusted, self.loads);
+        let size = json!({ "chars": text.chars().count() });
+        crate::telemetry::ui(cx, "files.save", Some(path.display().to_string()), size);
+        cx.spawn_in(window, async move |this, cx| {
+            let (p, t) = (path.clone(), text.clone());
+            let saved = cx
+                .background_spawn(async move { save_file(&p, &t, &base, untrusted) })
+                .await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                v.saving = false;
+                let queued = v.queued.take();
+                if v.loads != loads {
+                    // Another file, or this one read again, is open now.
+                    if saved == Ok(Saved::Done)
+                        && let Some(d) = cx.default_global::<Drafts>().0.get_mut(&path)
+                    {
+                        d.base.set(Some(text.into_bytes()));
+                    }
+                    return match queued {
+                        Some(next) => v.write(next, window, cx),
+                        None => v.check_disk(window, cx),
+                    };
+                }
+                match saved {
+                    Ok(Saved::Done) => {
+                        v.base.set(Some(text.into_bytes()));
+                        // Edits typed while it saved are still unsaved.
+                        v.dirty = v
+                            .editor
+                            .as_ref()
+                            .is_some_and(|e| v.base.differs(&e.read(cx).value()));
+                        v.note = None;
+                        v.disk_note = None;
+                        let again = queued.is_some();
+                        let next = queued.flatten().or(then);
+                        if v.dirty && (again || next.is_some()) {
+                            v.write(next, window, cx);
+                        } else if let Some((to, at)) = next {
+                            v.open_at(to, at, window, cx);
+                        } else {
+                            v.check_disk(window, cx);
+                        }
+                    }
+                    // Nothing of mine to lose: the same as a change the watcher saw.
+                    Ok(Saved::Asks(disk @ Some(_))) if !v.dirty => {
+                        v.follow_disk(Ok(disk), window, cx)
+                    }
+                    Ok(Saved::Asks(disk)) => v.ask_which(disk, then, window, cx),
+                    // A failed save stays put, with its note.
+                    Err(e) => {
+                        let (at, p) = (Some(path.display().to_string()), json!({ "error": e }));
+                        crate::telemetry::track(cx, ActionKind::Notice, "files.save_failed", at, p);
+                        v.note = Some(format!("Could not save: {e}"))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Saving would drop another change: nothing is written until I choose.
+    fn ask_which(
+        &mut self,
+        disk: Option<Vec<u8>>,
+        then: Next,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (name, loads, gone) = (self.open_name(), self.loads, disk.is_none());
+        let undone = disk == self.base.bytes;
+        let did = if gone { "was deleted" } else { "changed" };
+        self.disk_note = Some(format!("{name} {did} on disk, so nothing was saved yet."));
+        let disk = Rc::new(disk);
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (theirs, mine) = (this.clone(), this.clone());
+            let (disk, next, then) = (disk.clone(), then.clone(), then.clone());
+            let buttons = h_flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    Button::new("files-disk-cancel")
+                        .label("Cancel")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .when(!gone, |d| {
+                    d.child(
+                        Button::new("files-disk-theirs")
+                            .label("Use the file on disk")
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = theirs.update(cx, |v, cx| {
+                                    v.keep_theirs(loads, next.clone(), window, cx)
+                                });
+                            }),
+                    )
+                })
+                .child(
+                    Button::new("files-disk-mine")
+                        .label(if gone { "Save it again" } else { "Overwrite with mine" })
+                        .danger()
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let _ = mine.update(cx, |v, cx| {
+                                v.save_over(loads, (*disk).clone(), then.clone(), window, cx)
+                            });
+                        }),
+                );
+            let why = match (gone, undone) {
+                (true, _) => "Save your text as a new file, or cancel and keep it unsaved.",
+                (_, true) => {
+                    "Undo brought back the text from before that change. Using the file on disk keeps the change. Overwriting drops it."
+                }
+                _ => {
+                    "Something else changed it after you opened it. Using the file on disk drops your unsaved edits. Overwriting drops the other change."
+                }
+            };
+            alert
+                .title(format!("{name} {did} on disk"))
+                .description(why)
+                .footer(buttons)
+        });
+    }
+
+    pub(super) fn keep_theirs(
+        &mut self,
+        loads: u64,
+        then: Next,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(path), true) = (self.selected.clone(), self.loads == loads) else {
+            return;
+        };
+        if let Some((to, at)) = then {
+            self.dirty = false;
+            return self.open_at(to, at, window, cx);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let disk = cx.background_spawn(async move { read_disk(&path) }).await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                if v.loads != loads {
+                    return;
+                }
+                let read = match disk {
+                    Ok(Some(b)) => decode(&b).map(|t| (b, t)),
+                    Ok(None) => Err("it was deleted".into()),
+                    Err(e) => Err(e),
+                };
+                match read {
+                    Ok((bytes, text)) => {
+                        v.reload(bytes, text, window, cx);
+                        v.disk_note = None;
+                        v.note = Some(format!("{} is as on disk now.", v.open_name()));
+                    }
+                    Err(e) => {
+                        v.disk_note = Some(format!("Could not read {} again: {e}", v.open_name()))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Saves over `disk`, the bytes I was asked about. Another change since then asks again.
+    pub(super) fn save_over(
+        &mut self,
+        loads: u64,
+        disk: Option<Vec<u8>>,
+        then: Next,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(editor), true) = (&self.editor, self.loads == loads) else {
+            return;
+        };
+        let mine = hash(&editor.read(cx).value());
+        self.base.replaced.remove(&mine);
+        self.base.set(disk);
+        self.write(then, window, cx);
+    }
+}

@@ -8,6 +8,8 @@
 mod diff;
 #[path = "files_changes.rs"]
 mod files_changes;
+#[path = "files_disk.rs"]
+mod files_disk;
 #[path = "files_outline.rs"]
 mod files_outline;
 #[path = "lsp.rs"]
@@ -27,6 +29,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use files_disk::{Base, Draft, Next};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding,
@@ -232,15 +235,7 @@ pub fn language_for(path: &Path) -> &'static str {
 
 /// A file's text, or why it is not shown.
 pub fn read_text(path: &Path) -> Result<String, String> {
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if size > MAX_BYTES {
-        return Err(format!("Too big to show ({} KB).", size / 1024));
-    }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    if bytes.iter().take(8192).any(|b| *b == 0) {
-        return Err("A binary file.".into());
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    files_disk::read_file(path).map(|(text, _)| text)
 }
 
 /// `p` spelled as under `root` when it is there in another case (servers lowercase drives).
@@ -372,7 +367,7 @@ enum Refs {
 
 /// Unsaved text of files whose Files tab closed, so reopening one brings the edits back.
 #[derive(Default)]
-struct Drafts(HashMap<PathBuf, String>);
+struct Drafts(HashMap<PathBuf, Draft>);
 impl gpui::Global for Drafts {}
 
 /// Marks the Files tab keys as bound, so they are bound once per app.
@@ -406,6 +401,20 @@ pub struct FilesView {
     refs_scroll: ScrollHandle,
     /// The open file has edits not yet saved.
     dirty: bool,
+    /// What a save compares the disk with.
+    base: Base,
+    /// How the open file differs from the disk, shown ahead of `note`.
+    disk_note: Option<String>,
+    /// Raised whenever another file, or none, takes the editor's place.
+    loads: u64,
+    /// A save is writing; one asked for meanwhile waits in `queued`.
+    saving: bool,
+    queued: Option<Next>,
+    /// Asks for the open file to be checked against the disk.
+    recheck: Option<flume::Sender<()>>,
+    _watcher: Option<pabrica_config::DirWatcher>,
+    _watch_task: Option<Task<()>>,
+    _disk_task: Option<Task<()>>,
     /// The open file's version on the server, raised on each edit.
     version: i32,
     _editor_sub: Option<Subscription>,
@@ -525,6 +534,9 @@ impl FilesView {
                 let tick = |v: &mut Self, cx: &mut Context<Self>| {
                     v.rebuild_tree(cx);
                     v.load_changes(cx);
+                    if let Some(tx) = &v.recheck {
+                        let _ = tx.send(());
+                    }
                 };
                 if this.update(cx, tick).is_err() {
                     break;
@@ -539,10 +551,7 @@ impl FilesView {
                 let _ = engine.call(Command::LspStop { row }).await;
             })
             .detach();
-            if let (true, Some(path), Some(editor)) = (v.dirty, &v.selected, &v.editor) {
-                let text = editor.read(cx).value().to_string();
-                cx.default_global::<Drafts>().0.insert(path.clone(), text);
-            }
+            v.keep_draft(cx);
         });
         Self {
             engine: engine_kept,
@@ -566,6 +575,15 @@ impl FilesView {
             refs: None,
             refs_scroll: ScrollHandle::new(),
             dirty: false,
+            base: Base::default(),
+            disk_note: None,
+            loads: 0,
+            saving: false,
+            queued: None,
+            recheck: None,
+            _watcher: None,
+            _watch_task: None,
+            _disk_task: None,
             version: 1,
             _editor_sub: None,
             _idle: idle,
@@ -651,13 +669,8 @@ impl FilesView {
             return;
         }
         let active = self.active_tab() == Some(i);
-        if active
-            && self.dirty
-            && let (Some(path), Some(editor)) = (&self.selected, &self.editor)
-        {
-            let text = editor.read(cx).value().to_string();
-            cx.default_global::<Drafts>().0.insert(path.clone(), text);
-            self.dirty = false;
+        if active {
+            self.keep_draft(cx);
         }
         self.tabs.remove(i);
         if !active {
@@ -670,6 +683,7 @@ impl FilesView {
             }
             None => {
                 self.close_doc(cx);
+                self.leave_file();
                 self.selected = None;
                 self.editor = None;
                 self._editor_sub = None;
@@ -827,6 +841,8 @@ impl FilesView {
         let active = self.active_tab();
         place_tab(&mut self.tabs, active, path, false);
         self.close_doc(cx);
+        self.leave_file();
+        self.watch(path, window, cx);
         self.selected = Some(path.to_path_buf());
         self._editor_sub = None;
         self.editor = None;
@@ -839,18 +855,25 @@ impl FilesView {
         self.changes.gutter = None;
         let draft = cx.default_global::<Drafts>().0.remove(path);
         self.dirty = draft.is_some();
-        if let Some(text) = draft {
+        if let Some(Draft { text, base }) = draft {
             self._load_task = None;
-            return self.show(path, text, at, window, cx);
+            self.base = base;
+            self.show(path, text, at, window, cx);
+            return self.check_disk(window, cx);
         }
         self.note = Some("Opening…".into());
         let path = path.to_path_buf();
         self._load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
-            let read = cx.background_spawn(async move { read_text(&p) }).await;
+            let read = cx
+                .background_spawn(async move { files_disk::read_file(&p) })
+                .await;
             let _ = this.update_in(cx, |v, window, cx| {
                 match read {
-                    Ok(text) => v.show(&path, text, at, window, cx),
+                    Ok((text, bytes)) => {
+                        v.base = Base::new(bytes);
+                        v.show(&path, text, at, window, cx)
+                    }
                     Err(e) => v.note = Some(e),
                 }
                 cx.notify();
@@ -899,7 +922,11 @@ impl FilesView {
         self.editor = Some(editor);
         self.note = self
             .dirty
-            .then(|| "Unsaved changes from before; Ctrl+S saves them.".into());
+            .then(|| "Unsaved changes from before; Ctrl+S saves them.".into())
+            .or_else(|| {
+                let why = "Not UTF-8 text, so it is read only: saving would change it.";
+                self.base.lossy.then(|| why.into())
+            });
         self.version = 1;
         self.attach_lsp(window, cx);
         self.apply_diagnostics(cx);
@@ -910,15 +937,24 @@ impl FilesView {
     /// After an edit: mark the file unsaved and send the new text to the server.
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.edits += 1;
-        if !self.dirty {
-            self.dirty = true;
+        let dirty = self
+            .editor
+            .as_ref()
+            .is_some_and(|e| self.base.differs(&e.read(cx).value()));
+        if dirty != self.dirty {
+            self.dirty = dirty;
             // An edited file keeps its tab.
-            if let Some(i) = self.active_tab() {
+            if let (true, Some(i)) = (dirty, self.active_tab()) {
                 self.tabs[i].preview = false;
             }
             cx.notify();
         }
         self.refresh_symbols_soon(cx);
+        self.send_text(cx);
+    }
+
+    /// Sends the editor's text to the file's server.
+    fn send_text(&mut self, cx: &mut Context<Self>) {
         if let (LspState::Ready(client), Some(_), Some(editor)) =
             (&self.lsp, &self.doc, &self.editor)
         {
@@ -931,55 +967,6 @@ impl FilesView {
 
     fn save(&mut self, _: &SaveFile, window: &mut Window, cx: &mut Context<Self>) {
         self.write(None, window, cx);
-    }
-
-    /// Saves the open file on the background executor, then opens `then` if it saved.
-    fn write(
-        &mut self,
-        then: Option<(PathBuf, Option<At>)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (Some(path), Some(editor)) = (self.selected.clone(), &self.editor) else {
-            return;
-        };
-        let text = editor.read(cx).value().to_string();
-        let untrusted = self.untrusted;
-        let size = json!({ "chars": text.chars().count() });
-        crate::telemetry::ui(cx, "files.save", Some(path.display().to_string()), size);
-        cx.spawn_in(window, async move |this, cx| {
-            let (p, t) = (path.clone(), text.clone());
-            let saved = cx
-                .background_spawn(async move { save_file(&p, &t, untrusted) })
-                .await;
-            let _ = this.update_in(cx, |v, window, cx| {
-                if v.selected.as_ref() != Some(&path) {
-                    return;
-                }
-                match saved {
-                    Ok(()) => {
-                        // Edits typed while it saved are still unsaved.
-                        v.dirty = v
-                            .editor
-                            .as_ref()
-                            .is_some_and(|e| e.read(cx).value().as_ref() != text.as_str());
-                        v.note = None;
-                        if let Some((to, at)) = then {
-                            v.dirty = false;
-                            v.open_at(to, at, window, cx);
-                        }
-                    }
-                    // A failed save stays put, with its note.
-                    Err(e) => {
-                        let (at, p) = (Some(path.display().to_string()), json!({ "error": e }));
-                        crate::telemetry::track(cx, ActionKind::Notice, "files.save_failed", at, p);
-                        v.note = Some(format!("Could not save: {e}"))
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     /// Asks before leaving a file with unsaved edits: save, drop them, or stay.
@@ -1054,6 +1041,7 @@ impl FilesView {
         }
         self.lsp = LspState::Starting("Starting the language server…".into());
         let text = editor.read(cx).value().to_string();
+        let edits = self.edits;
         let (engine, row) = (self.engine.clone(), self.row.clone());
         let open = Command::LspOpen {
             row: row.clone(),
@@ -1082,6 +1070,10 @@ impl FilesView {
                     Err(e) => LspState::Failed(e.message),
                 };
                 v.hook_lsp(cx);
+                // Typed, or read again from disk, while the server started.
+                if v.edits != edits {
+                    v.send_text(cx);
+                }
                 v.refresh_symbols(cx);
                 cx.notify();
             });
@@ -1366,7 +1358,7 @@ impl FilesView {
             None => {}
         }
         let save = out.save;
-        let edits = vim_editor::carry_out(out, &editor, !self.untrusted, window, cx);
+        let edits = vim_editor::carry_out(out, &editor, !self.read_only(), window, cx);
         if edits {
             self.changed(cx);
         }
@@ -1749,14 +1741,6 @@ impl FilesView {
     }
 }
 
-/// Writes an edited file; never on someone else's code, where the editor is read only too.
-pub fn save_file(path: &Path, text: &str, untrusted: bool) -> Result<(), String> {
-    if untrusted {
-        return Err("this is someone else's code, so it is read only".into());
-    }
-    std::fs::write(path, text).map_err(|e| e.to_string())
-}
-
 /// The hits for a references reply, each with its line's text.
 fn ref_hits(locs: &[lt::Location]) -> Vec<RefHit> {
     let mut files: HashMap<PathBuf, Vec<String>> = HashMap::new();
@@ -1899,7 +1883,7 @@ impl Render for FilesView {
             (Some(state), _) => {
                 let main = self.render_diff(cx).unwrap_or_else(|| {
                     Editor::new(state)
-                        .readonly(self.untrusted || self.vim_holds_keys())
+                        .readonly(self.read_only() || self.vim_holds_keys())
                         .bordered(false)
                         .h_full()
                         .into_any_element()
@@ -1952,7 +1936,11 @@ impl Render for FilesView {
             .clone()
             .filter(|_| self.editor.is_some())
             .map(|path| {
-                let msg = self.note.clone().or_else(|| self.lsp_status());
+                let msg = self
+                    .disk_note
+                    .clone()
+                    .or_else(|| self.note.clone())
+                    .or_else(|| self.lsp_status());
                 let button = |id: &'static str, label: String, on: bool| {
                     div()
                         .id(id)
@@ -1968,7 +1956,7 @@ impl Render for FilesView {
                 let line = h_flex()
                     .gap_2()
                     .child(self.render_breadcrumbs(&path, cx))
-                    .when(self.untrusted, |d| {
+                    .when(self.read_only(), |d| {
                         d.child(div().text_color(theme.muted_foreground).child("Read only"))
                     })
                     .when(self.changes.files.contains_key(&self.rel(&path).replace('\\', "/")), |d| {
@@ -2207,9 +2195,11 @@ mod tests {
     fn only_trusted_rows_save() {
         let file = std::env::temp_dir().join(format!("pabrica-save-{}.ts", std::process::id()));
         std::fs::write(&file, "a\r\nb").unwrap();
-        assert!(save_file(&file, "x\r\ny", true).is_err());
+        let base = Base::new(b"a\r\nb".to_vec());
+        let save = |untrusted| files_disk::save_file(&file, "x\r\ny", &base, untrusted);
+        assert!(save(true).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\r\nb");
-        save_file(&file, "x\r\ny", false).unwrap();
+        assert_eq!(save(false), Ok(files_disk::Saved::Done));
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "x\r\ny",
@@ -2249,6 +2239,10 @@ mod tests {
         assert_eq!(under_root(Path::new("/r"), other.clone()), other);
     }
 }
+
+#[cfg(test)]
+#[path = "files_disk_tests.rs"]
+mod files_disk_tests;
 
 #[cfg(test)]
 mod files_key_tests {

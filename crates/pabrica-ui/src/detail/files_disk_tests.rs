@@ -1,0 +1,359 @@
+//! What the Files tab does when something else changes the open file.
+
+use gpui::VisualTestContext;
+
+use super::*;
+
+struct Tab {
+    files: Entity<FilesView>,
+    dir: tempfile::TempDir,
+}
+
+impl Tab {
+    fn text(&self, cx: &mut VisualTestContext) -> String {
+        self.files.read_with(cx, |f, cx| {
+            f.editor.as_ref().unwrap().read(cx).value().to_string()
+        })
+    }
+
+    fn open(&self, name: &str, cx: &mut VisualTestContext) {
+        let path = self.dir.path().join(name);
+        self.files
+            .update_in(cx, |f, w, cx| f.open_at(path, None, w, cx));
+        settle(self, cx);
+    }
+
+    /// Types `text` at the start of the open file.
+    fn type_at_start(&self, text: &str, cx: &mut VisualTestContext) {
+        let editor = self.files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+        editor.update_in(cx, |e, w, cx| {
+            e.set_selected_range(0..0, cx);
+            e.replace(text.to_owned(), w, cx);
+        });
+        settle(self, cx);
+    }
+
+    fn save(&self, cx: &mut VisualTestContext) {
+        self.files
+            .update_in(cx, |f, w, cx| f.save(&SaveFile, w, cx));
+        settle(self, cx);
+    }
+
+    /// What the watcher does when it sees a change.
+    fn check(&self, cx: &mut VisualTestContext) {
+        self.files.update_in(cx, |f, w, cx| f.check_disk(w, cx));
+        settle(self, cx);
+    }
+
+    /// Closes the question and does what its button does.
+    fn choose(
+        &self,
+        cx: &mut VisualTestContext,
+        then: impl FnOnce(&mut FilesView, u64, &mut Window, &mut Context<FilesView>),
+    ) {
+        self.files.update_in(cx, |f, w, cx| {
+            w.close_all_dialogs(cx);
+            then(f, f.loads, w, cx);
+        });
+        settle(self, cx);
+    }
+
+    fn dirty(&self, cx: &mut VisualTestContext) -> bool {
+        self.files.read_with(cx, |f, _| f.dirty)
+    }
+
+    fn note(&self, cx: &mut VisualTestContext) -> String {
+        self.files.read_with(cx, |f, _| {
+            f.disk_note.clone().or(f.note.clone()).unwrap_or_default()
+        })
+    }
+
+    fn disk(&self) -> Vec<u8> {
+        std::fs::read(self.dir.path().join("a.txt")).unwrap()
+    }
+
+    fn put(&self, bytes: impl AsRef<[u8]>) {
+        std::fs::write(self.dir.path().join("a.txt"), bytes).unwrap();
+    }
+}
+
+fn settle(tab: &Tab, cx: &mut VisualTestContext) {
+    let engine = tab.files.read_with(cx, |f, _| f.engine.clone());
+    for _ in 0..8 {
+        cx.run_until_parked();
+        engine.call_blocking(Command::AgentList).unwrap();
+        cx.run_until_parked();
+    }
+}
+
+fn asks(cx: &mut VisualTestContext) -> bool {
+    cx.update(|w, cx| w.has_active_dialog(cx))
+}
+
+/// Runs `body` on a Files tab with `a.txt` (holding `text`) open and `b.txt` beside it.
+fn with_tab(text: &'static [u8], body: impl FnOnce(Tab, &mut VisualTestContext) + Send + 'static) {
+    let run = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let mut app = gpui::TestAppContext::single();
+            let state = pabrica_core::fixtures::FakeState::sample();
+            let id = state.rows[0].id.clone();
+            let engine = pabrica_core::fixtures::FakeEngine::start_with(state);
+            app.update(|cx| {
+                gpui_component::init(cx);
+                crate::keymap::bind(cx);
+            });
+            let mut view = None;
+            let (_, cx) = app.add_window_view(|w, cx| {
+                let v = cx.new(|cx| FilesView::new(engine, id, cx));
+                view = Some(v.clone());
+                gpui_component::Root::new(v, w, cx)
+            });
+            let tab = Tab {
+                files: view.unwrap(),
+                dir: tempfile::tempdir().unwrap(),
+            };
+            settle(&tab, cx);
+            tab.put(text);
+            std::fs::write(tab.dir.path().join("b.txt"), "b\n").unwrap();
+            let root = tab.dir.path().to_path_buf();
+            tab.files.update(cx, |f, _| f.root = Some(root));
+            tab.open("a.txt", cx);
+            body(tab, cx);
+        })
+        .unwrap();
+    run.join().unwrap();
+}
+
+#[test]
+fn a_save_over_a_change_on_disk_writes_nothing_until_i_choose() {
+    with_tab(b"one\n", |tab, cx| {
+        tab.type_at_start("mine\n", cx);
+        tab.put("theirs\n");
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"theirs\n", "nothing is written");
+        assert!(asks(cx));
+        tab.choose(cx, |f, loads, w, cx| f.keep_theirs(loads, None, w, cx));
+        assert_eq!(tab.text(cx), "theirs\n");
+        assert!(!tab.dirty(cx));
+
+        tab.type_at_start("mine\n", cx);
+        tab.put("second\n");
+        tab.save(cx);
+        assert!(asks(cx));
+        // It changed again while the question was up: that one is asked about too.
+        tab.put("third\n");
+        tab.choose(cx, |f, loads, w, cx| {
+            f.save_over(loads, Some(b"second\n".to_vec()), None, w, cx)
+        });
+        assert_eq!(tab.disk(), b"third\n");
+        assert!(asks(cx));
+        tab.choose(cx, |f, loads, w, cx| {
+            f.save_over(loads, Some(b"third\n".to_vec()), None, w, cx)
+        });
+        assert_eq!(tab.disk(), b"mine\ntheirs\n");
+        assert!(!asks(cx) && !tab.dirty(cx));
+        // My own save is not taken for someone else's.
+        tab.check(cx);
+        tab.type_at_start("more\n", cx);
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"more\nmine\ntheirs\n");
+        assert!(!asks(cx));
+    });
+}
+
+#[test]
+fn a_change_on_disk_is_read_again_and_undo_does_not_write_over_it() {
+    with_tab(b"one\ntwo\n", |tab, cx| {
+        let editor = tab.files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+        editor.update_in(cx, |e, w, cx| {
+            e.focus(w, cx);
+            e.set_cursor_position(lt::Position::new(1, 2), w, cx);
+        });
+        tab.put("one\ntwo\nthree\n");
+        tab.check(cx);
+        assert_eq!(tab.text(cx), "one\ntwo\nthree\n");
+        assert!(!tab.dirty(cx) && !asks(cx));
+        assert!(tab.note(cx).contains("read again"));
+        let at = editor.read_with(cx, |e, _| e.cursor_position());
+        assert_eq!((at.line, at.character), (1, 2), "the cursor is kept");
+
+        cx.simulate_keystrokes("ctrl-z");
+        settle(&tab, cx);
+        assert_eq!(tab.text(cx), "one\ntwo\n", "undo is kept");
+        assert!(tab.dirty(cx));
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"one\ntwo\nthree\n", "undo then save asks");
+        assert!(asks(cx));
+        tab.choose(cx, |f, loads, w, cx| {
+            f.save_over(loads, Some(b"one\ntwo\nthree\n".to_vec()), None, w, cx)
+        });
+        assert_eq!(tab.disk(), b"one\ntwo\n");
+        assert!(!asks(cx));
+
+        // Saving with no edits of mine takes the change instead of asking.
+        tab.put("theirs\n");
+        tab.save(cx);
+        assert_eq!(
+            (tab.disk(), tab.text(cx)),
+            (b"theirs\n".to_vec(), "theirs\n".into())
+        );
+        assert!(!asks(cx));
+    });
+}
+
+#[test]
+fn a_deleted_file_is_made_again_only_when_told_to() {
+    with_tab(b"one\n", |tab, cx| {
+        let path = tab.dir.path().join("a.txt");
+        tab.type_at_start("mine\n", cx);
+        std::fs::remove_file(&path).unwrap();
+        tab.check(cx);
+        assert!(tab.note(cx).contains("deleted on disk. Your unsaved edits"));
+        tab.save(cx);
+        assert!(!path.exists() && asks(cx));
+        tab.choose(cx, |f, loads, w, cx| f.save_over(loads, None, None, w, cx));
+        assert_eq!(tab.disk(), b"mine\none\n");
+
+        // With nothing unsaved too.
+        std::fs::remove_file(&path).unwrap();
+        tab.check(cx);
+        assert_eq!(tab.text(cx), "mine\none\n");
+        tab.save(cx);
+        assert!(!path.exists() && asks(cx));
+    });
+}
+
+#[test]
+fn a_load_and_save_changes_only_the_bytes_i_edited() {
+    with_tab(b"\xEF\xBB\xBFone\r\ntwo\nthree", |tab, cx| {
+        let editor = tab.files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+        editor.update_in(cx, |e, w, cx| {
+            let end = e.text().len();
+            e.set_selected_range(end..end, cx);
+            e.replace("!", w, cx);
+        });
+        settle(&tab, cx);
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"\xEF\xBB\xBFone\r\ntwo\nthree!");
+        // Only the line endings changed on disk: that counts as a change.
+        tab.type_at_start("x", cx);
+        tab.put(b"\xEF\xBB\xBFone\ntwo\nthree!");
+        tab.save(cx);
+        assert!(asks(cx));
+    });
+    // Latin-1: the editor cannot show it as it is, so it is read only.
+    with_tab(b"caf\xE9\n", |tab, cx| {
+        assert!(tab.files.read_with(cx, |f, _| f.read_only()));
+        assert!(!tab.dirty(cx));
+        tab.type_at_start("x", cx);
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"caf\xE9\n");
+    });
+}
+
+#[test]
+fn leaving_a_file_asks_too_and_a_draft_remembers_what_it_started_from() {
+    with_tab(b"one\n", |tab, cx| {
+        let b = tab.dir.path().join("b.txt");
+        tab.type_at_start("mine\n", cx);
+        tab.put("theirs\n");
+        // Save, in the question asked when another file opens.
+        let next = Some((b.clone(), None));
+        tab.files
+            .update_in(cx, |f, w, cx| f.write(next.clone(), w, cx));
+        settle(&tab, cx);
+        assert_eq!(tab.disk(), b"theirs\n");
+        assert!(asks(cx), "asked before leaving");
+        assert_eq!(tab.text(cx), "mine\none\n");
+        tab.choose(cx, |_, _, _, _| {});
+
+        // The tab closes and the file opens again: still my edits, still asked.
+        tab.files.update_in(cx, |f, w, cx| f.close_tab(0, w, cx));
+        settle(&tab, cx);
+        tab.open("a.txt", cx);
+        assert_eq!(tab.text(cx), "mine\none\n");
+        assert!(tab.dirty(cx));
+        assert!(tab.note(cx).contains("changed on disk"));
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"theirs\n");
+        assert!(asks(cx));
+        tab.choose(cx, |f, loads, w, cx| {
+            f.save_over(loads, Some(b"theirs\n".to_vec()), next, w, cx)
+        });
+        assert_eq!(tab.disk(), b"mine\none\n");
+        assert_eq!(tab.files.read_with(cx, |f, _| f.selected.clone()), Some(b));
+    });
+}
+
+#[test]
+fn vim_w_asks_as_well() {
+    for keys in [": w enter", ": w q enter"] {
+        with_tab(b"one\n", move |tab, cx| {
+            tab.files.update(cx, |f, cx| f.start_vim(cx));
+            let editor = tab.files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+            editor.update_in(cx, |e, w, cx| e.focus(w, cx));
+            cx.simulate_keystrokes("x");
+            settle(&tab, cx);
+            tab.put("theirs\n");
+            cx.simulate_keystrokes(keys);
+            settle(&tab, cx);
+            assert_eq!(tab.disk(), b"theirs\n");
+            assert!(asks(cx));
+        });
+    }
+}
+
+#[test]
+fn two_saves_at_once_do_not_ask_about_each_other() {
+    with_tab(b"one\n", |tab, cx| {
+        tab.type_at_start("1\n", cx);
+        let editor = tab.files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+        tab.files.update_in(cx, |f, w, cx| f.save(&SaveFile, w, cx));
+        editor.update_in(cx, |e, w, cx| e.replace("2\n", w, cx));
+        tab.save(cx);
+        assert_eq!(tab.disk(), b"1\n2\none\n");
+        assert!(!asks(cx) && !tab.dirty(cx));
+    });
+}
+
+#[test]
+fn the_watcher_notices_a_change_and_does_not_keep_the_folder() {
+    with_tab(b"one\n", |tab, cx| {
+        let wait = |want: &str, cx: &mut VisualTestContext| {
+            for _ in 0..100 {
+                settle(&tab, cx);
+                if tab.text(cx) == want || tab.note(cx).contains(want) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("{want:?} not seen: {:?} {:?}", tab.text(cx), tab.note(cx));
+        };
+        tab.put("theirs\n");
+        wait("theirs\n", cx);
+        std::fs::remove_dir_all(tab.dir.path()).unwrap();
+        assert!(!tab.dir.path().exists());
+        wait("deleted on disk", cx);
+    });
+}
+
+#[test]
+fn the_language_server_gets_the_text_read_again() {
+    with_tab(b"one\n", |tab, cx| {
+        let (engine, inbox) = EngineHandle::channel();
+        let path = tab.dir.path().join("a.txt");
+        tab.files.update(cx, |f, _| {
+            f.doc = Some(lsp::file_uri(&path).unwrap());
+            let client = LspClient::new(engine, f.row.clone(), path, "tsgo".into());
+            f.lsp = LspState::Ready(Arc::new(client));
+        });
+        tab.put("theirs\n");
+        tab.check(cx);
+        let sent = inbox.requests.try_iter().find_map(|r| match r.command {
+            Command::LspChange { version, text, .. } => Some((version, text)),
+            _ => None,
+        });
+        assert_eq!(sent, Some((2, "theirs\n".into())));
+    });
+}
