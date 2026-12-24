@@ -200,6 +200,11 @@ const LINE_W: f32 = 320.0;
 /// Opens the notifications panel.
 pub type FeedFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// A time I asked to be told about: its card is up until I answer it.
+fn reminds(n: &Notification) -> bool {
+    n.kind == NotificationKind::Reminder
+}
+
 /// The toasts shown as cards, and those folded into one line. Two that wait on you fold, so they
 /// never pile up over the page, and so does one of the `rested`. With no room for a card
 /// (`tight`), every toast does.
@@ -208,7 +213,9 @@ fn fold(
     tight: bool,
     rested: &[NotificationId],
 ) -> (Vec<Notification>, Vec<Notification>) {
-    let (fading, waiting): (Vec<_>, Vec<_>) = items.iter().cloned().partition(autohides);
+    let few = items.iter().filter(|n| reminds(n)).count() < MAX_TOASTS;
+    let card = |n: &Notification| autohides(n) || (few && reminds(n));
+    let (fading, waiting): (Vec<_>, Vec<_>) = items.iter().cloned().partition(card);
     if tight {
         (Vec::new(), items.to_vec())
     } else if waiting.len() > 1 || waiting.iter().any(|n| rested.contains(&n.id)) {
@@ -226,16 +233,19 @@ fn asks(n: &&Notification) -> bool {
     )
 }
 
-/// The toast the folded line names: the newest an agent waits on you for, else the newest.
+/// The toast the folded line names: the newest reminder, else the newest an agent waits on you
+/// for, else the newest.
 fn lead(folded: &[Notification]) -> Option<&Notification> {
-    folded.iter().rev().find(asks).or(folded.last())
+    let mut newest = folded.iter().rev();
+    let reminder = newest.clone().find(|n| reminds(n));
+    reminder.or_else(|| newest.find(asks)).or(folded.last())
 }
 
 /// The folded line's words, and how many toasts they leave out.
 fn line_text(folded: &[Notification]) -> Option<(String, usize)> {
     let n = lead(folded)?;
     Some(match folded.iter().filter(asks).count() {
-        asking @ 2.. => (format!("{asking} agents ask"), folded.len() - asking),
+        asking @ 2.. if !reminds(n) => (format!("{asking} agents ask"), folded.len() - asking),
         _ => (n.title.clone(), folded.len() - 1),
     })
 }
@@ -352,6 +362,30 @@ impl ToastStack {
             hovered: None,
             on_button: false,
         }
+    }
+
+    /// The reminders I have not answered, after a start: a restart must not hide them.
+    pub fn restore(&self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let unread = Command::NotificationList {
+                unread_only: true,
+                limit: 500,
+            };
+            if let Ok(Reply::Notifications(all)) = engine.call(unread).await {
+                let _ = this.update(cx, |s, cx| {
+                    // The list is newest first.
+                    for n in all
+                        .iter()
+                        .rev()
+                        .filter(|n| reminds(n) && still_open(n, &all))
+                    {
+                        s.push(n.clone(), cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     /// Shows `n`; a newer copy of the same notification replaces the old one.
@@ -1312,6 +1346,71 @@ mod tests {
         assert_eq!(line_text(&folded), Some((asks.title.clone(), 1)));
         let two = [asks.clone(), ready, asks];
         assert_eq!(line_text(&two), Some(("2 agents ask".into(), 1)));
+    }
+
+    #[test]
+    fn a_restart_shows_the_reminders_i_have_not_answered() {
+        let mut app = gpui::TestAppContext::single();
+        let (engine, inbox) = EngineHandle::channel();
+        std::thread::spawn(move || {
+            let of = |id: &str, kind, read_at| Notification {
+                id: NotificationId::from(id),
+                title: id.into(),
+                read_at,
+                ..note(kind, vec![])
+            };
+            let now = Some(chrono::Utc::now());
+            let all = vec![
+                of("new", NotificationKind::Reminder, None),
+                of("read", NotificationKind::Reminder, now),
+                of("merge", NotificationKind::MergeReady, None),
+                of("old", NotificationKind::Reminder, None),
+            ];
+            while let Ok(env) = inbox.requests.recv() {
+                let _ = env.reply.send(Ok(Reply::Notifications(all.clone())));
+            }
+        });
+        let stack = app.update(|cx| {
+            cx.new(|_| ToastStack::new(engine, Rc::new(|_, _, _| {}), Rc::new(|_, _| {})))
+        });
+        stack.update(&mut app, |s, cx| s.restore(cx));
+        for _ in 0..200 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.run_until_parked();
+            if stack.read_with(&app, |s, _| s.titles().len()) == 2 {
+                break;
+            }
+        }
+        assert_eq!(stack.read_with(&app, |s, _| s.titles()), ["old", "new"]);
+    }
+
+    #[test]
+    fn a_reminder_keeps_its_card_and_leads_the_line() {
+        let named = |kind, id: &str| Notification {
+            id: NotificationId::from(id),
+            title: id.into(),
+            ..note(kind, vec![])
+        };
+        let reminder = named(NotificationKind::Reminder, "remind");
+        let asks = named(NotificationKind::AgentQuestion, "asks");
+        let all = [reminder.clone(), asks.clone(), asks.clone()];
+        let rested = [reminder.id.clone()];
+        let (cards, folded) = fold(&all, false, &rested);
+        assert_eq!(
+            cards,
+            [reminder.clone()],
+            "after its time, and beside others"
+        );
+        assert_eq!(folded, [asks.clone(), asks]);
+        assert_eq!(
+            line_text(&fold(&all, true, &[]).1),
+            Some(("remind".into(), 2))
+        );
+        let many = vec![reminder; MAX_TOASTS];
+        assert!(
+            fold(&many, false, &[]).0.is_empty(),
+            "many never cover the page"
+        );
     }
 
     #[test]

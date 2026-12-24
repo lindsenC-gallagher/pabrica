@@ -636,6 +636,7 @@ impl Workspace {
             }));
         });
         ws.load_config(true, window, cx);
+        ws.toasts.update(cx, |t, cx| t.restore(cx));
         ws.start_window_state(window, cx);
         ws.follow_size(window, cx);
         ws.load_theme(cx);

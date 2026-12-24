@@ -40,6 +40,10 @@ roxmltree = "0.21"
 # Already in the lock through another crate: finds programs working in a pool clone.
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 
+[target.'cfg(windows)'.dependencies]
+# Microsoft's own: gives the Windows toasts pabrica's name.
+windows-registry = "0.6.1"
+
 [dev-dependencies]
 pabrica-core = { workspace = true, features = ["fixtures"] }
 tempfile.workspace = true

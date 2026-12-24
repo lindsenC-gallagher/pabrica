@@ -349,6 +349,13 @@ impl Core {
                 self.poll_pagerduty(now);
             }
             Internal::DevopsChecked(list) => self.state.on_devops_checked(list),
+            Internal::ToastPicked(commands) => {
+                for c in commands {
+                    if let Err(e) = self.state.handle(c, now) {
+                        tracing::warn!("a toast's button failed: {}", e.message);
+                    }
+                }
+            }
             Internal::IdleKept(agent) => self.state.idle.skip(&agent, now),
             Internal::IdleStopped { agent, result, .. } => {
                 self.state.idle.done(&agent, result.is_ok(), now)

@@ -206,6 +206,16 @@ pub(super) fn internal_record(m: &Internal, at: Timestamp) -> Option<ActionRecor
             line(State, "chat.exited", chat.to_string(), Value::Null)
         }
         // Nothing was changed.
+        Internal::ToastPicked(commands) => line(
+            State,
+            "os.toast_clicked",
+            commands
+                .iter()
+                .map(Command::method)
+                .collect::<Vec<_>>()
+                .join(" "),
+            Value::Null,
+        ),
         Internal::IdleKept(_) => None,
         Internal::IdleStopped {
             agent,

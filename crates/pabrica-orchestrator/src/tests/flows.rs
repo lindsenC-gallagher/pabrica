@@ -1563,6 +1563,29 @@ async fn the_first_tick_prunes_old_read_notifications_and_keeps_unread_ones() {
 }
 
 #[tokio::test]
+async fn done_on_the_windows_toast_of_a_reminder_finishes_the_todo() {
+    let h = H::new();
+    *h.notifier.press.lock().unwrap() = Some(1);
+    h.call(Command::TodoCreate(NewTodo {
+        title: "Send KPIs".into(),
+        body_md: String::new(),
+        due_at: None,
+        links: vec![],
+        reminders: vec![ReminderWhen::At {
+            at: t0() + chrono::Duration::minutes(5),
+        }],
+    }))
+    .await;
+    h.clock.advance(chrono::Duration::minutes(6));
+    h.call(Command::Version).await;
+    h.until(|| async {
+        let n = h.notifications().await;
+        n.len() == 1 && n[0].resolved_at.is_some() && n[0].read_at.is_some()
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn reminders_fire_once_even_after_a_restart() {
     let store = Arc::new(MemoryStore::new());
     let h = H::with(store.clone(), LiveDriver::default(), config());

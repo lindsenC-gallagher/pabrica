@@ -267,6 +267,8 @@ enum Internal {
         chat: ChatId,
         epoch: u64,
     },
+    /// I clicked a Windows toast: what its button does.
+    ToastPicked(Vec<Command>),
     /// An idle dev container agent has no container up, or a Claude from elsewhere is in it.
     IdleKept(AgentId),
     /// A dev container agent's idle container was stopped, or not.

@@ -133,6 +133,28 @@ fn a_sync_nobody_asked_for_shows_no_words() {
 }
 
 #[test]
+fn a_reminder_keeps_its_card_until_it_is_answered() {
+    in_both(|ws, cx, style| {
+        let n: Notification = FakeState::sample().notifications[0].clone();
+        let n = Notification {
+            kind: pabrica_core::NotificationKind::Reminder,
+            level: pabrica_core::Level::Action,
+            read_at: None,
+            resolved_at: None,
+            ..n
+        };
+        let toasts = ws.read_with(cx, |w, _| w.toasts.clone());
+        toasts.update(cx, |t, cx| t.push(n, cx));
+        cx.executor().advance_clock(Duration::from_secs(600));
+        settle(cx);
+        assert!(
+            cx.debug_bounds("toast-card").is_some(),
+            "{style:?}: still up"
+        );
+    });
+}
+
+#[test]
 fn a_waiting_toast_folds_into_the_status_bar_after_a_while() {
     in_both(|ws, cx, style| {
         let n: Notification = FakeState::sample().notifications[0].clone();

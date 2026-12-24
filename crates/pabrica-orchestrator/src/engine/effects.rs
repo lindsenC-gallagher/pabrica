@@ -457,9 +457,12 @@ impl Core {
                 });
             }
             Effect::Toast(n) => {
-                let notifier = self.deps.notifier.clone();
+                let (notifier, tx) = (self.deps.notifier.clone(), self.tx.clone());
                 tokio::task::spawn_blocking(move || {
-                    if let Err(e) = notifier.show(&n) {
+                    let picked = move |commands| {
+                        let _ = tx.send(Internal::ToastPicked(commands));
+                    };
+                    if let Err(e) = notifier.show(&n, Box::new(picked)) {
                         tracing::warn!("{e}");
                     }
                 });
