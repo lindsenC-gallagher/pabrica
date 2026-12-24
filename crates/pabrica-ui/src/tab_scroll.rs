@@ -101,3 +101,29 @@ pub(crate) fn walk(
     }
     (rows, far)
 }
+
+/// What the line that `pick` presses copies, when `key` opens the right-click menu.
+#[cfg(test)]
+pub(crate) fn menu_copies(
+    key: &str,
+    pick: &str,
+    cx: &mut gpui::VisualTestContext,
+) -> Option<String> {
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    };
+    draw(cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("none".into()));
+    cx.simulate_keystrokes(key);
+    draw(cx);
+    let stack = cx.update(|window, _| window.context_stack());
+    if !stack.iter().any(|c| c.contains("PopupMenu")) {
+        return None;
+    }
+    cx.simulate_keystrokes(pick);
+    draw(cx);
+    cx.read_from_clipboard().and_then(|c| c.text())
+}

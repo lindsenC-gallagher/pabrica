@@ -303,6 +303,8 @@ fn a_pod_in_its_own_tab_scrolls_by_key() {
             press("g g", cx);
             press("j", cx);
             assert_eq!(state(page, cx), (1, false));
+            let copied = crate::tab_scroll::menu_copies("shift-f10", "j enter", cx);
+            assert_eq!(copied.as_deref(), Some("1 word word word "));
             press("alt-i", cx);
             press("shift-g", cx);
             assert!(page.read_with(cx, |p, _| p.info_scroll.offset().y) < px(0.));
@@ -311,4 +313,28 @@ fn a_pod_in_its_own_tab_scrolls_by_key() {
             assert!(state(page, cx).1, "it follows again");
         },
     );
+}
+
+#[test]
+fn the_menu_key_opens_the_menu_of_the_pod_log_line_with_the_cursor() {
+    use crate::tab_scroll::menu_copies;
+    on_log(300, |page, cx| {
+        press("g g", cx);
+        press("j j", cx);
+        assert_eq!(
+            menu_copies("shift-f10", "j enter", cx).as_deref(),
+            Some("2 word word word ")
+        );
+        page.update(cx, |p, cx| {
+            p.detail = Some(Ok(details(40)));
+            cx.notify();
+        });
+        draw(cx);
+        press("alt-i", cx);
+        assert_eq!(
+            menu_copies("shift-f10", "j enter", cx),
+            None,
+            "the details have the keys"
+        );
+    });
 }

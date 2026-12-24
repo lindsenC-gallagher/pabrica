@@ -393,6 +393,10 @@ impl Render for PodTab {
         crate::reading_cursor::on_moves(div(), cx, |this: &mut Self, m, w, cx| {
             this.page.update(cx, |p, cx| p.move_in_pod(m, w, cx))
         })
+        .map(|d| {
+            self.page
+                .update(cx, |_, cx| crate::item_menu::on_key(d, cx))
+        })
         .key_context(CONTEXT)
         .track_focus(&focus)
         .on_action(cx.listener(|this, _: &PodDetails, w, cx| {
@@ -2439,6 +2443,7 @@ impl DevopsPage {
         let (title, pd_id, url) = (inc.title.clone(), inc.id.clone(), inc.url.clone());
         let row_id = SharedString::from(format!("devops-pd-steps-{}", inc.id));
         row.child(tab_row(row_id, steps, &self.pd.scroll, &self.focus))
+            .children(selected.then(|| crate::item_menu::here(cx)))
             .context_menu(move |menu, _, _| {
                 menu.item(copy_item("Copy title", title.clone()))
                     .item(copy_item("Copy incident id", pd_id.clone()))
@@ -2987,8 +2992,14 @@ impl DevopsPage {
                 };
                 let page = cx.weak_entity();
                 let band = (this.pod_log.cursor() == i).then(|| {
-                    crate::reading_cursor::row_band(this.log_keyed, cx).into_any_element()
+                    let menu = this.log_keyed.then(|| crate::item_menu::here(cx));
+                    let band = crate::reading_cursor::row_band(this.log_keyed, cx);
+                    [
+                        Some(band.into_any_element()),
+                        menu.map(|m| m.into_any_element()),
+                    ]
                 });
+                let band = band.into_iter().flatten().flatten().collect();
                 pod_log_line(i, l, multi, band, &page, cx.theme())
             };
             let lines = gpui::list(self.pod_log.list.clone(), cx.processor(row));
@@ -3305,6 +3316,7 @@ impl DevopsPage {
             .id(("devops-line", i))
             .relative()
             .children(here.then(|| crate::reading_cursor::row_band(self.keyed, cx)))
+            .children(here.then(|| crate::item_menu::here(cx)))
             .gap_3()
             .items_start()
             .py(px(1.0))
@@ -3551,7 +3563,7 @@ fn pod_log_line(
     i: usize,
     l: &PodLogLine,
     multi: bool,
-    band: Option<AnyElement>,
+    band: Vec<AnyElement>,
     page: &gpui::WeakEntity<DevopsPage>,
     theme: &gpui_component::Theme,
 ) -> AnyElement {

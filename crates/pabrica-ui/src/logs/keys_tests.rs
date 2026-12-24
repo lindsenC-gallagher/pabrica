@@ -380,3 +380,22 @@ fn in_panel(
     }
     (rows, far)
 }
+
+const WRAPS: &str = concat!(
+    "first\n",
+    "a long line a long line a long line a long line a long line a long line a long line a long line a long line a long line a long line a long line a long line a long line a long line\n",
+    "last\n"
+);
+
+#[test]
+fn the_menu_key_opens_the_menu_of_the_line_with_the_cursor() {
+    on_log(WRAPS, |page, cx| {
+        press("w", cx);
+        press("g g", cx);
+        press("j", cx);
+        let line = at(page, cx).0.unwrap();
+        let text = WRAPS.lines().nth(line).unwrap();
+        let copied = crate::tab_scroll::menu_copies("shift-f10", "k enter", cx);
+        assert_eq!(copied.as_deref(), Some(text));
+    });
+}

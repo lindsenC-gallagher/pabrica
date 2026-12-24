@@ -389,3 +389,42 @@ fn tab_scrolls_the_long_forms_to_the_box_that_has_the_keys() {
         assert!(rows > 15 && far > px(300.), "{rows} {far:?}");
     });
 }
+
+#[test]
+fn the_menu_key_opens_the_menu_of_the_log_line_with_the_cursor() {
+    on_devops(|page, cx| {
+        page.update(cx, |p, cx| {
+            p.view = DevopsView::Logs;
+            p.cfg = serde_json::from_value(serde_json::json!({
+                "environments": [{ "name": "dev", "log_groups": ["api"] }]
+            }))
+            .unwrap();
+            p.logs = Some(Ok(LogResult {
+                lines: vec![log_line("one", None), log_line("two", None)],
+                ..Default::default()
+            }));
+            cx.notify();
+        });
+        draw(cx);
+        press("j", cx);
+        let copied = crate::tab_scroll::menu_copies("shift-f10", "j enter", cx);
+        assert_eq!(copied.as_deref(), Some("two"));
+    });
+}
+
+#[test]
+fn the_menu_key_opens_the_menu_of_the_pod_table_row() {
+    on_devops(|page, cx| {
+        pods(page, cx);
+        press("t", cx);
+        let name = page.read_with(cx, |p, cx| {
+            let t = p.table.read(cx);
+            match t.delegate().row(t.selected_row().unwrap()) {
+                Some(kube_table::RowRef::Item(r)) => r.name.clone(),
+                _ => unreachable!(),
+            }
+        });
+        let copied = crate::tab_scroll::menu_copies("shift-f10", "j enter", cx);
+        assert_eq!(copied, Some(name));
+    });
+}

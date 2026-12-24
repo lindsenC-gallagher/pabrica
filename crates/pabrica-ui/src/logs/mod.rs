@@ -1706,6 +1706,11 @@ impl Render for LogsPage {
             .on_action(cx.listener(|this, _: &PageUp, _, cx| {
                 this.with_active(cx, |t| t.page(false));
             }))
+            // The tab draws the lines, so the menu key goes to it first.
+            .map(|d| match self.active_tab().cloned() {
+                Some(tab) => tab.update(cx, |_, cx| crate::item_menu::on_key(d, cx)),
+                None => d,
+            })
             .map(|d| {
                 crate::keymap::on_jumps(d, cx, |this: &mut Self, j, _, cx| {
                     this.with_active(cx, |t| t.jump(j.delta()));

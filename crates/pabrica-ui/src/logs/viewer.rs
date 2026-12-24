@@ -456,6 +456,11 @@ impl LogTab {
                         number
                     }),
             )
+            // A wrapped line has several rows: the first one drawn has the menu.
+            .children(
+                (doc.selected_line == Some(line) && (segment == 0 || row == doc.top_row))
+                    .then(|| crate::item_menu::here(cx)),
+            )
             .children(gap.map(|g| {
                 div()
                     .flex_none()
