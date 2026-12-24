@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,9 +14,14 @@ use lsp_types as lt;
 use pabrica_core::ProcessGroup;
 use serde_json::Value;
 
+use super::inside::PathMap;
+
 type Reply = Result<Value, String>;
 type Pending = Arc<Mutex<HashMap<RequestId, flume::Sender<Reply>>>>;
 type Process = (std::process::Child, Option<Arc<dyn ProcessGroup>>);
+
+/// How long a server in a container has to exit, as only it can end itself there.
+const EXIT_WAIT: Duration = Duration::from_secs(3);
 
 /// A running language server, or a fake one in tests.
 pub struct LspClient {
@@ -29,6 +34,10 @@ pub struct LspClient {
     last_used: Mutex<Instant>,
     process: Mutex<Option<Process>>,
     diagnostics: flume::Receiver<lt::PublishDiagnosticsParams>,
+    /// It runs in a container, where paths and process ids differ.
+    inside: bool,
+    /// Its output ended.
+    ended: Arc<AtomicBool>,
 }
 
 impl LspClient {
@@ -38,6 +47,17 @@ impl LspClient {
         read: impl io::Read + Send + 'static,
         write: impl Write + Send + 'static,
     ) -> Self {
+        Self::mapped(name, read, write, None)
+    }
+
+    /// The same, with every path mapped to and from the server's container.
+    pub fn mapped(
+        name: impl Into<String>,
+        read: impl io::Read + Send + 'static,
+        write: impl Write + Send + 'static,
+        map: Option<PathMap>,
+    ) -> Self {
+        let (inside, to) = (map.is_some(), map.clone());
         let (out, rx) = flume::unbounded::<Message>();
         let pending: Pending = Arc::default();
         let (diag_tx, diagnostics) = flume::unbounded();
@@ -45,7 +65,10 @@ impl LspClient {
         std::thread::Builder::new()
             .name("lsp-writer".into())
             .spawn(move || {
-                for msg in rx.iter() {
+                for mut msg in rx.iter() {
+                    if let Some(m) = &to {
+                        m.to_inside(&mut msg);
+                    }
                     if msg.write(&mut write).and_then(|_| write.flush()).is_err() {
                         break;
                     }
@@ -53,9 +76,13 @@ impl LspClient {
             })
             .ok();
         let (o, p) = (out.clone(), pending.clone());
+        let ended = Arc::new(AtomicBool::new(false));
+        let end = ended.clone();
         std::thread::Builder::new()
             .name("lsp-reader".into())
-            .spawn(move || read_loop(BufReader::new(read), &o, &p, &diag_tx))
+            .spawn(move || {
+                read_loop(BufReader::new(read), &o, &p, &diag_tx, map.as_ref(), &end);
+            })
             .ok();
         Self {
             name: name.into(),
@@ -65,11 +92,19 @@ impl LspClient {
             last_used: Mutex::new(Instant::now()),
             process: Mutex::new(None),
             diagnostics,
+            inside,
+            ended,
         }
     }
 
     /// Starts `program args` in `cwd`, in a process group so its children go with it.
-    pub fn spawn(name: &str, program: &Path, args: &[&str], cwd: &Path) -> io::Result<Self> {
+    pub fn spawn(
+        name: &str,
+        program: &Path,
+        args: &[&str],
+        cwd: &Path,
+        map: Option<PathMap>,
+    ) -> io::Result<Self> {
         let mut cmd = std::process::Command::new(program);
         cmd.args(args)
             .current_dir(cwd)
@@ -91,7 +126,7 @@ impl LspClient {
             let _ = child.kill();
             return Err(io::Error::other("no pipes to the language server"));
         };
-        let client = Self::over(name, stdout, stdin);
+        let client = Self::mapped(name, stdout, stdin, map);
         *lock(&client.process) = Some((child, group));
         Ok(client)
     }
@@ -151,7 +186,8 @@ impl LspClient {
             .unwrap_or_default();
         #[allow(deprecated)]
         let params = lt::InitializeParams {
-            process_id: Some(std::process::id()),
+            // A server ends when this process is gone, and a container does not see it.
+            process_id: (!self.inside).then(std::process::id),
             root_uri: Some(uri.clone()),
             workspace_folders: Some(vec![lt::WorkspaceFolder { uri, name }]),
             capabilities: client_capabilities(),
@@ -186,6 +222,15 @@ impl LspClient {
         });
     }
 
+    pub fn inside(&self) -> bool {
+        self.inside
+    }
+
+    /// Whether the server's output ended: it stopped, or its container did.
+    pub fn ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
+    }
+
     /// How long since the last request or notification.
     pub fn idle(&self) -> Duration {
         lock(&self.last_used).elapsed()
@@ -200,6 +245,18 @@ impl LspClient {
             .out
             .send(Notification::new("exit".into(), Value::Null).into());
         if let Some((mut child, group)) = lock(&self.process).take() {
+            if self.inside {
+                std::thread::spawn(move || {
+                    let end = Instant::now() + EXIT_WAIT;
+                    while Instant::now() < end && matches!(child.try_wait(), Ok(None)) {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    drop(group);
+                });
+                return;
+            }
             let _ = child.kill();
             drop(group);
         }
@@ -221,8 +278,13 @@ fn read_loop(
     out: &flume::Sender<Message>,
     pending: &Pending,
     diagnostics: &flume::Sender<lt::PublishDiagnosticsParams>,
+    map: Option<&PathMap>,
+    ended: &AtomicBool,
 ) {
-    while let Ok(Some(msg)) = Message::read(&mut read) {
+    while let Ok(Some(mut msg)) = Message::read(&mut read) {
+        if let Some(m) = map {
+            m.to_host(&mut msg);
+        }
         match msg {
             Message::Response(r) => {
                 if let Some(tx) = lock(pending).remove(&r.id) {
@@ -240,6 +302,8 @@ fn read_loop(
             Message::Notification(_) => {}
         }
     }
+    // Before the senders go, so who hears of it finds the server ended.
+    ended.store(true, Ordering::SeqCst);
     // Dropping the senders fails every request still waiting.
     lock(pending).clear();
 }

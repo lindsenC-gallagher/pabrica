@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use pabrica_agents::devcontainer::{self, Container};
+use pabrica_agents::devcontainer::{self, Container, Tools};
 use pabrica_config::Config;
 use pabrica_core::*;
 
@@ -16,6 +16,14 @@ use crate::state::State;
 pub trait Containers: Send + Sync {
     /// The folder's dev container, started with `devcontainer up` when none runs.
     async fn attach(&self, folder: &Path) -> Result<Container, String>;
+    /// The folder's dev container if it runs now; never starts one.
+    async fn running(&self, _folder: &Path) -> Result<Option<Container>, String> {
+        Ok(None)
+    }
+    /// Whether the container's folder has its packages, and the first of `names` it has.
+    async fn tools(&self, _c: &Container, _names: &[&str]) -> Result<Tools, String> {
+        Ok(Tools::default())
+    }
     /// The id of the container pabrica started for `folder` and has not stopped since.
     fn started_here(&self, folder: &Path) -> Option<String>;
     /// `docker stop`: never removes the container, its volumes or the folder.
@@ -29,6 +37,16 @@ pub struct DevContainers;
 impl Containers for DevContainers {
     async fn attach(&self, folder: &Path) -> Result<Container, String> {
         devcontainer::attach(folder)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    async fn running(&self, folder: &Path) -> Result<Option<Container>, String> {
+        devcontainer::running(folder)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    async fn tools(&self, c: &Container, names: &[&str]) -> Result<Tools, String> {
+        devcontainer::tools(c, names)
             .await
             .map_err(|e| e.to_string())
     }

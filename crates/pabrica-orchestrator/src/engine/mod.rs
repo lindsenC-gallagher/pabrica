@@ -579,6 +579,7 @@ async fn run(
             Arc::new(crate::lsp::SystemLaunch {
                 places: crate::lsp::servers::Places::system(&deps.options.data_dir),
                 cache: pabrica_config::Paths::cache_dir_from_system(),
+                containers: deps.containers.clone(),
             }),
             inbox.bus.clone(),
         ),

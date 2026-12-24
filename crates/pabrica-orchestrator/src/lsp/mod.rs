@@ -3,12 +3,15 @@
 //! when the row detail closes or after 15 minutes unused.
 
 pub mod client;
+pub mod inside;
+#[cfg(test)]
+mod inside_tests;
 pub mod servers;
 #[cfg(test)]
 mod tests;
 pub mod vcxproj;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -20,6 +23,7 @@ use serde_json::Value;
 use tokio::sync::OnceCell;
 
 pub use client::LspClient;
+use inside::{Inside, PathMap, Place};
 use servers::{Places, Server};
 use vcxproj::Prepared;
 
@@ -35,6 +39,15 @@ pub trait Launch: Send + Sync {
         ws: &Workspace,
     ) -> Pin<Box<dyn Future<Output = Started> + Send>>;
 
+    /// Where the server of a row with a dev container runs. It never starts the container.
+    fn place(
+        &self,
+        _server: &'static Server,
+        _root: &Path,
+    ) -> Pin<Box<dyn Future<Output = Place> + Send + '_>> {
+        Box::pin(async { Place::default() })
+    }
+
     /// What clangd needs for Visual Studio projects.
     fn vs(&self) -> Option<vcxproj::Env> {
         None
@@ -47,7 +60,11 @@ pub trait Launch: Send + Sync {
 pub struct Workspace {
     pub dir: PathBuf,
     pub args: Vec<String>,
+    /// The server in the dev container that has this folder; else it runs on this PC.
+    pub inside: Option<Inside>,
 }
+
+const LEFT: &str = "The language server in the dev container stopped, so the one on this PC is used. Types from packages may be missing.";
 
 /// How long a server may take to answer `initialize`.
 const INIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -75,6 +92,19 @@ pub struct SystemLaunch {
     pub places: Places,
     /// pabrica's cache folder, for clangd's compile commands and index.
     pub cache: PathBuf,
+    pub containers: Arc<dyn crate::Containers>,
+}
+
+/// The server in a container, through `docker exec` with its input and output piped.
+fn spawn_inside(server: &'static Server, ws: &Workspace, i: &Inside) -> Result<LspClient, String> {
+    let p = (i.program(server)).ok_or_else(|| format!("{} is not known", i.name))?;
+    let args: Vec<String> = p.args.iter().map(|a| (*a).to_owned()).collect();
+    let args = i.container().exec_args(&i.path, &args, &[], false);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let map = PathMap::new(&ws.dir, &i.workdir)?;
+    let name = format!("{} in the dev container", i.name);
+    LspClient::spawn(&name, Path::new("docker"), &args, &ws.dir, Some(map))
+        .map_err(|e| format!("Could not start {name}: {e}"))
 }
 
 impl Launch for SystemLaunch {
@@ -86,21 +116,35 @@ impl Launch for SystemLaunch {
         let found = self.places.find(server);
         let ws = ws.clone();
         Box::pin(async move {
-            let (program, p) = found?;
-            let mut args: Vec<&str> = p.args.to_vec();
-            args.extend(ws.args.iter().map(String::as_str));
-            let client = LspClient::spawn(p.name, &program, &args, &ws.dir)
-                .map_err(|e| format!("Could not start {}: {e}", p.name))?;
+            let client = match &ws.inside {
+                Some(i) => spawn_inside(server, &ws, i)?,
+                None => {
+                    let (program, p) = found?;
+                    let mut args: Vec<&str> = p.args.to_vec();
+                    args.extend(ws.args.iter().map(String::as_str));
+                    LspClient::spawn(p.name, &program, &args, &ws.dir, None)
+                        .map_err(|e| format!("Could not start {}: {e}", p.name))?
+                }
+            };
+            let name = client.name.clone();
             match tokio::time::timeout(INIT_TIMEOUT, client.initialize(ws.dir.clone())).await {
                 Ok(Ok(())) => Ok(Arc::new(client)),
-                Ok(Err(e)) => Err(format!("{} did not start: {e}", p.name)),
+                Ok(Err(e)) => Err(format!("{name} did not start: {e}")),
                 Err(_) => Err(format!(
-                    "{} did not answer within {} s.",
-                    p.name,
+                    "{name} did not answer within {} s.",
                     INIT_TIMEOUT.as_secs()
                 )),
             }
         })
+    }
+
+    fn place(
+        &self,
+        server: &'static Server,
+        root: &Path,
+    ) -> Pin<Box<dyn Future<Output = Place> + Send + '_>> {
+        let root = root.to_path_buf();
+        Box::pin(async move { inside::place(&*self.containers, server, &root).await })
     }
 
     fn vs(&self) -> Option<vcxproj::Env> {
@@ -127,6 +171,10 @@ struct Inner {
     docs: HashMap<(RowId, PathBuf), Doc>,
     /// The Visual Studio projects each row's C++ files came from.
     cpp: HashMap<RowId, Vec<Prepared>>,
+    /// The rows of a repo that runs in a dev container.
+    dev: HashSet<RowId>,
+    /// Where the servers of such a row run, once looked up.
+    places: HashMap<(RowId, &'static str), Place>,
 }
 
 /// Every row's language servers and open files.
@@ -158,6 +206,32 @@ impl Hub {
         self.lock().roots.insert(row.clone(), root);
     }
 
+    /// Whether the row's repo runs in a dev container, so a server may have to run in it.
+    pub fn set_container(&self, row: &RowId, on: bool) {
+        let mut inner = self.lock();
+        match on {
+            true => inner.dev.insert(row.clone()),
+            false => inner.dev.remove(row),
+        };
+    }
+
+    async fn place(&self, row: &RowId, server: &'static Server, root: &Path) -> Place {
+        let key = (row.clone(), server.id);
+        {
+            let inner = self.lock();
+            if !inner.dev.contains(row) {
+                return Place::default();
+            }
+            if let Some(p) = inner.places.get(&key) {
+                return p.clone();
+            }
+        }
+        let found = self.launch.place(server, root).await;
+        let mut inner = self.lock();
+        // Two files opened at once get the same server.
+        inner.places.entry(key).or_insert(found).clone()
+    }
+
     /// Opens a file with its server, starting the server first. Never fails: a file with no
     /// server, or a server that cannot start, says so in the status.
     pub async fn open(&self, row: &RowId, path: &Path, text: String) -> LspStatus {
@@ -176,7 +250,10 @@ impl Hub {
                 Err(why) => return note(&why),
             }
         } else {
-            (workspace(server, &root, path), None)
+            let place = self.place(row, server, &root).await;
+            let ws = workspace(server, &root, path);
+            let inside = place.inside;
+            (Workspace { inside, ..ws }, place.note)
         };
         let key = (row.clone(), server.id, ws);
         let doc = Doc {
@@ -192,10 +269,14 @@ impl Hub {
         if server.id == servers::CPP.id {
             self.stop_unused(&key);
         }
+        let asked_inside = key.2.inside.is_some();
         match self.client(row, path).await {
             Ok(c) => LspStatus {
                 server: Some(c.name.clone()),
-                note: hint,
+                note: match asked_inside && !c.inside() {
+                    true => Some(LEFT.into()),
+                    false => hint,
+                },
             },
             Err(e) => note(&e),
         }
@@ -236,6 +317,7 @@ impl Hub {
         let ws = Workspace {
             dir: root.to_path_buf(),
             args,
+            inside: None,
         };
         Ok((ws, hint))
     }
@@ -378,8 +460,44 @@ impl Hub {
         c.request_value(method, params).await
     }
 
-    /// The server for an open file, started (and the file opened on it) if need be.
+    /// The server for an open file. One in a container that stopped, or that does not start, is
+    /// followed by the one on this PC.
     async fn client(&self, row: &RowId, path: &Path) -> Started {
+        let (started, key) = self.start_for(row, path).await?;
+        let gone = match &started {
+            Ok(c) => c.ended(),
+            Err(_) => true,
+        };
+        if key.2.inside.is_none() || !gone {
+            return started;
+        }
+        if let Err(e) = &started {
+            tracing::warn!("{e}");
+        }
+        self.leave_container(&key);
+        self.start_for(row, path).await?.0
+    }
+
+    /// Moves the files of a server in a container to one on this PC, until the row closes.
+    fn leave_container(&self, old: &Key) {
+        let cell = {
+            let mut inner = self.lock();
+            for d in inner.docs.values_mut().filter(|d| d.key == *old) {
+                d.key.2.inside = None;
+                d.opened = false;
+            }
+            let place = Place {
+                inside: None,
+                note: Some(LEFT.into()),
+            };
+            inner.places.insert((old.0.clone(), old.1), place);
+            inner.servers.remove(old)
+        };
+        shut(cell.into_iter().collect());
+    }
+
+    /// The server a file is set to use, started (and the file opened on it) if need be.
+    async fn start_for(&self, row: &RowId, path: &Path) -> Result<(Started, Key), String> {
         let (cell, key) = {
             let mut inner = self.lock();
             let Inner { servers, docs, .. } = &mut *inner;
@@ -406,7 +524,10 @@ impl Hub {
             })
             .await
             .clone();
-        let c = started?;
+        let c = match started {
+            Ok(c) if !c.ended() => c,
+            other => return Ok((other, key)),
+        };
         let mut inner = self.lock();
         if let Some(doc) = inner.docs.get_mut(&(row.clone(), path.to_path_buf()))
             && !doc.opened
@@ -415,7 +536,8 @@ impl Hub {
             c.did_open(uri, doc.language, doc.text.clone());
             doc.opened = true;
         }
-        Ok(c)
+        drop(inner);
+        Ok((Ok(c), key))
     }
 
     /// Stops a row's servers and forgets its files, e.g. when the row detail closes.
@@ -425,6 +547,8 @@ impl Hub {
             inner.docs.retain(|(r, _), _| r != row);
             inner.roots.remove(row);
             inner.cpp.remove(row);
+            inner.dev.remove(row);
+            inner.places.retain(|(r, _), _| r != row);
             let keys: Vec<Key> = inner
                 .servers
                 .keys()
@@ -521,6 +645,7 @@ pub fn workspace(server: &Server, root: &Path, file: &Path) -> Workspace {
     let plain = Workspace {
         dir: root.to_path_buf(),
         args: vec![],
+        inside: None,
     };
     if server.id != servers::CSHARP.id {
         return plain;
@@ -540,6 +665,7 @@ pub fn workspace(server: &Server, root: &Path, file: &Path) -> Workspace {
             return Workspace {
                 dir: d.to_path_buf(),
                 args: vec!["--solution".into(), sln.display().to_string()],
+                inside: None,
             };
         }
         dir = d.parent();

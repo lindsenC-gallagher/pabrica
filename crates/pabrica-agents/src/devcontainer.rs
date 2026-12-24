@@ -62,18 +62,7 @@ pub async fn attach(folder: &Path) -> Result<Container, AgentError> {
             folder.display()
         )));
     }
-    let config = devcontainer(&[
-        "read-configuration",
-        "--workspace-folder",
-        &path_arg(folder),
-    ])
-    .await?;
-    let (workdir, user) = parse_configuration(&config).ok_or_else(|| {
-        AgentError::Other(format!(
-            "could not read the dev container config of {}",
-            folder.display()
-        ))
-    })?;
+    let (workdir, user) = configuration(folder).await?;
     let id = match find_container(folder).await? {
         Some(id) => id,
         None => {
@@ -91,6 +80,66 @@ pub async fn attach(folder: &Path) -> Result<Container, AgentError> {
     let c = Container { id, user, workdir };
     within(LIMIT, "docker", install_cli(&c)).await??;
     Ok(c)
+}
+
+/// The folder's dev container if it runs now. It starts nothing and writes nothing in it.
+pub async fn running(folder: &Path) -> Result<Option<Container>, AgentError> {
+    if !folder.join(".devcontainer").is_dir() {
+        return Ok(None);
+    }
+    let Some(id) = find_container(folder).await? else {
+        return Ok(None);
+    };
+    let (workdir, user) = configuration(folder).await?;
+    Ok(Some(Container { id, user, workdir }))
+}
+
+/// What a language server can use in a container's folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tools {
+    /// `node_modules` has something in it.
+    pub packages: bool,
+    /// The first program found: its name and its path.
+    pub program: Option<(String, String)>,
+}
+
+const FIND_TOOLS: &str = r#"[ -n "$(ls -A node_modules 2>/dev/null)" ] && echo packages
+for n in "$@"; do
+  p="$PWD/node_modules/.bin/$n"
+  [ -x "$p" ] || p=$(command -v "$n") || continue
+  printf '%s\t%s\n' "$n" "$p"; break
+done; exit 0"#;
+
+/// The first of `names` that the repo in the container has installed, or that is on its PATH.
+pub async fn tools(c: &Container, names: &[&str]) -> Result<Tools, AgentError> {
+    let mut args = vec!["-c".to_owned(), FIND_TOOLS.into(), "sh".into()];
+    args.extend(names.iter().map(|n| (*n).to_owned()));
+    let args = c.exec_args("sh", &args, &[], false);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    Ok(parse_tools(&run("docker", &args).await?))
+}
+
+fn parse_tools(out: &str) -> Tools {
+    let program = out.lines().find_map(|l| l.trim_end().split_once('\t'));
+    Tools {
+        packages: out.lines().any(|l| l.trim_end() == "packages"),
+        program: program.map(|(n, p)| (n.to_owned(), p.to_owned())),
+    }
+}
+
+async fn configuration(folder: &Path) -> Result<(String, String), AgentError> {
+    let config = devcontainer(&[
+        "read-configuration",
+        "--workspace-folder",
+        &path_arg(folder),
+    ])
+    .await?;
+    parse_configuration(&config).ok_or_else(|| {
+        AgentError::Other(format!(
+            "could not read the dev container config of {}",
+            folder.display()
+        ))
+    })
 }
 
 /// The workspace folder inside the container and the user to run as, from `devcontainer read-configuration`.
@@ -347,6 +396,17 @@ mod tests {
             Some(("/w".into(), "root".into()))
         );
         assert_eq!(parse_configuration(r#"{"configuration":{}}"#), None);
+    }
+
+    #[test]
+    fn the_look_for_a_language_server_gives_its_path_and_the_packages() {
+        let out = "packages\ntsgo\t/w/node_modules/.bin/tsgo\n";
+        let want = Tools {
+            packages: true,
+            program: Some(("tsgo".into(), "/w/node_modules/.bin/tsgo".into())),
+        };
+        assert_eq!(parse_tools(out), want);
+        assert_eq!(parse_tools(""), Tools::default());
     }
 
     #[test]

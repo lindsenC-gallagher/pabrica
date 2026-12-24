@@ -72,7 +72,10 @@ impl Core {
                                 .await
                         };
                         match ws {
-                            Ok(w) => hub.set_root(&row_id, w.path),
+                            Ok(w) => {
+                                hub.set_root(&row_id, w.path);
+                                hub.set_container(&row_id, repo.is_some_and(|r| r.devcontainer));
+                            }
                             Err(e) => {
                                 let _ = reply.send(Ok(Reply::LspStatus(LspStatus {
                                     server: None,
