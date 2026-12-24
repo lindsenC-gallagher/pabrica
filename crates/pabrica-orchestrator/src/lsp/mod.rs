@@ -475,7 +475,7 @@ impl Hub {
         let root = self.root(row).ok_or("Open the row's folder first.")?;
         // A server reads the files a request names: keep them inside the row's folder.
         if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) {
-            match client::uri_path(uri) {
+            match client::uri_path(&root, uri) {
                 Some(p) if client::under(&root, &p) => {}
                 _ => return Err("That file is outside the row's folder.".into()),
             }
@@ -485,7 +485,9 @@ impl Hub {
             self.refresh(row, &root, p).await;
         }
         let c = self.client(row, path).await?;
-        c.request_value(method, params).await
+        let reply = c.request_value(method, params).await?;
+        // The window reads the files a reply names.
+        only_allowed(reply, &|uri| client::may_name(&root, c.inside(), uri))
     }
 
     /// The server for an open file. One in a container that stopped, or that does not start, is
@@ -703,12 +705,44 @@ pub fn workspace(server: &Server, root: &Path, file: &Path) -> Workspace {
     plain
 }
 
+/// A reply without the places the server may not name. An edit with one is refused whole.
+fn only_allowed(mut reply: Value, may: &dyn Fn(&str) -> bool) -> Result<Value, String> {
+    if !names_other(&reply, may) {
+        return Ok(reply);
+    }
+    tracing::warn!("a language server named a file it may not");
+    match &mut reply {
+        Value::Array(all) => {
+            all.retain(|v| !names_other(v, may));
+            Ok(reply)
+        }
+        Value::Object(o) if o.contains_key("changes") || o.contains_key("documentChanges") => {
+            Err("The language server wants to change a file outside the row's folder.".into())
+        }
+        _ => Ok(Value::Null),
+    }
+}
+
+/// Whether a `uri` anywhere in `v`, or a URI that is a key, is one the server may not name.
+fn names_other(v: &Value, may: &dyn Fn(&str) -> bool) -> bool {
+    match v {
+        Value::Array(a) => a.iter().any(|v| names_other(v, may)),
+        Value::Object(o) => o.iter().any(|(k, v)| {
+            let uri = v.as_str().filter(|_| k.to_lowercase().ends_with("uri"));
+            uri.is_some_and(|u| !may(u)) || !may(k) || names_other(v, may)
+        }),
+        _ => false,
+    }
+}
+
 /// Publishes the server's diagnostics as `Event::LspDiagnostics`, paths spelled as on disk.
 fn forward_diagnostics(c: &LspClient, bus: EventBus, row: RowId, root: PathBuf) {
     let rx = c.diagnostics();
     tokio::spawn(async move {
         while let Ok(p) = rx.recv_async().await {
-            let Some(path) = client::uri_path(p.uri.as_str()) else {
+            // Checked before the disk is asked how the path is spelled.
+            let path = client::uri_path(&root, p.uri.as_str());
+            let Some(path) = path.filter(|p| client::under(&root, p)) else {
                 continue;
             };
             bus.publish(Event::LspDiagnostics {

@@ -127,7 +127,7 @@ impl PathMap {
     }
 
     fn uri_inside(&self, s: &str) -> Option<String> {
-        let path = uri_path(s).filter(|p| under(&self.host, p))?;
+        let path = uri_path(&self.host, s).filter(|p| under(&self.host, p))?;
         // By length: the case of the drive or a folder can differ.
         let host = self.host.to_string_lossy();
         let host = host.trim_end_matches(['/', '\\']);

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -381,8 +381,29 @@ pub fn file_uri(path: &Path) -> Result<lt::Uri, String> {
     lt::Uri::from_str(&out).map_err(|e| format!("{out}: {e}"))
 }
 
-/// The local path a `file:` URI names; `None` for any other scheme.
-pub fn uri_path(uri: &str) -> Option<PathBuf> {
+/// The path on this PC a `file:` URI names; `None` for any other scheme. A share is refused
+/// unless the row's folder `root` is on it: opening one can offer my login to its host.
+pub fn uri_path(root: &Path, uri: &str) -> Option<PathBuf> {
+    let p = any_path(uri)?;
+    let mut parts = p.components();
+    let here = match parts.next() {
+        Some(Component::Prefix(d)) => matches!(d.kind(), Prefix::Disk(_)) && p.is_absolute(),
+        _ => !cfg!(windows) && p.is_absolute(),
+    };
+    let up = parts.any(|c| c == Component::ParentDir);
+    (!up && (here || under(root, &p))).then_some(p)
+}
+
+/// Whether a server may name `uri`: any place that is no file, and the files of [`uri_path`].
+/// A server in a container knows only the row's folder.
+pub fn may_name(root: &Path, inside: bool, uri: &str) -> bool {
+    let file = uri
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file:"));
+    !file || uri_path(root, uri).is_some_and(|p| !inside || under(root, &p))
+}
+
+fn any_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let mut bytes = Vec::with_capacity(rest.len());
     let mut it = rest.bytes();

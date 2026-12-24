@@ -96,6 +96,9 @@ impl Launch for FakeLaunch {
     }
 }
 
+/// A share, which nothing on this PC may open.
+const EVIL: &str = "file:////evil-host/share/x";
+
 /// Answers in its own paths, and asks and pushes in them too.
 fn server(
     at: &'static str,
@@ -115,12 +118,24 @@ fn server(
                 Message::Request(req) => {
                     let dep = "file:///workspaces/shop/node_modules/a%20b/index.d.ts";
                     let reply = match req.method.as_str() {
-                        "textDocument/definition" => json!([{ "targetUri": dep }]),
+                        "textDocument/definition" => {
+                            json!([{ "targetUri": EVIL }, { "targetUri": dep }])
+                        }
+                        "textDocument/declaration" => json!({ "uri": EVIL }),
+                        "textDocument/references" => json!([
+                            { "uri": "file:///usr/lib/a.d.ts" },
+                            { "uri": EVIL },
+                            { "uri": "file:///workspaces/shop/../../x" },
+                            { "uri": dep },
+                        ]),
+                        "workspace/symbol" => json!([{ "location": { "uri": EVIL } }]),
                         "textDocument/hover" => {
                             json!({ "contents": format!("See [b]({dep}#L3), file:///workspaces/shop2/x and {dep}") })
                         }
                         "textDocument/rename" => {
-                            json!({ "changes": { dep: [{ "newText": dep }] } })
+                            let bad = req.params["newName"] == "bad";
+                            let to = if bad { EVIL } else { dep };
+                            json!({ "changes": { to: [{ "newText": dep }] } })
                         }
                         _ => json!({ "capabilities": {} }),
                     };
@@ -133,9 +148,11 @@ fn server(
                 Message::Notification(n) => {
                     if n.method == "textDocument/didOpen" {
                         let uri = n.params["textDocument"]["uri"].clone();
-                        let push = json!({ "uri": uri, "diagnostics": [] });
-                        let m = "textDocument/publishDiagnostics".to_owned();
-                        let _ = Message::from(Notification::new(m, push)).write(&mut out);
+                        for uri in [json!(EVIL), json!("file:///usr/lib/a.d.ts"), uri] {
+                            let push = json!({ "uri": uri, "diagnostics": [] });
+                            let m = "textDocument/publishDiagnostics".to_owned();
+                            let _ = Message::from(Notification::new(m, push)).write(&mut out);
+                        }
                     }
                     let _ = seen.send((at, n.method, n.params));
                 }
@@ -289,6 +306,25 @@ async fn a_container_with_no_server_says_what_to_install() {
     let st = s.hub.open(&s.row, &s.file("a.ts"), String::new()).await;
     assert_eq!(st.server.as_deref(), Some("host"));
     assert!(st.note.unwrap().contains("npm i -D"));
+}
+
+#[tokio::test]
+async fn a_server_in_the_container_names_only_files_of_the_row() {
+    let s = set(true, true, TSGO);
+    s.hub.open(&s.row, &s.file("a.ts"), String::new()).await;
+    let dep = s.uri("node_modules/a b/index.d.ts");
+    let r = s.ask("a.ts", "textDocument/definition").await.unwrap();
+    assert_eq!(r, json!([{ "targetUri": dep }]));
+    let r = s.ask("a.ts", "textDocument/references").await.unwrap();
+    assert_eq!(r, json!([{ "uri": dep }]));
+    let r = s.ask("a.ts", "textDocument/declaration").await.unwrap();
+    assert_eq!(r, Value::Null);
+    let r = s.ask("a.ts", "workspace/symbol").await.unwrap();
+    assert_eq!(r, json!([]));
+    let bad = json!({ "textDocument": { "uri": s.uri("a.ts") }, "newName": "bad" });
+    let file = s.file("a.ts");
+    let ask = (s.hub).request(&s.row, &file, "textDocument/rename", bad);
+    assert!(ask.await.unwrap_err().contains("outside"));
 }
 
 #[tokio::test]

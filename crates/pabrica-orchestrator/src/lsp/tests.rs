@@ -374,9 +374,9 @@ fn paths_round_trip_through_file_uris_and_stay_under_the_root() {
     };
     let u = client::file_uri(&p).unwrap();
     assert!(u.as_str().contains("my%20repo"), "{}", u.as_str());
-    assert_eq!(client::uri_path(u.as_str()).unwrap(), p);
-    assert_eq!(client::uri_path("https://example.com/x"), None);
     let root = p.parent().unwrap().parent().unwrap();
+    assert_eq!(client::uri_path(root, u.as_str()).unwrap(), p);
+    assert_eq!(client::uri_path(root, "https://example.com/x"), None);
     assert!(client::under(root, &p));
     assert!(
         !client::under(&root.join("sr"), &p),
@@ -392,6 +392,37 @@ fn paths_round_trip_through_file_uris_and_stay_under_the_root() {
             Path::new(r"c:/dev/MY REPO/src/x.ts")
         ));
     }
+}
+
+/// Reading a share can send my Windows login to its host.
+#[cfg(windows)]
+#[test]
+fn a_server_cannot_name_a_share_unless_the_row_is_on_it() {
+    let (disk, share) = (Path::new(r"C:\Dev\shop"), Path::new(r"\\nas\code\shop"));
+    for uri in [
+        "file:////evil-host/share/x",
+        "file://evil-host/share/x",
+        "file://%5C%5Cevil-host/share/x",
+        "file:///%5C%5Cevil-host/share/x",
+        "file:////%3F/UNC/evil-host/share/x",
+        "file:////./UNC/evil-host/share/x",
+        "file:///%3F%3F/UNC/evil-host/share/x",
+        "file:///C:x",
+        "file:///C:/Dev/shop/../../x",
+        "FILE:////evil-host/share/x",
+    ] {
+        for root in [disk, share] {
+            assert_eq!(client::uri_path(root, uri), None, "{uri}");
+            assert!(!client::may_name(root, false, uri), "{uri}");
+        }
+    }
+    let own = "file:////NAS/code/shop/a.ts";
+    assert!(client::uri_path(share, own).is_some());
+    assert_eq!(client::uri_path(disk, own), None);
+    // A header of the system, for a server on this PC only.
+    let header = "file:///C:/Program%20Files/x.h";
+    assert!(client::may_name(disk, false, header));
+    assert!(!client::may_name(disk, true, header));
 }
 
 /// A made-up repo: a door library with a shared sheet, headers in `Common`, and a test program.
