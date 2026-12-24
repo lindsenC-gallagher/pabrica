@@ -79,16 +79,26 @@ pub fn links_in(md: &str) -> Vec<(String, String)> {
     out
 }
 
-/// About what one line of the dialog holds.
-const LABEL_CHARS: usize = 44;
+const WIDTH: f32 = 720.0;
 
-/// `text` in at most `max` characters, cut in the middle: a path's end names the file.
+/// The dialog's width in a window this wide.
+fn width(window_w: f32) -> f32 {
+    WIDTH.min(window_w - 48.0)
+}
+
+/// About how many characters one line of a dialog this wide holds, after its number.
+fn label_chars(w: f32) -> usize {
+    ((w - 80.0) / 8.4) as usize
+}
+
+/// `text` in at most `max` characters, cut in the middle: a path's end names the file, and a link's
+/// start says what it is.
 fn cut_middle(text: &str, max: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= max {
         return text.to_owned();
     }
-    let head = max / 4;
+    let head = max / 2;
     let tail = chars.len() - (max - head - 1);
     let part = |c: &[char]| c.iter().collect::<String>();
     format!("{}…{}", part(&chars[..head]), part(&chars[tail..]))
@@ -162,8 +172,9 @@ pub fn open_titled(
         focus: cx.focus_handle(),
     });
     let focus = view.read(cx).focus.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog.title(title).child(view.clone())
+    window.open_dialog(cx, move |dialog, window, _| {
+        let w = width(f32::from(window.viewport_size().width));
+        dialog.title(title).w(px(w)).child(view.clone())
     });
     if search {
         list.update(cx, |l, cx| l.focus(window, cx));
@@ -198,12 +209,13 @@ impl LinkPicker {
 
 impl Render for LinkPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let chars = label_chars(width(f32::from(window.viewport_size().width)));
         let items = self.shown.iter().enumerate().map(|(n, &i)| {
             let num = match n {
                 0..9 => format!("{}  ", n + 1),
                 _ => "   ".into(),
             };
-            let label = cut_middle(&self.items[i].label, LABEL_CHARS);
+            let label = cut_middle(&self.items[i].label, chars);
             CommandItem::new().label(format!("{num}{label}"))
         });
         let (on_query, on_confirm) = (cx.entity().downgrade(), cx.entity().downgrade());
@@ -333,11 +345,18 @@ mod tests {
     #[test]
     fn a_long_path_is_cut_in_the_middle_and_keeps_its_file_name() {
         let path = "C:/Users/me/AppData/Local/Temp/a/very/long/way/down/sample.log";
-        let cut = cut_middle(path, LABEL_CHARS);
-        assert_eq!(cut.chars().count(), LABEL_CHARS);
+        let cut = cut_middle(path, 44);
+        assert_eq!(cut.chars().count(), 44);
         assert!(cut.starts_with("C:/Users/me"), "{cut}");
         assert!(cut.ends_with("/way/down/sample.log"), "{cut}");
-        assert_eq!(cut_middle("short.log", LABEL_CHARS), "short.log");
+        assert_eq!(cut_middle("short.log", 44), "short.log");
+    }
+
+    #[test]
+    fn a_wide_window_shows_more_of_a_link_and_a_narrow_one_still_holds_the_dialog() {
+        assert_eq!(width(1500.0), WIDTH);
+        assert!(label_chars(width(1100.0)) > 70);
+        assert_eq!(width(640.0), 592.0);
     }
 
     #[test]

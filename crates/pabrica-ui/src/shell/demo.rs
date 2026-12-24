@@ -70,6 +70,32 @@ impl Workspace {
                         };
                         window.dispatch_event(gpui::PlatformInput::MouseMove(ev), cx);
                     }
+                    // `click:120;250` presses and lets go there inside this window only; no real input.
+                    Some(("click", at)) => {
+                        let (x, y) = at.split_once(';').unwrap_or(("0", "0"));
+                        let at = |v: &str| gpui::px(v.parse().unwrap_or(0.0));
+                        let position = gpui::point(at(x), at(y));
+                        let down = gpui::MouseDownEvent {
+                            position,
+                            click_count: 1,
+                            ..Default::default()
+                        };
+                        let up = gpui::MouseUpEvent {
+                            position,
+                            click_count: 1,
+                            ..Default::default()
+                        };
+                        window.defer(cx, move |window, cx| {
+                            window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                            window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+                        });
+                    }
+                    // `demo:{"type":"agents";"simulated":true}`: a demo command, `;` for `,`.
+                    Some(("demo", json)) => {
+                        if let Ok(c) = serde_json::from_str(&json.replace(';', ",")) {
+                            ws.call(Command::Demo(c), cx);
+                        }
+                    }
                     // `agents:240` sets the sidebar's Agents height as its divider drag would.
                     Some(("agents", h)) => {
                         panel::update(cx, |p| p.agents_height = h.parse().ok());

@@ -1438,7 +1438,13 @@ fn card(
             None => theme.warning,
         };
         let name = format!("why-{}", t.task.id);
-        let line = div().text_xs().text_color(color).child(why);
+        // A long command or question is whole in the task's panel.
+        let line = div()
+            .text_xs()
+            .text_color(color)
+            .line_clamp(6)
+            .text_ellipsis()
+            .child(why);
         card = card.child(line.debug_selector(|| name));
     }
     if matches!(

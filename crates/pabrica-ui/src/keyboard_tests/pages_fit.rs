@@ -96,3 +96,23 @@ fn every_page_fits_in_a_small_and_a_normal_window() {
         assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     });
 }
+
+/// The whole command is in the task's panel.
+#[test]
+fn a_long_command_an_agent_asks_for_keeps_its_card_short() {
+    big_stack(|| {
+        let mut state = FakeState::sample();
+        let t = (state.tasks.iter_mut()).find(|t| t.block.is_some()).unwrap();
+        t.block = Some(pabrica_core::BlockReason::PermissionRequest {
+            tool: "Bash".into(),
+            detail: "cargo test --workspace --all-features && ".repeat(30),
+        });
+        let name: &'static str = format!("why-{}", t.id).leak();
+        let mut app = gpui::TestAppContext::single();
+        let (_, cx) = super::open_with(&mut app, state);
+        cx.simulate_resize(size(px(1400.), px(860.)));
+        settle(cx);
+        let b = cx.debug_bounds(name).expect("on its card");
+        assert!(b.size.height < px(140.), "{b:?}");
+    });
+}
