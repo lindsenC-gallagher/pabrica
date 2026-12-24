@@ -35,7 +35,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem, ShowContextMenu};
 use gpui_component::popover::Popover;
 use gpui_component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_component::table::{DataTable, TableEvent, TableState};
@@ -394,8 +394,12 @@ impl Render for PodTab {
             this.page.update(cx, |p, cx| p.move_in_pod(m, w, cx))
         })
         .map(|d| {
-            self.page
-                .update(cx, |_, cx| crate::item_menu::on_key(d, cx))
+            self.page.update(cx, |_, cx| {
+                let d = d.on_action(
+                    cx.listener(|p, _: &ShowContextMenu, w, cx| p.pick_item_menu(w, cx)),
+                );
+                crate::item_menu::on_key(d, cx)
+            })
         })
         .key_context(CONTEXT)
         .track_focus(&focus)
@@ -1966,6 +1970,61 @@ impl DevopsPage {
         crate::link_picker::open_titled(title, items.collect(), false, window, cx);
     }
 
+    /// The menu key where nothing has a cursor: the containers of a pod whose details have the
+    /// keys, or the rows of the log and pod panels on show.
+    fn pick_item_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut things = Vec::new();
+        if self.info.contains_focused(window, cx) {
+            if let Some(Ok(d)) = &self.detail {
+                let containers = d.containers.iter();
+                things.extend(
+                    containers.map(|c| (c.name.clone(), container_copies(&c.name, &c.image))),
+                );
+            }
+            return copy::pick_copies(things, window, cx);
+        }
+        let dash = match self.view {
+            DevopsView::Dashboards if self.manage.is_none() && self.metrics_pick.is_none() => {
+                self.last_dashboard.unwrap_or_default()
+            }
+            DevopsView::Pagerduty if self.books.open.is_some() => runbooks::BOOK,
+            _ => return cx.propagate(),
+        };
+        let now = chrono::Utc::now();
+        let mut panels: Vec<_> = self
+            .panels
+            .iter()
+            .filter(|((d, _), _)| *d == dash)
+            .collect();
+        panels.sort_by_key(|(at, _)| **at);
+        for (_, panel) in panels {
+            match panel {
+                PanelData::Pods(list) => {
+                    things.extend(list.pods.iter().take(PANEL_ROWS).map(|p| {
+                        let copies = pod_copies(p, &age(p.created, now));
+                        (
+                            format!("{} / {}  {}", p.namespace, p.name, p.status),
+                            copies,
+                        )
+                    }))
+                }
+                PanelData::Logs(r) => {
+                    let all = SharedString::from(copy::log_lines_text(&r.lines));
+                    let shown = r
+                        .lines
+                        .iter()
+                        .skip(r.lines.len().saturating_sub(PANEL_ROWS));
+                    things.extend(shown.map(|l| {
+                        let when = l.at.with_timezone(&chrono::Local).format("%H:%M:%S");
+                        (format!("{when} {}", l.message), line_copies(l, all.clone()))
+                    }));
+                }
+                PanelData::Loading | PanelData::Failed(_) => {}
+            }
+        }
+        copy::pick_copies(things, window, cx);
+    }
+
     fn save_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         let ix = add_panel(&mut self.cfg.dashboards, self.last_dashboard, panel);
         self.last_dashboard = Some(ix);
@@ -2853,7 +2912,7 @@ impl DevopsPage {
                         None => c.state.clone(),
                     };
                     let bad = c.is_bad();
-                    let (name, image) = (c.name.clone(), c.image.clone());
+                    let copies = container_copies(&c.name, &c.image);
                     info = info.child(
                         h_flex()
                             .id(("devops-container", i))
@@ -2884,8 +2943,7 @@ impl DevopsPage {
                                     .child(sel(("devops-container-image", i), c.image.clone())),
                             )
                             .context_menu(move |menu, _, _| {
-                                menu.item(copy_item("Copy container name", name.clone()))
-                                    .item(copy_item("Copy image", image.clone()))
+                                copy::copies_menu(menu, copies.clone())
                             }),
                     );
                 }
@@ -2931,7 +2989,7 @@ impl DevopsPage {
         let info_bar = part("Details", in_info)
             .debug_selector(|| "pod-details-bar".into())
             .child(hint(INFO_KEYS))
-            .when(in_info, |d| d.child("j k scroll"));
+            .when(in_info, |d| d.child("j k scroll · Shift+F10 copies"));
         let log_bar = part("Log", self.log_keyed)
             .when(here && !self.log_keyed, |d| d.child(hint("escape")))
             .child(
@@ -3309,8 +3367,7 @@ impl DevopsPage {
                 .on_click(cx.listener(move |this, _, _, cx| this.open_trace(id.clone(), cx)))
         });
         let page = cx.weak_entity();
-        let (message, line, trace_id) =
-            (l.message.clone(), copy::log_line_text(l), l.trace.clone());
+        let menu_line = l.clone();
         let here = !matches!(of, LinesOf::Panel(..)) && self.lines_cursor == i;
         h_flex()
             .id(("devops-line", i))
@@ -3342,18 +3399,12 @@ impl DevopsPage {
                     .whitespace_normal()
                     .child(sel(("devops-line-message", i), l.message.clone())),
             )
-            .context_menu(move |mut menu, _, cx| {
-                menu = menu
-                    .item(copy_item("Copy message", message.clone()))
-                    .item(copy_item("Copy line", line.clone()));
-                if let Some(t) = &trace_id {
-                    menu = menu.item(copy_item("Copy trace id", t.clone()));
-                }
+            .context_menu(move |menu, _, cx| {
                 let all = page
                     .upgrade()
                     .map(|p| copy::log_lines_text(p.read(cx).lines_of(of)))
                     .unwrap_or_default();
-                menu.item(copy_item("Copy all lines", all))
+                copy::copies_menu(menu, line_copies(&menu_line, all.into()))
             })
             .into_any_element()
     }
@@ -3723,16 +3774,8 @@ fn pod_row_el(
     theme: &gpui_component::Theme,
 ) -> impl IntoElement {
     let bad = pod_unhealthy(p);
-    let vals = [
-        p.namespace.clone(),
-        p.name.clone(),
-        p.ready.clone(),
-        p.status.clone(),
-        p.restarts.to_string(),
-        age.to_owned(),
-        p.node.clone().unwrap_or_default(),
-    ];
-    let (name, whole) = (p.name.clone(), copy::row_text(vals.iter().cloned()));
+    let vals = pod_row(p, age);
+    let copies = pod_copies(p, age);
     let mut row = h_flex()
         .id(("devops-panel-pod", ix))
         .gap_3()
@@ -3748,10 +3791,46 @@ fn pod_row_el(
             c
         });
     }
-    row.context_menu(move |menu, _, _| {
-        menu.item(copy_item("Copy pod name", name.clone()))
-            .item(copy_item("Copy row", whole.clone()))
-    })
+    row.context_menu(move |menu, _, _| copy::copies_menu(menu, copies.clone()))
+}
+
+fn pod_row(p: &pabrica_core::Pod, age: &str) -> [String; 7] {
+    [
+        p.namespace.clone(),
+        p.name.clone(),
+        p.ready.clone(),
+        p.status.clone(),
+        p.restarts.to_string(),
+        age.to_owned(),
+        p.node.clone().unwrap_or_default(),
+    ]
+}
+
+fn pod_copies(p: &pabrica_core::Pod, age: &str) -> copy::Copies {
+    vec![
+        ("Copy pod name", p.name.clone().into()),
+        ("Copy row", copy::row_text(pod_row(p, age)).into()),
+    ]
+}
+
+fn container_copies(name: &str, image: &str) -> copy::Copies {
+    vec![
+        ("Copy container name", name.to_owned().into()),
+        ("Copy image", image.to_owned().into()),
+    ]
+}
+
+/// `all` is every line of its list.
+fn line_copies(l: &LogLine, all: SharedString) -> copy::Copies {
+    let mut copies: copy::Copies = vec![
+        ("Copy message", l.message.clone().into()),
+        ("Copy line", copy::log_line_text(l).into()),
+    ];
+    if let Some(t) = &l.trace {
+        copies.push(("Copy trace id", t.clone().into()));
+    }
+    copies.push(("Copy all lines", all));
+    copies
 }
 
 impl Render for DevopsPage {
@@ -3855,6 +3934,8 @@ impl Render for DevopsPage {
             }))
             .on_action(cx.listener(|this, _: &Back, w, cx| this.back(w, cx)))
             .on_action(cx.listener(|this, _: &FocusTable, w, cx| this.focus_table(w, cx)))
+            // Before the one of `on_jumps`, which is for an item with a cursor.
+            .on_action(cx.listener(|this, _: &ShowContextMenu, w, cx| this.pick_item_menu(w, cx)))
             .map(|d| {
                 crate::keymap::on_jumps(d, cx, |this: &mut Self, j, _, cx| {
                     this.step_row(j.delta(), cx)

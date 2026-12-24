@@ -193,6 +193,13 @@ impl LogTab {
         self.doc.selected_line.or_else(first)
     }
 
+    /// `step`, with the lines on the way selected too, as Shift and a click do.
+    pub fn extend(&mut self, by: isize) {
+        let anchor = self.doc.selection_anchor.or(self.doc.selected_line);
+        self.step(by);
+        self.doc.selection_anchor = anchor;
+    }
+
     /// Moves the selection by `by` rows, and to another line at least. A line taller than the
     /// screen is read to its end first.
     pub fn step(&mut self, by: isize) {
@@ -259,6 +266,7 @@ impl LogTab {
     /// The cursor on `line`. An open detail follows it.
     fn select(&mut self, line: usize) {
         self.doc.selected_line = Some(line);
+        self.doc.selection_anchor = None;
         if self.doc.detail_line.is_some() {
             self.doc.detail_line = Some(line);
             self.detail_scroll = gpui::ScrollHandle::new();

@@ -483,8 +483,32 @@ impl SettingsPage {
             .child(group_table("model", &s.by_model, false, cx))
             .child(self.section_title("By operation", cx))
             .child(group_table("op", &s.by_operation, false, cx))
-            .child(self.section_title("By row", cx))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(self.section_title("By row", cx))
+                    .child(crate::keymap::key_hint("O")),
+            )
             .child(group_table("row", &s.by_row, true, cx))
+    }
+
+    /// `o`: opens a row of the table.
+    pub(super) fn pick_usage_row(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.usage.iter().flat_map(|s| &s.by_row);
+        let item = |g: &UsageGroup| {
+            let (id, me) = (RowId::from(g.key.as_str()), cx.entity().downgrade());
+            crate::link_picker::Item {
+                label: g.label.clone(),
+                does: std::rc::Rc::new(move |_, cx| {
+                    let to = OpenEntity(EntityRef::Row(id.clone()));
+                    let _ = me.update(cx, |_, cx| cx.emit(to));
+                }),
+            }
+        };
+        let items: Vec<_> = rows.map(item).collect();
+        if !items.is_empty() {
+            crate::link_picker::open_titled("Rows", items, true, window, cx);
+        }
     }
 }
 

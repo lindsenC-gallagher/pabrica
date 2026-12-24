@@ -1542,7 +1542,7 @@ impl DetailPane {
     }
 
     /// `g x`: every link in what the pane has loaded, the links of a work item, and the checks,
-    /// specs and screenshots, to pick by key.
+    /// specs, screenshots, tasks and dated events, to pick by key.
     fn pick_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.pickable(cx);
         crate::link_picker::open(items, window, cx);
@@ -1591,9 +1591,31 @@ impl DetailPane {
                 items.push(Item::url(format!("{label}  {url}"), url));
             }
         }
+        let row_pr = self.row.as_ref().and_then(|r| r.view.pr.as_ref());
+        let snap = self.pr.as_ref().map(|p| &p.snapshot).or(row_pr);
+        if let Some(url) = snap.and_then(crate::board::nav::branch_url) {
+            items.push(Item::url("Branch on GitHub", url));
+        }
         for c in self.pr.iter().flat_map(|p| &p.checks) {
             if let Some(url) = &c.url {
                 items.push(Item::url(format!("Check: {}", c.name), url.clone()));
+            }
+        }
+        if let Some(r) = &self.row {
+            for t in &r.view.tasks {
+                let (me, id) = (cx.entity().downgrade(), t.task.id.clone());
+                items.push(Item {
+                    label: format!("Task: {}", t.task.title),
+                    does: std::rc::Rc::new(move |_, cx| {
+                        let to = DetailTarget::Task(id.clone());
+                        let _ = me.update(cx, |p, cx| p.open(to, cx));
+                    }),
+                });
+            }
+            for e in timeline::row_timeline(r, &self.sessions, self.pr.as_ref()) {
+                if let Some(url) = e.url {
+                    items.push(Item::url(format!("Timeline: {}", e.text), url));
+                }
             }
         }
         items.extend(self.spec_items(cx));

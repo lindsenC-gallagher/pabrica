@@ -57,6 +57,8 @@ gpui::actions!(
         MoveTabRight,
         LineDown,
         LineUp,
+        SelectDown,
+        SelectUp,
         PageDown,
         PageUp,
         Top,
@@ -147,6 +149,8 @@ fn bind(cx: &mut App) {
         K::new("j", LineDown, rows),
         K::new("up", LineUp, rows),
         K::new("k", LineUp, rows),
+        K::new("shift-down", SelectDown, rows),
+        K::new("shift-up", SelectUp, rows),
         K::new("pagedown", PageDown, rows),
         K::new("pageup", PageUp, rows),
         K::new("home", Top, rows),
@@ -650,6 +654,15 @@ impl LogsPage {
             }
         })
         .detach();
+    }
+
+    /// Opens `file`, and keeps its own files next to it.
+    #[cfg(test)]
+    pub(crate) fn open_for_test(&mut self, file: &Path, cx: &mut Context<Self>) {
+        self.dir = file.with_extension("settings");
+        self.settings = LogSettings::default();
+        self.shown = true;
+        assert!(self.open_path(file, cx));
     }
 
     /// Opens a log: a live file with rotated parts beside it is joined with them, a lone `.gz`
@@ -1699,6 +1712,12 @@ impl Render for LogsPage {
             }))
             .on_action(cx.listener(|this, _: &LineUp, _, cx| {
                 this.with_active(cx, |t| t.step(-1));
+            }))
+            .on_action(cx.listener(|this, _: &SelectDown, _, cx| {
+                this.with_active(cx, |t| t.extend(1));
+            }))
+            .on_action(cx.listener(|this, _: &SelectUp, _, cx| {
+                this.with_active(cx, |t| t.extend(-1));
             }))
             .on_action(cx.listener(|this, _: &PageDown, _, cx| {
                 this.with_active(cx, |t| t.page(true));

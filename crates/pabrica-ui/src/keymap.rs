@@ -1311,7 +1311,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         Some(DETAIL),
         || Box::new(detail::Links),
         DETAIL_GROUP,
-        "Links, checks, specs and screenshots in the pane: pick one by key",
+        "Links, checks, specs, screenshots, tasks and events in the pane: pick one by key",
         false,
     ),
     s(

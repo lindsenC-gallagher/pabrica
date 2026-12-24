@@ -1774,3 +1774,46 @@ fn ctrl_h_and_ctrl_l_move_between_the_editor_and_the_tree_outside_insert_mode() 
         });
     }
 }
+
+#[test]
+fn a_changed_file_and_a_reference_are_picked_by_key() {
+    for mode in KEYS {
+        with_tab(b"one\n", move |tab, cx| {
+            let b = tab.dir.path().join("b.txt");
+            std::fs::write(&b, "two\n").unwrap();
+            tab.files.update(cx, |f, cx| {
+                f.changes.files.clear();
+                f.changes.files.insert(
+                    "b.txt".into(),
+                    diff::Changed {
+                        rel: "b.txt".into(),
+                        old_rel: None,
+                        status: diff::Status::Modified,
+                    },
+                );
+                cx.notify();
+            });
+            mode.on(&tab, cx);
+            press("ctrl-alt-g", &tab, cx);
+            assert!(asks(cx), "{mode:?}: the changed files");
+            press("enter", &tab, cx);
+            let open = |cx: &mut VisualTestContext| {
+                let at = tab.files.read_with(cx, |f, _| f.selected.clone().unwrap());
+                at.file_name().unwrap().to_string_lossy().into_owned()
+            };
+            assert_eq!(open(cx), "b.txt", "{mode:?}");
+            tab.files.update(cx, |f, cx| {
+                f.refs = Some(Refs::Found(vec![RefHit {
+                    path: tab.dir.path().join("a.txt"),
+                    at: Default::default(),
+                    line: "one".into(),
+                }]));
+                cx.notify();
+            });
+            press("alt-shift-r", &tab, cx);
+            assert!(asks(cx), "{mode:?}: the references");
+            press("enter", &tab, cx);
+            assert_eq!(open(cx), "a.txt", "{mode:?}");
+        });
+    }
+}

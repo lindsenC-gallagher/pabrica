@@ -1,10 +1,14 @@
 //! Copying text off the DevOps page: mouse-selectable text runs, and the plain text a
 //! right-click "Copy" puts on the clipboard.
 
-use gpui::{App, ClipboardItem, ElementId, SharedString};
+use gpui::{App, ClipboardItem, ElementId, SharedString, Window};
 use gpui_base::SelectableText;
-use gpui_component::menu::PopupMenuItem;
+use gpui_component::WindowExt as _;
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use pabrica_core::{LogLine, PodLogLine};
+use std::rc::Rc;
+
+use crate::link_picker::{Item, open_titled};
 
 /// Text the mouse can select; `Ctrl+C` copies the selection (gpui-base's Root binds it).
 pub fn sel(id: impl Into<ElementId>, text: impl Into<SharedString>) -> SelectableText {
@@ -18,6 +22,35 @@ pub fn copy(text: impl Into<String>, cx: &mut App) {
 /// A menu entry that copies `text`.
 pub fn copy_item(label: impl Into<SharedString>, text: String) -> PopupMenuItem {
     PopupMenuItem::new(label).on_click(move |_, _, cx| copy(text.clone(), cx))
+}
+
+/// What a right-click menu copies: each line of it with its text.
+pub type Copies = Vec<(&'static str, SharedString)>;
+
+pub fn copies_menu(menu: PopupMenu, copies: Copies) -> PopupMenu {
+    copies.into_iter().fold(menu, |menu, (label, text)| {
+        menu.item(copy_item(label, text.into()))
+    })
+}
+
+/// The right-click menus of a list with no cursor, by key: first the item, then what to copy.
+pub fn pick_copies(things: Vec<(String, Copies)>, window: &mut Window, cx: &mut App) {
+    if things.is_empty() {
+        return window.push_notification("Nothing here to copy.", cx);
+    }
+    let items = things.into_iter().map(|(label, copies)| Item {
+        label,
+        does: Rc::new(move |window, cx| {
+            let items = copies.iter().cloned().map(|(label, text)| Item {
+                label: label.into(),
+                does: Rc::new(move |_, cx| copy(text.clone(), cx)),
+            });
+            let title = "Copy  (j k move · Enter copies · Esc closes)";
+            open_titled(title, items.collect(), false, window, cx);
+        }),
+    });
+    let title = "Copy from  (j k move · Enter picks · / filters · Esc closes)";
+    open_titled(title, items.collect(), false, window, cx);
 }
 
 /// One pod log line as `kubectl logs` prints it, with `[container]` first when there are several.

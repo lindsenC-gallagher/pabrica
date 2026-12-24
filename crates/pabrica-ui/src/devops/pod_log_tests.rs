@@ -233,7 +233,11 @@ fn details(n: usize) -> pabrica_core::devops::PodDetail {
     serde_json::from_value(serde_json::json!({
         "pod": { "context": "dev", "namespace": "doors", "name": "doors-api", "ready": "1/1",
             "status": "Running", "restarts": 0 },
-        "containers": [], "logs": "", "errors": [],
+        "containers": [
+            { "name": "api", "ready": true, "restarts": 0, "state": "running", "image": "example.com/api:1" },
+            { "name": "proxy", "ready": true, "restarts": 0, "state": "running", "image": "example.com/proxy:2" }
+        ],
+        "logs": "", "errors": [],
         "events": (0..n).map(event).collect::<Vec<_>>()
     }))
     .unwrap()
@@ -303,9 +307,11 @@ fn a_pod_in_its_own_tab_scrolls_by_key() {
             press("g g", cx);
             press("j", cx);
             assert_eq!(state(page, cx), (1, false));
-            let copied = crate::tab_scroll::menu_copies("shift-f10", "j enter", cx);
+            let copied = crate::tab_scroll::menu_copies("j enter", cx);
             assert_eq!(copied.as_deref(), Some("1 word word word "));
             press("alt-i", cx);
+            let copied = crate::tab_scroll::menu_copies("j enter enter", cx);
+            assert_eq!(copied.as_deref(), Some("proxy"));
             press("shift-g", cx);
             assert!(page.read_with(cx, |p, _| p.info_scroll.offset().y) < px(0.));
             press("escape", cx);
@@ -316,25 +322,32 @@ fn a_pod_in_its_own_tab_scrolls_by_key() {
 }
 
 #[test]
-fn the_menu_key_opens_the_menu_of_the_pod_log_line_with_the_cursor() {
+fn the_menu_key_opens_the_menu_of_the_pod_log_line_or_lists_the_containers() {
     use crate::tab_scroll::menu_copies;
-    on_log(300, |page, cx| {
-        press("g g", cx);
-        press("j j", cx);
-        assert_eq!(
-            menu_copies("shift-f10", "j enter", cx).as_deref(),
-            Some("2 word word word ")
-        );
-        page.update(cx, |p, cx| {
-            p.detail = Some(Ok(details(40)));
-            cx.notify();
-        });
-        draw(cx);
-        press("alt-i", cx);
-        assert_eq!(
-            menu_copies("shift-f10", "j enter", cx),
-            None,
-            "the details have the keys"
-        );
-    });
+    crate::link_picker::on_page(
+        |window, cx| {
+            let engine = pabrica_core::fixtures::FakeEngine::start();
+            cx.new(|cx| DevopsPage::new(engine, window, cx))
+        },
+        |page, cx| {
+            cx.simulate_resize(size(px(1100.), px(600.)));
+            page.update(cx, |p, cx| {
+                p.view = DevopsView::Kubernetes;
+                p.open_pod = Some(("dev".into(), "doors".into(), "doors-api".into()));
+                p.pod_log.add(lines(0, 300));
+                p.detail = Some(Ok(details(40)));
+                cx.notify();
+            });
+            draw(cx);
+            press("g g", cx);
+            press("j j", cx);
+            let copied = menu_copies("j enter", cx);
+            assert_eq!(copied.as_deref(), Some("2 word word word "));
+            press("alt-i", cx);
+            let copied = menu_copies("enter enter", cx);
+            assert_eq!(copied.as_deref(), Some("api"));
+            let copied = menu_copies("j enter j enter", cx);
+            assert_eq!(copied.as_deref(), Some("example.com/proxy:2"));
+        },
+    );
 }

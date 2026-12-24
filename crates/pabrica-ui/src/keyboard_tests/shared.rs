@@ -279,23 +279,80 @@ const PLACES: &[&str] = &[
     "Unsaved text",
 ];
 
-/// Places whose sample is too short to move, and the pane, whose lines all look the same.
-const SHORT: &[&str] = &[
-    "Timesheet",
-    "Logs",
-    "DevOps",
-    "Ask Claude",
-    "Files tree",
-    "Detail pane",
-];
-
 fn drawn(cx: &mut VisualTestContext) -> Vec<Bounds<ScaledPixels>> {
     // A list scrolls on the frame after the one that laid it out.
-    for _ in 0..2 {
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+    for _ in 0..3 {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
     }
     let quads = cx.update(|window, _| window.painted_quads());
     quads.iter().map(|q| q.bounds).collect()
+}
+
+/// Where a place is whose lines look the same.
+fn reading(name: &str, ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<f32> {
+    let (pane, devops) = ws.read_with(cx, |w, _| {
+        (w.detail.as_ref().map(|d| d.0.clone()), w.devops.clone())
+    });
+    match name {
+        "Detail pane" => Some(pane?.read_with(cx, |p, _| p.cursor_y())),
+        "DevOps" => Some(devops.update(cx, |p, _| p.scrolled_for_test())),
+        _ => None,
+    }
+}
+
+/// More than a page of each place that has little in the sample. `dir` is for its files.
+fn fill(name: &str, dir: &std::path::Path, ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    match name {
+        "Logs" => {
+            let file = dir.join("a.log");
+            let lines = (0..400).map(|i| format!("2026-12-24 10:00:00 INFO line {i}\n"));
+            std::fs::write(&file, lines.collect::<String>()).unwrap();
+            let logs = ws.read_with(cx, |w, _| w.logs.clone());
+            logs.update(cx, |p, cx| p.open_for_test(&file, cx));
+            for _ in 0..5 {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_secs(1));
+                settle(cx);
+                std::thread::sleep(std::time::Duration::from_millis(3));
+            }
+        }
+        "DevOps" => {
+            let page = ws.read_with(cx, |w, _| w.devops.clone());
+            page.update(cx, |p, cx| p.fill_for_test(cx));
+        }
+        "Files tree" => {
+            for i in 0..60 {
+                std::fs::write(dir.join(format!("f{i:02}.txt")), "x").unwrap();
+            }
+            let files = ws.read_with(cx, |w, _| match w.tabs.last() {
+                Some(crate::shell::Tab::Files { view, .. }) => view.clone(),
+                _ => panic!("no Files tab"),
+            });
+            files.update(cx, |f, cx| f.root_for_test(dir, cx));
+        }
+        "Ask Claude" => {
+            let chat = ws.read_with(cx, |w, _| w.chat_panel.clone());
+            let said = |i: usize| {
+                serde_json::json!({ "id": format!("m{i}"), "chat": "c1", "role": "assistant",
+                    "text_md": format!("Answer {i}.\n\nMore."), "at": "2026-12-24T00:00:00Z" })
+            };
+            let detail = serde_json::json!({
+                "chat": { "id": "c1", "title": "t", "session": "s",
+                    "updated_at": "2026-12-24T00:00:00Z" },
+                "messages": (0..60).map(said).collect::<Vec<_>>(),
+            });
+            chat.update(cx, |c, cx| {
+                c.convo.load(serde_json::from_value(detail).unwrap());
+                cx.notify();
+            });
+        }
+        _ => {}
+    }
+    settle(cx);
 }
 
 fn enter(name: &str, ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
@@ -378,13 +435,19 @@ fn each_does_the_same(style: KeymapStyle) {
             });
             cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(600.)));
             enter(name, &ws, cx);
+            let dir = tempfile::tempdir().unwrap();
+            fill(name, dir.path(), &ws, cx);
             for (key, shared) in SHARED {
                 // `g` shows the graveyard there.
                 if (*name, style) == ("Board", KeymapStyle::Default) && key.contains('g') {
                     continue;
                 }
+                // Its first stops are the buttons above the text.
+                if (*name, *key) == ("Ask Claude", "ctrl-d") {
+                    cx.simulate_keystrokes("ctrl-d");
+                }
                 did.replace("");
-                let was = drawn(cx);
+                let was = (drawn(cx), reading(name, &ws, cx));
                 cx.simulate_keystrokes(key);
                 let got = *did.borrow();
                 settle(cx);
@@ -412,7 +475,7 @@ fn each_does_the_same(style: KeymapStyle) {
                 }
                 settle(cx);
                 let half = HALF_DOWN.contains(&got) || HALF_UP.contains(&got);
-                if half && !SHORT.contains(name) && drawn(cx) == was {
+                if half && (drawn(cx), reading(name, &ws, cx)) == was {
                     wrong.push(format!("{name} in {style:?}: {key} moves nothing"));
                 }
                 // Forward and Back went to another page.

@@ -724,6 +724,10 @@ impl ChatPanel {
             Move::Top => 0,
             Move::Bottom | Move::To(_) => last,
         };
+        if m == Move::Top {
+            // The first stops are above the messages.
+            self.scroll.set_offset(Default::default());
+        }
         if let Some(Stop::Message(i) | Stop::Tool(i, _) | Stop::Link(i, _)) = self.at()
             && !self.has_text(i)
         {

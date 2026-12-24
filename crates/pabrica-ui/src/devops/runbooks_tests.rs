@@ -345,3 +345,12 @@ fn the_key_says_why_the_runbook_of_a_gone_incident_does_not_open() {
         assert!(why.contains("no longer in this list"), "{why}");
     });
 }
+
+#[test]
+fn the_menu_key_lists_the_rows_of_a_runbook() {
+    on_books(&[("b.md", BOOK_MD)], |_, _, cx| {
+        press("alt-down alt-v", cx);
+        let copied = crate::tab_scroll::menu_copies("j enter enter", cx);
+        assert_eq!(copied.as_deref(), Some("worker-1"));
+    });
+}

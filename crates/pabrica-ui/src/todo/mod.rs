@@ -35,6 +35,7 @@ gpui::actions!(
     [
         SelectPrev,
         SelectNext,
+        DropDate,
         AddTodo,
         Edit,
         ToggleDone,
@@ -142,6 +143,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("shift-d", ToggleDoneSection, l),
         KeyBinding::new("escape", CloseEditor, l),
         KeyBinding::new("escape", Cancel, Some(PROMPT)),
+        KeyBinding::new("alt-x", DropDate, Some(PROMPT)),
         KeyBinding::new("escape", CloseEditor, Some(EDITOR)),
         KeyBinding::new("ctrl-s", Save, Some(EDITOR)),
         KeyBinding::new("ctrl-e", ToggleView, Some(EDITOR)),
@@ -828,6 +830,19 @@ impl TodoPage {
         Some(self.prompt.as_ref()?.input.read(cx).value().to_string())
     }
 
+    /// The date read from the text is not one.
+    fn drop_date(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = &mut self.prompt {
+            p.drop_date = true;
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn date_dropped(&self) -> bool {
+        self.prompt.as_ref().is_some_and(|p| p.drop_date)
+    }
+
     fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt = None;
         window.focus(&self.focus, cx);
@@ -1507,12 +1522,8 @@ impl TodoPage {
                         format!("Due {} ×", logic::due_label(d, Utc::now(), local_tz())),
                         cx,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(p) = &mut this.prompt {
-                            p.drop_date = true;
-                        }
-                        cx.notify();
-                    })),
+                    .child(crate::keymap::key_hint("Alt+X"))
+                    .on_click(cx.listener(|this, _, _, cx| this.drop_date(cx))),
                 );
             }
         }
@@ -1526,6 +1537,7 @@ impl TodoPage {
                 .on_action(
                     cx.listener(|this, _: &Cancel, window, cx| this.close_prompt(window, cx)),
                 )
+                .on_action(cx.listener(|this, _: &DropDate, _, cx| this.drop_date(cx)))
                 .px_3()
                 .py_2()
                 .gap_2()

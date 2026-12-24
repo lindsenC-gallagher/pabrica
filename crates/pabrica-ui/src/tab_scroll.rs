@@ -102,28 +102,39 @@ pub(crate) fn walk(
     (rows, far)
 }
 
-/// What the line that `pick` presses copies, when `key` opens the right-click menu.
+/// What `pick` copies once the menu key has opened a right-click menu, or the picker that stands in
+/// for one. In vim style `g m` must do the same as Shift+F10.
 #[cfg(test)]
-pub(crate) fn menu_copies(
-    key: &str,
-    pick: &str,
-    cx: &mut gpui::VisualTestContext,
-) -> Option<String> {
-    let draw = |cx: &mut gpui::VisualTestContext| {
+pub(crate) fn menu_copies(pick: &str, cx: &mut gpui::VisualTestContext) -> Option<String> {
+    let copied = menu_copies_by("shift-f10", pick, cx);
+    if cx.update(|_, cx| cx.global::<crate::keymap::ActiveKeys>().vim()) {
+        assert_eq!(menu_copies_by("g m", pick, cx), copied, "g m");
+    }
+    copied
+}
+
+#[cfg(test)]
+fn menu_copies_by(key: &str, pick: &str, cx: &mut gpui::VisualTestContext) -> Option<String> {
+    let press = |key: &str, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes(key);
         for _ in 0..3 {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
         }
     };
-    draw(cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let had = cx.update(|window, cx| window.focused(cx));
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("none".into()));
-    cx.simulate_keystrokes(key);
-    draw(cx);
+    press(key, cx);
     let stack = cx.update(|window, _| window.context_stack());
-    if !stack.iter().any(|c| c.contains("PopupMenu")) {
+    if !stack
+        .iter()
+        .any(|c| c.contains("PopupMenu") || c.contains("LinkPicker"))
+    {
         return None;
     }
-    cx.simulate_keystrokes(pick);
-    draw(cx);
+    pick.split(' ').for_each(|k| press(k, cx));
+    let has = cx.update(|window, cx| window.focused(cx));
+    assert_eq!(has, had, "{key}: the keys go back");
     cx.read_from_clipboard().and_then(|c| c.text())
 }

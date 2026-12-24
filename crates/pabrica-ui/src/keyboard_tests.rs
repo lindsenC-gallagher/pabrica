@@ -16,6 +16,8 @@ mod merge;
 mod answers;
 #[path = "keyboard_tests/buttons.rs"]
 mod buttons;
+#[path = "keyboard_tests/clicks.rs"]
+mod clicks;
 #[path = "keyboard_tests/cursor.rs"]
 mod cursor;
 #[path = "keyboard_tests/every_page.rs"]

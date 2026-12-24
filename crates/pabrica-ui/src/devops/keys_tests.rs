@@ -100,26 +100,35 @@ fn a_dashboard_and_the_aws_view_scroll_by_key() {
         });
         scrolls("A log dashboard", page, cx);
 
-        page.update(cx, |p, cx| {
-            p.view = DevopsView::Aws;
-            p.aws = Some(Ok(AwsStatus {
-                env: "dev".into(),
-                profile: String::new(),
-                region: String::new(),
-                signed_in: true,
-                error: None,
-                groups: (0..40)
-                    .map(|i| LogGroupStatus {
-                        name: format!("group {i}"),
-                        last_event: None,
-                        error: None,
-                    })
-                    .collect(),
-            }));
-            cx.notify();
-        });
+        page.update(cx, |p, cx| p.fill_for_test(cx));
         scrolls("AWS", page, cx);
     });
+}
+
+impl DevopsPage {
+    pub(crate) fn scrolled_for_test(&mut self) -> f32 {
+        self.body_scroll().offset().y.into()
+    }
+
+    /// A view that is longer than the window.
+    pub(crate) fn fill_for_test(&mut self, cx: &mut Context<Self>) {
+        self.view = DevopsView::Aws;
+        self.aws = Some(Ok(AwsStatus {
+            env: "dev".into(),
+            profile: String::new(),
+            region: String::new(),
+            signed_in: true,
+            error: None,
+            groups: (0..40)
+                .map(|i| LogGroupStatus {
+                    name: format!("group {i}"),
+                    last_event: None,
+                    error: None,
+                })
+                .collect(),
+        }));
+        cx.notify();
+    }
 }
 
 #[test]
@@ -407,7 +416,7 @@ fn the_menu_key_opens_the_menu_of_the_log_line_with_the_cursor() {
         });
         draw(cx);
         press("j", cx);
-        let copied = crate::tab_scroll::menu_copies("shift-f10", "j enter", cx);
+        let copied = crate::tab_scroll::menu_copies("j enter", cx);
         assert_eq!(copied.as_deref(), Some("two"));
     });
 }
@@ -424,7 +433,76 @@ fn the_menu_key_opens_the_menu_of_the_pod_table_row() {
                 _ => unreachable!(),
             }
         });
-        let copied = crate::tab_scroll::menu_copies("shift-f10", "j enter", cx);
+        let copied = crate::tab_scroll::menu_copies("j enter", cx);
         assert_eq!(copied, Some(name));
+    });
+}
+
+#[test]
+fn the_menu_key_lists_the_rows_of_a_dashboard() {
+    use crate::tab_scroll::menu_copies;
+    on_devops(|page, cx| {
+        page.update(cx, |p, cx| {
+            p.view = DevopsView::Dashboards;
+            p.cfg = serde_json::from_value(serde_json::json!({
+                "environments": [{ "name": "dev", "log_groups": ["api"] }]
+            }))
+            .unwrap();
+            p.cfg.dashboards = vec![pabrica_config::Dashboard {
+                name: "Doors".into(),
+                panels: vec![Default::default(); 2],
+            }];
+            p.last_dashboard = Some(0);
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(menu_copies("enter enter", cx), None, "nothing to copy");
+        page.update(cx, |p, cx| {
+            let pod = serde_json::json!({ "pods": [{ "context": "dev", "namespace": "doors",
+                "name": "api-0", "ready": "1/1", "status": "Running", "restarts": 2 }], "errors": [] });
+            let pods = serde_json::from_value(pod).unwrap();
+            p.panels.insert((0, 1), PanelData::Pods(pods));
+            let logs = LogResult {
+                lines: vec![log_line("one", None), log_line("two", Some("trace-2"))],
+                ..Default::default()
+            };
+            p.panels.insert((0, 0), PanelData::Logs(logs));
+            cx.notify();
+        });
+        let line = copy::log_line_text(&log_line("two", None));
+        for (pick, copied) in [
+            ("enter enter", "one"),
+            ("j enter j enter", line.as_str()),
+            ("j enter j j enter", "trace-2"),
+            ("shift-g enter enter", "api-0"),
+            (
+                "shift-g enter j enter",
+                "doors\tapi-0\t1/1\tRunning\t2\t-\t",
+            ),
+        ] {
+            let got = menu_copies(pick, cx);
+            assert_eq!(got.as_deref(), Some(copied), "{pick}");
+        }
+    });
+}
+
+#[test]
+fn a_trace_id_is_copied_by_key_from_the_trace() {
+    on_devops(|page, cx| {
+        page.update(cx, |p, cx| {
+            p.view = DevopsView::Logs;
+            p.cfg = serde_json::from_value(serde_json::json!({
+                "environments": [{ "name": "dev", "log_groups": ["api"] }]
+            }))
+            .unwrap();
+            let result = LogResult {
+                lines: vec![log_line("one", Some("trace-1"))],
+                ..Default::default()
+            };
+            p.trace = Some(("trace-1".into(), Ok(result)));
+            cx.notify();
+        });
+        let copied = crate::tab_scroll::menu_copies("j j j enter", cx);
+        assert_eq!(copied.as_deref(), Some("trace-1"));
     });
 }

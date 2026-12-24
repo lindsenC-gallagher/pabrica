@@ -118,7 +118,7 @@ pub struct SettingsPage {
     paths: Paths,
     /// What the last dashboard delete did, under the DevOps dashboards list.
     dashboard_note: Option<String>,
-    usage: Option<UsageSummary>,
+    pub(crate) usage: Option<UsageSummary>,
     /// Data → Backups, newest first.
     backups: Vec<pabrica_core::BackupInfo>,
     usage_range: UsageRange,
@@ -1198,6 +1198,7 @@ impl SettingsPage {
             "s" if self.section == Section::Repositories => {
                 self.scan_repos(pabrica_config::default_scan_root(), cx)
             }
+            "o" if self.section == Section::Usage => self.pick_usage_row(window, cx),
             "e" if self.section == Section::Data => transfer::open_export(window, cx),
             "i" if self.section == Section::Data => import::open_import(window, cx),
             "t" if self.section == Section::Pagerduty => self.test_pagerduty(cx),

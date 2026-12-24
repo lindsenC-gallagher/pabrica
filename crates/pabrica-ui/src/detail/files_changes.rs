@@ -374,6 +374,31 @@ impl FilesView {
         cx.defer(move |cx| follower.update(cx, |e, cx| e.set_scroll_y_f64(to, cx)));
     }
 
+    /// The changed files still there, to pick one by key.
+    pub(super) fn pick_changed(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = &self.root else { return };
+        let mut files: Vec<&diff::Changed> = self.changes.files.values().collect();
+        files.retain(|c| c.status != diff::Status::Deleted);
+        files.sort_by(|a, b| a.rel.cmp(&b.rel));
+        let item = |c: &diff::Changed| {
+            let path = c.rel.split('/').fold(root.clone(), |p, s| p.join(s));
+            let me = cx.entity().downgrade();
+            crate::link_picker::Item {
+                label: c.rel.clone(),
+                does: Rc::new(move |w, cx| {
+                    let _ = me.update(cx, |v, cx| {
+                        v.focus_editor = true;
+                        v.open_at(path.clone(), None::<At>, w, cx)
+                    });
+                }),
+            }
+        };
+        let items: Vec<_> = files.into_iter().map(item).collect();
+        if !items.is_empty() {
+            crate::link_picker::open_titled("Changed files", items, true, window, cx);
+        }
+    }
+
     /// Above the tree: the changed files since the base, folded away until clicked.
     pub(super) fn render_changed_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (name, _) = self.changes.base.as_ref()?;
@@ -396,6 +421,9 @@ impl FilesView {
             .hover(|s| s.bg(theme.secondary_hover))
             .child(if open { "▾" } else { "▸" })
             .child(format!("{} changed since {name}", files.len()))
+            .child(crate::keymap::key_hint(&crate::keymap::display_keys(
+                super::CHANGED_KEYS,
+            )))
             .on_click(cx.listener(|v, _, _, cx| {
                 v.changes.list_open = !v.changes.list_open;
                 cx.notify();

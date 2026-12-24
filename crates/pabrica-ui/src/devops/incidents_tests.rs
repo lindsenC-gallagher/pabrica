@@ -367,7 +367,7 @@ fn the_menu_key_opens_the_menu_of_the_selected_incident() {
     on_call(3, |page, _, cx| {
         press("alt-down alt-down", cx);
         let title = page.read_with(cx, |p, _| p.incident("Q2").unwrap().title.clone());
-        let copied = crate::tab_scroll::menu_copies("shift-f10", "j enter", cx);
+        let copied = crate::tab_scroll::menu_copies("j enter", cx);
         assert_eq!(copied, Some(title));
     });
 }

@@ -395,7 +395,28 @@ fn the_menu_key_opens_the_menu_of_the_line_with_the_cursor() {
         press("j", cx);
         let line = at(page, cx).0.unwrap();
         let text = WRAPS.lines().nth(line).unwrap();
-        let copied = crate::tab_scroll::menu_copies("shift-f10", "k enter", cx);
+        let copied = crate::tab_scroll::menu_copies("k enter", cx);
         assert_eq!(copied.as_deref(), Some(text));
+    });
+}
+
+#[test]
+fn shift_and_the_arrows_select_lines_to_copy() {
+    on_log(LINES, |_, cx| {
+        let copied = |cx: &mut VisualTestContext| {
+            press("ctrl-c", cx);
+            cx.read_from_clipboard().and_then(|c| c.text()).unwrap()
+        };
+        let lines: Vec<&str> = LINES.lines().collect();
+        press("g g", cx);
+        press("shift-down shift-down", cx);
+        assert_eq!(copied(cx).trim_end(), lines.join("\n"));
+        press("shift-up", cx);
+        assert_eq!(copied(cx).trim_end(), lines[..2].join("\n"));
+        press("j", cx);
+        assert_eq!(copied(cx).trim_end(), lines[2], "a plain move ends it");
+        press("shift-up", cx);
+        press("shift-g", cx);
+        assert_eq!(copied(cx).trim_end(), lines[2], "and so does a jump");
     });
 }

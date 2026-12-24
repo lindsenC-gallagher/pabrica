@@ -58,11 +58,16 @@ fn g_x_opens_a_check_and_a_spec_of_a_pr() {
                 let items = p.pickable(cx);
                 items.into_iter().map(|i| i.label).collect::<Vec<_>>()
             });
-            assert_eq!(labels, ["Check: build", "Spec: docs/specs/doors.md"]);
-            cx.simulate_keystrokes("g x 2");
+            let want = [
+                "Branch on GitHub",
+                "Check: build",
+                "Spec: docs/specs/doors.md",
+            ];
+            assert_eq!(labels, want);
+            cx.simulate_keystrokes("g x 3");
             draw(cx);
             assert_eq!(pane.read_with(cx, |p, _| p.spec_open()), Some(0));
-            cx.simulate_keystrokes("g x 2");
+            cx.simulate_keystrokes("g x 3");
             draw(cx);
             assert_eq!(pane.read_with(cx, |p, _| p.spec_open()), None);
         }
@@ -129,6 +134,101 @@ fn the_sidebar_folds_a_section_and_sizes_agents_by_key() {
             assert_eq!(height(cx), Some(one), "{style:?}");
             cx.simulate_keystrokes("=");
             assert_eq!(height(cx), None, "{style:?}");
+        }
+    });
+}
+
+#[test]
+fn g_x_on_a_row_opens_one_of_its_tasks_and_lists_its_branch() {
+    big_stack(|| {
+        for style in STYLES {
+            let state = FakeState::sample();
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open(&mut app);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            let task = state.tasks[0].clone();
+            open_detail(&ws, pabrica_core::EntityRef::Row(task.row_id.clone()), cx);
+            let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
+            let items = pane.update(cx, |p, cx| p.pickable(cx));
+            let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
+            let at = labels
+                .iter()
+                .position(|l| *l == format!("Task: {}", task.title));
+            let at = at.unwrap_or_else(|| panic!("no task in {labels:?}"));
+            cx.simulate_keystrokes("g x");
+            draw(cx);
+            for _ in 0..at {
+                cx.simulate_keystrokes("j");
+            }
+            cx.simulate_keystrokes("enter");
+            draw(cx);
+            let target = pane.read_with(cx, |p, _| p.target().clone());
+            assert_eq!(target, crate::detail::DetailTarget::Task(task.id));
+        }
+    });
+}
+
+#[test]
+fn the_date_read_from_a_new_todo_is_dropped_by_key() {
+    big_stack(|| {
+        for style in STYLES {
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open(&mut app);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            ws.update_in(cx, |w, window, cx| {
+                w.go(pabrica_core::Route::Todo, window, cx)
+            });
+            draw(cx);
+            let todo = ws.read_with(cx, |w, _| w.todo.clone());
+            cx.simulate_keystrokes("n");
+            draw(cx);
+            cx.simulate_input("call tomorrow");
+            draw(cx);
+            assert!(!todo.read_with(cx, |t, _| t.date_dropped()));
+            cx.simulate_keystrokes("alt-x");
+            draw(cx);
+            assert!(todo.read_with(cx, |t, _| t.date_dropped()));
+        }
+    });
+}
+
+#[test]
+fn o_in_the_usage_section_opens_a_row() {
+    big_stack(|| {
+        for style in STYLES {
+            let row = FakeState::sample().rows[0].clone();
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open(&mut app);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            let to = pabrica_core::Route::Settings(Some("usage".into()));
+            ws.update_in(cx, |w, window, cx| w.go(to, window, cx));
+            draw(cx);
+            let settings = ws.read_with(cx, |w, _| w.settings.clone());
+            settings.update(cx, |p, cx| {
+                p.usage = Some(pabrica_core::UsageSummary {
+                    range: Default::default(),
+                    totals: Default::default(),
+                    by_model: vec![],
+                    by_operation: vec![],
+                    by_row: vec![pabrica_core::UsageGroup {
+                        key: row.id.0.clone(),
+                        label: "R1".into(),
+                        totals: Default::default(),
+                    }],
+                    by_day: vec![],
+                });
+                cx.notify();
+            });
+            draw(cx);
+            cx.simulate_keystrokes("o");
+            draw(cx);
+            cx.simulate_keystrokes("enter");
+            draw(cx);
+            let pane = ws.read_with(cx, |w, _| w.detail.as_ref().map(|d| d.0.clone()));
+            let target = pane
+                .expect("a pane")
+                .read_with(cx, |p, _| p.target().clone());
+            assert_eq!(target, crate::detail::DetailTarget::Row(row.id));
         }
     });
 }

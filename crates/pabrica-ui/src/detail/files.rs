@@ -91,7 +91,9 @@ gpui::actions!(
         ToggleProblems,
         PeekDefinition,
         CloseReferences,
+        PickReference,
         ToggleChanges,
+        PickChanged,
         CloseFile,
         FindHere,
         UseUnsaved,
@@ -160,6 +162,7 @@ const SAVE_KEYS: &str = if cfg!(target_os = "macos") {
 };
 
 const CHANGES_KEYS: &str = "ctrl-shift-g";
+const CHANGED_KEYS: &str = "ctrl-alt-g";
 const PROBLEMS_KEYS: &str = "alt-shift-m";
 const OUTLINE_KEYS: &str = "alt-o";
 const WRAP_KEYS: &str = "alt-z";
@@ -171,6 +174,7 @@ pub(super) const CLOSE_KEYS: &str = "ctrl-f4";
 const REFS_KEYS: &str = "alt-shift-f12";
 const PEEK_KEYS: &str = "alt-f12";
 const USE_KEYS: &str = "alt-u";
+const PICK_REF_KEYS: &str = "alt-shift-r";
 const LEAVE_KEYS: &str = "alt-shift-u";
 const DELETE_KEYS: &str = "alt-shift-d";
 
@@ -547,7 +551,9 @@ impl FilesView {
                 KeyBinding::new("shift-f8", PrevProblem, Some(CONTEXT)),
                 KeyBinding::new(PEEK_KEYS, PeekDefinition, Some(CONTEXT)),
                 KeyBinding::new(REFS_KEYS, CloseReferences, Some(CONTEXT)),
+                KeyBinding::new(PICK_REF_KEYS, PickReference, Some(CONTEXT)),
                 KeyBinding::new(CHANGES_KEYS, ToggleChanges, Some(CONTEXT)),
+                KeyBinding::new(CHANGED_KEYS, PickChanged, Some(CONTEXT)),
                 KeyBinding::new("/", FindHere, Some(TREE)),
             ]);
         }
@@ -1477,6 +1483,13 @@ impl FilesView {
     }
 
     #[cfg(test)]
+    pub(crate) fn root_for_test(&mut self, root: &Path, cx: &mut Context<Self>) {
+        self.root = Some(root.to_owned());
+        self.rebuild_tree(cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
     pub(crate) fn focus_for_test(&self, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.editor.clone().unwrap();
         editor.update(cx, |e, cx| e.focus(window, cx));
@@ -1862,6 +1875,29 @@ impl FilesView {
         }
     }
 
+    fn pick_reference(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Refs::Found(hits)) = &self.refs else {
+            return;
+        };
+        let item = |h: &RefHit| {
+            let (me, h) = (cx.entity().downgrade(), h.clone());
+            crate::link_picker::Item {
+                label: format!("{}:{}  {}", self.rel(&h.path), h.at.line + 1, h.line.trim()),
+                does: std::rc::Rc::new(move |w, cx| {
+                    let at = Some(At::Lsp(h.at));
+                    let _ = me.update(cx, |v, cx| {
+                        v.focus_editor = true;
+                        v.open_at(h.path.clone(), at, w, cx)
+                    });
+                }),
+            }
+        };
+        let items: Vec<_> = hits.iter().map(item).collect();
+        if !items.is_empty() {
+            crate::link_picker::open_titled("References", items, true, window, cx);
+        }
+    }
+
     fn render_refs(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let refs = self.refs.as_ref()?;
         let theme = cx.theme().clone();
@@ -1869,7 +1905,10 @@ impl FilesView {
             Refs::Loading => "Finding references…".to_string(),
             Refs::Failed(e) => format!("Could not find references: {e}"),
             Refs::Found(h) if h.is_empty() => "No references.".into(),
-            Refs::Found(h) => format!("{} references", h.len()),
+            Refs::Found(h) => {
+                let key = crate::keymap::display_keys(PICK_REF_KEYS);
+                format!("{} references ({key} picks one)", h.len())
+            }
         };
         let mut list = v_flex();
         if let Refs::Found(hits) = refs {
@@ -2268,6 +2307,8 @@ impl Render for FilesView {
                 cx.notify();
             }))
             .on_action(cx.listener(|v, _: &ToggleChanges, w, cx| v.toggle_changes(w, cx)))
+            .on_action(cx.listener(|v, _: &PickChanged, w, cx| v.pick_changed(w, cx)))
+            .on_action(cx.listener(|v, _: &PickReference, w, cx| v.pick_reference(w, cx)))
             .on_action(cx.listener(|v, _: &CloseFile, w, cx| v.close_file(vim::Close::Ask, w, cx)))
             .on_action(cx.listener(|v, _: &FindHere, w, cx| v.find_here(w, cx)))
             .child(
