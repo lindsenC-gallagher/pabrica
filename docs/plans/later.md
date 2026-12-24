@@ -356,3 +356,7 @@ Ideas and leftovers we agreed to park. Newest first.
 - **Ask Claude reads your clones (2026-12-24).** The user: "prefer using the clone in C:\\Dev. Pull latest main always". **Done.** `docs/specs/chat.md`, "Research in my own clones".
 - **Improve pabrica from Ask Claude (2026-12-24).** The user: "allow self improvement via ask claude". A `pabrica` row with one dev task that closes itself. **Done.** `docs/specs/chat.md`, "Improve pabrica from a chat".
 - **Clean up build output when disk space is low (2026-12-24).** The user: "install cargo sweep but no daily task just an instruction". **Done** in `docs/AGENTS.md`. `cargo sweep` 0.8.0 finds nothing with Cargo 1.100, so the instruction uses `cargo clean --target-dir`.
+- **Security, architect and tester review (2026-12-24).** The user: "queue at the end a security, architect, tester agents and autofix the findings". **Done.** The findings are fixed in 667a299, 069ba0a, 58622fb, 68a3084 and d2180df to d4cd077.
+- **A block cursor in panes, as in vim (2026-12-24).** The user: "highlights a single character but still can see it". **Done** in ecd4f6f. `docs/specs/board.md`.
+- **The values of a chart by key.** Hovering a chart shows its values at that time, and no key does. It needs a cursor on the chart that `h` and `l` move.
+- **Select part of a log line by key.** Keys copy whole lines, messages and values on Logs and DevOps. A part of a line still needs the mouse there.
