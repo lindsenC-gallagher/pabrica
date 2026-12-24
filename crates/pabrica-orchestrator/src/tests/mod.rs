@@ -456,6 +456,9 @@ impl Provider for FakeProvider {
                 snapshot: d.snapshot.clone(),
                 mine: false,
                 asked: pabrica_core::ghplus::Asked::Me,
+                bot: true,
+                replied: false,
+                pushed: false,
             })
             .collect())
     }

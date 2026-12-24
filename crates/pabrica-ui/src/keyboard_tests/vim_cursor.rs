@@ -202,6 +202,83 @@ fn the_key_sheet_has_the_block_too() {
 }
 
 #[test]
+fn ask_claude_scrolls_from_its_last_line_as_soon_as_i_leave_the_box() {
+    big_stack(|| {
+        for style in STYLES {
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open(&mut app);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            cx.dispatch_action(keymap::NewChat);
+            settle(cx);
+            let chat = ws.read_with(cx, |w, _| w.chat_panel.clone());
+            let messages: Vec<_> = (0..12)
+                .map(|i| {
+                    serde_json::json!({ "id": format!("m{i}"), "chat": "c1", "role": "assistant",
+                        "text_md": "A line.\n\n".repeat(20), "at": "2026-12-24T00:00:00Z" })
+                })
+                .collect();
+            let detail = serde_json::json!({
+                "chat": { "id": "c1", "title": "t", "session": "s",
+                    "updated_at": "2026-12-24T00:00:00Z" },
+                "messages": messages,
+            });
+            chat.update(cx, |c, cx| {
+                c.convo.load(serde_json::from_value(detail).unwrap());
+                c.scroll.scroll_to_bottom();
+                cx.notify();
+            });
+            settle(cx);
+            let y = |cx: &mut VisualTestContext| {
+                chat.read_with(cx, |c, _| c.scroll.offset().y.as_f32())
+            };
+            let bottom = y(cx);
+            assert!(bottom < -500., "{bottom}");
+            match style {
+                KeymapStyle::Vim => cx.simulate_keystrokes("escape"),
+                // Esc closes the panel in this style, so Tab is the way out of the box.
+                KeymapStyle::Default => {
+                    cx.update(|window, cx| window.focus(&chat.focus_handle(cx), cx))
+                }
+            }
+            settle(cx);
+            assert!((y(cx) - bottom).abs() < 60., "the view does not jump");
+            cx.simulate_keystrokes("k k k k k k k k k k k k k k k k k k k k k k k k k k k k k k");
+            settle(cx);
+            let up = y(cx);
+            assert!(up > bottom + 100., "k scrolls up: {bottom} to {up}");
+            cx.simulate_keystrokes("j j j j j j j j j j j j j j j j j j j j j j j j j j j j j j");
+            settle(cx);
+            assert!(y(cx) < up - 100., "j scrolls down");
+        }
+    });
+}
+
+#[test]
+fn a_new_chat_is_not_replaced_by_the_last_one() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        let chat = ws.read_with(cx, |w, _| w.chat_panel.clone());
+        let empty = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |c, _| c.is_new() && c.convo.chat.is_none())
+        };
+        cx.dispatch_action(keymap::NewChat);
+        settle(cx);
+        assert!(empty(cx));
+        // As after a restart, when the last chat loads late.
+        chat.update(cx, |c, cx| c.load_latest(cx));
+        settle(cx);
+        assert!(empty(cx));
+        ws.update_in(cx, |w, window, cx| {
+            w.close_chat(window, cx);
+            w.open_chat(window, cx);
+        });
+        settle(cx);
+        assert!(empty(cx), "still the new one");
+    });
+}
+
+#[test]
 fn ask_claude_reads_its_messages_letter_by_letter_in_vim_style() {
     big_stack(|| {
         use crate::chat::Stop;

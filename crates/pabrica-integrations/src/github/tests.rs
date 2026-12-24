@@ -1484,7 +1484,54 @@ async fn inbox_glances_are_one_light_query_kept_for_a_while() {
     assert_eq!(fake.count(Method::Post, GQL), 1);
     let sent = fake.requests().into_iter().find(|r| r.url == GQL).unwrap();
     let sent = String::from_utf8_lossy(sent.body.as_deref().unwrap_or_default()).into_owned();
-    assert!(!sent.contains("reviewThreads") && !sent.contains("comments"));
+    assert!(!sent.contains("body"), "who and when, not what");
+}
+
+#[tokio::test]
+async fn an_inbox_glance_knows_bots_and_what_the_author_did_after_me() {
+    let fake = FakeTransport::new();
+    quiet(&fake);
+    let said = |who: &str, day: u32| {
+        serde_json::json!({
+            "author": { "login": who, "__typename": "User" },
+            "createdAt": format!("2026-12-{day:02}T09:00:00Z")
+        })
+    };
+    let node = |author: &str, kind: &str, pushed: u32, talk: Value, threads: Value, my: Value| {
+        serde_json::json!({ "pullRequest": {
+            "title": "Lock the door", "url": "https://github.com/acme/web/pull/1", "state": "OPEN",
+            "isDraft": false, "mergeable": "MERGEABLE", "updatedAt": "2026-12-16T09:30:00Z",
+            "headRefOid": "a1", "headRefName": "x", "baseRefName": "main",
+            "author": { "login": author, "__typename": kind },
+            "commits": { "nodes": [{ "commit": { "committedDate": format!("2026-12-{pushed:02}T08:00:00Z") } }] },
+            "talk": { "nodes": talk },
+            "threads": { "nodes": [{ "talk": { "nodes": threads } }] },
+            "said": { "nodes": my }
+        } })
+    };
+    let none = || serde_json::json!([]);
+    let body = serde_json::json!({ "data": {
+        "p0": node("renovate", "Bot", 9, none(), none(), none()),
+        "p1": node("snyk-io-au", "User", 9, none(), none(), none()),
+        "p2": node("sam", "User", 1, serde_json::json!([said("octo-me", 3)]), serde_json::json!([said("sam", 4)]), none()),
+        "p3": node("sam", "User", 9, none(), serde_json::json!([said("sam", 2)]), serde_json::json!([said("octo-me", 3)])),
+        "p4": node("sam", "User", 1, serde_json::json!([said("kim", 9), said("octo-me", 3)]), none(), none()),
+    } });
+    fake.on(Method::Post, GQL, json(200, &body.to_string()));
+    let prs: Vec<_> = (1..=5).map(|n| pr("acme/web", n)).collect();
+    let got = provider(&fake).pr_glances(&prs).await.unwrap();
+    let got: Vec<_> = got.iter().map(|g| (g.bot, g.replied, g.pushed)).collect();
+    assert_eq!(
+        got,
+        [
+            (true, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            // Someone else's reply is not the author's.
+            (false, false, false),
+        ]
+    );
 }
 
 /// The app's token could not see teams, so every team request read as nobody's (2026-12-23).

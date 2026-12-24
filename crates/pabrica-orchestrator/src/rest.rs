@@ -264,6 +264,9 @@ pub async fn send(
         }
         None => None,
     };
+    let request_headers = (r.headers.iter())
+        .map(|(k, v)| (hider.hide(k).0, sent_value(&hider, k, v)))
+        .collect();
     let start = Instant::now();
     let resp = http
         .send_raw(
@@ -299,6 +302,7 @@ pub async fn send(
         RestResponse {
             status: resp.status,
             headers,
+            request_headers,
             body,
             binary,
             size,
@@ -309,6 +313,15 @@ pub async fn send(
     });
     read.await
         .map_err(|e| EngineError::new(ErrorCode::Internal, e.to_string()))
+}
+
+/// A header's value to show: secrets of the keystore hidden, and one typed in plain text too.
+fn sent_value(hider: &Hider, name: &str, value: &str) -> String {
+    let shown = hider.hide(value).0;
+    match pabrica_http::looks_secret(name, &shown.replace(pabrica_http::HIDDEN, "")) {
+        true => pabrica_http::HIDDEN.into(),
+        false => hide_plain(&shown),
+    }
 }
 
 #[cfg(test)]
@@ -433,7 +446,10 @@ Content-Type: application/json
         assert_eq!((r.status, r.size, r.binary), (201, 8, false));
         assert_eq!(r.body, r#"{"id":7}"#);
         assert_eq!(r.request, "List cardholders");
-        // The reply never carries the filled-in request, so the secret stays in the engine.
+        let auth = (r.request_headers.iter()).find(|(k, _)| k == "Authorization");
+        let hidden = format!("GGL-API-KEY {}", pabrica_http::HIDDEN);
+        assert_eq!(auth.unwrap().1, hidden);
+        // The secret stays in the engine.
         assert!(!serde_json::to_string(&r).unwrap().contains("s3cret"));
     }
 

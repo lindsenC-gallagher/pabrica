@@ -533,6 +533,9 @@ pub enum Command {
     /// Open incidents from the last poll.
     #[serde(rename = "incident.list")]
     IncidentList,
+    /// The PagerDuty shift I am on now, if any.
+    #[serde(rename = "incident.on_call")]
+    IncidentOnCall,
     /// App window only: acknowledge or resolve an incident in PagerDuty by its PagerDuty id.
     #[serde(rename = "incident.set_status")]
     IncidentSetStatus { id: String, status: IncidentStatus },
@@ -615,9 +618,13 @@ pub enum Command {
     },
     #[serde(rename = "chat.set_allow_writes")]
     ChatSetAllowWrites { chat: ChatId, allow: bool },
-    /// The chat about a PR or work item, made on first use.
+    /// The chat about a PR or work item last used, made on first use. `fresh` starts another.
     #[serde(rename = "chat.for")]
-    ChatFor { target: EntityRef },
+    ChatFor {
+        target: EntityRef,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
+    },
     /// App window only: post a card's draft (with my edits in `body`), or reject it.
     #[serde(rename = "chat.approve")]
     ChatApprove {
@@ -1062,6 +1069,8 @@ pub const SOCKET_ACTIONS: &[&str] = &[
     "rest::NextFile",
     "rest::ToggleRaw",
     "rest::ToggleHeaders",
+    "rest::ToggleSide",
+    "rest::LeaveFull",
     "rest::CancelInput",
     "rest::FocusList",
     "rest::ListDown",
@@ -1587,6 +1596,11 @@ impl Command {
             Access::Read,
         ),
         m(
+            "incident.on_call",
+            "The PagerDuty shift you are on now, or null",
+            Access::Read,
+        ),
+        m(
             "incident.set_status",
             "App window only: acknowledge or resolve a PagerDuty incident",
             Access::WindowOnly,
@@ -1883,6 +1897,7 @@ impl Command {
             DevopsShowPod { .. } => "devops.show_pod",
             RestSend(_) => "rest.send",
             IncidentList => "incident.list",
+            IncidentOnCall => "incident.on_call",
             IncidentSetStatus { .. } => "incident.set_status",
             PagerdutyTest { .. } => "pagerduty.test",
             OrchestratorStatus => "orchestrator.status",
@@ -2147,6 +2162,7 @@ pub enum Reply {
     S3Text(Box<crate::devops::S3Text>),
     Rest(Box<crate::rest::RestResponse>),
     Incidents(Vec<Incident>),
+    OnCall(Option<crate::incident::OnCall>),
     Terminal {
         id: TerminalId,
     },

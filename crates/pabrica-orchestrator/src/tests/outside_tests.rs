@@ -443,6 +443,7 @@ async fn the_buttons_of_the_browser_extension_ask_only_before_a_write_to_a_host(
     let buttons = [
         Command::ChatFor {
             target: EntityRef::Pr(pr.clone()),
+            fresh: false,
         },
         ask(&chat, "What does it do?"),
         Command::PrSkill {

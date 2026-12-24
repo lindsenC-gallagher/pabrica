@@ -1,52 +1,18 @@
-/* GitHub's own colour variables, so rows follow its light, dark and high-contrast themes. */
-[data-pabrica-tone="bad"] { box-shadow: inset 3px 0 0 var(--borderColor-danger-emphasis, light-dark(#cf222e, #da3633)); }
-[data-pabrica-tone="todo"] { box-shadow: inset 3px 0 0 var(--borderColor-attention-emphasis, light-dark(#9a6700, #9e6a03)); }
-[data-pabrica-tone="go"] { box-shadow: inset 3px 0 0 var(--borderColor-success-emphasis, light-dark(#1a7f37, #238636)); }
-
-/* A draft is grey all over. The colours are fixed so the text keeps 4.5 to 1 on both themes. */
-[data-pabrica-draft]:not([aria-selected="true"]) { background-color: light-dark(#e4e8ed, #212830); }
-[data-pabrica-draft]:not([aria-selected="true"]):hover { background-color: light-dark(#dde2e8, #2a313c); }
-[data-pabrica-draft],
-[data-pabrica-draft] :not(input, dialog, dialog *, [popover], [popover] *, [role="dialog"], [role="dialog"] *) {
-  color: light-dark(#4f5862, #a3abb5) !important;
-}
-[data-pabrica-draft] :not(input, img, dialog, dialog *, [popover], [popover] *, [role="dialog"], [role="dialog"] *) { background-color: transparent !important; }
-[data-pabrica-draft] [data-pabrica-strip] *::before { color: inherit !important; }
-[data-pabrica-draft] a:hover { color: light-dark(#0550ae, #79c0ff) !important; }
-
-/* A row that is one flex line: the strip goes on a line below. */
-[data-pabrica-wrap] { flex-wrap: wrap !important; }
-
-[data-pabrica-strip] {
-  display: flex;
-  flex: none;
-  box-sizing: border-box;
-  width: 100%;
-  grid-column: 1 / -1;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 14px;
-  margin: 4px 0 2px;
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 20px;
-  white-space: nowrap;
-  color: var(--fgColor-muted, light-dark(#59636e, #9198a1));
-}
-
-.pabrica-need { font-weight: 600; }
-.pabrica-need:not(.pabrica-wait) { padding: 0 8px; border-radius: 10px; }
-.pabrica-need.pabrica-wait { font-weight: 400; }
-.pabrica-need.pabrica-bad { color: var(--fgColor-danger, light-dark(#d1242f, #f85149)); background: var(--bgColor-danger-muted, light-dark(#ffebe9, #f851491a)); }
-.pabrica-need.pabrica-todo { color: var(--fgColor-attention, light-dark(#9a6700, #d29922)); background: var(--bgColor-attention-muted, light-dark(#fff8c5, #bb800926)); }
-.pabrica-need.pabrica-go { color: var(--fgColor-success, light-dark(#1a7f37, #3fb950)); background: var(--bgColor-success-muted, light-dark(#dafbe1, #2ea04326)); }
-
-.pabrica-chip { max-width: 34ch; overflow: hidden; text-overflow: ellipsis; color: inherit; }
-a.pabrica-chip:hover { color: var(--fgColor-accent, light-dark(#0969da, #4493f8)); text-decoration: underline; }
-.pabrica-chip::before { display: inline-block; margin-right: 4px; font-weight: 600; }
-.pabrica-chip.pabrica-bad { color: var(--fgColor-danger, light-dark(#d1242f, #f85149)); }
-.pabrica-chip.pabrica-bad::before { content: "\2715"; }
-.pabrica-chip.pabrica-todo { color: var(--fgColor-attention, light-dark(#9a6700, #d29922)); }
-.pabrica-chip.pabrica-todo::before { content: "!"; }
-.pabrica-chip.pabrica-go::before { content: "\2713"; color: var(--fgColor-success, light-dark(#1a7f37, #3fb950)); }
-.pabrica-chip.pabrica-busy::before { content: "\25CB"; color: var(--fgColor-attention, light-dark(#9a6700, #d29922)); }
+/* The colours of gh-plus (extension/content/styles.css): tints of GitHub's own palette, so dark mode follows. */
+[data-pabrica-row~="draft"]:not([aria-selected="true"]) { background: var(--bgColor-muted, light-dark(#f6f8fa, #151b23)) !important; }
+[data-pabrica-row~="draft"], [data-pabrica-row~="draft"] :is(a, span, div, p, h3, h4, relative-time) { color: var(--fgColor-muted, light-dark(#59636e, #9198a1)) !important; }
+[data-pabrica-row~="responded"]:not([aria-selected="true"]) { background: var(--bgColor-severe-muted, light-dark(#fff1e5, #db6d281a)) !important; }
+[data-pabrica-row~="responded"] { box-shadow: inset 3px 0 0 var(--fgColor-severe, light-dark(#bc4c00, #db6d28)) !important; }
+[data-pabrica-row~="reset"]:not([aria-selected="true"]) { background: var(--bgColor-success-muted, light-dark(#dafbe1, #2ea04326)) !important; }
+[data-pabrica-row~="reset"] { box-shadow: inset 3px 0 0 var(--fgColor-success, light-dark(#1a7f37, #3fb950)) !important; }
+[data-pabrica-row~="bot"]:not([aria-selected="true"]) { background: var(--bgColor-accent-muted, light-dark(#ddf4ff, #388bfd1a)) !important; }
+[data-pabrica-row~="bot"] { box-shadow: inset 3px 0 0 var(--fgColor-accent, light-dark(#0969da, #4493f8)) !important; }
+/* Last, so a stacked PR is yellow even when another colour applies. That colour's left bar is kept. */
+[data-pabrica-row~="stacked"]:not([aria-selected="true"]) { background: var(--bgColor-attention-muted, light-dark(#fff8c5, #bb800926)) !important; }
+/* gh-plus's buttons (.ghp-btn): one on each row, and one above the list. */
+[data-pabrica-review] { padding: 3px 10px; border-radius: 6px; font: 500 12px/20px inherit; font-family: inherit; white-space: nowrap; cursor: pointer; border: 1px solid var(--borderColor-default, light-dark(#d0d7de, #3d444d)); background: var(--bgColor-default, light-dark(#fff, #0d1117)) !important; color: var(--fgColor-default, light-dark(#1f2328, #f0f6fc)) !important; }
+[data-pabrica-review]:hover:enabled { background: var(--bgColor-muted, light-dark(#f6f8fa, #151b23)) !important; }
+[data-pabrica-review]:focus-visible { outline: 2px solid var(--fgColor-accent, light-dark(#0969da, #4493f8)); outline-offset: 1px; }
+[data-pabrica-review]:disabled { opacity: .55; cursor: not-allowed; }
+[data-pabrica-review="one"] { margin-left: 6px; vertical-align: middle; align-self: flex-start; flex: none; }
+[data-pabrica-bar] { display: flex; align-items: center; gap: 8px; padding: 8px 16px; font-size: 12px; color: var(--fgColor-muted, light-dark(#59636e, #9198a1)); }

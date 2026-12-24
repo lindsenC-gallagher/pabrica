@@ -21,11 +21,14 @@ pub struct RestSend {
     pub env: Option<String>,
 }
 
-/// What came back. Never holds the filled-in request, and a secret the server sends back is hidden.
+/// What came back. A secret in what was sent or came back is hidden.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
+    /// The request's own headers as sent, filled in.
+    #[serde(default)]
+    pub request_headers: Vec<(String, String)>,
     /// The body as text; a body that is not UTF-8 is shown lossily and `binary` is set.
     pub body: String,
     #[serde(default)]

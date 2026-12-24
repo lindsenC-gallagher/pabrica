@@ -134,7 +134,10 @@ mod tests {
     #[ignore = "starts a browser"]
     fn the_work_item_script_links_text_in_a_browser() {
         let page = include_str!("work_items_test.html")
-            .replace("/*KEYS*/", &super::super::keys::script(&Default::default()))
+            .replace(
+                "/*KEYS*/",
+                &super::super::keys::script(&Default::default(), true),
+            )
             .replace(
                 "/*SCRIPT*/",
                 &script(

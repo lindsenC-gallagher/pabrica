@@ -1151,6 +1151,14 @@ Open PagerDuty incidents from the last poll. Read-only.
 pabrica api incident.list
 ```
 
+#### `incident.on_call`
+
+The PagerDuty shift you are on now, or null. Read-only.
+
+```sh
+pabrica api incident.on_call
+```
+
 #### `incident.set_status`
 
 App window only: acknowledge or resolve a PagerDuty incident. Changes state.

@@ -87,7 +87,7 @@ Offsets are a number and a unit: `y`, `M`, `w`, `d`, `h`, `m`, `s` or `ms`. Cust
 
 ## The page
 
-Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Settings → General → **REST page** (`features.rest`, on by default) hides it and makes `rest.send` refuse.
+Open it with **Alt+P** (Space r in vim style), or **REST** in the sidebar. Settings → General → **REST page** (`features.rest`, on by default) hides it and makes `rest.send` refuse.
 
 - **Where the files are:** `<config>/rest/`, such as `~/.config/pabrica/rest/`. The top of the page shows the last two folders. Hover for the full path; right-click to copy it.
 - **Toolbar:** in a narrow window the buttons move to a second line, so every one stays on screen (`every_toolbar_button_fits_beside_the_sidebar_at_the_smallest_window`).
@@ -97,7 +97,7 @@ Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Setti
   - `.http` is added when you leave it out. A name in use, or one Windows cannot hold (`con`, `a|b`), is refused with the reason under the box. Another file is never overwritten.
   - Changing only the case works (`cc.http` to `CC.http`). The environments file keeps its name.
 - **Unsaved edits** stay when you open another file. The file shows ` *` in the list until you open it again and save it. Closing pabrica asks first, and a Windows logoff keeps them for the next start.
-- **Discard text that has no file:** a `name (recovered).http`, the environments template, or unsaved edits to a file that was deleted outside pabrica have only their text here, and closing pabrica asks about it each time. `Ctrl+Shift+Delete`, the **Discard** button, or right-click → **Discard** drops it. It asks first: `Alt+D` discards, Esc keeps. A file that is on disk has no Discard. The key acts on the open file, or on the list's cursor. An agent cannot run it through the API (tests `an_unsaved_file_that_was_never_on_disk_can_be_discarded`, `edits_to_a_file_deleted_outside_can_be_discarded`).
+- **Discard text that has no file:** a `name (recovered).http`, the environments template, or unsaved edits to a file that was deleted outside pabrica have only their text here, and closing pabrica asks about it each time. `Ctrl+Shift+Delete`, the **Discard** button, or right-click → **Discard** drops it. It asks first: `Alt+D` discards, Esc keeps. On a file that is on disk, the same key asks to delete it (below). The key acts on the open file, or on the list's cursor. An agent cannot run it through the API (tests `an_unsaved_file_that_was_never_on_disk_can_be_discarded`, `edits_to_a_file_deleted_outside_can_be_discarded`).
 - **Changed by something else** (an editor, git, OneDrive): pabrica watches the folder.
   - With no unsaved edits, the page shows the new text and keeps your cursor, and a note says so.
   - With unsaved edits, yours stay, and a note says the file changed or was deleted.
@@ -106,7 +106,13 @@ Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Setti
   - Closing pabrica asks first while a file has unsaved edits, open or not (`api-cli.md`, Closing with unsaved text).
 - **Middle:** the whole file in an editor. Send uses the request in the cursor's `###` block, and the text as it stands, saved or not.
 - **Keystore row:** the picked environment's `{ "keystore": key }` names, each set or missing (`secret.status`). **Set** or **Replace** opens a masked box that stores the value with `secret.set`. The page never shows or keeps a value. In the box, the first Esc leaves it, and `i` goes back. Esc again closes it, and asks first when a value is typed (`Alt+D` drops it, Esc keeps it). Set on another key asks too, and another environment is refused until you store or cancel the value (2026-12-23).
-- **Bottom:** status, time, size and the request's name. The body is pretty JSON with colours; **Raw** shows it as sent. **Headers** lists the response headers. **Save body** writes the body to a file you pick; a body that is not text cannot be saved.
+- **Response:** status, time, size and the request's name. (2026-12-24)
+  - **Pretty** (`Alt+R`) shows JSON with one field on each line, or the body as received. **Copy body** copies what shows. A body that is not text cannot be copied.
+  - **Headers** (`Alt+V`) lists the request headers as sent, then the response headers. A keystore secret or a value that looks like one shows as `••••••`.
+  - **Below or to the right** of the editor: `Alt+O`. Drag the line between them, or `Alt+Shift+Right` and `Alt+Shift+Left` make the pane with the keys bigger or smaller. Side and sizes are kept in `ui.rest`.
+  - **Full screen:** `Ctrl+Shift+M`. `Esc` goes back.
+- **Delete a file:** `Delete` in the list, `Ctrl+Shift+Delete` in the editor, or right-click. It asks first, and the file goes to the Recycle Bin with its history dropped. The environments file is not deleted here.
+- **Tests:** `the_response_fills_the_page_moves_beside_the_editor_and_resizes_by_key`, `a_key_deletes_a_file_after_a_question`.
 - **Make secret:** `Alt+M`, or right-click → **Make secret**, on a value in Environments moves it to the keystore as `rest:<environment>:<name>` and leaves the reference in the file. On an `@name = value` line in a `.http` file it goes to the picked environment, and the line is removed. The other environments no longer have that variable, so the note names them.
   1. pabrica stores the value, then asks `secret.status` whether it is there. Only then does the file change. If a step fails, the file is as it was.
   2. A keystore entry that already has a value is replaced only after you say so, and the question names the variable and environment it is for. Two names that differ only in case get two entries (`rest:Dev:token-2`), as Windows takes them for one.
@@ -137,16 +143,19 @@ Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Setti
 | Alt+N | New request at the end of the file |
 | Ctrl+Alt+N | New `.http` file |
 | F2 | Rename the open file |
-| Ctrl+Shift+Delete | Discard unsaved text whose file is not on disk |
 | Ctrl+Shift+E | Move the keys to the list |
 | Ctrl+Space | Suggestions at the cursor (insert mode in vim) |
 | Alt+Q | What the variable at the cursor is (`K` in vim's normal mode) |
 | Alt+M | Make secret: move the value at the cursor to the keystore, or go to the first one marked |
 | Alt+E | Next environment |
 | Alt+F | Next file |
-| Alt+R | Raw body on or off |
+| Alt+R | One field a line, or the body as received |
 | Alt+V | Headers or body |
-| Ctrl+Shift+S | Save the response body to a file |
+| Ctrl+Shift+S | Copy the response body |
+| Alt+O | Response below or to the right |
+| Ctrl+Shift+M | Response on the whole page, and back (Esc too) |
+| Alt+Shift+Right, Alt+Shift+Left | The pane with the keys bigger or smaller |
+| Delete (in the list), Ctrl+Shift+Delete | Delete the file, after a question |
 
 ### Moving around by key
 
@@ -173,7 +182,7 @@ pabrica api rest.send '{"file":"cc.http","name":"List cardholders","env":"dev"}'
 1. The engine reads the file (or the `text` the window sends), picks the request by `name` or index `request`, and reads `http-client.env.json`.
 2. It fills in the variables. A `{ "keystore": key }` value is read from the keystore here, and only here.
 3. It sends through pabrica's own HTTP client, so `network.proxy` applies and the OS certificate store is trusted (private CAs included).
-4. The reply holds status, headers, body, size, time and the request's label. It never holds the filled-in URL or headers.
+4. The reply holds status, headers, body, size, time and the request's label. It holds the request headers with every secret hidden, and never the filled-in URL.
 
 Rules:
 

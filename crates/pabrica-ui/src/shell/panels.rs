@@ -89,7 +89,17 @@ impl Workspace {
 
     /// Moves focus to the sidebar list, expanding it first.
     pub(super) fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if panel::panels(cx).sidebar.collapsed {
+            self.sidebar_peek.set(true);
+        }
         self.sidebar.update(cx, |s, cx| s.focus_list(window, cx));
+    }
+
+    /// Collapses the sidebar again when only its key opened it, as the keys leave it.
+    pub(super) fn end_peek(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_peek.take() {
+            panel::set_sidebar_collapsed(true, window, cx);
+        }
     }
 
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -589,6 +599,10 @@ impl Workspace {
                 ws.prs.update(cx, |p, cx| p.set_config(&config, window, cx));
                 let vim = keymap::editor_vim_from_config(&config);
                 ws.rest.update(cx, |r, cx| r.set_vim(vim, cx));
+                let split = config.pointer("/ui/rest").cloned();
+                let split = split.and_then(|v| serde_json::from_value(v).ok());
+                ws.rest
+                    .update(cx, |r, cx| r.set_split(split.unwrap_or_default(), cx));
                 let books = config.pointer("/features/runbooks") == Some(&true.into());
                 ws.devops.update(cx, |d, cx| d.set_runbooks(books, cx));
                 if starting {

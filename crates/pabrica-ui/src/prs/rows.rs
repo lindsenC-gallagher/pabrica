@@ -1,171 +1,50 @@
-//! pabrica's own lines on GitHub's PR lists: what each PR needs from me, checks, review, base
-//! and work item. The page is untrusted: it may only name PR links, and gets back plain text.
+//! The colour of each row on GitHub's PR lists, as in gh-plus. The page is untrusted: it may only name PR links, and gets back plain text.
 
 use std::collections::HashMap;
 
-use pabrica_core::ghplus::{InboxRow, MAX_INBOX_ROWS, PrNeed};
-use pabrica_core::{
-    CheckRollup, Command, EngineHandle, Mergeable, PrRef, PrState, Reply, ReviewDecision,
-};
+use pabrica_core::ghplus::{ClaudeReview, InboxRow, MAX_INBOX_ROWS, PrNeed, PrNews};
+use pabrica_core::{Command, EngineHandle, NewRow, PrRef, PrState, Reply, RowKind};
 use serde_json::{Value, json};
 
 use super::{InboxMode, is_pr_url};
 use crate::webview;
 
-/// How a word or a row looks. `Bad`, `Todo` and `Go` on a row mean it is my move.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone {
-    Bad,
-    Todo,
-    Go,
-    Busy,
-    Wait,
-}
-
-impl Tone {
-    /// The tail of its `pabrica-` class in `rows.css`.
-    fn class(self) -> &'static str {
-        match self {
-            Tone::Bad => "bad",
-            Tone::Todo => "todo",
-            Tone::Go => "go",
-            Tone::Busy => "busy",
-            Tone::Wait => "wait",
-        }
+/// How a row is filled, by its marks in `rows.css`, and why. All the page learns about a PR.
+pub fn card(r: &InboxRow) -> Value {
+    let mut marks = Vec::new();
+    match r.news {
+        Some(PrNews::Reset) => marks.push("reset"),
+        Some(PrNews::Responded) => marks.push("responded"),
+        // News matters more than being a draft.
+        None if r.draft => marks.push("draft"),
+        None => {}
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Chip {
-    pub tone: Tone,
-    pub text: String,
-    pub href: Option<String>,
-    /// The fact GitHub's own row may show too; the script then leaves the chip out.
-    pub fact: Option<&'static str>,
-}
-
-impl Chip {
-    fn new(tone: Tone, text: impl Into<String>) -> Self {
-        Self {
-            tone,
-            text: text.into(),
-            href: None,
-            fact: None,
-        }
-    }
-
-    fn of(self, fact: &'static str) -> Self {
-        Self {
-            fact: Some(fact),
-            ..self
-        }
-    }
-}
-
-/// All the page learns about a PR.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Card {
-    pub tone: Tone,
-    /// `None` when I have nothing to do, or pabrica cannot know that I do.
-    pub need: Option<&'static str>,
-    pub chips: Vec<Chip>,
-    /// Only used where GitHub's row has no PR icon to tell a draft by.
-    pub draft: bool,
-}
-
-impl Card {
-    fn to_json(&self) -> Value {
-        let chips: Vec<Value> = self
-            .chips
-            .iter()
-            .map(|c| json!({ "tone": c.tone.class(), "text": c.text, "href": c.href, "fact": c.fact }))
-            .collect();
-        json!({ "tone": self.tone.class(), "need": self.need, "chips": chips, "draft": self.draft })
-    }
-}
-
-fn need(n: PrNeed) -> (Tone, Option<&'static str>) {
-    let (tone, text) = match n {
-        PrNeed::FixChecks => (Tone::Bad, "Fix the checks"),
-        PrNeed::FixConflict => (Tone::Bad, "Fix the conflict"),
-        PrNeed::AddressChanges => (Tone::Bad, "Make the changes"),
-        PrNeed::AnswerComments => (Tone::Todo, "Answer comments"),
-        PrNeed::UpdateBranch => (Tone::Todo, "Update the branch"),
-        PrNeed::Review => (Tone::Todo, "Review it"),
-        PrNeed::TeamReview => (Tone::Todo, "Team review"),
-        PrNeed::ReviewAgain => (Tone::Todo, "Review it again"),
-        PrNeed::ReadReplies => (Tone::Todo, "Read the replies"),
-        PrNeed::Merge => (Tone::Go, "Merge it"),
-        PrNeed::FinishDraft => (Tone::Wait, "Your draft"),
-        PrNeed::WaitForChecks => (Tone::Wait, "Waiting for checks"),
-        PrNeed::WaitForReview => (Tone::Wait, "Waiting for review"),
-        PrNeed::WaitForAuthor => (Tone::Wait, "Waiting for author"),
-        PrNeed::IApproved => (Tone::Wait, "You approved"),
-        PrNeed::TheirDraft => (Tone::Wait, "Still a draft"),
-        PrNeed::InQueue => (Tone::Wait, "In merge queue"),
-        PrNeed::Nothing => return (Tone::Wait, None),
-        PrNeed::Merged => (Tone::Wait, "Merged"),
-        PrNeed::Closed => (Tone::Wait, "Closed"),
-    };
-    (tone, Some(text))
-}
-
-/// The row's words, always in the same order: checks, review, base, comments, work item.
-pub fn card(r: &InboxRow) -> Card {
-    let (tone, need) = need(r.need);
-    let mut chips = Vec::new();
-    if r.state == PrState::Open {
-        match r.checks {
-            CheckRollup::Failure => chips.push(Chip::new(Tone::Bad, "Checks fail").of("checks")),
-            CheckRollup::Pending => {
-                chips.push(Chip::new(Tone::Busy, "Checks running").of("checks"))
-            }
-            CheckRollup::Success => chips.push(Chip::new(Tone::Go, "Checks pass").of("checks")),
-            CheckRollup::None => {}
-        }
-        match r.review {
-            ReviewDecision::ChangesRequested => {
-                chips.push(Chip::new(Tone::Bad, "Changes requested").of("review"));
-            }
-            ReviewDecision::Approved => chips.push(Chip::new(Tone::Go, "Approved").of("review")),
-            ReviewDecision::ReviewRequired => {
-                chips.push(Chip::new(Tone::Busy, "Needs approval").of("review"));
-            }
-            ReviewDecision::None => {}
-        }
-        match r.mergeable {
-            Mergeable::Conflict => chips.push(Chip::new(
-                Tone::Bad,
-                format!("Conflicts with {}", r.base_branch),
-            )),
-            Mergeable::Behind => {
-                chips.push(Chip::new(Tone::Todo, format!("Behind {}", r.base_branch)));
-            }
-            _ if r.stacked => chips.push(Chip::new(Tone::Wait, format!("On {}", r.base_branch))),
-            _ => {}
-        }
-        match r.open_threads {
-            0 => {}
-            1 => chips.push(Chip::new(Tone::Wait, "1 open comment")),
-            n => chips.push(Chip::new(Tone::Wait, format!("{n} open comments"))),
-        }
-    }
-    if let Some(w) = &r.work_item {
-        let mut text = format!("{} {}", w.kind.as_deref().unwrap_or("Work item"), w.id);
-        if let Some(state) = &w.state {
-            text.push_str(&format!(" ({state})"));
-        }
-        chips.push(Chip {
-            href: w.url.clone().filter(|u| webview::web_scheme(u)),
-            ..Chip::new(Tone::Wait, text)
-        });
-    }
-    Card {
-        tone,
-        need,
-        chips,
-        draft: matches!(r.need, PrNeed::FinishDraft | PrNeed::TheirDraft),
-    }
+    marks.extend(r.bot.then_some("bot"));
+    marks.extend(r.stacked.then_some("stacked"));
+    let stacked = r.stacked.then(|| {
+        format!(
+            "Stacked on {}, so review the PR at the bottom of the stack first.",
+            r.base_branch
+        )
+    });
+    let why: Vec<String> = [
+        stacked,
+        r.why.clone(),
+        r.draft.then(|| "Draft.".into()),
+        r.bot.then(|| "Opened by a bot.".into()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    // A merged or closed PR has nothing left to review.
+    let review = (r.state == PrState::Open).then(|| match &r.claude {
+        None => json!({ "state": "none" }),
+        Some(ClaudeReview::Queued) => json!({ "state": "queued" }),
+        Some(ClaudeReview::Running) => json!({ "state": "running" }),
+        Some(ClaudeReview::Failed { .. }) => json!({ "state": "failed" }),
+        Some(ClaudeReview::Done { findings }) => json!({ "state": "done", "count": findings }),
+    });
+    json!({ "marks": marks, "why": why.join(" "), "review": review })
 }
 
 /// The PR a page's link names, once per account that reads its host.
@@ -201,6 +80,46 @@ fn distance(r: &InboxRow) -> u8 {
 
 /// A card per URL the page asked about; URLs that are not PRs, or not known, are left out.
 pub async fn cards(engine: &EngineHandle, urls: &[String], mode: &InboxMode) -> Option<Value> {
+    let rows = read(engine, urls, mode).await?;
+    let cards = rows.iter().map(|(u, r)| (u.clone(), card(r)));
+    Some(Value::Object(cards.collect()))
+}
+
+/// What starts Claude's review of each of these PRs that has none yet: a PR review row on the
+/// board, or another try of the review that failed.
+pub async fn reviews(
+    engine: &EngineHandle,
+    urls: &[String],
+    mode: &InboxMode,
+) -> Option<Vec<Command>> {
+    let rows = read(engine, urls, mode).await?;
+    let mut prs = std::collections::HashSet::new();
+    let todo = rows
+        .into_iter()
+        .filter(|(_, r)| r.state == PrState::Open && prs.insert(r.pr.clone()));
+    let commands = todo.filter_map(|(url, r)| match r.claude {
+        None => {
+            // The row takes the PR's title once it loads.
+            let mut new = NewRow::new(RowKind::PrReview, url);
+            new.pr = Some(r.pr);
+            Some(Command::RowCreate(new))
+        }
+        Some(ClaudeReview::Failed { task }) => Some(Command::TaskRetry {
+            id: task,
+            note: None,
+            fresh: false,
+        }),
+        Some(_) => None,
+    });
+    Some(commands.collect())
+}
+
+/// What pabrica knows of each PR the page named.
+async fn read(
+    engine: &EngineHandle,
+    urls: &[String],
+    mode: &InboxMode,
+) -> Option<Vec<(String, InboxRow)>> {
     let mut asked: Vec<(&String, Vec<PrRef>)> = urls
         .iter()
         .take(MAX_INBOX_ROWS)
@@ -225,32 +144,39 @@ pub async fn cards(engine: &EngineHandle, urls: &[String], mode: &InboxMode) -> 
         };
         rows.extend(got.into_iter().map(|r| (r.pr.clone(), r)));
     }
-    let out: serde_json::Map<String, Value> = asked
-        .iter()
-        .filter_map(|(u, prs)| {
-            let best = prs
-                .iter()
-                .filter_map(|p| rows.get(p))
-                .min_by_key(|r| distance(r))?;
-            Some(((*u).clone(), card(best).to_json()))
-        })
-        .collect();
-    Some(Value::Object(out))
+    let best = asked.iter().filter_map(|(u, prs)| {
+        let of = prs.iter().filter_map(|p| rows.get(p));
+        Some(((*u).clone(), of.min_by_key(|r| distance(r))?.clone()))
+    });
+    Some(best.collect())
 }
 
 /// The script that hands `cards` to the page. It names the hosts it may run on, since the
 /// page may have gone elsewhere while the engine worked.
 pub fn answer_script(id: &str, cards: Option<Value>, mode: &InboxMode) -> String {
+    let args = format!("({}, {})", Value::from(id), cards.unwrap_or(Value::Null));
+    on_page(&args, mode)
+}
+
+/// Makes the page read every row again.
+pub fn refresh_script(mode: &InboxMode) -> String {
+    on_page(".refresh()", mode)
+}
+
+/// Presses a review button in the page: of the selected row, or the one above the list.
+pub fn press_script(all: bool, mode: &InboxMode) -> String {
+    on_page(&format!(".press({all})"), mode)
+}
+
+fn on_page(call: &str, mode: &InboxMode) -> String {
     let here: Vec<String> = mode
         .hosts
         .iter()
         .map(|h| format!("location.hostname === {}", Value::from(h.as_str())))
         .collect();
     format!(
-        "if (({}) && window.__pabricaPrRows) window.__pabricaPrRows({}, {});",
+        "if (({}) && window.__pabricaPrRows) window.__pabricaPrRows{call};",
         here.join(" || "),
-        Value::from(id),
-        cards.unwrap_or(Value::Null)
     )
 }
 

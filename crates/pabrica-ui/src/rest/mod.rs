@@ -22,7 +22,9 @@ use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 use pabrica_core::rest::{RestResponse, RestSend};
 use pabrica_core::{Command, EngineHandle, Reply, SecretKey};
 
@@ -32,7 +34,8 @@ use crate::detail::files::{
     vim_editor,
 };
 use crate::keymap::{
-    FocusPaneLeft, FocusPaneNext, FocusPanePrev, FocusPaneRight, HalfPageDown, HalfPageUp,
+    ActiveKeys, FocusPaneLeft, FocusPaneNext, FocusPanePrev, FocusPaneRight, HalfPageDown,
+    HalfPageUp, NarrowPanel, ToggleModalDetail, WidenPanel,
 };
 use crate::shell::PaneStep;
 pub use assist::Assist;
@@ -50,7 +53,9 @@ gpui::actions!(
         NextFile,
         ToggleRaw,
         ToggleHeaders,
-        SaveResponse,
+        CopyBody,
+        ToggleSide,
+        LeaveFull,
         CancelInput,
         FocusList,
         ListDown,
@@ -95,7 +100,14 @@ const RAW_KEYS: &str = "alt-r";
 const HEADERS_KEYS: &str = "alt-v";
 /// The response headers.
 const HEADERS: &str = "RestHeaders";
-const SAVE_RESPONSE_KEYS: &str = "ctrl-shift-s";
+const COPY_BODY_KEYS: &str = "ctrl-shift-s";
+/// O for orientation.
+const SIDE_KEYS: &str = "alt-o";
+/// The response fills the page.
+const FULL_BOTH: &str = "RestPage RestFull";
+/// One key press makes a pane this much bigger or smaller.
+const SPLIT_STEP: f32 = 40.0;
+const MIN_PANE: f32 = 120.0;
 /// History lines shown under the open file.
 const HISTORY_SHOWN: usize = 10;
 
@@ -133,7 +145,13 @@ fn bind(cx: &mut App) {
         KeyBinding::new(FILE_KEYS, NextFile, c),
         KeyBinding::new(RAW_KEYS, ToggleRaw, c),
         KeyBinding::new(HEADERS_KEYS, ToggleHeaders, c),
-        KeyBinding::new(SAVE_RESPONSE_KEYS, SaveResponse, c),
+        KeyBinding::new(COPY_BODY_KEYS, CopyBody, c),
+        KeyBinding::new(SIDE_KEYS, ToggleSide, c),
+        KeyBinding::new("delete", Discard, Some(LIST)),
+        KeyBinding::new("escape", LeaveFull, Some("RestFull > Input")),
+        KeyBinding::new("escape", LeaveFull, Some("RestFull > RestHeaders")),
+        KeyBinding::new("alt-shift-right", WidenPanel, Some("RestEditor > Input")),
+        KeyBinding::new("alt-shift-left", NarrowPanel, Some("RestEditor > Input")),
         KeyBinding::new("escape", CancelInput, Some(INPUT_CONTEXT)),
     ]);
 
@@ -227,6 +245,13 @@ pub struct RestPage {
     headers_at: crate::reading_cursor::ReadingCursor,
     /// The body gets the keys once it is drawn again.
     body_keys: bool,
+    /// The response fills the page.
+    pub(crate) full: bool,
+    /// Where the response is and its size, from `ui.rest`.
+    split: pabrica_config::RestUiConfig,
+    below: Entity<ResizableState>,
+    beside: Entity<ResizableState>,
+    _save_split: Option<gpui::Task<()>>,
     /// The response had the keys when the page was last drawn.
     in_response: bool,
     new_file: Option<(Entity<InputState>, Subscription)>,
@@ -313,6 +338,11 @@ impl RestPage {
             headers_scroll: ScrollHandle::new(),
             headers_at: Default::default(),
             body_keys: false,
+            full: false,
+            split: Default::default(),
+            below: cx.new(|_| Default::default()),
+            beside: cx.new(|_| Default::default()),
+            _save_split: None,
             in_response: false,
             new_file: None,
             leave,
@@ -680,33 +710,16 @@ impl RestPage {
         }
     }
 
-    /// Saves the response body to a file the user picks.
-    pub(crate) fn save_response(&mut self, cx: &mut Context<Self>) {
-        // A body that is not text was decoded lossily, so a saved copy would be wrong.
+    /// Copies the body as it shows.
+    pub(crate) fn copy_body(&mut self, cx: &mut Context<Self>) {
+        // A body that is not text was decoded lossily, so a copy would be wrong.
         let Some(r) = self.response.as_ref().filter(|r| !r.binary) else {
             return;
         };
-        let body = r.body.clone();
-        let name = response_file_name(&r.request, &body);
-        let start = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| self.dir.clone());
-        let rx = cx.prompt_for_new_path(&start, Some(&name));
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = rx.await else {
-                return;
-            };
-            let note = match std::fs::write(&path, body) {
-                Ok(()) => format!("Saved the response to {}", path.display()),
-                Err(e) => format!("Could not save {}: {e}", path.display()),
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.note = Some(note);
-                cx.notify();
-            });
-        })
-        .detach();
+        let text = shown_body(&r.body, self.raw).0;
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        self.note = Some("Copied the body".into());
+        cx.notify();
     }
 
     /// Ctrl+S: writes the editor's text back to its file, making the folder if needed.
@@ -1355,6 +1368,126 @@ impl RestPage {
         out
     }
 
+    /// Where the response goes, from the config; a change of mine not saved yet wins.
+    pub(crate) fn set_split(
+        &mut self,
+        split: pabrica_config::RestUiConfig,
+        cx: &mut Context<Self>,
+    ) {
+        if self._save_split.is_none() && self.split != split {
+            self.split = split;
+            // Each keeps the size it was first drawn with.
+            self.below = cx.new(|_| Default::default());
+            self.beside = cx.new(|_| Default::default());
+            cx.notify();
+        }
+    }
+
+    fn save_split(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        self._save_split = Some(cx.spawn(async move |this, cx| {
+            let wait = std::time::Duration::from_millis(500);
+            cx.background_executor().timer(wait).await;
+            let Ok(split) = this.update(cx, |p, _| p.split) else {
+                return;
+            };
+            let patch = serde_json::json!({ "ui": { "rest": split } });
+            let _ = engine.call(Command::ConfigPatch { patch }).await;
+            let _ = this.update(cx, |p, _| p._save_split = None);
+        }));
+        cx.notify();
+    }
+
+    fn toggle_side(&mut self, cx: &mut Context<Self>) {
+        self.split.right = !self.split.right;
+        self.save_split(cx);
+    }
+
+    /// Keeps the response's size after a drag or a key.
+    fn note_split(&mut self, cx: &mut Context<Self>) {
+        let state = if self.split.right {
+            &self.beside
+        } else {
+            &self.below
+        };
+        let Some(size) = state.read(cx).sizes().get(1).copied() else {
+            return;
+        };
+        let size = Some(f32::from(size).round());
+        match self.split.right {
+            true => self.split.width = size,
+            false => self.split.height = size,
+        }
+        self.save_split(cx);
+    }
+
+    /// Makes the pane with the keys bigger (`by` 1) or smaller (-1). From the list, the key is the
+    /// side panel's, and this is false.
+    pub(crate) fn resize_pane(
+        &mut self,
+        by: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let by = match self.pane(window, cx) {
+            Pane::Editor if !self.full => -by,
+            Pane::Response if !self.full => by,
+            _ => {
+                cx.propagate();
+                return false;
+            }
+        };
+        let state = if self.split.right {
+            &self.beside
+        } else {
+            &self.below
+        };
+        state.clone().update(cx, |s, cx| {
+            if let Some(size) = s.sizes().get(1).copied() {
+                s.resize_panel(1, size + px(by * SPLIT_STEP), window, cx);
+            }
+        });
+        self.note_split(cx);
+        true
+    }
+
+    /// Puts the keys in the response.
+    fn focus_response(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.body_view {
+            _ if self.show_headers => window.focus(&self.headers_focus, cx),
+            Some(b) => b.clone().update(cx, |b, cx| b.focus(window, cx)),
+            None => self.body_keys = true,
+        }
+    }
+
+    /// Whether the keys are anywhere in the page.
+    pub(crate) fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    /// The response over the whole page, or back. False when there is no response to show.
+    pub(crate) fn toggle_full(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.response.is_none() || self.error.is_some() {
+            cx.propagate();
+            return false;
+        }
+        self.full = !self.full;
+        self.focus_response(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Whether the response still fills the page: going to another part of the page ends it.
+    fn still_full(&self, window: &Window, cx: &App) -> bool {
+        let editor = self.open.as_ref().map(|o| o.editor.focus_handle(cx));
+        let away = self.list_focus.contains_focused(window, cx)
+            || editor.is_some_and(|e| e.is_focused(window))
+            || self.new_file.is_some()
+            || self.secret_input.is_some()
+            || self.renaming.is_some();
+        self.full && self.response.is_some() && self.error.is_none() && (!away || self.body_keys)
+    }
+
     /// `change` shows the response in another way, and the keys in it stay in it.
     fn show_response(
         &mut self,
@@ -1395,18 +1528,22 @@ impl RestPage {
         let here = self.pane(window, cx);
         let at = panes.iter().position(|p| *p == here);
         let to = match step {
+            _ if self.full => None,
+            PaneStep::Left if here == Pane::Response && self.split.right => Some(Pane::Editor),
             PaneStep::Left if here != Pane::List => Some(Pane::List),
             PaneStep::Right if here == Pane::List => panes.get(1).copied(),
+            PaneStep::Right if here == Pane::Editor && self.split.right => {
+                panes.iter().copied().find(|p| *p == Pane::Response)
+            }
             PaneStep::Next => at.and_then(|i| panes.get(i + 1).copied()),
             PaneStep::Prev => at.and_then(|i| panes.get(i.checked_sub(1)?).copied()),
             _ => None,
         };
-        match (to, &self.body_view) {
-            (Some(Pane::List), _) => window.focus(&self.list_focus, cx),
-            (Some(Pane::Response), _) if self.show_headers => window.focus(&self.headers_focus, cx),
-            (Some(Pane::Response), Some(b)) => b.update(cx, |b, cx| b.focus(window, cx)),
-            (Some(_), _) => self.focus_editor(window, cx),
-            (None, _) => return cx.propagate(),
+        match to {
+            Some(Pane::List) => window.focus(&self.list_focus, cx),
+            Some(Pane::Response) => self.focus_response(window, cx),
+            Some(Pane::Editor) => self.focus_editor(window, cx),
+            None => return cx.propagate(),
         }
         cx.notify();
     }
@@ -1511,14 +1648,14 @@ impl RestPage {
                                         let _ = page
                                             .update(cx, |p, cx| p.start_rename(&name, window, cx));
                                     });
-                                let drop = PopupMenuItem::new("Discard")
+                                let label = if discard { "Discard" } else { "Delete" };
+                                let drop = PopupMenuItem::new(label)
                                     .action(Box::new(Discard))
                                     .on_click(move |_, window, cx| {
                                         let _ = page_
-                                            .update(cx, |p, cx| p.ask_discard(&name_, window, cx));
+                                            .update(cx, |p, cx| p.ask_delete(&name_, window, cx));
                                     });
-                                menu.when(!env, |m| m.item(rename))
-                                    .when(discard, |m| m.item(drop))
+                                menu.when(!env, |m| m.item(rename)).item(drop)
                             })
                             .into_any_element(),
                     }),
@@ -1726,7 +1863,7 @@ impl RestPage {
                         .ghost()
                         .child(hint(DISCARD_KEYS))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.ask_discard(&name, window, cx)
+                            this.ask_delete(&name, window, cx)
                         })),
                 )
             })
@@ -1820,22 +1957,22 @@ impl RestPage {
             .flex_wrap()
             .gap_1()
             .child(
-                Button::new("rest-save-response")
-                    .label("Save body")
+                Button::new("rest-copy-body")
+                    .label("Copy body")
                     .small()
                     .ghost()
                     .disabled(r.binary)
                     .tooltip(if r.binary {
-                        "The body is not text, so it cannot be saved as received"
+                        "The body is not text, so a copy would not be right"
                     } else {
-                        "Save the response body to a file"
+                        "Copy the body as it shows here"
                     })
-                    .child(hint(SAVE_RESPONSE_KEYS))
-                    .on_click(cx.listener(|this, _, _, cx| this.save_response(cx))),
+                    .child(hint(COPY_BODY_KEYS))
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_body(cx))),
             )
             .child(
                 Button::new("rest-headers")
-                    .label(format!("Headers ({})", r.headers.len()))
+                    .label("Headers")
                     .small()
                     .ghost()
                     .selected(self.show_headers)
@@ -1846,13 +1983,50 @@ impl RestPage {
             )
             .child(
                 Button::new("rest-raw")
-                    .label("Raw")
+                    .label("Pretty")
+                    .tooltip("JSON with one field on each line, or as it was received")
                     .small()
                     .ghost()
-                    .selected(self.raw)
+                    .selected(!self.raw)
                     .child(hint(RAW_KEYS))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.show_response(Self::flip_raw, window, cx)
+                    })),
+            )
+            .child(
+                Button::new("rest-side")
+                    .icon(match self.split.right {
+                        true => IconName::PanelBottom,
+                        false => IconName::PanelRight,
+                    })
+                    .tooltip(match self.split.right {
+                        true => "Show the response below the editor",
+                        false => "Show the response to the right of the editor",
+                    })
+                    .small()
+                    .ghost()
+                    .child(hint(SIDE_KEYS))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))),
+            )
+            .child(
+                Button::new("rest-full")
+                    .icon(match self.full {
+                        true => IconName::Minimize2,
+                        false => IconName::Maximize2,
+                    })
+                    .tooltip(match self.full {
+                        true => "Back to the editor (Esc)",
+                        false => "Only the response, on the whole page",
+                    })
+                    .small()
+                    .ghost()
+                    .children(
+                        ActiveKeys::get(cx)
+                            .label(&ToggleModalDetail)
+                            .map(|k| crate::keymap::key_hint(&k)),
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.toggle_full(w, cx);
                     })),
             );
         let summary = summary.child(buttons);
@@ -1862,7 +2036,15 @@ impl RestPage {
             if keyed {
                 list = list.child(self.headers_at.band(window.line_height(), true, cx));
             }
-            for (i, (k, v)) in r.headers.iter().enumerate() {
+            let title = |t: &'static str| div().font_weight(gpui::FontWeight::SEMIBOLD).child(t);
+            let own = r.request_headers.iter().map(Some);
+            let sent = [None].into_iter().chain(own);
+            let came = [None].into_iter().chain(r.headers.iter().map(Some));
+            for (i, line) in sent.chain(came).enumerate() {
+                let Some((k, v)) = line else {
+                    list = list.child(title(if i == 0 { "Request" } else { "Response" }));
+                    continue;
+                };
                 list = list.child(
                     h_flex()
                         .gap_2()
@@ -1874,6 +2056,12 @@ impl RestPage {
                         .child(SelectableText::new(("rest-h", i), v.clone())),
                 );
             }
+            let list = list.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Host, User-Agent, Accept and Content-Length are added to a request that does not set them."),
+            );
             let pane = div()
                 .id("rest-resp-headers")
                 .size_full()
@@ -1924,7 +2112,7 @@ impl RestPage {
                         .px_3()
                         .text_xs()
                         .text_color(theme.warning)
-                        .child("The server sent back a secret from the keystore. It shows as ••••••, also in what you copy or save."),
+                        .child("The server sent back a secret from the keystore. It shows as ••••••, also in what you copy."),
                 )
             })
             .child(div().flex_1().min_h_0().child(body))
@@ -1933,6 +2121,47 @@ impl RestPage {
 }
 
 impl RestPage {
+    /// The editor and the response with a line between them to drag.
+    fn split_view(
+        &self,
+        editor: impl IntoElement,
+        response: impl IntoElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let room = window.viewport_size();
+        let (group, size) = match self.split.right {
+            true => (
+                h_resizable("rest-split-right").with_state(&self.beside),
+                // About half of what the sidebar and the list leave.
+                (self.split.width).unwrap_or((f32::from(room.width) - 500.0) / 2.0),
+            ),
+            false => (
+                v_resizable("rest-split-below").with_state(&self.below),
+                self.split.height.unwrap_or(f32::from(room.height) * 0.4),
+            ),
+        };
+        let page = cx.weak_entity();
+        let range = px(MIN_PANE)..px(4000.0);
+        let group = group
+            .on_resize(move |_, _, cx| {
+                let _ = page.update(cx, |p, cx| p.note_split(cx));
+            })
+            .child(resizable_panel().size_range(range.clone()).child(editor))
+            .child(
+                resizable_panel()
+                    .size(px(size.max(MIN_PANE)))
+                    .size_range(range)
+                    .child(response),
+            );
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(group)
+            .into_any_element()
+    }
+
     /// The environment's keystore keys: set ones muted, missing ones with a Set button.
     fn secrets_row(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let open = self.secret_input.as_ref().map(|(k, _, _)| k);
@@ -2012,6 +2241,7 @@ impl Render for RestPage {
             self.cursor += self.current_request(cx).map_or(0, |i| i + 1);
         }
         self.cursor = self.cursor.min(self.items().len() - 1);
+        self.full = self.still_full(window, cx);
         let toolbar = self.toolbar(cx);
         let files = self.file_list(window, cx);
         let block = (self.open.as_ref())
@@ -2109,13 +2339,62 @@ impl Render for RestPage {
         let editor_keyed = self.focus_handle(cx).is_focused(window) && self.open.is_some();
         let pane = self.pane(window, cx);
         let ring = |p: Pane| pane == p && (p != Pane::Editor || editor_keyed);
+        let response = div()
+            .size_full()
+            .relative()
+            .key_context(EDITOR_CONTEXT)
+            .debug_selector(|| "rest-response".into())
+            .child(response)
+            .child(crate::theme::focus_ring(ring(Pane::Response), cx));
+        let editor = v_flex()
+            .size_full()
+            .min_w_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .key_context(match vim_editor::holds_keys(self.vim.as_ref()) {
+                        true => EDITOR_NORMAL,
+                        false => EDITOR_CONTEXT,
+                    })
+                    .debug_selector(|| "rest-editor".into())
+                    .child(editor)
+                    .children(block)
+                    .child(crate::theme::focus_ring(ring(Pane::Editor), cx)),
+            )
+            .child(status);
+        // Full screen shows the response alone.
+        let (response, split) = match self.full {
+            true => (Some(div().flex_1().min_h_0().child(response)), None),
+            false => (None, Some(self.split_view(editor, response, window, cx))),
+        };
         v_flex()
             .size_full()
-            .key_context(CONTEXT)
+            .key_context(if self.full { FULL_BOTH } else { CONTEXT })
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send_here(window, cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
-            .on_action(cx.listener(|this, _: &SaveResponse, _, cx| this.save_response(cx)))
+            .on_action(cx.listener(|this, _: &CopyBody, _, cx| this.copy_body(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSide, _, cx| this.toggle_side(cx)))
+            .on_action(cx.listener(|this, _: &ToggleModalDetail, w, cx| {
+                this.toggle_full(w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LeaveFull, w, cx| {
+                // In the find box of the response, Esc closes the box.
+                match this.full && this.pane(w, cx) == Pane::Response {
+                    true => {
+                        this.toggle_full(w, cx);
+                    }
+                    false => cx.propagate(),
+                }
+            }))
+            .on_action(cx.listener(|this, _: &WidenPanel, w, cx| {
+                this.resize_pane(1.0, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NarrowPanel, w, cx| {
+                this.resize_pane(-1.0, w, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewRequest, window, cx| this.new_request(window, cx)))
             .on_action(cx.listener(|this, _: &NewFile, window, cx| this.start_new_file(window, cx)))
             .on_action(cx.listener(|this, _: &Rename, window, cx| {
@@ -2125,7 +2404,7 @@ impl Render for RestPage {
             }))
             .on_action(cx.listener(|this, _: &Discard, window, cx| {
                 if let Some(name) = this.keyed_file(window) {
-                    this.ask_discard(&name, window, cx);
+                    this.ask_delete(&name, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusList, window, cx| {
@@ -2157,43 +2436,15 @@ impl Render for RestPage {
             .on_action(cx.listener(|this, _: &ToggleHeaders, window, cx| {
                 this.show_response(|p| p.show_headers = !p.show_headers, window, cx)
             }))
-            .child(toolbar)
-            .children(new_file)
-            .children(secrets)
-            .children(warnings)
-            .child(
-                h_flex().flex_1().min_h_0().child(files).child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .relative()
-                                .key_context(match vim_editor::holds_keys(self.vim.as_ref()) {
-                                    true => EDITOR_NORMAL,
-                                    false => EDITOR_CONTEXT,
-                                })
-                                .child(editor)
-                                .children(block)
-                                .child(crate::theme::focus_ring(ring(Pane::Editor), cx)),
-                        )
-                        .child(status)
-                        .child(
-                            div()
-                                .h(gpui::relative(0.45))
-                                .min_h_0()
-                                .border_t_1()
-                                .border_color(theme.border)
-                                .relative()
-                                .key_context(EDITOR_CONTEXT)
-                                .child(response)
-                                .child(crate::theme::focus_ring(ring(Pane::Response), cx)),
-                        ),
-                ),
-            )
+            .map(|d| match response {
+                Some(only) => d.child(only),
+                None => d
+                    .child(toolbar)
+                    .children(new_file)
+                    .children(secrets)
+                    .children(warnings)
+                    .child(h_flex().flex_1().min_h_0().child(files).children(split)),
+            })
     }
 }
 

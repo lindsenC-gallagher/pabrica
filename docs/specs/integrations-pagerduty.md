@@ -59,11 +59,20 @@ pagerduty:
   web_url: https://acme.pagerduty.com/incidents
 ```
 
+## In the sidebar (2026-12-24)
+
+- **Green dot** after PagerDuty: you are on shift now. Hover it for the schedule, your level and when it ends.
+- **Red number:** alerts nobody has acknowledged yet. Acknowledge or resolve one and it counts down.
+- With DevOps closed both are on the DevOps line. In the collapsed sidebar the DevOps icon is red while an alert waits.
+- An account key needs `pagerduty.from_email` or `user_id`, or pabrica cannot tell whose shift it is.
+- Tests: `i_am_on_call_from_the_start_of_a_shift_to_its_end`, `pagerduty_shows_my_shift_and_the_alerts_i_have_not_acknowledged`.
+
 ## API
 
 | Method | Does |
 |---|---|
 | `incident.list` | Open incidents from the last poll, newest first |
+| `incident.on_call` | The shift you are on now (name, escalation level, end), or null |
 | `incident.set_status {id, status}` | Window only. `id` is the PagerDuty id; `status` is `acknowledged` or `resolved` |
 | `pagerduty.test {token?}` | Checks a token (the typed one, else the saved one) |
 

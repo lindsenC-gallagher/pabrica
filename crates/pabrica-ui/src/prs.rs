@@ -1,7 +1,7 @@
 //! The PRs page: GitHub's own PR inbox in a web view kept alive between visits, so you can see
 //! which PRs to review. A PR opened from it goes to an app tab; the inbox never navigates away.
 //!
-//! Each PR row in it gets pabrica's own line, drawn by a script in `prs/rows.js` (see [`rows`]).
+//! Its rows get gh-plus's colours and Claude review buttons from `prs/rows.js` (see [`rows`]).
 
 pub mod rows;
 
@@ -9,16 +9,48 @@ use std::collections::HashMap;
 
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, Styled, Subscription, Window, div,
+    KeyBinding, ParentElement, Render, Styled, Subscription, Window, div,
 };
-use gpui_component::{ActiveTheme, v_flex};
+use gpui_component::{ActiveTheme, WindowExt as _, notification::Notification, v_flex};
 use pabrica_core::{
     HealthState, IntegrationHealth, PrState, ProviderId, RemoteHit, RemoteState, RowKind, RowView,
     Timestamp,
 };
 use serde_json::Value;
 
+use crate::ask::{self, Answer};
 use crate::webview::{self, CloseTab, NewTab, WebPane};
+
+gpui::actions!(
+    prs,
+    [
+        /// Claude reviews the selected PR, on a PR review row on the board.
+        ReviewPr,
+        /// The same for every PR on the page without a review, after a question.
+        ReviewAllPrs,
+    ]
+);
+
+const CONTEXT: &str = "PrsPage";
+
+struct Bound;
+impl gpui::Global for Bound {}
+
+/// The keys of the PRs page. `rows.js` answers the same ones in the web page.
+fn bind(cx: &mut gpui::App) {
+    if cx.has_global::<Bound>() {
+        return;
+    }
+    cx.set_global(Bound);
+    cx.bind_keys([
+        KeyBinding::new("alt-r", ReviewPr, Some(CONTEXT)),
+        KeyBinding::new("alt-shift-r", ReviewAllPrs, Some(CONTEXT)),
+    ]);
+}
+
+/// The page asks for Claude's review of these PR links.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewPrs(pub Vec<String>);
 
 /// What makes a web pane the PRs page: the GitHub hosts whose PR links open in tabs.
 #[derive(Clone, Debug, PartialEq)]
@@ -257,15 +289,21 @@ pub struct PrsPage {
     mode: InboxMode,
     pane: Option<(Entity<WebPane>, Vec<Subscription>)>,
     focus: FocusHandle,
+    /// The review buttons a key pressed.
+    #[cfg(test)]
+    pub(crate) pressed: Vec<bool>,
 }
 
 impl PrsPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        bind(cx);
         Self {
             url: inbox_url(&Value::Null),
             mode: InboxMode::from_config(&Value::Null),
             pane: None,
             focus: cx.focus_handle(),
+            #[cfg(test)]
+            pressed: Vec::new(),
         }
     }
 
@@ -306,9 +344,82 @@ impl PrsPage {
             cx.subscribe(&pane, |_, _, ev: &NewTab, cx| cx.emit(NewTab(ev.0.clone()))),
             // `x` and a failed start ask to close a tab; the page has none to close.
             cx.subscribe(&pane, |_, _, _: &CloseTab, _| {}),
+            cx.subscribe_in(&pane, window, |this, _, ev: &ReviewPrs, window, cx| {
+                this.review(ev.0.clone(), window, cx)
+            }),
         ];
         self.pane = Some((pane, subs));
         cx.notify();
+    }
+
+    fn press(&mut self, all: bool, cx: &gpui::App) {
+        #[cfg(test)]
+        self.pressed.push(all);
+        if let Some(p) = self.pane() {
+            p.read(cx).run_script(&rows::press_script(all, &self.mode));
+        }
+    }
+
+    /// Starts Claude's review of each of `urls`; more than one asks first.
+    pub(crate) fn review(
+        &mut self,
+        urls: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let n = urls.len().min(pabrica_core::ghplus::MAX_INBOX_ROWS);
+        if n < 2 {
+            return self.start_reviews(urls, window, cx);
+        }
+        let page = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (page, urls) = (page.clone(), urls.clone());
+            let buttons = vec![
+                Answer::cancel("review-prs-cancel"),
+                Answer::new("review-prs-ok", "Review them", 'y', move |window, cx| {
+                    window.close_dialog(cx);
+                    let urls = urls.clone();
+                    let _ = page.update(cx, |p, cx| p.start_reviews(urls, window, cx));
+                })
+                .primary(),
+            ];
+            let alert = alert
+                .title(format!("Review {n} PRs with Claude?"))
+                .description(
+                    "Each one gets a PR review row on the board. Claude starts them as agents come free. Nothing is posted on GitHub.",
+                );
+            ask::answers(alert, buttons)
+        });
+    }
+
+    fn start_reviews(&mut self, urls: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(engine) = webview::engine(cx) else {
+            return;
+        };
+        let mode = self.mode.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut failed = None;
+            match rows::reviews(&engine, &urls, &mode).await {
+                Some(commands) => {
+                    for c in commands {
+                        if let Err(e) = engine.call(c).await {
+                            failed = Some(e.message);
+                        }
+                    }
+                }
+                None => failed = Some("the PRs could not be read".into()),
+            }
+            let _ = this.update_in(cx, |p, window, cx| {
+                if let Some(e) = failed {
+                    let text = format!("Claude's review did not start: {e}");
+                    window.push_notification(Notification::error(text), cx);
+                }
+                if let Some(pane) = p.pane() {
+                    pane.read(cx).run_script(&rows::refresh_script(&mode));
+                }
+            });
+        })
+        .detach();
     }
 }
 
@@ -333,6 +444,9 @@ impl Render for PrsPage {
         };
         v_flex()
             .id("prs-page")
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|this, _: &ReviewPr, _, cx| this.press(false, cx)))
+            .on_action(cx.listener(|this, _: &ReviewAllPrs, _, cx| this.press(true, cx)))
             .track_focus(&self.focus)
             .size_full()
             .child(body)

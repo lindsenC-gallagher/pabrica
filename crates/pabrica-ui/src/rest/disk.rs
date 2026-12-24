@@ -36,6 +36,45 @@ pub(super) fn read(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+const GOES: &str = match cfg!(windows) {
+    true => "The file goes to the Recycle Bin.",
+    false => "The file is deleted for good.",
+};
+
+/// Deletes a file; on Windows it goes to the Recycle Bin, so it can be put back.
+fn to_bin(path: &Path) -> std::io::Result<()> {
+    // Tests would fill the bin of whoever runs them.
+    #[cfg(all(windows, not(test)))]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::{
+            FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+            FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW,
+        };
+        // Two zeros end the list of files.
+        let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+        // SAFETY: `from` outlives the call, and an all-zero struct is valid.
+        let (code, aborted) = unsafe {
+            let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
+            op.wFunc = FO_DELETE;
+            op.pFrom = from.as_ptr();
+            op.fFlags = (FOF_ALLOWUNDO
+                | FOF_NOCONFIRMATION
+                | FOF_NOERRORUI
+                | FOF_SILENT
+                | FOF_WANTNUKEWARNING) as u16;
+            (SHFileOperationW(&mut op), op.fAnyOperationsAborted != 0)
+        };
+        match (code, aborted) {
+            (0, false) => Ok(()),
+            (0, true) => Err(std::io::Error::other("it was cancelled")),
+            (code, _) => Err(std::io::Error::other(format!("Windows error {code:#x}"))),
+        }
+    }
+    #[cfg(not(all(windows, not(test))))]
+    std::fs::remove_file(path)
+}
+
 /// Whether the file surely has no other name (hard link), which would keep the old text.
 pub(crate) fn only_name(path: &Path) -> bool {
     #[cfg(unix)]
@@ -222,14 +261,15 @@ impl RestPage {
         }
     }
 
-    /// Asks before dropping text with no file on disk: this is the only copy of it.
-    pub(super) fn ask_discard(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks before deleting the file, or before dropping text with no file on disk: this is the
+    /// only copy of it.
+    pub(super) fn ask_delete(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.only_here(name, cx) {
-            self.note = Some(match self.unsaved_here(name, cx) {
-                true => format!("{name} is still on disk, so its unsaved text is not discarded."),
-                false => format!("{name} has no unsaved text, so there is nothing to discard."),
-            });
-            return cx.notify();
+            if name == ENV_FILE {
+                self.note = Some("The environments file is not deleted here.".into());
+                return cx.notify();
+            }
+            return self.ask_delete_file(name, window, cx);
         }
         let (this, name) = (cx.entity().downgrade(), name.to_owned());
         window.open_alert_dialog(cx, move |alert, _, _| {
@@ -245,16 +285,51 @@ impl RestPage {
         });
     }
 
+    fn ask_delete_file(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let lost = match self.unsaved_here(name, cx) {
+            true => " Its unsaved text is lost.",
+            false => "",
+        };
+        let text = format!("{GOES}{lost}");
+        let (this, name) = (cx.entity().downgrade(), name.to_owned());
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, name) = (this.clone(), name.clone());
+            let alert = alert
+                .title(format!("Delete {name}?"))
+                .description(text.clone());
+            ask::one_act(alert, "Delete", 'd', "Keep", move |window, cx| {
+                let _ = this.update(cx, |p, cx| p.delete_file(&name, window, cx));
+            })
+        });
+    }
+
+    fn delete_file(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(e) = to_bin(&self.dir.join(name)) {
+            self.note = Some(format!("Could not delete {name}: {e}"));
+            return cx.notify();
+        }
+        if let Some(dir) = &self.history_dir {
+            forget_history(dir, name);
+        }
+        self.drop_file(name, window, cx);
+        self.note = Some(format!("Deleted {name}"));
+    }
+
     fn discard(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         // It may have been saved since the question opened.
         if !self.only_here(name, cx) {
             return;
         }
+        self.drop_file(name, window, cx);
+        self.note = Some(format!("Discarded {name}"));
+    }
+
+    /// Closes `name`, which is gone, and opens another file.
+    fn drop_file(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.drafts.remove(name);
         self.renaming.take_if(|r| r.from == name);
         let was_open = self.open.take_if(|o| o.name == name).is_some();
         self.reload(window, cx);
-        self.note = Some(format!("Discarded {name}"));
         // The closing question gives the keys back to an editor that is gone.
         if was_open && !self.in_list {
             match self.open {

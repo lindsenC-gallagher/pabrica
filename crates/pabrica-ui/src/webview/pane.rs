@@ -94,6 +94,8 @@ pub struct WebPane {
     pub(super) asking: Cell<bool>,
     /// The marks of its PR are being read, so the page cannot ask for them again.
     reviewing: Cell<bool>,
+    /// The page had the keys before the Space menu or an app key took them.
+    lent: Cell<bool>,
 }
 
 type Cut = (Bounds<gpui::Pixels>, Vec<Bounds<gpui::Pixels>>);
@@ -101,6 +103,7 @@ type Cut = (Bounds<gpui::Pixels>, Vec<Bounds<gpui::Pixels>>);
 impl EventEmitter<NewTab> for WebPane {}
 impl EventEmitter<CloseTab> for WebPane {}
 impl EventEmitter<ShowThread> for WebPane {}
+impl EventEmitter<crate::prs::ReviewPrs> for WebPane {}
 
 /// The profile folder: one per pabrica profile, so `--demo` signs in separately.
 fn data_dir() -> PathBuf {
@@ -157,7 +160,10 @@ impl WebPane {
                         executor.timer(Duration::from_millis(50)).await;
                     }
                     let policy = cx.update(|cx| super::policy(cx));
-                    let app_keys = cx.update(|cx| super::keys::app_script(&ActiveKeys::get(cx)));
+                    let (app_keys, vim) = cx.update(|cx| {
+                        let keys = ActiveKeys::get(cx);
+                        (super::keys::app_script(&keys), keys.vim())
+                    });
                     start(
                         platform::browser_args(&policy.ado_hosts),
                         &IN_USE,
@@ -169,7 +175,7 @@ impl WebPane {
                                 context,
                                 tx,
                                 &policy,
-                                (args, &app_keys, seen.clone()),
+                                (args, &app_keys, vim, seen.clone()),
                                 mode.as_ref(),
                             )
                         },
@@ -197,7 +203,7 @@ impl WebPane {
                     Report::AppKey(name, held) => {
                         if this.takes_key(name, &held, window.is_window_active(), cx) {
                             // Else the page keeps the keys, and typing never reaches the panel that opens.
-                            this.release_keys();
+                            this.lend_keys();
                             super::run_app(name, true, cx);
                         } else {
                             this.refused(name, cx);
@@ -235,13 +241,16 @@ impl WebPane {
         let keys = cx.observe_global::<super::LinkPolicy>(|this, cx| {
             let keys = super::policy(cx).keys;
             if keys != this.keys {
-                this.with_view(|v| v.evaluate_script(&super::keys::update_script(&keys)));
+                let vim = ActiveKeys::get(cx).vim();
+                this.with_view(|v| v.evaluate_script(&super::keys::update_script(&keys, vim)));
                 this.keys = keys;
                 cx.notify();
             }
         });
         let app_keys = cx.observe_global::<ActiveKeys>(|this, cx| {
-            let js = super::keys::app_update_script(&ActiveKeys::get(cx));
+            let active = ActiveKeys::get(cx);
+            let js = super::keys::app_update_script(&active)
+                + &super::keys::update_script(&this.keys, active.vim());
             this.with_view(|v| v.evaluate_script(&js));
             cx.notify();
         });
@@ -277,6 +286,7 @@ impl WebPane {
             inbox,
             asking: Cell::new(false),
             reviewing: Cell::new(false),
+            lent: Cell::new(false),
         }
     }
 
@@ -461,6 +471,10 @@ impl WebPane {
                 crate::telemetry::ui(cx, "web.key", Some(self.url.clone()), p);
             }
             super::PageMessage::Release => self.release_keys(),
+            super::PageMessage::Leader => {
+                self.lend_keys();
+                super::run_app("pabrica::Leader", true, cx);
+            }
             // Sent on as `Report::AppKey`, with the keys that are down.
             super::PageMessage::App(_) => {}
             // Script messages go to the bridge before they reach here.
@@ -532,8 +546,11 @@ impl WebPane {
                     cx.emit(NewTab(url))
                 }
             }
-            // Only the PRs page acts on this.
-            super::PageMessage::Open { .. } => {}
+            super::PageMessage::ReviewPrs(urls) if self.inbox.is_some() => {
+                cx.emit(crate::prs::ReviewPrs(urls))
+            }
+            // Only the PRs page acts on these.
+            super::PageMessage::Open { .. } | super::PageMessage::ReviewPrs(_) => {}
         }
     }
 
@@ -628,6 +645,17 @@ impl WebPane {
         #[cfg(test)]
         PAGE_HAS_KEYS.set(true);
         self.with_view(|v| v.focus());
+    }
+
+    /// Takes the keys from the page for one app key or the Space menu.
+    fn lend_keys(&self) {
+        self.release_keys();
+        self.lent.set(true);
+    }
+
+    /// Whether the page lent its keys since the last ask.
+    pub fn take_lent(&self) -> bool {
+        self.lent.take()
     }
 
     /// Takes the keys back from the page.
@@ -1114,7 +1142,7 @@ fn build(
     context: &mut WebContext,
     tx: flume::Sender<Report>,
     policy: &super::LinkPolicy,
-    (args, app_keys, keyboard): (&str, &str, keyboard::Shared),
+    (args, app_keys, vim, keyboard): (&str, &str, bool, keyboard::Shared),
     inbox: Option<&crate::prs::InboxMode>,
 ) -> anyhow::Result<WebView> {
     let (title, nav, open, page, pr) = (tx.clone(), tx.clone(), tx.clone(), tx.clone(), tx.clone());
@@ -1129,7 +1157,7 @@ fn build(
     let builder = WebViewBuilder::new_with_web_context(context)
         .with_url(url)
         .with_initialization_script(super::ICON_SCRIPT)
-        .with_initialization_script(super::keys::script(&policy.keys))
+        .with_initialization_script(super::keys::script(&policy.keys, vim))
         .with_initialization_script(app_keys)
         // Outlook and OnePlan helpers for the Timesheet page; inert on every other site.
         .with_initialization_script(pabrica_timesheet::script::init_script())
@@ -1392,6 +1420,9 @@ mod platform {
 
     /// The Windows key code of a key as the keymap spells it.
     pub fn key_code(key: &str) -> Option<u16> {
+        if key == "space" {
+            return Some(0x20);
+        }
         if let Some(n) = key.strip_prefix('f').and_then(|n| n.parse::<u16>().ok()) {
             return (1..=24).contains(&n).then_some(0x6F + n);
         }

@@ -141,6 +141,95 @@ fn ctrl_j_and_ctrl_k_go_round_the_panes_in_vim_style() {
 }
 
 #[test]
+fn a_collapsed_sidebar_opens_while_it_has_the_keys_and_collapses_after() {
+    on_board(|ws, cx, vim| {
+        if !vim {
+            return;
+        }
+        let collapsed = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| panel::panels(cx).sidebar.collapsed)
+        };
+        cx.update(|window, cx| panel::set_sidebar_collapsed(true, window, cx));
+        for back in ["ctrl-k", "ctrl-l"] {
+            cx.simulate_keystrokes("ctrl-j");
+            settle(cx);
+            assert!(!collapsed(cx), "it opens to be read");
+            cx.simulate_keystrokes(back);
+            settle(cx);
+            assert!(collapsed(cx), "{back} collapses it again");
+        }
+        // Opened on purpose, it is still open when the keys leave.
+        cx.simulate_keystrokes("space e");
+        settle(cx);
+        cx.simulate_keystrokes("ctrl-k");
+        settle(cx);
+        assert!(!collapsed(cx));
+        assert_eq!(
+            ws.update_in(cx, |w, window, cx| w.current_pane(window, cx)),
+            Pane::Page
+        );
+    });
+}
+
+#[test]
+fn space_in_a_web_page_opens_the_menu_beside_the_page_and_the_keys_go_back() {
+    use crate::webview::{KeepTabs, PAGE_HAS_KEYS, PageMessage};
+    on_board(|ws, cx, vim| {
+        if !vim {
+            return;
+        }
+        cx.update(|_, cx| cx.set_global(KeepTabs));
+        let url = "https://example.com/";
+        ws.update_in(cx, |w, window, cx| w.open_web(url.into(), window, cx));
+        settle(cx);
+        let pane = ws.read_with(cx, |w, cx| w.shown_web(cx)).unwrap();
+        // What the page's script sends when Space is pressed in it.
+        let space = |cx: &mut VisualTestContext| {
+            PAGE_HAS_KEYS.set(true);
+            pane.update(cx, |p, cx| p.on_page(PageMessage::Leader, cx));
+            settle(cx);
+            assert!(ws.read_with(cx, |w, _| w.leader.is_some()));
+            assert!(!PAGE_HAS_KEYS.get(), "the menu reads the next key");
+        };
+        space(cx);
+        let shown = pane.read_with(cx, |p, _| p.is_shown());
+        assert_eq!(
+            shown,
+            crate::webview::cover::CUTS,
+            "the page is still there"
+        );
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(PAGE_HAS_KEYS.get(), "Esc gives the keys back");
+        space(cx);
+        cx.simulate_keystrokes("w >");
+        settle(cx);
+        assert!(PAGE_HAS_KEYS.get(), "so does a key that moves nothing");
+        space(cx);
+        cx.simulate_keystrokes("w h");
+        settle(cx);
+        assert!(!PAGE_HAS_KEYS.get());
+        let pane_now = |cx: &mut VisualTestContext| {
+            ws.update_in(cx, |w, window, cx| w.current_pane(window, cx))
+        };
+        assert_eq!(pane_now(cx), Pane::Sidebar, "Space w h leaves the page");
+        cx.simulate_keystrokes("ctrl-l");
+        settle(cx);
+        assert_eq!(pane_now(cx), Pane::Page);
+        assert!(PAGE_HAS_KEYS.get(), "and Ctrl+L goes back into it");
+        space(cx);
+        cx.simulate_keystrokes("r");
+        settle(cx);
+        assert_eq!(ws.read_with(cx, |w, _| w.page), Page::Rest, "Space r");
+        assert!(!PAGE_HAS_KEYS.get());
+        cx.simulate_keystrokes("ctrl-h space p");
+        settle(cx);
+        assert_eq!(ws.read_with(cx, |w, _| w.page), Page::Prs, "Space p");
+    });
+}
+
+#[test]
 fn i_gives_a_web_tab_the_keys_and_its_release_gives_them_back() {
     use crate::webview::{KeepTabs, PAGE_HAS_KEYS, PageMessage};
     on_board(|ws, cx, vim| {

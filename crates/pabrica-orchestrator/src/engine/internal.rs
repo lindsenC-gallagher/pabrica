@@ -338,6 +338,7 @@ impl Core {
                 self.state.on_shifts(polled, now);
                 self.state
                     .check_shifts(&self.deps.config.current().pagerduty, now);
+                self.state.note_on_call(now);
             }
             Internal::PagerDutyAfter(after) => {
                 self.pagerduty.soon();

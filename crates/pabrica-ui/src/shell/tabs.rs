@@ -228,7 +228,7 @@ impl Workspace {
         }
         self.run_named(name, window, cx);
         // The key closed the panel: the page it was pressed in keeps the keys.
-        let taken = (self.right_focus(cx)).is_some_and(|f| f.contains_focused(window, cx));
+        let taken = self.leader.is_some() || self.current_pane(window, cx) != super::Pane::Page;
         if in_page
             && !taken
             && let Some(p) = self.shown_web(cx)

@@ -158,8 +158,10 @@ impl Render for Workspace {
             row = row.child(self.pr_column(right_w, pane, below.map(|(_, el)| el), cx));
         }
         let mut overlay = h_flex().absolute().top_0().bottom_0().right_0();
-        // The native web view draws over GPUI, so anything overlaying it hides it.
-        let mut covered = window.has_active_dialog(cx) || self.leader.is_some();
+        // The native web view draws over GPUI, so anything overlaying it hides it. The Space menu
+        // gets a hole in the page instead (`webview::cover`).
+        let mut covered =
+            window.has_active_dialog(cx) || self.leader.is_some() && !crate::webview::cover::CUTS;
         // Big view: the detail pane, chat and feed side by side in one modal over the window.
         let mut in_modal: Vec<gpui::AnyElement> = Vec::new();
         let board_pane = (modal && !in_tab && self.page == Page::Board)
@@ -353,10 +355,14 @@ impl Render for Workspace {
             .child(status)
             .children(modal_el)
             .child(crate::toast::layer(self.toasts.clone(), px(sidebar_w)))
-            .children(
-                self.leader_menu(window, cx)
-                    .map(|m| div().absolute().bottom(px(36.0)).right_4().child(m)),
-            )
+            .children(self.leader_menu(window, cx).map(|m| {
+                div()
+                    .absolute()
+                    .bottom(px(36.0))
+                    .right_4()
+                    .occlude()
+                    .child(m)
+            }))
             .child(self.voice.clone())
             .child(crate::telemetry::mouse_layer())
     }

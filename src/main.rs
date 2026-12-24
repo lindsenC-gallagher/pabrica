@@ -71,7 +71,8 @@ fn main() -> anyhow::Result<()> {
     pabrica_ui::set_commit(env!("PABRICA_GIT_SHA"));
     pabrica_ui::set_version(env!("PABRICA_VERSION"));
     // Before anything reads a path or the keystore: every later lookup follows the profile.
-    if cli.demo {
+    // `--fake` too: it must not write to my own folders.
+    if cli.demo || cli.fake {
         pabrica_config::set_profile(Profile::Demo);
     }
     let mut paths = Paths::from_system();

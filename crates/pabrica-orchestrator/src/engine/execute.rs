@@ -697,7 +697,7 @@ impl Core {
                 };
                 self.chats.set_allow_writes(&chat, allow, asks, now)
             }
-            ChatFor { target } => self.chats.for_subject(target, now),
+            ChatFor { target, fresh } => self.chats.for_subject(target, fresh, now),
             ChatApprove {
                 chat,
                 message,
@@ -731,6 +731,7 @@ impl Core {
             UsageSummary { range } => {
                 crate::usage::summary(&self.deps.store, &self.state, range, now).await
             }
+            IncidentOnCall => Ok(Reply::OnCall(self.state.on_call(now))),
             c if crate::pagerduty::handles(&c) => {
                 let tx = self.tx.clone();
                 let after = move |a| {

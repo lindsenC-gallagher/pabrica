@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use gpui::{Entity, VisualTestContext, px, size};
+use gpui_component::WindowExt as _;
 use pabrica_core::fixtures::FakeState;
 use pabrica_core::{Activity, Command, EntityRef, Notification, TaskPatch, TaskStatus};
 
@@ -49,6 +50,166 @@ fn the_sidebar_shows_the_queue_and_the_bells_in_the_smallest_window() {
             let b = cx.debug_bounds(name).unwrap();
             assert!(b.bottom() <= px(600.), "{style:?} {name}: {b:?}");
         }
+    });
+}
+
+#[test]
+fn pagerduty_shows_my_shift_and_the_alerts_i_have_not_acknowledged() {
+    in_both(|ws, cx, style| {
+        let shift = pabrica_core::OnCall {
+            name: "Cloud".into(),
+            escalation_level: 1,
+            until: None,
+        };
+        let mut show = |alerts, on: Option<&pabrica_core::OnCall>| {
+            let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+            let on = on.cloned();
+            sidebar.update_in(cx, |s, window, _| {
+                s.set_pager(alerts, on);
+                window.refresh();
+            });
+            cx.run_until_parked();
+            (
+                cx.debug_bounds("on-shift").map(|b| b.top()),
+                cx.debug_bounds("alerts").map(|b| b.top()),
+            )
+        };
+        assert_eq!(show(0, None), (None, None), "{style:?}");
+        let (dot, number) = show(3, Some(&shift));
+        assert!(dot.is_some() && number.is_some(), "{style:?}: DevOps line");
+        assert_eq!(show(0, Some(&shift)).1, None, "{style:?}: all answered");
+        // With DevOps open they move down to its PagerDuty line.
+        ws.update_in(cx, |w, window, cx| {
+            w.go(pabrica_core::Route::Devops(None), window, cx)
+        });
+        settle(cx);
+        let mut show = |alerts, on: Option<&pabrica_core::OnCall>| {
+            let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+            let on = on.cloned();
+            sidebar.update_in(cx, |s, window, _| {
+                s.set_pager(alerts, on);
+                window.refresh();
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("on-shift").map(|b| b.top())
+        };
+        assert!(show(3, Some(&shift)).is_some(), "{style:?}: PagerDuty line");
+        assert_eq!(show(0, None), None, "{style:?}");
+    });
+}
+
+#[test]
+fn a_folded_section_is_open_while_the_cursor_is_in_it() {
+    in_both(|ws, cx, style| {
+        let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+        cx.dispatch_action(keymap::FocusSidebar);
+        settle(cx);
+        sidebar.update(cx, |s, cx| {
+            s.fold_all();
+            cx.notify();
+        });
+        settle(cx);
+        let (down, up) = match style {
+            KeymapStyle::Vim => ("j", "k"),
+            KeymapStyle::Default => ("down", "up"),
+        };
+        let all = |cx: &mut VisualTestContext| sidebar.read_with(cx, |s, _| s.folds());
+        let has: Vec<bool> = all(cx).iter().map(|f| f.2 > 0).collect();
+        assert!(has.iter().filter(|h| **h).count() >= 2, "{has:?}");
+        for key in [down, up] {
+            let mut visited = vec![false; has.len()];
+            for _ in 0..80 {
+                cx.simulate_keystrokes(key);
+                settle(cx);
+                for (i, (shut, on, _)) in all(cx).into_iter().enumerate() {
+                    assert_eq!(shut, !on, "{style:?} {key}: section {i}");
+                    visited[i] |= on;
+                }
+            }
+            assert_eq!(visited, has, "{style:?} {key}: it goes through each");
+        }
+        // Leaving the sidebar folds the one the cursor is in.
+        for _ in 0..80 {
+            cx.simulate_keystrokes(down);
+            settle(cx);
+        }
+        assert!(all(cx).iter().any(|f| f.1), "{style:?}");
+        ws.update_in(cx, |w, window, cx| w.focus_page(window, cx));
+        settle(cx);
+        assert!(all(cx).iter().all(|f| f.0), "{style:?}: folded again");
+    });
+}
+
+#[test]
+fn the_rest_response_goes_full_screen_and_resizes_by_the_apps_own_keys() {
+    in_both(|ws, cx, style| {
+        let rest = ws.read_with(cx, |w, _| w.rest.clone());
+        ws.update_in(cx, |w, window, cx| {
+            w.go(pabrica_core::Route::Rest, window, cx)
+        });
+        settle(cx);
+        rest.update_in(cx, |r, window, cx| {
+            r.response = Some(pabrica_core::RestResponse {
+                status: 200,
+                body: "{}".into(),
+                ..Default::default()
+            });
+            r.set_vim(style == KeymapStyle::Vim, cx);
+            r.focus_editor(window, cx);
+            cx.notify();
+        });
+        settle(cx);
+        let high = |cx: &mut VisualTestContext| {
+            settle(cx);
+            cx.debug_bounds("rest-response").unwrap().size.height
+        };
+        let (wider, big) = match style {
+            KeymapStyle::Vim => ("space w >", "space shift-p"),
+            KeymapStyle::Default => ("alt-shift-right", "ctrl-shift-m"),
+        };
+        let was = high(cx);
+        cx.simulate_keystrokes(wider);
+        assert!(high(cx) < was, "{style:?}: a bigger editor");
+        cx.simulate_keystrokes(big);
+        assert!(high(cx) > was, "{style:?}");
+        assert!(rest.read_with(cx, |r, _| r.full), "{style:?}");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!rest.read_with(cx, |r, _| r.full), "{style:?}");
+    });
+}
+
+#[test]
+fn the_review_buttons_of_the_prs_page_have_keys() {
+    in_both(|ws, cx, style| {
+        ws.update_in(cx, |w, window, cx| {
+            w.go(pabrica_core::Route::Prs, window, cx);
+            w.focus_page(window, cx);
+        });
+        settle(cx);
+        cx.simulate_keystrokes("alt-r alt-shift-r");
+        if style == KeymapStyle::Vim {
+            cx.simulate_keystrokes("space m r");
+            settle(cx);
+            cx.simulate_keystrokes("space m a");
+        }
+        settle(cx);
+        let pressed = ws.read_with(cx, |w, cx| w.prs.read(cx).pressed.clone());
+        match style {
+            KeymapStyle::Vim => assert_eq!(pressed, [false, true, false, true]),
+            KeymapStyle::Default => assert_eq!(pressed, [false, true]),
+        }
+        // Several at once ask first, and Cancel starts nothing.
+        let prs = ws.read_with(cx, |w, _| w.prs.clone());
+        let urls = (1..=3).map(|n| format!("https://github.com/o/r/pull/{n}"));
+        prs.update_in(cx, |p, window, cx| p.review(urls.collect(), window, cx));
+        settle(cx);
+        let asks =
+            |cx: &mut VisualTestContext| cx.update(|window, cx| window.has_active_dialog(cx));
+        assert!(asks(cx), "{style:?}");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!asks(cx), "{style:?}");
     });
 }
 

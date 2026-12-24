@@ -247,6 +247,8 @@ pub struct State {
     pub incidents: crate::pagerduty::Incidents,
     /// My PagerDuty on-call shifts from the last read; never saved.
     pub shifts: Vec<pabrica_integrations::pagerduty::OnCallShift>,
+    /// The shift the window was last told about.
+    pub(crate) was_on_call: Option<pabrica_core::OnCall>,
     /// The latest Claude rate-limit report per window; never saved.
     pub claude_limits: pabrica_core::ClaudeLimits,
     /// Dev container agents idle, stopping or stopped for idleness (`agents.devcontainer_idle_mins`).
@@ -329,6 +331,7 @@ impl State {
             identities: Vec::new(),
             health: HashMap::new(),
             screen: None,
+            was_on_call: None,
             action_names: None,
             // The old `ui.board.filters` config key is read until the first save.
             board_filter: loaded

@@ -1,5 +1,5 @@
 use super::*;
-use pabrica_core::ghplus::InboxWorkItem;
+use pabrica_core::{CheckRollup, Mergeable, ReviewDecision, TaskId};
 
 fn row(need: PrNeed) -> InboxRow {
     InboxRow {
@@ -18,11 +18,12 @@ fn row(need: PrNeed) -> InboxRow {
         stacked: false,
         open_threads: 0,
         work_item: None,
+        bot: false,
+        draft: false,
+        news: None,
+        why: None,
+        claude: None,
     }
-}
-
-fn texts(r: &InboxRow) -> Vec<String> {
-    card(r).chips.into_iter().map(|c| c.text).collect()
 }
 
 fn mode() -> InboxMode {
@@ -33,58 +34,54 @@ fn mode() -> InboxMode {
 }
 
 #[test]
-fn a_row_says_the_need_then_the_facts_in_a_fixed_order() {
-    let mut r = row(PrNeed::FixChecks);
-    r.checks = CheckRollup::Failure;
-    r.review = ReviewDecision::ReviewRequired;
-    r.mergeable = Mergeable::Behind;
-    r.open_threads = 2;
-    r.work_item = Some(InboxWorkItem {
-        id: 1234,
-        kind: Some("Bug".into()),
-        state: Some("Active".into()),
-        url: Some("https://tfs.example.com/_workitems/edit/1234".into()),
-    });
-    let c = card(&r);
-    assert_eq!((c.tone, c.need), (Tone::Bad, Some("Fix the checks")));
+fn a_row_has_the_colours_and_the_reasons_of_gh_plus() {
+    let of = |change: &dyn Fn(&mut InboxRow)| {
+        let mut r = row(PrNeed::Review);
+        change(&mut r);
+        let c = card(&r);
+        (c["marks"].clone(), c["why"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(of(&|_| ()), (json!([]), String::new()));
     assert_eq!(
-        texts(&r),
-        [
-            "Checks fail",
-            "Needs approval",
-            "Behind main",
-            "2 open comments",
-            "Bug 1234 (Active)"
-        ]
+        of(&|r| r.bot = true),
+        (json!(["bot"]), "Opened by a bot.".into())
     );
-    assert!(c.chips[4].href.is_some());
+    assert_eq!(of(&|r| r.draft = true), (json!(["draft"]), "Draft.".into()));
+    let reset = |r: &mut InboxRow| {
+        r.news = Some(PrNews::Reset);
+        r.why = Some("Your approval was dismissed.".into());
+        r.draft = true;
+    };
+    let why = "Your approval was dismissed. Draft.";
+    assert_eq!(of(&reset), (json!(["reset"]), why.into()), "not grey too");
+    let (marks, why) = of(&|r| {
+        r.news = Some(PrNews::Responded);
+        r.stacked = true;
+        r.base_branch = "feature/base".into();
+    });
+    assert_eq!(marks, json!(["responded", "stacked"]));
+    assert!(why.starts_with("Stacked on feature/base, so review"));
 }
 
 #[test]
-fn a_row_leaves_out_what_is_not_worth_a_look() {
-    assert_eq!(texts(&row(PrNeed::Review)), [""; 0]);
-    // Nothing asked of me, or a request the token cannot see: no claim either way.
-    assert_eq!(card(&row(PrNeed::Nothing)).need, None);
-    assert_eq!(card(&row(PrNeed::TeamReview)).need, Some("Team review"));
-    let mut stacked = row(PrNeed::Review);
-    stacked.stacked = true;
-    stacked.base_branch = "feature/base".into();
-    assert_eq!(texts(&stacked), ["On feature/base"]);
-    // A merged PR's old checks and conflicts mean nothing now; its work item still does.
+fn a_row_says_how_far_claudes_review_is() {
+    let of = |claude: Option<ClaudeReview>| {
+        let mut r = row(PrNeed::Review);
+        r.claude = claude;
+        card(&r)["review"].clone()
+    };
+    assert_eq!(of(None), json!({ "state": "none" }));
+    assert_eq!(of(Some(ClaudeReview::Queued)), json!({ "state": "queued" }));
+    let done = ClaudeReview::Done { findings: Some(3) };
+    assert_eq!(of(Some(done)), json!({ "state": "done", "count": 3 }));
+    // Our ids are not for the page.
+    let failed = ClaudeReview::Failed {
+        task: TaskId::new(),
+    };
+    assert_eq!(of(Some(failed)), json!({ "state": "failed" }));
     let mut merged = row(PrNeed::Merged);
     merged.state = PrState::Merged;
-    merged.checks = CheckRollup::Failure;
-    merged.mergeable = Mergeable::Conflict;
-    merged.work_item = Some(InboxWorkItem {
-        id: 7,
-        kind: None,
-        state: None,
-        url: Some("javascript:alert(1)".into()),
-    });
-    let c = card(&merged);
-    assert_eq!((c.tone, c.need), (Tone::Wait, Some("Merged")));
-    assert_eq!(texts(&merged), ["Work item 7"]);
-    assert_eq!(c.chips[0].href, None, "only web links pass");
+    assert_eq!(card(&merged)["review"], Value::Null);
 }
 
 #[test]
@@ -144,7 +141,7 @@ fn the_page_gets_cards_for_prs_of_ours_and_only_display_text() {
     assert_eq!(got.keys().collect::<Vec<_>>(), [ours]);
     let mut keys: Vec<_> = got[ours].as_object().unwrap().keys().collect();
     keys.sort();
-    assert_eq!(keys, ["chips", "draft", "need", "tone"]);
+    assert_eq!(keys, ["marks", "review", "why"]);
 }
 
 #[test]
@@ -178,6 +175,8 @@ fn the_account_a_pr_concerns_speaks_for_it() {
                         InboxRow {
                             pr: p.clone(),
                             mine,
+                            draft: mine,
+                            bot: need == PrNeed::Review,
                             ..row(need)
                         }
                     });
@@ -202,91 +201,126 @@ fn the_account_a_pr_concerns_speaks_for_it() {
     };
     let v = ask(vec![account("github:a"), account("github:b")], 100);
     assert_eq!(v.as_object().unwrap().len(), 100, "none cut off");
-    assert_eq!(v["https://github.com/o/r/pull/1"]["need"], "Review it");
-    assert_eq!(v["https://github.com/o/r/pull/2"]["need"], "Merge it");
+    // Its own account speaks for each: one says bot, the other draft.
+    assert_eq!(v["https://github.com/o/r/pull/1"]["marks"], json!(["bot"]));
+    assert_eq!(
+        v["https://github.com/o/r/pull/2"]["marks"],
+        json!(["draft"])
+    );
     assert_eq!(asks.try_iter().collect::<Vec<_>>(), [0, 100, 100]);
     // One account: one call, each PR once, as before.
     ask(vec![account("github:a")], 3);
     assert_eq!(asks.try_iter().collect::<Vec<_>>(), [3]);
 }
 
+/// One row for a PR with no review, another try for a failed one, nothing for the rest.
 #[test]
-fn the_answer_runs_only_on_github_and_cannot_break_out() {
+fn only_prs_without_a_review_start_one() {
+    let (engine, inbox) = EngineHandle::channel();
+    let task = TaskId::new();
+    let failed = task.clone();
+    std::thread::spawn(move || {
+        while let Ok(env) = inbox.requests.recv() {
+            let Command::InboxRows { prs } = env.command else {
+                continue;
+            };
+            let rows = prs.iter().map(|p| InboxRow {
+                pr: p.clone(),
+                state: match p.number {
+                    5 => PrState::Merged,
+                    _ => PrState::Open,
+                },
+                claude: match p.number {
+                    2 => Some(ClaudeReview::Running),
+                    3 => Some(ClaudeReview::Done { findings: Some(0) }),
+                    4 => Some(ClaudeReview::Failed { task: task.clone() }),
+                    _ => None,
+                },
+                ..row(PrNeed::Review)
+            });
+            let _ = env.reply.send(Ok(Reply::InboxRows(rows.collect())));
+        }
+    });
+    let url = |n: u64| format!("https://github.com/o/r/pull/{n}");
+    let mut urls: Vec<String> = (1..=5).map(url).collect();
+    urls.push(url(1));
+    urls.push("https://evil.example/o/r/pull/1".into());
+    let got = block(reviews(&engine, &urls, &mode())).unwrap();
+    assert_eq!(got.len(), 2, "{got:?}");
+    let Command::RowCreate(new) = &got[0] else {
+        panic!("{:?}", got[0])
+    };
+    assert_eq!(
+        (new.kind, new.title.as_str()),
+        (RowKind::PrReview, &*url(1))
+    );
+    assert_eq!(new.pr.as_ref().map(|p| p.number), Some(1));
+    assert!(matches!(&got[1], Command::TaskRetry { id, fresh: false, .. } if *id == failed));
+}
+
+#[test]
+fn scripts_run_only_on_github_and_cannot_break_out() {
     let js = answer_script("a\");alert(1);(\"", None, &mode());
     assert!(js.contains(r#""a\");alert(1);(\"""#), "{js}");
-    assert!(
-        js.starts_with(r#"if ((location.hostname === "github.com""#),
-        "{js}"
-    );
-    assert!(js.contains(r#"location.hostname === "ghe.corp.example""#));
     assert!(js.ends_with(", null);"));
+    for js in [js, refresh_script(&mode()), press_script(true, &mode())] {
+        assert!(
+            js.starts_with(r#"if ((location.hostname === "github.com""#),
+            "{js}"
+        );
+        assert!(js.contains(r#"location.hostname === "ghe.corp.example""#));
+    }
 }
 
 #[test]
 fn the_script_is_ours_and_whole() {
     let s = script();
-    assert!(!s.contains("/*CSS*/") && s.contains("data-pabrica-tone"));
+    assert!(!s.contains("/*CSS*/") && s.contains("data-pabrica-row"));
     assert!(!s.contains("innerHTML") && !s.contains("insertAdjacentHTML"));
 }
 
 /// The fixture inbox with the script and made-up cards inside.
 fn fixture_page() -> String {
-    let mut review = row(PrNeed::Review);
-    review.checks = CheckRollup::Success;
-    review.review = ReviewDecision::ReviewRequired;
-    review.work_item = Some(InboxWorkItem {
-        id: 1234,
-        kind: Some("Bug".into()),
-        state: Some("Active".into()),
-        url: Some("https://tfs.example.com/_workitems/edit/1234".into()),
-    });
-    let mut failing = row(PrNeed::FixChecks);
-    failing.checks = CheckRollup::Failure;
-    failing.review = ReviewDecision::Approved;
-    failing.mergeable = Mergeable::Behind;
-    failing.open_threads = 3;
-    let mut waiting = row(PrNeed::WaitForAuthor);
-    waiting.checks = CheckRollup::Pending;
-    waiting.review = ReviewDecision::ChangesRequested;
-    let mut merge = row(PrNeed::Merge);
-    merge.checks = CheckRollup::Success;
-    merge.review = ReviewDecision::Approved;
-    let mut hostile = row(PrNeed::FixConflict);
-    hostile.mergeable = Mergeable::Conflict;
-    hostile.base_branch = "<img src=x onerror=alert(1)>".into();
-    let again = row(PrNeed::ReviewAgain);
-    // Rows 10 and 11 show review and checks with GitHub's own marks; row 12 only looks like it.
-    let mut team = row(PrNeed::TeamReview);
-    team.checks = CheckRollup::Failure;
-    team.review = ReviewDecision::ReviewRequired;
-    team.mergeable = Mergeable::Behind;
-    let mut quiet = row(PrNeed::Nothing);
-    quiet.checks = CheckRollup::Success;
-    quiet.review = ReviewDecision::Approved;
-    let stacked = quiet.clone();
-    // Row 14 has no icon to go by; row 15's icon says it is no longer a draft.
-    let mut draft = row(PrNeed::TheirDraft);
-    draft.checks = CheckRollup::Failure;
-    draft.mergeable = Mergeable::Behind;
-    let ready = draft.clone();
-    let mut cards: Vec<Card> = [
-        review, failing, waiting, merge, hostile, again, team, quiet, stacked, draft, ready,
-    ]
-    .iter()
-    .map(card)
-    .collect();
-    // Past the Rust check, the script still refuses it.
-    cards[4].chips.push(Chip {
-        href: Some("javascript:alert(1)".into()),
-        ..Chip::new(Tone::Wait, "Task 9")
-    });
-    let cards: serde_json::Map<String, Value> = [1, 2, 3, 5, 6, 8, 10, 11, 12, 14, 15]
-        .iter()
-        .zip(&cards)
-        .map(|(n, c)| {
-            let path = format!("/example/doors/pull/{n}");
-            (path, c.to_json())
+    let with = |change: &dyn Fn(&mut InboxRow)| {
+        let mut r = row(PrNeed::Review);
+        change(&mut r);
+        card(&r)
+    };
+    let news = |n: PrNews| {
+        with(&move |r| {
+            r.news = Some(n);
+            r.why = Some("<img src=x onerror=alert(1)>".into());
         })
+    };
+    let claude = |c: ClaudeReview| with(&move |r| r.claude = Some(c.clone()));
+    let cards = [
+        (1, news(PrNews::Reset)),
+        (2, news(PrNews::Responded)),
+        (3, with(&|r| r.bot = true)),
+        (5, with(&|r| r.stacked = true)),
+        (
+            6,
+            with(&|r| {
+                r.stacked = true;
+                r.bot = true;
+            }),
+        ),
+        (8, with(&|_| ())),
+        (10, claude(ClaudeReview::Running)),
+        (11, claude(ClaudeReview::Done { findings: Some(3) })),
+        (
+            12,
+            claude(ClaudeReview::Failed {
+                task: TaskId::new(),
+            }),
+        ),
+        // Row 14 has no icon to go by; row 15's icon says it is no longer a draft.
+        (14, with(&|r| r.draft = true)),
+        (15, with(&|r| r.draft = true)),
+    ];
+    let cards: serde_json::Map<String, Value> = cards
+        .into_iter()
+        .map(|(n, c)| (format!("/example/doors/pull/{n}"), c))
         .collect();
     let checks = include_str!("checks.js").replace(
         "/*CARDS*/",

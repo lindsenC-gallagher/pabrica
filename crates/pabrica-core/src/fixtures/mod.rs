@@ -1061,6 +1061,7 @@ impl FakeState {
                 let r = crate::rest::RestResponse {
                     status: 200,
                     headers: vec![("content-type".into(), "application/json".into())],
+                    request_headers: vec![("accept".into(), "application/json".into())],
                     size: body.len() as u64,
                     body,
                     binary: false,
@@ -1070,7 +1071,7 @@ impl FakeState {
                 };
                 (Reply::Rest(Box::new(r)), vec![])
             }
-            ChatFor { target } => (
+            ChatFor { target, .. } => (
                 Reply::Chat(Box::new(crate::ChatDetail {
                     chat: crate::Chat {
                         id: ChatId::from(format!("chat-{}", target.key()).as_str()),

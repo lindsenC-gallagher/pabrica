@@ -179,7 +179,20 @@ impl Core {
         Ok(Reply::Page { path, token })
     }
 
-    /// `inbox.rows`: the board's own PRs, and the rest from their hosts off the loop.
+    /// Claude's review of `pr` on any of its rows, also a closed one.
+    fn claude_review(&self, pr: &PrRef) -> Option<ghplus::ClaudeReview> {
+        let of = self.state.rows.iter().filter(|r| r.pr.as_ref() == Some(pr));
+        let rows: Vec<&Row> = of.collect();
+        let tasks = (self.state.tasks.iter()).filter(|t| rows.iter().any(|r| r.id == t.row_id));
+        let findings = match self.pr_findings(pr) {
+            Reply::Findings(Some(f)) => u32::try_from(f.items.len()).ok(),
+            _ => None,
+        };
+        let waits = |r: &&Row| r.kind == RowKind::PrReview && r.is_open();
+        ghplus::ClaudeReview::of(tasks, findings, rows.iter().any(waits))
+    }
+
+    /// `inbox.rows`: the board's own PRs, and what the hosts know of all of them, off the loop.
     pub(super) fn inbox_rows(&mut self, mut prs: Vec<PrRef>, now: Timestamp, reply: ReplyTx) {
         prs.truncate(ghplus::MAX_INBOX_ROWS);
         let filter = Command::BoardGet {
@@ -196,8 +209,11 @@ impl Core {
                 .collect(),
             _ => HashMap::new(),
         };
+        let mut reviews: HashMap<PrRef, ghplus::ClaudeReview> = (prs.iter())
+            .filter_map(|p| Some((p.clone(), self.claude_review(p)?)))
+            .collect();
         let mut rest: HashMap<ProviderId, Vec<PrRef>> = HashMap::new();
-        for pr in prs.iter().filter(|p| !found.contains_key(p)) {
+        for pr in prs.iter().filter(|p| found.get(p).is_none_or(|r| !r.mine)) {
             let of = rest.entry(pr.provider.clone()).or_default();
             if !of.contains(pr) {
                 of.push(pr.clone());
@@ -210,15 +226,24 @@ impl Core {
         tokio::spawn(async move {
             for (p, prs) in asks {
                 match p.pr_glances(&prs).await {
-                    Ok(gs) => found.extend(gs.iter().map(|g| {
-                        let row = ghplus::InboxRow::from_glance(g, &items);
-                        (row.pr.clone(), row)
-                    })),
+                    Ok(gs) => {
+                        for g in &gs {
+                            found
+                                .entry(g.snapshot.pr.clone())
+                                .and_modify(|r| r.take_news(g))
+                                .or_insert_with(|| ghplus::InboxRow::from_glance(g, &items));
+                        }
+                    }
                     // Those rows stay plain; the board's own still show.
                     Err(e) => tracing::debug!(error = %e, "inbox rows not read"),
                 }
             }
-            let rows = prs.iter().filter_map(|p| found.remove(p)).collect();
+            let rows = prs.iter().filter_map(|p| {
+                let mut row = found.remove(p)?;
+                row.claude = reviews.remove(p);
+                Some(row)
+            });
+            let rows = rows.collect();
             let _ = reply.send(Ok(Reply::InboxRows(rows)));
         });
     }

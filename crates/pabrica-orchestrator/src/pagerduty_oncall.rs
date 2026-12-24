@@ -136,6 +136,27 @@ fn span(s: &OnCallShift) -> String {
 }
 
 impl State {
+    /// The shift I am on at `now`, the first to be called when there are more.
+    pub(crate) fn on_call(&self, now: Timestamp) -> Option<OnCall> {
+        let on = |s: &&OnCallShift| s.start <= now && s.end.is_none_or(|e| e > now);
+        let s = (self.shifts.iter().filter(on)).min_by_key(|s| s.escalation_level)?;
+        Some(OnCall {
+            name: s.name.clone(),
+            escalation_level: s.escalation_level,
+            until: s.end,
+        })
+    }
+
+    /// Tells the window when a shift of mine starts or ends.
+    pub(crate) fn note_on_call(&mut self, now: Timestamp) {
+        let on = self.on_call(now);
+        if self.was_on_call != on {
+            self.was_on_call = on;
+            let e = Event::changed(Topic::Integrations, vec![]);
+            self.out.events.push(e);
+        }
+    }
+
     /// A shift read's outcome. A failure raises one integration problem until a read works.
     pub(crate) fn on_shifts(&mut self, polled: ShiftsPolled, now: Timestamp) {
         match polled {
@@ -215,6 +236,30 @@ mod tests {
 
     fn titles(v: &[ShiftAlert]) -> Vec<&str> {
         v.iter().map(|a| a.title.as_str()).collect()
+    }
+
+    #[test]
+    fn i_am_on_call_from_the_start_of_a_shift_to_its_end() {
+        let mut st = State::new(
+            crate::Loaded::default(),
+            &pabrica_config::Config::default(),
+            at("00:00"),
+        );
+        let mut second = shift("PSCH2", "08:00", "20:00");
+        second.escalation_level = 2;
+        st.shifts = vec![second, shift("PSCH1", "09:00", "17:00")];
+        let mut told = |time: &str| {
+            st.out.events.clear();
+            st.note_on_call(at(time));
+            (st.on_call(at(time)).map(|c| c.name), st.out.events.len())
+        };
+        let on = |n: &str| Some(format!("{n} primary"));
+        assert_eq!(told("07:59"), (None, 0));
+        assert_eq!(told("08:00"), (on("PSCH2"), 1));
+        assert_eq!(told("08:30"), (on("PSCH2"), 0), "nothing new to tell");
+        assert_eq!(told("09:00"), (on("PSCH1"), 1), "level 1 is called first");
+        assert_eq!(told("17:00"), (on("PSCH2"), 1));
+        assert_eq!(told("20:00"), (None, 1));
     }
 
     #[test]

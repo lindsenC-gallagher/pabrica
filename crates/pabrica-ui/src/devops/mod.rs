@@ -512,7 +512,7 @@ pub struct DevopsPage {
     dash_name: Entity<InputState>,
     /// A new title is in that box, not saved yet.
     name_typed: bool,
-    /// The dashboard shown, which "Save to dashboard" also adds to.
+    /// The dashboard shown.
     last_dashboard: Option<usize>,
     /// Prometheus dashboard files; a picked one is shown in place of a log dashboard.
     /// Each log dashboard's file, beside `cfg.dashboards`; the old config list moved to files once.
@@ -2025,12 +2025,6 @@ impl DevopsPage {
         copy::pick_copies(things, window, cx);
     }
 
-    fn save_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        let ix = add_panel(&mut self.cfg.dashboards, self.last_dashboard, panel);
-        self.last_dashboard = Some(ix);
-        self.save_log(ix, cx);
-    }
-
     fn new_dashboard(&mut self, cx: &mut Context<Self>) {
         let name = new_dashboard_name(&self.cfg.dashboards);
         self.cfg.dashboards.push(pabrica_config::Dashboard {
@@ -2234,7 +2228,7 @@ impl DevopsPage {
                 .px_3()
                 .py_2()
                 .child(muted(
-                    "No dashboards yet. Press New dashboard, Save to a dashboard on Logs, or add a Prometheus dashboard file to the dashboards folder.",
+                    "No dashboards yet. Press New dashboard, or add a Prometheus dashboard file to the dashboards folder.",
                     cx.theme(),
                 ))
                 .into_any_element(),
@@ -3075,13 +3069,6 @@ impl DevopsPage {
             .into_any_element()
     }
 
-    fn save_label(&self) -> String {
-        match self.last_dashboard.and_then(|i| self.cfg.dashboards.get(i)) {
-            Some(d) => format!("Save to {}", d.name),
-            None => "Save to a dashboard".into(),
-        }
-    }
-
     fn render_logs(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let mut chips = h_flex().gap_1().flex_wrap();
@@ -3155,18 +3142,6 @@ impl DevopsPage {
                     .small()
                     .primary()
                     .on_click(cx.listener(|this, _, _, cx| this.run_logs(cx))),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("devops-logs-save")
-                    .child(hint(SAVE_KEYS))
-                    .label(self.save_label())
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let q = this.current_query(cx);
-                        this.save_panel(logs_panel(&q), cx)
-                    })),
             );
         let mut body = h_flex().flex_1().min_h_0().items_start();
         if groups.is_empty() {
@@ -3460,7 +3435,7 @@ impl DevopsPage {
         let mut panels = v_flex().px_3().pb_3().gap_3();
         if dash.panels.is_empty() {
             panels = panels.child(muted(
-                "No panels yet. On Logs, set a search and press Save to this dashboard.",
+                "No panels yet. Open Manage, press Open folder, and add a panel to its file.",
                 &theme,
             ));
         }
@@ -4036,9 +4011,6 @@ impl Render for DevopsPage {
             .on_action(cx.listener(|this, _: &SaveToDashboard, window, cx| {
                 if this.managing() {
                     this.save_editor(window, cx);
-                } else if this.view == DevopsView::Logs {
-                    let q = this.current_query(cx);
-                    this.save_panel(logs_panel(&q), cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &Manage, window, cx| {

@@ -1,7 +1,7 @@
 //! Pure helpers for the DevOps page: ages, filters and dashboard edits.
 
 use pabrica_config::{Dashboard, DevopsConfig, Panel};
-use pabrica_core::{Command, LogQuery, Pod, PodFilter, Timestamp};
+use pabrica_core::{Command, Pod, PodFilter, Timestamp};
 
 /// `kubectl`-style age: `45s`, `12m`, `5h`, `3d`.
 pub fn age(created: Option<Timestamp>, now: Timestamp) -> String {
@@ -48,40 +48,6 @@ pub fn new_dashboard_name(dashboards: &[Dashboard]) -> String {
         .unwrap_or_default()
 }
 
-/// Adds `panel` to dashboard `ix`, or to a new dashboard when there is none.
-pub fn add_panel(dashboards: &mut Vec<Dashboard>, ix: Option<usize>, panel: Panel) -> usize {
-    match ix.filter(|i| *i < dashboards.len()) {
-        Some(i) => {
-            dashboards[i].panels.push(panel);
-            i
-        }
-        None => {
-            dashboards.push(Dashboard {
-                name: new_dashboard_name(dashboards),
-                panels: vec![panel],
-            });
-            dashboards.len() - 1
-        }
-    }
-}
-
-pub fn logs_panel(query: &LogQuery) -> Panel {
-    let title = if query.filter.trim().is_empty() {
-        format!("Logs, last {} min", query.minutes)
-    } else {
-        format!("Logs: {}", query.filter.trim())
-    };
-    Panel::Logs {
-        title,
-        // Saved without environment or groups: the panel runs against whichever is picked.
-        query: LogQuery {
-            sources: Vec::new(),
-            groups: Vec::new(),
-            ..query.clone()
-        },
-    }
-}
-
 /// `filter` scoped to environment `env`, which wins over any context it names.
 pub fn env_pods(env: Option<&str>, filter: &PodFilter) -> PodFilter {
     match env {
@@ -113,6 +79,8 @@ pub fn panel_command(panel: &Panel, env: Option<&str>) -> Command {
 #[cfg(test)]
 mod tests {
     use chrono::{Duration, TimeZone, Utc};
+
+    use pabrica_core::LogQuery;
 
     use super::*;
 
@@ -146,21 +114,6 @@ mod tests {
         assert!(pod_unhealthy(&p));
         assert!(!pod_unhealthy(&pod("Running", "2/2")));
         assert!(pod_unhealthy(&pod("Running", "1/2")));
-    }
-
-    #[test]
-    fn saving_a_panel_makes_a_dashboard_when_there_is_none() {
-        let mut d = Vec::new();
-        let q = LogQuery {
-            filter: "ERROR".into(),
-            ..Default::default()
-        };
-        let i = add_panel(&mut d, None, logs_panel(&q));
-        assert_eq!((i, d[0].name.as_str()), (0, "Dashboard"));
-        assert_eq!(d[0].panels[0].title(), "Logs: ERROR");
-        add_panel(&mut d, Some(0), logs_panel(&LogQuery::default()));
-        assert_eq!(d[0].panels.len(), 2);
-        assert_eq!(new_dashboard_name(&d), "Dashboard 2");
     }
 
     #[test]
@@ -200,19 +153,17 @@ mod tests {
 
         let q = LogQuery {
             sources: vec!["integration".into()],
-            groups: vec!["/ecs/int".into()],
             filter: "ERROR".into(),
             ..Default::default()
         };
-        let panel = logs_panel(&q);
+        let panel = Panel::Logs {
+            title: "Errors".into(),
+            query: q,
+        };
         let Command::DevopsLogsQuery(run) = panel_command(&panel, Some("staging")) else {
             panic!("expected logs");
         };
         assert_eq!(run.sources, ["staging"]);
-        assert!(
-            run.groups.is_empty(),
-            "groups belong to the environment saved from"
-        );
         assert_eq!(run.filter, "ERROR");
         // No environment set up: the panel runs as saved.
         let Command::DevopsPods { filter } = panel_command(&pods(&old), None) else {

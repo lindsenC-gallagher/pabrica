@@ -211,6 +211,9 @@ pub struct Sidebar {
     blocked: u32,
     answered: u32,
     todo_due: u32,
+    /// PagerDuty alerts not acknowledged, and the shift I am on.
+    alerts: u32,
+    on_call: Option<pabrica_core::OnCall>,
     /// My open GitHub PRs, for the PRs entry's numbers.
     pub(crate) my_prs: crate::prs::MyPrs,
     /// The same from my board rows, the fallback when the search fails.
@@ -224,6 +227,8 @@ pub struct Sidebar {
     unread_titles: BTreeMap<NotifyGroup, Vec<String>>,
     /// Sections folded to their title, from `ui.sidebar.collapsed_sections`.
     folded: BTreeSet<Fold>,
+    /// A folded section that is open while the cursor is in it.
+    peek: Option<Fold>,
     /// The row kind the board shows, or every kind; kept in step by the shell.
     board_kind: Option<RowKind>,
     /// The DevOps view shown; kept in step by the shell.
@@ -297,6 +302,8 @@ impl Sidebar {
             answered: 0,
             todo_due: 0,
             my_prs: Default::default(),
+            alerts: 0,
+            on_call: None,
             board_prs: Default::default(),
             pr_hits: None,
             pr_seen: None,
@@ -307,6 +314,7 @@ impl Sidebar {
             connectors: BTreeSet::new(),
             off: Vec::new(),
             folded: BTreeSet::new(),
+            peek: None,
             board_kind: None,
             devops_view: DevopsView::default(),
             queue: None,
@@ -351,6 +359,8 @@ impl Sidebar {
             let roster = engine.call(Command::AgentList).await;
             let config = engine.call(Command::ConfigGet).await;
             let health = engine.call(Command::IntegrationStatus).await;
+            let incidents = engine.call(Command::IncidentList).await;
+            let on_call = engine.call(Command::IncidentOnCall).await;
             let _ = this.update(cx, |s, cx| {
                 if let Ok(Reply::Board(b)) = board {
                     s.blocked = b.counts.blocked;
@@ -390,8 +400,20 @@ impl Sidebar {
                         s._docker = Some(s.watch_containers(cx));
                     }
                     s.folded = folded_sections(&c);
+                    s.peek = s.peek.filter(|f| s.folded.remove(f));
                     s.connectors = connectors_on(&c);
                     s.off = pages_off(&c);
+                    // Switched off, the engine still has the incidents of its last read.
+                    let on = c.pointer("/pagerduty/enabled") == Some(&true.into());
+                    (s.alerts, s.on_call) = match (incidents, on_call) {
+                        (Ok(Reply::Incidents(i)), Ok(Reply::OnCall(shift))) if on => {
+                            let new = |i: &&pabrica_core::Incident| {
+                                i.status == pabrica_core::IncidentStatus::Triggered
+                            };
+                            (i.iter().filter(new).count() as u32, shift)
+                        }
+                        _ => (0, None),
+                    };
                     s.manual_kinds = c
                         .pointer("/orchestrator/manual_kinds")
                         .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -709,7 +731,15 @@ impl Sidebar {
                         s.set_devops_view(view, cx);
                         cx.emit(SidebarEvent::DevopsView(view));
                     }))
-                    .child(div().flex_1().child(view.label()))
+                    .gap_2()
+                    .child(div().child(view.label()))
+                    .when(view == DevopsView::Pagerduty, |d| {
+                        d.children(self.shift_dot(cx))
+                    })
+                    .child(div().flex_1())
+                    .when(view == DevopsView::Pagerduty, |d| {
+                        d.children(self.alert_badge(cx))
+                    })
                     .child(div().text_xs().child(crate::devops::view_keys(view))),
             );
         }
@@ -735,13 +765,40 @@ impl Sidebar {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_pager(&mut self, alerts: u32, on_call: Option<pabrica_core::OnCall>) {
+        (self.alerts, self.on_call) = (alerts, on_call);
+    }
+
+    /// The sections by whether they are folded and hold the cursor.
+    #[cfg(test)]
+    pub(crate) fn folds(&self) -> Vec<(bool, bool, usize)> {
+        let of = |f: &Fold| {
+            let shut = self.shut(*f);
+            let on = !shut && self.section(*f).contains(&self.cursor);
+            (shut, on, self.lines_of(*f))
+        };
+        Fold::ALL.iter().map(of).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fold_all(&mut self) {
+        self.folded.extend(Fold::ALL);
+        self.cursor = 0;
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_folded(&self, key: &str) -> bool {
         self.folded.iter().any(|f| f.key() == key)
     }
 
     /// Folds or unfolds a section and saves the set to `ui.sidebar.collapsed_sections`.
     fn toggle_fold(&mut self, fold: Fold, cx: &mut Context<Self>) {
-        let patch = fold_patch(&mut self.folded, fold);
+        // A section open only for the cursor is saved as folded.
+        let mut saved = self.folded.clone();
+        saved.extend(self.peek.filter(|p| *p != fold));
+        let patch = fold_patch(&mut saved, fold);
+        fold_patch(&mut self.folded, fold);
+        self.peek = self.peek.filter(|p| *p != fold);
         self.cursor = self.cursor.min(self.len().saturating_sub(1));
         cx.notify();
         let engine = self.engine.clone();
@@ -844,6 +901,73 @@ impl Sidebar {
         }
     }
 
+    /// How many lines a section has when it is open.
+    fn lines_of(&self, fold: Fold) -> usize {
+        match fold {
+            Fold::Pinned => self.pins.len(),
+            Fold::Recent => self.recent.len(),
+            Fold::Agents => self.agent_tasks().len(),
+        }
+    }
+
+    /// The lines of a section that show now.
+    fn section(&self, fold: Fold) -> std::ops::Range<usize> {
+        match fold {
+            Fold::Pinned => Page::ALL.len()..self.recent_start(),
+            Fold::Recent => self.recent_start()..self.agents_start(),
+            Fold::Agents => self.agents_start()..self.len(),
+        }
+    }
+
+    /// Opens the folded section next to the cursor's, if there is one, and goes into it.
+    fn step_into_folded(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        let mut near = Fold::ALL.to_vec();
+        if down {
+            near.retain(|f| self.section(*f).start > self.cursor || self.shut(*f));
+            near.retain(|f| self.section(*f).start == self.shown_from(self.cursor + 1, true));
+        } else {
+            near.retain(|f| self.section(*f).end == self.cursor);
+            near.reverse();
+        }
+        let next = near.into_iter().find(|f| self.lines_of(*f) > 0);
+        let Some(fold) = next.filter(|f| self.shut(*f)) else {
+            return false;
+        };
+        self.folded.remove(&fold);
+        let was = self.peek.replace(fold);
+        let lines = self.section(fold);
+        self.go_to(if down { lines.start } else { lines.end - 1 }, cx);
+        if let Some(was) = was {
+            self.fold_again(was);
+        }
+        true
+    }
+
+    fn shut(&self, fold: Fold) -> bool {
+        self.folded.contains(&fold)
+    }
+
+    /// Folds a section that was open for the cursor; the cursor's line does not change.
+    fn fold_again(&mut self, fold: Fold) {
+        let lines = self.section(fold);
+        if self.cursor >= lines.end {
+            self.cursor -= lines.len();
+        } else if self.cursor >= lines.start {
+            self.cursor = lines.start.saturating_sub(1);
+        }
+        self.folded.insert(fold);
+    }
+
+    /// Folds the section open for the cursor again once the cursor, or the keys, left it.
+    fn end_peek(&mut self, focused: bool) {
+        let left = |f: &mut Fold| !focused || !self.section(*f).contains(&self.cursor);
+        let mut peek = self.peek;
+        if let Some(fold) = peek.take_if(left) {
+            self.peek = None;
+            self.fold_again(fold);
+        }
+    }
+
     /// `j`: into the submenu under the cursor, through it, then on to the next line.
     fn step_down(&mut self, cx: &mut Context<Self>) {
         match sub_step(self.sub, self.sub_len(self.cursor, cx), true) {
@@ -852,6 +976,7 @@ impl Sidebar {
                 self.cursor_moved = true;
                 cx.notify();
             }
+            None if self.step_into_folded(true, cx) => {}
             None => self.go_to(self.shown_from(self.cursor + 1, true), cx),
         }
     }
@@ -870,6 +995,9 @@ impl Sidebar {
             self.sub = sub_step(self.sub, self.sub_len(self.cursor, cx), false);
             self.cursor_moved = true;
             return cx.notify();
+        }
+        if self.step_into_folded(false, cx) {
+            return;
         }
         self.go_to(self.shown_from(self.cursor.saturating_sub(1), false), cx);
         self.sub = self.sub_len(self.cursor, cx).checked_sub(1);

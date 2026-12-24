@@ -41,7 +41,7 @@ pub(super) fn badge(n: u32, bg: Hsla, fg: Hsla) -> impl IntoElement {
 fn prs_tip(mine: crate::prs::MyPrs, cx: &App) -> String {
     let keys: Vec<String> = [
         keys_of(&crate::keymap::ShowPrs, cx),
-        keys_of(&crate::keymap::Leader, cx).map(|k| format!("{k} g")),
+        keys_of(&crate::keymap::Leader, cx).map(|k| format!("{k} p")),
     ]
     .into_iter()
     .flatten()
@@ -51,6 +51,41 @@ fn prs_tip(mine: crate::prs::MyPrs, cx: &App) -> String {
         mine.label(),
         keys.join(", ")
     )
+}
+
+impl Sidebar {
+    /// The green dot of a PagerDuty shift I am on.
+    pub(super) fn shift_dot(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let on = self.on_call.as_ref()?;
+        let until = on.until.map_or_else(String::new, |t| {
+            let t = t.with_timezone(&crate::history::local_tz());
+            format!(" until {}", t.format("%a %H:%M"))
+        });
+        let tip = format!("On call: {}, level {}{until}", on.name, on.escalation_level);
+        Some(
+            div()
+                .id("on-shift")
+                .debug_selector(|| "on-shift".into())
+                .size(px(8.0))
+                .flex_none()
+                .rounded_full()
+                .bg(status_color(TaskStatus::Answered, cx))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                }),
+        )
+    }
+
+    /// The red number of alerts nobody acknowledged.
+    pub(super) fn alert_badge(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let red = status_color(TaskStatus::Blocked, cx);
+        let fg = cx.theme().danger_foreground;
+        (self.alerts > 0).then(|| {
+            div()
+                .debug_selector(|| "alerts".into())
+                .child(badge(self.alerts, red, fg))
+        })
+    }
 }
 
 /// The header button that collapses the sidebar to icons, or expands it again.
@@ -72,6 +107,7 @@ pub(super) fn collapse_button(collapsed: bool, cx: &App) -> Button {
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.contains_focused(window, cx);
+        self.end_peek(focused);
         let collapsed = self.is_collapsed(cx);
         let theme = cx.theme();
         let (muted, danger_fg, warning, warning_fg, success_fg) = (
@@ -101,6 +137,12 @@ impl Render for Sidebar {
             if page == Page::Board && self.answered > 0 {
                 right = right.child(badge(self.answered, answered_green, success_fg));
             }
+            // The PagerDuty line has them while DevOps is open.
+            if page == Page::Devops && self.page != Page::Devops {
+                right = right
+                    .children(self.shift_dot(cx))
+                    .children(self.alert_badge(cx));
+            }
             if page == Page::Prs {
                 let t = cx.theme();
                 if self.my_prs.draft > 0 {
@@ -117,6 +159,8 @@ impl Render for Sidebar {
             // Collapsed, the badge has no room, so the icon takes its colour.
             if collapsed && count.0 > 0 {
                 icon = icon.text_color(count.1);
+            } else if collapsed && page == Page::Devops && self.alerts > 0 {
+                icon = icon.text_color(blocked_red);
             } else if collapsed && page == Page::Prs && self.my_prs.review > 0 {
                 icon = icon.text_color(cx.theme().info);
             }

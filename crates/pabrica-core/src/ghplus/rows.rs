@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{MAIN_BRANCHES, ab_ids};
 use crate::{
-    CheckRollup, Mergeable, MyReviewState, PrRef, PrSnapshot, PrState, ReviewDecision, RowKind,
-    RowView, TaskKind, TaskStatus, WorkItemSnapshot,
+    BlockReason, CheckRollup, Mergeable, MyReviewState, PrRef, PrSnapshot, PrState, ReviewDecision,
+    RowKind, RowView, Task, TaskId, TaskKind, TaskStatus, WorkItemSnapshot,
 };
 
 /// The most PRs one `inbox.rows` call answers.
@@ -57,6 +57,45 @@ pub struct PrGlance {
     pub snapshot: PrSnapshot,
     pub mine: bool,
     pub asked: Asked,
+    /// Opened by a bot, such as Renovate, Crowdin or Snyk.
+    #[serde(default)]
+    pub bot: bool,
+    /// The author replied, or pushed, after my last comment or review.
+    #[serde(default)]
+    pub replied: bool,
+    #[serde(default)]
+    pub pushed: bool,
+}
+
+/// What happened on someone else's PR since I looked at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrNews {
+    /// I approved it, and that approval no longer counts.
+    Reset,
+    /// The author replied or pushed after my last comment.
+    Responded,
+}
+
+/// The news of a PR and the reason in words, by the rules of gh-plus.
+fn news(p: &PrSnapshot, replied: bool, pushed: bool) -> Option<(PrNews, &'static str)> {
+    let my = p.my_review.as_ref();
+    match my.map(|m| m.state) {
+        Some(MyReviewState::Dismissed) => {
+            return Some((PrNews::Reset, "Your approval was dismissed."));
+        }
+        Some(MyReviewState::Approved) if my?.commit.as_ref().is_some_and(|c| *c != p.head_sha) => {
+            return Some((PrNews::Reset, "New commits since your approval."));
+        }
+        _ => {}
+    }
+    let why = match (replied, pushed) {
+        (true, true) => "The author replied and pushed since your last comment.",
+        (true, false) => "The author replied since your last comment.",
+        (false, true) => "The author pushed since your last comment.",
+        (false, false) => return None,
+    };
+    Some((PrNews::Responded, why))
 }
 
 /// The work item a PR is for. Only the id is known when pabrica does not follow the item.
@@ -88,6 +127,58 @@ pub struct InboxRow {
     pub open_threads: u32,
     #[serde(default)]
     pub work_item: Option<InboxWorkItem>,
+    #[serde(default)]
+    pub bot: bool,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub news: Option<PrNews>,
+    /// `news` in words.
+    #[serde(default)]
+    pub why: Option<String>,
+    /// Claude's review of it on the board; `None` when there is none.
+    #[serde(default)]
+    pub claude: Option<ClaudeReview>,
+}
+
+/// How far Claude's review of a PR is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ClaudeReview {
+    Queued,
+    Running,
+    /// `task` is the one to retry.
+    Failed {
+        task: TaskId,
+    },
+    /// `findings` is `None` when the report does not list them.
+    Done {
+        findings: Option<u32>,
+    },
+}
+
+impl ClaudeReview {
+    /// From the tasks of the PR's rows and what its newest review found. `review_row`: an open
+    /// PR review row is there.
+    pub fn of<'a>(
+        tasks: impl Iterator<Item = &'a Task>,
+        findings: Option<u32>,
+        review_row: bool,
+    ) -> Option<Self> {
+        let reviews: Vec<&Task> = tasks.filter(|t| t.kind == TaskKind::CodeReview).collect();
+        let failed = |t: &&&Task| matches!(t.block, Some(BlockReason::AgentFailed { .. }));
+        let on = |s: TaskStatus| reviews.iter().any(|t| t.status == s);
+        if let Some(t) = reviews.iter().find(failed) {
+            return Some(Self::Failed { task: t.id.clone() });
+        }
+        if on(TaskStatus::InProgress) || on(TaskStatus::Blocked) {
+            return Some(Self::Running);
+        }
+        if findings.is_some() || on(TaskStatus::Closed) {
+            return Some(Self::Done { findings });
+        }
+        (review_row || !reviews.is_empty()).then_some(Self::Queued)
+    }
 }
 
 impl InboxRow {
@@ -115,7 +206,17 @@ impl InboxRow {
             true => my_need(&g.snapshot),
             false => their_need(&g.snapshot, g.asked, false),
         };
-        Self::new(&g.snapshot, g.mine, need, None, items)
+        let mut row = Self::new(&g.snapshot, g.mine, need, None, items);
+        row.take_news(g);
+        row
+    }
+
+    /// What only a glance knows, for a row of the board too.
+    pub fn take_news(&mut self, g: &PrGlance) {
+        self.bot = g.bot;
+        let news = news(&g.snapshot, g.replied, g.pushed).filter(|_| !g.mine);
+        self.news = news.map(|n| n.0);
+        self.why = news.map(|n| n.1.to_owned());
     }
 
     fn new(
@@ -154,6 +255,11 @@ impl InboxRow {
             stacked: !MAIN_BRANCHES.contains(&p.base_branch.as_str()),
             open_threads: p.open_threads,
             work_item,
+            bot: false,
+            draft: p.draft,
+            news: None,
+            why: None,
+            claude: None,
         }
     }
 }
@@ -361,6 +467,9 @@ mod tests {
             snapshot: snap(),
             mine: true,
             asked: Asked::Nobody,
+            bot: false,
+            replied: false,
+            pushed: false,
         };
         let row = InboxRow::from_glance(&g, std::slice::from_ref(&item));
         assert_eq!(row.work_item, None);
@@ -374,5 +483,37 @@ mod tests {
         r.pr.as_mut().unwrap().title = "AB#999999".into();
         let own = InboxRow::from_board(&r, &[]).unwrap().work_item.unwrap();
         assert_eq!(own.id, item.wi.id);
+    }
+
+    #[test]
+    fn the_news_of_a_pr_is_as_in_gh_plus() {
+        let of = |state: MyReviewState, commit: &str, replied: bool, pushed: bool, mine: bool| {
+            let mut snapshot = snap();
+            snapshot.head_sha = "new".into();
+            snapshot.my_review = Some(MyReview {
+                state,
+                commit: Some(commit.into()),
+            });
+            let g = PrGlance {
+                snapshot,
+                mine,
+                asked: Asked::Team,
+                bot: true,
+                replied,
+                pushed,
+            };
+            let r = InboxRow::from_glance(&g, &[]);
+            assert!(r.bot);
+            r.news
+        };
+        use MyReviewState::*;
+        let (reset, responded) = (Some(PrNews::Reset), Some(PrNews::Responded));
+        assert_eq!(of(Approved, "old", true, true, false), reset);
+        assert_eq!(of(Dismissed, "new", false, false, false), reset);
+        assert_eq!(of(Approved, "new", false, false, false), None);
+        assert_eq!(of(Approved, "new", true, false, false), responded);
+        assert_eq!(of(ChangesRequested, "old", false, true, false), responded);
+        assert_eq!(of(Commented, "old", false, false, false), None);
+        assert_eq!(of(Approved, "old", true, true, true), None, "my own PR");
     }
 }

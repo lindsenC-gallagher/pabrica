@@ -4,7 +4,21 @@ use super::*;
 
 impl H {
     async fn chat_for(&self, target: EntityRef) -> ChatId {
-        match self.call(Command::ChatFor { target }).await {
+        match self
+            .call(Command::ChatFor {
+                target,
+                fresh: false,
+            })
+            .await
+        {
+            Reply::Chat(d) => d.chat.id,
+            r => panic!("{r:?}"),
+        }
+    }
+
+    async fn new_chat_for(&self, target: EntityRef) -> ChatId {
+        let fresh = true;
+        match self.call(Command::ChatFor { target, fresh }).await {
             Reply::Chat(d) => d.chat.id,
             r => panic!("{r:?}"),
         }
@@ -50,6 +64,19 @@ impl H {
 }
 
 #[tokio::test]
+async fn a_new_chat_about_a_pr_is_the_one_that_opens_next_time() {
+    let h = H::new();
+    let pr = EntityRef::Pr(pr_ref());
+    let old = h.chat_for(pr.clone()).await;
+    h.answer(&old, 0, "What does it do?", "It opens doors.")
+        .await;
+    let new = h.new_chat_for(pr.clone()).await;
+    assert_ne!(new, old);
+    assert_eq!(h.chat(&new).await.chat.subject, Some(pr.clone()));
+    assert_eq!(h.chat_for(pr).await, new);
+}
+
+#[tokio::test]
 async fn a_pr_has_one_chat_that_drafts_a_reply_i_edit_and_post() {
     let h = H::new();
     let pr = EntityRef::Pr(pr_ref());
@@ -57,7 +84,8 @@ async fn a_pr_has_one_chat_that_drafts_a_reply_i_edit_and_post() {
     assert_eq!(h.chat_for(pr.clone()).await, chat, "one chat per PR");
     let d = h.chat(&chat).await;
     assert_eq!(d.chat.title, "PR o/app#7");
-    assert_eq!(d.chat.subject, Some(pr));
+    assert_eq!(d.chat.subject, Some(pr.clone()));
+    assert_eq!(h.new_chat_for(pr).await, chat, "an empty one is new enough");
 
     h.answer(
         &chat,
@@ -240,6 +268,7 @@ async fn a_board_chat_keeps_its_blocks_as_text() {
         .engine
         .call(Command::ChatFor {
             target: EntityRef::Url("https://example.com".into()),
+            fresh: false,
         })
         .await
         .unwrap_err();

@@ -28,13 +28,15 @@ fragment Poll on PullRequest {
 }
 "#;
 
-/// What a row of the PR inbox shows; no long lists, so 50 PRs cost two points.
+/// What a row of the PR inbox shows; short lists, so 50 PRs cost about 13 points.
 const GLANCE_FIELDS: &str = r#"
 fragment Glance on PullRequest {
   title url state isDraft isInMergeQueue mergeable mergeStateStatus reviewDecision updatedAt
   headRefOid headRefName baseRefName
   author { login __typename }
-  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
+  talk: comments(last: 30) { nodes { author { login __typename } createdAt } }
+  threads: reviewThreads(last: 20) { nodes { talk: comments(last: 10) { nodes { author { login __typename } createdAt } } } }
   reviewRequests(first: 30) { nodes { requestedReviewer { __typename ... on User { login } } } }
   viewerLatestReviewRequest { requestedReviewer { __typename ... on User { login } } }
 }
@@ -105,7 +107,14 @@ pub fn batch_query(prs: &[PrRef], me: &str) -> String {
 
 /// As [`batch_query`], with only what [`GLANCE_FIELDS`] asks.
 pub fn glance_query(prs: &[PrRef], me: &str) -> String {
-    aliased(prs, me, "Glance", GLANCE_FIELDS)
+    let said = match me {
+        "" => String::new(),
+        login => format!(
+            " said: reviews(last: 10, author: {}, states: [COMMENTED, CHANGES_REQUESTED]) {{ nodes {{ author {{ login __typename }} createdAt }} }}",
+            quote(login)
+        ),
+    };
+    aliased(prs, me, &format!("Glance{said}"), GLANCE_FIELDS)
 }
 
 fn aliased(prs: &[PrRef], me: &str, fragment: &str, fields: &str) -> String {
@@ -441,6 +450,27 @@ pub struct PrNode {
     /// A request to me or a team of mine; only the glance asks.
     #[serde(default)]
     pub viewer_latest_review_request: Option<ReviewRequest>,
+    /// Who said something when: the PR's comments, its threads' and my reviews. Glance only.
+    #[serde(default)]
+    pub talk: Conn<Said>,
+    #[serde(default)]
+    pub threads: Conn<Talk>,
+    #[serde(default)]
+    pub said: Conn<Said>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Said {
+    #[serde(default)]
+    pub author: Option<Actor>,
+    pub created_at: Timestamp,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Talk {
+    #[serde(default)]
+    pub talk: Conn<Said>,
 }
 
 impl PrNode {
@@ -451,6 +481,36 @@ impl PrNode {
             deletions: self.deletions?,
             changed_files: self.changed_files?,
         })
+    }
+
+    /// Opened by a bot. Some post from plain user accounts, so their names count too, as in gh-plus.
+    pub fn by_bot(&self) -> bool {
+        self.author.as_ref().is_some_and(|a| {
+            let login = a.login.to_ascii_lowercase();
+            a.is_bot()
+                || login.ends_with("-bot")
+                || ["snyk", "renovate", "crowdin", "dependabot"]
+                    .iter()
+                    .any(|b| login.starts_with(b))
+        })
+    }
+
+    /// Whether the author replied, and whether they pushed, after I last said something.
+    pub fn since_me(&self, me: &pabrica_core::Identity) -> (bool, bool) {
+        let threads = self.threads.iter().flat_map(|t| t.talk.iter());
+        let all: Vec<&Said> = self.talk.iter().chain(threads).collect();
+        let by = |s: &&&Said, who: &dyn Fn(&str) -> bool| {
+            s.author.as_ref().is_some_and(|a| who(&a.login))
+        };
+        let mine = all.iter().filter(|s| by(s, &|l| me.is(l))).copied();
+        let Some(last) = mine.chain(self.said.iter()).map(|s| s.created_at).max() else {
+            return (false, false);
+        };
+        let author = self.author_login();
+        let replied = (all.iter().filter(|s| by(s, &|l| l == author))).any(|s| s.created_at > last);
+        let commit = self.commits.iter().last();
+        let pushed = commit.and_then(|c| c.commit.committed_date);
+        (replied, pushed.is_some_and(|at| at > last))
     }
 
     /// Whose review the PR waits for now. A token that may not see teams gets no name for
@@ -510,6 +570,8 @@ pub struct CommitNode {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Commit {
+    #[serde(default)]
+    pub committed_date: Option<Timestamp>,
     #[serde(default)]
     pub status_check_rollup: Option<Rollup>,
 }

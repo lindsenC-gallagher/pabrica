@@ -1398,7 +1398,7 @@ mod tests {
         let (cards, folded) = fold(&all, false, &rested);
         assert_eq!(
             cards,
-            [reminder.clone()],
+            std::slice::from_ref(&reminder),
             "after its time, and beside others"
         );
         assert_eq!(folded, [asks.clone(), asks]);

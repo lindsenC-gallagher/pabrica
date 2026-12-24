@@ -23,6 +23,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("ctrl-u", "Half a page up"),
     ("ctrl-f", "A page down"),
     ("ctrl-b", "A page up"),
+    ("space", "Open the Space menu, in vim style"),
 ];
 
 /// Scrolls the page by `pages` screens, for the app's Ctrl+F, Ctrl+B, d and u while it has the keys.
@@ -56,7 +57,13 @@ pub fn active_keys(cfg: &WebKeysConfig, host: &str) -> Vec<&'static str> {
 
 /// What the script needs: the keys for any site, and for each configured site its own list.
 /// The page picks the longest configured site its host is on.
-pub fn script_config(cfg: &WebKeysConfig) -> Value {
+pub fn script_config(cfg: &WebKeysConfig, vim: bool) -> Value {
+    let active_keys = |cfg: &WebKeysConfig, host: &str| {
+        let mut keys = active_keys(cfg, host);
+        // Only vim style has a Space menu; else Space is the page's.
+        keys.retain(|k| vim || *k != "space");
+        keys
+    };
     let sites: Map<String, Value> = cfg
         .off_sites
         .iter()
@@ -117,23 +124,25 @@ pub fn toggle_site_key(
 }
 
 /// The init script, with `cfg` built in.
-pub fn script(cfg: &WebKeysConfig) -> String {
-    SCRIPT.replace("__PABRICA_KEYS__", &script_config(cfg).to_string())
+pub fn script(cfg: &WebKeysConfig, vim: bool) -> String {
+    SCRIPT.replace("__PABRICA_KEYS__", &script_config(cfg, vim).to_string())
 }
 
 /// Hands new settings to an open page.
-pub fn update_script(cfg: &WebKeysConfig) -> String {
+pub fn update_script(cfg: &WebKeysConfig, vim: bool) -> String {
     format!(
         "window.__pabricaKeys && window.__pabricaKeys.set({});",
-        script_config(cfg)
+        script_config(cfg, vim)
     )
 }
 
 /// The app's own actions that a key in the page runs, as `pabrica::` names.
-pub const APP_ACTIONS: [&str; 3] = [
+pub const APP_ACTIONS: [&str; 5] = [
     "pabrica::AskClaude",
     "pabrica::TogglePrPane",
     "pabrica::ToggleWebKeys",
+    "pabrica::FocusPaneLeft",
+    "pabrica::FocusPaneRight",
 ];
 
 /// The keys in the page for [`APP_ACTIONS`], as the page script spells them. A page can only
@@ -152,8 +161,12 @@ pub fn app_keys(keys: &crate::keymap::ActiveKeys) -> Value {
             format!("{c}{a}{s}{}", k.key)
         })
     };
-    let map: Map<String, Value> = crate::keymap::SHORTCUTS
-        .iter()
+    let vim = match keys.vim() {
+        true => crate::keymap::VIM_SHORTCUTS,
+        false => &[],
+    };
+    let map: Map<String, Value> = (crate::keymap::SHORTCUTS.iter())
+        .chain(vim)
         .filter_map(|s| {
             let name = (s.action)().name();
             let name = APP_ACTIONS.iter().find(|n| **n == name)?;
@@ -357,9 +370,16 @@ const SCRIPT: &str = r#"(() => {
     if (e.key === 'Escape' || typing(deepActive()) || typing(e.composedPath()[0])) { pending = ''; return; }
     if (e.key.length !== 1) return;
     const keys = keysHere();
+    // A checkbox needs its Space; a button has Enter too.
+    if (e.key === ' ' && !e.shiftKey && keys.includes('space') && !/^(checkbox|radio)$/i.test(deepActive()?.type ?? '')) {
+      pending = '';
+      stop(e);
+      if (!e.repeat) post({ kind: 'leader' });
+      return;
+    }
     for (const seq of pending ? [pending + e.key, e.key] : [e.key]) {
       if (keys.includes(seq)) { pending = ''; stop(e); run(seq); return; }
-      if (keys.some(k => k.length > seq.length && k.startsWith(seq))) { pending = seq; stop(e); return; }
+      if (keys.some(k => k.length === 2 && k !== seq && k.startsWith(seq))) { pending = seq; stop(e); return; }
     }
     pending = '';
   }, true);
@@ -407,7 +427,11 @@ mod tests {
         let menu = "pabrica::ToggleWebKeys";
         for style in [KeymapStyle::Default, KeymapStyle::Vim] {
             let keys = ActiveKeys::resolve(&Default::default(), style).0;
-            let want = json!({ "ctrl-j": ask, "ctrl-alt-r": pr, "ctrl-alt-k": menu });
+            let mut want = json!({ "ctrl-j": ask, "ctrl-alt-r": pr, "ctrl-alt-k": menu });
+            if style == KeymapStyle::Vim {
+                want["ctrl-h"] = json!("pabrica::FocusPaneLeft");
+                want["ctrl-l"] = json!("pabrica::FocusPaneRight");
+            }
             assert_eq!(app_keys(&keys), want, "{style:?}");
             assert!(app_script(&keys).contains(&want.to_string()));
         }
@@ -426,7 +450,7 @@ mod tests {
 
     #[test]
     fn the_script_gets_a_list_per_configured_site() {
-        let v = script_config(&cfg());
+        let v = script_config(&cfg(), true);
         assert_eq!(v["sites"]["mail.example.com"], json!([]));
         let gh: Vec<&str> = v["sites"]["github.com"]
             .as_array()
@@ -435,10 +459,10 @@ mod tests {
             .filter_map(Value::as_str)
             .collect();
         assert!(!gh.contains(&"j") && !gh.contains(&"x") && gh.contains(&"yy"));
-        let s = script(&cfg());
+        let s = script(&cfg(), true);
         assert!(!s.contains("__PABRICA_KEYS__"));
         assert!(s.contains("\"mail.example.com\":[]"));
-        assert!(update_script(&cfg()).starts_with("window.__pabricaKeys && "));
+        assert!(update_script(&cfg(), true).starts_with("window.__pabricaKeys && "));
     }
 
     #[test]

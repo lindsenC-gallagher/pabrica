@@ -1108,6 +1108,9 @@ pub struct UiConfig {
     /// The code editors: a row's Files tab and the REST page.
     #[serde(skip_serializing_if = "EditorUiConfig::is_default")]
     pub editor: EditorUiConfig,
+    /// Where the REST page shows the response, and how big.
+    #[serde(skip_serializing_if = "RestUiConfig::is_default")]
+    pub rest: RestUiConfig,
     /// Seconds an undo toast stays after a delete; hovering it pauses the count.
     pub undo_secs: u32,
     /// The page the PRs page shows. Empty means GitHub's PR inbox on the first GitHub account's host.
@@ -1122,6 +1125,27 @@ pub struct EditorUiConfig {
     /// Vim keys (normal and insert mode). Unset follows `app.keymap_style`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vim: Option<bool>,
+    /// Pixels the editors' text is bigger (or, below 0, smaller) than the app's text size gives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<i8>,
+}
+
+/// The response of the REST page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RestUiConfig {
+    /// To the right of the editor, not below it.
+    pub right: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+}
+
+impl RestUiConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl EditorUiConfig {
@@ -1195,6 +1219,7 @@ impl Default for UiConfig {
             pins: Vec::new(),
             web_keys: WebKeysConfig::default(),
             editor: EditorUiConfig::default(),
+            rest: RestUiConfig::default(),
             undo_secs: 8,
             pr_inbox_url: String::new(),
         }

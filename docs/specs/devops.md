@@ -37,7 +37,7 @@ The **Logs** entry and `Ctrl+2` show DevOps's own Logs view, below. The top-leve
 | `Alt+F` | Follow the pod log again |
 | `Alt+M` | Insights or Filter mode (Logs) |
 | `Ctrl+Enter` | Search (Logs) |
-| `Ctrl+S` | Save the search to a dashboard (Logs) |
+| `Ctrl+S` | Save the dashboard in the editor (Manage) |
 | `Ctrl+N` / `Ctrl+Shift+Delete` | New dashboard / delete the one on screen (asks first) |
 | `j` / `k`, `d` / `u`, `g g` / `G`, `PgDn` / `PgUp` | Scroll what shows: a dashboard, Manage, the dashboard editor, AWS, a runbook. In a log they move its cursor, and a line taller than the pane scrolls to its end first. `PgDn` and `PgUp` work from a text box too |
 | `Ctrl+E` | Manage dashboards; on the other views, the DevOps settings |
@@ -91,7 +91,6 @@ The **Logs** entry and `Ctrl+2` show DevOps's own Logs view, below. The top-leve
 
 - A tab per dashboard, then **New dashboard** and **Manage**. Its name box renames it (Enter or leaving the box saves).
 - Log dashboards are files too (2026-12-22): `kind: logs` YAML files in `<config>/dashboards/`, beside the Prometheus ones (`load_log_dashboards`, `save_log_dashboard`). The old `devops.dashboards` list still loads; the page writes each entry to its own file once (`migrate_log_dashboards`) and empties the list.
-- On Logs, **Save to <dashboard>** adds the current search as a panel to the dashboard shown last (or a new one). A panel is saved without its environment or log groups.
 - A dashboard runs every panel against the environment picked: a pods panel shows a count of unhealthy pods and the first 40 rows; a logs panel shows the newest 40 lines. **Remove** drops a panel; **Delete dashboard** drops it all.
 - Prometheus dashboards: see below.
 

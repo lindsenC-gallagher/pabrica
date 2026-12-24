@@ -158,5 +158,8 @@ fn the_cursor_shows_all_the_way_down_the_chat_list() {
             window.focus(&c.focus_handle(cx), cx);
             cx.notify();
         });
+        settle(cx);
+        // The keys start on the last line.
+        cx.simulate_keystrokes("g g");
     });
 }

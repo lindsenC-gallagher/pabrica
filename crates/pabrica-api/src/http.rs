@@ -312,6 +312,7 @@ fn target_pr(cmd: &Command) -> Option<PrRef> {
         Command::PrSkill { pr, .. } => Some(pr.clone()),
         Command::ChatFor {
             target: EntityRef::Pr(pr),
+            ..
         } => Some(pr.clone()),
         _ => None,
     }

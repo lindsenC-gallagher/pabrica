@@ -1125,10 +1125,14 @@ impl Provider for GithubProvider {
                         let mine = me.is(&n.author_login());
                         let mut snapshot = n.snapshot(pr);
                         snapshot.my_review = (!mine).then(|| n.my_review()).flatten();
+                        let (replied, pushed) = n.since_me(&me);
                         PrGlance {
                             snapshot,
                             mine,
                             asked: n.asked(&me),
+                            bot: n.by_bot(),
+                            replied,
+                            pushed,
                         }
                     });
                     // A PR it cannot see is kept as `None`, so it is not asked for again soon.

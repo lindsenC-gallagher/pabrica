@@ -468,6 +468,7 @@ pub fn examples() -> Vec<Command> {
             keys: vec!["cloudfront/E2ABC.2026-12-22-09.1a2b3c.gz".into()],
         }),
         IncidentList,
+        IncidentOnCall,
         IncidentSetStatus {
             id: "Q1SAMPLE".into(),
             status: crate::incident::IncidentStatus::Acknowledged,
@@ -523,6 +524,7 @@ pub fn examples() -> Vec<Command> {
         },
         ChatFor {
             target: EntityRef::Pr(sample::pr(42)),
+            fresh: false,
         },
         ChatApprove {
             chat: chat(),

@@ -178,7 +178,7 @@ Each PR and work item has its own chat, kept with the others. Claude drafts what
 
 **How it works**
 
-1. `chat.for { target }` returns the chat whose `Chat.subject` is that PR or work item, or makes one titled `PR o/app#7` or `Work item 1234`.
+1. `chat.for { target }` returns the last used chat whose `Chat.subject` is that PR or work item, or makes one titled `PR o/app#7` or `Work item 1234`. With `fresh` it starts another one, unless the last one is still empty.
 2. Each turn of a subject chat starts with a line naming the item and the `pr.get`, `pr.diff` or `workitem.get` call that reads it. The system prompt says how to write drafts.
 3. Claude writes each draft as a fenced block, opened with four backticks: `pabrica-reply thread=<id>`, `pabrica-comment line=<n> file=<path>`, `pabrica-reply`, `pabrica-resolve thread=<id>` or `pabrica-description`.
 4. When the turn ends, `core::take_proposals` takes the blocks out of the answer. Each becomes a `Proposal` on the `ChatMessage`, with the footer (`core::ai_footer`). In a board-wide chat the blocks stay as text.
@@ -243,6 +243,8 @@ Tests: `detail::checks` tests (ids, prompts, warnings), `chat::plain_words_tests
 - **Links by key (2026-12-21):** with the panel (not its box) focused, `g x` lists the transcript's links; `Enter` or a number opens one through the same path a click takes. Test: `g_x_in_the_chat_transcript_lists_its_links`.
 - **Model and effort by key (2026-12-21):** with the panel (not its box) focused, `m` picks the next model and `Alt+E` the next effort (`e` until 2026-12-24, now the end of a word in vim style), as the pickers under the box do; their tooltips say so. Test: `m_and_e_pick_the_chat_model_and_effort`.
 - **Header tooltips and a named chip (2026-12-22):** the header buttons say what they do on hover: "Your chats", "New chat" with its shortcut, Big view with its shortcut, and "Close  Esc". The context chip names a row, task or todo by short ref and title ("Row R28 · Fix login", cut to fit) instead of its raw id: the shell fills the new `ScreenContext::focus_label` from the board or the Todo page. Test: `context_label` cases in `chat.rs`.
+- **`+` is remembered (2026-12-24):** a new chat is the one that opens next time, also after a restart. In a PR's tab the new chat is about that PR, so its cards can still post there. Tests: `a_new_chat_is_not_replaced_by_the_last_one`, `a_new_chat_about_a_pr_is_the_one_that_opens_next_time`.
+- **Scrolls at once (2026-12-24):** when the keys move from the box to the panel, the cursor is on the last line of the chat, so `j` and `k` scroll the text. It used to start on the header's buttons. Test: `ask_claude_scrolls_from_its_last_line_as_soon_as_i_leave_the_box`.
 - **Keyboard cursor by element (2026-12-22):** with the panel focused (not its box), `j`/`k` (and `g g`, `G`, `Ctrl+D`/`Ctrl+U`) step through the panel's parts instead of transcript lines. The order is the header buttons, the text box, then each message with its tool lines and links (`chat::stops`). `Enter` acts on the stop: it presses a header button (the chat list opens as a picker), types in the box, or opens the link. `i` in vim style still goes to the box. A tool line's Allow stays a click on purpose. Test: `the_chat_cursor_steps_buttons_box_then_messages_and_enter_types_in_the_box`.
 
 ## gh-plus views (2026-12-22)

@@ -190,8 +190,14 @@ impl Chats {
         self.create_about(None, NEW_TITLE.into(), now)
     }
 
-    /// The chat about a PR or work item, made on first use.
-    pub fn for_subject(&mut self, target: EntityRef, now: Timestamp) -> Result<Reply, EngineError> {
+    /// The chat about a PR or work item last used, made on first use. `fresh` starts another,
+    /// unless the last one is still empty.
+    pub fn for_subject(
+        &mut self,
+        target: EntityRef,
+        fresh: bool,
+        now: Timestamp,
+    ) -> Result<Reply, EngineError> {
         let title = match &target {
             EntityRef::Pr(pr) => format!("PR {}#{}", pr.repo, pr.number),
             EntityRef::WorkItem(wi) => format!("Work item {}", wi.id),
@@ -205,7 +211,9 @@ impl Chats {
         if let Some(c) = self
             .list
             .iter()
-            .find(|c| c.detail.chat.subject.as_ref() == Some(&target))
+            .filter(|c| c.detail.chat.subject.as_ref() == Some(&target))
+            .max_by_key(|c| c.detail.chat.updated_at)
+            .filter(|c| !fresh || c.detail.messages.is_empty())
         {
             return Ok(Reply::Chat(Box::new(c.detail.clone())));
         }
@@ -844,7 +852,7 @@ impl Chats {
     /// My `@claude` comment on a work item: its chat writes the answer, which posts into that comment.
     /// An ask already sent (after a restart, say) is not sent again. A busy chat gets it later.
     pub fn answer_mention(&mut self, ask: Ask, now: Timestamp) -> Result<(), EngineError> {
-        let Reply::Chat(d) = self.for_subject(ask.target.clone(), now)? else {
+        let Reply::Chat(d) = self.for_subject(ask.target.clone(), false, now)? else {
             return Ok(());
         };
         let Ask {

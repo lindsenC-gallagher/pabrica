@@ -134,10 +134,10 @@ pub static ROOT: &[Entry] = &[
     run("t", "pabrica::ShowTodo"),
     run("h", "pabrica::ShowHistory"),
     run("d", "pabrica::ShowDevops"),
-    run("R", "pabrica::ShowRest"),
+    run("r", "pabrica::ShowRest"),
     run("l", "pabrica::ShowLogs"),
     run("T", "pabrica::ShowTimesheet"),
-    run("g", "pabrica::ShowPrs"),
+    run("p", "pabrica::ShowPrs"),
     run("s", "pabrica::ShowSettings"),
     group("n", "Notifications", FEED),
     named("q", "Pause or resume agents", "pabrica::ToggleQueue"),
@@ -146,17 +146,16 @@ pub static ROOT: &[Entry] = &[
     run("[", "pabrica::GoBack"),
     named("]", "Forward", "pabrica::GoForward"),
     run("Q", "pabrica::Quit"),
-    named("i", "Keys to the web page", "pabrica::FocusWebPage"),
+    named("i", "Go to the web page", "pabrica::FocusWebPage"),
     run("u", "pabrica::UndoDelete"),
     named("U", "Unsaved text", "pabrica::ShowUnsaved"),
     // These are in `+windows`, and keep the short way too.
-    quiet(run("p", "pabrica::TogglePinDetail")),
     quiet(run("P", "pabrica::ToggleModalDetail")),
     quiet(run("v", "pabrica::TogglePrPane")),
     quiet(run("x", "pabrica::CloseAppTab")),
     quiet(run("0", "pabrica::FocusSidebar")),
     on(Page::Board, named("N", "New row", "board::NewRow")),
-    group("r", "Recent", RECENT),
+    group("R", "Recent", RECENT),
     group("f", "Filter by", FILTER),
     group("w", "Windows", WINDOWS),
     group(SCREEN, "This screen", BOARD),
@@ -258,6 +257,15 @@ static HISTORY: &[Entry] = &[
     named("o", "Open", "history::OpenInBrowser"),
     named("/", "Filter", "history::FocusFilter"),
     named("c", "Clear the filters", "history::ClearFilters"),
+];
+
+static PRS: &[Entry] = &[
+    named("r", "Review the selected PR with Claude", "prs::ReviewPr"),
+    named(
+        "a",
+        "Review every unreviewed PR with Claude",
+        "prs::ReviewAllPrs",
+    ),
 ];
 
 static TIMESHEET: &[Entry] = &[
@@ -404,6 +412,7 @@ pub fn page_menu(page: pabrica_core::Page) -> Option<(&'static str, &'static [En
         Page::History => Some(("History", HISTORY)),
         Page::Devops => Some(("DevOps", DEVOPS)),
         Page::Timesheet => Some(("Timesheet", TIMESHEET)),
+        Page::Prs => Some(("PRs", PRS)),
         _ => None,
     }
 }
@@ -479,7 +488,7 @@ static ZOOM: &[Entry] = &[
     run("0", "pabrica::ZoomReset"),
 ];
 
-/// The leader keys that run `action`, e.g. `space r 1`; `None` when the menu lacks it.
+/// The leader keys that run `action`, e.g. `space R 1`; `None` when the menu lacks it.
 /// `+windows` does not count: it repeats keys that also work directly, such as Ctrl+Tab.
 pub fn path(action: &str) -> Option<String> {
     fn find(menu: &'static [Entry], action: &str) -> Option<String> {
@@ -671,6 +680,8 @@ mod tests {
             step(zoom, "0", Page::Board),
             Step::Run("pabrica::ZoomReset")
         );
+        assert_eq!(step(ROOT, "p", Page::Board), Step::Run("pabrica::ShowPrs"));
+        assert_eq!(step(ROOT, "r", Page::Board), Step::Run("pabrica::ShowRest"));
         assert_eq!(step(ROOT, "%", Page::Board), Step::Close);
         assert_eq!(step(ROOT, "", Page::Board), Step::Close);
     }

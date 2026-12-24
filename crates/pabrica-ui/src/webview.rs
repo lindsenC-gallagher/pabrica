@@ -201,6 +201,8 @@ pub enum PageMessage {
     Key(String),
     /// Ctrl+\ Ctrl+N: give the keys back to the app, as in the terminal.
     Release,
+    /// Space, outside a text box: the Space menu.
+    Leader,
     /// One of the app's own keys, pressed in the page; the action is from `keys::APP_ACTIONS`.
     App(&'static str),
     /// A script pabrica ran in the page reports back; `bridge` checks its id and site.
@@ -209,6 +211,8 @@ pub enum PageMessage {
     Open { url: String, external: bool },
     /// The PRs page's script asks what these PRs need (`crate::prs::rows::cards` checks them).
     PrRows { id: String, urls: Vec<String> },
+    /// The PRs page's script: review these PRs with Claude, as rows on the board.
+    ReviewPrs(Vec<String>),
     /// A click on `AB#<number>` in a GitHub page (`work_items.js`).
     WorkItem(u32),
     /// A GitHub PR page asks for its marks (`review.js`), with an id for the answer.
@@ -232,6 +236,7 @@ impl PageMessage {
             "copy" => Some(PageMessage::Copy(v.get("text")?.as_str()?.to_owned())),
             "close" => Some(PageMessage::Close),
             "release" => Some(PageMessage::Release),
+            "leader" => Some(PageMessage::Leader),
             "app" => {
                 let name = v.get("action")?.as_str()?;
                 (keys::APP_ACTIONS.into_iter().find(|a| *a == name)).map(PageMessage::App)
@@ -244,6 +249,11 @@ impl PageMessage {
                 url: v.get("url")?.as_str()?.to_owned(),
                 external: v.get("external").and_then(Value::as_bool).unwrap_or(false),
             }),
+            "pabrica.review_prs" => Some(PageMessage::ReviewPrs(
+                (v.get("urls")?.as_array()?.iter())
+                    .filter_map(|u| u.as_str().map(str::to_owned))
+                    .collect(),
+            )),
             "pabrica.prs" => Some(PageMessage::PrRows {
                 id: v.get("id")?.as_str()?.to_owned(),
                 urls: v
@@ -303,6 +313,7 @@ pub fn address_url(text: &str) -> Option<String> {
 pub fn pressed_key(message: &PageMessage) -> Option<&'static str> {
     match message {
         PageMessage::Release => Some("ctrl-n"),
+        PageMessage::Leader => Some("space"),
         PageMessage::Close => Some("x"),
         PageMessage::Copy(_) => Some("y"),
         _ => None,
@@ -316,6 +327,7 @@ pub fn page_may_send(policy: &LinkPolicy, from: &str, message: &PageMessage) -> 
         PageMessage::Close
             | PageMessage::Key(_)
             | PageMessage::Release
+            | PageMessage::Leader
             | PageMessage::App(_)
             | PageMessage::Script { .. }
     ) || policy.is_code_link(from)

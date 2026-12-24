@@ -131,6 +131,25 @@ impl Workspace {
         }
     }
 
+    /// Big view, wider and narrower are for the REST page's panes while they have the keys.
+    fn rest_took(&self, a: &dyn Action, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.page != Page::Rest || !self.rest.read(cx).has_keys(window, cx) {
+            return false;
+        }
+        let is = |b: &dyn Action| a.partial_eq(b);
+        let (big, wider, narrower) = (
+            is(&ToggleModalDetail),
+            is(&keymap::WidenPanel),
+            is(&keymap::NarrowPanel),
+        );
+        self.rest.update(cx, |r, cx| match (big, wider, narrower) {
+            (true, ..) => r.toggle_full(window, cx),
+            (_, true, _) => r.resize_pane(1.0, window, cx),
+            (.., true) => r.resize_pane(-1.0, window, cx),
+            _ => false,
+        })
+    }
+
     /// Runs a page's own action such as `board::NewRow` on its page, going there first.
     pub(super) fn run_page_action(
         &mut self,
@@ -170,6 +189,7 @@ impl Workspace {
 
     /// Hands focus back to the page on show, so its own keys (the board's hjkl, d d) work again.
     pub(super) fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_peek(window, cx);
         if let Some(super::Tab::Files { view, .. }) = self.active_tab.and_then(|i| self.tabs.get(i))
         {
             let back = self.focus.clone();
@@ -265,6 +285,7 @@ impl Workspace {
             self.focus_sidebar(window, cx);
         } else if is(&ToggleSidebar) {
             let collapsed = panel::panels(cx).sidebar.collapsed;
+            self.sidebar_peek.set(false);
             panel::set_sidebar_collapsed(!collapsed, window, cx);
             // Opening it puts you in it; closing it hands focus back to the page.
             if collapsed {
@@ -272,6 +293,8 @@ impl Workspace {
             } else {
                 self.focus_page(window, cx);
             }
+        } else if self.rest_took(a, window, cx) {
+            // The Space menu runs it here, past the page's own keys.
         } else if is(&ToggleModalDetail) {
             panel::toggle_modal(window, cx);
         } else if is(&TogglePinDetail) {
@@ -335,7 +358,7 @@ impl Workspace {
             self.focus_page(window, cx);
         } else if is(&NewChat) {
             self.open_chat(window, cx);
-            self.chat_panel.update(cx, |c, cx| c.new_chat(cx));
+            self.chat_panel.update(cx, |c, cx| c.start_new(cx));
         } else if is(&OpenFeed) {
             self.open_feed(None, window, cx);
         } else if let Some(g) = feed_group(a) {
@@ -393,6 +416,10 @@ impl Workspace {
         } else if is(&Quit) {
             crate::unsaved::quit(cx);
         } else if is(&Leader) {
+            self.page_lent = self.shown_web(cx).is_some_and(|p| p.read(cx).take_lent());
+            if self.page_lent {
+                self.focus_page(window, cx);
+            }
             self.leader = Some(("Leader", leader::ROOT));
             cx.notify();
         } else if let Some(step) = [
@@ -404,6 +431,10 @@ impl Workspace {
         .into_iter()
         .find_map(|(p, s)| is(p).then_some(s))
         {
+            // From a web page, whatever had the app's own focus before it.
+            if self.shown_web(cx).is_some_and(|p| p.read(cx).take_lent()) {
+                self.focus_page(window, cx);
+            }
             let to = pane_move(
                 self.current_pane(window, cx),
                 step,
@@ -441,9 +472,13 @@ impl Workspace {
         };
         match step {
             Step::Open(title, entries) => self.leader = Some((title, entries)),
-            Step::Close => self.leader = None,
+            Step::Close => {
+                self.leader = None;
+                self.keys_back(window.focused(cx), window, cx);
+            }
             Step::Run(name) => {
                 self.leader = None;
+                let had = window.focused(cx);
                 if let Ok(a) = cx.build_action(name, None) {
                     if name.starts_with("pabrica::") {
                         self.run_action(a.as_ref(), window, cx);
@@ -451,10 +486,27 @@ impl Workspace {
                         self.run_page_action(name, window, cx);
                     }
                 }
+                self.keys_back(had, window, cx);
             }
         }
         cx.notify();
         true
+    }
+
+    /// Gives a web page the keys the Space menu took from it, unless what ran moved them.
+    fn keys_back(
+        &mut self,
+        had: Option<gpui::FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let still = window.focused(cx) == had && !window.has_active_dialog(cx);
+        if std::mem::take(&mut self.page_lent)
+            && still
+            && let Some(p) = self.shown_web(cx)
+        {
+            p.read(cx).focus_page();
+        }
     }
 
     /// The bottom-right which-key menu, while the leader is open.
@@ -705,8 +757,15 @@ impl Workspace {
             }),
         };
         if let Some(h) = handle {
+            self.end_peek(window, cx);
             window.focus(&h, cx);
             cx.notify();
+        }
+        // Going to a web page means its own keys too.
+        if pane == Pane::Page
+            && let Some(p) = self.shown_web(cx)
+        {
+            p.read(cx).focus_page();
         }
     }
 }

@@ -33,9 +33,11 @@ impl Core {
         let cfg = self.deps.config.current();
         if !cfg.pagerduty.enabled || !cfg.features.devops {
             self.state.shifts.clear();
+            self.state.note_on_call(now);
             return;
         }
         self.state.check_shifts(&cfg.pagerduty, now);
+        self.state.note_on_call(now);
         let tx = self.tx.clone();
         self.pagerduty.tick_shifts(self.pd_deps(), now, move |r| {
             let _ = tx.send(Internal::Shifts(r));

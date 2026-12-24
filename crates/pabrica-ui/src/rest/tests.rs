@@ -1875,9 +1875,8 @@ fn an_unsaved_file_that_was_never_on_disk_can_be_discarded() {
         }
     };
     let unsaved = |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.unsaved(cx));
-    // a.http is on disk, so its edits are not dropped here.
-    press("ctrl-shift-delete", cx);
-    assert!(!asks(cx) && cx.debug_bounds("rest-discard").is_none());
+    // a.http is on disk, so its text is not the only copy.
+    assert!(cx.debug_bounds("rest-discard").is_none());
     assert_eq!(unsaved(cx).len(), 3);
 
     // Open in the editor. Esc and Enter keep it.
@@ -2112,9 +2111,7 @@ fn edits_to_a_file_deleted_outside_can_be_discarded() {
             page.read_with(cx, |p, _| p.note.clone().unwrap_or_default())
         };
         page.update_in(cx, |p, window, cx| p.focus_editor(window, cx));
-        assert!(press("ctrl-shift-delete", cx).contains("has no unsaved text"));
         type_at_end(&page, cx, "# mine\n");
-        assert!(press("ctrl-shift-delete", cx).contains("still on disk"));
         std::fs::remove_file(&a).unwrap();
         page.update_in(cx, |p, window, cx| p.reload(window, cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -2242,5 +2239,115 @@ fn the_response_headers_scroll_by_key_and_the_keys_stay_in_the_response() {
         assert_eq!(pane(cx), Pane::Response, "raw keeps them");
         cx.dispatch_action(FocusPanePrev);
         assert_eq!(pane(cx), Pane::Editor);
+    }
+}
+
+#[test]
+fn a_key_deletes_a_file_after_a_question() {
+    for vim in [true, false] {
+        for (keys, from_list) in [("ctrl-shift-delete", false), ("delete", true)] {
+            let mut app = gpui::TestAppContext::single();
+            let d = tempfile::tempdir().unwrap();
+            let a = d.path().join("a.http");
+            std::fs::write(&a, LISTED).unwrap();
+            std::fs::write(d.path().join("b.http"), "GET https://b\n").unwrap();
+            let (page, cx) = open(&mut app, d.path().to_path_buf());
+            set_style(vim, cx);
+            page.update_in(cx, |p, window, cx| {
+                p.set_vim(vim, cx);
+                p.focus_editor(window, cx);
+            });
+            let press = |keys: &str, cx: &mut VisualTestContext| {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.simulate_keystrokes(keys);
+                cx.run_until_parked();
+            };
+            if from_list {
+                press("ctrl-shift-e", cx);
+                press("home", cx);
+            }
+            press(keys, cx);
+            assert!(asks(cx), "vim {vim} {keys}");
+            press("escape", cx);
+            assert!(!asks(cx) && a.exists(), "vim {vim} {keys}: kept");
+            press(keys, cx);
+            press("alt-d", cx);
+            assert!(!a.exists(), "vim {vim} {keys}");
+            page.read_with(cx, |p, _| assert_eq!(p.files, ["b.http"]));
+        }
+    }
+}
+
+#[test]
+fn the_response_fills_the_page_moves_beside_the_editor_and_resizes_by_key() {
+    for vim in [true, false] {
+        let mut app = gpui::TestAppContext::single();
+        let d = folder();
+        let (page, cx) = open(&mut app, d.path().to_path_buf());
+        set_style(vim, cx);
+        page.update_in(cx, |p, window, cx| {
+            p.set_vim(vim, cx);
+            p.response = Some(RestResponse {
+                status: 200,
+                body: r#"{"id":7,"name":"Door"}"#.into(),
+                headers: vec![("content-type".into(), "application/json".into())],
+                request_headers: vec![("Accept".into(), "*/*".into())],
+                ..Default::default()
+            });
+            p.focus_editor(window, cx);
+        });
+        let press = |keys: &str, cx: &mut VisualTestContext| {
+            if !keys.is_empty() {
+                cx.simulate_keystrokes(keys);
+            }
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+        };
+        let at = |id: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(id);
+        press("alt-o", cx);
+        press("alt-o", cx);
+        let (editor, below) = (
+            at("rest-editor", cx).unwrap(),
+            at("rest-response", cx).unwrap(),
+        );
+        assert!(below.top() >= editor.bottom(), "below first");
+
+        // From the editor, wider means a bigger editor.
+        press("alt-shift-right", cx);
+        let smaller = at("rest-response", cx).unwrap();
+        assert!(smaller.size.height < below.size.height, "vim {vim}");
+        cx.dispatch_action(FocusPaneNext);
+        press("alt-shift-right", cx);
+        press("alt-shift-right", cx);
+        let bigger = at("rest-response", cx).unwrap();
+        assert!(bigger.size.height > below.size.height, "vim {vim}");
+        page.read_with(cx, |p, _| {
+            let kept = p.split.height.unwrap();
+            assert!((kept - f32::from(bigger.size.height)).abs() < 3., "{kept}");
+        });
+
+        press("alt-o", cx);
+        let (editor, beside) = (
+            at("rest-editor", cx).unwrap(),
+            at("rest-response", cx).unwrap(),
+        );
+        assert!(beside.left() >= editor.right(), "vim {vim}: beside it");
+
+        cx.dispatch_action(ToggleModalDetail);
+        press("", cx);
+        assert!(page.read_with(cx, |p, _| p.full), "vim {vim}: full screen");
+        let full = at("rest-response", cx).unwrap();
+        assert!(full.size.width > beside.size.width);
+        // The body is copied as it shows, one field a line.
+        press("ctrl-shift-s", cx);
+        let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+        assert_eq!(copied, "{\n  \"id\": 7,\n  \"name\": \"Door\"\n}");
+        press("alt-v", cx);
+        assert!(page.read_with(cx, |p, _| p.show_headers && p.full));
+        press("escape", cx);
+        assert!(!page.read_with(cx, |p, _| p.full), "vim {vim}: Esc leaves");
+        assert!(at("rest-editor", cx).is_some());
     }
 }

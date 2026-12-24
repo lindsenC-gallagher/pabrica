@@ -385,6 +385,7 @@ impl State {
     /// Takes in a poll's incidents. `full` means `polled` is every open incident, so a followed
     /// incident missing from it has been resolved (or no longer matches the filters).
     pub(crate) fn on_incidents(&mut self, polled: Vec<Incident>, full: bool, now: Timestamp) {
+        let before = self.incidents.clone();
         if full {
             let seen: std::collections::HashSet<&str> =
                 polled.iter().map(|i| i.id.as_str()).collect();
@@ -399,6 +400,10 @@ impl State {
                 }
                 self.incidents.insert(inc.id.clone(), inc);
             }
+        }
+        if self.incidents != before {
+            let e = Event::changed(Topic::Integrations, vec![]);
+            self.out.events.push(e);
         }
         self.save_incidents();
     }

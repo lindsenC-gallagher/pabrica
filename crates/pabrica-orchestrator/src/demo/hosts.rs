@@ -392,6 +392,9 @@ impl Provider for DemoGithub {
             .map(|d| pabrica_core::ghplus::PrGlance {
                 mine: d.author == DEMO_LOGIN,
                 asked: Default::default(),
+                bot: false,
+                replied: false,
+                pushed: false,
                 snapshot: d.snapshot,
             })
             .collect())

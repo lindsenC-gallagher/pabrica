@@ -42,6 +42,17 @@ pub struct IncidentService {
     pub name: String,
 }
 
+/// The PagerDuty shift I am on now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnCall {
+    /// The schedule's name.
+    pub name: String,
+    pub escalation_level: u32,
+    /// `None` when it has no end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IncidentStatus {

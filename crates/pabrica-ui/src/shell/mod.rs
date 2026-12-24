@@ -245,6 +245,10 @@ pub struct Workspace {
     chat_open: bool,
     /// The open leader menu (vim style): its title and entries.
     leader: Option<(&'static str, &'static [leader::Entry])>,
+    /// The Space menu took the keys from a web page, which gets them back.
+    page_lent: bool,
+    /// Going to the collapsed sidebar opened it, so leaving it collapses it.
+    sidebar_peek: std::cell::Cell<bool>,
     /// What `app.screen` last heard, so a board redraw does not send it again.
     reported: Option<ScreenContext>,
     _report: Task<()>,
@@ -597,6 +601,8 @@ impl Workspace {
             aside: Vec::new(),
             had_panel: false,
             leader: None,
+            page_lent: false,
+            sidebar_peek: Default::default(),
             reported: None,
             _report: Task::ready(()),
             focus,

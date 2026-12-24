@@ -178,7 +178,7 @@ pub fn add_request(text: &str, n: usize) -> (String, usize) {
 
 /// The body to show and its editor language: JSON pretty-printed unless `raw`.
 pub fn shown_body(body: &str, raw: bool) -> (String, &'static str) {
-    match serde_json::from_str::<serde_json::Value>(body) {
+    match serde_json::from_str::<serde_json::Value>(body.trim_start_matches('\u{feff}')) {
         Ok(v) if !raw => (
             serde_json::to_string_pretty(&v).unwrap_or_else(|_| body.to_owned()),
             "json",
@@ -292,6 +292,11 @@ pub fn load_history(dir: &Path, file: &str) -> Vec<Sent> {
         .unwrap_or_default()
 }
 
+/// Drops the sends of a deleted file.
+pub fn forget_history(dir: &Path, file: &str) {
+    let _ = std::fs::remove_file(history_path(dir, file));
+}
+
 /// Puts `sent` first in `file`'s history, keeping the newest `HISTORY_KEEP`.
 pub fn record_send(dir: &Path, file: &str, sent: Sent) -> std::io::Result<Vec<Sent>> {
     let mut all = load_history(dir, file);
@@ -306,22 +311,6 @@ pub fn record_send(dir: &Path, file: &str, sent: Sent) -> std::io::Result<Vec<Se
     Ok(all)
 }
 
-/// A name to save a response body as: `<request>.json` for JSON, else `.txt`.
-pub fn response_file_name(request: &str, body: &str) -> String {
-    let stem = request
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    let stem = if stem.is_empty() { "response" } else { &stem };
-    let stem: String = stem.chars().take(60).collect();
-    let ext = if serde_json::from_str::<serde_json::Value>(body).is_ok() {
-        "json"
-    } else {
-        "txt"
-    };
-    format!("{stem}.{ext}")
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,15 +457,13 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_response_is_named_after_its_request() {
+    fn json_shows_one_field_a_line_also_after_a_byte_order_mark() {
+        let body = "\u{feff}{\"b\":1,\"a\":[2]}";
+        let (text, lang) = shown_body(body, false);
         assert_eq!(
-            response_file_name("List cardholders", "{}"),
-            "List-cardholders.json"
+            (text.as_str(), lang),
+            ("{\n  \"b\": 1,\n  \"a\": [\n    2\n  ]\n}", "json")
         );
-        assert_eq!(
-            response_file_name("GET {{api}}/x", "<html>"),
-            "GET-api-x.txt"
-        );
-        assert_eq!(response_file_name("///", ""), "response.txt");
+        assert_eq!(shown_body(body, true).0, body, "raw is as received");
     }
 }
