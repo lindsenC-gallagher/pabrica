@@ -23,7 +23,7 @@ Ideas and leftovers we agreed to park. Newest first.
 - **Tests for what I keep correcting (retro, 2026-12-23).** These rules are written down and still got broken, so each needs a test.
   - **Every button has a key:** a test that fails when a button has none. **Done (2026-12-23).** `every_button_shows_a_key`. Left: sorting a table by its heading has no key, because the library draws that button. `every_page_has_a_shortcut` covers pages only.
   - **The keyboard cursor is always visible (K8):** walk each page with `j`, and fail when the focused item is off screen or has no highlight. **Done (2026-12-24, b2eeede).** `keyboard_tests/cursor.rs`.
-  - **Shared keys do the same on every page (K9):** one table of `/`, `d`, `u`, `Ctrl+F`, `Ctrl+B`, `[` and `]` in `docs/AGENTS.md`, and a test that every page answers them.
+  - **Shared keys do the same on every page (K9):** one table of `/`, `d`, `u`, `Ctrl+F`, `Ctrl+B`, `[` and `]` in `docs/AGENTS.md`, and a test that every page answers them. **Done (2026-12-24, 4960992).** `keyboard_tests/shared.rs` presses each key on 16 pages and panels.
   - **Dev containers:** Take over and Open terminal both run inside the container of the repo. **Done (2026-12-24, ee6b6e0).**
   - **Behaviour to check on every page:** fetch only while the page is open, a menu with tick boxes does not close on a click, and every model picker offers all models and an effort level. **Done (2026-12-24, ee6b6e0).** `keyboard_tests/every_page.rs`.
 
