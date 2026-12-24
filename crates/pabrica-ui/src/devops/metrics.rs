@@ -463,7 +463,12 @@ impl DevopsPage {
             })
     }
 
-    pub(super) fn render_metrics(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_metrics(
+        &self,
+        ix: usize,
+        scroll: &gpui::ScrollHandle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let d = match self.metric_files.get(ix) {
             Some((_, Ok(d))) => d,
@@ -571,6 +576,7 @@ impl DevopsPage {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(scroll)
                     .child(grid),
             )
             .into_any_element()

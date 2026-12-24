@@ -384,6 +384,45 @@ impl DevopsPage {
         focus
     }
 
+    /// The list, or a form, that is longer than a small window.
+    #[cfg(test)]
+    pub(super) fn long_manage(&mut self, form: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = |i: usize| PanelText {
+            kind: PanelKind::Timeseries,
+            title: format!("Panel {i}"),
+            query: "up".into(),
+            unit: String::new(),
+            usage: [None, None],
+            width: "6".into(),
+        };
+        let panels = (0..20).map(panel).collect();
+        let d = dashboard_of_form("API", None, "", "", panels).unwrap();
+        let row = |i| {
+            (
+                DashKind::Logs,
+                PathBuf::new(),
+                input(&format!("{i}"), "", window, cx),
+            )
+        };
+        self.manage = Some(Manage {
+            rows: (0..30).map(row).collect(),
+            editor: None,
+            note: None,
+            _subs: Vec::new(),
+        });
+        self.view = pabrica_core::DevopsView::Dashboards;
+        if form && let Some(m) = &mut self.manage {
+            m.editor = Some(Editor::new("api.yaml".into(), &d, window, cx));
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn editor_title(&self, cx: &App) -> gpui::FocusHandle {
+        let editor = self.manage.as_ref().and_then(|m| m.editor.as_ref());
+        gpui::Focusable::focus_handle(editor.unwrap().title.read(cx), cx)
+    }
+
     pub(crate) fn editing(&self) -> bool {
         self.manage.as_ref().is_some_and(|m| m.editor.is_some())
     }
@@ -712,13 +751,14 @@ impl DevopsPage {
     }
 
     /// The manage panel, in place of the dashboard.
-    pub(super) fn render_manage(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_manage(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let scroll = self.body_scroll();
         let Some(m) = &self.manage else {
             return div().into_any_element();
         };
         let theme = cx.theme().clone();
         if let Some(e) = &m.editor {
-            return self.render_editor(e, cx);
+            return self.render_editor(e, &scroll, cx);
         }
         let mut list = v_flex().gap_1();
         for (kind, rows) in [
@@ -807,6 +847,7 @@ impl DevopsPage {
             .id("devops-manage")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&scroll)
             .px_3()
             .py_2()
             .gap_2()
@@ -860,7 +901,12 @@ impl DevopsPage {
             .into_any_element()
     }
 
-    fn render_editor(&self, e: &Editor, cx: &mut Context<Self>) -> AnyElement {
+    fn render_editor(
+        &self,
+        e: &Editor,
+        scroll: &gpui::ScrollHandle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let label = |t: &str| {
             div()
@@ -958,6 +1004,7 @@ impl DevopsPage {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(scroll)
             .gap_2()
             .child(
                 h_flex()

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, point, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::alert::Alert;
 use gpui_component::button::{Button, ButtonVariants};
@@ -183,15 +183,7 @@ impl DevopsPage {
 
     pub(super) fn scroll_runbook(&mut self, m: Move, window: &Window, cx: &mut Context<Self>) {
         let Some(open) = &self.books.open else { return };
-        let (at, end) = (open.scroll.offset(), -open.scroll.max_offset().y);
-        let y = match m {
-            Move::Lines(n) => at.y - window.line_height() * n,
-            Move::HalfPages(n) => at.y - open.scroll.bounds().size.height * 0.5 * n,
-            Move::Top => px(0.),
-            Move::Bottom => end,
-            Move::To(y) => px(-y),
-        };
-        open.scroll.set_offset(point(at.x, y.max(end).min(px(0.))));
+        super::scroll_to(&open.scroll, m, window);
         cx.notify();
     }
 

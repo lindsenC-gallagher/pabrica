@@ -39,6 +39,7 @@ The **Logs** entry and `Ctrl+2` show DevOps's own Logs view, below. The top-leve
 | `Ctrl+Enter` | Search (Logs) |
 | `Ctrl+S` | Save the search to a dashboard (Logs) |
 | `Ctrl+N` / `Ctrl+Shift+Delete` | New dashboard / delete the one on screen (asks first) |
+| `j` / `k`, `d` / `u`, `g g` / `G`, `PgDn` / `PgUp` | Scroll what shows: a dashboard, Manage, the dashboard editor, AWS, a runbook. In a log they move its cursor. `PgDn` and `PgUp` work from a text box too |
 | `Ctrl+E` | Manage dashboards; on the other views, the DevOps settings |
 | `Alt+Y` / `Ctrl+N` / `Ctrl+Shift+O` | In Manage: new Prometheus dashboard, new log dashboard, open the folder |
 | `Ctrl+S` / `Ctrl+N` / `Esc` | In the dashboard editor: save, add a panel, cancel |

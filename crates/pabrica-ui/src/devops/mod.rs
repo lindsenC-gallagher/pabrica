@@ -6,6 +6,8 @@ mod copy;
 mod health;
 mod highlight;
 mod incidents;
+#[cfg(test)]
+mod keys_tests;
 mod kube;
 mod kube_table;
 mod manage;
@@ -146,6 +148,9 @@ fn bind(cx: &mut App) {
     let c = Some(CONTEXT);
     cx.bind_keys(crate::reading_cursor::bindings("DevopsPage && !Input"));
     cx.bind_keys([
+        // From a text box too: Manage and its form are mostly boxes.
+        K::new("pagedown", crate::reading_cursor::PageDown, c),
+        K::new("pageup", crate::reading_cursor::PageUp, c),
         K::new(SIGN_IN_KEYS, SignIn, c),
         K::new("ctrl-1", ShowDashboards, c),
         K::new("ctrl-2", ShowLogs, c),
@@ -206,6 +211,19 @@ pub fn view_keys(view: DevopsView) -> String {
 
 fn hint(keys: &str) -> impl IntoElement + use<> {
     crate::keymap::key_hint(&crate::keymap::display_keys(keys))
+}
+
+/// Scrolls a body that has no cursor.
+fn scroll_to(scroll: &ScrollHandle, m: Move, window: &Window) {
+    let (at, end) = (scroll.offset(), -scroll.max_offset().y);
+    let y = match m {
+        Move::Lines(n) => at.y - window.line_height() * n,
+        Move::HalfPages(n) => at.y - scroll.bounds().size.height * 0.5 * n,
+        Move::Top => px(0.),
+        Move::Bottom => end,
+        Move::To(y) => px(-y),
+    };
+    scroll.set_offset(gpui::point(at.x, y.max(end).min(px(0.))));
 }
 
 /// `i` steps `n` items forward or back, wrapping.
@@ -327,6 +345,9 @@ enum LinesOf {
 
 type PodKey = (String, String, String);
 
+/// What shows in the page's body: the view, its log or metrics dashboard, and Manage or its form.
+type Body = (DevopsView, Option<usize>, Option<usize>, bool, bool);
+
 pub struct DevopsPage {
     engine: EngineHandle,
     cfg: DevopsConfig,
@@ -359,6 +380,8 @@ pub struct DevopsPage {
     /// The Logs search results (or a trace's lines), and their reading cursor.
     lines_scroll: ScrollHandle,
     lines_cursor: Option<(crate::reading_cursor::ReadingCursor, gpui::Pixels)>,
+    /// The scroll of a dashboard, Manage or AWS, and which of them it is of.
+    body_scroll: (Body, ScrollHandle),
     /// The page has the keys, as of the last paint: its cursors show full, not dimmed.
     keyed: bool,
     // Logs
@@ -530,6 +553,7 @@ impl DevopsPage {
             log_busy: false,
             last_log_poll: None,
             lines_scroll: ScrollHandle::new(),
+            body_scroll: Default::default(),
             lines_cursor: None,
             keyed: false,
             log_filter,
@@ -1425,8 +1449,28 @@ impl DevopsPage {
             self.lines_cursor = Some((c, line));
             return cx.notify();
         }
-        self.pod_log.go(m);
+        if self.view == DevopsView::Kubernetes {
+            self.pod_log.go(m);
+        } else {
+            scroll_to(&self.body_scroll(), m, window);
+        }
         cx.notify();
+    }
+
+    /// The scroll of what shows now. Another dashboard starts at its top.
+    fn body_scroll(&mut self) -> ScrollHandle {
+        let managing = self.managing();
+        let shown = (
+            self.view,
+            self.last_dashboard,
+            self.metrics_pick,
+            managing,
+            managing && self.editing(),
+        );
+        if self.body_scroll.0 != shown {
+            self.body_scroll = (shown, ScrollHandle::new());
+        }
+        self.body_scroll.1.clone()
     }
 
     fn follow_log(&mut self, cx: &mut Context<Self>) {
@@ -1827,7 +1871,8 @@ impl DevopsPage {
         let body = match self.last_dashboard {
             _ if self.manage.is_some() => self.render_manage(cx),
             _ if self.metrics_pick.is_some() => {
-                self.render_metrics(self.metrics_pick.unwrap_or_default(), cx)
+                let scroll = self.body_scroll();
+                self.render_metrics(self.metrics_pick.unwrap_or_default(), &scroll, cx)
             }
             Some(ix) if ix < self.cfg.dashboards.len() => {
                 let name = self.cfg.dashboards[ix].name.clone();
@@ -1871,7 +1916,15 @@ impl DevopsPage {
                 .ghost()
                 .on_click(cx.listener(|this, _, _, cx| this.load_aws(cx))),
         );
-        let mut body = v_flex().px_3().gap_2();
+        let mut body = v_flex()
+            .id("devops-aws-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.body_scroll())
+            .px_3()
+            .pb_3()
+            .gap_2();
         match &self.aws {
             None if self.env().is_none() => {}
             None => body = body.child(muted("Checking the sign-in...", &theme)),
@@ -3057,6 +3110,7 @@ impl DevopsPage {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.body_scroll())
                     .child(panels),
             )
             .into_any_element()
