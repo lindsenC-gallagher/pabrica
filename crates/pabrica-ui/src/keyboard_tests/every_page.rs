@@ -250,3 +250,25 @@ fn the_menu_with_a_sites_keys_is_still_open_after_a_tick() {
         }
     });
 }
+
+#[test]
+fn the_runbooks_switch_reaches_the_page_at_once() {
+    big_stack(|| {
+        let (engine, _) = with_config(json!({}));
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open_on(&mut app, engine.clone());
+        let on = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_millis(200));
+            settle(cx);
+            ws.read_with(cx, |w, cx| w.devops.read(cx).runbooks_on())
+        };
+        assert!(!on(cx), "off until I turn it on");
+        for want in [true, false] {
+            let patch = json!({ "features": { "runbooks": want } });
+            engine
+                .call_blocking(Command::ConfigPatch { patch })
+                .unwrap();
+            assert_eq!(on(cx), want);
+        }
+    });
+}

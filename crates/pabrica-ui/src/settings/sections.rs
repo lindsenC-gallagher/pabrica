@@ -380,6 +380,12 @@ impl SettingsPage {
                 "GitHub's PR inbox in a web view, below Board. Off hides the page and its keys.",
                 cx,
             ))
+            .child(self.switch_row(
+                "features.runbooks",
+                "Runbooks",
+                "On DevOps, PagerDuty, an incident with a runbook gets an Open runbook button. A runbook is a Markdown file in the runbooks folder of your settings, with live charts, logs and pods. It only reads.",
+                cx,
+            ))
             .child(self.row(
                 "app.default_page",
                 "Default page",

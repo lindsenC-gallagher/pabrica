@@ -526,6 +526,8 @@ impl Workspace {
                 ws.prs.update(cx, |p, cx| p.set_config(&config, window, cx));
                 let vim = keymap::editor_vim_from_config(&config);
                 ws.rest.update(cx, |r, cx| r.set_vim(vim, cx));
+                let books = config.pointer("/features/runbooks") == Some(&true.into());
+                ws.devops.update(cx, |d, cx| d.set_runbooks(books, cx));
                 if starting {
                     panel::init(ws.engine.clone(), Panels::from_config(&config), cx);
                     window.refresh();

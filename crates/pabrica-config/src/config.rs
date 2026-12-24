@@ -62,6 +62,8 @@ pub struct FeaturesConfig {
     pub timesheet: bool,
     /// The PRs page: GitHub's PR inbox in a web view, below Board in the sidebar.
     pub prs: bool,
+    /// A runbook for a PagerDuty incident, from `<config>/runbooks/`. Off until you turn it on.
+    pub runbooks: bool,
 }
 
 impl Default for FeaturesConfig {
@@ -72,6 +74,7 @@ impl Default for FeaturesConfig {
             logs: true,
             timesheet: true,
             prs: true,
+            runbooks: false,
         }
     }
 }
@@ -783,6 +786,7 @@ mod tests {
         assert!(Config::default().features.logs);
         assert!(Config::default().features.timesheet);
         assert!(Config::default().features.prs);
+        assert!(!Config::default().features.runbooks);
         assert!(
             Config::default().ui.pr_inbox_url.is_empty(),
             "empty picks GitHub's inbox"

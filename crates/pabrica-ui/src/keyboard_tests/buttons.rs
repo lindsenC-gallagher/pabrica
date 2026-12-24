@@ -477,6 +477,10 @@ const NO_KEY: &[(&str, &str)] = &[
         "devops-dash-",
         "a strip of tabs: its keys are on a chip at its end",
     ),
+    (
+        "devops-book-tab",
+        "a strip of tabs: its keys are on a chip at its end",
+    ),
     ("rest-env", "a strip: its key is on a chip before it"),
     ("logs-env", "a strip: Alt+E is on a chip at its end"),
     ("logs-src-", "a strip: Alt+N is on a chip at its end"),

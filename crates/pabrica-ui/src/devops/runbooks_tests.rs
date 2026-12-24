@@ -1,0 +1,240 @@
+//! Runbooks from a folder of the test, on a made-up PagerDuty.
+
+use std::sync::{Arc, Mutex};
+
+use gpui::{AppContext as _, Entity, VisualTestContext, px, size};
+use pabrica_core::devops::PodList;
+use pabrica_core::{Command, EngineError, EngineHandle, ErrorCode, Reply};
+
+use super::*;
+use crate::keymap::KeymapStyle;
+
+type Seen = Arc<Mutex<Vec<Command>>>;
+
+const BOOK_MD: &str = "---\ntitle: Queue is stuck\nmatch:\n  - service: alarms\n    title: queue\nenvironment: dev\nrange: 6h\n---\nRestart **nothing** yet.\n\n```prometheus\ntitle: Depth\nquery: up\n```\n\n```logs\nfilter: timeout\n```\n\n```pods\nnamespace: doors\n```\n";
+const OTHER: &str =
+    "---\ntitle: Any alarm\nmatch: [{ service: alarms }]\nenvironment: dev\n---\nCall someone.\n";
+
+fn incident(id: &str, title: &str, service: &str) -> Incident {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "title": title, "status": "triggered", "urgency": "high",
+        "service": { "id": "S", "name": service }, "url": "",
+        "created_at": "2026-12-24T00:00:00Z"
+    }))
+    .unwrap()
+}
+
+fn engine(seen: Seen) -> EngineHandle {
+    let (handle, inbox) = EngineHandle::channel();
+    std::thread::spawn(move || {
+        while let Ok(env) = inbox.requests.recv() {
+            seen.lock().unwrap().push(env.command.clone());
+            let _ = env.reply.send(match env.command {
+                Command::IncidentList => Ok(Reply::Incidents(vec![
+                    incident("Q1", "queue 1 is stuck", "alarms"),
+                    incident("Q2", "disk is full", "files"),
+                ])),
+                Command::MetricsQuery(_) => Ok(Reply::Metrics(Vec::new())),
+                Command::DevopsPods { .. } => Ok(Reply::Pods(Box::new(PodList {
+                    pods: Vec::new(),
+                    errors: Vec::new(),
+                }))),
+                Command::DevopsLogsQuery(_) => Ok(Reply::Logs(Box::default())),
+                _ => Err(EngineError::new(ErrorCode::NotFound, "not in this test")),
+            });
+        }
+    });
+    handle
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn press(keys: &str, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(keys);
+    settle(cx);
+}
+
+/// The PagerDuty view with `files` as the runbooks, in both key styles and window sizes.
+fn on_books(
+    files: &'static [(&'static str, &'static str)],
+    check: impl Fn(&Entity<DevopsPage>, &Seen, &mut VisualTestContext) + Send + 'static,
+) {
+    let run = move || {
+        for (style, w) in [(KeymapStyle::Vim, 1100.), (KeymapStyle::Default, 1400.)] {
+            let dir = tempfile::tempdir().unwrap();
+            for (name, text) in files {
+                std::fs::write(dir.path().join(name), text).unwrap();
+            }
+            let seen = Seen::default();
+            let mut app = gpui::TestAppContext::single();
+            app.update(|cx| {
+                gpui_component::init(cx);
+                crate::keymap::bind(cx);
+                crate::keymap::apply(&Default::default(), style, cx);
+            });
+            let mut page = None;
+            let (_, cx) = app.add_window_view(|window, cx| {
+                let p = cx.new(|cx| DevopsPage::new(engine(seen.clone()), window, cx));
+                page = Some(p.clone());
+                gpui_component::Root::new(p, window, cx)
+            });
+            let page = page.unwrap();
+            cx.simulate_resize(size(px(w), px(600.)));
+            page.update_in(cx, |p, window, cx| {
+                p.books.dir = dir.path().to_owned();
+                p.set_runbooks(true, cx);
+                p.loaded = true;
+                p.set_view(Some(DevopsView::Pagerduty), cx);
+                p.load_incidents(cx);
+                window.focus(&p.focus, cx);
+            });
+            settle(cx);
+            settle(cx);
+            seen.lock().unwrap().clear();
+            check(&page, &seen, cx);
+        }
+    };
+    let run = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(run);
+    run.unwrap().join().unwrap();
+}
+
+/// What its cells asked for, and nothing else but reads.
+fn cells(seen: &Seen) -> Vec<&'static str> {
+    let sent = std::mem::take(&mut *seen.lock().unwrap());
+    let mut out: Vec<&str> = (sent.iter())
+        .filter_map(|c| match c {
+            Command::MetricsQuery(q) => {
+                assert_eq!((q.env.as_str(), q.range_secs), ("dev", 6 * 3_600));
+                Some("chart")
+            }
+            Command::DevopsLogsQuery(q) => {
+                assert_eq!(
+                    (q.sources.as_slice(), q.minutes),
+                    (&["dev".into()][..], 360)
+                );
+                Some("logs")
+            }
+            Command::DevopsPods { filter } => {
+                assert_eq!(filter.env.as_deref(), Some("dev"));
+                assert_eq!(filter.namespace.as_deref(), Some("doors"));
+                Some("pods")
+            }
+            Command::IncidentList | Command::ConfigGet | Command::SecretStatus { .. } => None,
+            other => panic!("a runbook only reads: {other:?}"),
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn shown(page: &Entity<DevopsPage>, cx: &mut VisualTestContext) -> Option<String> {
+    page.read_with(cx, |p, _| {
+        let open = p.books.open.as_ref()?;
+        Some(
+            p.books
+                .get(&open.path)
+                .map_or_else(|e| e, |b| b.title.clone()),
+        )
+    })
+}
+
+#[test]
+fn the_key_opens_the_runbook_of_the_incident_and_esc_goes_back() {
+    on_books(&[("a.md", OTHER), ("b.md", BOOK_MD)], |page, seen, cx| {
+        assert!(cx.debug_bounds("pd-runbook").is_some(), "the button");
+        assert!(cells(seen).is_empty(), "nothing runs before it is open");
+        press("alt-v", cx);
+        assert_eq!(shown(page, cx), None, "no incident is selected");
+
+        press("alt-down alt-v", cx);
+        assert_eq!(shown(page, cx).as_deref(), Some("Queue is stuck"));
+        assert!(cx.debug_bounds("runbook").is_some());
+        assert_eq!(cells(seen), ["chart", "logs", "pods"]);
+        press("f5", cx);
+        assert_eq!(cells(seen), ["chart", "logs", "pods"], "F5 runs them again");
+
+        // The keys of the list do not act on what is not on screen.
+        press("ctrl-shift-a", cx);
+        press("ctrl-shift-r", cx);
+        press("alt-down", cx);
+        assert!(cells(seen).is_empty());
+
+        press("ctrl-pagedown", cx);
+        assert_eq!(shown(page, cx).as_deref(), Some("Any alarm"));
+        press("ctrl-pageup", cx);
+        assert_eq!(shown(page, cx).as_deref(), Some("Queue is stuck"));
+
+        press("escape", cx);
+        assert_eq!(shown(page, cx), None);
+        assert!(cx.debug_bounds("runbook").is_none());
+        page.read_with(cx, |p, _| {
+            assert_eq!(p.pd.id.as_deref(), Some("Q1"), "back on its incident");
+            assert!(p.panels.is_empty() && p.metrics_data.is_empty());
+        });
+        press("alt-down alt-v", cx);
+        assert_eq!(shown(page, cx), None, "none is for the second incident");
+    });
+}
+
+#[test]
+fn j_and_k_scroll_a_long_runbook() {
+    on_books(&[("b.md", BOOK_MD)], |page, _, cx| {
+        cx.simulate_resize(size(px(1100.), px(200.)));
+        press("alt-down alt-v", cx);
+        let y = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |p, _| p.books.open.as_ref().unwrap().scroll.offset().y)
+        };
+        press("j j j", cx);
+        assert!(y(cx) < px(0.));
+        press("k k k k", cx);
+        assert_eq!(y(cx), px(0.));
+    });
+}
+
+#[test]
+fn a_broken_file_shows_its_error_in_the_list_and_in_place_of_the_page() {
+    on_books(
+        &[("b.md", BOOK_MD), ("x.md", "no head")],
+        |page, seen, cx| {
+            page.read_with(cx, |p, _| {
+                assert_eq!(p.broken_runbooks().len(), 1);
+                assert!(p.books.bad[0].1.starts_with("x.md: "));
+            });
+            press("alt-down alt-v", cx);
+            cells(seen);
+            // It breaks while it is open.
+            let file = page.read_with(cx, |p, _| p.books.dir.join("b.md"));
+            std::fs::write(file, "---\ntitle: a\n").unwrap();
+            press("f5", cx);
+            assert!(shown(page, cx).unwrap().starts_with("b.md: "));
+            assert!(cells(seen).is_empty());
+        },
+    );
+}
+
+#[test]
+fn with_the_switch_off_nothing_shows() {
+    on_books(
+        &[("b.md", BOOK_MD), ("x.md", "no head")],
+        |page, seen, cx| {
+            press("alt-down alt-v", cx);
+            page.update(cx, |p, cx| p.set_runbooks(false, cx));
+            settle(cx);
+            assert_eq!(shown(page, cx), None, "an open one closes");
+            assert!(cx.debug_bounds("pd-runbook").is_none());
+            page.read_with(cx, |p, _| assert!(p.broken_runbooks().is_empty()));
+            cells(seen);
+            press("alt-v", cx);
+            assert_eq!(shown(page, cx), None);
+            assert!(cells(seen).is_empty());
+        },
+    );
+}

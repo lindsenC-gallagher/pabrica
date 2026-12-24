@@ -1,0 +1,389 @@
+//! A runbook on the PagerDuty view, in place of the list: its text, with the charts, logs and
+//! pods it names between. It only reads: a cell can become no other command than those three.
+
+use std::path::{Path, PathBuf};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, point, px,
+};
+use gpui_component::alert::Alert;
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::text::TextView;
+use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use pabrica_config::{Cell, Runbook, runbooks_for};
+use pabrica_core::{DevopsView, Incident};
+
+use super::time_range::TimeRange;
+use super::{DevopsPage, REFRESH_KEYS, TAB_HINT, hint, step};
+use crate::reading_cursor::Move;
+
+pub(super) const OPEN_KEYS: &str = "alt-v";
+/// The place of its cells among the panels, after any dashboard's.
+pub(super) const BOOK: usize = usize::MAX;
+/// The same for its charts, which are kept by panel only.
+const CHARTS: usize = 1 << 20;
+
+/// The runbook files, and the one open.
+pub(super) struct Books {
+    pub on: bool,
+    pub dir: PathBuf,
+    good: Vec<(PathBuf, Runbook)>,
+    bad: Vec<(PathBuf, String)>,
+    pub open: Option<Open>,
+    /// Counts the times its cells ran, so an old answer is dropped.
+    run: u64,
+}
+
+pub(super) struct Open {
+    pub path: PathBuf,
+    /// Every runbook for the incident, the best first.
+    fits: Vec<PathBuf>,
+    incident: String,
+    pub scroll: ScrollHandle,
+}
+
+impl Default for Books {
+    fn default() -> Self {
+        Self {
+            on: false,
+            // A test never reads my own files.
+            dir: match cfg!(test) {
+                true => PathBuf::new(),
+                false => pabrica_config::Paths::from_system().runbooks_dir(),
+            },
+            good: Vec::new(),
+            bad: Vec::new(),
+            open: None,
+            run: 0,
+        }
+    }
+}
+
+impl Books {
+    fn read(&mut self) {
+        (self.good, self.bad) = Default::default();
+        if !self.on {
+            return;
+        }
+        for (path, got) in pabrica_config::load_runbooks(&self.dir) {
+            match got {
+                Ok(book) => self.good.push((path, book)),
+                Err(e) => self.bad.push((path, e)),
+            }
+        }
+    }
+
+    fn get(&self, path: &Path) -> Result<&Runbook, String> {
+        if let Some((_, book)) = self.good.iter().find(|(p, _)| p == path) {
+            return Ok(book);
+        }
+        let bad = self.bad.iter().find(|(p, _)| p == path);
+        Err(bad.map_or("This runbook file is gone.".into(), |(_, e)| e.clone()))
+    }
+
+    pub fn fits(&self, incident: &Incident) -> Vec<PathBuf> {
+        let all = runbooks_for(&self.good, incident);
+        all.into_iter().cloned().collect()
+    }
+}
+
+/// A file with a mistake in it, in the words of the check that found it.
+fn broken(i: usize, error: &str) -> Alert {
+    Alert::error(("devops-book-error", i), error.to_owned())
+}
+
+impl DevopsPage {
+    #[cfg(test)]
+    pub(crate) fn runbooks_on(&self) -> bool {
+        self.books.on
+    }
+
+    /// `features.runbooks`, from the shell at start and after each change of the config.
+    pub fn set_runbooks(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.books.on != on {
+            self.books.on = on;
+            self.books.open = None;
+            self.books.read();
+            cx.notify();
+        }
+    }
+
+    /// Reads the files again, and runs the cells of the open one.
+    pub(super) fn load_runbooks(&mut self, cx: &mut Context<Self>) {
+        self.books.read();
+        self.run_cells(cx);
+    }
+
+    /// The key: the runbook of the incident with the cursor.
+    pub(super) fn key_runbook(&mut self, cx: &mut Context<Self>) {
+        if self.view != DevopsView::Pagerduty || !self.books.on || self.books.open.is_some() {
+            return;
+        }
+        match self.pd.id.clone() {
+            Some(id) => self.open_runbook(&id, cx),
+            None => {
+                self.error = Some("Select an incident first, with Alt+Down.".into());
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn open_runbook(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(incident) = self.incident(id) else {
+            return;
+        };
+        let (fits, title) = (self.books.fits(incident), incident.numbered_title());
+        let Some(path) = fits.first().cloned() else {
+            self.error = Some("No runbook is for this incident.".into());
+            return cx.notify();
+        };
+        self.error = None;
+        self.pd.id = Some(id.to_owned());
+        self.books.open = Some(Open {
+            path,
+            fits,
+            incident: title,
+            scroll: ScrollHandle::new(),
+        });
+        self.run_cells(cx);
+    }
+
+    pub(super) fn close_runbook(&mut self, cx: &mut Context<Self>) {
+        self.books.open = None;
+        self.forget_cells();
+        cx.notify();
+    }
+
+    fn show_runbook(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.books.open {
+            open.path = path;
+            open.scroll = ScrollHandle::new();
+            self.run_cells(cx);
+        }
+    }
+
+    /// The next or previous of those that fit the incident.
+    pub(super) fn step_runbook(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(open) = &self.books.open else { return };
+        let at = open.fits.iter().position(|p| *p == open.path);
+        let next = open.fits.get(step(at, open.fits.len(), forward)).cloned();
+        if let Some(next) = next.filter(|n| *n != open.path) {
+            self.show_runbook(next, cx);
+        }
+    }
+
+    pub(super) fn scroll_runbook(&mut self, m: Move, window: &Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.books.open else { return };
+        let (at, end) = (open.scroll.offset(), -open.scroll.max_offset().y);
+        let y = match m {
+            Move::Lines(n) => at.y - window.line_height() * n,
+            Move::HalfPages(n) => at.y - open.scroll.bounds().size.height * 0.5 * n,
+            Move::Top => px(0.),
+            Move::Bottom => end,
+            Move::To(y) => px(-y),
+        };
+        open.scroll.set_offset(point(at.x, y.max(end).min(px(0.))));
+        cx.notify();
+    }
+
+    fn forget_cells(&mut self) {
+        self.books.run += 1;
+        self.panels.retain(|(d, _), _| *d != BOOK);
+        self.metrics_data.retain(|(p, _), _| *p < CHARTS);
+        self.metrics_legend.retain(|p, _| *p < CHARTS);
+    }
+
+    /// What its cells read: the runbook's own environment, else the one picked on the page.
+    fn book_env(&self, book: &Runbook) -> Option<String> {
+        let own = book.environment.clone();
+        own.or_else(|| self.cfg.current_target())
+    }
+
+    fn run_cells(&mut self, cx: &mut Context<Self>) {
+        self.forget_cells();
+        cx.notify();
+        let Some(open) = &self.books.open else { return };
+        let Ok(book) = self.books.get(&open.path).cloned() else {
+            return;
+        };
+        let run = self.books.run;
+        let still = move |this: &Self| this.books.run == run;
+        let env = self.book_env(&book);
+        let secs = pabrica_config::duration_secs(&book.range).unwrap_or(3_600);
+        let span = TimeRange::Last(secs).span(chrono::Utc::now().timestamp());
+        for (i, cell) in book.cells.iter().enumerate() {
+            match cell {
+                Cell::Text(_) => {}
+                Cell::Panel(panel) => {
+                    self.load_panel((BOOK, i), panel, env.as_deref(), still, cx);
+                }
+                Cell::Chart(panel) => match &env {
+                    Some(env) => self.query_panel(CHARTS + i, panel, env, span, still, cx),
+                    None => {
+                        let e = "Pick an environment first, or name one in the runbook.";
+                        let key = (CHARTS + i, super::metrics::Part::Lines);
+                        self.metrics_data.insert(key, Err(e.into()));
+                    }
+                },
+            }
+        }
+    }
+
+    /// Above the incidents: each file that cannot be read, and why.
+    pub(super) fn broken_runbooks(&self) -> Vec<AnyElement> {
+        let bad = self.books.bad.iter().enumerate();
+        bad.map(|(i, (_, e))| broken(i, e).into_any_element())
+            .collect()
+    }
+
+    /// The button on an incident that has a runbook.
+    pub(super) fn runbook_button(
+        &self,
+        incident: &Incident,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Button> {
+        self.books.fits(incident).first()?;
+        let id = incident.id.clone();
+        Some(
+            Button::new(SharedString::from(format!("devops-pd-book-{id}")))
+                .debug_selector(|| "pd-runbook".into())
+                .label("Open runbook")
+                .xsmall()
+                .ghost()
+                .when(selected, |b| b.child(hint(OPEN_KEYS)))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_runbook(&id, cx))),
+        )
+    }
+
+    pub(super) fn render_runbook(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.books.open.as_ref()?;
+        let theme = cx.theme().clone();
+        let book = self.books.get(&open.path);
+        let toolbar = h_flex()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                Button::new("devops-book-back")
+                    .label("Incidents")
+                    .icon(gpui_component::IconName::ArrowLeft)
+                    .child(hint("escape"))
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.close_runbook(cx))),
+            )
+            .child(
+                Button::new("devops-book-refresh")
+                    .label("Refresh")
+                    .child(hint(REFRESH_KEYS))
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.load_runbooks(cx))),
+            )
+            .when(open.fits.len() > 1, |bar| {
+                let tabs = open.fits.iter().enumerate().map(|(i, path)| {
+                    let title = self.books.get(path).map_or_else(
+                        |_| {
+                            path.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into()
+                        },
+                        |b| b.title.clone(),
+                    );
+                    let to = path.clone();
+                    Button::new(("devops-book-tab", i))
+                        .label(title)
+                        .small()
+                        .selected(*path == open.path)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.show_runbook(to.clone(), cx)),
+                        )
+                });
+                bar.children(tabs.collect::<Vec<_>>())
+                    .child(crate::keymap::key_hint(TAB_HINT))
+            });
+        let muted = |text: String| {
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let mut page = v_flex().px_3().pb_3().gap_3();
+        match book {
+            Err(e) => page = page.child(broken(0, &e)),
+            Ok(book) => {
+                let env = self.book_env(book);
+                let env = env.unwrap_or_else(|| "no environment".into());
+                page = page
+                    .child(
+                        div()
+                            .debug_selector(|| "runbook".into())
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(book.title.clone()),
+                    )
+                    .child(muted(format!(
+                        "{}. Reads {env}, the last {}.",
+                        open.incident, book.range
+                    )));
+                for (i, cell) in book.cells.iter().enumerate() {
+                    page = page.child(match cell {
+                        Cell::Text(text) => {
+                            TextView::markdown(("devops-book-text", i), text.clone())
+                                .selectable(true)
+                                .style(crate::markdown::code_style())
+                                .on_link_click(|url, ev, _, cx| {
+                                    crate::webview::open_click(url, ev, cx)
+                                })
+                                .into_any_element()
+                        }
+                        Cell::Chart(panel) => self
+                            .metric_card(BOOK, CHARTS + i, panel, cx)
+                            .into_any_element(),
+                        Cell::Panel(panel) => {
+                            let card = v_flex()
+                                .border_1()
+                                .border_color(theme.border)
+                                .rounded_md()
+                                .p_2()
+                                .gap_1()
+                                .when(!panel.title().is_empty(), |c| {
+                                    c.child(
+                                        div()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child(panel.title().to_owned()),
+                                    )
+                                });
+                            self.panel_body(card, (BOOK, i), i, &theme, cx)
+                                .into_any_element()
+                        }
+                    });
+                }
+            }
+        }
+        Some(
+            v_flex()
+                .size_full()
+                .child(toolbar)
+                .child(
+                    div()
+                        .id("devops-book")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&open.scroll)
+                        .child(page),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+#[path = "runbooks_tests.rs"]
+mod tests;

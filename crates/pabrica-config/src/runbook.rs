@@ -91,20 +91,21 @@ pub fn parse_runbook(text: &str, file_name: &str) -> Result<Runbook, String> {
         return Err(bad("title must not be empty".into()));
     }
     let range = head.range.unwrap_or_else(|| "1h".into());
-    if duration_secs(&range).is_none() {
+    let Some(secs) = duration_secs(&range) else {
         let m = format!("range \"{range}\" is not a duration such as 15m, 6h or 7d");
         return Err(bad(m));
-    }
+    };
+    let minutes = secs.div_ceil(60);
     Ok(Runbook {
         title: head.title,
         matches: head.matches,
         environment: head.environment,
         range,
-        cells: cells(body, first).map_err(bad)?,
+        cells: cells(body, first, minutes).map_err(bad)?,
     })
 }
 
-fn cells(body: &str, first: usize) -> Result<Vec<Cell>, String> {
+fn cells(body: &str, first: usize, minutes: u64) -> Result<Vec<Cell>, String> {
     let (mut out, mut text) = (Vec::new(), String::new());
     let mut lines = body.lines().enumerate();
     while let Some((at, line)) = lines.next() {
@@ -129,8 +130,7 @@ fn cells(body: &str, first: usize) -> Result<Vec<Cell>, String> {
         let say = |e: String| format!("line {}, {name}: {e}", first + at);
         let cell = match name {
             "prometheus" => chart(&inner).map(Cell::Chart),
-            "logs" => panel(name, &inner).map(Cell::Panel),
-            "pods" => panel(name, &inner).map(Cell::Panel),
+            "logs" | "pods" => panel(name, &inner, minutes).map(Cell::Panel),
             _ => {
                 text.push_str(&format!("{line}\n{inner}{mark}\n"));
                 continue;
@@ -169,11 +169,25 @@ fn chart(text: &str) -> Result<MetricsPanel, String> {
     }
 }
 
-fn panel(kind: &str, text: &str) -> Result<Panel, String> {
+fn panel(kind: &str, text: &str, minutes: u64) -> Result<Panel, String> {
     let mut all: serde_json::Map<String, serde_json::Value> = match text.trim().is_empty() {
         true => Default::default(),
         false => yaml(text)?,
     };
+    let known: &[&str] = match kind {
+        "logs" => &["title", "groups", "filter", "minutes", "mode", "limit"],
+        _ => &["title", "namespace", "selector"],
+    };
+    // Said, as a word that is skipped would show more than the runbook asks for.
+    if let Some(k) = all.keys().find(|k| !known.contains(&k.as_str())) {
+        return Err(format!(
+            "{k} is not known here. It takes {}",
+            known.join(", ")
+        ));
+    }
+    if kind == "logs" {
+        all.entry("minutes").or_insert(minutes.into());
+    }
     all.insert("type".into(), kind.into());
     serde_json::from_value(all.into()).map_err(|e| e.to_string())
 }
@@ -209,7 +223,7 @@ mod tests {
     use super::*;
     use crate::PanelKind;
 
-    const FILE: &str = "---\ntitle: Checkout is slow\nmatch:\n  - service: checkout-api\n    title: Latency\n  - urgency: high\nenvironment: production\n---\nLook at `errors` first.\n\n```prometheus\ntitle: Errors\nquery: up\ntype: stat\n```\n\n```sh\nkubectl get pods\n```\nThen the pods.\n```pods\n```\n```logs\nquery: fields @message\n```\n";
+    const FILE: &str = "---\ntitle: Checkout is slow\nmatch:\n  - service: checkout-api\n    title: Latency\n  - urgency: high\nenvironment: production\n---\nLook at `errors` first.\n\n```prometheus\ntitle: Errors\nquery: up\ntype: stat\n```\n\n```sh\nkubectl get pods\n```\nThen the pods.\n```pods\n```\n```logs\nfilter: timeout\n```\n";
 
     fn alert(service: &str, title: &str, urgency: &str) -> Incident {
         serde_json::from_value(serde_json::json!({
@@ -243,7 +257,12 @@ mod tests {
             assert_eq!(a, "Look at `errors` first.");
             assert_eq!((c.kind, c.width), (PanelKind::Stat, 12));
             assert_eq!(b, "```sh\nkubectl get pods\n```\nThen the pods.");
-            assert!(matches!(p, Panel::Pods { .. }) && matches!(l, Panel::Logs { .. }));
+            assert!(matches!(p, Panel::Pods { .. }));
+            let Panel::Logs { query, .. } = l else {
+                panic!("{l:?}")
+            };
+            // The range of the runbook, as the cell has no minutes of its own.
+            assert_eq!((query.filter.as_str(), query.minutes), ("timeout", 60));
         }
     }
 
@@ -256,6 +275,10 @@ mod tests {
             (
                 "---\ntitle: a\n---\nhi\n```prometheus\ntitle: b\n```\n",
                 "line 5, prometheus",
+            ),
+            (
+                "---\ntitle: a\n---\n```logs\nquery: x\n```\n",
+                "line 4, logs: query is not known here",
             ),
             (
                 "---\ntitle: a\n---\n```pods\n",

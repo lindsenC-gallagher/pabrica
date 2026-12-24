@@ -13,7 +13,7 @@ use gpui_component::chart::LineChart;
 use gpui_component::input::Input;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
-use pabrica_config::{MetricsDashboard, PanelKind};
+use pabrica_config::{MetricsDashboard, MetricsPanel, PanelKind};
 use pabrica_core::devops::{MetricSeries, MetricsQuery};
 use pabrica_core::{Command, Reply};
 
@@ -266,39 +266,53 @@ impl DevopsPage {
             return;
         };
         self.metrics_at = Some(std::time::Instant::now());
-        let (start, end) = self.time_range().span(chrono::Utc::now().timestamp());
+        let span = self.time_range().span(chrono::Utc::now().timestamp());
+        let still = move |this: &Self| this.metrics_pick == Some(ix);
+        for (p, panel) in d.panels.iter().enumerate() {
+            self.query_panel(p, panel, &env, span, still, cx);
+        }
+    }
+
+    /// Runs the queries of one panel over `span` and keeps the answers under `p`, if `still` wanted.
+    pub(super) fn query_panel(
+        &self,
+        p: usize,
+        panel: &MetricsPanel,
+        env: &str,
+        (start, end): (i64, i64),
+        still: impl Fn(&Self) -> bool + Copy + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let usage = panel.usage.as_ref().map(|q| (Part::Usage, q));
+        let usage = usage.filter(|_| panel.kind == PanelKind::Timeseries);
         let secs = (end - start).max(1).unsigned_abs();
         let step = u32::try_from((secs / 200).max(10)).unwrap_or(u32::MAX);
-        for (p, panel) in d.panels.iter().enumerate() {
-            let usage = panel.usage.as_ref().map(|q| (Part::Usage, q));
-            let usage = usage.filter(|_| panel.kind == PanelKind::Timeseries);
-            for (part, query) in [(Part::Lines, &panel.query)].into_iter().chain(usage) {
-                let q = MetricsQuery {
-                    env: env.clone(),
-                    query: with_environment(query, env.split('/').next().unwrap_or_default()),
-                    range_secs: match panel.kind {
-                        PanelKind::Timeseries => secs,
-                        _ => 0,
-                    },
-                    step_secs: step,
-                    end: Some(end),
+        for (part, query) in [(Part::Lines, &panel.query)].into_iter().chain(usage) {
+            let q = MetricsQuery {
+                env: env.to_owned(),
+                query: with_environment(query, env.split('/').next().unwrap_or_default()),
+                range_secs: match panel.kind {
+                    PanelKind::Timeseries => secs,
+                    _ => 0,
+                },
+                step_secs: step,
+                end: Some(end),
+            };
+            let engine = self.engine.clone();
+            cx.spawn(async move |this, cx| {
+                let got: PanelResult = match engine.call(Command::MetricsQuery(q)).await {
+                    Ok(Reply::Metrics(s)) => Ok(s),
+                    Ok(other) => Err(format!("Unexpected reply: {other:?}")),
+                    Err(e) => Err(e.message),
                 };
-                let engine = self.engine.clone();
-                cx.spawn(async move |this, cx| {
-                    let got: PanelResult = match engine.call(Command::MetricsQuery(q)).await {
-                        Ok(Reply::Metrics(s)) => Ok(s),
-                        Ok(other) => Err(format!("Unexpected reply: {other:?}")),
-                        Err(e) => Err(e.message),
-                    };
-                    let _ = this.update(cx, |this, cx| {
-                        if this.metrics_pick == Some(ix) {
-                            this.metrics_data.insert((p, part), got);
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            }
+                let _ = this.update(cx, |this, cx| {
+                    if still(this) {
+                        this.metrics_data.insert((p, part), got);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
     }
 
@@ -544,84 +558,9 @@ impl DevopsPage {
             .metrics_custom_error
             .clone()
             .map(|e| div().px_3().text_sm().text_color(theme.danger).child(e));
-        let colors = [
-            theme.chart_1,
-            theme.chart_2,
-            theme.chart_3,
-            theme.chart_4,
-            theme.chart_5,
-        ];
         let mut grid = h_flex().flex_wrap().items_start().px_2();
         for (p, panel) in d.panels.iter().enumerate() {
-            let unit = panel.unit.clone().unwrap_or_default();
-            let body: AnyElement = match self.metrics_data.get(&(p, Part::Lines)) {
-                None => div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("Loading...")
-                    .into_any_element(),
-                Some(Err(e)) => div()
-                    .text_sm()
-                    .text_color(theme.danger)
-                    .child(e.clone())
-                    .into_any_element(),
-                Some(Ok(s)) if s.iter().all(|s| s.points.is_empty()) => div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("No data")
-                    .into_any_element(),
-                Some(Ok(series)) => match panel.kind {
-                    PanelKind::Stat => {
-                        let v = series
-                            .iter()
-                            .find_map(latest)
-                            .map_or("-".into(), |v| with_unit(v, &unit));
-                        div()
-                            .text_3xl()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(v)
-                            .into_any_element()
-                    }
-                    PanelKind::Table => {
-                        let mut rows = v_flex().gap_0p5().text_sm();
-                        for s in series {
-                            rows = rows.child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(div().flex_1().truncate().child(s.legend.clone()))
-                                    .child(latest(s).map_or("-".into(), |v| with_unit(v, &unit))),
-                            );
-                        }
-                        rows.into_any_element()
-                    }
-                    PanelKind::Timeseries => {
-                        let usage_unit = panel.usage_unit.as_deref().unwrap_or_default();
-                        self.timeseries(ix, p, series, [&unit, usage_unit], &colors, cx)
-                    }
-                },
-            };
-            grid = grid.child(
-                div()
-                    .w(relative(f32::from(panel.width) / 12.0))
-                    .p_1()
-                    .child(
-                        v_flex()
-                            .gap_2()
-                            .p_3()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.background)
-                            .child(div().text_sm().font_weight(gpui::FontWeight::MEDIUM).child(
-                                if unit.is_empty() || panel.kind != PanelKind::Timeseries {
-                                    panel.title.clone()
-                                } else {
-                                    format!("{} ({unit})", panel.title)
-                                },
-                            ))
-                            .child(body),
-                    ),
-            );
+            grid = grid.child(self.metric_card(ix, p, panel, cx));
         }
         v_flex()
             .size_full()
@@ -636,6 +575,91 @@ impl DevopsPage {
                     .child(grid),
             )
             .into_any_element()
+    }
+
+    /// One panel in its frame, as wide as it asks for. `p` is where its answers are kept.
+    pub(super) fn metric_card(
+        &self,
+        dash: usize,
+        p: usize,
+        panel: &MetricsPanel,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let theme = cx.theme().clone();
+        let colors = [
+            theme.chart_1,
+            theme.chart_2,
+            theme.chart_3,
+            theme.chart_4,
+            theme.chart_5,
+        ];
+        let unit = panel.unit.clone().unwrap_or_default();
+        let body: AnyElement = match self.metrics_data.get(&(p, Part::Lines)) {
+            None => div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("Loading...")
+                .into_any_element(),
+            Some(Err(e)) => div()
+                .text_sm()
+                .text_color(theme.danger)
+                .child(e.clone())
+                .into_any_element(),
+            Some(Ok(s)) if s.iter().all(|s| s.points.is_empty()) => div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("No data")
+                .into_any_element(),
+            Some(Ok(series)) => match panel.kind {
+                PanelKind::Stat => {
+                    let v = series
+                        .iter()
+                        .find_map(latest)
+                        .map_or("-".into(), |v| with_unit(v, &unit));
+                    div()
+                        .text_3xl()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(v)
+                        .into_any_element()
+                }
+                PanelKind::Table => {
+                    let mut rows = v_flex().gap_0p5().text_sm();
+                    for s in series {
+                        rows = rows.child(
+                            h_flex()
+                                .gap_2()
+                                .child(div().flex_1().truncate().child(s.legend.clone()))
+                                .child(latest(s).map_or("-".into(), |v| with_unit(v, &unit))),
+                        );
+                    }
+                    rows.into_any_element()
+                }
+                PanelKind::Timeseries => {
+                    let usage_unit = panel.usage_unit.as_deref().unwrap_or_default();
+                    self.timeseries(dash, p, series, [&unit, usage_unit], &colors, cx)
+                }
+            },
+        };
+        div()
+            .w(relative(f32::from(panel.width) / 12.0))
+            .p_1()
+            .child(
+                v_flex()
+                    .gap_2()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .child(div().text_sm().font_weight(gpui::FontWeight::MEDIUM).child(
+                        if unit.is_empty() || panel.kind != PanelKind::Timeseries {
+                            panel.title.clone()
+                        } else {
+                            format!("{} ({unit})", panel.title)
+                        },
+                    ))
+                    .child(body),
+            )
     }
 }
 

@@ -75,7 +75,7 @@ impl SettingsPage {
             (
                 "pagerduty.shift_runbook",
                 "Runbook at shift start",
-                "The runbook to open when a shift starts. Runbooks are not built yet, so this is only kept for now.",
+                "The runbook to open when a shift starts. Nothing opens it by itself yet, so this is only kept for now.",
                 FieldKind::Optional,
             ),
             (

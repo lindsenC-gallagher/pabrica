@@ -107,6 +107,11 @@ impl Paths {
         self.config_dir.join("dashboards")
     }
 
+    /// Runbook files (`*.md`), see `pabrica_config::load_runbooks`.
+    pub fn runbooks_dir(&self) -> PathBuf {
+        self.config_dir.join("runbooks")
+    }
+
     /// REST page collections (`*.http`) and their `http-client.env.json`.
     pub fn rest_dir(&self) -> PathBuf {
         rest_dir(&self.config_dir)

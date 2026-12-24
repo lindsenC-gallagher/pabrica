@@ -644,6 +644,7 @@ pub const CONTROLLED: &[&str] = &[
     "timesheet.remind_day",
     "timesheet.remind_at",
     "features.prs",
+    "features.runbooks",
     "voice.enabled",
     "voice.model",
     "voice.speak_answers",

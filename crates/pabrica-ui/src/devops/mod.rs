@@ -11,6 +11,7 @@ mod manage;
 mod metrics;
 mod model;
 mod pd_web;
+mod runbooks;
 pub(crate) mod time_range;
 
 use std::collections::HashMap;
@@ -94,7 +95,8 @@ gpui::actions!(
         NewPrometheus,
         OpenFolder,
         PodInTab,
-        OpenPagerduty
+        OpenPagerduty,
+        OpenRunbook
     ]
 );
 
@@ -184,6 +186,7 @@ fn bind(cx: &mut App) {
         K::new("ctrl-shift-o", OpenFolder, c),
         K::new("alt-x", PodInTab, c),
         K::new("ctrl-o", OpenPagerduty, c),
+        K::new(runbooks::OPEN_KEYS, OpenRunbook, c),
     ]);
 }
 
@@ -378,6 +381,7 @@ pub struct DevopsPage {
     incidents_busy: bool,
     /// The incident the keys act on.
     pd: incidents::Cursor,
+    books: runbooks::Books,
     // Dashboards
     dash_name: Entity<InputState>,
     /// A new title is in that box, not saved yet.
@@ -405,12 +409,12 @@ pub struct DevopsPage {
     error: Option<String>,
     /// The Columns menu while open, so Alt+C can open it as a click does.
     columns_menu: Option<(Entity<PopupMenu>, Subscription)>,
+    /// The line just ticked in it, so the menu is kept after that pick.
+    column_ticked: Option<usize>,
     /// The shell shows the page now (no tab covers it); nothing polls while it is off.
     pub shown: bool,
     last_shown: Option<Instant>,
     last_pods: Option<Instant>,
-    /// The line just ticked in it, so the menu is kept after that pick.
-    column_ticked: Option<usize>,
     _subs: Vec<Subscription>,
     _poll: Task<()>,
 }
@@ -546,6 +550,7 @@ impl DevopsPage {
             incidents: None,
             incidents_busy: false,
             pd: Default::default(),
+            books: Default::default(),
             dash_name,
             name_typed: false,
             last_dashboard: None,
@@ -564,12 +569,12 @@ impl DevopsPage {
             panels: HashMap::new(),
             error: None,
             columns_menu: None,
+            column_ticked: None,
             shown: false,
             last_shown: None,
             last_pods: None,
             _subs: subs,
             _poll: poll,
-            column_ticked: None,
         };
         page.reload_metric_files();
         page.load_config(false, cx);
@@ -783,7 +788,10 @@ impl DevopsPage {
         match self.view {
             DevopsView::Kubernetes => self.refresh_pods(cx),
             DevopsView::Aws => self.load_aws(cx),
-            DevopsView::Pagerduty => self.load_incidents(cx),
+            DevopsView::Pagerduty => {
+                self.load_incidents(cx);
+                self.load_runbooks(cx);
+            }
             DevopsView::Dashboards => {
                 self.reload_metric_files();
                 self.reload_log_files();
@@ -1313,6 +1321,7 @@ impl DevopsPage {
                     self.show_metrics(next - logs, cx);
                 }
             }
+            DevopsView::Pagerduty => self.step_runbook(forward, cx),
             _ => {}
         }
         cx.notify();
@@ -1356,7 +1365,10 @@ impl DevopsPage {
             DevopsView::Kubernetes => self.refresh_pods(cx),
             DevopsView::Logs => self.run_logs(cx),
             DevopsView::Aws => self.load_aws(cx),
-            DevopsView::Pagerduty => self.load_incidents(cx),
+            DevopsView::Pagerduty => {
+                self.load_incidents(cx);
+                self.load_runbooks(cx);
+            }
             DevopsView::Dashboards => {
                 if let Some(ix) = self.last_dashboard {
                     self.load_panels(ix, cx)
@@ -1373,6 +1385,8 @@ impl DevopsPage {
             cx.notify();
         } else if self.view == DevopsView::Kubernetes && self.open_pod.is_some() {
             self.close_pod(cx);
+        } else if self.view == DevopsView::Pagerduty && self.books.open.is_some() {
+            self.close_runbook(cx);
         } else if self.view == DevopsView::Logs && self.trace.is_some() {
             self.trace = None;
             self.lines_cursor = None;
@@ -1398,7 +1412,10 @@ impl DevopsPage {
     /// up stops following and `G` follows again.
     fn move_log_cursor(&mut self, m: Move, window: &mut Window, cx: &mut Context<Self>) {
         if self.view == DevopsView::Pagerduty {
-            return self.move_incident(m, cx);
+            return match self.books.open {
+                Some(_) => self.scroll_runbook(m, window, cx),
+                None => self.move_incident(m, cx),
+            };
         }
         if self.view == DevopsView::Logs {
             let first = match self.trace.as_ref().map(|(_, r)| r).or(self.logs.as_ref()) {
@@ -1751,29 +1768,41 @@ impl DevopsPage {
             return;
         };
         let env = self.env();
-        for (p, panel) in d.panels.iter().enumerate() {
-            self.panels.insert((ix, p), PanelData::Loading);
-            let cmd = panel_command(panel, env.as_deref());
-            let engine = self.engine.clone();
-            cx.spawn(async move |this, cx| {
-                let got = engine.call(cmd).await;
-                let _ = this.update(cx, |this, cx| {
-                    let data = match got {
-                        Ok(Reply::Pods(l)) => PanelData::Pods(*l),
-                        Ok(Reply::Logs(r)) => PanelData::Logs(*r),
-                        Ok(other) => PanelData::Failed(format!("Unexpected reply: {other:?}")),
-                        Err(e) => PanelData::Failed(e.message),
-                    };
-                    // A reload since may have replaced this slot.
-                    if this.panels.contains_key(&(ix, p)) {
-                        this.panels.insert((ix, p), data);
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
+        for (p, panel) in d.panels.clone().iter().enumerate() {
+            self.load_panel((ix, p), panel, env.as_deref(), |_| true, cx);
         }
         cx.notify();
+    }
+
+    /// Runs one panel against `env` and keeps the answer under `at`, if `still` wanted.
+    fn load_panel(
+        &mut self,
+        at: (usize, usize),
+        panel: &Panel,
+        env: Option<&str>,
+        still: impl Fn(&Self) -> bool + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.panels.insert(at, PanelData::Loading);
+        let cmd = panel_command(panel, env);
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let got = engine.call(cmd).await;
+            let _ = this.update(cx, |this, cx| {
+                let data = match got {
+                    Ok(Reply::Pods(l)) => PanelData::Pods(*l),
+                    Ok(Reply::Logs(r)) => PanelData::Logs(*r),
+                    Ok(other) => PanelData::Failed(format!("Unexpected reply: {other:?}")),
+                    Err(e) => PanelData::Failed(e.message),
+                };
+                // A reload since may have replaced this slot.
+                if still(this) && this.panels.contains_key(&at) {
+                    this.panels.insert(at, data);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn toggle_group(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -1948,6 +1977,9 @@ impl DevopsPage {
 
     /// The PagerDuty view: open incidents with Acknowledge and Resolve, and a link to each row.
     fn render_pagerduty(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(book) = self.render_runbook(cx) {
+            return book;
+        }
         let theme = cx.theme().clone();
         let toolbar = h_flex().px_3().py_2().gap_2().child(
             Button::new("devops-pd-refresh")
@@ -1962,7 +1994,7 @@ impl DevopsPage {
                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
         );
         self.pd.forget_drawn();
-        let mut body = v_flex().px_3().gap_1();
+        let mut body = v_flex().px_3().gap_1().children(self.broken_runbooks());
         match &self.incidents {
             None => body = body.child(muted("Loading incidents...", &theme)),
             Some(Err(e)) => {
@@ -2067,7 +2099,8 @@ impl DevopsPage {
         let mut steps = h_flex()
             .debug_selector(|| format!("pd-steps {id}"))
             .ml_auto()
-            .gap_3();
+            .gap_3()
+            .children(self.runbook_button(inc, selected, cx));
         if incident_step_allowed(status, IncidentStatus::Acknowledged) {
             let id = id.clone();
             steps = steps.child(
@@ -3030,7 +3063,6 @@ impl DevopsPage {
                 &theme,
             ));
         }
-        let now = chrono::Utc::now();
         for (p, panel) in dash.panels.iter().enumerate() {
             let mut card = v_flex()
                 .border_1()
@@ -3056,61 +3088,7 @@ impl DevopsPage {
                                 ),
                         ),
                 );
-            match self.panels.get(&(ix, p)) {
-                None | Some(PanelData::Loading) => card = card.child(muted("Loading...", &theme)),
-                Some(PanelData::Failed(e)) => {
-                    card = card.child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.danger)
-                            .child(sel(("devops-panel-failed", p), e.clone())),
-                    )
-                }
-                Some(PanelData::Pods(list)) => {
-                    for (i, e) in list.errors.iter().enumerate() {
-                        card = card.child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.danger)
-                                .child(sel(("devops-panel-error", p * 1000 + i), e.clone())),
-                        );
-                    }
-                    let bad = list.pods.iter().filter(|p| pod_unhealthy(p)).count();
-                    card = card.child(muted(
-                        &format!("{} pods, {bad} not healthy", list.pods.len()),
-                        &theme,
-                    ));
-                    card = card.child(pod_header(&theme));
-                    for (i, pod) in list.pods.iter().take(PANEL_ROWS).enumerate() {
-                        let row = p * 1000 + i;
-                        card = card.child(pod_row_el(row, pod, &age(pod.created, now), &theme));
-                    }
-                }
-                Some(PanelData::Logs(r)) => {
-                    for (i, e) in r.errors.iter().enumerate() {
-                        card = card.child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.danger)
-                                .child(sel(("devops-panel-error", p * 1000 + i), e.clone())),
-                        );
-                    }
-                    card = card.child(muted(
-                        &format!("{} lines, {} traces", r.lines.len(), r.traces.len()),
-                        &theme,
-                    ));
-                    let start = r.lines.len().saturating_sub(PANEL_ROWS);
-                    for (i, l) in r.lines.iter().enumerate().skip(start) {
-                        card = card.child(self.line_el(
-                            p * 100_000 + i,
-                            l,
-                            LinesOf::Panel(ix, p),
-                            &theme,
-                            cx,
-                        ));
-                    }
-                }
-            }
+            card = self.panel_body(card, (ix, p), p, &theme, cx);
             panels = panels.child(card);
         }
         v_flex()
@@ -3125,6 +3103,74 @@ impl DevopsPage {
                     .child(panels),
             )
             .into_any_element()
+    }
+
+    /// Fills the card of a log or pod panel with its answer. `p` is its place on the page.
+    fn panel_body(
+        &self,
+        mut card: gpui::Div,
+        at: (usize, usize),
+        p: usize,
+        theme: &gpui_component::Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let now = chrono::Utc::now();
+        match self.panels.get(&at) {
+            None | Some(PanelData::Loading) => card = card.child(muted("Loading...", theme)),
+            Some(PanelData::Failed(e)) => {
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .child(sel(("devops-panel-failed", p), e.clone())),
+                )
+            }
+            Some(PanelData::Pods(list)) => {
+                for (i, e) in list.errors.iter().enumerate() {
+                    card = card.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.danger)
+                            .child(sel(("devops-panel-error", p * 1000 + i), e.clone())),
+                    );
+                }
+                let bad = list.pods.iter().filter(|p| pod_unhealthy(p)).count();
+                card = card.child(muted(
+                    &format!("{} pods, {bad} not healthy", list.pods.len()),
+                    theme,
+                ));
+                card = card.child(pod_header(theme));
+                for (i, pod) in list.pods.iter().take(PANEL_ROWS).enumerate() {
+                    let row = p * 1000 + i;
+                    card = card.child(pod_row_el(row, pod, &age(pod.created, now), theme));
+                }
+            }
+            Some(PanelData::Logs(r)) => {
+                for (i, e) in r.errors.iter().enumerate() {
+                    card = card.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.danger)
+                            .child(sel(("devops-panel-error", p * 1000 + i), e.clone())),
+                    );
+                }
+                card = card.child(muted(
+                    &format!("{} lines, {} traces", r.lines.len(), r.traces.len()),
+                    theme,
+                ));
+                let start = r.lines.len().saturating_sub(PANEL_ROWS);
+                for (i, l) in r.lines.iter().enumerate().skip(start) {
+                    card = card.child(self.line_el(
+                        p * 100_000 + i,
+                        l,
+                        LinesOf::Panel(at.0, at.1),
+                        theme,
+                        cx,
+                    ));
+                }
+            }
+        }
+        card
     }
 }
 
@@ -3483,6 +3529,7 @@ impl Render for DevopsPage {
                     pd_web::open(cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &OpenRunbook, _, cx| this.key_runbook(cx)))
             .on_action(cx.listener(|this, _: &ToggleFavourites, _, cx| {
                 if this.view == DevopsView::Kubernetes && !this.cfg.kube.favourites.is_empty() {
                     this.set_show_all(!this.cfg.kube.show_all, cx);
@@ -3885,8 +3932,16 @@ mod keyboard_tests {
                             cx.simulate_keystrokes(k);
                             cx.run_until_parked();
                             cx.update(|window, cx| window.draw(cx).clear(cx));
+                        };
+                        for k in ["alt-c", "down", "down", key] {
+                            press(k, cx);
                         }
                         assert_ne!(shown(cx), before, "{key} in {style:?}");
+                        // Still open, at the same line: the key again takes the tick back.
+                        press(key, cx);
+                        assert_eq!(shown(cx), before, "{key} again in {style:?}");
+                        press("escape", cx);
+                        page.read_with(cx, |p, _| assert!(p.columns_menu.is_none()));
                     }
                 }
             });
@@ -3932,16 +3987,8 @@ mod keyboard_tests {
                 let draw = |cx: &mut gpui::VisualTestContext| {
                     cx.update(|window, cx| window.draw(cx).clear(cx))
                 };
-                        };
-                        for k in ["alt-c", "down", "down", key] {
-                            press(k, cx);
                 let focused = |cx: &mut gpui::VisualTestContext| cx.update(|w, cx| w.focused(cx));
                 let lines = |cx: &mut gpui::VisualTestContext| {
-                        // Still open, at the same line: the key again takes the tick back.
-                        press(key, cx);
-                        assert_eq!(shown(cx), before, "{key} again in {style:?}");
-                        press("escape", cx);
-                        page.read_with(cx, |p, _| assert!(p.columns_menu.is_none()));
                     page.read_with(cx, |p, cx| p.table.read(cx).delegate().lines.len())
                 };
                 draw(cx);

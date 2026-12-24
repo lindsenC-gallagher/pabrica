@@ -57,7 +57,7 @@ pub(super) fn drawn(inc: &Incident, cx: &Context<DevopsPage>) -> impl IntoElemen
 }
 
 impl DevopsPage {
-    fn incident(&self, id: &str) -> Option<&Incident> {
+    pub(super) fn incident(&self, id: &str) -> Option<&Incident> {
         let Some(Ok(list)) = &self.incidents else {
             return None;
         };
@@ -83,7 +83,7 @@ impl DevopsPage {
     /// With no incident selected, either way selects the first.
     pub(super) fn step_incident(&mut self, by: isize, cx: &mut Context<Self>) {
         let list = match &self.incidents {
-            Some(Ok(l)) if self.view == DevopsView::Pagerduty => l,
+            Some(Ok(l)) if self.view == DevopsView::Pagerduty && self.books.open.is_none() => l,
             _ => return,
         };
         let at = list.iter().position(|i| Some(&i.id) == self.pd.id.as_ref());
@@ -103,6 +103,10 @@ impl DevopsPage {
     ) {
         if self.view != DevopsView::Pagerduty || !matches!(self.incidents, Some(Ok(_))) {
             return;
+        }
+        if self.books.open.is_some() {
+            self.error = Some("Go back to the incidents first, with Esc.".into());
+            return cx.notify();
         }
         let picked = self.pd.id.clone();
         let Some(inc) = picked.and_then(|id| self.incident(&id)) else {

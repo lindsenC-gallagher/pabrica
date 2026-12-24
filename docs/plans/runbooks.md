@@ -32,7 +32,7 @@ query: sum(rate(http_requests_total{status=~"5.."}[5m]))
 ```
 
 ```logs
-query: fields @timestamp, @message | filter level = "error"
+filter: error
 ```
 
 ```pods
