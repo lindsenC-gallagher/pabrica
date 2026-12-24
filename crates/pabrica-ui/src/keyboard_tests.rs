@@ -124,13 +124,20 @@ fn space_ticks_a_box_in_a_popover_and_leaves_it_open_once_the_config_is_loaded()
             let button = cx.debug_bounds("token-menu").expect("the button").center();
             cx.simulate_click(button, Default::default());
             settle(cx);
-            cx.simulate_keystrokes("tab");
+            // The first box pauses the queue, which asks about running agents.
+            cx.simulate_keystrokes("tab tab");
             // The second key only reaches the box if the first left the popover open.
             for key in ["space", "enter", "space"] {
                 let before = ticked(cx);
                 press(cx, key);
                 assert_ne!(ticked(cx), before, "{key} ticks the box in {style:?}");
             }
+            cx.simulate_keystrokes("shift-tab");
+            press(cx, "space");
+            settle(cx);
+            assert!(!ticked(cx)[0], "the queue is paused in {style:?}");
+            let asks = cx.debug_bounds("agents-at-work");
+            assert!(asks.is_some(), "it asks in {style:?}");
         }
     });
 }
