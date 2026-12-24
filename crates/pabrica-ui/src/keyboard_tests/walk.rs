@@ -387,3 +387,74 @@ fn a_waiting_toast_folds_into_the_status_bar_after_a_while() {
         assert!(cx.debug_bounds("toast-card").is_none(), "{style:?}");
     });
 }
+
+/// Tasks starts at the first task that waits for me, and Enter opens the one at the cursor.
+#[test]
+fn enter_opens_the_task_at_the_cursor_of_the_tasks_tab() {
+    big_stack(|| {
+        for style in STYLES {
+            let mut state = FakeState::sample();
+            let row = state.tasks[0].row_id.clone();
+            let mut of: Vec<_> = (state.tasks.iter_mut())
+                .filter(|t| t.row_id == row)
+                .collect();
+            assert!(of.len() > 2);
+            of.iter_mut().for_each(|t| t.status = TaskStatus::Closed);
+            of[2].status = TaskStatus::Blocked;
+            let want = of[2].id.clone();
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open_with(&mut app, state);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            cx.simulate_resize(size(px(1100.), px(600.)));
+            settle(cx);
+            open_detail(&ws, EntityRef::Row(row), cx);
+            settle(cx);
+            cx.simulate_keystrokes("]");
+            for _ in 0..4 {
+                settle(cx);
+            }
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            settle(cx);
+            let opened = ws.read_with(cx, |w, cx| {
+                w.detail.as_ref().unwrap().0.read(cx).target().clone()
+            });
+            let want = crate::detail::DetailTarget::Task(want.clone());
+            assert_eq!(opened, want, "{style:?}");
+        }
+    });
+}
+
+/// A closed row gives the cursor to the next one, and it is back on the row once that is back.
+#[test]
+fn the_board_cursor_keeps_its_place_when_its_row_leaves_and_comes_back() {
+    in_both(|ws, cx, style| {
+        let board = ws.read_with(cx, |w, _| w.board.clone());
+        let engine = ws.read_with(cx, |w, _| w.engine.clone());
+        ws.update_in(cx, |w, window, cx| w.focus_page(window, cx));
+        cx.simulate_keystrokes("j");
+        let at = |cx: &mut VisualTestContext| {
+            settle(cx);
+            cx.executor().advance_clock(Duration::from_millis(300));
+            settle(cx);
+            board.read_with(cx, |b, _| (b.selected_row(), b.selected_lane()))
+        };
+        let (row, lane) = at(cx);
+        let id = row.clone().unwrap();
+        assert_eq!(lane, Some(1), "{style:?}");
+        let send = |c| engine.call_blocking(c).unwrap();
+        send(Command::RowClose { id: id.clone() });
+        let (next, lane) = at(cx);
+        assert!(
+            next != row && lane == Some(1),
+            "{style:?}: {next:?} {lane:?}"
+        );
+        send(Command::RowReopen { id });
+        assert_eq!(at(cx), (row.clone(), Some(1)), "{style:?}");
+        // A filter with no match, then no filter.
+        for (text, want) in [("qqq", None), ("", row)] {
+            board.update(cx, |b, cx| b.filter_text_for_test(text, cx));
+            assert_eq!(at(cx).0, want, "{style:?}");
+        }
+    });
+}

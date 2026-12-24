@@ -250,6 +250,13 @@ impl Grid {
         self.lanes.len()
     }
 
+    /// Which row `sel` is in.
+    pub fn row_ix(&self, sel: &Sel) -> Option<usize> {
+        match self.locate(sel)? {
+            Pos::Header(r) | Pos::Card { row: r, .. } => Some(r),
+        }
+    }
+
     /// The `i`th row, or the last when there are fewer.
     pub fn row_at(&self, i: usize) -> Option<Sel> {
         let l = self.lanes.get(i).or(self.lanes.last());

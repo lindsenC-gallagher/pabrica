@@ -39,6 +39,8 @@ pub struct BoardView {
     error: Option<String>,
     status: Option<String>,
     sel: Option<Sel>,
+    /// What was selected when it left the board, and what is selected in its place.
+    gone: Option<(Sel, Option<Sel>)>,
     expanded: HashSet<RowId>,
     /// Virtualised lanes: only rows in view are laid out (acceptance 9).
     lanes: ListState,
@@ -194,6 +196,7 @@ impl BoardView {
             error: None,
             status: None,
             sel: None,
+            gone: None,
             expanded: HashSet::new(),
             dragging_row: false,
             keyed: false,
@@ -278,9 +281,12 @@ impl BoardView {
                             }
                         }
                         this.columns = columns;
-                        this.sel = Grid::build(&b, &this.expanded).normalize(this.sel.as_ref());
+                        let shows = this.keep_place(&Grid::build(&b, &this.expanded));
                         this.sync_lanes(b.rows.len());
                         this.snapshot = Some(b);
+                        if shows {
+                            this.show_selected(cx);
+                        }
                         this.error = None;
                         this.reveal_new_row(cx);
                     }
@@ -449,6 +455,40 @@ impl BoardView {
     #[cfg(test)]
     pub(crate) fn selected_lane(&self) -> Option<usize> {
         Some(self.grid()?.place(self.sel.as_ref()?)?.0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn filter_text_for_test(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.filter.text = (!text.is_empty()).then(|| text.to_owned());
+        self.filter_changed(cx);
+    }
+
+    /// Keeps the selection for a new board. When its row has left, the row that took its place is
+    /// next. When the row is back (undo, or a cleared filter), so is the selection. True on a jump.
+    fn keep_place(&mut self, new: &Grid) -> bool {
+        if let Some((old, stand_in)) = self.gone.take()
+            && self.sel == stand_in
+        {
+            if new.row_ix(&old).is_some() {
+                self.sel = new.normalize(Some(&old));
+                // "Row closed" is no longer so.
+                self.status = None;
+                return true;
+            }
+            self.gone = Some((old, stand_in));
+        }
+        let Some(sel) = self.sel.clone().filter(|s| new.row_ix(s).is_none()) else {
+            self.sel = new.normalize(self.sel.as_ref());
+            if let Some((_, stand_in)) = &mut self.gone {
+                *stand_in = self.sel.clone();
+            }
+            return false;
+        };
+        let was = self.grid().and_then(|g| g.row_ix(&sel)).unwrap_or(0);
+        self.sel = new.row_at(was);
+        let old = self.gone.take().map_or(sel, |(old, _)| old);
+        self.gone = Some((old, self.sel.clone()));
+        true
     }
 
     fn show_selected(&mut self, cx: &mut Context<Self>) {

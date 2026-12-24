@@ -1383,7 +1383,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         Some(DETAIL),
         || Box::new(detail::ReplyThread),
         DETAIL_GROUP,
-        "PR tab: reply in the review thread at the cursor",
+        "Tasks tab: open the task at the cursor. PR tab: reply in the review thread",
         false,
     ),
     s(

@@ -295,6 +295,7 @@ impl TimesheetPage {
             return cx.notify();
         };
         self.error = None;
+        self.note = None;
         self.typed = false;
         if let Some(key) = self.selected.clone() {
             let mut o = self.current_override(&key);
@@ -302,6 +303,11 @@ impl TimesheetPage {
             self.set_override(&key, o, cx);
         } else if let Some((task, date)) = self.cell.clone() {
             self.week.set_manual(&task, date, h);
+            if h > 0.0 && self.week.day_types.contains_key(&date) {
+                self.note = Some(
+                    "Saved, but these hours do not count: the day is marked as a holiday or leave. D on it changes that.".into(),
+                );
+            }
             self.save_week();
             cx.notify();
         }

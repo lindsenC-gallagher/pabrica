@@ -93,6 +93,7 @@ pub const ROW_TABS: [&str; 8] = [
     "Terminal",
 ];
 pub const TASK_TABS: [&str; 3] = ["Overview", "Session", "Terminal"];
+pub const ROW_TAB_TASKS: usize = 1;
 pub const ROW_TAB_PR: usize = 4;
 pub const ROW_TAB_WI: usize = 5;
 pub const ROW_TAB_TIMELINE: usize = 6;
@@ -165,6 +166,10 @@ pub struct DetailPane {
     pub(super) heads: Vec<gpui::Pixels>,
     /// Each open review thread drawn last paint, as (thread index, window y), for `n` and `p`.
     pub(super) thread_marks: Vec<(usize, gpui::Pixels)>,
+    /// Where the Tasks tab of a row drew each task.
+    pub(super) task_marks: Vec<(pabrica_core::TaskId, gpui::Bounds<gpui::Pixels>)>,
+    /// The Tasks tab has just opened, so its cursor goes to the first task that waits for me.
+    to_waiting: bool,
     /// The thread to go to once the PR has loaded and painted, by its comment's number.
     want_thread: Option<u64>,
     /// The open thread at the cursor, which Enter replies to.
@@ -278,6 +283,8 @@ impl DetailPane {
             chars: Default::default(),
             heads: Vec::new(),
             thread_marks: Vec::new(),
+            task_marks: Vec::new(),
+            to_waiting: false,
             want_thread: None,
             thread_here: None,
             ado: None,
@@ -407,10 +414,45 @@ impl DetailPane {
         above.or(ys.first()).map(|(i, _)| *i)
     }
 
-    /// `Enter` on the PR tab. On a button that Tab went to, Enter presses that button.
+    fn on_row_tasks(&self) -> bool {
+        matches!(self.target, DetailTarget::Row(_)) && self.tab == ROW_TAB_TASKS
+    }
+
+    fn task_at_cursor(&self) -> Option<pabrica_core::TaskId> {
+        let origin = self.body_scroll.bounds().origin.y + self.body_scroll.offset().y;
+        let y = origin + gpui::px(self.cursor.y + 2.);
+        let last = (self.task_marks.iter()).rfind(|(_, b)| b.top() <= y);
+        last.or(self.task_marks.first()).map(|(id, _)| id.clone())
+    }
+
+    fn go_to_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_marks.is_empty() || !std::mem::take(&mut self.to_waiting) {
+            return;
+        }
+        let blocked = |id| {
+            let tasks = &self.row.as_ref()?.view.tasks;
+            let t = tasks.iter().find(|t| &t.task.id == id)?;
+            (t.task.status == TaskStatus::Blocked).then_some(())
+        };
+        let first = (self.task_marks.iter()).position(|(id, _)| blocked(id).is_some());
+        // The first task has the cursor already.
+        if let Some((_, b)) = first.filter(|i| *i > 0).map(|i| &self.task_marks[i]) {
+            let origin = self.body_scroll.bounds().origin.y + self.body_scroll.offset().y;
+            let y = f32::from(b.top() - origin);
+            self.move_cursor(Move::To(y), window, cx);
+        }
+    }
+
+    /// `Enter` on the PR tab, and on a task of the Tasks tab. On a button that Tab went to, Enter presses that button.
     fn reply_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus.is_focused(window) {
             return cx.propagate();
+        }
+        if self.on_row_tasks() {
+            return match self.task_at_cursor() {
+                Some(id) => self.open(DetailTarget::Task(id), cx),
+                None => cx.propagate(),
+            };
         }
         let threads = self.pr.as_ref().map(|pr| &pr.threads);
         let at = self.thread_at_cursor().and_then(|i| threads?.get(i));
@@ -501,6 +543,7 @@ impl DetailPane {
 
     pub fn set_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
         self.tab = tab.min(self.target.tabs().len() - 1);
+        self.to_waiting = self.on_row_tasks();
         self.cursor = Default::default();
         self.chars.reset();
         self.load_remote_for_tab(cx);
@@ -2140,6 +2183,10 @@ impl Render for DetailPane {
         self.heads.clear();
         self.thread_here = self.thread_at_cursor();
         self.thread_marks.clear();
+        self.task_marks.clear();
+        if self.to_waiting && self.row.is_some() {
+            cx.defer_in(window, Self::go_to_waiting);
+        }
         let theme = cx.theme().clone();
         let reply = match self.target {
             // Loaded first, so "Not saved" can name the task.

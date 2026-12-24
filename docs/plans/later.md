@@ -360,3 +360,4 @@ Ideas and leftovers we agreed to park. Newest first.
 - **A block cursor in panes, as in vim (2026-12-24).** The user: "highlights a single character but still can see it". **Done** in ecd4f6f. `docs/specs/board.md`.
 - **The values of a chart by key.** Hovering a chart shows its values at that time, and no key does. It needs a cursor on the chart that `h` and `l` move.
 - **Select part of a log line by key.** Keys copy whole lines, messages and values on Logs and DevOps. A part of a line still needs the mouse there.
+- From the third usability test (2026-12-24): the notifications tab "Waiting on you" leaves out human reviews, reminders and mentions, which are in other tabs. The reminder card covers what is under it at 1100x600. With four zoom steps at that size, the title of a notification gets one letter per line. `u` on the Timesheet does not undo typed hours.

@@ -420,7 +420,12 @@ impl FilesView {
             .text_color(theme.muted_foreground)
             .hover(|s| s.bg(theme.secondary_hover))
             .child(if open { "▾" } else { "▸" })
-            .child(format!("{} changed since {name}", files.len()))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!("{} changed since {name}", files.len())),
+            )
             .child(crate::keymap::key_hint(&crate::keymap::display_keys(
                 super::CHANGED_KEYS,
             )))

@@ -155,3 +155,4 @@ Left:
 
 - **Check by hand:** the Outlook read and the OnePlan fill have never run against the live sites. Sign in to both in pabrica's web view and try one week.
 - **Not built:** moving an event's time or date, and migrating a removed task's rules to another task.
+- 2026-12-24: hours typed on a day marked as a holiday or leave are saved with a line that says they do not count.

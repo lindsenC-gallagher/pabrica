@@ -336,8 +336,14 @@ fn the_whole_week_is_worked_by_key() {
     page.read_with(cx, |p, _| assert_eq!(p.week.manual["meetings"][&wed], 2.0));
     cx.simulate_keystrokes("d");
     page.read_with(cx, |p, _| assert_eq!(p.week.day_types[&wed], "holiday"));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("3");
+    cx.simulate_keystrokes("enter");
+    page.read_with(cx, |p, _| {
+        assert!(p.note.as_ref().unwrap().contains("do not count"));
+    });
     cx.simulate_keystrokes("d h k k");
-    page.read_with(cx, |p, _| assert!(p.week.day_types.is_empty()));
+    page.read_with(cx, |p, _| assert_eq!(p.week.day_types, Default::default()));
     assert_eq!(subject(cx).as_deref(), Some("Customer call"), "back up");
 
     // A fill asks first, and Esc says no.

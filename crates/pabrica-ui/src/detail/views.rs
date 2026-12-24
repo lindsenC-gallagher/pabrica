@@ -829,7 +829,10 @@ fn waits_for_me(tasks: &[pabrica_core::TaskView], cx: &Context<DetailPane>) -> O
     Some(
         v_flex()
             .debug_selector(|| "row-waits".into())
-            .child(section("Waits for you (] goes to Tasks)", cx))
+            .child(section(
+                "Waits for you (] goes to Tasks, Enter opens one)",
+                cx,
+            ))
             .children(lines),
     )
 }
@@ -1640,9 +1643,18 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
             for (i, tv) in r.view.tasks.iter().enumerate() {
                 let id = tv.task.id.clone();
                 let color = status_color(tv.task.status, cx);
+                let (view, marked) = (cx.entity().downgrade(), id.clone());
+                let mark = gpui::canvas(
+                    move |b, _, cx| {
+                        let _ = view.update(cx, |p, _| p.task_marks.push((marked, b)));
+                    },
+                    |_, _, _, _| {},
+                );
                 list = list.child(
                     h_flex()
                         .id(("row-task", i))
+                        .relative()
+                        .child(mark.absolute().top_0().left_0().size_full())
                         .gap_2()
                         .p_1()
                         .rounded_sm()

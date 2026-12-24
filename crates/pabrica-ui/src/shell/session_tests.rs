@@ -781,3 +781,46 @@ fn a_pane_on_a_task_whose_session_has_a_tab_leads_there_by_its_key() {
         assert!(pane.read_with(cx, |p, _| p.terminal().is_none()));
     });
 }
+
+/// The hidden tab must not keep the keys, or no key works after a restart.
+#[test]
+fn after_a_restart_the_tab_in_front_has_the_keys() {
+    let run = || {
+        for front in [Some(0), Some(1), None] {
+            let mut app = gpui::TestAppContext::single();
+            let state = FakeState::sample();
+            let tab = |i: usize| window_state::SavedTab::Files {
+                row: state.rows[i].id.clone(),
+                title: format!("tab {i}"),
+            };
+            let saved = window_state::WindowState {
+                tabs: vec![tab(0), tab(1)],
+                active_tab: front,
+                ..Default::default()
+            };
+            let (ws, cx) = open_with(&mut app, state);
+            use_style(KeymapStyle::Vim, cx);
+            // Checked before a draw: here a draw takes lost keys back, and at a start none does.
+            ws.update_in(cx, |w, window, cx| {
+                w.restore_window(saved, window, cx);
+                let after = window.focused(cx);
+                w.focus_page(window, cx);
+                assert_eq!(after, window.focused(cx), "{front:?}");
+            });
+            settle(cx);
+            settle(cx);
+            let shown = ws.update_in(cx, |w, window, cx| w.focus.contains_focused(window, cx));
+            assert!(shown, "{front:?}: what has the keys is on screen");
+            cx.simulate_keystrokes("space");
+            settle(cx);
+            ws.read_with(cx, |w, _| {
+                assert_eq!(w.active_tab, front);
+                assert!(w.leader.is_some(), "{front:?}: Space opens its menu");
+            });
+        }
+    };
+    let run = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(run);
+    run.unwrap().join().unwrap();
+}

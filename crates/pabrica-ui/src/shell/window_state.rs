@@ -296,6 +296,8 @@ impl Workspace {
         {
             self.active_pin = Some(i);
         }
+        // The last tab that opened has the keys, and it may be hidden behind this one.
+        self.focus_page(window, cx);
         if s.chat_open {
             self.chat_open = true;
         }
