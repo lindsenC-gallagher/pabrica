@@ -220,6 +220,9 @@ impl Core {
             self.state.free_left_workspaces(now);
         }
         self.expire_confirms(now);
+        if let Some(s) = &self.state.screen {
+            self.deps.workspaces.note_unsaved(&s.unsaved_files);
+        }
         self.refresh_pools();
         let (picked, skips) = self.state.plan_explained();
         self.log_plan(&picked, skips, now);

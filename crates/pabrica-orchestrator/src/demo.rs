@@ -336,6 +336,9 @@ impl crate::Workspaces for DemoWorkspaces {
     ) -> Result<(), crate::WorkspaceError> {
         self.0.remove(row, repo, saved, untrusted).await
     }
+    fn note_unsaved(&self, files: &[std::path::PathBuf]) {
+        self.0.note_unsaved(files);
+    }
     async fn delete_removed(
         &self,
         row: &pabrica_core::Row,

@@ -46,6 +46,41 @@ fn a_row(title: &str) -> Row {
     }
 }
 
+#[tokio::test]
+async fn a_folder_with_unsaved_text_in_the_window_is_kept_until_it_is_saved() {
+    for isolation in [Worktree, Clone] {
+        let r = Repos::new(isolation).await;
+        let row = a_row("Door log");
+        let path = r.folder(&row).await;
+        let file = path.join("code.rs");
+        let new = path.join("not").join("there.rs");
+        let shouted = PathBuf::from(file.to_string_lossy().to_uppercase());
+        let mut names = vec![file.clone(), file.canonicalize().unwrap(), new];
+        names.extend(cfg!(windows).then_some(shouted));
+        for name in names {
+            r.ws.note_unsaved(&[r.repo.path.join("code.rs"), name.clone()]);
+            match r.remove(&row, None).await {
+                Err(WorkspaceError::Stuck { why, .. }) => {
+                    assert!(why.contains("unsaved text in the window"), "{why}")
+                }
+                other => panic!("{}: {other:?}", name.display()),
+            }
+            assert!(is_checkout(Git(&[]), &path).await);
+        }
+        // Typed after the first look.
+        r.ws.note_unsaved(&[]);
+        let repo = Some(&r.repo);
+        let saved = r.ws.check_removal(&row, repo, None, false).await.unwrap();
+        r.ws.note_unsaved(&[file]);
+        assert!(r.ws.remove(&row, repo, &saved, false).await.is_err());
+        assert!(is_checkout(Git(&[]), &path).await);
+
+        // One in another folder, whose name starts the same, stops nothing.
+        r.ws.note_unsaved(&[path.with_extension("2").join("code.rs")]);
+        r.gone(&row, None).await;
+    }
+}
+
 impl Repos {
     /// `origin` with `main`, and my clone of it in config.
     async fn new(isolation: Isolation) -> Self {

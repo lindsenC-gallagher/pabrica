@@ -33,6 +33,34 @@ fn stuck(path: &Path, why: impl std::fmt::Display) -> WorkspaceError {
     }
 }
 
+/// A path to compare: with no `\\?\` in front, and in one letter case on Windows.
+fn plain(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match cfg!(windows) {
+        true => text.trim_start_matches(r"\\?\").to_lowercase().into(),
+        false => text.into_owned().into(),
+    }
+}
+
+/// The files of `unsaved` that are in `folder`, for a reason that follows "it has".
+fn unsaved_in(folder: &Path, unsaved: &[PathBuf]) -> Option<String> {
+    let real = |p: &Path| p.canonicalize().map(|p| plain(&p));
+    let mut roots = vec![plain(folder)];
+    roots.extend(real(folder));
+    let here = |f: &&PathBuf| {
+        let mut names = vec![plain(f)];
+        // The file itself may be gone; its folder still tells.
+        names.extend(real(f).or_else(|_| real(f.parent().unwrap_or(f))));
+        names.iter().any(|n| roots.iter().any(|r| n.starts_with(r)))
+    };
+    let found: Vec<_> = unsaved.iter().filter(here).collect();
+    let name = found.first()?.file_name()?.to_string_lossy().into_owned();
+    Some(match found.len() {
+        1 => format!("unsaved text in the window: {name}"),
+        n => format!("unsaved text in the window: {name} (and {} more)", n - 1),
+    })
+}
+
 /// The repo whose worktree the folder is.
 fn main_of(repo: Option<&RepoConfig>) -> Option<&Path> {
     repo.filter(|r| r.isolation == Isolation::Worktree)
@@ -92,6 +120,7 @@ impl GitWorkspaces {
         if !tokio::fs::try_exists(&path).await? {
             return Ok(saved);
         }
+        self.no_unsaved(&path)?;
         let env = self.git_env(repo, untrusted).await?;
         let mut look = Look {
             g: Git(&env),
@@ -103,6 +132,18 @@ impl GitWorkspaces {
         };
         look.keep_if_needed(&path, &path).await?;
         Ok(look.saved)
+    }
+
+    /// Fails while the window has unsaved text of a file in the folder. It is tried again later.
+    fn no_unsaved(&self, path: &Path) -> Result<(), WorkspaceError> {
+        let unsaved = match self.unsaved.lock() {
+            Ok(u) => u.clone(),
+            Err(e) => e.into_inner().clone(),
+        };
+        match unsaved_in(path, &unsaved) {
+            Some(what) => Err(stuck(path, format!("it has {what}"))),
+            None => Ok(()),
+        }
     }
 
     /// Checks the row's folder and takes it out of use. [`Self::delete_checked`] deletes it.
@@ -124,6 +165,8 @@ impl GitWorkspaces {
         if !tokio::fs::try_exists(&path).await? {
             return Ok(());
         }
+        // Read now: the folder is away under another name in the last check.
+        let real = path.canonicalize().unwrap_or_else(|_| path.clone());
         let mut look = Look {
             g,
             row,
@@ -133,6 +176,8 @@ impl GitWorkspaces {
             untrusted,
         };
         look.keep_if_needed(&path, &path).await?;
+        // As late as can be: I may type while git runs.
+        self.no_unsaved(&path)?;
         // Fails with no harm while a program uses the folder (Windows), where deleting would stop halfway.
         rename(&path, &aside)
             .await
@@ -143,7 +188,9 @@ impl GitWorkspaces {
                     .await
                     .map_err(|e| stuck(&path, e))?;
             }
-            look.keep_if_needed(&aside, &path).await
+            look.keep_if_needed(&aside, &path).await?;
+            self.no_unsaved(&path)?;
+            self.no_unsaved(&real)
         };
         if let Err(e) = ready.await {
             put_back(g, main, &aside, &path).await?;

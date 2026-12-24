@@ -77,6 +77,7 @@ pub trait Workspaces: Send + Sync {
 
 - **Work found:** a notification names the folder and what is in it, and it is yours to look at.
 - **Any other failure,** also a check that fails: the row is left on the list and tried again every 10 minutes. You hear of it once.
+- **Unsaved text keeps a folder (2026-12-24):** a folder with a file that has unsaved text in the window is not removed. pabrica looks before the git checks and once more after the last one, names the file, and tries again later. Test: `a_folder_with_unsaved_text_in_the_window_is_kept_until_it_is_saved`.
 - **`orchestrator.remove_folders`** (off by default) switches the removal on. While it is off, no folder is deleted or renamed. Finished rows wait on the list, and go when you switch it on. Pool clones are still freed, as they are never deleted. One that goes back with commits on a detached HEAD gets a branch `pabrica/kept-<sha>` for them first.
 - **A removal that was cut off** is undone first: `~<id>` gets its name back. That happens when the row opens again, at the next try, and at the next start while the setting is off. A `~<id>.deleted` folder passed every check, so it is deleted at the next try. While the setting is off it is left alone.
 - **`ensure` refuses a folder that git does not know,** which an older removal may have left half deleted.

@@ -53,6 +53,8 @@ pub trait Workspaces: Send + Sync {
         untrusted: bool,
         clone: Option<&Path>,
     ) -> Result<Workspace, WorkspaceError>;
+    /// The files that have unsaved text in the window now. A folder with one in it is not removed.
+    fn note_unsaved(&self, _files: &[PathBuf]) {}
     /// Puts the folder back that a removal had renamed when it was cut off.
     async fn undo_removal(
         &self,
@@ -210,6 +212,8 @@ pub struct GitWorkspaces {
     >,
     /// For the Claude path the clone set-up prompt runs with; none in tests.
     config: Option<std::sync::Arc<dyn pabrica_config::ConfigApi>>,
+    /// Files with text in the window that is not saved yet: their folders are kept.
+    pub(crate) unsaved: Mutex<Vec<PathBuf>>,
 }
 
 /// How long a clone with uncommitted changes stays off the free list before it is checked again.
@@ -227,6 +231,7 @@ impl GitWorkspaces {
             dirty: Mutex::default(),
             procs: Mutex::default(),
             config: None,
+            unsaved: Mutex::default(),
         }
     }
 
@@ -1196,6 +1201,14 @@ impl Workspaces for GitWorkspaces {
             brief: None,
             env,
         })
+    }
+
+    fn note_unsaved(&self, files: &[PathBuf]) {
+        if let Ok(mut u) = self.unsaved.lock()
+            && u.as_slice() != files
+        {
+            *u = files.to_vec();
+        }
     }
 
     async fn undo_removal(
