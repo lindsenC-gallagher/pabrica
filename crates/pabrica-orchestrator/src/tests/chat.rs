@@ -101,6 +101,7 @@ async fn a_chat_streams_its_answer_and_resumes_after_a_restart() {
             r#"pabrica api board.get '{"filter":{"blocked":true}}'"#,
         ),
     );
+    h.driver.emit(0, bash("r2", "pabrica api docs"));
     h.driver
         .emit(0, AgentEvent::AssistantText("Nothing is blocked.".into()));
     h.driver.emit(
@@ -117,11 +118,13 @@ async fn a_chat_streams_its_answer_and_resumes_after_a_restart() {
         )
     );
     let controls = h.driver.controls(0);
-    assert!(controls.contains(&AgentControl::PermissionReply {
-        request_id: "r1".into(),
-        allow: true,
-        note: None
-    }));
+    for id in ["r1", "r2"] {
+        assert!(controls.contains(&AgentControl::PermissionReply {
+            request_id: id.into(),
+            allow: true,
+            note: None
+        }));
+    }
 
     let d = h.chat(&chat).await;
     assert_eq!(d.chat.title, "What is blocked?");

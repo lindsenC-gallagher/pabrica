@@ -457,6 +457,28 @@ fn dismiss_leaves_my_note_in_its_box() {
     });
 }
 
+/// Fix it sends the note, so the key goes to its box and letters press no button.
+#[test]
+fn shift_r_on_a_comment_that_waits_for_fix_it_goes_to_the_note() {
+    let mut state = FakeState::sample();
+    let t = &mut state.tasks[0];
+    (t.kind, t.status, t.block) = (TaskKind::TriageComment, TaskStatus::Blocked, None);
+    let (a, _) = tasks(&state);
+    on_pane(state, a, |engine, pane, cx| {
+        pane.update_in(cx, |p, window, cx| {
+            p.set_tab(TASK_TAB_SESSION, cx);
+            p.focus_reply(window, cx);
+        });
+        settle(engine, cx);
+        cx.simulate_input("fix d y");
+        settle(engine, cx);
+        pane.read_with(cx, |p, cx| {
+            assert_eq!((p.tab, p.typed_reply(cx).as_str()), (0, "fix d y"));
+            assert_eq!(p.error, None);
+        });
+    });
+}
+
 #[test]
 fn a_pane_that_comes_back_to_the_front_has_the_text_again() {
     let state = FakeState::sample();

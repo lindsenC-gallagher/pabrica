@@ -485,6 +485,32 @@ fn a_cell_waits_for_its_key_and_claude_gets_what_was_read() {
             !again.iter().any(|c| matches!(c, Command::ChatSend { .. })),
             "F5 asks nothing"
         );
+        // While Claude answers, the next question is kept in its box and not sent.
+        let input = page.update_in(cx, |p, window, cx| {
+            let ask = p.books.asks.get_mut(&4).unwrap();
+            ask.convo.busy = true;
+            let input = ask.input.clone();
+            input.update(cx, |s, cx| {
+                s.set_value("And now?", window, cx);
+                s.focus(window, cx);
+            });
+            input
+        });
+        settle(cx);
+        seen.lock().unwrap().clear();
+        press("ctrl-enter", cx);
+        let text = |cx: &mut VisualTestContext| input.read_with(cx, |s, _| s.value().to_string());
+        assert_eq!(text(cx), "And now?");
+        let sent = |seen: &Seen| {
+            let all = seen.lock().unwrap();
+            all.iter().any(|c| matches!(c, Command::ChatSend { .. }))
+        };
+        assert!(!sent(seen));
+        page.update(cx, |p, _| {
+            p.books.asks.get_mut(&4).unwrap().convo.busy = false
+        });
+        press("ctrl-enter", cx);
+        assert_eq!((text(cx).as_str(), sent(seen)), ("", true));
     });
 }
 

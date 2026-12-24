@@ -692,7 +692,8 @@ impl Chats {
                     let may = self.list[i].detail.chat.allow_writes;
                     may && !always_ask(m.name) && !self.must_ask
                 }
-                None => false,
+                // Prints docs/api.md, which the chat's instructions tell Claude to read.
+                None => method == "docs",
             },
             None => false,
         };

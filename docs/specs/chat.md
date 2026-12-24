@@ -326,3 +326,4 @@ The user: "allow self improvement via ask claude. i tell you bug or feature i wa
 - **When the agent cannot go on,** such as with a missing login, it blocks its task, and the row waits for you as any other.
 - **One at a time:** the repo is `in_place`, so the scheduler runs one of these rows at a time.
 - **The card is kept on purpose.** An agent here can push code to the app you run, so text the chat reads in a PR or a file must not be able to start one.
+- 2026-12-24: `pabrica api docs` runs without asking, like every other read. It only prints a page.
