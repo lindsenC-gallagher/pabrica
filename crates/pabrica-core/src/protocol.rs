@@ -185,6 +185,10 @@ pub enum Command {
         #[serde(default)]
         note: Option<String>,
     },
+    /// Asks agents at work on a row on hold, or in a paused queue, to leave their work in order
+    /// and end their turn. Their tasks wait, and go on later in the same conversation.
+    #[serde(rename = "session.stop")]
+    SessionStop { ids: Vec<SessionId> },
     /// Give a session I took over back to its agent, with or without its terminal.
     #[serde(rename = "session.hand_back")]
     SessionHandBack { id: SessionId },
@@ -1014,6 +1018,7 @@ pub const SOCKET_ACTIONS: &[&str] = &[
     "pabrica::ToggleTokenMenu",
     "pabrica::PageHome",
     "devops::Manage",
+    "devops::OpenRunbook",
     "devops::PodInTab",
     "devops::RangeBack",
     "devops::RangeForward",
@@ -1234,6 +1239,11 @@ impl Command {
         m(
             "session.permission",
             "App window only: allow or deny a session's permission request",
+            Access::WindowOnly,
+        ),
+        m(
+            "session.stop",
+            "App window only: after a hold or a pause, ask running agents to stop so they can go on later",
             Access::WindowOnly,
         ),
         m(
@@ -1787,6 +1797,7 @@ impl Command {
             SessionList { .. } => "session.list",
             SessionTranscript { .. } => "session.transcript",
             SessionPermission { .. } => "session.permission",
+            SessionStop { .. } => "session.stop",
             SessionHandBack { .. } => "session.hand_back",
             ArtifactAdd(_) => "artifact.add",
             ArtifactList { .. } => "artifact.list",
