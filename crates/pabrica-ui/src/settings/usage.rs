@@ -38,6 +38,13 @@ pub(super) fn cost_text(c: f64) -> String {
     }
 }
 
+/// A column of the "Each task" table. The pickers have a fixed width, and the task and the skill
+/// shrink together, so the columns are in line in a small window too.
+fn task_column(width: f32, shrinks: bool) -> gpui::Div {
+    let d = div().w(px(width)).min_w_0();
+    if shrinks { d } else { d.flex_none() }
+}
+
 impl SettingsPage {
     /// The Pipeline page: per task kind, the model, the effort and whether it starts clean.
     pub(super) fn pipeline(
@@ -46,7 +53,6 @@ impl SettingsPage {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let head = |w: f32, t: &'static str| div().w(px(w)).child(t);
         let muted = theme.muted_foreground;
         let mut col = v_flex().gap_1().child(div().text_sm().text_color(muted).pb_2().child(
             "The tasks a new row gets, in order. Rows you already have keep theirs. Reset goes back to pabrica's list.",
@@ -70,11 +76,11 @@ impl SettingsPage {
                     .gap_2()
                     .text_xs()
                     .text_color(muted)
-                    .child(head(200.0, "Task"))
-                    .child(head(150.0, "Model"))
-                    .child(head(150.0, "Effort"))
-                    .child(head(110.0, "Clean session"))
-                    .child("Skill"),
+                    .child(task_column(200.0, true).child("Task"))
+                    .child(task_column(136.0, false).child("Model"))
+                    .child(task_column(136.0, false).child("Effort"))
+                    .child(task_column(56.0, false).child("Clean session"))
+                    .child(task_column(140.0, true).child("Skill")),
             );
         for kind in CLAUDE_KINDS {
             col = col.child(self.pipeline_row(kind, window, cx));
@@ -142,7 +148,7 @@ impl SettingsPage {
             &instructions_path,
             FieldKind::Optional,
             1,
-            "Extra instructions, added after the built-in prompt. Ctrl+Enter saves.",
+            "Extra instructions. Ctrl+Enter saves.",
             window,
             cx,
         );
@@ -155,15 +161,15 @@ impl SettingsPage {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().w(px(200.0)).text_sm().child(kind.label()))
-                    .child(div().w(px(150.0)).child(model_pick))
-                    .child(div().w(px(150.0)).child(effort_pick))
-                    .child(div().w(px(110.0)).child(switch))
-                    .child(skill),
+                    .child(task_column(200.0, true).text_sm().child(kind.label()))
+                    .child(task_column(136.0, false).child(model_pick))
+                    .child(task_column(136.0, false).child(effort_pick))
+                    .child(task_column(56.0, false).child(switch))
+                    .child(task_column(140.0, true).child(skill.w_full())),
             )
-            .child(div().pl(px(208.0)).child(instructions))
+            .child(div().pl_4().child(instructions))
             .when_some(error, |c, e| {
-                c.child(div().pl(px(208.0)).text_xs().text_color(danger).child(e))
+                c.child(div().pl_4().text_xs().text_color(danger).child(e))
             })
     }
 

@@ -156,3 +156,28 @@ fn the_resume_button_is_inside_its_card_with_the_keys_on_it() {
         }
     });
 }
+
+/// "opus (default)" is wider than "opus", which moved the columns after it in a small window.
+#[test]
+fn the_columns_of_each_task_are_in_line_at_both_sizes() {
+    big_stack(|| {
+        for w in [1100., 1500.] {
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = super::open_with(&mut app, FakeState::sample());
+            cx.simulate_resize(size(px(w), px(700.)));
+            let to = Route::Settings(Some("pipeline".into()));
+            ws.update_in(cx, |w, window, cx| w.go(to, window, cx));
+            settle(cx);
+            for what in ["models", "effort"] {
+                let mut left = |kind: &str| {
+                    let id: &'static str = format!("pick-agents.{what}.{kind}").leak();
+                    cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}")).left()
+                };
+                let first = left("research");
+                for kind in ["plan", "develop", "review", "address_comment", "fix_ci"] {
+                    assert_eq!(left(kind), first, "{what} of {kind} at {w}");
+                }
+            }
+        }
+    });
+}
