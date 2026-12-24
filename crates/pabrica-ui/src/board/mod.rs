@@ -25,6 +25,7 @@ use pabrica_core::{
 
 use crate::ask::{self, Answer};
 use crate::detail::{DetailEvent, DetailPane, DetailTarget, ROW_TAB_WI, SessionTabs};
+use crate::keymap::Jump;
 use nav::{Chip, Column, Dir, Grid, Sel, column_widths, scroll_to_show};
 
 pub struct BoardView {
@@ -677,8 +678,27 @@ impl BoardView {
         }
     }
 
-    fn go_to_edge(&mut self, last: bool, cx: &mut Context<Self>) {
-        if let Some(sel) = self.grid().and_then(|g| g.edge(last)) {
+    /// Goes to the first or last row, or by half the rows in view.
+    fn jump(&mut self, to: Jump, cx: &mut Context<Self>) {
+        let Some(grid) = self.grid() else { return };
+        let view = self.lanes.viewport_bounds();
+        let shows = |i: &usize| {
+            (self.lanes.bounds_for_item(*i))
+                .is_some_and(|b| b.top() < view.bottom() && b.bottom() > view.top())
+        };
+        let half = ((0..grid.rows()).filter(shows).count() / 2).max(1);
+        let at = self
+            .sel
+            .as_ref()
+            .and_then(|s| grid.place(s))
+            .map_or(0, |(ix, _)| ix);
+        let to = match to {
+            Jump::First => 0,
+            Jump::Last => usize::MAX,
+            Jump::HalfDown => at + half,
+            Jump::HalfUp => at.saturating_sub(half),
+        };
+        if let Some(sel) = grid.row_at(to) {
             self.select(sel, cx);
         }
     }

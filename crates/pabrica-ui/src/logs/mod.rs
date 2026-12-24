@@ -110,6 +110,7 @@ fn bind(cx: &mut App) {
     let rows = Some("LogsPage && !Input");
     cx.bind_keys(crate::keymap::jump_bindings("LogsPage && !Input"));
     cx.bind_keys([
+    cx.bind_keys(crate::keymap::half_bindings("LogsPage && !Input"));
         K::new("/", FocusFind, rows),
         K::new("ctrl-o", OpenFile, c),
         K::new("ctrl-f", FocusFind, c),
@@ -124,6 +125,8 @@ fn bind(cx: &mut App) {
         K::new("ctrl-pagedown", NextTab, c),
         K::new("ctrl-pageup", PrevTab, c),
         K::new("ctrl-shift-pagedown", MoveTabRight, c),
+        K::new("]", NextTab, rows),
+        K::new("[", PrevTab, rows),
         K::new("ctrl-shift-pageup", MoveTabLeft, c),
         K::new("alt-f", ToggleFollow, c),
         K::new("alt-c", ToggleCloud, c),

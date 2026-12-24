@@ -31,7 +31,9 @@ use crate::detail::files::{
     vim::{Ask, Close, Vim},
     vim_editor,
 };
-use crate::keymap::{FocusPaneLeft, FocusPaneNext, FocusPanePrev, FocusPaneRight};
+use crate::keymap::{
+    FocusPaneLeft, FocusPaneNext, FocusPanePrev, FocusPaneRight, HalfPageDown, HalfPageUp,
+};
 use crate::shell::PaneStep;
 pub use assist::Assist;
 use logic::*;
@@ -118,6 +120,8 @@ fn bind(cx: &mut App) {
         KeyBinding::new("up", ListUp, Some(LIST)),
         KeyBinding::new("g g", ListFirst, Some(LIST)),
         KeyBinding::new("shift-g", ListLast, Some(LIST)),
+        KeyBinding::new("ctrl-d", HalfPageDown, Some(LIST)),
+        KeyBinding::new("ctrl-u", HalfPageUp, Some(LIST)),
         KeyBinding::new("enter", ListOpen, Some(LIST)),
         KeyBinding::new("l", ListShow, Some(LIST)),
         KeyBinding::new(SUGGEST_KEYS, Suggest, c),
@@ -130,6 +134,8 @@ fn bind(cx: &mut App) {
         KeyBinding::new(SAVE_RESPONSE_KEYS, SaveResponse, c),
         KeyBinding::new("escape", CancelInput, Some(INPUT_CONTEXT)),
     ]);
+
+    cx.bind_keys(crate::keymap::half_bindings(LIST));
 }
 
 fn hint(keys: &str) -> impl IntoElement + use<> {
@@ -1589,6 +1595,11 @@ impl RestPage {
             }))
             .on_action(cx.listener(|this, _: &ListFirst, w, cx| this.list_go(0, w, cx)))
             .on_action(cx.listener(|this, _: &ListLast, w, cx| this.list_go(usize::MAX, w, cx)))
+            .map(|d| {
+                crate::keymap::on_jumps(d, cx, |this: &mut Self, j, w, cx| {
+                    this.list_go(j.from(this.cursor, this.items().len()), w, cx)
+                })
+            })
             .on_action(cx.listener(|this, _: &ListOpen, w, cx| this.list_open(false, w, cx)))
             .on_action(cx.listener(|this, _: &ListShow, w, cx| this.list_open(true, w, cx)))
             .child(list)

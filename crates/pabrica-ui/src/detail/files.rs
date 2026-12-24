@@ -524,6 +524,7 @@ impl FilesView {
                 KeyBinding::new("escape", TreeLeave, Some(TREE)),
             ]);
             cx.bind_keys(crate::keymap::jump_bindings(TREE));
+            cx.bind_keys(crate::keymap::half_bindings(TREE));
             cx.bind_keys([
                 KeyBinding::new("down", QuickNext, Some(QUICK)),
                 KeyBinding::new("up", QuickPrev, Some(QUICK)),
@@ -538,6 +539,8 @@ impl FilesView {
                 KeyBinding::new(OUTLINE_KEYS, ToggleOutline, Some(CONTEXT)),
                 KeyBinding::new("ctrl-pagedown", NextTab, Some(CONTEXT)),
                 KeyBinding::new("ctrl-pageup", PrevTab, Some(CONTEXT)),
+                KeyBinding::new("]", NextTab, Some(TREE)),
+                KeyBinding::new("[", PrevTab, Some(TREE)),
                 KeyBinding::new("ctrl-shift-pagedown", MoveTabRight, Some(CONTEXT)),
                 KeyBinding::new("ctrl-shift-pageup", MoveTabLeft, Some(CONTEXT)),
                 KeyBinding::new("f8", NextProblem, Some(CONTEXT)),

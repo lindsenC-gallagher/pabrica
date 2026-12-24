@@ -8,7 +8,7 @@ The Logs page reads local log files, CloudWatch log groups and S3 log objects in
 - **Keys.** Every button shows its own.
   - **Anywhere on the page:** `Ctrl+O` open a file, `Ctrl+F` find, `F3` / `Shift+F3` next and previous hit, `Alt+R` regex, `Alt+X` match case, `Alt+A` all tabs, `Ctrl+G` jump to a time, `Alt+F` follow, `Ctrl+W` close the tab.
   - **CloudWatch panel:** `Alt+C` opens it, `Alt+E` next environment, `Alt+N` CloudWatch or S3, `Alt+M` Filter or Insights, `Ctrl+Enter` read.
-  - **On the lines:** `R` recent files, `M` merge, `X` export what shows, `C` console, `W` wrap, `E` JSON, `S` time between lines, `Z` / `Shift+Z` time zones, `Shift+M` minimap, `T` timeline, `V` split, `1` to `4` side panes, `A` ask Claude.
+  - **On the lines:** `R` recent files, `M` merge, `X` export what shows, `C` console, `W` wrap, `E` JSON, `S` time between lines, `Z` / `Shift+Z` time zones, `Shift+M` minimap, `T` timeline, `V` split, `1` to `4` side panes, `A` ask Claude, `]` / `[` next and previous tab, `D` / `U` ten lines down and up, as `Ctrl+D` and `Ctrl+U`.
 - **Switch it off** with `features.logs` (Settings → General). Off hides the page and its keys.
 - **DevOps > Logs is separate.** The DevOps page keeps its own Logs view, which searches the environment's log groups. It does not open this page.
 

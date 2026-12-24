@@ -15,6 +15,7 @@ mod web_keys;
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::keymap::Jump;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -37,6 +38,22 @@ pub use form::{FieldKind, OPERATION_MODELS, Provider, Section};
 pub use crate::history::OpenEntity;
 
 gpui::actions!(settings, [FocusFilter]);
+
+const CONTEXT: &str = "SettingsPage";
+
+struct Bound;
+impl gpui::Global for Bound {}
+
+fn bind(cx: &mut gpui::App) {
+    if cx.has_global::<Bound>() {
+        return;
+    }
+    cx.set_global(Bound);
+    // The form's boxes keep their letters.
+    let c = "SettingsPage && !Input";
+    cx.bind_keys(crate::keymap::jump_bindings(c));
+    cx.bind_keys(crate::keymap::half_bindings(c));
+}
 
 /// A text field bound to one dotted config path.
 struct Field {
@@ -134,6 +151,7 @@ impl Focusable for SettingsPage {
 
 impl SettingsPage {
     pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        bind(cx);
         crate::recovery::keep(&cx.entity(), cx, Self::lost);
         crate::unsaved::watch(&cx.entity(), cx, Self::unsaved, |s, _, cx| {
             s.save_changed(cx)
@@ -1120,22 +1138,40 @@ impl SettingsPage {
         cx.notify();
     }
 
+    /// Half a page scrolls the form. The ends are those of what has the keys: the form or the sections.
+    fn jump(&mut self, to: Jump, window: &mut Window, cx: &mut Context<Self>) {
+        let half = self.scroll.bounds().size.height / 2.;
+        let mut off = self.scroll.offset();
+        let in_body = self.body.contains_focused(window, cx);
+        match to {
+            Jump::HalfDown => off.y -= half,
+            Jump::HalfUp => off.y += half,
+            Jump::First if in_body => off.y = px(0.),
+            Jump::Last if in_body => off.y = -self.scroll.max_offset().y,
+            Jump::First | Jump::Last => {
+                let shown = Section::matching(&self.filter.read(cx).value());
+                let at = to.from(0, shown.len());
+                if let Some(s) = shown.get(at) {
+                    self.section = *s;
+                    self.sections.scroll_to_item(at);
+                }
+            }
+        }
+        self.scroll.set_offset(off);
+        cx.notify();
+    }
+
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let typing =
             self.editing.is_some() || self.filter.read(cx).focus_handle(cx).is_focused(window);
         let k = &ev.keystroke;
         let in_body = self.body.contains_focused(window, cx);
         let plain = !k.modifiers.control && !k.modifiers.alt;
-        let half = self.scroll.bounds().size.height / 2.;
         match k.key.as_str() {
             "tab" if plain && (in_body || !typing) => {
                 self.step_control(!k.modifiers.shift, window, cx)
             }
-            "d" | "u" if k.modifiers.control && !typing => {
-                let mut off = self.scroll.offset();
-                off.y += if k.key == "d" { -half } else { half };
-                self.scroll.set_offset(off);
-            }
+
             _ if typing || !plain => return,
             "j" | "down" if in_body => self.pane_move(Dir::Down, window, cx),
             "k" | "up" if in_body => self.pane_move(Dir::Up, window, cx),
@@ -1362,7 +1398,9 @@ impl Render for SettingsPage {
                     s.filter.update(cx, |f, cx| f.focus(w, cx))
                 }),
             )
+            .key_context(CONTEXT)
             .map(|d| crate::reading_cursor::on_sections(d, cx, Self::jump_group))
+            .map(|d| crate::keymap::on_jumps(d, cx, Self::jump))
             .relative()
             .bg(theme.background)
             .child(list)

@@ -183,6 +183,15 @@ pub fn jump_bindings(context: &'static str) -> Vec<KeyBinding> {
     ]
 }
 
+/// `d` and `u`, as Ctrl+D and Ctrl+U, for a list that has no other use for them.
+pub fn half_bindings(context: &'static str) -> Vec<KeyBinding> {
+    let c = Some(context);
+    vec![
+        KeyBinding::new("d", HalfPageDown, c),
+        KeyBinding::new("u", HalfPageUp, c),
+    ]
+}
+
 /// Runs `go` for each list jump action on `el`.
 pub fn on_jumps<V: 'static, E: gpui::InteractiveElement>(
     el: E,
@@ -1018,6 +1027,22 @@ pub static SHORTCUTS: &[Shortcut] = &[
         false,
     ),
     s(
+        "d",
+        Some("Feed && !Input"),
+        || Box::new(HalfPageDown),
+        FEED_GROUP,
+        "Ten down",
+        false,
+    ),
+    s(
+        "u",
+        Some("Feed && !Input"),
+        || Box::new(HalfPageUp),
+        FEED_GROUP,
+        "Ten up",
+        false,
+    ),
+    s(
         "g g",
         Some(SIDEBAR),
         || Box::new(SelectFirst),
@@ -1043,6 +1068,22 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "ctrl-u",
+        Some(SIDEBAR),
+        || Box::new(HalfPageUp),
+        SIDEBAR_GROUP,
+        "Ten up",
+        false,
+    ),
+    s(
+        "d",
+        Some(SIDEBAR),
+        || Box::new(HalfPageDown),
+        SIDEBAR_GROUP,
+        "Ten down",
+        false,
+    ),
+    s(
+        "u",
         Some(SIDEBAR),
         || Box::new(HalfPageUp),
         SIDEBAR_GROUP,
@@ -1664,10 +1705,14 @@ const NOT_TYPING: &str = "!Input && !Terminal";
 const PANES: &str = "(!Input && !Terminal) || (RestEditor > Input) || (VimNormal > Input)";
 /// App keys that mean nothing to the editor's own vim, so they work from its normal mode too.
 const NOT_INSERTING: &str = "(!Input && !Terminal) || (VimNormal > Input)";
-/// Back and forward, except in the text panes where Ctrl+F and Ctrl+B page the text.
-const NOT_PAGING: &str = "!Input && !Terminal && !Detail && !ChatPanel && !KeySheet";
+/// Back, except in the text panes, where Ctrl+B pages the text, and on Logs, where it bookmarks.
+const NOT_PAGING: &str = "!Input && !Terminal && !Detail && !ChatPanel && !KeySheet && !LogsPage";
+/// Forward: as [`NOT_PAGING`], and not on DevOps, where Ctrl+F goes to the filter.
+const NOT_FINDING: &str =
+    "!Input && !Terminal && !Detail && !ChatPanel && !KeySheet && !LogsPage && !DevopsPage";
 /// A web tab or the PRs page: not the board, whose `d d` and `u` win, nor a pane with its own `d` and `u`.
-const WEB_TAB: &str = "!Input && !Terminal && !Board && !Detail && !ChatPanel && !KeySheet";
+const WEB_TAB: &str =
+    "!Input && !Terminal && !Board && !Detail && !ChatPanel && !KeySheet && !Sidebar && !Feed";
 /// The search palette's own text box, the one text box a vim key may reach.
 const SEARCH_BOX: &str = "Palette > Input";
 
@@ -1772,7 +1817,7 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "ctrl-f",
-        Some(NOT_PAGING),
+        Some(NOT_FINDING),
         || Box::new(WebPageDown),
         VIM_GROUP,
         "In a web tab, a page down; else Forward",
@@ -1788,6 +1833,22 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "u",
+        Some(WEB_TAB),
+        || Box::new(WebHalfUp),
+        VIM_GROUP,
+        "Web tab: half a page up",
+        false,
+    ),
+    s(
+        "ctrl-d",
+        Some(WEB_TAB),
+        || Box::new(WebHalfDown),
+        VIM_GROUP,
+        "Web tab: half a page down",
+        false,
+    ),
+    s(
+        "ctrl-u",
         Some(WEB_TAB),
         || Box::new(WebHalfUp),
         VIM_GROUP,

@@ -159,6 +159,7 @@ Open it with **Alt+P** (Space R in vim style), or **REST** in the sidebar. Setti
 |---|---|
 | `j` / `k`, arrows | Down, up. On a request, the editor's cursor follows, so Ctrl+Enter sends that one |
 | `g g` / `G` | First, last |
+| `Ctrl+D` / `Ctrl+U`, `d` / `u` | Ten down, ten up |
 | Enter | Open the file or request and move to the editor |
 | `l` | Open the file and stay in the list |
 | F2 | Rename the file under the cursor |

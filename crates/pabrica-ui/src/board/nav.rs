@@ -246,13 +246,13 @@ impl Grid {
         Pos::Header(row)
     }
 
-    /// The first row, or the last.
-    pub fn edge(&self, last: bool) -> Option<Sel> {
-        let l = if last {
-            self.lanes.last()
-        } else {
-            self.lanes.first()
-        };
+    pub fn rows(&self) -> usize {
+        self.lanes.len()
+    }
+
+    /// The `i`th row, or the last when there are fewer.
+    pub fn row_at(&self, i: usize) -> Option<Sel> {
+        let l = self.lanes.get(i).or(self.lanes.last());
         l.map(|l| Sel::Row(l.id.clone()))
     }
 

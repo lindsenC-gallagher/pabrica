@@ -338,6 +338,7 @@ S11, 2026-12-16. Built in `pabrica-ui/src/board/**` and `pabrica-ui/src/detail/*
   - **The page gets the keys back (2026-12-24):** when a tab, a preview or a panel goes away, by key or by mouse, the page on show has the keys again. Tests: `keyboard_tests/keys_back.rs`. No page cuts a text off at 1100 x 600 or 1400 x 860: `keyboard_tests/pages_fit.rs`. The Kubernetes table and the board beside an open pane scroll sideways.
   - **Small things from the walk (2026-12-24):**
     - In vim style `g g` and `G` select the first and last row, and the graveyard is on `Space w g` only (`VIM_MOVED`). In the default style `g` is still the graveyard.
+    - `Ctrl+D` and `Ctrl+U` move the cursor by half the rows in view, in both styles (2026-12-24). `d` and `u` keep their own meaning here. The keys that every page shares are in `docs/AGENTS.md`, and `keyboard_tests/shared.rs` presses them on each page.
     - The "Blocked on me" and "Claude answered" chips count tasks, as the Board badge does. The other chips count rows.
     - Under 760 px the toolbar has short labels, with the full name in a tooltip.
     - A sync nobody asked for shows only its spinner, with the words in a tooltip. For a minute after Refresh the words show.

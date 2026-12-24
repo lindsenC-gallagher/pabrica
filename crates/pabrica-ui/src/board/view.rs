@@ -337,12 +337,7 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                     .on_action(
                         cx.listener(|this, _: &SelectRight, _, cx| this.step(Dir::Right, cx)),
                     )
-                    .on_action(cx.listener(|this, _: &crate::keymap::SelectFirst, _, cx| {
-                        this.go_to_edge(false, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &crate::keymap::SelectLast, _, cx| {
-                        this.go_to_edge(true, cx)
-                    }))
+                    .map(|d| crate::keymap::on_jumps(d, cx, |this, j, _, cx| this.jump(j, cx)))
                     .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
                         this.open_selected_focused(window, cx)
                     }))

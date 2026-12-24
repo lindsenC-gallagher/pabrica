@@ -65,6 +65,24 @@ S0 has finished, so these rules replace "only S0 edits" for shared files:
 - **Never use `SendKeys`, `SendInput`, `keybd_event`, AutoHotkey, or any tool that types or clicks into windows.** The user is working on this PC. Keys go to whatever window is in front, not yours. This already typed commands into the user's own window once.
 - To drive the app in a test, use gpui test-support, the `pabrica api` socket, or the debug-only `PABRICA_UI_DEMO` startup script. Screenshots with `PrintWindow` are fine: they only read.
 
+## Keys that do the same on every page
+
+These keys do the same on every page, panel and list, in both key styles. `keyboard_tests/shared.rs` presses them on each one. It has the same exceptions as this table, so change both together.
+
+| Key | What it does | Where it does something else, and why |
+|---|---|---|
+| `/` | Goes to the filter or find box. `Esc` leaves the box. | PRs: the list is a web page, which has its own `/`. REST: the editor has the keys. Timesheet, Sidebar, Detail pane, Key sheet: no filter. |
+| `g g`, `G` | First and last item, or the ends of the text. | Board in the default style: `g` shows the graveyard. Timesheet: a week has a handful of lines. PRs: only while the web page has the keys. |
+| `Ctrl+D`, `Ctrl+U` | Half a page down and up. In a list without measured rows, ten items. | Timesheet: a week has a handful of lines. |
+| `d`, `u` | The same as `Ctrl+D` and `Ctrl+U`. | Board: `d d` closes a row and `u` updates the branch. Todo: due date and undo. Timesheet: day type and undo my changes. |
+| `Ctrl+F`, `Ctrl+B` | A page down and up in text: the Detail pane, Ask Claude, the Key sheet and a question. | Other pages and lists: Forward and Back in vim style. In the default style `Ctrl+B` collapses the sidebar and `Ctrl+F` does nothing. DevOps: `Ctrl+F` goes to the filter. Logs: find and bookmark. Search, Links: nothing, as a dialog has no Back. |
+| `]`, `[` | Next and previous tab. | Timesheet: the week after and before. DevOps: its views are on `Ctrl+PageDown` and `Ctrl+PageUp`. Todo, History, Settings, Sidebar, Ask Claude, Key sheet, Search, Links, REST list: no tabs. |
+
+- **A web page** (a web tab or PRs) takes `d`, `u`, `Ctrl+D`, `Ctrl+U`, `Ctrl+F` and `Ctrl+B` in vim style.
+- **A text box, the terminal and a code editor** keep every one of these keys for themselves.
+- **A new page** follows this table. Use `keymap::jump_bindings` and `keymap::half_bindings` for a list, and `reading_cursor::bindings` and `page_bindings` for text.
+- **Never give a plain letter an action that approves, posts, closes or deletes** to make a page follow the table.
+
 ## What I keep correcting
 
 I have asked for each of these three or more times (retro, 2026-12-23). Run `/retro` to update the list.

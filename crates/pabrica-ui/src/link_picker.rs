@@ -163,6 +163,7 @@ pub fn open_titled(
             KeyBinding::new("escape", Leave, Some("LinkPicker > Command > Input")),
         ]);
         cx.bind_keys(crate::keymap::jump_bindings(LIST));
+        cx.bind_keys(crate::keymap::half_bindings(LIST));
     }
     let list = cx.new(|cx| CommandState::new(window, cx));
     let view = cx.new(|cx| LinkPicker {

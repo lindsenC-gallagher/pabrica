@@ -150,6 +150,7 @@ fn bind(cx: &mut App) {
     cx.set_global(Bound);
     let c = Some(CONTEXT);
     cx.bind_keys(crate::keymap::jump_bindings(CONTEXT));
+    cx.bind_keys(crate::keymap::half_bindings(CONTEXT));
     cx.bind_keys([
         KeyBinding::new("up", SelectPrev, c),
         KeyBinding::new("k", SelectPrev, c),

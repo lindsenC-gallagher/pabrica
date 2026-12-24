@@ -82,6 +82,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("l", SelectRight, b),
         KeyBinding::new("enter", OpenSelected, b),
         KeyBinding::new("escape", CloseDetail, b),
+        KeyBinding::new("ctrl-d", crate::keymap::HalfPageDown, b),
+        KeyBinding::new("ctrl-u", crate::keymap::HalfPageUp, b),
         KeyBinding::new("n", NewRow, b),
         KeyBinding::new("t", NewTask, b),
         KeyBinding::new("c", CloseTask, b),

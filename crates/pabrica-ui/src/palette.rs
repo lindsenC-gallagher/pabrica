@@ -40,6 +40,7 @@ fn bind(cx: &mut App) {
         gpui::KeyBinding::new("/", Insert, normal),
     ]);
     cx.bind_keys(crate::keymap::jump_bindings("Palette && !Input"));
+    cx.bind_keys(crate::keymap::half_bindings("Palette && !Input"));
 }
 
 /// The entry `delta` steps from `current`, in display order, stopping at the ends.

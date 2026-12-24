@@ -19,6 +19,8 @@ pub const KEYS: &[(&str, &str)] = &[
     ("x", "Close the tab"),
     ("d", "Half a page down"),
     ("u", "Half a page up"),
+    ("ctrl-d", "Half a page down"),
+    ("ctrl-u", "Half a page up"),
     ("ctrl-f", "A page down"),
     ("ctrl-b", "A page up"),
 ];
@@ -331,8 +333,8 @@ const SCRIPT: &str = r#"(() => {
       case '/': return showFind();
       case 'yy': return post({ kind: 'copy', text: location.href });
       case 'x': return post({ kind: 'close' });
-      case 'd': return scroll(0.5);
-      case 'u': return scroll(-0.5);
+      case 'd': case 'ctrl-d': return scroll(0.5);
+      case 'u': case 'ctrl-u': return scroll(-0.5);
       case 'ctrl-f': return scroll(0.9);
       case 'ctrl-b': return scroll(-0.9);
     }
@@ -349,7 +351,7 @@ const SCRIPT: &str = r#"(() => {
     // Ctrl+F and Ctrl+B scroll a page as in vim, outside a text box.
     if (ctrlOnly && !e.isComposing && !typing(deepActive()) && !typing(e.composedPath()[0])) {
       const seq = 'ctrl-' + e.key.toLowerCase();
-      if ((seq === 'ctrl-f' || seq === 'ctrl-b') && keysHere().includes(seq)) { pending = ''; stop(e); return run(seq); }
+      if (/^ctrl-[dufb]$/.test(seq) && keysHere().includes(seq)) { pending = ''; stop(e); return run(seq); }
     }
     if (e.ctrlKey || e.altKey || e.metaKey || e.isComposing) { pending = ''; return; }
     if (e.key === 'Escape' || typing(deepActive()) || typing(e.composedPath()[0])) { pending = ''; return; }

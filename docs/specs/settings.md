@@ -17,7 +17,8 @@ The whole page works without a mouse. Opening Settings (`Alt+S`, or `Space s` in
 | `Tab` / `Shift+Tab` | Next or previous control, wrapping inside the form. Works from a text box too. |
 | `Enter` | Clicks the control: flips a switch, opens a picker, presses a button, opens a repo. |
 | `Esc` or `h` | Back to the section list. Esc also leaves the filter or a text box, which saves it. |
-| `Ctrl+D` / `Ctrl+U` | Scroll the form half a page. |
+| `Ctrl+D` / `Ctrl+U`, `d` / `u` | Scroll the form half a page. |
+| `g g` / `G` | First and last section. In the form, its top and end. |
 
 A control reached by key scrolls into view.
 
