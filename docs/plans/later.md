@@ -2,12 +2,12 @@
 
 Ideas and leftovers we agreed to park. Newest first.
 
-- **Hold and pause ask about running agents (2026-12-23, started 2026-12-24).** The user: "if you hold and there is an agent running, it should ask user if it wants to stop agent or not". Pausing the queue asks too, and: "tell the agents to cleanup gracefully though so it can resume". Hold works at once, the question is only about the agent, and `Esc` lets it finish. A stopped agent goes on in the same conversation later.
+- **Hold and pause ask about running agents (2026-12-23, started 2026-12-24).** The user: "if you hold and there is an agent running, it should ask user if it wants to stop agent or not". Pausing the queue asks too, and: "tell the agents to cleanup gracefully though so it can resume". Hold works at once, the question is only about the agent, and `Esc` lets it finish. A stopped agent goes on in the same conversation later. **Done (2026-12-24, 0febd91, 49f2546).** Not tried with a live Claude yet.
 
 - **Use GPUI Kit wherever it fits (2026-12-24).** The user: "are you using gpui kit? component lib? you should". pabrica uses `gpui-component` 1.0.0 for buttons, boxes, menus, dialogs, tooltips and charts. Check every hand-made part against the kit, swap the ones that fit, and move to 1.1.0. Keys, looks and vim cursor stay as they are.
   - **Checked (2026-12-24).** 1.1.0 is in, with no code changes and all UI tests passing. `gpui` is still 0.3.0.
-  - **Swap:** the link picker to `Command` (today it does not scroll to its cursor in a long list), the tab strips of the shell, Files and Logs to `TabBar`, and the hand-made small buttons to `Button`.
-  - **Speed, no swap:** draw the file tree with `uniform_list`. It draws up to 5,000 rows each time now. The pod log draws up to 3,000 lines and can use gpui `list`.
+  - **Swap:** the link picker to `Command` (today it does not scroll to its cursor in a long list), the tab strips of the shell, Files and Logs to `TabBar`, and the hand-made small buttons to `Button`. **Done (2026-12-24, 3579bf2, 4529bfd, 89b8fc5).**
+  - **Speed, no swap:** draw the file tree with `uniform_list`. It draws up to 5,000 rows each time now. The pod log draws up to 3,000 lines and can use gpui `list`. **Done (2026-12-24, 517ba72, 3e8d572).**
   - **Keep ours:** the sidebar, toasts, side panels, snooze picker, settings rows and the diff view. The kit has no vim cursor, pins, saved widths or folding for them.
 
 - **Files tab: unsaved text whose folder is gone can only be reached by quitting (2026-12-23).** No Files tab can open a file in a folder that does not exist, so the bar with Use it and Delete never shows. Only the quit question offers Copy and Delete. Give such text a place of its own, for example on the row or in a list of unsaved text. **Done (2026-12-24, e2a46a6).** `Ctrl+Alt+U`, or `Space U` in vim style, lists it.
@@ -22,10 +22,10 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Tests for what I keep correcting (retro, 2026-12-23).** These rules are written down and still got broken, so each needs a test.
   - **Every button has a key:** a test that fails when a button has none. **Done (2026-12-23).** `every_button_shows_a_key`. Left: sorting a table by its heading has no key, because the library draws that button. `every_page_has_a_shortcut` covers pages only.
-  - **The keyboard cursor is always visible (K8):** walk each page with `j`, and fail when the focused item is off screen or has no highlight.
+  - **The keyboard cursor is always visible (K8):** walk each page with `j`, and fail when the focused item is off screen or has no highlight. **Done (2026-12-24, b2eeede).** `keyboard_tests/cursor.rs`.
   - **Shared keys do the same on every page (K9):** one table of `/`, `d`, `u`, `Ctrl+F`, `Ctrl+B`, `[` and `]` in `docs/AGENTS.md`, and a test that every page answers them.
-  - **Dev containers:** Take over and Open terminal both run inside the container of the repo.
-  - **Behaviour to check on every page:** fetch only while the page is open, a menu with tick boxes does not close on a click, and every model picker offers all models and an effort level.
+  - **Dev containers:** Take over and Open terminal both run inside the container of the repo. **Done (2026-12-24, ee6b6e0).**
+  - **Behaviour to check on every page:** fetch only while the page is open, a menu with tick boxes does not close on a click, and every model picker offers all models and an effort level. **Done (2026-12-24, ee6b6e0).** `keyboard_tests/every_page.rs`.
 
 - **Unfinished work from 2026-12-23, on branches.** Work stopped at 16:40. None of it has been reviewed, and most has not been compiled.
   - `wip/unfinished-2026-12-23`: everything else that was not committed. AB# links. (Undo after a reload in the Files tab is done.) (The target PR on draft cards and Shift+M asking once are done.) It may overlap with the other branches. **Checked (2026-12-24):** nearly all of the four `wip/` branches is on main, and the few lines that are not were rewritten there. They can be deleted once you agree.
