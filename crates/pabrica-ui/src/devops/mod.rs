@@ -2847,7 +2847,7 @@ impl DevopsPage {
                         Some(r) => format!("{} ({r})", c.state),
                         None => c.state.clone(),
                     };
-                    let bad = !c.ready && c.state != "running" || c.reason.is_some();
+                    let bad = c.is_bad();
                     let (name, image) = (c.name.clone(), c.image.clone());
                     info = info.child(
                         h_flex()

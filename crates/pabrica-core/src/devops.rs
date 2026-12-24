@@ -62,6 +62,14 @@ pub struct ContainerStatus {
     pub reason: Option<String>,
 }
 
+impl ContainerStatus {
+    /// Whether it needs a look. One that ran to its end, as in a job, does not.
+    pub fn is_bad(&self) -> bool {
+        self.reason.as_deref() != Some("Completed")
+            && (self.reason.is_some() || !self.ready && self.state != "running")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KubeEvent {
     #[serde(default)]
@@ -582,5 +590,27 @@ mod tests {
         assert_eq!(q.minutes, 60);
         assert_eq!(q.mode, LogMode::Insights);
         assert!(q.sources.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod container_tests {
+    use super::*;
+
+    #[test]
+    fn a_container_that_ran_to_its_end_is_not_bad() {
+        let c = |state: &str, reason: Option<&str>| ContainerStatus {
+            name: "migrate".into(),
+            image: String::new(),
+            ready: false,
+            restarts: 0,
+            state: state.into(),
+            reason: reason.map(Into::into),
+        };
+        assert!(!c("terminated", Some("Completed")).is_bad());
+        assert!(!c("running", None).is_bad());
+        assert!(c("terminated", Some("Error")).is_bad());
+        assert!(c("terminated", None).is_bad());
+        assert!(c("waiting", Some("CrashLoopBackOff")).is_bad());
     }
 }
