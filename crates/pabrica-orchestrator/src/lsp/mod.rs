@@ -508,7 +508,9 @@ impl Hub {
             inside: None,
             note: Some(LEFT.into()),
         };
-        let left = Looked { place, again: None };
+        // One that ran ended with its container, which can start again.
+        let again = (started.is_ok()).then(|| Instant::now() + LOOK_AGAIN);
+        let left = Looked { place, again };
         self.lock().places.insert((key.0.clone(), key.1), left);
         self.move_files(&key, None);
         self.start_for(row, path).await?.0

@@ -345,8 +345,18 @@ async fn when_the_container_stops_the_file_opens_again_on_this_pc() {
     let st = s.hub.open(&s.row, &s.file("b.ts"), String::new()).await;
     assert_eq!(st.server.as_deref(), Some("host"));
     assert!(st.note.unwrap().contains("dev container stopped"));
-    // Closing the row looks at the container afresh.
+    // The container runs again, and the server in it is used at the next look.
     s.launch.inside_up.store(true, Ordering::SeqCst);
+    for p in s.hub.lock().places.values_mut() {
+        let at = p.again.as_mut().expect("it looks again");
+        assert!(*at > Instant::now(), "not at once");
+        *at = Instant::now();
+    }
+    let st = s.hub.open(&s.row, &s.file("c.ts"), String::new()).await;
+    assert_eq!((st.server.as_deref(), st.note), (Some("inside"), None));
+    s.ask("a.ts", "textDocument/hover").await.unwrap();
+    assert_eq!(s.hub.running(), 1, "a.ts moved back too");
+    // Closing the row looks at the container afresh.
     s.hub.stop(&s.row);
     s.hub.set_root(&s.row, s.dir.path().into());
     s.hub.set_container(&s.row, true);
@@ -395,6 +405,8 @@ async fn a_server_that_does_not_start_in_the_container_starts_on_this_pc() {
     let st = s.hub.open(&s.row, &s.file("a.ts"), String::new()).await;
     assert_eq!(st.server.as_deref(), Some("host"));
     assert!(st.note.unwrap().contains("this PC"));
+    let tried = |p: &Looked| p.again.is_none();
+    assert!(s.hub.lock().places.values().all(tried), "not tried again");
 }
 
 #[test]
