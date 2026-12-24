@@ -212,6 +212,17 @@ impl ReadingCursor {
     }
 }
 
+/// [`ReadingCursor::band`] over the whole of a `relative` row, for a list that has a row per line.
+pub fn row_band(focused: bool, cx: &gpui::App) -> impl IntoElement + use<> {
+    let (fill, edge) = crate::theme::cursor_colors(focused, cx);
+    div()
+        .absolute()
+        .inset_0()
+        .bg(fill)
+        .border_l_2()
+        .border_color(edge)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

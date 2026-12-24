@@ -11,6 +11,9 @@ mod manage;
 mod metrics;
 mod model;
 mod pd_web;
+mod pod_log;
+#[cfg(test)]
+mod pod_log_tests;
 mod runbooks;
 pub(crate) mod time_range;
 
@@ -215,8 +218,6 @@ const MAX_LINES: usize = 2000;
 const PANEL_ROWS: usize = 40;
 /// How often the open pod's log is tailed.
 const LOG_POLL: Duration = Duration::from_secs(2);
-/// Log lines the pod pane keeps; older ones drop off the top.
-const POD_LOG_LINES: usize = 3000;
 
 /// The page asks the shell to go somewhere, so the route, history and sidebar follow.
 #[derive(Clone, Debug, PartialEq)]
@@ -346,23 +347,15 @@ pub struct DevopsPage {
     _dialog_sub: Option<Subscription>,
     detail: Option<Result<PodDetail, String>>,
     /// The open pod's log, tailed while its pane shows.
-    pod_logs: Vec<PodLogLine>,
+    pod_log: pod_log::PodLog,
     log_errors: Vec<String>,
     log_busy: bool,
     last_log_poll: Option<Instant>,
-    log_scroll: ScrollHandle,
-    /// The vim reading cursor in the pod log, with its line height; none until `j` or `k` (then
-    /// it shows on the first line).
-    log_cursor: Option<(crate::reading_cursor::ReadingCursor, gpui::Pixels)>,
     /// The Logs search results (or a trace's lines), and their reading cursor.
     lines_scroll: ScrollHandle,
     lines_cursor: Option<(crate::reading_cursor::ReadingCursor, gpui::Pixels)>,
     /// The page has the keys, as of the last paint: its cursors show full, not dimmed.
     keyed: bool,
-    /// Keep the log scrolled to its end; scrolling up pauses it.
-    follow: bool,
-    /// The user scrolled down, so reaching the end resumes following.
-    check_bottom: bool,
     // Logs
     log_filter: Entity<InputState>,
     minutes: Entity<InputState>,
@@ -527,17 +520,13 @@ impl DevopsPage {
             pod_dragging: false,
             _dialog_sub: None,
             detail: None,
-            pod_logs: Vec::new(),
+            pod_log: pod_log::PodLog::new(),
             log_errors: Vec::new(),
             log_busy: false,
             last_log_poll: None,
-            log_scroll: ScrollHandle::new(),
-            log_cursor: None,
             lines_scroll: ScrollHandle::new(),
             lines_cursor: None,
             keyed: false,
-            follow: true,
-            check_bottom: false,
             log_filter,
             minutes,
             groups: Vec::new(),
@@ -1256,7 +1245,7 @@ impl DevopsPage {
     fn close_pod(&mut self, cx: &mut Context<Self>) {
         self.open_pod = None;
         self.detail = None;
-        self.pod_logs.clear();
+        self.pod_log = pod_log::PodLog::new();
         self.log_errors.clear();
         self.sync_table(cx);
     }
@@ -1431,24 +1420,12 @@ impl DevopsPage {
             self.lines_cursor = Some((c, line));
             return cx.notify();
         }
-        if self.pod_logs.is_empty() {
-            return;
-        }
-        let line = self
-            .log_scroll
-            .bounds_for_item(self.log_errors.len())
-            .map_or_else(|| window.line_height(), |b| b.size.height);
-        let (mut c, _) = self.log_cursor.unwrap_or_default();
-        c.go(m, line, &self.log_scroll);
-        self.log_cursor = Some((c, line));
-        self.follow = m == Move::Bottom;
-        self.check_bottom = false;
+        self.pod_log.go(m);
         cx.notify();
     }
 
     fn follow_log(&mut self, cx: &mut Context<Self>) {
-        self.follow = true;
-        self.log_scroll.scroll_to_bottom();
+        self.pod_log.follow();
         cx.notify();
     }
 
@@ -1521,9 +1498,8 @@ impl DevopsPage {
     fn open_pod(&mut self, key: PodKey, cx: &mut Context<Self>) {
         self.open_pod = Some(key.clone());
         self.detail = None;
-        self.pod_logs.clear();
+        self.pod_log = pod_log::PodLog::new();
         self.log_errors.clear();
-        self.follow = true;
         self.sync_table(cx);
         self.poll_logs(cx);
         let engine = self.engine.clone();
@@ -1565,7 +1541,7 @@ impl DevopsPage {
         }
         self.log_busy = true;
         self.last_log_poll = Some(Instant::now());
-        let since = self.pod_logs.iter().rev().find_map(|l| l.at);
+        let since = self.pod_log.lines().iter().rev().find_map(|l| l.at);
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let (context, namespace, name) = key.clone();
@@ -1586,17 +1562,11 @@ impl DevopsPage {
                 }
                 match got {
                     Ok(Reply::PodLogs(l)) => {
-                        if since.is_none() {
-                            this.pod_logs.clear();
+                        match since {
+                            Some(_) => this.pod_log.add(l.lines),
+                            None => this.pod_log.replace(l.lines),
                         }
-                        let new = !l.lines.is_empty();
-                        this.pod_logs.extend(l.lines);
-                        let over = this.pod_logs.len().saturating_sub(POD_LOG_LINES);
-                        this.pod_logs.drain(..over);
                         this.log_errors = l.errors;
-                        if new && this.follow {
-                            this.log_scroll.scroll_to_bottom();
-                        }
                     }
                     Ok(other) => this.log_errors = vec![format!("Unexpected reply: {other:?}")],
                     Err(e) => this.log_errors = vec![e.message],
@@ -2571,7 +2541,8 @@ impl DevopsPage {
                 }
             }
         }
-        let following = self.follow;
+        self.pod_log.resume_at_end();
+        let following = self.pod_log.following();
         let log_bar = h_flex()
             .px_3()
             .py_1()
@@ -2601,44 +2572,23 @@ impl DevopsPage {
                         .label("Follow")
                         .xsmall()
                         .ghost()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.follow = true;
-                            this.log_scroll.scroll_to_bottom();
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.follow_log(cx))),
                 )
             });
-        // Back at the end after scrolling down: follow again.
-        let at_end = self.log_scroll.offset().y <= -self.log_scroll.max_offset().y + px(4.0);
-        if !self.follow && self.check_bottom && at_end {
-            self.follow = true;
-            self.check_bottom = false;
-        }
-        let multi = self
-            .pod_logs
-            .first()
-            .is_some_and(|f| self.pod_logs.iter().any(|l| l.container != f.container));
-        let family = log_font(cx);
-        let mut log = div()
+        let multi = self.pod_log.multi();
+        let mut log = v_flex()
             .id("devops-pod-log")
-            .relative()
+            .debug_selector(|| "devops-pod-log".into())
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.log_scroll)
             .on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, window, cx| {
-                let dy = e.delta.pixel_delta(window.line_height()).y;
-                if dy > px(0.0) {
-                    this.follow = false;
-                    this.check_bottom = false;
-                } else if dy < px(0.0) {
-                    this.check_bottom = true;
-                }
+                this.pod_log
+                    .wheel(e.delta.pixel_delta(window.line_height()).y);
                 cx.notify();
             }))
             .px_3()
             .pb_2()
-            .font_family(family)
+            .font_family(log_font(cx))
             .text_xs();
         for (i, e) in self.log_errors.iter().enumerate() {
             log = log.child(
@@ -2647,20 +2597,22 @@ impl DevopsPage {
                     .child(sel(("devops-log-error", i), e.clone())),
             );
         }
-        if self.pod_logs.is_empty() && self.log_errors.is_empty() {
-            log = log.child(muted("No log lines yet.", &theme));
-        }
-        let page = cx.weak_entity();
-        for (i, l) in self.pod_logs.iter().enumerate() {
-            log = log.child(pod_log_line(i, l, multi, &page, &theme));
-        }
-        let first = self.log_scroll.bounds_for_item(self.log_errors.len());
-        if let Some((c, line)) = self
-            .log_cursor
-            .or(first.map(|b| (Default::default(), b.size.height)))
-            && !self.pod_logs.is_empty()
-        {
-            log = log.child(c.band(line, self.keyed, cx));
+        if self.pod_log.lines().is_empty() {
+            if self.log_errors.is_empty() {
+                log = log.child(muted("No log lines yet.", &theme));
+            }
+        } else {
+            let row = move |this: &mut Self, i: usize, _: &mut Window, cx: &mut Context<Self>| {
+                let Some(l) = this.pod_log.lines().get(i) else {
+                    return div().into_any_element();
+                };
+                let page = cx.weak_entity();
+                let band = (this.pod_log.cursor() == i)
+                    .then(|| crate::reading_cursor::row_band(this.keyed, cx).into_any_element());
+                pod_log_line(i, l, multi, band, &page, cx.theme())
+            };
+            let lines = gpui::list(self.pod_log.list.clone(), cx.processor(row));
+            log = log.child(lines.flex_1().min_h_0());
         }
         v_flex()
             .size_full()
@@ -3209,6 +3161,7 @@ fn pod_log_line(
     i: usize,
     l: &PodLogLine,
     multi: bool,
+    band: Option<AnyElement>,
     page: &gpui::WeakEntity<DevopsPage>,
     theme: &gpui_component::Theme,
 ) -> AnyElement {
@@ -3236,9 +3189,13 @@ fn pod_log_line(
     let (line, page) = (copy::pod_line_text(l, multi), page.clone());
     h_flex()
         .id(("devops-pod-line", i))
+        .debug_selector(|| format!("pod-line-{i}"))
+        .relative()
+        .w_full()
         .gap_2()
         .items_start()
         .when(error, |d| d.bg(theme.danger.opacity(0.06)))
+        .children(band)
         .child(
             div()
                 .flex_none()
@@ -3265,7 +3222,7 @@ fn pod_log_line(
                 .upgrade()
                 .map(|p| {
                     let p = p.read(cx);
-                    copy::pod_log_text(&p.pod_logs, multi)
+                    copy::pod_log_text(p.pod_log.lines(), multi)
                 })
                 .unwrap_or_default();
             menu.item(copy_item("Copy line", line.clone()))
@@ -3801,11 +3758,11 @@ mod kube_view_tests {
                         logs: String::new(),
                         errors: Vec::new(),
                     }));
-                    p.pod_logs = vec![PodLogLine {
+                    p.pod_log.add(vec![PodLogLine {
                         at: Some(chrono::Utc::now()),
                         container: "api".into(),
                         text: r#"{"level":"error","msg":"boom","n":1}"#.into(),
-                    }];
+                    }]);
                 });
                 let page2 = page.clone();
                 cx.draw(
