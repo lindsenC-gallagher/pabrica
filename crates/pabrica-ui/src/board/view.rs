@@ -1152,6 +1152,10 @@ fn row_header(
         chips = chips.child(
             chip(text, color)
                 .bg(fill)
+                .when(selected, |c| c.debug_selector(|| "yolo-chip".into()))
+                .flex()
+                .items_center()
+                .gap_1()
                 .children(selected.then(yolo_key))
                 .id(("yolo", index))
                 .cursor_pointer()

@@ -390,6 +390,14 @@ fn ctrl_alt_y_turns_yolo_on_and_off_on_the_board_and_in_the_row_pane() {
                     settle(cx);
                     cx.update(|window, cx| window.draw(cx).clear(cx));
                     let shown = cx.debug_bounds("yolo-key").is_some();
+                    let chip = if pane {
+                        "detail-yolo-chip"
+                    } else {
+                        "yolo-chip"
+                    };
+                    if let Some(b) = cx.debug_bounds(chip) {
+                        assert!(b.size.height < gpui::px(28.), "one line: {b:?}");
+                    }
                     seen.lock().unwrap().clear();
                     cx.simulate_keystrokes(keys);
                     settle(cx);
