@@ -18,6 +18,7 @@ use pabrica_core::{Command, EntityRef, Route, RowId};
 use crate::detail::files::FilesView;
 use crate::detail::{DetailEvent, DetailPane, SessionTabs};
 use crate::middle_click::middle_click;
+use crate::webview::review::ShowThread;
 use crate::webview::{CloseTab, NewTab, WebPane};
 
 use super::*;
@@ -41,6 +42,10 @@ impl Workspace {
         let sub = cx.subscribe_in(&pane, window, |ws, _, ev: &NewTab, window, cx| {
             ws.open_page_tab(ev.0.clone(), window, cx)
         });
+        let thread = cx.subscribe_in(&pane, window, |ws, pane, ev: &ShowThread, window, cx| {
+            ws.show_thread(pane, ev.0, window, cx)
+        });
+        let sub = Subscription::join(sub, thread);
         let close = cx.subscribe(&pane, |ws, pane, _: &CloseTab, cx| {
             if let Some(i) = ws.tabs.iter().position(|t| t.web() == Some(&pane)) {
                 ws.close_tab(i, cx);
@@ -130,7 +135,11 @@ impl Workspace {
                 let sub = cx.subscribe_in(&pane, window, |ws, _, ev: &NewTab, window, cx| {
                     ws.open_page_tab(ev.0.clone(), window, cx)
                 });
-                self.pinned.push((pane, sub));
+                let thread =
+                    cx.subscribe_in(&pane, window, |ws, pane, ev: &ShowThread, window, cx| {
+                        ws.show_thread(pane, ev.0, window, cx)
+                    });
+                self.pinned.push((pane, Subscription::join(sub, thread)));
                 self.pinned.len() - 1
             }
         };

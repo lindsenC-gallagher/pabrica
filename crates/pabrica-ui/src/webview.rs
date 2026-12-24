@@ -14,6 +14,7 @@ pub(crate) mod edge_test;
 pub(crate) mod keyboard;
 pub mod keys;
 mod pane;
+pub mod review;
 mod work_items;
 
 pub use pane::{CloseTab, NewTab, WebPane};
@@ -210,6 +211,10 @@ pub enum PageMessage {
     PrRows { id: String, urls: Vec<String> },
     /// A click on `AB#<number>` in a GitHub page (`work_items.js`).
     WorkItem(u32),
+    /// A GitHub PR page asks for its marks (`review.js`), with an id for the answer.
+    Review(String),
+    /// The button on a review thread: the number of its first comment.
+    Thread(u64),
 }
 
 impl PageMessage {
@@ -251,6 +256,8 @@ impl PageMessage {
             "pabrica.workitem" => {
                 work_items::number(v.get("id")?.as_str()?).map(PageMessage::WorkItem)
             }
+            "pabrica.review" => Some(PageMessage::Review(v.get("id")?.as_str()?.to_owned())),
+            "pabrica.thread" => review::number(v.get("id")?.as_str()?).map(PageMessage::Thread),
             "key" => {
                 let k = v.get("key")?.as_str()?;
                 WEB_KEYS

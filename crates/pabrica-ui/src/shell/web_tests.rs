@@ -112,6 +112,42 @@ fn a_pr_tab_shows_our_pane_and_follows_the_page_until_it_is_closed() {
 }
 
 #[test]
+fn the_button_on_a_thread_shows_it_in_the_pane_and_the_page_keeps_the_keys() {
+    with_tab(|ws, cx| {
+        go_to(&ws, PR, cx);
+        click("web-pr", cx);
+        settle(cx);
+        assert_eq!(shown_target(&ws, cx), None, "closed by me");
+        let page = ws.read_with(cx, |w, cx| w.shown_web(cx)).unwrap();
+        let sent = crate::webview::PageMessage::Thread(29);
+        page.update(cx, |p, cx| p.on_page(sent, cx));
+        settle(cx);
+        let pane = ws.read_with(cx, |w, cx| w.pr_beside(cx)).expect("the pane");
+        // The PR loads after the click.
+        let threads: Vec<_> = (0..30)
+            .map(|n| {
+                serde_json::json!({ "id": format!("T{n}"), "path": "a.rs", "line": n,
+                    "resolved": false, "comments": [{ "id": "c", "author": "sam",
+                    "body_md": "please fix", "created_at": "2026-12-24T00:00:00Z",
+                    "url": format!("{PR}#discussion_r{n}") }] })
+            })
+            .collect();
+        let snapshot = pabrica_core::fixtures::FakeState::sample().prs[0].clone();
+        let pr = serde_json::json!({ "snapshot": snapshot, "author": "lee", "body_md": "",
+            "checks": [], "comments": [], "threads": threads });
+        pane.update(cx, |p, cx| {
+            p.show_threads(serde_json::from_value(pr).unwrap(), cx)
+        });
+        settle(cx);
+        settle(cx);
+        let here = pane.read_with(cx, |p, _| p.thread_here());
+        assert_eq!(here, Some(29));
+        let keys = cx.update(|w, cx| pane.focus_handle(cx).contains_focused(w, cx));
+        assert!(!keys, "typing in the page never runs a key of the pane");
+    });
+}
+
+#[test]
 fn the_pr_pane_key_opens_it_then_enters_it_then_closes_it() {
     with_tab(|ws, cx| {
         go_to(&ws, PR, cx);

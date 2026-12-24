@@ -14,9 +14,9 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
-use gpui_component::menu::DropdownMenu as _;
-use gpui_component::menu::PopupMenuItem;
+use gpui_component::popover::Popover;
 use gpui_component::{ActiveTheme, IconName, Placement, Sizable, h_flex, v_flex};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
@@ -25,6 +25,7 @@ use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBu
 use super::cover;
 use super::downloads::{Done, Download};
 use super::keyboard::{self, Chord};
+use super::review::{self, ShowThread};
 use crate::keymap::ActiveKeys;
 
 /// What the web view reports back to the pane.
@@ -91,12 +92,15 @@ pub struct WebPane {
     inbox: Option<crate::prs::InboxMode>,
     /// The question where to save a file is open.
     pub(super) asking: Cell<bool>,
+    /// The marks of its PR are being read, so the page cannot ask for them again.
+    reviewing: Cell<bool>,
 }
 
 type Cut = (Bounds<gpui::Pixels>, Vec<Bounds<gpui::Pixels>>);
 
 impl EventEmitter<NewTab> for WebPane {}
 impl EventEmitter<CloseTab> for WebPane {}
+impl EventEmitter<ShowThread> for WebPane {}
 
 /// The profile folder: one per pabrica profile, so `--demo` signs in separately.
 fn data_dir() -> PathBuf {
@@ -272,6 +276,7 @@ impl WebPane {
             keyboard,
             inbox,
             asking: Cell::new(false),
+            reviewing: Cell::new(false),
         }
     }
 
@@ -493,6 +498,28 @@ impl WebPane {
                 })
                 .detach();
             }
+            super::PageMessage::Review(id) => {
+                let hosts = super::policy(cx).github_hosts;
+                let at = self.live_url();
+                let pr = crate::shell::pr_from_url(&at);
+                let pr = pr.filter(|_| crate::prs::on_github(&at, &hosts));
+                let (Some(pr), Some(engine)) = (pr, super::engine(cx)) else {
+                    return;
+                };
+                if self.reviewing.replace(true) {
+                    return;
+                }
+                cx.spawn(async move |this, cx| {
+                    let marks = review::read(&engine, pr).await;
+                    let js = review::answer_script(&hosts, &id, marks);
+                    let _ = this.update(cx, |p, _| {
+                        p.reviewing.set(false);
+                        p.run_script(&js);
+                    });
+                })
+                .detach();
+            }
+            super::PageMessage::Thread(comment) => cx.emit(ShowThread(comment)),
             super::PageMessage::WorkItem(id) => {
                 if let Some(base) = super::policy(cx).work_items {
                     let url = format!("{base}{id}");
@@ -665,7 +692,6 @@ impl WebPane {
             return None;
         }
         let on = super::keys::site_on(&self.keys, &host);
-        let active = super::keys::active_keys(&self.keys, &host);
         let tip = if on {
             "Vim keys work on this site (Ctrl+\\ Ctrl+N back to pabrica). Click for this site's keys."
         } else {
@@ -677,30 +703,41 @@ impl WebPane {
         } else {
             gpui_kit_assets::IconName::KeyboardOff
         };
+        let trigger = Button::new("web-keys")
+            .debug_selector(|| "web-keys".into())
+            .icon(icon)
+            .ghost()
+            .small()
+            .tooltip(tip)
+            .tooltip_placement(Placement::Left);
+        // Boxes in a popover, as a menu would shut on the first tick.
         Some(
-            Button::new("web-keys")
-                .icon(icon)
-                .ghost()
-                .small()
-                .tooltip(tip)
-                .tooltip_placement(Placement::Left)
-                .dropdown_menu(move |mut menu, _, _| {
+            Popover::new("web-keys-popover")
+                .trigger(trigger)
+                .content(move |_, _, cx| {
+                    // Read on every draw, so a tick shows as soon as it is saved.
+                    let keys = super::policy(cx).keys;
+                    let on = super::keys::site_on(&keys, &host);
+                    let active = super::keys::active_keys(&keys, &host);
                     let h = host.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(format!("Keys on {host}"))
+                    let mut list = v_flex().gap_1p5().text_sm().child(
+                        Checkbox::new("web-keys-site")
+                            .label(format!("Keys on {host}"))
                             .checked(on)
                             .on_click(move |_, _, cx| super::toggle_keys(&h, cx)),
                     );
-                    menu = menu.separator();
-                    for (key, what) in super::keys::KEYS {
+                    list = list.child(div().h(px(1.0)).bg(cx.theme().border));
+                    for (i, (key, what)) in super::keys::KEYS.iter().enumerate() {
                         let h = host.clone();
-                        let item = PopupMenuItem::new(format!("{key}  {what}"))
-                            .checked(active.contains(key))
-                            .disabled(!on)
-                            .on_click(move |_, _, cx| super::toggle_site_key(&h, key, cx));
-                        menu = menu.item(item);
+                        list = list.child(
+                            Checkbox::new(("web-key", i))
+                                .label(format!("{key}  {what}"))
+                                .checked(active.contains(key))
+                                .disabled(!on)
+                                .on_click(move |_, _, cx| super::toggle_site_key(&h, key, cx)),
+                        );
                     }
-                    menu
+                    list
                 })
                 .on_open_change(move |open, _, cx| {
                     let _ = pane.update(cx, |p, _| p.set_menu_open(*open));
@@ -1068,6 +1105,7 @@ fn build(
                 .map(|base| super::work_items::script(&policy.github_hosts, base))
                 .unwrap_or_default(),
         )
+        .with_initialization_script(review::script(&policy.github_hosts))
         .with_initialization_script(
             inbox
                 .map(|_| crate::prs::inbox_script())
@@ -1094,7 +1132,11 @@ fn build(
                         let _ = page.send(Report::Page(m));
                     }
                 }
-                Some(m @ super::PageMessage::WorkItem(_)) => {
+                Some(
+                    m @ (super::PageMessage::WorkItem(_)
+                    | super::PageMessage::Review(_)
+                    | super::PageMessage::Thread(_)),
+                ) => {
                     if crate::prs::on_github(&from, &code.github_hosts) {
                         let _ = page.send(Report::Page(m));
                     }
@@ -1451,7 +1493,9 @@ mod tests {
     #[test]
     fn every_toolbar_menu_hides_the_page_while_open() {
         let src = include_str!("pane.rs");
-        let menus: Vec<&str> = src.split(".dropdown_menu(").skip(1).collect();
+        let src = src.split("#[cfg(test)]\nmod tests").next().unwrap_or(src);
+        assert!(!src.contains(".dropdown_menu("), "a tick would shut it");
+        let menus: Vec<&str> = src.split("Popover::new(").skip(1).collect();
         assert!(!menus.is_empty());
         for m in menus {
             let next = m.find("Button::new(\"").unwrap_or(m.len());

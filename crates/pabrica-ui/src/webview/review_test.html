@@ -1,0 +1,93 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script>
+const sent = [];
+window.ipc = { postMessage: (m) => sent.push(JSON.parse(m)) };
+</script>
+<script>/*SCRIPT*/</script>
+</head>
+<body>
+<div class="file-header" data-path="src/a.rs"><div class="file-info">src/a.rs</div></div>
+<div class="x-diff-file-header-y" id="new"><h3><code>&lrm;src/b.rs&lrm;</code></h3></div>
+<div class="file-header" data-path="toString"><div class="file-info">toString</div></div>
+<div class="review-thread-component" id="t1">
+  <div id="discussion_r11"><div class="timeline-comment-header"><div class="timeline-comment-actions">...</div> sam</div></div>
+</div>
+<div data-testid="review-thread"><div id="r12"><div data-testid="comment-header-right-side-items"><i>menu</i></div></div></div>
+<div><a id="folded" aria-label="Jump to the comment of sam" href="/example/doors/pull/7/files#r13">src/c.rs</a></div>
+<div id="late"></div>
+<script>
+const say = (text) => fetch('/result', { method: 'POST', body: text });
+window.addEventListener('unhandledrejection', (e) => say(`threw: ${e.reason?.stack || e.reason}`));
+window.addEventListener('error', (e) => say(`threw: ${e.message} ${e.lineno}`));
+window.addEventListener('load', async () => {
+  const failed = [];
+  const check = (name, ok) => ok || failed.push(name);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const marks = () => [...document.querySelectorAll('[data-pabrica-review]')];
+  const words = () => marks().map((m) => [...m.children].map((c) => c.textContent).join('+')).join(' | ');
+  const pill = (text, tone) => ({ text, tone });
+  const data = {
+    threads: [
+      { id: '11', pills: [pill('AI · account', 'muted'), pill('Claude agrees', 'good')] },
+      { id: '12', pills: [] },
+      { id: '13', pills: [pill('<b>x</b>', 'bad')] },
+      { id: '99', pills: [] },
+    ],
+    files: { 'src/a.rs': { open: 2, first: '11', findings: 1 }, 'src/b.rs': { open: 0, findings: 3 } },
+  };
+  await wait(300);
+  const asked = sent.splice(0);
+  check(`asks once: ${JSON.stringify(asked)}`, asked.length === 1 && Object.keys(asked[0]).join() === 'kind,id' && asked[0].kind === 'pabrica.review');
+  window.__pabricaReview('other', data);
+  await wait(300);
+  check('an answer nobody asked for is ignored', marks().length === 0);
+  window.__pabricaReview(asked[0].id, data);
+  await wait(300);
+  const want = '1 finding+2 open threads | 3 findings | AI · account+Claude agrees+Answer in pabrica | Answer in pabrica | <b>x</b>+Answer in pabrica';
+  check(`marks: ${words()}`, words() === want);
+  check('text is never HTML', !document.querySelector('[data-pabrica-review] b'));
+  check('left of the menu', document.querySelector('.timeline-comment-actions').previousElementSibling === marks()[2]);
+  check('no second question', sent.length === 0);
+
+  let folds = 0;
+  document.querySelector('.file-header').addEventListener('click', () => folds++);
+  for (const [i, id] of [[0, '11'], [2, '11'], [3, '12'], [4, '13']]) {
+    marks()[i].querySelector('button').click();
+    const got = JSON.stringify(sent.splice(0));
+    check(`button ${i}: ${got}`, got === JSON.stringify([{ kind: 'pabrica.thread', id }]));
+  }
+  check('the header does not fold', folds === 0);
+
+  // GitHub draws a thread again, and another turns up.
+  const t1 = document.getElementById('t1');
+  t1.innerHTML = '<div id="discussion_r11"><div class="timeline-comment-header">sam</div></div>';
+  document.getElementById('late').innerHTML = '<div id="discussion_r99"><div class="comment-body">hi</div></div>';
+  await wait(400);
+  check(`drawn again: ${words()}`, marks().length === 6);
+  let changes = 0;
+  new MutationObserver((r) => { changes += r.length; }).observe(document.body, { childList: true, subtree: true });
+  await wait(600);
+  check(`then it is quiet: ${changes}`, changes === 0);
+
+  // Another PR has none of these, and is asked about at once.
+  history.pushState(null, '', '/example/doors/pull/8');
+  document.getElementById('late').textContent = '';
+  await wait(400);
+  check(`gone on another PR: ${words()}`, marks().length === 0);
+  const next = sent.splice(0);
+  check('asks about the next PR', next.length === 1);
+  window.__pabricaReview(next[0].id, null);
+  await wait(300);
+  check('no answer, no marks and no flood', marks().length === 0 && sent.length === 0);
+  history.pushState(null, '', '/example/doors/pulls');
+  document.getElementById('late').textContent = 'x';
+  await wait(300);
+  check('asks nothing off a PR', sent.length === 0);
+  say(failed.length ? `failed:\n${failed.join('\n')}` : 'all good');
+});
+</script>
+</body>
+</html>

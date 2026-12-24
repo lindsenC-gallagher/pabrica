@@ -139,6 +139,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The button on a review thread in `page`: its place in the pane. The page can send this by
+    /// itself, so the keys are left where they are, and what I type never lands in the pane.
+    pub(super) fn show_thread(
+        &mut self,
+        page: &Entity<WebPane>,
+        comment: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shown_web(cx).as_ref() != Some(page) || self.shown_pr(cx).is_none() {
+            return;
+        }
+        self.pr_pane_closed = false;
+        self.sync_pr_panes(window, cx);
+        if let Some(p) = self.pr_beside(cx) {
+            p.update(cx, |p, cx| p.show_thread(comment, cx));
+        }
+    }
+
     /// The key: opens the pane, or moves the keys into an open one, or closes the one with the keys.
     pub(super) fn toggle_pr_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown_pr(cx).is_none() {

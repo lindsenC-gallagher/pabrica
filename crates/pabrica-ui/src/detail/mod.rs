@@ -2,7 +2,7 @@
 
 mod avatar;
 pub(crate) mod caret;
-mod checks;
+pub(crate) mod checks;
 #[cfg(test)]
 pub(crate) mod cut_tests;
 mod drawn;
@@ -171,6 +171,8 @@ pub struct DetailPane {
     pub(super) heads: Vec<gpui::Pixels>,
     /// Each open review thread drawn last paint, as (thread index, window y), for `n` and `p`.
     pub(super) thread_marks: Vec<(usize, gpui::Pixels)>,
+    /// The thread to go to once the PR has loaded and painted, by its comment's number.
+    want_thread: Option<u64>,
     /// The open thread at the cursor, which Enter replies to.
     pub(super) thread_here: Option<usize>,
     /// The first ADO integration (id, project), so a PR's `AB#` names a work item.
@@ -285,6 +287,7 @@ impl DetailPane {
             want_x: None,
             heads: Vec::new(),
             thread_marks: Vec::new(),
+            want_thread: None,
             thread_here: None,
             ado: None,
             wi: None,
@@ -430,6 +433,21 @@ impl DetailPane {
     pub(super) fn jump_to_thread(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((_, y)) = self.thread_ys().into_iter().find(|(t, _)| *t == i) {
             self.move_cursor(Move::To(y), window, cx);
+        }
+    }
+
+    /// Goes to the open thread with this comment, now or once the PR has loaded. It takes no keys.
+    pub(crate) fn show_thread(&mut self, comment: u64, cx: &mut Context<Self>) {
+        self.want_thread = Some(comment);
+        cx.notify();
+    }
+
+    fn go_to_wanted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pr) = &self.pr
+            && let Some(comment) = self.want_thread.take()
+            && let Some(i) = crate::webview::review::thread_at(&pr.threads, comment)
+        {
+            self.jump_to_thread(i, window, cx);
         }
     }
 
@@ -1339,8 +1357,14 @@ impl DetailPane {
 
     #[cfg(test)]
     pub(crate) fn show_threads(&mut self, pr: pabrica_core::PrDetail, cx: &mut Context<Self>) {
+        self.pr_snap = Some(pr.snapshot.clone());
         self.pr = Some(pr);
         self.set_tab(ROW_TAB_PR, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn thread_here(&self) -> Option<usize> {
+        self.thread_at_cursor()
     }
 
     #[cfg(test)]
@@ -2092,6 +2116,10 @@ impl Render for DetailPane {
         self.forget_drawn();
         if self.opening.is_none() && std::mem::take(&mut self.due) {
             self.load(cx);
+        }
+        // A thread's place is known once this frame has painted.
+        if self.want_thread.is_some() && self.pr.is_some() {
+            cx.defer_in(window, Self::go_to_wanted);
         }
         self.heads.clear();
         self.thread_here = self.thread_at_cursor();
