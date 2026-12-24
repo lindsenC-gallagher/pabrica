@@ -20,8 +20,13 @@ mod handle;
 mod note_tests;
 mod rows;
 mod search;
+mod stopping;
 mod tasks;
 pub(crate) mod trash;
+
+pub(crate) use stopping::NOT_NOW;
+#[cfg(test)]
+pub(crate) use stopping::{STOP_PROMPT, STOP_WITHIN};
 
 pub(crate) const RESUME_PROMPT: &str = "Continue where you stopped.";
 /// The title of my follow-up on a finished report until its answer comes.
@@ -165,6 +170,8 @@ pub struct State {
     pub gone_at: HashMap<SessionId, Timestamp>,
     /// Ended sessions whose process is finishing its last turn; each holds a slot until it exits.
     pub finishing: HashSet<SessionId>,
+    /// Agents I asked to stop, and until when they may leave their work in order. Saved.
+    pub stopping: HashMap<SessionId, Timestamp>,
     /// Text to send when a requeued task's session resumes.
     pub pending_prompt: HashMap<TaskId, String>,
     /// The note on its way to Claude in each session, still in `pending_prompt` too.
@@ -256,6 +263,7 @@ pub struct State {
 
 pub(crate) mod kv {
     pub const PAUSED: &str = "orchestrator.paused";
+    pub const STOPPING: &str = "sessions.stopping";
     pub const PINNED: &str = "history.pinned";
     pub const DND: &str = "notify.dnd_until";
     pub const FOREIGN_PRS: &str = "prs.foreign";
@@ -347,6 +355,12 @@ impl State {
             removing: HashSet::new(),
             gone_at: HashMap::new(),
             finishing: HashSet::new(),
+            stopping: (loaded.kv.get(kv::STOPPING))
+                .and_then(|v| serde_json::from_value::<Vec<SessionId>>(v.clone()).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|id| (id, now))
+                .collect(),
             sent_notes: HashMap::new(),
             because: None,
             began_on: HashMap::new(),
@@ -555,7 +569,8 @@ impl State {
             if self.tasks[ti].status != TaskStatus::InProgress {
                 continue;
             }
-            if self.i_keep_agents_off(&self.tasks[ti].row_id) {
+            let stopped = self.stopping.contains_key(&s.id);
+            if stopped || self.i_keep_agents_off(&self.tasks[ti].row_id) {
                 let id = self.tasks[ti].id.clone();
                 let _ = self.move_task(&id, TaskStatus::Waiting, TransitionCause::Requeue, now);
                 continue;
@@ -582,6 +597,10 @@ impl State {
                     let _ = self.move_task(&id, TaskStatus::Waiting, TransitionCause::Requeue, now);
                 }
             }
+        }
+        if !self.stopping.is_empty() {
+            self.stopping.clear();
+            self.save_stopping();
         }
         // An answer that waited for a handoff, which the restart cut off.
         for id in self.pending_prompt.keys().cloned().collect::<Vec<_>>() {

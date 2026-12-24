@@ -323,6 +323,10 @@ impl State {
                     .cloned()
                     .collect(),
             ),
+            SessionStop { ids } => {
+                self.stop_agents(&ids, now);
+                Reply::Ok
+            }
             SessionPermission {
                 id,
                 request_id,

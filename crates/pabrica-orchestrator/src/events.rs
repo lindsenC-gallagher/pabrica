@@ -7,7 +7,7 @@ use pabrica_core::*;
 use pabrica_integrations::ProviderAction;
 
 use crate::persist::Change;
-use crate::state::{Effect, IntegrationPrefs, State, open_action};
+use crate::state::{Effect, IntegrationPrefs, NOT_NOW, State, open_action};
 
 /// Dedupe key prefix of the "Behind main" notification.
 const BEHIND: &str = "behind:";
@@ -754,6 +754,43 @@ impl State {
         if heard && !self.compacting.contains(id) {
             self.note_arrived(id);
         }
+        // The last words of an agent I stopped: its task waits, and its conversation is kept.
+        let asks = matches!(
+            ev,
+            AgentEvent::TurnEnded { .. }
+                | AgentEvent::Question { .. }
+                | AgentEvent::PermissionRequest { .. }
+        );
+        if asks && session.state == SessionState::Interrupted && self.finishing.contains(id) {
+            return;
+        }
+        if self.is_stopping(id) {
+            match &ev {
+                AgentEvent::TurnEnded {
+                    is_error,
+                    last_text,
+                } => {
+                    let (is_error, last_text) = (*is_error, last_text.clone());
+                    let ended = TranscriptEvent::TurnEnded {
+                        is_error,
+                        last_text,
+                    };
+                    self.transcript(id, ended, now);
+                    return self.stopped(id, now);
+                }
+                AgentEvent::Question {
+                    request_id, text, ..
+                } => {
+                    let (request_id, text) = (request_id.clone(), text.clone());
+                    self.transcript(id, TranscriptEvent::AssistantText { text }, now);
+                    let text = NOT_NOW.to_owned();
+                    let answer = AgentControl::Answer { request_id, text };
+                    self.out.effects.push(Effect::Control(id.clone(), answer));
+                    return;
+                }
+                _ => {}
+            }
+        }
         if matches!(ev, AgentEvent::TurnEnded { .. }) && self.handoffs.remove(id) {
             self.end_handoff(id, task.as_ref(), now);
             return;
@@ -919,13 +956,19 @@ impl State {
                     && task
                         .as_ref()
                         .is_some_and(|t| self.yolo_allows(t, id, &tool, &input));
-                if (untrusted || triage || reports || yolo) && self.live.contains(id) {
-                    let allow =
-                        reports || yolo || self.untrusted_may_run(&tool, &input, task.as_ref());
+                let limited = untrusted || triage;
+                let stopping = self.is_stopping(id);
+                if (limited || reports || yolo || stopping) && self.live.contains(id) {
+                    let allow = reports
+                        || yolo
+                        || (limited && self.untrusted_may_run(&tool, &input, task.as_ref()));
                     if let Some(t) = task.as_ref().filter(|_| yolo) {
                         self.record_auto_allow(t, &tool, &input_summary(&input), now);
                     }
-                    let note = (!allow).then(|| UNTRUSTED_NOTE.to_owned());
+                    let note = (!allow).then(|| match limited {
+                        true => UNTRUSTED_NOTE.to_owned(),
+                        false => NOT_NOW.to_owned(),
+                    });
                     self.transcript(
                         id,
                         TranscriptEvent::PermissionReply {

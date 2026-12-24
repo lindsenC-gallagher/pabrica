@@ -274,6 +274,7 @@ impl State {
         let snoozed: HashSet<TaskId> = (self.task_snoozes.keys())
             .chain(self.retry_at.keys())
             .cloned()
+            .chain(self.still_ending())
             .collect();
         let yours = self.rows_closed_to_agents();
         let (picked, skips) = crate::scheduler::plan_explained(&SchedInput {
@@ -408,6 +409,9 @@ impl State {
     /// The process could not start, or died mid-turn: retry once with `--resume`, then block.
     pub fn session_failed(&mut self, id: &SessionId, error: String, now: Timestamp) {
         let ran = self.live.remove(id);
+        if self.is_stopping(id) {
+            return self.stopped(id, now);
+        }
         self.pending_permissions.remove(id);
         self.sent_notes.remove(id);
         let handoff = self.handoffs.remove(id);

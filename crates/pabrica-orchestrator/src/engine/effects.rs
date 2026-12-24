@@ -36,6 +36,7 @@ impl Core {
             self.git_envs.insert(session.clone(), workspace.env.clone());
         }
         self.controls.insert(session.clone(), handle.control);
+        self.state.tell_to_stop(&session, now);
         let task = self.state.session_mut(&session).and_then(|s| {
             s.cwd = workspace.path.clone();
             s.updated_at = now;
@@ -216,6 +217,7 @@ impl Core {
         self.state.wake_tasks(now);
         if !self.bus.is_stopping() {
             self.state.hand_back_gone(now);
+            self.state.stop_late(now);
             self.state.stop_waiting_for_push(now);
             self.state.free_left_workspaces(now);
         }

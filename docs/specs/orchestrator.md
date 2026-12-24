@@ -14,6 +14,10 @@ The orchestrator is the engine. It owns the command loop, decides which agent wo
 - **Your own `@claude` comment shows as a Claude mention card In progress** while the Claude GitHub app works on it. No local agent starts for it. When Claude replies, the card turns green (Answered), becomes yours, and a "Claude answered" notification links to the reply. You close it (`c`) once you have read it. The same works for my `@claude` on a GitHub issue: with no open row for that issue, a Personal row "Issue o/r#N" (the issue URL as its body) opens for it and closes when its tasks are closed.
 - **After a restart**, interrupted sessions resume where they stopped.
 - **Pause / resume** the whole queue from the sidebar or with `orchestrator.pause`.
+- **Stop the agent after a hold or a pause (2026-12-24, `state/stopping.rs`).** A hold or a pause stops new work and leaves running agents alone. `session.stop` asks the named ones to stop. Only the app window may send it, and it does nothing to an agent whose row is not on hold while the queue runs.
+  - The agent is told to finish the file it writes, end its turn and leave a short note. It has two minutes (`STOP_WITHIN`), then its process ends. Until then its questions and permission requests are answered with "not now".
+  - Its task goes back to Waiting, and its session is kept. That is no crash: no retry is used and nothing is notified. If it reports the task as done meanwhile, that counts.
+  - When the hold or pause ends, the task goes on in the same conversation, once the old process is gone. The ids are saved (`sessions.stopping`), so a restart in between starts nobody on a row on hold. Tests: `tests/stopping_tests.rs`.
 
 ## The scheduling pass
 

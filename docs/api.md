@@ -419,6 +419,14 @@ App window only: allow or deny a session's permission request. Changes state.
 pabrica api session.permission '{"allow":true,"id":"ses_develop","request_id":"req_1"}'
 ```
 
+#### `session.stop`
+
+App window only: after a hold or a pause, ask running agents to stop so they can go on later. Changes state.
+
+```sh
+pabrica api session.stop '{"ids":["ses_develop"]}'
+```
+
 #### `session.hand_back`
 
 App window only: give a session you took over back to its agent. Changes state.

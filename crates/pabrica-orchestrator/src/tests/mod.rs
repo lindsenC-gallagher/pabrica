@@ -1078,6 +1078,7 @@ mod pagerduty_engine;
 mod plan_tests;
 mod restart_tests;
 mod review3;
+mod stopping_tests;
 mod take_over_tests;
 mod trash_tests;
 mod undelivered_tests;

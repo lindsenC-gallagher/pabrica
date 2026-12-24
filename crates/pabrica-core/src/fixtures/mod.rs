@@ -598,6 +598,18 @@ impl FakeState {
                 vec![],
             ),
             SessionTranscript { .. } => (Reply::Transcript(Vec::new()), vec![]),
+            SessionStop { ids } => {
+                let mut changed = Vec::new();
+                for id in ids {
+                    self.set_session(&id, SessionState::Interrupted)?;
+                    let on = self.tasks.iter().find(|t| t.session.as_ref() == Some(&id));
+                    if let Some(task) = on.map(|t| t.id.clone()) {
+                        self.move_task(&task, TaskStatus::Waiting, TransitionCause::Requeue)?;
+                        changed.push(EntityRef::Task(task));
+                    }
+                }
+                (Reply::Ok, board(changed))
+            }
             SessionHandBack { id } => {
                 self.terminals.retain(|(_, s)| *s != id);
                 self.set_session(&id, SessionState::Interrupted)?;
